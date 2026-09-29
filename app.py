@@ -873,6 +873,15 @@ async def wallet_alpha_worker() -> None:
             p = watch_evaluator.evaluate_probation()
             if p.get("looked"):
                 print("[wallet-alpha] probation", p)
+            # Radar, on the same clock. It reads the deployments the bot
+            # already collected and spends nothing, so it costs a pass
+            # rather than a budget.
+            from services import radar as _radar
+            _radar.ensure_defaults()
+            rd = _radar.run_once()
+            if rd.get("matched") or rd.get("unfireable"):
+                print("[wallet-alpha] radar", rd)
+
             # Say it out loud, LAST. Everything above is the useful work
             # and is already durable; announcing is the part that may fail
             # without costing anything, so it goes at the end of the pass.

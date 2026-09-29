@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.243",
+        "headline": "DEX Radar, and it costs nothing to run",
+        "added": [
+            "<b>Radar watches new tokens chain-wide without spending "
+            "anything.</b> The deployment watcher already sees them, so "
+            "radar reads what RayTrack has rather than asking a provider — "
+            "three saved filters run over it each pass, and a token only "
+            "becomes a real watch when something justifies it.",
+            "<b>A filter that can never match now says so.</b> The example "
+            "filters all wanted a holder count the free feed does not "
+            "carry, which would have meant three filters quietly matching "
+            "nothing for ever while looking like they were working. They "
+            "use age, value and liquidity instead, and any filter asking "
+            "for a field it never receives is named.",
+        ],
+        "known": [
+            "A radar candidate is a row, not a watch. It is promoted only "
+            "when a tracked wallet buys it or the market moves — and if "
+            "nothing justifies a look within three days it is dropped, "
+            "kept in place rather than deleted so the same token turning "
+            "up again is recognisably a repeat.",
+        ],
+    },
+    {
         "version": "2026.09.25.242",
         "headline": "The wallet-first engine can speak, and /watch joins it",
         "added": [

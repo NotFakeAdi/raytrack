@@ -8626,6 +8626,121 @@ def test_no_alert_category_has_two_delivery_owners():
           "parity" in doc.lower(), True)
 
 
+def test_radar_is_a_funnel_and_cannot_spray():
+    """Sections 16 and 17. Secondary discovery, and the cost is the design.
+
+    THE UNIVERSE IS FREE. The deployment watcher already sees new tokens
+    chain-wide and writes them, so radar's first stage is an indexed read
+    of our own table rather than a provider listing per pass. A funnel
+    whose first stage is free is bounded by construction, which is the
+    whole of "do not provider-spray all radar candidates".
+
+    A MISSING FIELD IS NOT A PASS. If a preset sets a holder floor and the
+    listing carried no holder count, the token has not met it. Unknown is
+    not zero and it is not "good enough" either -- the other reading would
+    let a preset silently admit everything it could not check.
+
+    AND A PRESET THAT CANNOT FIRE IS NAMED. This was a real bug in the
+    first version: all three example presets in the brief set a holder
+    floor, the free universe carries no holders, so all three matched
+    NOTHING for ever while looking like a radar that was running and
+    finding nothing interesting. That is worse than a missing feature --
+    it is a feature that lies. The defaults now use what the universe has,
+    and `run_once` names any preset rejecting every row for a field it
+    never gets.
+    """
+    import time as _t
+    e, U = _universe_sandbox()
+    import importlib
+    from services import radar as R
+    importlib.reload(R)
+    now = int(_t.time())
+
+    check("the defaults are created once", R.ensure_defaults(), 3)
+    check("and never re-created over an edit", R.ensure_defaults(), 0)
+
+    p_ = [x for x in R.presets() if x["name"] == "Microcap"][0]
+    rows = [
+        {"chain": "solana", "token": "Good" + "1" * 40, "symbol": "GOOD",
+         "mc": 300_000, "liquidity": 40_000, "holders": 250, "age_sec": 3600},
+        {"chain": "solana", "token": "Rich" + "2" * 40, "symbol": "RICH",
+         "mc": 9_000_000, "liquidity": 90_000, "holders": 900,
+         "age_sec": 3600},
+        {"chain": "solana", "token": "Thin" + "3" * 40, "symbol": "THIN",
+         "mc": 200_000, "liquidity": 1_000, "holders": 300, "age_sec": 3600},
+        {"chain": "solana", "token": "Old0" + "5" * 40, "symbol": "OLD",
+         "mc": 200_000, "liquidity": 50_000, "holders": 300,
+         "age_sec": 30 * 86400},
+    ]
+    check("a matching token passes", R.passes(p_, rows[0])[0], True)
+    check("too rich is rejected, by name",
+          R.passes(p_, rows[1])[1], "market cap above ceiling")
+    check("thin liquidity is rejected", R.passes(p_, rows[2])[1],
+          "thin liquidity")
+    check("and too old", R.passes(p_, rows[3])[1], "too old")
+
+    gated = dict(p_, min_holders=500)
+    no_holders = dict(rows[0])
+    no_holders["holders"] = None
+    ok, why = R.passes(gated, no_holders)
+    check("a missing field is NOT a pass", ok, False)
+    check("and the reason names the missing field",
+          "no holders" in why, True)
+
+    r = R.sweep(p_, rows, now=now)
+    check("only the match is stored", r["matched"], 1)
+    check("the rest are skipped", r["skipped"], 3)
+    check("with the reasons counted", sum(r["why"].values()), 3)
+
+    # A candidate is a row, not a watch. Escalation is the only way out.
+    check("radar opened no watch by itself",
+          U.get_watch("solana", "Good" + "1" * 40), None)
+    wid = R.escalate("solana", "Good" + "1" * 40, "2 tracked wallets bought")
+    w = U.get_watch("solana", "Good" + "1" * 40)
+    check("escalation opens the watch", bool(w), True)
+    check("and says it came from radar", w["reason"], U.RADAR_DISCOVERY)
+    esc = R.candidates(R.ESCALATED)[0]
+    check("the candidate records why it was escalated",
+          "tracked wallets" in (esc["escalate_why"] or ""), True)
+
+    # A token already watched is not re-discovered.
+    r2 = R.sweep(p_, rows, now=now)
+    check("an already-watched token is not re-discovered", r2["matched"], 0)
+    check("it is counted as known", r2["known"], 1)
+
+    # Stale candidates are DROPPED, never deleted. A fresh one is needed:
+    # the only earlier candidate was escalated, and an escalated row is not
+    # stale, it is finished.
+    R.sweep(p_, [{"chain": "solana", "token": "Stal" + "7" * 40,
+                  "symbol": "STAL", "mc": 200_000, "liquidity": 40_000,
+                  "holders": 300, "age_sec": 3600}], now=now)
+    check("there is a fresh candidate to age out",
+          len(R.candidates(R.SEEN)) >= 1, True)
+    e.execute("UPDATE radar_candidates SET seen_at=? WHERE state=?",
+              (now - 10 * 86400, R.SEEN), write=True)
+    dropped = R.drop_stale(now=now)
+    check("stale candidates are dropped", dropped >= 1, True)
+    check("but the rows survive",
+          e.scalar("SELECT COUNT(*) AS n FROM radar_candidates WHERE state=?",
+                   (R.DROPPED,), default=0) >= 1, True)
+
+    # And the unfireable preset is NAMED, not silently barren.
+    for i, (sym, fdv, liq) in enumerate((("AAA", 300_000, 40_000),
+                                         ("CCC", 120_000, 35_000))):
+        e.execute("INSERT INTO deployments(chain,token,symbol,detected_at,"
+                  "deployed_at,source,fdv_usd,liq_usd,stage) "
+                  "VALUES(?,?,?,?,?,?,?,?,?)",
+                  ("solana", "Dep%d" % i + "z" * 38, sym, now - 3600,
+                   now - 3600, "test", fdv, liq, 1), write=True)
+    R.put_preset("Holder gated", min_holders=500)
+    out = R.run_once(now=now)
+    check("the free universe is read", out["seen"] > 0, True)
+    names = [u["preset"] for u in out["unfireable"]]
+    check("a preset that cannot fire is named", "Holder gated" in names, True)
+    check("and the working defaults are not",
+          "Microcap" in names, False)
+
+
 def test_import_says_exactly_what_it_refused():
     """Section 5. An import of four hundred wallets is fed from a paste
     box, so malformed lines are the NORMAL case, not the exception.

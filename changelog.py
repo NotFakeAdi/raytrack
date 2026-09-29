@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.244",
+        "headline": "One request per screen",
+        "added": [
+            "<b>A product API that answers a whole screen in one call.</b> "
+            "The Command Centre, the wallet list, a single wallet, the "
+            "watchlist, a token, candidates, radar and system each have "
+            "one endpoint now — instead of a page stitching several "
+            "together and showing you four different instants at once.",
+        ],
+        "known": [
+            "It composes; it does not compute. Every figure comes from the "
+            "service that already owns it, so Telegram and the dashboard "
+            "cannot drift apart. And nothing in it calls a provider — "
+            "opening a page should never cost money.",
+        ],
+    },
+    {
         "version": "2026.09.25.243",
         "headline": "DEX Radar, and it costs nothing to run",
         "added": [

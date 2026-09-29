@@ -10,39 +10,27 @@ sections land; it is the resume point for any session that picks this up.
 
 ---
 
-## THE BLOCKER — read this first
+## THE BLOCKER — CLEARED 2026-09-29
 
-Production's volume is **full at 0 bytes**, and it is not a capacity
-problem any more, it is a deadlock:
+The volume was grown and the store came back. Recorded because the shape
+of the failure is worth keeping:
 
 ```
-schema_version  39   (the code expects 40)
-tables         104   (the 10 wallet-first tables are ABSENT)
-disk           0.0 MB free | FULL
-rescue         drop:OperationalError, truncate:OperationalError
+before   4,468 MB volume, 0 MB free, schema 39, DROP and DELETE both refused
+after  224,413 MB volume, 219,929 MB free (2%), schema 40, writes working
 ```
 
-Freeing space in SQLite is a transaction, and a transaction needs journal
-room. There is none. **Both `DROP TABLE` and `DELETE` were refused on
-production** — so nothing in this repository can dig the store out. It has
-to come from outside: grow the volume, or remove a file.
+Freeing space in SQLite is a transaction and a transaction needs journal
+room; at 0 bytes there was none, so nothing in this repository could dig
+the store out. It had to come from outside. **The lesson is in
+`data-store.md`: a store at 0 bytes cannot free itself.**
 
-**Everything below marked VERIFIED is proven against temporary stores
-only.** Section 82 explicitly refuses that as evidence of the product
-working, and section 83 says not to manufacture a production result. So
-nothing here claims to be live except what `/health` actually reports.
+What the restart then did, verified on `/health`:
 
-### When the volume is fixed, in order
-
-1. Boot. Retention drains ~1.9M `autonomous_checkpoints` on the first
-   worker pass (21 days, newest 3 per investigation kept).
-2. `migrate()` creates the 10 tables and stamps schema 40. Confirm on
-   `/health`: `store.schema_version == 40`.
-3. Optional: a `VACUUM` to return the freed pages to the filesystem. Not
-   automatic — it locks the database for minutes on a 4.3GB file.
-4. Import wallets (`wallet_import.import_wallets`) — the loop does nothing
-   without a universe, and section 4 forbids inheriting the old 89.
-5. Then, and only then, section 83's live proof becomes answerable.
+- `migrate()` created the ten wallet-first tables and stamped **schema 40**
+- `usage.prune()` ran for the first time ever (`api_usage` 642k → 523k)
+- the WAL checkpointed and the disk report went green
+- `wallet_alpha_worker` registered and reports **RUNNING / HEALTHY**
 
 ---
 

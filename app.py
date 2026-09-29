@@ -2365,6 +2365,14 @@ try:
     from dashboard.api import router as _admin_router
     from dashboard.api import record_latency as _record_latency
     app.include_router(_admin_router)
+    # Section 44: the product read layer. Mounted beside the admin API and
+    # authorised by the SAME `_auth`, so "fails closed without a token" is
+    # one implementation rather than two that can drift apart.
+    try:
+        from dashboard.product_api import router as _product_router
+        app.include_router(_product_router)
+    except Exception as e:                                   # noqa: BLE001
+        print("[boot] product API not mounted", type(e).__name__, e)
     # The autonomous subsystem's own routes, mounted on the APP rather than
     # included into the admin router: that router already carries the
     # /admin/api prefix and this one carries the whole path, so nesting them

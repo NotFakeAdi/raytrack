@@ -1629,12 +1629,25 @@ async def followup_worker() -> None:
                     # of this file is a DIFFERENT module, and shadowing it
                     # would be a silent swap of one writer for another.
                     from data import retention as dataretention
+                    from data import store as _ds
                     done = dataretention.run_all()
                     if any(done.values()):
                         print("[worker] retention", done)
+                    # ONTO /health, not only into a log. "Is retention
+                    # running" was unanswerable from outside, and guessing
+                    # at it cost a wrong hypothesis about query speed --
+                    # the query is fast; what was missing was the report.
+                    _ds.note_reclaim({"retention_last": done,
+                                      "retention_at": int(time.time())})
                 except Exception as e:
-                    print("[worker] api_usage prune failed",
+                    print("[worker] retention failed",
                           type(e).__name__, e)
+                    try:
+                        from data import store as _ds2
+                        _ds2.note_reclaim(
+                            {"retention_last": f"failed: {type(e).__name__}"})
+                    except Exception:
+                        pass
 
             # What happened after each alert. Bounded per pass and entirely
             # best-effort: this shares the worker with follow-ups and watch

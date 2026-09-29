@@ -8564,8 +8564,31 @@ def test_no_alert_category_has_two_delivery_owners():
     for cat in NEW:
         check(f"{cat} is routeable", cat in reg, True)
         check(f"{cat} is in a family", cat in c.FAMILY_OF, True)
-        check(f"{cat} does not claim to fire", reg[cat]["state"], c.DECLARED)
-        check(f"{cat} says why not", bool(reg[cat]["why"]), True)
+        check(f"{cat} says what it does or does not have",
+              bool(reg[cat]["why"]), True)
+
+    # THE SIX (seven, counting WINNER_DISCOVERED sharing a producer) that
+    # have NO legacy equivalent are wired. They are disjoint BY
+    # CONSTRUCTION -- nothing legacy produces any of them -- so they cannot
+    # duplicate a card the old path already sends.
+    WIRED_NOW = (c.MULTIPLE_WALLET_BUY, c.TOKEN_MILESTONE,
+                 c.WINNER_DISCOVERED, c.EARLY_BUYER_DISCOVERED,
+                 c.NEW_WALLET_CANDIDATE, c.WALLET_PROMOTED, c.WALLET_RETIRED)
+    for cat in WIRED_NOW:
+        check(f"{cat} has a producer", reg[cat]["state"], c.LIVE)
+        check(f"and it is the wallet-first one",
+              "wallet_alpha_alerts" in (reg[cat]["producer"] or ""), True)
+
+    # AND THE ONE THAT MUST NOT BE. `TRACKED_WALLET_BUY` can describe the
+    # same trade as WHALE_BUY. Section 31 forbids two routes delivering one
+    # alert, and that is settled by a parity test on real traffic -- never
+    # by adding a producer. If this ever goes LIVE without the legacy path
+    # being suppressed, the operator gets two cards per buy.
+    check("TRACKED_WALLET_BUY is still silent",
+          reg[c.TRACKED_WALLET_BUY]["state"], c.DECLARED)
+    for cat in (c.MID_TERM_SIGNAL, c.LONG_TERM_SIGNAL):
+        check(f"{cat} is silent, because nothing computes it yet",
+              reg[cat]["state"], c.DECLARED)
 
     # The legacy owners keep their categories, untouched.
     for cat in (c.WHALE_BUY, c.FRESHIE_BUY, c.DORMANT_REENTRY):
@@ -8576,13 +8599,23 @@ def test_no_alert_category_has_two_delivery_owners():
 
     # Nothing in the wallet-first engine sends anything. The decision is
     # returned; delivery belongs to whoever is given the category.
+    # The ENGINE still sends nothing. Exactly one module dispatches, and
+    # keeping that line sharp is what makes "one delivery owner" checkable:
+    # a decision made in four places and sent from four places is four
+    # chances for a second card.
     for mod in ("services/wallet_alpha.py", "services/watch_evaluator.py",
-                "services/wallet_import.py", "services/wallet_evaluator.py"):
+                "services/wallet_import.py", "services/wallet_evaluator.py",
+                "services/wallet_alpha_card.py"):
         src = io.open(mod, encoding="utf-8").read()
         check(f"{mod} dispatches nothing",
               "delivery.dispatch" in src or "DEL.dispatch" in src, False)
         check(f"{mod} sends no Telegram message",
               "sendMessage" in src, False)
+    alerts = io.open("services/wallet_alpha_alerts.py",
+                     encoding="utf-8").read()
+    check("exactly one module dispatches", "DEL.dispatch" in alerts, True)
+    check("and it never sends Telegram directly",
+          "sendMessage" in alerts, False)
 
     # The overlap is documented rather than left to be discovered.
     doc = io.open("docs/ALERT_OWNERSHIP.md", encoding="utf-8").read()

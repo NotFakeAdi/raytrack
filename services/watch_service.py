@@ -58,6 +58,30 @@ async def start(client, mint: str, chat_id, user_id=None,
             mint, chat_id, chain=chain, user_id=user_id,
             symbol=(token or {}).get("symbol") or entry.get("symbol"),
             pool=entry.get("pool"), ends_ts=int(time.time()) + seconds)
+    # Section 12: /watch now means WATCH THIS TOKEN THROUGH THE SAME TOKEN
+    # WATCH SYSTEM the wallet-first engine uses. Hooked here rather than in
+    # `commands.py` because this function is the single implementation --
+    # `/watch CA` and the dashboard button both end here, so both get it and
+    # neither grows a second path.
+    #
+    # Additive and wrapped: a token watch that cannot be opened must not
+    # cost the operator the watch they actually asked for. And `open_watch`
+    # keeps the FIRST reason, so a token already watched because a tracked
+    # wallet bought it stays TRACKED_WALLET_BUY with its original baseline
+    # rather than being relabelled as manual.
+    try:
+        from services import wallet_alpha
+        wallet_alpha.watch_manually(
+            chain, mint, chat_id=chat_id, seconds=seconds,
+            market={"symbol": (token or {}).get("symbol")
+                    or entry.get("symbol"),
+                    "mcap": (token or {}).get("mcap"),
+                    "liquidity": (token or {}).get("liquidity"),
+                    "pool": entry.get("pool")})
+    except Exception as e:                                   # noqa: BLE001
+        print("[watch_service] token watch not opened",
+              type(e).__name__, str(e)[:120])
+
     return _ok(mint=mint, extended=(why == "extended"), chain=chain,
                symbol=(token or {}).get("symbol") or entry.get("symbol"),
                until=int(time.time()) + seconds,

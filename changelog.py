@@ -16,6 +16,33 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.242",
+        "headline": "The wallet-first engine can speak, and /watch joins it",
+        "added": [
+            "<b>Seven alert types are wired</b>: several tracked wallets in "
+            "one token (one card with the total, never one per wallet), "
+            "2x/5x milestones, 10x/20x winners, early buyers recovered, new "
+            "wallet candidates with the evidence behind them, and wallets "
+            "promoted or retired.",
+            "<b><code>/watch</code> now goes through the same token-watch "
+            "system</b> the tracked wallets use — so a token you watch by "
+            "hand gets the same milestone tracking, the same wallet "
+            "participation and the same history. A token already watched "
+            "because a wallet bought it keeps its original reason and its "
+            "starting market cap.",
+        ],
+        "known": [
+            "Alerts route through the existing notification system, so they "
+            "reach only destinations you have configured — and they need "
+            "<code>OPS_ENABLED</code> switched on. Nothing is sent to a room "
+            "that did not ask for it.",
+            "The tracked-wallet-buy alert stays deliberately silent. It "
+            "would describe the same trade your whale and dormant alerts "
+            "already cover, and two cards for one buy is how a channel gets "
+            "muted. It is switched on only after a parity test.",
+        ],
+    },
+    {
         "version": "2026.09.25.241",
         "headline": "The wallet-first pass is supervised like everything else",
         "added": [

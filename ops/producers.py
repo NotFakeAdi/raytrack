@@ -509,6 +509,35 @@ async def on_assessment(run: dict, got: dict):
 # up.
 
 WIRED: dict = {
+    # RayTrack 2.0. Wired to `services/wallet_alpha_alerts.py`.
+    #
+    # These six and no more. `TRACKED_WALLET_BUY` stays DECLARED because it
+    # can describe the same trade as WHALE_BUY, and section 31 forbids two
+    # routes delivering one alert -- that question is settled by a parity
+    # test on real traffic, not by adding a producer here. The six below
+    # have NO legacy equivalent, so they are disjoint by construction and
+    # cannot duplicate anything.
+    c.MULTIPLE_WALLET_BUY: (
+        "wallet_alpha_alerts.multiple_wallets",
+        "one card for a token several tracked wallets are in, with the "
+        "total capital -- never one card per wallet"),
+    c.TOKEN_MILESTONE: (
+        "wallet_alpha_alerts.milestone",
+        "2x/5x, announced once per milestone; the watch row is the memory"),
+    c.WINNER_DISCOVERED: (
+        "wallet_alpha_alerts.milestone",
+        "10x/20x, the same producer at a higher threshold"),
+    c.EARLY_BUYER_DISCOVERED: (
+        "wallet_alpha_alerts.early_buyers",
+        "archaeology result, carrying whether it was a full read"),
+    c.NEW_WALLET_CANDIDATE: (
+        "wallet_alpha_alerts.candidate",
+        "a proposed wallet with the evidence that proposed it"),
+    c.WALLET_PROMOTED: (
+        "wallet_alpha_alerts.lifecycle",
+        "promotion, with the sample and winners behind it"),
+    c.WALLET_RETIRED: (
+        "wallet_alpha_alerts.lifecycle", "as WALLET_PROMOTED"),
     c.WHALE_BUY: ("wallet_alert + autonomous",
                   "audit/watch.py judges it, data.record.watch_alert "
                   "records it, and the engine's wallet runner raises it "
@@ -590,25 +619,6 @@ NOT_WIRED: dict = {
         "services/wallet_alpha.observe_trade returns the decision "
         "(tracked, watch, wallets on token, capital) but sends nothing; "
         "no producer dispatches it yet",
-    c.MULTIPLE_WALLET_BUY:
-        "the aggregate exists on the watch (tracked_wallets, "
-        "tracked_capital_usd) and is deliberately ONE card rather than "
-        "one per wallet; no producer dispatches it yet",
-    c.TOKEN_MILESTONE:
-        "watch_evaluator raises it and token_watches records it once per "
-        "milestone; no producer dispatches it yet",
-    c.WINNER_DISCOVERED:
-        "a watch reaching 10x becomes status WINNER; no producer yet",
-    c.EARLY_BUYER_DISCOVERED:
-        "wallet_import.excavate stores the buyers; no producer yet",
-    c.NEW_WALLET_CANDIDATE:
-        "wallet_import.propose_from_winners writes the candidate with its "
-        "evidence; no producer dispatches it yet",
-    c.WALLET_PROMOTED:
-        "wallet_lifecycle_events records every promotion with its "
-        "evidence; no producer dispatches it yet",
-    c.WALLET_RETIRED:
-        "as WALLET_PROMOTED",
     c.MID_TERM_SIGNAL:
         "section 28 defines it; nothing computes a mid-term state yet",
     c.LONG_TERM_SIGNAL:

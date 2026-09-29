@@ -67,32 +67,44 @@ What the restart then did, verified on `/health`:
 
 ---
 
+## LANDED AFTER THE UNBLOCK (2026-09-29)
+
+| § | What | State |
+|---|---|---|
+| 12 | `/watch` goes through the Token Watch system, via `watch_service.start` so both front ends get it | VERIFIED |
+| 16, 17 | DEX Radar: free universe from `deployments`, cheap filter, escalation on evidence | VERIFIED |
+| 29, 31 | Producers for the seven categories with NO legacy equivalent | VERIFIED |
+| 44 | Product read layer, `/admin/api/product/*`, one request per screen | **LIVE** (401 without a token) |
+| 69 | Worker registered with the ops supervisor | **LIVE** (RUNNING / HEALTHY) |
+| 53–58 | Retention reports itself on `/health` | **LIVE** |
+
+`TRACKED_WALLET_BUY` remains DECLARED and silent, deliberately — see
+`ALERT_OWNERSHIP.md`. It is the one category that could duplicate a
+legacy card, and that is settled by a parity test on real traffic.
+
 ## QUEUED — in the order I would do them
 
-### 1. Unblock and prove (§82, §83, §86, §87) — needs the volume
-The 23-point success test and the live-data acceptance list. Nothing else
-in this queue is worth doing before the engine has run once on real data.
-Report before/after disk figures from `/health`, which already has them.
+### 1. Live proof (§82, §83, §86, §87) — needs wallets imported
+The engine cannot demonstrate anything without a universe, and §4 forbids
+inheriting the old 89. Import a few hundred wallets
+(`wallet_import.import_wallets`, or the dashboard once it exists) and let
+the loop run. Then §82's 23 points become answerable one by one.
 
-### 2. Wire `/watch`, `/watchlist`, `/scan` (§12, §13, §14, §15)
-`wallet_alpha.watch_manually` and `wallet_alpha.describe` exist and are
-tested; `commands.py` still uses the old path. `/watchlist` must keep
-meaning TOKENS. The §12 double-check list should call existing services,
-not query providers separately.
+### 2. Resolve the TRACKED_WALLET_BUY overlap (§31)
+The last alert category. `ALERT_OWNERSHIP.md` gives three routes; option 1
+(one card, better) needs a parity test on real traffic before the legacy
+path is suppressed. Everything else already dispatches.
 
-### 3. DEX Radar (§16, §17)
-Tables exist (`radar_presets`, `radar_candidates`) with no engine. The
-funnel is the design: cheap filter → candidate → light observation, and
-escalation only on evidence. **It must never provider-spray** — that is
-the failure the whole funnel exists to prevent.
+### 3. `/watchlist` and `/scan` presentation (§13, §14, §15)
+`/watch` is wired. `wallet_alpha.describe` composes the detail and
+`/admin/api/product/tokens/{chain}/{token}` serves it — what remains is
+the Telegram rendering for `/watchlist` and the `/scan` double-check
+section.
 
-### 4. Alert producers (§29, §31, §75–80)
-The categories are DECLARED and compute correctly. Before wiring any
-producer, resolve the one real overlap in `ALERT_OWNERSHIP.md`:
-`TRACKED_WALLET_BUY` vs `WHALE_BUY` on the same trade. Option 3 (disjoint
-by construction) is safest; option 1 (one card, better) needs a parity test
-on real traffic first. **Two cards per buy trains the operator to mute the
-channel.**
+### 4. A universe that carries holders (§16)
+Radar's presets support a holder floor and `run_once` names any preset
+that cannot fire for want of one. The `deployments` feed has no holder
+count, so those presets are honest but barren until a source is added.
 
 ### 5. Remaining typing and signals (§26, §27, §28)
 Token type, wallet specialisation, mid/long-term signal states. Nothing

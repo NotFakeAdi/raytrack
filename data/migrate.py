@@ -334,6 +334,8 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("radar_presets", "ADD COLUMN max_change_24h REAL_"),
     # market_cap or fdv; see the schema comment.
     ("token_performance_snapshots", "ADD COLUMN measure TEXT_"),
+    ("radar_presets", "ADD COLUMN min_dev_pct REAL_"),
+    ("radar_presets", "ADD COLUMN hide_risky BOOL_"),
 ]
 
 

@@ -122,7 +122,7 @@ def put_preset(name: str, **f) -> None:
     cols = ("chain", "min_age_sec", "max_age_sec", "min_mc", "max_mc",
             "min_liquidity", "max_liquidity", "min_holders", "max_holders",
             "min_volume", "max_volume", "min_change_24h", "max_change_24h",
-            "dev_sold", "min_tx", "max_tx", "min_buys", "max_buys",
+            "dev_sold", "hide_risky", "min_dev_pct", "min_tx", "max_tx", "min_buys", "max_buys",
             "min_sells", "max_sells", "min_buy_ratio", "min_unique_buyers",
             "max_unique_buyers", "min_tracked_buyers", "max_dev_pct",
             "dex", "token_type")
@@ -162,7 +162,7 @@ def update_preset(preset_id: int, **f) -> bool:
     cols = ("name", "chain", "min_age_sec", "max_age_sec", "min_mc",
             "max_mc", "min_liquidity", "max_liquidity", "min_holders",
             "max_holders", "min_volume", "max_volume", "min_change_24h",
-            "max_change_24h", "dev_sold", "min_tx", "max_tx", "min_buys",
+            "max_change_24h", "dev_sold", "hide_risky", "min_dev_pct", "min_tx", "max_tx", "min_buys",
             "max_buys", "min_sells", "max_sells", "min_buy_ratio",
             "min_unique_buyers",
             "max_unique_buyers", "min_tracked_buyers", "max_dev_pct",
@@ -362,6 +362,8 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
          "no wallet we track has bought it"),
         ("max_dev_pct", "dev_pct", lambda a, b: a <= b,
          "the dev still holds too much"),
+        ("min_dev_pct", "dev_pct", lambda a, b: a >= b,
+         "the dev holds too little"),
     )
     for bound, field, ok, why in checks:
         limit = preset.get(bound)
@@ -392,6 +394,13 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
     if preset.get("dex") and (row.get("dex") or "").lower() != \
             preset["dex"].lower():
         return False, "wrong dex"
+    # RISK, from our own validator, already on the deployments row.
+    # Tri-state like `dev_sold`: `if preset.get("hide_risky")` alone
+    # would read "show me the risky ones" (0) as "do not care". And an
+    # UNVALIDATED token is not hidden -- nobody looked is not a failure.
+    if preset.get("hide_risky"):
+        if str(row.get("risk_level") or "").lower() in ("high", "critical"):
+            return False, "flagged risky"
     return True, "matched"
 
 
@@ -579,6 +588,7 @@ def from_deployments(since_hours: int = 48, limit: int = PER_PASS,
             **(acts.get(key) or {}),
             "age_sec": max(0, now - int(born)) if born else None,
             "dex": r.get("factory") or r.get("source"),
+            "risk_level": r.get("risk_level"),
         })
     return out
 
@@ -987,6 +997,79 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
 #: lists of filter names is the drift trap with extra steps -- a bound the
 #: screen offers and the filter does not answer is a control that silently
 #: does nothing.
+#: THE CONTROLS THE SCREEN OFFERS -- a curated four, not all of them.
+#:
+#: Asked for after the first attempt shipped every bound `passes` can
+#: answer as its own min/max pair: "more parameters != better Radar ...
+#: it should NOT feel like a database administration screen". So this is
+#: a SECOND list, deliberately, and the two are not the same thing:
+#: `FILTER_GROUPS` stays the complete set the filter can answer and the
+#: presets can carry, and this is the subset worth putting in front of
+#: somebody building a radar. Extra API richness goes to scoring and
+#: explanation, not to the form.
+#:
+#: `bound` names a key `passes` really reads -- a test asserts it, the
+#: same way it does for FILTER_GROUPS -- so a control here cannot be one
+#: the filter ignores.
+#:
+#: `unavailable` entries are shown DISABLED with the reason printed.
+#: `services.md` says a checkbox that cannot fire must not exist, and its
+#: own precedent says the way to have one anyway is to print the limit on
+#: the form rather than ship a dead control. An operator asking "where is
+#: sniper %" deserves the answer on the screen.
+CONTROL_TABS = (
+    {"key": "protocols", "label": "Protocols", "controls": (
+        {"kind": "chips", "label": "Launchpad", "bound": "dex",
+         "options": ("pump", "bonk", "boop", "bags", "meteora", "raydium",
+                     "jupiter_studio", "uniswap")},
+    ), "unavailable": (
+        {"label": "Quote token",
+         "why": "the launch feed names the pool, not what it trades against"},
+    )},
+    {"key": "audit", "label": "Audit", "controls": (
+        {"kind": "toggle", "label": "Hide flagged risky", "bound": "hide_risky",
+         "why": "Drops tokens our own validator rated high or critical. A "
+                "token nobody validated is NOT dropped."},
+        {"kind": "tristate", "label": "Dev sold", "bound": "dev_sold",
+         "options": (("", "Any"), ("1", "Has sold"), ("0", "Still holding"))},
+        {"kind": "range", "label": "Dev holds", "unit": "pct",
+         "min": "min_dev_pct", "max": "max_dev_pct"},
+    ), "unavailable": (
+        {"label": "Known bot",
+         "why": "bot scoring is per WALLET here, and a launch has no wallet yet"},
+    )},
+    {"key": "metrics", "label": "Metrics", "controls": (
+        {"kind": "range", "label": "Market cap", "unit": "usd",
+         "min": "min_mc", "max": "max_mc"},
+        {"kind": "range", "label": "Liquidity", "unit": "usd",
+         "min": "min_liquidity", "max": "max_liquidity"},
+        {"kind": "range", "label": "Volume 24h", "unit": "usd",
+         "min": "min_volume", "max": "max_volume"},
+        {"kind": "range", "label": "Token age", "unit": "hours",
+         "min": "min_age_sec", "max": "max_age_sec"},
+        {"kind": "range", "label": "Buys", "unit": "count",
+         "min": "min_buys", "max": "max_buys"},
+        {"kind": "range", "label": "Sells", "unit": "count",
+         "min": "min_sells", "max": "max_sells"},
+        {"kind": "range", "label": "Holders", "unit": "count",
+         "min": "min_holders", "max": "max_holders"},
+        {"kind": "range", "label": "Wallets we track bought", "unit": "count",
+         "min": "min_tracked_buyers", "max": None},
+    ), "unavailable": (
+        {"label": "Fresh-wallet buys",
+         "why": "a buyer's age is read per wallet; the universe is a day of launches"},
+        {"label": "Top-10 holders %",
+         "why": "needs the holder list, which is a scan per token"},
+        {"label": "Snipers %", "why": "needs the first blocks of trades per token"},
+        {"label": "Bundles %", "why": "needs the first blocks of trades per token"},
+    )},
+    {"key": "socials", "label": "Socials", "controls": (), "unavailable": (
+        {"label": "Has a social / X / Telegram / Website",
+         "why": "the price index carries these, the launch feed we sweep does not"},
+    )},
+)
+
+
 FILTER_GROUPS = (
     {"key": "market", "label": "Market", "bounds": (
         {"key": "mc", "label": "Market cap", "unit": "usd",

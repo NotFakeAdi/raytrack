@@ -16,6 +16,32 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.266",
+        "headline": "Radar controls, compact",
+        "changed": [
+            "<b>The radar controls are a curated dozen now, in four "
+            "tabs</b> — Protocols, Audit, Metrics, Socials — "
+            "instead of every filter the scanner can answer laid out as "
+            "its own pair of boxes, inside a card, once per preset. The "
+            "engine still answers all of them and a saved preset still "
+            "carries all of them; the screen no longer asks you to set "
+            "them by hand.",
+            "<b>A preset is a saved set of conditions.</b> Pick one from "
+            "the row of chips and it loads into the controls; change "
+            "what you want and press Apply. No more editing eleven "
+            "stacked cards to find the one you meant.",
+            "<b>Two new conditions the store could already answer:</b> "
+            "hide tokens our own validator flagged risky, and a floor on "
+            "what the dev still holds. Neither costs a lookup.",
+        ],
+        "notes": [
+            "Snipers, bundles, top-10 holder share and socials are "
+            "listed on their tabs, greyed, with the reason each one is "
+            "not collected — rather than left off with no "
+            "explanation or offered as a control that could never fire.",
+        ],
+    },
+    {
         "version": "2026.09.25.265",
         "headline": "Wealth fills in",
         "fixed": [

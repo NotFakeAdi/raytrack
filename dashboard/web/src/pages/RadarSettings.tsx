@@ -1,133 +1,202 @@
-// The radar's controls: chains, presets, and the tokens you choose yourself.
+// The radar's controls: a compact panel, four tabs, and presets as chips.
 //
-// Asked for as: "need a editing page here, to edit chain, all presets of
-// watching, to turn off turn on any chain, adding specific ca's to radar,
-// also link / watchlist ca's to radar directly but in a diff category",
-// then: "add more presets and improve this overall. Also Presets must
-// include like market cap 'from to to', fees paid, dev sold etc? cto or
-// not? Like we get presets on axiom or terminal trading app."
+// THIS IS THE SECOND DESIGN AND THE FIRST ONE'S FAILURE IS THE POINT.
+// It rendered a card per preset, and inside each card every bound
+// `passes()` can answer as its own min/max pair -- twenty-five of them,
+// eleven times over. Reported as: "STOP OVERENGINEERING THE RADAR
+// CONTROLS ... do NOT make users configure 20-30 numeric fields ... it
+// should NOT feel like a database administration screen."
 //
-// A CARD PER PRESET, NOT A ROW. The first version was a twelve-column
-// table and it asked you to count headers to work out which box you were
-// typing in. A range has to look like one, too: "min mc" and "max mc" as
-// two separate columns is the same pair of numbers saying less.
+// Right, and the mistake was treating the filter's capability as the
+// screen's specification. `services/radar.CONTROL_TABS` is the curated
+// subset now: a few high-value controls in four tabs, while
+// FILTER_GROUPS stays the complete set the presets can still carry and
+// the scanner still answers. Richer data goes to scoring and to the
+// reason a row was rejected -- not to the form.
 //
-// WHAT IS NOT HERE IS DELIBERATE. Fees paid and CTO are not fields this
-// bot holds, from any source, and a filter on a number nothing can supply
-// would match nothing for ever while looking like a screen that works --
-// the "checkbox that cannot fire must not exist" rule, which the radar has
-// already paid for once. `docs/RADAR_FIELDS.md` records what each bound
-// reads and what it would take to add the missing ones.
+// A PRESET IS A SAVED SET OF CONDITIONS, not an object with a card. Pick
+// one and it loads into the controls; edit the conditions; Apply saves
+// them back. "The user edits CONDITIONS, not giant preset cards."
 //
-// NOTHING HERE COMPUTES. Every button posts to `/product/radar/*` and the
-// arithmetic stays in `services/radar.py` -- an address normalised in the
-// browser would normalise differently from one arriving through Telegram.
+// CONTROLS WE CANNOT ANSWER ARE SHOWN, DISABLED, WITH THE REASON. The
+// rule is that a checkbox which cannot fire must not exist, and
+// `services.md`'s own precedent for wanting one anyway is to print the
+// limit on the form rather than ship a dead control -- somebody looking
+// for "snipers %" deserves the answer on screen, not silence.
+//
+// NOTHING HERE COMPUTES. Every button posts to `/product/radar/*` and
+// the arithmetic stays in `services/radar.py`.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLive } from "../lib/refresh";
-import { Action, Badge, Body, Chain, Freshly, Panel, Table, ago, num } from "../lib/ui";
+import { Action, Badge, Body, Chain, Freshly, Panel, Table, ago } from "../lib/ui";
 
 interface Preset {
   id: number;
   name: string;
   chain: string | null;
   enabled: number;
-  min_age_sec: number | null;
-  max_age_sec: number | null;
-  min_mc: number | null;
-  max_mc: number | null;
-  min_liquidity: number | null;
-  max_liquidity: number | null;
-  min_holders: number | null;
-  max_holders: number | null;
-  dev_sold: number | null;
-  dex: string | null;
   last_run_ts: number | null;
   last_run_seen: number | null;
+  [key: string]: unknown;
 }
 
 interface ChainRow { chain: string; name: string; enabled: boolean }
 
-// THE BOUNDS COME FROM THE SERVER. `services/radar.FILTER_GROUPS` is the
-// one list, and `passes()` reads the same keys -- a control offering a
-// bound the filter does not answer is a control that silently does
-// nothing, and it looks exactly like one that works. The shapes below
-// describe what arrives; they do not decide what it is.
-interface Bound {
-  key: string; label: string; unit: string;
-  min: string | null; max: string | null;
+/** One control on a tab. `bound` (or min/max) names a key `passes()`
+ *  really reads -- the server guarantees it, and a test asserts it. */
+interface Control {
+  kind: "range" | "chips" | "toggle" | "tristate";
+  label: string;
+  unit?: string;
+  bound?: string;
+  min?: string | null;
+  max?: string | null;
+  why?: string;
+  options?: (string | [string, string])[];
 }
-interface Group { key: string; label: string; bounds: Bound[] }
-
-// Hours rather than seconds, because the store keeps seconds for the
-// arithmetic and nobody types 172800.
-const inHours = (b: Bound) => b.unit === "hours";
+interface Tab {
+  key: string; label: string;
+  controls: Control[];
+  unavailable: { label: string; why: string }[];
+}
 
 const CHAINS = ["solana", "ethereum", "base", "bnb", "robinhood"];
 
-// The launchpads this bot actually records, as `deployments.factory` or
-// `.source`. Typed rather than free text so a filter cannot be set on a
-// spelling the feed never writes.
-const LAUNCHPADS = ["pump", "bonk", "boop", "bags", "meteora", "raydium",
-                    "jupiter_studio", "uniswap"];
+// Hours rather than seconds: the store keeps seconds for the arithmetic
+// and nobody types 172800.
+const isHours = (c: Control) => c.unit === "hours";
 
-type Draft = Record<string, string>;
+type Cond = Record<string, string>;
 
 export default function RadarSettings() {
-  const live = useLive<{ ok: boolean; presets: Preset[]; chains: ChainRow[];
-                        groups: Group[] }>(
-    "/product/radar?state=SEEN&limit=1",
-    { interval: 120 },
-  );
-  const [drafts, setDrafts] = useState<Record<number, Draft>>({});
-  const [name, setName] = useState("");
-  const [chain, setChain] = useState("solana");
-  const [token, setToken] = useState("");
+  const live = useLive<{
+    ok: boolean; presets: Preset[]; chains: ChainRow[]; tabs: Tab[];
+  }>("/product/radar?state=SEEN&limit=1", { interval: 120 });
+
   const presets = live.data?.presets ?? [];
   const chains = live.data?.chains ?? [];
-  // FROM THE SERVER. `services/radar.FILTER_GROUPS` is the one
-  // list and `passes()` reads the same keys, so the editor
-  // cannot offer a bound the filter ignores.
-  const groups = live.data?.groups ?? [];
-  const bounds = groups.flatMap((g) => g.bounds);
+  const tabs = live.data?.tabs ?? [];
 
-  const edit = (id: number, key: string, v: string) =>
-    setDrafts((d) => ({ ...d, [id]: { ...(d[id] ?? {}), [key]: v } }));
-  const clear = (id: number) =>
-    setDrafts((d) => { const n = { ...d }; delete n[id]; return n; });
+  const [picked, setPicked] = useState<number | null>(null);
+  const [tab, setTab] = useState("metrics");
+  const [cond, setCond] = useState<Cond>({});
+  const [name, setName] = useState("");
 
-  const shown = (p: Preset, key: string, hours = false) => {
-    const d = drafts[p.id]?.[key];
-    if (d !== undefined) return d;
-    const raw = p[key as keyof Preset] as number | null;
-    return raw == null ? "" : String(hours ? raw / 3600 : raw);
+  const chosen = presets.find((p) => p.id === picked) ?? null;
+
+  // LOAD THE PRESET'S CONDITIONS INTO THE CONTROLS. Keyed on the id, so
+  // switching presets reloads and a re-poll of the list does not wipe
+  // what is being typed.
+  useEffect(() => {
+    if (!chosen) { setCond({}); return; }
+    const next: Cond = {};
+    for (const t of tabs)
+      for (const c of t.controls)
+        for (const k of [c.bound, c.min, c.max])
+          if (k) {
+            const raw = chosen[k];
+            if (raw !== null && raw !== undefined)
+              next[k] = String(isHours(c) && k !== c.bound
+                ? Number(raw) / 3600 : raw);
+          }
+    setCond(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picked]);
+
+  const set = (k: string, v: string) =>
+    setCond((c) => ({ ...c, [k]: v }));
+
+  // EVERY CONTROL ON EVERY TAB IS SENT, including the ones cleared --
+  // this is a full save of a named configuration, not a patch, so a box
+  // somebody emptied has to become "no bound" rather than silently
+  // keeping the old one. The opposite failure (widening a filter you
+  // did not touch) cannot happen here because the form is loaded from
+  // the preset first.
+  const body = (): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const t of tabs)
+      for (const c of t.controls)
+        for (const k of [c.bound, c.min, c.max]) {
+          if (!k) continue;
+          const v = (cond[k] ?? "").trim();
+          if (v === "") { out[k] = null; continue; }
+          if (c.kind === "chips" || c.kind === "tristate") {
+            out[k] = c.kind === "tristate" ? Number(v) : v;
+          } else if (c.kind === "toggle") {
+            out[k] = v === "1" ? 1 : null;
+          } else {
+            const n = Number(v);
+            if (Number.isFinite(n)) out[k] = isHours(c) ? n * 3600 : n;
+          }
+        }
+    return out;
   };
 
-  // ONLY WHAT CHANGED IS SENT. Posting every field every time would turn a
-  // box nobody touched into "remove this bound", which WIDENS a filter
-  // rather than leaving it alone -- the one failure mode here that costs
-  // provider calls instead of merely being wrong.
-  const bodyFor = (p: Preset): Record<string, unknown> => {
-    const d = drafts[p.id] ?? {};
-    const body: Record<string, unknown> = { id: p.id };
-    for (const [k, v] of Object.entries(d)) {
-      if (k === "name") body.name = v.trim() || p.name;
-      else if (k === "chain" || k === "dex") body[k] = v || null;
-      else if (k === "dev_sold") body.dev_sold = v === "" ? null : Number(v);
-      else if (v.trim() === "") body[k] = null;
-      else {
-        const b = bounds.find((x) => x.min === k || x.max === k);
-        const n = Number(v);
-        if (Number.isFinite(n)) body[k] = inHours(b!) ? n * 3600 : n;
-      }
-    }
-    return body;
-  };
+  const active = tabs.find((t) => t.key === tab) ?? tabs[0];
+  const setCount = Object.values(cond).filter((v) => v !== "").length;
 
-  const numField = (p: Preset, key: string, hours: boolean, ph: string) => (
-    <input className="radar-in" inputMode="decimal" placeholder={ph}
-           aria-label={`${p.name} ${key}`} value={shown(p, key, hours)}
-           onChange={(e) => edit(p.id, key, e.target.value)} />
+  const range = (c: Control) => (
+    <div className="ctl-row" key={c.label}>
+      <label>{c.label}{c.unit === "pct" ? " %" : c.unit === "hours" ? " (h)" : ""}</label>
+      <span className="ctl-range">
+        <input className="radar-in" inputMode="decimal" placeholder="Min"
+               aria-label={`${c.label} min`} disabled={!chosen}
+               value={c.min ? cond[c.min] ?? "" : ""}
+               onChange={(e) => c.min && set(c.min, e.target.value)} />
+        <input className="radar-in" inputMode="decimal" placeholder="Max"
+               aria-label={`${c.label} max`}
+               disabled={!chosen || !c.max}
+               value={c.max ? cond[c.max] ?? "" : ""}
+               onChange={(e) => c.max && set(c.max, e.target.value)} />
+      </span>
+    </div>
+  );
+
+  const chips = (c: Control) => (
+    <div className="ctl-row" key={c.label}>
+      <label>{c.label}</label>
+      <span className="ctl-chips">
+        {(c.options ?? []).map((o) => {
+          const v = String(o);
+          const on = c.bound ? cond[c.bound] === v : false;
+          return (
+            <button key={v} type="button" disabled={!chosen}
+                    className={`chip${on ? " on" : ""}`}
+                    onClick={() => c.bound && set(c.bound, on ? "" : v)}>
+              {v.replace("_", " ")}
+            </button>
+          );
+        })}
+      </span>
+    </div>
+  );
+
+  const toggle = (c: Control) => (
+    <div className="ctl-row" key={c.label}>
+      <label title={c.why}>{c.label}</label>
+      <span>
+        <input type="checkbox" disabled={!chosen}
+               aria-label={c.label}
+               checked={c.bound ? cond[c.bound] === "1" : false}
+               onChange={(e) =>
+                 c.bound && set(c.bound, e.target.checked ? "1" : "")} />
+      </span>
+    </div>
+  );
+
+  const tristate = (c: Control) => (
+    <div className="ctl-row" key={c.label}>
+      <label>{c.label}</label>
+      <select className="radar-in" disabled={!chosen} aria-label={c.label}
+              value={c.bound ? cond[c.bound] ?? "" : ""}
+              onChange={(e) => c.bound && set(c.bound, e.target.value)}>
+        {(c.options ?? []).map((o) => {
+          const [v, label] = Array.isArray(o) ? o : [String(o), String(o)];
+          return <option key={v} value={v}>{label}</option>;
+        })}
+      </select>
+    </div>
   );
 
   return (
@@ -138,10 +207,109 @@ export default function RadarSettings() {
                  error={live.error} />
       </div>
       <p className="muted">
-        What the radar sweeps, what it looks for, and the tokens you put on
-        it yourself. A chain switched off is not swept whatever the presets
-        say. Blank means no bound.
+        A preset is a saved set of conditions. Pick one, change what you
+        want, Apply. A chain switched off is not swept whatever the
+        presets say; blank means no bound.
       </p>
+
+      <Panel title="PRESETS"
+             note="Saved configurations. Selecting one loads its conditions into the controls below.">
+        <Body live={live} empty="No presets yet.">
+          {() => (
+            <div className="preset-chips">
+              {presets.map((p) => (
+                <button key={p.id} type="button"
+                        className={`chip preset${picked === p.id ? " on" : ""}`
+                          + (p.enabled ? "" : " off")}
+                        // THE NAME LEADS. `title` becomes the button's
+                        // accessible name here, so "never run" was what
+                        // the whole chip announced itself as -- eleven
+                        // buttons, all called the same thing.
+                        title={`${p.name} — ${p.last_run_ts
+                          ? `last run ${ago(p.last_run_ts)} ago`
+                          : "never run"}`}
+                        onClick={() =>
+                          setPicked(picked === p.id ? null : p.id)}>
+                  {p.name}
+                  {!p.enabled && <span className="muted small"> · off</span>}
+                </button>
+              ))}
+              <span className="inline-form">
+                <input value={name} placeholder="new preset name"
+                       aria-label="new preset name"
+                       onChange={(e) => setName(e.target.value)} />
+                <Action label="+ Save preset" path="/product/radar/preset"
+                        body={{ name, ...(picked ? body() : {}) }}
+                        onDone={() => { setName(""); live.reload(); }} />
+              </span>
+            </div>
+          )}
+        </Body>
+        {chosen && (
+          <div className="preset-actions">
+            <Badge tone={chosen.enabled ? "ok" : undefined}>
+              {chosen.enabled ? "sweeping" : "off"}
+            </Badge>
+            <Action label={chosen.enabled ? "Turn off" : "Turn on"}
+                    path={`/product/radar/preset/${chosen.id}/enabled`}
+                    body={{ on: !chosen.enabled }} onDone={live.reload} />
+            <Action label="Delete" danger body={{}}
+                    path={`/product/radar/preset/${chosen.id}`}
+                    confirm={`Delete "${chosen.name}"? The candidates only it found go with it; anything already escalated stays.`}
+                    onDone={() => { setPicked(null); live.reload(); }} />
+          </div>
+        )}
+      </Panel>
+
+      <Panel title={chosen ? `CONDITIONS · ${chosen.name}` : "CONDITIONS"}
+             note="A curated few. The scanner answers more than this and the presets can carry more; what is here is what is worth setting by hand.">
+        {!chosen && (
+          <p className="empty">Pick a preset above to edit its conditions.</p>
+        )}
+        <div className="ctl-tabs">
+          {tabs.map((t) => (
+            <button key={t.key} type="button"
+                    className={`chip${t.key === active?.key ? " on" : ""}`}
+                    onClick={() => setTab(t.key)}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {active && (
+          <div className="ctl-panel">
+            {active.controls.map((c) =>
+              c.kind === "range" ? range(c)
+                : c.kind === "chips" ? chips(c)
+                : c.kind === "toggle" ? toggle(c)
+                : tristate(c))}
+
+            {active.unavailable.length > 0 && (
+              <div className="ctl-gap">
+                {/* SHOWN, DISABLED, WITH THE REASON. Silence here sends
+                    somebody hunting for a control that was never built. */}
+                {active.unavailable.map((u) => (
+                  <div className="ctl-row off" key={u.label}>
+                    <label>{u.label}</label>
+                    <span className="muted small">not collected — {u.why}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {chosen && (
+          <div className="preset-actions">
+            <span className="muted small">
+              {setCount} condition{setCount === 1 ? "" : "s"} set
+            </span>
+            <Action label="Apply" path="/product/radar/preset"
+                    body={{ id: chosen.id, ...body() }}
+                    onDone={live.reload} />
+          </div>
+        )}
+      </Panel>
 
       <Panel title="CHAINS"
              note="Outranks every preset. A chain switched off is not read at all, so nothing on it is counted as considered — rather than counted and rejected.">
@@ -162,147 +330,9 @@ export default function RadarSettings() {
         </Body>
       </Panel>
 
-      <Panel title="PRESETS"
-             note="Every bound here is answered by the free feed or by this bot's own store — none of them costs a provider call. Fees paid and CTO are not fields this bot holds from any source, so they are not offered rather than offered and dead.">
-        <Body live={live} empty="No presets yet.">
-          {() => (
-            <div className="radar-presets">
-              {presets.map((p) => {
-                const dirty = Object.keys(drafts[p.id] ?? {}).length > 0;
-                return (
-                  <div key={p.id}
-                       className={`preset-card${p.enabled ? "" : " off"}`}>
-                    <div className="preset-head">
-                      <span className="grow">
-                        <input className="preset-name"
-                               aria-label={`${p.name} name`}
-                               value={shown(p, "name")}
-                               onChange={(e) =>
-                                 edit(p.id, "name", e.target.value)} />
-                      </span>
-                      {p.enabled
-                        ? <Badge tone="ok">on</Badge>
-                        : <Badge>off</Badge>}
-                      <Action label={p.enabled ? "Turn off" : "Turn on"}
-                              path={`/product/radar/preset/${p.id}/enabled`}
-                              body={{ on: !p.enabled }} onDone={live.reload} />
-                      <Action label="Delete" danger body={{}}
-                              path={`/product/radar/preset/${p.id}`}
-                              confirm={`Delete "${p.name}"? The candidates only it found go with it; anything already escalated stays.`}
-                              onDone={live.reload} />
-                    </div>
-
-                    <div className="preset-grid">
-                      <div className="preset-field">
-                        <label htmlFor={`chain-${p.id}`}>chain</label>
-                        <select id={`chain-${p.id}`} className="radar-in"
-                                value={drafts[p.id]?.chain ?? (p.chain ?? "")}
-                                onChange={(e) =>
-                                  edit(p.id, "chain", e.target.value)}>
-                          <option value="">any</option>
-                          {CHAINS.map((c) =>
-                            <option key={c} value={c}>{c}</option>)}
-                        </select>
-                      </div>
-                      <div className="preset-field">
-                        <label htmlFor={`dex-${p.id}`}>launchpad</label>
-                        <select id={`dex-${p.id}`} className="radar-in"
-                                value={drafts[p.id]?.dex ?? (p.dex ?? "")}
-                                onChange={(e) =>
-                                  edit(p.id, "dex", e.target.value)}>
-                          <option value="">any</option>
-                          {LAUNCHPADS.map((d) =>
-                            <option key={d} value={d}>{d}</option>)}
-                        </select>
-                      </div>
-
-                      {groups.map((g) => g.bounds.map((b) => {
-                        if (b.unit === "tristate" || b.unit === "text")
-                          return null;   // rendered as their own controls
-                        const h = inHours(b);
-                        return (
-                          <div className="preset-field" key={b.key}>
-                            <label>{b.label}</label>
-                            <span className="preset-range">
-                              {b.min
-                                ? numField(p, b.min, h, "from")
-                                : <span className="muted small">any</span>}
-                              <span className="to">→</span>
-                              {b.max
-                                ? numField(p, b.max, h, "to")
-                                : <span className="muted small">any</span>}
-                            </span>
-                          </div>
-                        );
-                      }))}
-
-                      <div className="preset-field">
-                        <label htmlFor={`dev-${p.id}`}>dev</label>
-                        <select id={`dev-${p.id}`} className="radar-in"
-                                value={drafts[p.id]?.dev_sold
-                                  ?? (p.dev_sold == null
-                                    ? "" : String(p.dev_sold))}
-                                onChange={(e) =>
-                                  edit(p.id, "dev_sold", e.target.value)}>
-                          <option value="">any</option>
-                          <option value="0">still holding</option>
-                          <option value="1">has sold</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="preset-foot">
-                      <span className="why">
-                        {p.last_run_ts
-                          ? <>last run {ago(p.last_run_ts)} · considered{" "}
-                              {num(p.last_run_seen)}</>
-                          : "never run"}
-                      </span>
-                      {dirty && (
-                        <Action label="Save changes"
-                                path="/product/radar/preset" body={bodyFor(p)}
-                                onDone={() => { clear(p.id); live.reload(); }} />
-                      )}
-                      {dirty && (
-                        <button className="ghost tiny"
-                                onClick={() => clear(p.id)}>discard</button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </Body>
-      </Panel>
-
-      <Panel title="NEW PRESET">
-        <div className="inline-form">
-          <input value={name} placeholder="name" aria-label="new preset name"
-                 onChange={(e) => setName(e.target.value)} />
-          <Action label="Create" path="/product/radar/preset" body={{ name }}
-                  onDone={() => { setName(""); live.reload(); }} />
-        </div>
-        <p className="muted">
-          A new preset arrives switched on with no bounds, so it matches
-          everything on every enabled chain until you give it some.
-        </p>
-      </Panel>
-
       <Panel title="PUT A TOKEN ON THE RADAR"
              note="It lands as a candidate, not as a watch. Escalation is still the only way onto the watchlist and it still records a reason.">
-        <div className="inline-form">
-          <select value={chain} aria-label="chain"
-                  onChange={(e) => setChain(e.target.value)}>
-            {CHAINS.map((c) => <option key={c} value={c}>{c}</option>)}
-          </select>
-          <input value={token} placeholder="contract address"
-                 aria-label="contract address"
-                 onChange={(e) => setToken(e.target.value)} />
-          <Action label="Add" path="/product/radar/candidate"
-                  body={{ chain, token, why: "added by hand" }}
-                  onDone={() => { setToken(""); live.reload(); }} />
-        </div>
+        <ManualAdd onDone={live.reload} />
       </Panel>
 
       <Panel title="LINK THE WATCHLIST"
@@ -314,5 +344,24 @@ export default function RadarSettings() {
         </div>
       </Panel>
     </>
+  );
+}
+
+function ManualAdd({ onDone }: { onDone: () => void }) {
+  const [chain, setChain] = useState("solana");
+  const [token, setToken] = useState("");
+  return (
+    <div className="inline-form">
+      <select value={chain} aria-label="chain"
+              onChange={(e) => setChain(e.target.value)}>
+        {CHAINS.map((c) => <option key={c} value={c}>{c}</option>)}
+      </select>
+      <input value={token} placeholder="contract address"
+             aria-label="contract address"
+             onChange={(e) => setToken(e.target.value)} />
+      <Action label="Add" path="/product/radar/candidate"
+              body={{ chain, token, why: "added by hand" }}
+              onDone={() => { setToken(""); onDone(); }} />
+    </div>
   );
 }

@@ -8930,6 +8930,90 @@ def test_the_radar_can_be_edited_and_a_typed_ca_is_not_a_discovery():
           len(R.candidates(state=R.OBSERVING, source=R.MANUAL)), 1)
 
 
+def test_the_radar_controls_are_a_curated_few_not_every_bound():
+    """Reported after the first controls page shipped: "STOP
+    OVERENGINEERING THE RADAR CONTROLS ... do NOT make users configure
+    20-30 numeric fields ... it should NOT feel like a database
+    administration screen."
+
+    Right, and the mistake has a name: it treated the FILTER'S
+    CAPABILITY as the SCREEN'S SPECIFICATION. `passes()` answers
+    twenty-five bounds, so the editor rendered twenty-five min/max pairs
+    -- inside a card, once per preset, eleven times down the page.
+
+    `CONTROL_TABS` is the curated subset, and it is deliberately a
+    SECOND list: `FILTER_GROUPS` stays the complete set the scanner
+    answers and a preset can carry, because narrowing the screen must
+    not narrow the engine. Extra data goes to scoring and to the reason
+    a row was rejected, not to the form.
+
+    AND A CONTROL THAT CANNOT FIRE STILL MUST NOT EXIST. Snipers,
+    bundles, top-10 concentration and socials were asked for and none of
+    them is collected, so they are shown DISABLED WITH THE REASON --
+    `services.md`'s own precedent for wanting a control it cannot back
+    is to print the limit on the form rather than ship a dead box.
+    """
+    from services import radar as R
+    import inspect
+
+    tabs = R.CONTROL_TABS
+    check("four tabs, as asked",
+          [t["label"] for t in tabs],
+          ["Protocols", "Audit", "Metrics", "Socials"])
+
+    live = [c for t in tabs for c in t["controls"]]
+    # THE WHOLE POINT. A dozen controls, not the filter's full surface.
+    check("a curated few rather than every bound", len(live) <= 14, True)
+    check("and fewer than the scanner can answer",
+          len(live) < sum(len(g["bounds"]) for g in R.FILTER_GROUPS), True)
+
+    # EVERY CONTROL NAMES A BOUND `passes` REALLY READS. This is the
+    # drift trap the FILTER_GROUPS test already guards, one list further
+    # out: a second list of control names is a second chance to offer a
+    # filter that silently does nothing.
+    src = inspect.getsource(R.passes)
+    for c in live:
+        for k in (c.get("bound"), c.get("min"), c.get("max")):
+            if k:
+                check(f"the control {c['label']!r} reads {k}", k in src, True)
+        check(f"{c['label']!r} is a shape the page can render",
+              c["kind"], c["kind"] if c["kind"] in
+              ("range", "chips", "toggle", "tristate") else "unknown")
+
+    # AND A PRESET CAN STILL CARRY EVERY BOUND. Narrowing the screen
+    # must not narrow what a saved configuration holds, or the curation
+    # quietly deletes filters somebody already set.
+    cols = inspect.getsource(R.update_preset)
+    for g in R.FILTER_GROUPS:
+        for b in g["bounds"]:
+            for side in ("min", "max"):
+                if b[side]:
+                    check(f"a preset still carries {b[side]}",
+                          f'"{b[side]}"' in cols, True)
+
+    # THE UNAVAILABLE ONES ARE NAMED, WITH A REASON. Silence sends
+    # somebody hunting for a control nobody built.
+    gaps = [u for t in tabs for u in t["unavailable"]]
+    check("the controls we cannot answer are listed", len(gaps) >= 4, True)
+    for u in gaps:
+        check(f"{u['label']!r} says why it is not there",
+              bool(u.get("why")) and len(u["why"]) > 15, True)
+    named = " ".join(u["label"].lower() for u in gaps)
+    for wanted in ("sniper", "bundle", "top-10", "social"):
+        check(f"{wanted} is accounted for rather than ignored",
+              wanted in named, True)
+
+    # THE PAGE RENDERS THE SERVER'S LIST, never its own copy.
+    page = open("dashboard/web/src/pages/RadarSettings.tsx",
+                encoding="utf-8").read()
+    check("the page reads the tabs from the server",
+          "live.data?.tabs" in page, True)
+    check("and no longer draws a card per preset",
+          "preset-card" in page, False)
+    check("presets are chips that load their conditions",
+          "preset-chips" in page and "setPicked" in page, True)
+
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".

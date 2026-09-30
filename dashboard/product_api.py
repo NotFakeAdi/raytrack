@@ -146,7 +146,7 @@ def radar(state: str = "SEEN", limit: int = 100, source: str | None = None,
             # than a second list in the browser: a control offering a
             # bound `passes()` does not read is a control that does
             # nothing, and it looks exactly like one that works.
-            "groups": R.FILTER_GROUPS,
+            "groups": R.FILTER_GROUPS, "tabs": R.CONTROL_TABS,
             "rows": R.candidates(state, limit=limit, source=source)}
 
 
@@ -233,7 +233,7 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
     got = R.evaluate_universe(bounds, chain=chain, limit=min(int(limit), 500),
                               since_hours=int(since_hours), against=against)
     return {"ok": True, "chain": chain, "bounds": bounds,
-            "groups": R.FILTER_GROUPS, "chains": R.chains(),
+            "groups": R.FILTER_GROUPS, "tabs": R.CONTROL_TABS, "chains": R.chains(),
             "presets": R.presets(enabled_only=False), **got}
 
 

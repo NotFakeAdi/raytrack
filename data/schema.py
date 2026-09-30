@@ -2811,6 +2811,11 @@ CREATE TABLE IF NOT EXISTS radar_presets (
   -- volume above.
   min_change_24h REAL_,
   max_change_24h REAL_,
+  min_dev_pct   REAL_,
+  -- Tri-state like `dev_sold`: NULL is "do not care", 1 is "hide the
+  -- ones the validator flagged". `deployments.risk_level` is ours and
+  -- already on the row the radar reads, so this costs no call.
+  hide_risky    BOOL_,
   -- Has the DEPLOYER sold this token? Tri-state and nullable, which is
   -- the whole point: NULL is "do not care", 0 is "only tokens the dev
   -- is still holding", 1 is "only tokens the dev has dumped". A

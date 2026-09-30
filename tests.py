@@ -22901,6 +22901,36 @@ def test_every_ranking_can_fill_the_columns_the_page_renders():
     check("no ranking returns without the enrichment",
           'return {"rows": rows' in src, False)
 
+    # THE SCORE CARRIES ITS OWN CONFIDENCE. `intel/discovery.py` computes
+    # a band and a list of the parts it could not measure, both stored in
+    # `discovery_detail` and never shown -- so 41.3 on three sightings
+    # with nothing graded rendered identically to 41.3 on thirty with
+    # twelve graded.
+    import json as _json
+    e.execute(
+        "INSERT INTO wallets(chain,address,first_seen,last_seen,"
+        "discovery_value,discovery_count,discovery_detail,last_observed_ts) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        ("solana", "WalD", now, now, 41.3, 9,
+         _json.dumps({"score": {"confidence": "low",
+                                "reason": "only one dimension could be measured",
+                                "missing": ["graded outcomes", "token spread"]}}),
+         now), write=True)
+    d = {r["wallet"]: r for r in
+         W.ranking("discovery", limit=5, exclude_bots=False)["rows"]}["WalD"]
+    check("the discovery score says how confident it is",
+          d["discovery_confidence"], "low")
+    check("and names what it could not measure",
+          d["discovery_missing"], ["graded outcomes", "token spread"])
+    # DECODED, because `JSON_` is TEXT on SQLite -- which is what
+    # production runs -- and a parsed object on Postgres. Shipped raw it
+    # is one field with two shapes, and the SQLite half renders nothing.
+    check("decoded rather than shipped as a string",
+          isinstance(d["discovery_missing"], list), True)
+    # PROJECTED, not shipped whole: the blob also carries the evidence
+    # parts and a recommendation the page has no use for.
+    check("and the raw blob does not travel", "discovery_detail" in d, False)
+
     # AND THE PAGE STOPPED PRINTING ONE FIELD UNDER TWO HEADINGS.
     page = open("dashboard/web/src/pages/Rankings.tsx",
                 encoding="utf-8").read()
@@ -22917,6 +22947,20 @@ def test_every_ranking_can_fill_the_columns_the_page_renders():
           'label: "Best signal"' in page, True)
     check("beside what it was watched deploying",
           'label: "Capital watched"' in page, True)
+    check("and the discovery score shows its confidence",
+          "discovery_confidence" in page, True)
+    # NOT through ScoreChip: it rounds to whole numbers (the page has
+    # always shown the tenth) and colours anything at or under 40 as a
+    # warning on wallet-quality thresholds -- a verdict `intel/discovery`
+    # never reaches.
+    check("without inventing a colour verdict or losing the decimal",
+          'r.metric.toFixed(1)' in page, True)
+    # The file must carry the qualifier too, or it is the one place the
+    # number still stands alone.
+    from services import wallet_export as _X
+    check("and the download carries it as well",
+          "confidence" in [l for _k, l in _X.ranking_columns("discovery")],
+          True)
 
 
 def test_a_ranking_downloads_as_the_rows_on_the_screen():
@@ -22934,6 +22978,7 @@ def test_a_ranking_downloads_as_the_rows_on_the_screen():
     """
     import json as _json
     _fresh_store()
+    from data import engine
     from services import wallet_export, wallet_perf
 
     bundle = wallet_perf.ranking("discovery", limit=10)
@@ -22946,6 +22991,23 @@ def test_a_ranking_downloads_as_the_rows_on_the_screen():
     # with the bug: every real download printed "not enough evidence" for
     # the metric and an empty CSV cell, on every row of every ranking.
     # tests.md: when a test seeds a value, check the writer produces it.
+    # SEEDED SO THE BRANCHES ACTUALLY EMIT. `produced` is the set of keys
+    # the writers really produce, and on an empty store every ranking
+    # returns nothing -- which would let the check below pass by having
+    # nothing to check. One wallet with a discovery score makes the
+    # discovery branch run its projection for real.
+    import json as _json2
+    import time as _t2
+    _now2 = int(_t2.time())
+    engine.execute(
+        "INSERT INTO wallets(chain,address,first_seen,last_seen,"
+        "discovery_value,discovery_count,discovery_detail,last_observed_ts) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        ("solana", "RankSeed", _now2, _now2, 41.3, 9,
+         _json2.dumps({"score": {"confidence": "low", "reason": "thin",
+                                 "missing": ["graded outcomes"]}}),
+         _now2), write=True)
+
     produced = set()
     for k in ("discovery", "profit_takers", "consistent", "dca", "dormant",
               "fresh", "early", "x2", "smart_money"):

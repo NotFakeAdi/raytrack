@@ -59,6 +59,9 @@ interface Row {
   // only two queries produced them -- a heading over a fact nobody asked
   // for, dashed on every row of the other nine.
   worth_kind?: string | null;
+  discovery_confidence?: string | null;
+  discovery_reason?: string | null;
+  discovery_missing?: string[] | null;
   worth_state?: string | null;
   observed_capital?: number | null;
   position_count?: number | null;
@@ -236,6 +239,31 @@ export default function Rankings() {
           <b className={r.metric >= 0 ? "ok" : "bad"}>{usd(r.metric)}</b>
         ) : kind === "early" ? (
           <b className="ok">{pct(r.metric)}</b>
+        ) : kind === "discovery" ? (
+          // THE SCORE'S OWN CONFIDENCE, beside the score. `intel/discovery.py`
+          // computes a band and a list of the parts it could not measure, and
+          // both were stored and never shown — so 41.3 resting on three
+          // sightings with nothing graded looked exactly like 41.3 resting on
+          // thirty with twelve graded.
+          //
+          // NOT a ScoreChip: that one rounds to whole numbers (the page has
+          // always shown the tenth) and colours anything at or under 40 as a
+          // warning using wallet-quality thresholds — a verdict the discovery
+          // module never reaches. The band is a word, not a colour.
+          <span title={[
+            r.discovery_reason,
+            r.discovery_missing?.length
+              ? `not measured: ${r.discovery_missing.join(", ")}`
+              : null,
+          ].filter(Boolean).join(" · ") || undefined}>
+            <b>{r.metric.toFixed(1)}</b>
+            {r.discovery_confidence && (
+              <em className="band"> {r.discovery_confidence.toLowerCase()}</em>
+            )}
+            {!!r.discovery_missing?.length && (
+              <em className="band muted"> · {r.discovery_missing.length} not measured</em>
+            )}
+          </span>
         ) : (
           <b>{r.metric.toFixed(1)}</b>
         ),

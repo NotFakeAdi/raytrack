@@ -977,8 +977,12 @@ RANKING_EXTRAS = {
                 ("gap_ratio", "gap_vs_median"), ("avg_signal", "avg_signal"),
                 ("best_peak", "best_peak_pct")),
     "fresh": (("avg_signal", "avg_signal"), ("best_peak", "best_peak_pct")),
+    # The confidence travels with the number, or the file is the one
+    # place a 41.3 still stands unqualified.
     "discovery": (("unique_tokens", "unique_tokens"),
-                  ("best_signal", "best_signal")),
+                  ("best_signal", "best_signal"),
+                  ("discovery_confidence", "confidence"),
+                  ("discovery_missing", "not_measured")),
     "smart_money": (("unique_tokens", "unique_tokens"),
                     ("best_signal", "best_signal")),
 }

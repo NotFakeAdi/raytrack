@@ -714,7 +714,8 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
         rows = engine.query(
             f"SELECT w.chain, w.address AS wallet, w.discovery_value AS metric, "
             f"w.discovery_value, w.discovery_count AS sample, w.unique_tokens, "
-            f"w.best_signal, w.worth_usd, w.last_observed_ts AS last_seen "
+            f"w.best_signal, w.worth_usd, w.worth_kind, w.discovery_detail, "
+            f"w.discovery_computed_at, w.last_observed_ts AS last_seen "
             f"FROM wallets w "
             f"LEFT JOIN wallet_scores b ON b.chain=w.chain AND b.wallet=w.address "
             f"AND b.kind='bot' "
@@ -722,6 +723,26 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
             f"{' AND (b.score IS NULL OR b.score < 60)' if exclude_bots else ''} "
             f"ORDER BY w.discovery_value DESC LIMIT ?",
             tuple(cargs) + (floor, limit)) or []
+        # THE SCORE'S OWN HONESTY, which it has always carried and nothing
+        # has ever shown. `intel/discovery.py` returns a confidence band
+        # and a `missing` list naming each part it could not compute, and
+        # `refresh_discovery` stores both -- so 41.3 resting on three
+        # sightings with no graded outcome rendered byte-identically to
+        # 41.3 resting on thirty with twelve graded. A number whose
+        # evidence is invisible is the one thing this file's own floor
+        # exists to prevent, one layer up.
+        #
+        # PROJECTED, NOT SHIPPED WHOLE. `discovery_detail` also carries
+        # the evidence parts and a recommendation; the page needs three
+        # fields. And DECODED here: `JSON_` is TEXT on SQLite (which is
+        # what production runs) and a parsed object on Postgres, so
+        # passing it through raw is one field with two shapes.
+        for r in rows:
+            d = (engine.decode(r.pop("discovery_detail", None))
+                 or {}).get("score") or {}
+            r["discovery_confidence"] = d.get("confidence")
+            r["discovery_reason"] = d.get("reason") or None
+            r["discovery_missing"] = d.get("missing") or []
         return _done(rows, spec, kind, window, exclude_bots, floor)
 
     # The outcome-shaped rankings share one query and differ only in what they

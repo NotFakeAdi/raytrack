@@ -622,5 +622,101 @@ def run_once(now: int | None = None) -> dict:
             if top[1] >= r["seen"] and "no " in top[0]:
                 out["unfireable"].append({"preset": p.get("name"),
                                           "why": top[0]})
+    # THE SECOND STAGE, before the drop: a candidate that earned a
+    # watch on this very pass must not be aged out by the same pass.
+    out["escalated"] = evaluate_candidates(now=t).get("escalated", 0)
     out["dropped"] = drop_stale(now=t)
+    return out
+
+
+# ------------------------------------------------------- the second stage --
+#
+# THE FUNNEL HAD NO MIDDLE. `escalate` was written, correct, and called by
+# nothing outside a test: every candidate a preset found sat in SEEN until
+# `drop_stale` aged it out three days later. The radar found tokens and
+# then forgot all of them, which is indistinguishable from a radar that
+# found nothing.
+#
+# WHAT JUSTIFIES A WATCH is section 17's list, and all of it is answerable
+# from rows we already hold -- which is the point. A second stage that
+# spent a provider call per candidate would undo the thing the cheap first
+# stage exists for. One batched read per signal, per pass.
+#
+# ORDERED BY STRENGTH. A tracked wallet buying is evidence about the
+# TOKEN; liquidity growing is evidence about the market. The first reason
+# that fits is the one recorded, so the watch carries the strongest claim
+# rather than whichever check happened to run last.
+
+#: Liquidity has to grow by this much to count. Anything smaller is noise
+#: in a thin pool and would escalate every candidate within a day.
+LIQ_GROWTH = 1.75
+
+#: And a candidate has to have been looked at for this long before market
+#: movement alone counts -- a token that launches, spikes and dies inside
+#: an hour is the thing the age bounds already refused.
+SETTLE_S = 1800
+
+
+@safe(dict)
+def evaluate_candidates(limit: int = 200, now: int | None = None) -> dict:
+    """Move candidates the evidence justifies onto the real watchlist.
+
+    Spends nothing: every signal below is a read of a table this bot
+    already writes.
+    """
+    t = int(now or _now())
+    out = {"looked": 0, "escalated": 0, "by": {}}
+    rows = engine.query(
+        "SELECT * FROM radar_candidates WHERE state IN (?,?) "
+        "ORDER BY seen_at DESC LIMIT ?", (SEEN, OBSERVING, int(limit))) or []
+    if not rows:
+        return out
+    out["looked"] = len(rows)
+    tokens = [r["token"] for r in rows]
+    marks = ",".join("?" for _ in tokens)
+
+    # 1. A WALLET WE TRACK BOUGHT IT. The strongest thing this product can
+    #    say about a token, and the whole reason the wallet-first engine
+    #    exists -- so it outranks every market signal below.
+    live = ",".join("?" for _ in U.LIVE_STATES)
+    bought = engine.query(
+        f"SELECT t.chain AS chain, t.token AS token, COUNT(DISTINCT t.wallet) "
+        f"AS n FROM trades t JOIN wallet_universe w "
+        f"ON w.chain=t.chain AND w.address=t.wallet "
+        f"WHERE t.side='buy' AND t.token IN ({marks}) "
+        f"AND w.status IN ({live}) GROUP BY t.chain, t.token",
+        (*tokens, *U.LIVE_STATES)) or []
+    by_wallet = {(b["chain"], b["token"]): int(b["n"] or 0) for b in bought}
+
+    # 2. THE MARKET MOVED, from the feed we already re-read every pass.
+    fresh = engine.query(
+        f"SELECT chain, token, liq_usd, fdv_usd FROM deployments "
+        f"WHERE token IN ({marks})", tuple(tokens)) or []
+    now_liq = {(f["chain"], f["token"]): f for f in fresh}
+
+    for r in rows:
+        key = (r["chain"], r["token"])
+        why = None
+        n = by_wallet.get(key, 0)
+        if n >= 2:
+            why = f"{n} tracked wallets bought it"
+        elif n == 1:
+            why = "a tracked wallet bought it"
+        elif t - int(r["seen_at"] or t) >= SETTLE_S:
+            was = float(r["liquidity"] or 0)
+            has = float((now_liq.get(key) or {}).get("liq_usd") or 0)
+            if was > 0 and has >= was * LIQ_GROWTH:
+                why = (f"liquidity grew {has / was:.1f}x since it was "
+                       f"first seen")
+            elif r["source"] in (MANUAL, WATCHLIST):
+                # Somebody chose this one. That IS the evidence, and it has
+                # now survived the settle window without being withdrawn.
+                why = ("chosen by hand" if r["source"] == MANUAL
+                       else "already on the watchlist")
+        if not why:
+            continue
+        if escalate(r["chain"], r["token"], why):
+            out["escalated"] += 1
+            out["by"][why.split(" since")[0][:40]] = \
+                out["by"].get(why.split(" since")[0][:40], 0) + 1
     return out

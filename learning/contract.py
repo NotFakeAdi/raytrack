@@ -831,7 +831,13 @@ import os                                                         # noqa: E402
 
 def enabled() -> bool:
     """`LEARNING=0` stops the worker without stopping the engine."""
-    return (os.getenv("LEARNING", "") or "").strip().lower() not in (
+    # DEFAULT OFF since 2026-09-30. `learning_outcomes` grew 267,232
+    # rows and `learning_features` 76,874 in one afternoon, and it is
+    # the largest table in the database by a wide margin. Nothing reads
+    # a model: ACTIVE means ACTIVE_SHADOW and no alert consults one.
+    #
+    # Set LEARNING=1 to bring it back deliberately.
+    return (os.getenv("LEARNING", "0") or "0").strip().lower() not in (
         "0", "off", "false", "no")
 
 

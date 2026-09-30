@@ -2218,7 +2218,8 @@ def watch_already_keyboard(mint: str) -> dict:
          {"text": "✕ Leave as is", "callback_data": f"a:E:n:{mint}"}]]}
 
 
-def watch_list(rows: list[dict], cap: int = 10) -> str:
+def watch_list(rows: list[dict], cap: int = 10,
+               radar: list | None = None) -> str:
     """What this chat is watching. Ordered by whatever lapses soonest.
 
     Carries the market cap now against the cap when the watch was set, because
@@ -2226,13 +2227,18 @@ def watch_list(rows: list[dict], cap: int = 10) -> str:
     anything happened to it while you were not looking.
     """
     if not rows:
-        return "\n".join([
+        empty = [
             "<b>👀 WATCHLIST</b>",
             "",
             "Nothing is being watched here.",
             "",
             "<i>Paste a contract address, or send</i> <code>/watch &lt;mint&gt; 6h</code>",
-        ])
+        ]
+        # REACHABLE FROM THE EMPTY BRANCH TOO. This returned early, so a
+        # room that had never typed /watch would read "nothing is being
+        # watched here" while the engine was watching nine things — which
+        # is the exact split §4 exists to close, printed as a fact.
+        return fit(empty + _radar_watches(radar, set()))
 
     # One quote per watch (.190, the one card format): the token, how long is
     # left and its chain on the first row, the market and alerts under it,
@@ -2282,9 +2288,41 @@ def watch_list(rows: list[dict], cap: int = 10) -> str:
         Q.append(f"<code>{esc(t['mint'])}</code>")
         L.append(quoted(Q))
 
+    L += _radar_watches(radar, {str(t.get("mint") or "") for t in rows})
     L.append("<i>Tap a token below to set alerts, or stop one with</i> "
              "<code>/unwatch &lt;mint&gt;</code>")
     return fit(L)
+
+
+def _radar_watches(radar, already: set) -> list:
+    """Tokens the ENGINE is watching that this room did not ask for.
+
+    §4: the radar and /watchlist are one watch system seen two ways. They
+    were not -- `/watchlist` read `watch_targets` (what a room typed in)
+    and the radar escalated into `token_watches` (what the product found),
+    and neither had ever heard of the other. `watch_service.start` already
+    syncs the first into the second, so this closes the other direction:
+    what the product found, shown where the operator looks.
+
+    SEPARATE SECTION, not merged into the list above. A token this room
+    chose and a token the radar promoted are different claims, and the
+    buttons underneath only apply to the first -- a merged list would
+    offer an Unwatch that does nothing to half of it.
+    """
+    rows = [r for r in (radar or [])
+            if str(r.get("token") or "") not in already]
+    if not rows:
+        return []
+    out = ["", "<b>📡 FOUND BY THE RADAR</b>"]
+    for r in rows[:6]:
+        sym = esc(r.get("symbol") or _short_addr(r.get("token")))
+        why = esc((r.get("why") or r.get("reason") or "")[:44])
+        out.append(f"• {sym} — <i>{why}</i>" if why else f"• {sym}")
+    if len(rows) > 6:
+        out.append(f"<i>and {len(rows) - 6} more — /dexradar</i>")
+    out.append("<i>These are watched by the engine, not by this room. "
+               "/dexradar shows why.</i>")
+    return out
 
 
 # One button per watched token. Tracks audit/watch.MAX_PER_CHAT (10) rather
@@ -3508,6 +3546,85 @@ def _link(chain, kind: str, value) -> str:
     c = chains.get(chain)
     url = {"chart": c.chart_url, "tx": c.tx_url, "address": c.address_url}[kind]
     return url.format(esc(value or ""))
+
+
+def dexradar(state: dict) -> str:
+    """The radar, as a card. PURE: `state` is handed in already read.
+
+    `audit/` imports nothing from `services/`, so this cannot go and ask
+    the radar anything -- which is the rule that lets the watcher run with
+    `services/` deleted, and is why every number here arrives as an
+    argument.
+
+    IT REPORTS THE FUNNEL, not a token list. A list of candidates is what
+    the dashboard is for; the question this answers in a phone is "is the
+    thing running, and is it finding anything", and those are two numbers
+    and a reason, not a table.
+    """
+    on = [c for c in (state.get("chains") or []) if c.get("enabled")]
+    off = [c for c in (state.get("chains") or []) if not c.get("enabled")]
+    presets = state.get("presets") or []
+    live = [p for p in presets if p.get("enabled")]
+    L = ["\U0001f4e1 <b>DEX Radar</b>"]
+    if not live:
+        L += ["", "<i>No filter is switched on, so nothing is being "
+                  "looked for.</i>"]
+    else:
+        L += ["", f"{len(live)} of {len(presets)} filters on · "
+                  f"{len(on)} chain{'' if len(on) == 1 else 's'}"]
+        if off:
+            L.append("<i>off: " + esc(", ".join(c["chain"] for c in off))
+                     + "</i>")
+    L.append(RULE)
+
+    seen = int(state.get("seen") or 0)
+    watching = int(state.get("escalated") or 0)
+    L.append(f"\U0001f50e <b>Considering</b> — {seen:,}")
+    L.append(f"\U0001f440 <b>Promoted to a watch</b> — {watching:,}")
+    # A FLOOR, NOT A TOTAL, and said as one: this counts what the last
+    # sweep looked at, not every token on the chain.
+    looked = state.get("last_seen")
+    if looked:
+        L.append(f"<i>the last sweep read {int(looked):,} launches</i>")
+
+    recent = state.get("recent") or []
+    if recent:
+        L += ["", "<b>Latest</b>"]
+        for r in recent[:5]:
+            sym = esc(r.get("symbol") or _short_addr(r.get("token")))
+            why = esc((r.get("escalate_why") or "")[:48])
+            L.append(f"• {sym} — <i>{why}</i>" if why
+                     else f"• {sym}")
+    elif live:
+        # NOT "no results". An empty funnel and a broken one look the same
+        # from here, and the difference is the whole point of saying which.
+        L += ["", "<i>Nothing has earned a watch yet. A candidate is "
+                  "promoted when a tracked wallet buys it or its market "
+                  "moves.</i>"]
+
+    unfireable = state.get("unfireable") or []
+    if unfireable:
+        L += ["", "⚠️ <b>Filters that cannot match</b>"]
+        for u in unfireable[:3]:
+            L.append(f"• {esc(u.get('preset'))} — "
+                     f"<i>{esc(u.get('why'))}</i>")
+
+    L += ["", "<i>Filters and chains are edited on the dashboard — "
+              "Radar → Controls. /watchlist shows what is being "
+              "watched.</i>"]
+    return fit(L)
+
+
+def dexradar_elsewhere() -> str:
+    """Why this room has no radar. A refusal that reads as a sentence."""
+    return fit([
+        "\U0001f4e1 <b>DEX Radar</b>",
+        "",
+        "The radar runs in the home room. Nothing about it is configured "
+        "per chat, so there is nothing here to show you.",
+        "",
+        "<i>/scan a contract works anywhere.</i>",
+    ])
 
 
 def _explorer_host(chain) -> str:

@@ -878,7 +878,8 @@ KNOWN = ("help", "home", "info", "scan", "price", "holders", "holdercount", "wal
          "list", "top", "settings", "redeem", "add", "remove", "set",
          "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
          "lockdown", "usage", "health", "announce",
-         "deployintel", "deploy", "deployments", "bundle", "cluster")
+         "deployintel", "deploy", "deployments", "bundle", "cluster",
+         "dexradar", "radar")
 
 
 # Commands that work in a locked chat, because they are how it stops being one.
@@ -994,6 +995,47 @@ async def _offer_watch(client: httpx.AsyncClient, chat: dict, text: str, mid) ->
     # Anything else -- a pool, a program, an address with nothing behind it --
     # gets no prompt. There is nothing useful to offer and a wrong guess is
     # worse than silence.
+
+
+def _dexradar_elsewhere() -> str:
+    return audit_render.dexradar_elsewhere()
+
+
+def _dexradar_card() -> str:
+    """Gather the radar's state and hand it to the renderer.
+
+    THE READ HAPPENS HERE, not in `audit/render.py`, because `audit/`
+    imports nothing from `services/` -- the rule that lets the watcher run
+    with `services/` deleted. Every number the card prints arrives as an
+    argument.
+
+    Stored reads only. A Telegram command that reached a provider would
+    turn typing /dexradar into a bill, and the radar's whole design is
+    that its first stage costs nothing.
+    """
+    try:
+        from services import radar as R
+        presets = R.presets(enabled_only=False)
+        state = {
+            "chains": R.chains(),
+            "presets": presets,
+            "seen": len(R.candidates(R.SEEN, limit=500))
+                    + len(R.candidates(R.OBSERVING, limit=500)),
+            "last_seen": max((int(p.get("last_run_seen") or 0)
+                              for p in presets), default=0),
+        }
+        esc_rows = R.candidates(R.ESCALATED, limit=50)
+        state["escalated"] = len(esc_rows)
+        state["recent"] = esc_rows[:5]
+        return audit_render.dexradar(state)
+    except Exception as e:                                   # noqa: BLE001
+        # A card that cannot be built says so. "No filters are on" would be
+        # a claim about the radar made from our own failure to read it.
+        return audit_render.fit([
+            "\U0001f4e1 <b>DEX Radar</b>",
+            "",
+            f"<i>Could not read the radar: {type(e).__name__}.</i>",
+        ])
 
 
 async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
@@ -1132,8 +1174,32 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                 t["tracking"] = tracking_service.get(chat_id, chain, t["mint"])
             else:
                 t["tracking"] = {"tracking": False}
+        # §4: one watch system, two views. `watch_service.start` already
+        # syncs what this room typed into the engine's token watches; this
+        # closes the other direction, so what the RADAR found shows up
+        # where the operator actually looks. Read here rather than in
+        # `render`, which imports nothing from `data/`.
+        #
+        # Home rooms only: the engine's watchlist is the product's, not a
+        # per-chat list, and a room that redeemed a code never asked for it.
+        radar_rows = []
+        if not config.CHAT_IDS or chat_id in config.CHAT_IDS:
+            try:
+                from data import universe as _U
+                radar_rows = [
+                    {"symbol": w.get("symbol"), "token": w.get("token"),
+                     "why": (w.get("last_note") or w.get("reason") or "")}
+                    for w in (_U.watches(status="open", limit=40) or [])
+                    if w.get("reason") in (_U.RADAR_DISCOVERY,
+                                           _U.TRACKED_WALLET_BUY)]
+            except Exception as e:                           # noqa: BLE001
+                # A card that cannot read the engine says nothing about it.
+                # "Nothing found" would be a claim made from our own failure.
+                print("[watchlist] radar rows unavailable:",
+                      type(e).__name__, str(e)[:120])
         await reply(client, chat_id,
-                    audit_render.watch_list(rows, watch.MAX_PER_CHAT), mid,
+                    audit_render.watch_list(rows, watch.MAX_PER_CHAT,
+                                            radar=radar_rows), mid,
                     markup=audit_render.watch_list_keyboard(rows))
         return
 
@@ -2185,6 +2251,20 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     elif cmd in ("watch", "unwatch", "watchlist", "watcherlist", "watching", "watches",
                  "dormantlist", "dormants", "sleepers"):
         await _watch_command(client, cmd, args, chat, uid, mid)
+
+    elif cmd in ("dexradar", "radar"):
+        # HOME ROOMS ONLY. The radar is the product's own scanning state,
+        # not a per-room feature: a room that redeemed an access code was
+        # given the BOT, and showing it what the operator is hunting is a
+        # different thing from answering a /scan for them.
+        #
+        # `config.CHAT_IDS` is the same list the notification layer calls
+        # home (`ops/destinations.py` reads it as FROM_ENV), so the two
+        # cannot drift into disagreeing about which room is the home one.
+        if config.CHAT_IDS and chat_id not in config.CHAT_IDS:
+            await reply(client, chat_id, _dexradar_elsewhere(), mid)
+        else:
+            await reply(client, chat_id, _dexradar_card(), mid)
 
     elif cmd == "settings":
         # It passed store.current_settings() -- a dict -- as the chat id, so

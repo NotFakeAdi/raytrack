@@ -16,6 +16,66 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.253",
+        "headline": "Alerts reach the home group, and the shadow engines "
+                    "stop eating the disk",
+        "fixed": [
+            "<b>Nothing was ever delivered.</b> 33 alert producers were "
+            "wired and live; none had fired once. Two gates, both shut: "
+            "<code>OPS_ENABLED</code> stopped every producer before it "
+            "dispatched, and past that no room had a routing rule, so "
+            "everything came back “not configured”. Neither was "
+            "visible from anywhere.",
+            "<b>The home group is routed by default now</b> — wallet, "
+            "cluster, deployment, funding, market and intelligence alerts, "
+            "with no dashboard opt-in, surviving restarts. Operational "
+            "noise goes to the admin DM instead. A room that redeemed an "
+            "access code still gets nothing until you route it, and a "
+            "family you switch off stays off.",
+        ],
+        "added": [
+            "<b>/health now says where alpha stops.</b> Four stages — "
+            "detected, persisted, dispatched, delivered — each with its "
+            "own timestamp and 24h count, and a sentence naming the first "
+            "stage that explains a gap.",
+        ],
+        "changed": [
+            "<b>The autonomous engine, pattern mining and learning now "
+            "default to OFF.</b> All three defaulted to ON and nobody had "
+            "set them. In one afternoon they wrote 267,232 learning "
+            "outcomes, 201,405 checkpoints and 76,874 features — into "
+            "the volume that hit 100% last week and took every write down "
+            "with it. None of them can send you anything.",
+            "<b>And their derived data is being cleared</b>, in bounded "
+            "batches, on the reclaim pass. Snapshots, measurements and "
+            "recomputable features go; wallet profiles, clusters, "
+            "relationships, patterns, trades and alerts are untouched.",
+        ],
+        "known": [
+            "<b>No alert has fired recently</b> despite ~16,000 new trades. "
+            "Routing was only half the problem; the other half is upstream "
+            "and the new /health block is what will name it.",
+        ],
+    },
+    {
+        "version": "2026.09.25.254",
+        "headline": "The radar promotes what it finds, and /dexradar",
+        "added": [
+            "<b>The radar now promotes candidates to real watches.</b> "
+            "It had no second stage at all — every token it found "
+            "aged out three days later, so it discovered things and "
+            "then forgot all of them. A candidate is promoted when a "
+            "tracked wallet buys it, when several do, when its "
+            "liquidity grows, or because you chose it — and the "
+            "watch records which.",
+            "<b>/dexradar</b> — what the radar is scanning for and "
+            "what it has promoted, in the home room. In /help.",
+            "<b>/watchlist shows what the radar found</b>, in its own "
+            "section. The two were separate lists that had never "
+            "heard of each other.",
+        ],
+    },
+    {
         "version": "2026.09.25.252",
         "headline": "Nine radar presets, real ranges, and a dev filter",
         "added": [

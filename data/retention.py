@@ -150,7 +150,8 @@ def run_all() -> dict:
     return {"checkpoints": prune_checkpoints(),
             "learning_outcomes": prune_learning_outcomes(),
             "api_usage": usage.prune(),
-            "retired_tables": drop_retired_tables()}
+            "retired_tables": drop_retired_tables(),
+            "shadow_data": retire_shadow_data()}
 
 
 # --------------------------------------------------------------- rescue ---
@@ -247,3 +248,111 @@ def emergency_drop_checkpoints(force: bool = False) -> dict:
     except Exception:
         pass
     return {"dropped_rows": before, "recreated": True, "tried": tried}
+
+
+# ------------------------------------------------- the retired subsystems --
+#
+# The autonomous engine and the learning layer default to OFF since
+# 2026-09-30. Switching them off stops the growth; it does not give back
+# what is already there, and what is already there is most of the database:
+#
+#     learning_outcomes        3,101,336      +267,232 in one afternoon
+#     autonomous_checkpoints   2,253,240      +201,405
+#     learning_features          873,753       +76,874
+#     autonomous_events          289,427       +26,755
+#     learning_examples          128,219       +10,982
+#     autonomous_investigations  104,082        +9,676
+#
+# WHAT IS NOT HERE MATTERS MORE THAN WHAT IS. §20: do not delete valuable
+# intelligence merely because it came from a retired subsystem. These six
+# are DERIVED -- snapshots, measurements and recomputable features. The
+# intelligence proper is untouched and is not listed below:
+#
+#     wallet_profiles, wallet_clusters, wallet_relationships, patterns,
+#     pattern_observations, trades, positions, alerts, alert_intel,
+#     deployments, tokens, watch_targets, tracking, token_watches
+#
+# Those are small, they are read by things that still run, and several of
+# them are the product.
+
+RETIRED_TABLES = (
+    "learning_outcomes",
+    "autonomous_checkpoints",
+    "learning_features",
+    "autonomous_events",
+    "learning_examples",
+    "autonomous_investigations",
+)
+
+_RETIRED_KEY = "retired_shadow_data_cleared"
+#: Rows per statement. A single DELETE of three million rows is one
+#: transaction that needs journal room proportional to what it removes --
+#: which is the shape of the failure that filled the volume in the first
+#: place. Batched, it is bounded whatever the table holds.
+BATCH = 50_000
+
+
+def retire_shadow_data(force: bool = False, budget: int = 40) -> dict:
+    """Empty the retired subsystems' derived tables, in bounded batches.
+
+    NOT a DROP: the dashboard pages for these still exist and a missing
+    table is an error where an empty one is a true statement -- the
+    subsystem is off and has nothing to show. Reversible by switching the
+    subsystem back on and letting it rebuild, which is what "derived"
+    means.
+
+    `budget` bounds one call, so a reclaim pass cannot become the thing
+    that stalls the worker. It is resumable: the marker is only written
+    once every table is actually empty.
+    """
+    out: dict = {"deleted": {}, "done": False}
+    if not force and bool(engine.scalar(
+            "SELECT value FROM schema_meta WHERE key=?", (_RETIRED_KEY,),
+            default=None)):
+        out["done"] = True
+        return out
+    statements = 0
+    remaining = 0
+    for name in RETIRED_TABLES:
+        while statements < budget:
+            try:
+                left = int(engine.scalar(
+                    f"SELECT COUNT(*) AS n FROM (SELECT 1 FROM {name} "
+                    f"LIMIT {BATCH}) t", default=0) or 0)
+            except Exception:                                # noqa: BLE001
+                left = 0                     # table gone; nothing to do
+                break
+            if not left:
+                break
+            # `rowid` IS SQLITE-ONLY. Postgres has `ctid` and would have
+            # raised on every batch -- the store is Postgres-portable
+            # (`pgcheck.py` runs it against a real one) and prod being
+            # SQLite today is not a reason to write SQL that only works
+            # there. The row identifier is the one difference, so it is
+            # the only thing that varies.
+            rid = "ctid" if engine.backend() == "postgres" else "rowid"
+            try:
+                engine.execute(
+                    f"DELETE FROM {name} WHERE {rid} IN "
+                    f"(SELECT {rid} FROM {name} LIMIT {BATCH})",
+                    write=True)
+            except Exception as e:                           # noqa: BLE001
+                out.setdefault("errors", []).append(
+                    f"{name}: {type(e).__name__}")
+                break
+            statements += 1
+            out["deleted"][name] = out["deleted"].get(name, 0) + left
+        try:
+            if int(engine.scalar(f"SELECT COUNT(*) AS n FROM {name} ",
+                                 default=0) or 0):
+                remaining += 1
+        except Exception:                                    # noqa: BLE001
+            pass
+    if not remaining:
+        engine.execute(
+            "INSERT INTO schema_meta(key, value, updated_at) VALUES(?,?,?) "
+            "ON CONFLICT (key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (_RETIRED_KEY, str(engine.now()), engine.now()), write=True)
+        out["done"] = True
+    return out

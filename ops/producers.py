@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import time
 
+from data import engine
 from data.repo import safe
 
 from . import contract as c
@@ -650,3 +651,92 @@ def health() -> dict:
 def reset_for_tests() -> None:
     _STATE.update({"emitted": 0, "errors": 0, "last_error": None,
                    "by_category": {}})
+
+
+# ------------------------------------------------------ the alpha pipeline --
+#
+# §9 of the product brief, and it exists because of what answering §8 was
+# like: "are alpha events reaching Telegram" could not be answered from
+# inside the running system at all. `producers.health()` said 33 categories
+# were LIVE and `emitted: 0`, which is two facts that look like a
+# contradiction and are not -- LIVE means "a function exists that could
+# emit this", and nothing had ever called it because the gate was shut.
+#
+# So this reports the four stages SEPARATELY. A pipeline with one green
+# light tells you nothing about where it stopped; four timestamps tell you
+# immediately, and a stage that has never run says never rather than 0.
+
+
+def _last(sql: str, args: tuple = ()) -> int | None:
+    try:
+        v = engine.scalar(sql, args, default=None)
+        return int(v) if v else None
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def pipeline_health() -> dict:
+    """Where alpha stops, in four timestamps and the reason for the fourth.
+
+    DETECTED   the watcher saw something worth a row
+    PERSISTED  it became an alert
+    DISPATCHED the routing layer was asked about it
+    DELIVERED  a room actually received it
+
+    Each is the LAST one, so a gap between two of them is the stage that is
+    broken and no reading of the others is needed to find it.
+    """
+    out = {
+        "detected_at":   _last("SELECT MAX(ts) AS n FROM watch_events"),
+        "persisted_at":  _last("SELECT MAX(triggered_at) AS n FROM alerts"),
+        "dispatched_at": _last("SELECT MAX(created_at) AS n FROM "
+                               "ops_deliveries"),
+        "delivered_at":  _last("SELECT MAX(sent_at) AS n FROM ops_deliveries "
+                               "WHERE sent_at IS NOT NULL"),
+    }
+    # Counts over a day, so "nothing lately" and "nothing ever" are
+    # different answers rather than the same silence.
+    day = int(_now()) - 86400
+    for key, sql in (
+            ("detected_24h", "SELECT COUNT(*) AS n FROM watch_events "
+                             "WHERE ts>?"),
+            ("persisted_24h", "SELECT COUNT(*) AS n FROM alerts "
+                              "WHERE triggered_at>?"),
+            ("dispatched_24h", "SELECT COUNT(*) AS n FROM ops_deliveries "
+                               "WHERE created_at>?"),
+            ("delivered_24h", "SELECT COUNT(*) AS n FROM ops_deliveries "
+                              "WHERE sent_at>?")):
+        try:
+            out[key] = int(engine.scalar(sql, (day,), default=0) or 0)
+        except Exception:                                    # noqa: BLE001
+            out[key] = None
+
+    # WHY IT STOPPED, as a sentence, at the FIRST stage that explains it.
+    # A list of everything that is off is a list somebody has to read; the
+    # first cause is the one to fix.
+    if not c.enabled():
+        out["state"] = "BLOCKED"
+        out["why"] = ("OPS_ENABLED is not 1, so every producer returns "
+                      "before dispatching. Nothing can be delivered.")
+    elif not out["detected_24h"]:
+        out["state"] = "IDLE"
+        out["why"] = ("the watcher has recorded nothing in 24h -- this is "
+                      "upstream of alerting entirely")
+    elif not out["persisted_24h"]:
+        out["state"] = "DEGRADED"
+        out["why"] = ("events are being seen but none became an alert: the "
+                      "judge is refusing everything, or no watched wallet "
+                      "is trading")
+    elif not out["dispatched_24h"]:
+        out["state"] = "DEGRADED"
+        out["why"] = ("alerts are firing but nothing reached the routing "
+                      "layer -- the producer hooks are not installed")
+    elif not out["delivered_24h"]:
+        out["state"] = "DEGRADED"
+        out["why"] = ("signals are routed but nothing sent. Usually no "
+                      "route is configured for the room, or observe mode "
+                      "(OPS_ROUTING_ENABLED=0) is holding them")
+    else:
+        out["state"] = "LIVE"
+        out["why"] = ""
+    return out

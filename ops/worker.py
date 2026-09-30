@@ -74,6 +74,14 @@ async def pass_once(now: int | None = None, *, notify=None) -> dict:
     if now - int(_STATE["last_sync_ts"] or 0) >= SYNC_EVERY_S:
         m["destinations"] = D.sync(now)
         _STATE["last_sync_ts"] = now
+        # AND THE HOME ROOM GETS A ROUTING TABLE, once. Until this ran,
+        # every producer fired into `decide()` and every one came back
+        # NOT_CONFIGURED -- 33 live producers, nothing ever delivered,
+        # and nothing anywhere saying why. It is guarded by its own
+        # marker so an operator who switches a family off does not get
+        # it switched back on by the next deploy.
+        from . import routing as _R
+        m["home_routes"] = _R.ensure_home_defaults()
 
     m["supervisor"] = await SUP.pass_once(now, notify=notify)
 
@@ -187,6 +195,11 @@ def health() -> dict:
         # §20. Counts, from a table that is built by walking 40 constants
         # -- never a scan, and never a provider call.
         "notification_producers": _producers(),
+        # WHERE ALPHA STOPS. `notification_producers` says how many
+        # categories COULD fire; this says whether anything did, and
+        # at which of the four stages it stopped if not. The two read
+        # as a contradiction without each other: 33 live, 0 emitted.
+        "alpha": _alpha(),
         "switches": c.switches(),
         "state": (c.OFF if not c.enabled() else
                   c.UNKNOWN if not _STATE["last_pass_ts"] else
@@ -195,6 +208,15 @@ def health() -> dict:
 
 
 @safe({})
+def _alpha() -> dict:
+    """§9. Four stages, separately, so a gap names its own cause."""
+    try:
+        from . import producers as _P
+        return _P.pipeline_health()
+    except Exception as e:                               # noqa: BLE001
+        return {"state": "UNKNOWN", "why": type(e).__name__}
+
+
 def _producers() -> dict:
     from . import producers
     return producers.health()

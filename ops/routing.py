@@ -317,3 +317,97 @@ def vocabulary() -> dict:
                     for k, v in c.PRESETS.items()],
         "destination_kinds": list(c.DESTINATION_KINDS),
     }
+
+
+# ------------------------------------------------- the first-run routing --
+#
+# §7 of the product brief: qualifying events MUST reach the configured home
+# Telegram group by default, with no dashboard opt-in, and the default has
+# to survive a restart, a worker restart and a redeploy.
+#
+# WHICH SITS AGAINST A RULE THIS REPOSITORY ALREADY HAD. `services.md`: "An
+# alert is a signal, not a subscription. Nothing is sent to a room that did
+# not ask." Those reconcile in exactly one place -- the HOME rooms, the ones
+# named in `TELEGRAM_CHAT_IDS`, which are the owner's own and are how the
+# bot was configured in the first place. A room that redeemed an access code
+# is NOT that, and gets nothing here; it still has to be routed by hand.
+#
+# ONCE, BY MARKER. Seeding on every boot would undo the operator: switching
+# a family off would come back on at the next deploy, which is the
+# behaviour `retention.emergency_drop_checkpoints` uses the same guard to
+# avoid. Absent rows are the exceptions; the marker is the memory.
+
+_SEEDED_KEY = "ops_home_routes_seeded"
+
+#: What a trading room wants, and what belongs in a DM instead. Operational
+#: noise (incidents, repairs, model chatter) is the admin's business and
+#: would be an interruption in a room reading alerts.
+HOME_DEFAULTS = {
+    c.WALLET: c.IMMEDIATE,
+    c.CLUSTER: c.IMMEDIATE,
+    c.DEPLOYMENT: c.IMMEDIATE,
+    c.FUNDING: c.IMMEDIATE,
+    c.MARKET: c.IMMEDIATE,
+    c.INTELLIGENCE: c.IMMEDIATE,
+    # The engine is shadow and cannot send anything anyway; an explicit OFF
+    # says so rather than leaving it NOT_CONFIGURED, which reads as an
+    # oversight.
+    c.AUTONOMOUS: c.OFF,
+    c.SYSTEM: c.OFF,
+    c.SELF_HEAL: c.OFF,
+    c.LEARNING: c.OFF,
+    c.QA: c.OFF,
+}
+
+ADMIN_DEFAULTS = {
+    c.SYSTEM: c.IMMEDIATE,
+    c.SELF_HEAL: c.IMMEDIATE,
+    c.QA: c.DIGEST,
+}
+
+
+def _marked() -> bool:
+    return bool(engine.scalar(
+        "SELECT value FROM schema_meta WHERE key=?", (_SEEDED_KEY,),
+        default=None))
+
+
+@safe(dict)
+def ensure_home_defaults(force: bool = False) -> dict:
+    """Give the home room a routing table the first time, and only then.
+
+    Returns what it did, because "no rule has been set either way" and "we
+    set them and they are OFF" are different states and the dashboard has
+    to be able to say which.
+    """
+    out = {"seeded": 0, "destinations": 0, "skipped": "already seeded"}
+    if _marked() and not force:
+        return out
+    out["skipped"] = ""
+    for d in D.all_rows(include_unauthorized=False):
+        prov = d.get("provenance")
+        if prov == c.FROM_ENV:
+            table = HOME_DEFAULTS
+        elif prov == c.FROM_ADMIN_DM:
+            table = ADMIN_DEFAULTS
+        else:
+            # A room that redeemed an access code asked for the BOT, not for
+            # every alert the bot can produce. It stays unconfigured.
+            continue
+        # Never over an existing rule: an operator who has already routed
+        # this room has said what they want, and a "default" that overrides
+        # them is not a default.
+        have = {(r.get("family"), r.get("category") or "")
+                for r in routes_for(int(d["id"]))}
+        out["destinations"] += 1
+        for fam, mode in table.items():
+            if (fam, "") in have:
+                continue
+            if set_route(int(d["id"]), fam, mode, "first-run default"):
+                out["seeded"] += 1
+    engine.execute(
+        "INSERT INTO schema_meta(key, value, updated_at) VALUES(?,?,?) "
+        "ON CONFLICT (key) DO UPDATE SET value=excluded.value, "
+        "updated_at=excluded.updated_at",
+        (_SEEDED_KEY, str(_now()), _now()), write=True)
+    return out

@@ -258,7 +258,16 @@ def engine_enabled() -> bool:
     keep working with this returning False, which is what proves the
     subsystem is beside the product rather than under it.
     """
-    return (os.environ.get("AUTONOMOUS_ENGINE") or "1").strip() not in (
+    # DEFAULT OFF since 2026-09-30. It defaulted to ON, nobody had set
+    # it, and in one afternoon it wrote 201,405 checkpoints, 26,755
+    # events and 9,676 investigations -- into a store whose volume had
+    # already hit 100% once and taken every write down with it. It can
+    # send nothing: `alerts_open` is False, 0 of 70 patterns are
+    # ACTIVE, no alert reads a model. Work nobody can see, at a cost
+    # that took the product down.
+    #
+    # Set AUTONOMOUS_ENGINE=1 to bring it back deliberately.
+    return (os.environ.get("AUTONOMOUS_ENGINE") or "0").strip() not in (
         "0", "off", "false", "no")
 
 

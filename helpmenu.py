@@ -138,6 +138,12 @@ def _watch() -> list[str]:
         "<b>/unwatch</b> &lt;ca&gt; — stop early",
         "<b>/watchlist</b> — what is on watch; set alerts per token, or "
         "Unwatch all",
+        # In the WATCHING section rather than a section of its own: the
+        # radar is how a token gets onto the watchlist without anybody
+        # pasting it, so it belongs beside the command that shows the
+        # result rather than filed under a heading nobody opens.
+        "<b>/dexradar</b> — what the radar is scanning for and what it has "
+        "promoted to a watch (home room only)",
         "<b>/dormantlist</b> — the dormant wallets that bought, longest "
         "asleep first",
         "<b>/dailyreport</b> — the last 24h across every token this room "

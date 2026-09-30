@@ -374,7 +374,8 @@ def engine_enabled() -> bool:
     amounts of risk, and an operator must be able to stop the second without
     stopping the first.
     """
-    return (os.environ.get("AUTONOMOUS_PATTERNS") or "1").strip() not in (
+    # DEFAULT OFF, with the engine it mines. See `autonomous/contract.py`.
+    return (os.environ.get("AUTONOMOUS_PATTERNS") or "0").strip() not in (
         "0", "off", "false", "no")
 
 

@@ -17,6 +17,28 @@ import tempfile
 import time
 
 
+# THE SHADOW ENGINES ARE ON FOR THIS SUITE, AND OFF IN PRODUCTION.
+#
+# `AUTONOMOUS_ENGINE`, `AUTONOMOUS_PATTERNS` and `LEARNING` all defaulted to
+# ON, nobody had ever set them, and between two production /health reads
+# hours apart they wrote 267,232 learning outcomes, 201,405 checkpoints and
+# 76,874 features -- into the volume that hit 100% and took every write down
+# with it. They default to OFF now.
+#
+# Sixty-five tests here exercise those engines and were relying on the old
+# default to switch them on. Set at the top rather than in sixty-five
+# places, for the same reason `_tracked_mkdtemp` is patched once below:
+# sixty-five edits is sixty-five chances to miss one, and the next engine
+# test somebody writes is covered without them having to know.
+#
+# THE PRODUCTION DEFAULT IS STILL PINNED, by
+# `test_the_retired_subsystems_are_off_and_their_derived_data_goes`, which
+# clears these three explicitly and asserts each is off. Without that, this
+# block would be the suite quietly asserting a configuration nobody ships.
+for _engine_var in ("AUTONOMOUS_ENGINE", "AUTONOMOUS_PATTERNS", "LEARNING"):
+    os.environ.setdefault(_engine_var, "1")
+
+
 def _tracked_mkdtemp(_real=tempfile.mkdtemp, _made=[]):
     """`mkdtemp`, but the directory is removed when the run ends.
 
@@ -9038,6 +9060,417 @@ def test_a_preset_bounds_only_what_the_universe_can_answer():
           .count("engine.query"), 1)
 
 
+def test_the_home_room_is_routed_by_default_and_no_other_room_is():
+    """Reported as: 33 producers LIVE, 0 ever emitted, and nothing anywhere
+    saying why.
+
+    TWO GATES, not one. `OPS_ENABLED` stops every producer before it
+    dispatches -- and past it, `decide()` returns NOT_CONFIGURED because no
+    room has a routing rule, so switching ops on alone still delivers
+    nothing. Both had to be true, and neither was visible.
+
+    THE DEFAULT IS THE HOME ROOM ONLY. §7 wants delivery with no dashboard
+    opt-in; `services.md` says "nothing is sent to a room that did not
+    ask". Those reconcile exactly at the rooms named in TELEGRAM_CHAT_IDS,
+    which are the owner's own -- a room that redeemed an access code asked
+    for the bot, not for every alert it can produce, and still gets nothing
+    until somebody routes it.
+
+    AND ONCE. Seeding every boot would undo the operator: a family switched
+    off would come back on at the next deploy.
+    """
+    import importlib
+    import os
+    import tempfile
+    # try/finally rather than @_restores_ops_env: that decorator is defined
+    # thousands of lines below this test, so the name does not exist at def
+    # time. Left set, TELEGRAM_CHAT_IDS breaks unrelated tests much later.
+    _keep = {k: os.environ.get(k) for k in
+             ("TELEGRAM_CHAT_IDS", "TELEGRAM_ADMIN_IDS", "OPS_ENABLED")}
+    try:
+        _home_routing_body(importlib, os, tempfile)
+    finally:
+        for k, v in _keep.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        import config as _c
+        importlib.reload(_c)
+
+
+def _home_routing_body(importlib, os, tempfile):
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["TELEGRAM_CHAT_IDS"] = "-1009999000111"
+    os.environ["TELEGRAM_ADMIN_IDS"] = "4242"
+    os.environ["OPS_ENABLED"] = "1"
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from ops import contract as c, destinations as D, routing as R
+    for m in (c, D, R):
+        importlib.reload(m)
+    D.sync()
+
+    # Before: routed nowhere, and the refusal says so in words.
+    home = [d for d in D.all_rows(False) if d["provenance"] == c.FROM_ENV][0]
+    got = R.decide(c.WHALE_BUY, c.P1, home, R.routes_for(int(home["id"])))
+    check("an unrouted room refuses, and is not OFF",
+          got["state"], c.NOT_CONFIGURED)
+
+    seeded = R.ensure_home_defaults()
+    check("the first run seeds the home room", seeded["seeded"] > 0, True)
+    got = R.decide(c.WHALE_BUY, c.P1, home, R.routes_for(int(home["id"])))
+    check("and a whale buy now delivers there",
+          (got["state"], got["deliver"]), (c.IMMEDIATE, True))
+
+    # The operational families do NOT go to a trading room.
+    quiet = R.decide(c.INCIDENT, c.P0, home, R.routes_for(int(home["id"])))
+    check("but an incident does not", quiet["deliver"], False)
+    dm = [d for d in D.all_rows(False)
+          if d["provenance"] == c.FROM_ADMIN_DM][0]
+    got = R.decide(c.INCIDENT, c.P0, dm, R.routes_for(int(dm["id"])))
+    check("it goes to the admin DM instead", got["deliver"], True)
+
+    # A room that redeemed a code asked for the bot, not for the alerts.
+    e.execute(
+        "INSERT INTO notification_destinations(kind,address,name,provenance,"
+        "authorized,paused,health,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        (c.TELEGRAM_GROUP, "-100555", "Someone else", c.FROM_ACCESS, 1, 0,
+         c.DEST_UNKNOWN, 1, 1), write=True)
+    R.ensure_home_defaults(force=True)
+    other = [d for d in D.all_rows(False) if d["address"] == "-100555"][0]
+    got = R.decide(c.WHALE_BUY, c.P1, other, R.routes_for(int(other["id"])))
+    check("an access-code room is still routed nowhere",
+          got["state"], c.NOT_CONFIGURED)
+
+    # ONCE. An operator switching a family off must stay switched off.
+    R.set_route(int(home["id"]), c.WALLET, c.OFF, "the operator")
+    R.ensure_home_defaults()
+    got = R.decide(c.WHALE_BUY, c.P1, home, R.routes_for(int(home["id"])))
+    check("a default never overrides a decision somebody made",
+          got["mode"], c.OFF)
+
+    # ---- and the pipeline says where it stopped -----------------------
+    from ops import producers as P
+    importlib.reload(P)
+    check("with nothing seen, the diagnosis is upstream",
+          P.pipeline_health()["state"], "IDLE")
+    os.environ["OPS_ENABLED"] = "0"
+    importlib.reload(c)
+    importlib.reload(P)
+    got = P.pipeline_health()
+    check("and with ops off it names the gate, not the symptom",
+          (got["state"], "OPS_ENABLED" in got["why"]), ("BLOCKED", True))
+
+
+def test_the_retired_subsystems_are_off_and_their_derived_data_goes():
+    """Measured on production between two /health reads, hours apart:
+
+        trades                 141,015 -> 157,007   +15,992
+        alert_intel              1,383 ->   1,383        +0
+        learning_outcomes    2,834,104 -> 3,101,336  +267,232
+        autonomous_checkpoints 2,051,835 -> 2,253,240 +201,405
+
+    The product ingested and alerted on nothing; the shadow subsystems
+    wrote over half a million rows. Into a volume that had already hit
+    100% once and taken every write down with it.
+
+    ALL THREE DEFAULTED TO ON. Nobody set them. A deploy that never
+    mentioned them ran the lot, and none of it could send anything:
+    `alerts_open` False, 0 of 70 patterns ACTIVE, no alert reads a model.
+
+    WHAT IS DELETED IS DERIVED, and the distinction is the whole test.
+    Snapshots, measurements and recomputable features go; wallet profiles,
+    clusters, relationships, patterns, trades and alerts stay. §20: do not
+    delete valuable intelligence merely because it came from a retired
+    subsystem.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    keep = {k: os.environ.get(k) for k in
+            ("AUTONOMOUS_ENGINE", "AUTONOMOUS_PATTERNS", "LEARNING")}
+    try:
+        for k in keep:
+            os.environ.pop(k, None)
+        from autonomous import contract as A
+        from autonomous.patterns import contract as PA
+        from learning import contract as L
+        for m in (A, PA, L):
+            importlib.reload(m)
+        check("the engine is off unless asked for", A.engine_enabled(), False)
+        check("so is pattern mining", PA.engine_enabled(), False)
+        check("and so is learning", L.enabled(), False)
+        os.environ["AUTONOMOUS_ENGINE"] = "1"
+        importlib.reload(A)
+        check("and each still switches back on", A.engine_enabled(), True)
+    finally:
+        for k, v in keep.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        from autonomous import contract as A
+        from autonomous.patterns import contract as PA
+        from learning import contract as L
+        for m in (A, PA, L):
+            importlib.reload(m)
+
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate, retention as R
+    for m in (migrate, R):
+        importlib.reload(m)
+    migrate.migrate()
+    now = int(time.time())
+
+    def seed(table, n):
+        # A COMPOSITE primary key is NOT NULL as well; only a lone `id` is
+        # the rowid alias that fills itself in.
+        cols = [r for r in e.query(f"PRAGMA table_info({table})")
+                if (r["notnull"] or r["pk"]) and r["name"] != "id"]
+        names = [c["name"] for c in cols]
+        for i in range(n):
+            vals = []
+            for c in cols:
+                t = (c["type"] or "").upper()
+                if "INT" in t:
+                    vals.append(now if c["name"].endswith(("_at", "ts"))
+                                else i)
+                elif "REAL" in t or "NUM" in t:
+                    vals.append(1.0)
+                else:
+                    vals.append("k%d" % i)
+            e.execute(f"INSERT INTO {table}({','.join(names)}) VALUES("
+                      f"{','.join('?' for _ in names)})", tuple(vals),
+                      write=True)
+
+    for t in R.RETIRED_TABLES:
+        seed(t, 120)
+    KEPT = ("wallet_profiles", "wallet_clusters", "trades", "patterns",
+            "pattern_observations", "alerts")
+    for t in KEPT:
+        seed(t, 3)
+
+    def counts(ts):
+        return {t: e.scalar(f"SELECT COUNT(*) AS n FROM {t}", default=0)
+                for t in ts}
+    before = counts(KEPT)
+    check("the derived tables have rows to lose",
+          all(v for v in counts(R.RETIRED_TABLES).values()), True)
+
+    got = R.retire_shadow_data()
+    check("the pass reports what it removed",
+          sorted(got["deleted"]), sorted(R.RETIRED_TABLES))
+    check("and nothing refused", got.get("errors"), None)
+    check("every derived table is empty",
+          [t for t, n in counts(R.RETIRED_TABLES).items() if n], [])
+    # THE HALF THAT MATTERS.
+    check("and every piece of intelligence is untouched", counts(KEPT), before)
+    check("a second pass costs nothing", R.retire_shadow_data()["deleted"], {})
+    check("the reclaim pass carries it", "shadow_data" in R.run_all(), True)
+    # PORTABLE. `rowid` is SQLite-only; Postgres has `ctid`, and this
+    # store is Postgres-portable whatever production runs today.
+    import inspect as _i
+    src = _i.getsource(R.retire_shadow_data)
+    check("the batched delete works on both backends",
+          ("ctid" in src, "engine.backend()" in src), (True, True))
+
+
+def test_a_candidate_is_escalated_only_on_evidence_and_the_reason_is_kept():
+    """The funnel had no middle. `escalate` was written, correct, and
+    called by NOTHING outside a test -- so every candidate a preset found
+    sat in SEEN until `drop_stale` aged it out three days later. The radar
+    found tokens and then forgot all of them, which from outside is
+    indistinguishable from a radar that found nothing.
+
+    EVERY SIGNAL IS A ROW WE ALREADY HOLD. A second stage that spent a
+    provider call per candidate would undo the thing the free first stage
+    exists for, so the evidence is a tracked wallet's own trades and the
+    deployment feed we re-read anyway -- one batched query each.
+
+    AND THE STRONGEST REASON WINS. A tracked wallet buying is evidence
+    about the token; liquidity moving is evidence about the market. The
+    first that fits is recorded, so the watch carries the better claim
+    rather than whichever check ran last.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate, universe as U
+    for m in (migrate, U):
+        importlib.reload(m)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+
+    now = int(time.time())
+    old = now - 7200
+
+    def cand(tok, liq, src=R.SWEEP):
+        e.execute(
+            "INSERT INTO radar_candidates(preset_id,chain,token,seen_at,"
+            "liquidity,state,source,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            (1, "solana", tok, old, liq, R.SEEN, src, now), write=True)
+        e.execute(
+            "INSERT INTO deployments(chain,token,detected_at,source,liq_usd) "
+            "VALUES(?,?,?,?,?)", ("solana", tok, old, "pump", liq),
+            write=True)
+
+    A, B, C, D, E_ = ("So" + ch * 42 for ch in "abcde")
+    for tok in (A, B, C, E_):
+        cand(tok, 10_000.0)
+    cand(D, 10_000.0, R.MANUAL)
+
+    W = "W" + "z" * 42
+    U.upsert_wallet("solana", W, name="tracked")
+    U.set_wallet_status("solana", W, U.TRACKING, why="test")
+    e.execute("INSERT INTO trades(chain,tx_hash,wallet,token,side,ts) "
+              "VALUES(?,?,?,?,?,?)",
+              ("solana", "0x1", W, A, "buy", now), write=True)
+    e.execute("UPDATE deployments SET liq_usd=? WHERE token=?",
+              (30_000.0, B), write=True)
+    # A wallet we do NOT track buying is not evidence about anything.
+    e.execute("INSERT INTO trades(chain,tx_hash,wallet,token,side,ts) "
+              "VALUES(?,?,?,?,?,?)",
+              ("solana", "0x2", "S" + "q" * 42, E_, "buy", now), write=True)
+
+    got = R.evaluate_candidates(now=now)
+    check("it looked at every open candidate", got["looked"], 5)
+    check("and escalated only what it could justify", got["escalated"], 3)
+
+    def state(tok):
+        return e.one("SELECT state, escalate_why FROM radar_candidates "
+                     "WHERE token=?", (tok,))
+
+    check("a tracked wallet buying is enough",
+          (state(A)["state"], state(A)["escalate_why"]),
+          (R.ESCALATED, "a tracked wallet bought it"))
+    check("so is the market moving",
+          state(B)["state"] == R.ESCALATED
+          and "liquidity grew" in state(B)["escalate_why"], True)
+    check("a token nothing happened to stays where it was",
+          state(C)["state"], R.SEEN)
+    check("a wallet we do not track is not evidence", state(E_)["state"],
+          R.SEEN)
+    check("and one somebody chose escalates on its own",
+          (state(D)["state"], state(D)["escalate_why"]),
+          (R.ESCALATED, "chosen by hand"))
+
+    # THE POINT OF ALL OF IT: a real watch, carrying why.
+    w = U.get_watch("solana", A)
+    check("escalation opens a real token watch", bool(w), True)
+    check("with radar named as the reason", w["reason"], U.RADAR_DISCOVERY)
+    check("and nothing was opened for the unjustified one",
+          U.get_watch("solana", C), None)
+
+    # Fresh candidates must not escalate on market movement alone: a token
+    # that spikes and dies inside the hour is what the age bounds refused.
+    F = "So" + "f" * 42
+    e.execute(
+        "INSERT INTO radar_candidates(preset_id,chain,token,seen_at,"
+        "liquidity,state,source,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+        (1, "solana", F, now, 1_000.0, R.SEEN, R.SWEEP, now), write=True)
+    e.execute("INSERT INTO deployments(chain,token,detected_at,source,liq_usd)"
+              " VALUES(?,?,?,?,?)", ("solana", F, now, "pump", 99_000.0),
+              write=True)
+    R.evaluate_candidates(now=now)
+    check("a candidate seen seconds ago waits for the settle window",
+          state(F)["state"], R.SEEN)
+
+    # And the pass runs it, before the drop -- or a candidate that earned
+    # its watch this pass would be aged out by the same pass.
+    check("run_once reports escalations", "escalated" in R.run_once(), True)
+
+
+def test_dexradar_answers_in_the_home_room_and_nowhere_else():
+    """§5: /dexradar, in /help, available by default, home-group only.
+
+    HOME ROOMS ONLY because the radar is the product's own scanning state
+    rather than a per-chat feature. A room that redeemed an access code was
+    given the BOT; showing it what the operator is hunting for is a
+    different thing from answering a /scan for them.
+
+    `config.CHAT_IDS` is the SAME list `ops/destinations.py` treats as home
+    (FROM_ENV), so the command and the notification layer cannot drift into
+    disagreeing about which room is the home one.
+    """
+    import io as _io
+    from audit import render
+
+    src = _io.open("commands.py", encoding="utf-8").read()
+    check("the command is known to the router",
+          '"dexradar"' in src.split("KNOWN = ", 1)[1][:600], True)
+    branch = src.split('elif cmd in ("dexradar", "radar"):', 1)
+    check("and it is routed", len(branch), 2)
+    body = branch[1][:900]
+    check("it checks the home room", "config.CHAT_IDS" in body, True)
+    check("and refuses elsewhere rather than answering",
+          "_dexradar_elsewhere" in body, True)
+
+    helptext = _io.open("helpmenu.py", encoding="utf-8").read()
+    check("/help names it", "/dexradar" in helptext, True)
+    check("and says where it works", "home room only" in helptext, True)
+
+    # The card is PURE: `audit/` imports nothing from `services/`, so every
+    # number arrives as an argument. A card that could reach the radar
+    # would break the rule that lets the watcher run with services deleted.
+    rsrc = _io.open("audit/render.py", encoding="utf-8").read()
+    fn = rsrc.split("def dexradar(", 1)[1].split(chr(10) + "def ", 1)[0]
+    for bad in ("from services", "import services", "from data"):
+        check("the card does not reach for %r" % bad, bad in fn, False)
+
+    card = render.dexradar({
+        "chains": [{"chain": "solana", "enabled": True},
+                   {"chain": "bnb", "enabled": False}],
+        "presets": [{"enabled": 1}, {"enabled": 0}],
+        "seen": 12, "escalated": 2, "last_seen": 200,
+        "recent": [{"symbol": "PILL",
+                    "escalate_why": "2 tracked wallets bought it"}]})
+    check("it says what is on", "1 of 2 filters on" in card, True)
+    check("and which chain is off", "off: bnb" in card, True)
+    check("it reports the funnel", "Promoted to a watch" in card, True)
+    check("and why something was promoted",
+          "2 tracked wallets bought it" in card, True)
+    # A FLOOR, NOT A TOTAL: it read 200 launches, not the chain.
+    check("the sweep count is said as what was read",
+          "the last sweep read 200 launches" in card, True)
+
+    # An empty funnel must not read as a broken one.
+    empty = render.dexradar({"chains": [{"chain": "solana", "enabled": True}],
+                             "presets": [{"enabled": 1}], "seen": 0,
+                             "escalated": 0})
+    check("nothing found is explained, not left blank",
+          "Nothing has earned a watch yet" in empty, True)
+    check("and it never claims a result it does not have",
+          "Latest" in empty, False)
+
+    barren = render.dexradar({
+        "chains": [], "presets": [{"enabled": 1}], "seen": 0, "escalated": 0,
+        "unfireable": [{"preset": "Holder gated", "why": "no holders"}]})
+    check("an unfireable filter is called out",
+          "cannot match" in barren and "Holder gated" in barren, True)
+
+    check("the refusal explains itself",
+          "runs in the home room" in render.dexradar_elsewhere(), True)
+
+
 def test_import_says_exactly_what_it_refused():
     """Section 5. An import of four hundred wallets is fed from a paste
     box, so malformed lines are the NORMAL case, not the exception.
@@ -13003,6 +13436,12 @@ def _auto_store(name: str):
     import tempfile
     import time
     from data import store as ds
+    # THE ENGINE IS OFF BY DEFAULT since 2026-09-30 -- it wrote half a
+    # million rows in an afternoon into a volume that had already hit
+    # 100% once. A test ABOUT the engine has to say it wants the
+    # engine on; relying on a default is how a test ends up asserting
+    # a configuration rather than a behaviour.
+    os.environ["AUTONOMOUS_ENGINE"] = "1"
     ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
     now = int(time.time())
     return now, {
@@ -13041,6 +13480,13 @@ def _patterns_store(name: str):
     import tempfile
     import time
     from data import store as ds
+    # THE ENGINE IS OFF BY DEFAULT since 2026-09-30 -- it wrote half a
+    # million rows in an afternoon into a volume that had already hit
+    # 100% once. A test ABOUT the engine has to say it wants the
+    # engine on; relying on a default is how a test ends up asserting
+    # a configuration rather than a behaviour.
+    os.environ["AUTONOMOUS_ENGINE"] = "1"
+    os.environ["AUTONOMOUS_PATTERNS"] = "1"
     ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
     now = int(time.time())
     here = os.path.dirname(os.path.abspath(__file__))
@@ -13441,7 +13887,7 @@ def test_observed_and_filtered_and_alerted_are_three_different_things():
 
     now = _foundation_store("fnd_universe")
     saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     try:
         for i in range(9):
             deploy_store.record_deployment(
@@ -13511,7 +13957,7 @@ def test_a_looked_at_investigation_can_still_age_out_of_the_queue():
 
     now = _foundation_store("fnd_backlog")
     saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     try:
         import asyncio
         for i in range(6):
@@ -13586,7 +14032,7 @@ def test_a_backlog_cannot_block_the_best_new_candidate():
     now = _foundation_store("fnd_starve")
     saved = os.environ.get("AUTONOMOUS_ENGINE")
     saved_ceiling = auto.QUEUE_CEILING
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     try:
         for i in range(30):
             deploy_store.record_deployment(
@@ -14070,7 +14516,7 @@ def test_the_pattern_worker_picks_up_where_it_stopped():
 
     now = _patterns_store("pat_restart")
     saved = os.environ.get("AUTONOMOUS_PATTERNS")
-    os.environ.pop("AUTONOMOUS_PATTERNS", None)
+    os.environ["AUTONOMOUS_PATTERNS"] = "1"  # OFF by default since .253
     try:
         ran = []
         for _ in range(len(worker.CADENCE)):
@@ -14139,7 +14585,7 @@ def test_the_engine_stops_promoting_when_it_is_already_behind():
 
     saved = os.environ.get("AUTONOMOUS_ENGINE")
     saved_ceiling = auto.QUEUE_CEILING
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     auto.QUEUE_CEILING = 12
     try:
         now, A = _auto_store("auto_backpressure")
@@ -14232,7 +14678,7 @@ def test_a_refused_event_write_never_advances_a_cursor():
     from autonomous import events as ae, runners, watchers
 
     saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     real = ae.record_many
     try:
         now, A = _auto_store("auto_refused")
@@ -14288,7 +14734,7 @@ def test_a_wallet_of_nulls_is_unknown_and_not_an_ordinary_wallet():
     from data import engine as dbe
 
     saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     try:
         now, A = _auto_store("auto_nulls")
         # A row that exists and holds nothing.
@@ -14425,7 +14871,7 @@ def test_an_autonomous_finding_reaches_telegram_through_the_real_path():
 
     saved_engine = os.environ.get("AUTONOMOUS_ENGINE")
     saved_alerts = os.environ.get("AUTONOMOUS_ALERTS")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     os.environ["AUTONOMOUS_ALERTS"] = "1"
     now, _A = _auto_store("auto_e2e")
     token = "T0kenA1ert" + "m" * 34
@@ -14576,7 +15022,7 @@ def test_every_registered_watcher_has_a_runner_behind_it():
     from autonomous import contract as c, engine as auto, watchers
 
     saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     try:
         _auto_store("auto_registry")
         # A row exactly as phase 1 left it on the live store, so the retirement
@@ -14633,7 +15079,7 @@ def test_every_watcher_turns_its_stored_facts_into_canonical_events():
     from autonomous import engine as auto, watchers
 
     saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     try:
         now, A = _auto_store("auto_domains")
 
@@ -14750,7 +15196,7 @@ def test_a_watcher_resumes_where_it_stopped_after_a_restart():
     from data import engine as dbe
 
     saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     try:
         now, A = _auto_store("auto_cursor")
         _auto_wallet("solana", A["whale"], first=now - 400 * 86400,
@@ -14860,7 +15306,7 @@ def test_an_exchange_funding_a_wallet_is_not_a_relationship():
     from data import engine as dbe
 
     saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     try:
         now, A = _auto_store("auto_funding")
         binance = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
@@ -14931,7 +15377,7 @@ def test_a_wallet_is_compared_against_its_own_rhythm_not_a_global_cutoff():
     from data import engine as dbe
 
     saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     try:
         now, A = _auto_store("auto_behaviour")
         small = "Sma11Rhythm" + "a" * 33
@@ -15039,7 +15485,7 @@ def test_a_burst_of_events_stays_inside_one_bounded_pass():
     from autonomous import engine as auto, watchers
 
     saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     try:
         now, A = _auto_store("auto_burst")
         for i in range(120):
@@ -15117,7 +15563,7 @@ def test_a_watcher_with_nothing_feeding_it_says_so_out_loud():
     from autonomous import contract as c, engine as auto, watchers
 
     saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     runner = auto.RUNNERS.pop(c.FUNDING_W, None)
     try:
         _auto_store("auto_norunner")
@@ -15274,7 +15720,7 @@ def test_the_engine_observes_investigates_and_follows_up_on_its_own():
     from autonomous import engine as auto, watchers
 
     saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     try:
         ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "auto_loop.db"))
         check("the system watchers seed themselves", watchers.seed_defaults() > 0,
@@ -15354,7 +15800,7 @@ def test_a_failed_look_backs_off_instead_of_spinning():
     from autonomous import engine as auto, watchers
 
     saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
     orig = auto._evidence
     try:
         ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "auto_spin.db"))
@@ -15530,7 +15976,16 @@ def test_the_autonomous_vocabulary_has_one_spelling():
     saved = os.environ.get("AUTONOMOUS_ENGINE")
     try:
         os.environ.pop("AUTONOMOUS_ENGINE", None)
-        check("the engine runs by default", c.engine_enabled(), True)
+        # IT USED TO RUN BY DEFAULT, and that is what this asserted. The
+        # default cost 201,405 checkpoints and 26,755 events in a single
+        # afternoon, written into the volume that had already hit 100% and
+        # taken every write with it -- while `alerts_open` was False and
+        # nothing it concluded could reach anybody. It is opt-in now.
+        check("the engine does NOT run unless it is asked for",
+              c.engine_enabled(), False)
+        for on in ("1", "on", "true", "yes"):
+            os.environ["AUTONOMOUS_ENGINE"] = on
+            check(f"and runs for {on!r}", c.engine_enabled(), True)
         for off in ("0", "off", "false", "no"):
             os.environ["AUTONOMOUS_ENGINE"] = off
             check(f"and is off for {off!r}", c.engine_enabled(), False)
@@ -36973,6 +37428,12 @@ def _learning_store(name: str):
     import tempfile
     import time
     from data import store as ds
+    # THE ENGINE IS OFF BY DEFAULT since 2026-09-30 -- it wrote half a
+    # million rows in an afternoon into a volume that had already hit
+    # 100% once. A test ABOUT the engine has to say it wants the
+    # engine on; relying on a default is how a test ends up asserting
+    # a configuration rather than a behaviour.
+    os.environ["LEARNING"] = "1"
     ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
     return int(time.time())
 

@@ -9,7 +9,8 @@ objective (`RAYTRACK_PRODUCT_OBJECTIVE_VERSION`, on /health). A WALLET-FIRST
 alpha engine: track useful wallets, auto-watch the tokens they buy, measure
 outcomes, excavate winners' early buyers, promote the wallets that repeat.
 Chain-wide scanning, a second AI brain and KPI walls are what it is NOT. Also
-**`docs/RAYTRACK_2_STATUS.md`** (built / queued / blocked) before 2.0 work.
+**`docs/RAYTRACK_3_STATUS.md`** (built / limited / blocked / not started)
+before product work; `RADAR_FIELDS.md` before radar filters.
 
 ## Working in this repo (the permanent default; prompts need not repeat it)
 

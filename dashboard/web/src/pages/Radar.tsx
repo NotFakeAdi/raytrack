@@ -39,6 +39,7 @@ interface Row {
   dex: string | null;
   dev_sold: boolean | null;
   passed: boolean;
+  matched: string[];
   why: string;
   state: string | null;
 }
@@ -54,6 +55,8 @@ interface Scan {
   rejected: number;
   why: Record<string, number>;
   rows: Row[];
+  filters: string[];
+  unfiltered: boolean;
   presets: Preset[];
   chains: ChainRow[];
   bounds: Record<string, number | string>;
@@ -87,7 +90,11 @@ export default function Radar() {
 
   const q = new URLSearchParams({ limit: "200" });
   if (chain) q.set("chain", chain);
-  if (preset) q.set("preset_id", preset);
+  // "" means every enabled filter. "raw" is the unjudged feed, which
+  // is a real question and a terrible default for a panel headed
+  // QUALIFYING TOKENS.
+  if (preset === "raw") q.set("unfiltered", "1");
+  else if (preset) q.set("preset_id", preset);
   const live = useLive<Scan>(`/product/radar/scan?${q}`, { interval: 90 });
 
   const d = live.data;
@@ -111,8 +118,13 @@ export default function Radar() {
           page about tokens; a count is context, not the subject. */}
       <p className="muted">
         {d
-          ? <>Judged <b>{num(d.considered)}</b> launches ·{" "}
-              <b>{num(d.qualified)}</b> met your conditions ·{" "}
+          ? <>Judged <b>{num(d.considered)}</b> launches against{" "}
+              <b>{d.unfiltered ? "nothing"
+                : d.filters?.length
+                  ? `${d.filters.length} filter${
+                      d.filters.length === 1 ? "" : "s"}`
+                  : "one filter"}</b> ·{" "}
+              <b>{num(d.qualified)}</b> qualified ·{" "}
               {num(d.rejected)} did not. Reads what RayTrack already
               collected — no provider calls.</>
           : <>Reads the launches RayTrack already collected — no provider
@@ -135,10 +147,11 @@ export default function Radar() {
         <label className="scan-field">
           <span>Conditions</span>
           <select value={preset} onChange={(e) => setPreset(e.target.value)}>
-            <option value="">no filter — everything</option>
+            <option value="">every filter I have on</option>
             {presets.map((p) => (
               <option key={p.id} value={String(p.id)}>{p.name}</option>
             ))}
+            <option value="raw">— the raw feed, unjudged —</option>
           </select>
         </label>
         <label className="scan-toggle">
@@ -198,8 +211,19 @@ export default function Radar() {
                 r.dex ?? <span className="muted">—</span>,
                 <State row={r} />,
                 r.passed
-                  ? <span className="ok small">✓ meets every condition</span>
-                  : <span className="muted small">✕ {r.why}</span>,
+                  ? <span className="ok small">
+                      {/* WHICH filter, named. "meets every condition"
+                          against no conditions read as an endorsement
+                          of a minute-old pool holding $900. */}
+                      ✓ {r.matched?.length
+                        ? r.matched.slice(0, 2).join(", ")
+                          + (r.matched.length > 2
+                            ? ` +${r.matched.length - 2}` : "")
+                        : "no conditions set"}
+                    </span>
+                  : <span className="muted small" title={r.why}>
+                      ✕ {r.why}
+                    </span>,
               ])}
             />
           )}

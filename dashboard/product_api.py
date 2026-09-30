@@ -161,6 +161,7 @@ def radar(state: str = "SEEN", limit: int = 100, source: str | None = None,
 @router.get("/radar/scan")
 def radar_scan(chain: str | None = None, preset_id: int | None = None,
                limit: int = 200, since_hours: int = 48,
+               unfiltered: int = 0,
                min_mc: float | None = None, max_mc: float | None = None,
                min_liquidity: float | None = None,
                max_liquidity: float | None = None,
@@ -200,8 +201,16 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
                      ("dev_sold", dev_sold), ("dex", dex)):
             if v is not None:
                 bounds[k] = v
+    # NO PRESET AND NO BOUNDS means "judge it against everything I have
+    # switched on", not "show me the raw feed". The unfiltered view is
+    # still reachable with `unfiltered=1`, because seeing what the universe
+    # actually looks like is a real question -- it just is not the default
+    # on a panel headed QUALIFYING TOKENS.
+    against = None
+    if not preset_id and not bounds and not unfiltered:
+        against = R.presets(enabled_only=True)
     got = R.evaluate_universe(bounds, chain=chain, limit=min(int(limit), 500),
-                              since_hours=int(since_hours))
+                              since_hours=int(since_hours), against=against)
     return {"ok": True, "chain": chain, "bounds": bounds,
             "groups": R.FILTER_GROUPS, "chains": R.chains(),
             "presets": R.presets(enabled_only=False), **got}

@@ -858,34 +858,66 @@ def evaluate_candidates(limit: int = 200, now: int | None = None) -> dict:
 # something nobody has saved yet without writing anything.
 
 def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
-                      limit: int = PER_PASS,
-                      since_hours: int = 48) -> dict:
-    """Judge the whole universe against one set of bounds. Spends nothing.
+                      limit: int = PER_PASS, since_hours: int = 48,
+                      against: list | None = None) -> dict:
+    """Judge the whole universe. Spends nothing.
+
+    TWO MODES, and the default is the useful one:
+
+    * `against` -- a list of presets. A token QUALIFIES if it matches ANY
+      of them, and the row says WHICH. This is what "qualifying tokens"
+      should have meant all along: the screen showed the raw feed with
+      "meets every condition" against no conditions at all, which reads as
+      an endorsement of a minute-old pool holding $900.
+    * `bounds` -- one ad-hoc set, for looking at a single filter.
+
+    With neither, every row passes, and the caller is told so rather than
+    being handed a list that looks judged.
 
     Returns every token considered with its verdict and, when it failed,
-    the ONE bound that stopped it -- not a list of everything it is not.
-    §3E: "Users need to understand why did RayTrack flag this", and the
-    answer to the opposite question has to be equally short.
+    the reason from EACH filter it was tried against -- §3E wants "why did
+    RayTrack flag this" answerable, and "why did it not" equally so.
     """
-    preset = dict(bounds or {})
-    if chain:
-        preset["chain"] = chain
     rows = from_deployments(since_hours=since_hours, limit=int(limit),
                             chain=chain)
+    sets = []
+    if against:
+        for p in against:
+            q = dict(p)
+            if chain:
+                q["chain"] = chain
+            sets.append((p.get("name") or "filter", q))
+    else:
+        q = dict(bounds or {})
+        if chain:
+            q["chain"] = chain
+        sets.append((None, q))
+    unfiltered = not against and not (bounds or {})
+
     out: dict = {"considered": 0, "qualified": 0, "rejected": 0,
-                 "why": {}, "rows": []}
+                 "why": {}, "rows": [], "filters": [n for n, _ in sets if n],
+                 "unfiltered": unfiltered}
     for r in rows:
         out["considered"] += 1
-        ok, why = passes(preset, r)
+        matched, reasons = [], []
+        for name, q in sets:
+            ok, why = passes(q, r)
+            if ok:
+                matched.append(name or "matched")
+            else:
+                reasons.append(f"{name}: {why}" if name else why)
+        ok = bool(matched)
         if ok:
             out["qualified"] += 1
         else:
             out["rejected"] += 1
-            out["why"][why] = out["why"].get(why, 0) + 1
-        # WHAT IT IS ALREADY, so the screen can tell "qualified" from
-        # "qualified and we are on it". Free: one indexed read per row on a
-        # table we own, and the alternative is a page that offers to watch
-        # something it is already watching.
+            # ONCE PER TOKEN PER REASON. Nine presets all refusing one
+            # pool for thin liquidity is one fact about the feed, not
+            # nine -- keying the dict alone still incremented nine times,
+            # so the summary read "thin liquidity 9" about ONE token and
+            # a panel of twenty launches reported hundreds of failures.
+            for key in {why.split(": ", 1)[-1] for why in reasons}:
+                out["why"][key] = out["why"].get(key, 0) + 1
         state = None
         if U.get_watch(r["chain"], r["token"]):
             state = "watching"
@@ -895,9 +927,23 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
                 "ORDER BY id DESC LIMIT 1", (r["chain"], r["token"]))
             if cand:
                 state = str(cand["state"]).lower()
-        out["rows"].append({**r, "passed": ok, "why": why, "state": state})
-    # Qualified first, then the near misses: a screen sorted by age puts the
-    # answer wherever it happens to fall.
+        # THE ROW SAYS WHAT IS WRONG WITH THE TOKEN, not what is wrong
+        # with it nine times. Prefixing each reason with its preset made
+        # the cell "Microcap: thin liquidity; Dev is out: thin liquidity;
+        # Fresh: thin liquidity" -- one fact, three times, truncated
+        # before the second fact ever appeared. Deduped in order, so a
+        # token stopped by two different things still says both.
+        seen, plain = set(), []
+        for why in reasons:
+            bare = why.split(": ", 1)[-1]
+            if bare in seen:
+                continue
+            seen.add(bare)
+            plain.append(bare)
+        out["rows"].append({**r, "passed": ok, "matched": matched,
+                            "why": ("; ".join(plain[:3]) if plain
+                                    else "matched"),
+                            "state": state})
     out["rows"].sort(key=lambda x: (not x["passed"], x.get("age_sec") or 0))
     return out
 

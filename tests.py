@@ -9714,6 +9714,105 @@ def test_the_radar_scanner_judges_the_universe_and_says_why():
         check(f"the filter actually reads {k}", k in src, True)
 
 
+def test_the_radar_panel_judges_against_the_presets_by_default():
+    """Reported: "can you make sure token come in this section if it
+    follows the presets."
+
+    It did not, and the failure was the reverse of what it sounds like:
+    QUALIFYING TOKENS with no preset chosen sent NO bounds, `passes({})`
+    is vacuously true, and so every launch of the last 48 hours arrived
+    stamped "meets every condition" -- a $3.4K pool with $2.7K of
+    liquidity sitting under the same heading as a real candidate. Nine
+    presets were switched on and not one of them was being asked.
+
+    Empty conditions mean EVERY SWITCHED-ON PRESET, and a token qualifies
+    if it matches ANY of them -- presets are alternatives (Microcap OR
+    Dev is out), never a set of conditions to satisfy at once. The raw
+    feed is still reachable, deliberately, but it has to be asked for.
+
+    AND THE ROW SAYS WHICH ONE. "Meets every condition" against no
+    conditions is a claim the data does not support; the name of the
+    preset that took it is a fact.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate, universe as U
+    for m in (migrate, U):
+        importlib.reload(m)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+
+    now = int(time.time())
+    # TIGHT is inside a microcap preset; HUGE is outside every one of
+    # them, and under the old behaviour both were "qualifying".
+    for i, (sym, fdv, liq) in enumerate((("TIGHT", 60_000.0, 40_000.0),
+                                         ("HUGE", 90_000_000.0, 12.0))):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", "P%d" % i + "y" * 38, sym, now - 3600, now - 3600,
+             "pump", fdv, liq, 1), write=True)
+
+    # The same call the bot makes at boot (`app.py`), so the test is
+    # judging the state production is actually in.
+    R.ensure_defaults()
+    on = R.presets(enabled_only=True)
+    check("the radar ships with presets switched on", bool(on), True)
+
+    got = R.evaluate_universe({}, against=on)
+    by = {r["symbol"]: r for r in got["rows"]}
+    check("a token no preset wants does not qualify",
+          by["HUGE"]["passed"], False)
+    check("and it is counted as rejected", got["rejected"], 1)
+    check("a token a preset wants qualifies", by["TIGHT"]["passed"], True)
+    # ANY, not ALL. Nine presets and a token has to match one.
+    check("and the row names the preset that took it",
+          bool(by["TIGHT"]["matched"]), True)
+    check("which is a preset that is actually switched on",
+          set(by["TIGHT"]["matched"]) <= {p["name"] for p in on}, True)
+
+    # ONE FACT PER TOKEN PER REASON. Nine presets refusing one pool for
+    # thin liquidity is one thing wrong with the pool, not nine, and the
+    # summary under the table is unreadable if it says otherwise.
+    check("no reason is counted more often than there are rejections",
+          max(got["why"].values()) <= got["rejected"], True)
+
+    # THE ROUTE, not just the helper: the default lives in the route, and
+    # a helper that can do it while the panel still sends nothing is the
+    # bug that was reported.
+    from dashboard import product_api as PA
+    before = os.environ.get("ADMIN_API_TOKEN")
+    os.environ["ADMIN_API_TOKEN"] = "radarpresettok"
+    try:
+        out = PA.radar_scan(authorization="Bearer radarpresettok")
+        check("the panel applies the presets with nothing selected",
+              out["qualified"], 1)
+        check("and says how many filters it applied",
+              len(out["filters"]), len(on))
+        check("and does not claim to be unfiltered",
+              out["unfiltered"], False)
+        # Asked for explicitly, the raw feed is still there -- the point
+        # was the default, not the capability.
+        raw = PA.radar_scan(authorization="Bearer radarpresettok",
+                            unfiltered=1)
+        check("the unjudged feed is still reachable on request",
+              [raw["qualified"], raw["unfiltered"]], [2, True])
+    finally:
+        if before is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = before
+
+
 def test_track_this_token_actually_tracks_the_token():
     """Reported with two screenshots: "It keeps on looping between images I
     sent. It doesn't actually start the tracking for a token."

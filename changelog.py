@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.259",
+        "headline": "Qualifying tokens actually qualify",
+        "fixed": [
+            "<b>The radar's QUALIFYING TOKENS list was showing everything.</b> "
+            "With no filter picked it judged each launch against no "
+            "conditions at all — which nothing can fail — so a "
+            "$3.4K pool with $2.7K of liquidity arrived stamped “meets "
+            "every condition” beside a real candidate. Nine presets "
+            "were switched on and not one of them was being asked. The list "
+            "now judges every launch against every preset you have switched "
+            "on, and a token qualifies if it matches any one of them.",
+            "<b>Each row says which preset took it</b> — by name, "
+            "instead of “meets every condition” — and a "
+            "token that did not qualify says what was wrong with it rather "
+            "than repeating the same complaint once per preset.",
+            "<b>The raw, unjudged feed is still there</b> at the foot of the "
+            "conditions menu, for when the question really is what the "
+            "universe looks like. It is just no longer the default on a "
+            "panel headed QUALIFYING TOKENS.",
+        ],
+    },
+    {
         "version": "2026.09.25.258",
         "headline": "The dashboard loads after a deploy",
         "fixed": [

@@ -1743,6 +1743,44 @@ def intel_token_export(chain: str, token: str, fmt: str = Query("txt"),
         "Content-Disposition": f'attachment; filename="{filename}"'})
 
 
+@router.get("/intel/top-wallets/export")
+def top_wallets_export(fmt: str = Query("xlsx"), chain: str | None = None,
+                       period: str = "30d", min_sample: int = 3,
+                       order_by: str = "total_pnl_usd",
+                       order_dir: str = "desc",
+                       measured_only: int = 1,
+                       limit: int = Query(5000, le=5000),
+                       authorization: str | None = Header(default=None)):
+    """§11. The same reader the page uses, so the file IS the page."""
+    _auth(authorization)
+    out = wallet_export.render("top", fmt, wallet_export.gather_top(
+        chain=chain, period=period, limit=limit, min_sample=min_sample,
+        order_by=order_by, order_dir=order_dir,
+        measured_only=bool(measured_only)))
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/intel/candidates/export")
+def candidates_export(fmt: str = Query("xlsx"), tab: str | None = None,
+                      chain: str | None = None,
+                      limit: int = Query(5000, le=5000),
+                      authorization: str | None = Header(default=None)):
+    """§11. Candidates with the evidence each was surfaced on."""
+    _auth(authorization)
+    out = wallet_export.render("candidates", fmt,
+                               wallet_export.gather_candidates(
+                                   tab=tab, chain=chain, limit=limit))
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 @router.get("/intel/export")
 def intel_export(fmt: str = Query("txt"), chain: str | None = None,
                  status: str | None = None, source: str | None = None,

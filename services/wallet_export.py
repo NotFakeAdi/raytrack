@@ -1101,6 +1101,76 @@ def wallet_one_xlsx(bundle: dict) -> bytes:
                  WALLET_COLUMNS, "Wallet")
 
 
+# ------------------------------------------- the tabs that had none ----
+#
+# §11: "Every major Wallet category/tab must support Download / Export."
+# Five had none at all -- Top Wallets, Watchers, Compare, Behaviour and
+# Candidates -- so the menu on those pages was not "an export that only
+# gives the visible rows", it was no export.
+#
+# EACH READS THE SAME FUNCTION ITS PAGE READS. That is the whole rule
+# here: if the screen says 42 match, the file has those 42, because both
+# ends call one reader rather than one of them re-filtering in Python.
+
+TOP_COLUMNS = [
+    ("chain", "chain"), ("wallet", "wallet"), ("period", "period"),
+    ("trades", "trades"), ("wins", "wins"), ("win_rate", "win rate"),
+    ("total_pnl_usd", "realised PnL $"), ("median_roi", "median ROI"),
+    ("best_roi", "best ROI"), ("worst_roi", "worst ROI"),
+    ("state", "measurement state"),
+]
+
+CANDIDATE_COLUMNS = [
+    ("chain", "chain"), ("wallet", "wallet"), ("tab", "stage"),
+    ("score", "score"), ("sample", "sample"), ("win_rate", "win rate"),
+    ("early_entries", "early entries"), ("trader_type", "trader type"),
+    ("found_reason", "found because"), ("recommended", "recommended"),
+]
+
+
+@safe({"rows": [], "meta": {}})
+def gather_top(*, chain=None, period="30d", limit: int = MAX_ROWS,
+               **filters) -> dict:
+    """Top wallets, through the page's own reader."""
+    from services import top_wallets as TW
+    got = TW.top_wallets(chain=chain, period=period, limit=int(limit),
+                         **{k: v for k, v in filters.items()
+                            if k in ("min_sample", "order_by", "order_dir",
+                                     "measured_only")}) or {}
+    rows = got.get("rows") or got.get("wallets") or []
+    for r in rows:
+        r.setdefault("period", period)
+    return {"rows": rows, "meta": {"kind": "top", "chain": chain,
+                                   "period": period, "count": len(rows)}}
+
+
+@safe({"rows": [], "meta": {}})
+def gather_candidates(*, tab=None, chain=None, limit: int = MAX_ROWS,
+                      **_ignored) -> dict:
+    """Promotion candidates, with the evidence each was surfaced on."""
+    rows = wallet_intel.candidates(limit=int(limit), tab=tab,
+                                   chain=chain) or []
+    return {"rows": list(rows),
+            "meta": {"kind": "candidates", "tab": tab, "chain": chain,
+                     "count": len(rows)}}
+
+
+def top_csv(bundle: dict) -> str:
+    return _csv(bundle.get("rows") or [], TOP_COLUMNS)
+
+
+def top_xlsx(bundle: dict) -> bytes:
+    return _xlsx(bundle.get("rows") or [], TOP_COLUMNS, "Top wallets")
+
+
+def candidates_csv(bundle: dict) -> str:
+    return _csv(bundle.get("rows") or [], CANDIDATE_COLUMNS)
+
+
+def candidates_xlsx(bundle: dict) -> bytes:
+    return _xlsx(bundle.get("rows") or [], CANDIDATE_COLUMNS, "Candidates")
+
+
 #: XLSX is offered only where `openpyxl` is importable. Advertising a
 #: format the box cannot produce would turn a download into a 500, and
 #: `render` answering 400 with the formats that DO work is the honest
@@ -1138,6 +1208,14 @@ def render(kind: str, fmt: str, bundle: dict) -> tuple[str, str, str] | None:
         stem = f"raytrack-wallet-{addr[:10]}-{day}"
         body = {"txt": wallet_txt, "csv": wallet_one_csv,
                 "json": as_json, "xlsx": wallet_one_xlsx}[fmt](bundle)
+    elif kind == "top":
+        stem = f"raytrack-top-wallets-{m.get('period') or '30d'}-{day}"
+        body = {"txt": top_csv, "csv": top_csv, "json": as_json,
+                "xlsx": top_xlsx}[fmt](bundle)
+    elif kind == "candidates":
+        stem = f"raytrack-candidates-{m.get('tab') or 'all'}-{day}"
+        body = {"txt": candidates_csv, "csv": candidates_csv,
+                "json": as_json, "xlsx": candidates_xlsx}[fmt](bundle)
     else:
         stem = f"raytrack-wallets-{m.get('status') or 'all'}-{day}"
         body = {"txt": wallets_txt, "csv": wallets_csv,

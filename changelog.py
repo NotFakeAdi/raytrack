@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.257",
+        "headline": "Exports on the tabs that had none, and deploys stop "
+                    "answering 502",
+        "fixed": [
+            "<b>A deploy no longer errors while it boots.</b> The storage "
+            "reclaim was launched as a background task, which looked "
+            "non-blocking and was not — database writes are "
+            "synchronous, so a 50,000-row delete ran on the event loop and "
+            "took every page with it. The whole reclaim window answered "
+            "502. It runs on its own thread now.",
+        ],
+        "added": [
+            "<b>Top Wallets and Candidates can be exported</b> — XLSX, "
+            "CSV or JSON. Neither had any export at all. The file is what "
+            "MATCHED your filters, not the rows that happened to be on "
+            "screen.",
+        ],
+    },
+    {
         "version": "2026.09.25.256",
         "headline": "“Track this token” actually tracks the token",
         "fixed": [

@@ -10,8 +10,9 @@ import { Column, DataTable } from "../components/DataTable";
 import ChainTabs from "../components/ChainTabs";
 import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
-import { WalletRowActions } from "../components/WalletActions";
+import { ExportMenu, WalletRowActions } from "../components/WalletActions";
 import { filterParams } from "../lib/intel";
+import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
 import { Badge, Body, Chain, Freshly, Panel, Stat, Tabs, WalletLink, ago, num, pct, usd } from "../lib/ui";
 import { useUrlFilters, useUrlNumber } from "../lib/urlstate";
@@ -194,8 +195,22 @@ export default function TopWallets() {
       <Panel
         title={`${num(live.data?.total)} wallets`}
         note={live.data?.universe?.note}
-        actions={<Pager offset={offset} limit={PAGE}
-                        total={live.data?.total ?? null} onOffset={setOffset} />}
+        actions={<>
+          {/* The EXPORT takes the page's filters, not its rows: the
+              file is what matched, not what happened to be on screen.
+              Same reader both ends, so the two cannot disagree. */}
+          {/* THE PAGE'S OWN FILTERS, minus paging: the file is what
+              MATCHED, not the rows that happened to be on screen. */}
+          <ExportMenu label="Export" run={(fmt) => {
+            const p = filterParams({ ...f });
+            p.set("fmt", fmt);
+            p.delete("limit");
+            p.delete("offset");
+            return download(`/intel/top-wallets/export?${p}`);
+          }} />
+          <Pager offset={offset} limit={PAGE}
+                 total={live.data?.total ?? null} onOffset={setOffset} />
+        </>}
       >
         <Body live={live}
               empty="No wallet has enough recorded trades in this period yet. The ledger fills as alerts land and backfills run.">

@@ -12,10 +12,11 @@
 
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ApiError } from "../lib/api";
+import { ApiError, download } from "../lib/api";
 import { setStatus, type Status } from "../lib/intel";
 import ChainTabs from "../components/ChainTabs";
 import { usePeek } from "../components/QuickView";
+import { ExportMenu } from "../components/WalletActions";
 import { useUrlState } from "../lib/urlstate";
 import { ScoreChip } from "../components/DataTable";
 import { StatusControl } from "../components/WalletActions";
@@ -125,6 +126,12 @@ export default function Candidates() {
           recommended, never promoted — the system suggests and you approve
         </span>
         <span className="spacer" />
+        {/* §11: this tab had no export at all. It takes the TAB and
+            CHAIN on screen, so the file is the queue being looked at
+            rather than every candidate ever surfaced. */}
+        <ExportMenu label="Export" run={(fmt) => download(
+          `/intel/candidates/export?fmt=${fmt}&tab=${tab}`
+          + (chain ? `&chain=${chain}` : ""))} />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
 

@@ -954,7 +954,16 @@ async def _reclaim_store_space() -> None:
             # an OperationalError that went nowhere a person could read it.
             ds.note_reclaim({"rescue": rescue, "checkpoint": ck})
             try:
-                ds.note_reclaim({"retention": dataretention.run_all()})
+                # IN A THREAD. `engine.execute` is synchronous, so a
+                # 50,000-row DELETE runs ON THE EVENT LOOP and takes
+                # the health route with it -- Railway answered 502 for
+                # the whole reclaim window on the .256 deploy, which
+                # reads as a failed deploy and is really a blocked
+                # loop. `create_task` never helped: the work was async
+                # in name only. `data/engine.py` already measures table
+                # counts in a thread for exactly this reason.
+                got = await asyncio.to_thread(dataretention.run_all)
+                ds.note_reclaim({"retention": got})
             except Exception as e:
                 ds.note_reclaim({"retention": f"failed: {type(e).__name__}"})
     except Exception as e:

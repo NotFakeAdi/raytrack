@@ -9885,6 +9885,93 @@ def test_unwatching_in_telegram_closes_the_engines_watch_too():
           "archive_watch" in inspect.getsource(watch_service.stop), True)
 
 
+def test_every_wallet_tab_with_a_dataset_can_export_it():
+    """§11: "Every major Wallet category/tab must support Download /
+    Export." Five had none at all -- so the failure was not "the export
+    only gives the visible rows", it was no export.
+
+    THE FILE IS WHAT MATCHED, not what was on screen. Each export calls
+    the SAME reader its page calls and drops `limit`/`offset`, so "42
+    wallets match" and the file agree by construction rather than by two
+    filters being kept in step.
+    """
+    import io as _io
+    from services import wallet_export as W
+
+    # The render layer answers for every kind a page can ask for.
+    for kind, bundle in (
+            ("top", {"meta": {"period": "30d"}, "rows": [{
+                "chain": "solana", "wallet": "W" * 32, "trades": 12,
+                "wins": 7, "total_pnl_usd": 4210.5, "state": "ok"}]}),
+            ("candidates", {"meta": {"tab": "PENDING"}, "rows": [{
+                "chain": "solana", "wallet": "C" * 32, "score": 71,
+                "sample": 9, "found_reason": "early in 2 winners"}]}),
+    ):
+        for fmt in ("csv", "json"):
+            out = W.render(kind, fmt, bundle)
+            check(f"{kind} exports as {fmt}", out is not None, True)
+        if "xlsx" in W.FORMATS:
+            out = W.render(kind, "xlsx", bundle)
+            check(f"{kind} exports as xlsx", bool(out and len(out[0]) > 2000),
+                  True)
+            check(f"and {kind} is named for what it holds",
+                  kind[:4] in out[2], True)
+
+    # The ROUTES exist, or none of the above is reachable.
+    from dashboard import api
+    paths = {r.path for r in api.router.routes}
+    for want in ("/admin/api/intel/top-wallets/export",
+                 "/admin/api/intel/candidates/export"):
+        check(f"{want} is served", want in paths, True)
+
+    # And the PAGES offer it, or the routes have no caller.
+    for page, route in (("TopWallets", "top-wallets/export"),
+                        ("Candidates", "candidates/export")):
+        src = _io.open(f"dashboard/web/src/pages/{page}.tsx",
+                       encoding="utf-8").read()
+        check(f"{page} has an export control", "ExportMenu" in src, True)
+        check(f"and it points at {route}", route in src, True)
+        # NOT the visible page. An export that took `offset` would hand
+        # back whichever twenty rows were on screen, which is the exact
+        # failure §18 names.
+        if page == "TopWallets":
+            check("and it drops the paging",
+                  'p.delete("offset")' in src, True)
+
+
+def test_the_boot_reclaim_never_blocks_the_health_route():
+    """The .256 deploy answered HTTP 502 for its whole reclaim window.
+
+    Not a crash -- the app booted fine and came up afterwards. The reclaim
+    is `asyncio.create_task`, which LOOKS non-blocking and is not:
+    `engine.execute` is synchronous, so a 50,000-row DELETE runs ON THE
+    EVENT LOOP and takes every route with it, including the health check
+    Railway uses to decide the deploy failed.
+
+    Async in name only is the trap. `data/engine.py` already measures
+    table counts in a thread for exactly this reason -- a COUNT over 94
+    tables of a 4GB store inside the health route is its own outage -- and
+    the reclaim is the same shape with writes.
+    """
+    import inspect
+    import app
+    src = inspect.getsource(app._reclaim_store_space)
+    check("the reclaim hands its blocking work to a thread",
+          "asyncio.to_thread" in src, True)
+    check("and it is the retention pass that goes there",
+          "to_thread(dataretention.run_all)" in src, True)
+    # A bare call would put it straight back on the loop.
+    check("retention is never called inline on the loop",
+          "dataretention.run_all()" in src, False)
+
+    # The batch ceiling is what makes one pass bounded at all.
+    from data import retention as R
+    check("a single pass is bounded", R.BATCH <= 50_000, True)
+    budget = inspect.signature(R.retire_shadow_data).parameters["budget"]
+    check("and so is the number of statements", int(budget.default) <= 40,
+          True)
+
+
 def test_import_says_exactly_what_it_refused():
     """Section 5. An import of four hundred wallets is fed from a paste
     box, so malformed lines are the NORMAL case, not the exception.
@@ -10381,9 +10468,15 @@ def test_retention_is_actually_called():
         chr(10) + "async def ")[0]
     # At 0 bytes free the DROP is the only thing that can work; retention
     # needs the room it frees.
+    # Matched WITHOUT the parens, because the call moved onto a thread
+    # (`to_thread(dataretention.run_all)`) to stop a 50,000-row DELETE
+    # blocking the event loop and answering 502 for the whole reclaim.
+    # The property here is the ORDER, not the calling syntax.
     check("the rescue runs BEFORE retention",
           boot.index("emergency_drop_checkpoints()")
-          < boot.index("dataretention.run_all()"), True)
+          < boot.index("dataretention.run_all"), True)
+    check("and retention is still actually reached",
+          "dataretention.run_all" in boot, True)
     check("and only when the store is actually wedged",
           '"FULL"' in boot.split("emergency_drop_checkpoints")[0], True)
 

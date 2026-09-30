@@ -465,13 +465,21 @@ def alerts(limit: int = Query(50, le=200), chain: str | None = None,
            days: int | None = Query(None, ge=1, le=3650),
            hours: int | None = Query(None, ge=1, le=87600),
            outcome: str | None = None,
+           horizon: str | None = None,
            offset: int = Query(0, ge=0),
            kind: str | None = None,
            authorization: str | None = Header(default=None)):
+    """`horizon` makes the outcome filter mean the column on screen.
+
+    Without it "positive" means the PEAK was positive, which is a
+    different question from "it was up at 24h" and gave a different
+    set of rows.
+    """
     _auth(authorization)
     out = query_service.alerts(limit=limit, chain=chain,
                                alert_type=alert_type, token=token,
                                days=days, hours=hours, outcome=outcome,
+                               horizon=horizon,
                                offset=offset, kind=kind)
     query_service.fill_symbols((out or {}).get("alerts") or [])
     return out

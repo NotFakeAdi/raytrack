@@ -69,7 +69,11 @@ export default function Alerts() {
   const q = new URLSearchParams({ limit: String(PAGE) });
   if (chain) q.set("chain", chain);
   if (kind) q.set("kind", kind);
-  if (outcome) q.set("outcome", outcome);
+  // THE HORIZON TRAVELS WITH THE OUTCOME FILTER, so "Positive" means
+  // positive in the column on screen. It used to mean "the PEAK was
+  // positive", which is a different question and a different set of
+  // rows -- an alert down 71% at 24h could still have a positive peak.
+  if (outcome) { q.set("outcome", outcome); q.set("horizon", horizon); }
   const hours = RANGES.find(([k]) => k === range)?.[1];
   if (hours) q.set("hours", String(hours));
   if (tokenQ.trim()) q.set("token", tokenQ.trim());

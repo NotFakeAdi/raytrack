@@ -9978,6 +9978,141 @@ def test_the_boot_reclaim_never_blocks_the_health_route():
           True)
 
 
+def test_a_missing_dashboard_asset_is_a_404_and_the_shell_is_never_cached():
+    """Reported: "I am not able to load the web dashboard."
+
+    The server was healthy and every current file served. The failure was
+    a STALE SHELL. Every deploy content-hashes the bundle and deletes the
+    previous one, so a browser holding a cached `index.html` asks for a
+    filename that is gone -- and the SPA catch-all answered it with
+    index.html, 200, `text/html`. The browser refuses to execute HTML as
+    a script, the page is blank, and nothing in the console names the
+    cause. A 200 is the worst possible answer here: a 404 would have been
+    visible immediately.
+
+    TWO HALVES, and both are needed. The 404 makes the failure loud; the
+    no-store on the shell is what stops it happening at all, because the
+    shell is the one file whose name never changes and it is the file that
+    names the ones that do.
+
+    `/admin/wallets` genuinely IS a page of the app and must still fall
+    through to index.html -- React Router owns that path, not the disk.
+    """
+    import asyncio
+    import app
+
+    # A hashed asset this deploy does not have.
+    got = asyncio.run(app.admin_spa("assets/index-GONE12345.js"))
+    check("a missing asset is a 404", getattr(got, "status_code", None), 404)
+    ctype = (got.headers or {}).get("content-type", "")
+    check("and never answered as HTML", "text/html" in ctype, False)
+
+    # A real page of the app still resolves to the shell.
+    shell = asyncio.run(app.admin_spa("wallets"))
+    check("but an app route still gets the shell",
+          getattr(shell, "status_code", 200), 200)
+    check("and the shell is not cached",
+          "no-store" in (shell.headers or {}).get("cache-control", ""), True)
+
+    # The API 404 that this route already owned must not have regressed.
+    api = asyncio.run(app.admin_spa("api/nope"))
+    check("an unknown API path is still a 404",
+          getattr(api, "status_code", None), 404)
+
+    # And the real bundle still serves, or the fix broke the dashboard.
+    import pathlib
+    dist = pathlib.Path(app.__file__).parent / "dashboard" / "web" / "dist"
+    names = [f.name for f in (dist / "assets").glob("*.js")] if dist.is_dir() else []
+    if names:
+        real = asyncio.run(app.admin_spa(f"assets/{names[0]}"))
+        check("a real asset is still served",
+              getattr(real, "status_code", 200), 200)
+
+
+def test_the_outcome_filter_means_the_column_on_screen():
+    """Asked for: "I need a filter on outcome 24H so I can see profitable
+    wallets in one go." A Positive filter already existed, which is why
+    this is a FIX and not a feature.
+
+    IT MEASURED A DIFFERENT NUMBER. `outcome=positive` filtered on
+    `peak_roi_pct` -- the best the token ever reached -- while the screen
+    showed the outcome at the chosen horizon. On the reported page those
+    disagreed hard: rows reading -71.6% at 24h whose peak was -16.7%. So
+    "Positive" returned alerts that had been briefly up at some point,
+    which can include one down 71% by the time anybody looked.
+
+    Driven over exactly that shape, and the old behaviour is asserted
+    alongside the new one -- because "these two filters disagree" is the
+    bug, and a test that only checked the new answer would not show it.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import query_service as Q
+    importlib.reload(Q)
+
+    now = int(time.time())
+    # (symbol, outcome at 24h, peak) -- DOWN24 is the reported trap: badly
+    # down when it mattered, positive at its best moment.
+    for i, (sym, at24, peak) in enumerate(
+            (("UP24", 30.0, -5.0), ("DOWN24", -71.6, 12.0),
+             ("NONE", None, 40.0)), start=1):
+        e.execute(
+            "INSERT INTO alerts(id,chain,token,symbol,alert_type,"
+            "triggered_at,peak_roi_pct) VALUES(?,?,?,?,?,?,?)",
+            (i, "solana", "T%d" % i + "z" * 38, sym, "whale", now - 3600,
+             peak), write=True)
+        if at24 is not None:
+            e.execute(
+                "INSERT INTO alert_performance(alert_id,horizon,due_ts,"
+                "status,pct_change) VALUES(?,?,?,?,?)",
+                (i, "24h", now, "ok", at24), write=True)
+
+    def syms(**kw):
+        got = Q.alerts(limit=50, **kw) or {}
+        return sorted(a["symbol"] for a in got.get("alerts") or [])
+
+    check("positive at 24h is the one that was up at 24h",
+          syms(outcome="positive", horizon="24h"), ["UP24"])
+    check("negative at 24h is the one that was down",
+          syms(outcome="negative", horizon="24h"), ["DOWN24"])
+    # UNMEASURED IS THE ABSENCE OF A READING, not a reading of zero.
+    check("and unmeasured is the one never read at that horizon",
+          syms(outcome="unmeasured", horizon="24h"), ["NONE"])
+
+    # THE BUG, kept visible: without a horizon it still means the peak, and
+    # the peak answers a different question.
+    check("without a horizon it still means the peak",
+          syms(outcome="positive"), ["DOWN24", "NONE"])
+    check("which is why the two disagree",
+          syms(outcome="positive") == syms(outcome="positive", horizon="24h"),
+          False)
+
+    # A horizon nobody measured must not silently fall back to the peak.
+    check("an unmeasured horizon returns nothing rather than the peak's rows",
+          syms(outcome="positive", horizon="5m"), [])
+
+    # And the page has to SEND it, or the fix never reaches anybody.
+    import io as _io
+    page = _io.open("dashboard/web/src/pages/Alerts.tsx",
+                    encoding="utf-8").read()
+    check("the page sends the horizon with the outcome",
+          'q.set("horizon", horizon)' in page, True)
+    from dashboard import api
+    import inspect
+    check("and the route accepts it",
+          "horizon" in inspect.signature(api.alerts).parameters, True)
+
+
 def test_import_says_exactly_what_it_refused():
     """Section 5. An import of four hundred wallets is fed from a paste
     box, so malformed lines are the NORMAL case, not the exception.

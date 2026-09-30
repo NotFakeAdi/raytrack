@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.258",
+        "headline": "The dashboard loads after a deploy",
+        "fixed": [
+            "<b>The Positive outcome filter was showing losers.</b> It "
+            "filtered on the PEAK — the best a token ever reached — "
+            "while the table showed the outcome at the horizon you picked. "
+            "An alert down 71% at 24h still had a positive peak, so it came "
+            "back under “Positive”. The filter now means the column "
+            "on screen: pick 24h and Positive, get what was actually up at "
+            "24h.",
+            "<b>A stale browser tab could not load the dashboard at all.</b> "
+            "Every deploy renames the bundle and deletes the old one, so a "
+            "browser holding a cached page asked for a file that was gone "
+            "— and the server answered with the page itself, and a 200. "
+            "The browser will not run a web page as code, so you got a "
+            "blank screen with nothing in the console to explain it. A "
+            "missing file is a 404 now, and the page itself is never "
+            "cached, so a deploy reaches you without a hard refresh.",
+        ],
+    },
+    {
         "version": "2026.09.25.257",
         "headline": "Exports on the tabs that had none, and deploys stop "
                     "answering 502",

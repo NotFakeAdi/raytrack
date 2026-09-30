@@ -87,6 +87,7 @@ def alerts(limit: int = 50, chain: str | None = None,
            alert_type: str | None = None, token: str | None = None,
            days: int | None = None, since: int | None = None,
            until: int | None = None, outcome: str | None = None,
+           horizon: str | None = None,
            offset: int = 0, hours: int | None = None,
            kind: str | None = None) -> dict:
     if not _ready():
@@ -126,7 +127,38 @@ def alerts(limit: int = 50, chain: str | None = None,
     if until:
         where.append("triggered_at<=?")
         args.append(int(until))
-    if outcome == "positive":
+    # THE FILTER MEASURES WHAT THE COLUMN SHOWS.
+    #
+    # Asked for: "I need a filter on outcome 24H so I can see profitable
+    # wallets in one go" -- and Positive already existed, which is why this
+    # is a fix and not a feature. It filtered on `peak_roi_pct`, the BEST
+    # the token ever reached, while the screen was showing the outcome at
+    # the chosen horizon. On the reported page those disagreed hard: rows
+    # reading -71.6% at 24h with a peak of -16.7%. Picking "Positive" gave
+    # alerts that were once briefly up, not alerts that were up when it
+    # mattered.
+    #
+    # With a horizon, the filter reads `alert_performance` for THAT horizon.
+    # Without one it keeps the old meaning, so every other caller of this
+    # function is unchanged.
+    from data import repo
+    h = horizon if horizon in HORIZONS else None
+    if h and outcome in ("positive", "negative", "unmeasured"):
+        measured = repo.measured_sql("p")
+        hit = (f"SELECT 1 FROM alert_performance p WHERE p.alert_id=alerts.id "
+               f"AND p.horizon=? AND {measured} AND p.pct_change IS NOT NULL")
+        if outcome == "positive":
+            where.append(f"EXISTS ({hit} AND p.pct_change>0)")
+            args.append(h)
+        elif outcome == "negative":
+            where.append(f"EXISTS ({hit} AND p.pct_change<=0)")
+            args.append(h)
+        else:
+            # UNMEASURED IS THE ABSENCE OF A READING, not a reading of zero.
+            # A horizon that could not be read is not a flat one.
+            where.append(f"NOT EXISTS ({hit})")
+            args.append(h)
+    elif outcome == "positive":
         where.append("peak_roi_pct>0")
     elif outcome == "negative":
         # Explicitly NOT NULL. An alert nobody measured is not a losing alert,

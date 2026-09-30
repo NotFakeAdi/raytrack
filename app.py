@@ -2495,11 +2495,33 @@ async def admin_spa(path: str = ""):
     target = (_ADMIN_DIST / path).resolve()
     if path and target.is_file() and target.is_relative_to(_ADMIN_DIST.resolve()):
         return FileResponse(target)
+    # A MISSING ASSET IS A MISSING FILE, not a page of the app. AFTER the
+    # is_file() check above, or this 404s the real bundle and takes the
+    # whole dashboard down -- which is what the first version of this did,
+    # caught by its own test.
+    #
+    # Reported as "I am not able to load the web dashboard". Every deploy
+    # content-hashes the bundle and deletes the previous one, so a browser
+    # holding a cached index.html asks for a filename that is gone, and
+    # this fell through to index.html with a 200 and `text/html`. The
+    # browser refuses to execute HTML as a script, the page is blank, and
+    # nothing in the console names the cause. A 404 is at least loud.
+    #
+    # `/admin/wallets` genuinely IS a page of the app and still falls
+    # through; `/admin/assets/index-OLD.js` never was.
+    if path.startswith("assets/"):
+        return JSONResponse({"detail": "not found"}, status_code=404)
     index = _ADMIN_DIST / "index.html"
     if not index.is_file():
         return JSONResponse({"detail": "dashboard bundle is incomplete"},
                             status_code=503)
-    return FileResponse(index)
+    # NEVER CACHE THE SHELL. It is the one file whose name does not change
+    # between deploys, and it is the file that names the ones that do -- so
+    # a cached copy points a browser at assets this deploy deleted. The
+    # assets themselves are content-hashed and may be cached for ever; this
+    # must not be, or a deploy does not reach anybody already holding one.
+    return FileResponse(index, headers={
+        "Cache-Control": "no-store, must-revalidate"})
 
 
 async def backfill_worker() -> None:

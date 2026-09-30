@@ -142,6 +142,11 @@ def radar(state: str = "SEEN", limit: int = 100, source: str | None = None,
     from services import radar as R
     return {"ok": True, "presets": R.presets(enabled_only=False),
             "chains": R.chains(),
+            # THE BOUNDS THE EDITOR RENDERS, from the radar rather
+            # than a second list in the browser: a control offering a
+            # bound `passes()` does not read is a control that does
+            # nothing, and it looks exactly like one that works.
+            "groups": R.FILTER_GROUPS,
             "rows": R.candidates(state, limit=limit, source=source)}
 
 
@@ -152,6 +157,55 @@ def radar(state: str = "SEEN", limit: int = 100, source: str | None = None,
 # here and no state is decided here: a route handler that did any of that
 # would be a second implementation of the radar, reachable only from the
 # web, and Telegram would drift from it within a release.
+
+@router.get("/radar/scan")
+def radar_scan(chain: str | None = None, preset_id: int | None = None,
+               limit: int = 200, since_hours: int = 48,
+               min_mc: float | None = None, max_mc: float | None = None,
+               min_liquidity: float | None = None,
+               max_liquidity: float | None = None,
+               min_age_sec: int | None = None, max_age_sec: int | None = None,
+               min_holders: int | None = None, max_holders: int | None = None,
+               dev_sold: int | None = None, dex: str | None = None,
+               authorization: str | None = Header(default=None)):
+    """§3: the SCANNER. The whole universe judged, with why each failed.
+
+    Ad-hoc bounds or a saved preset, same shape either way -- a preset is
+    a saved set of conditions (§3F), not a different kind of thing. Nothing
+    is written: rejections are recomputed, because a stored table of what
+    failed yesterday's threshold is a table nobody can use.
+    """
+    _auth(authorization)
+    from services import radar as R
+    bounds: dict = {}
+    if preset_id:
+        row = next((p for p in R.presets(enabled_only=False)
+                    if int(p["id"]) == int(preset_id)), None)
+        if not row:
+            return {"ok": False, "why": "no such preset"}
+        bounds = {k: row.get(k) for k in
+                  ("min_mc", "max_mc", "min_liquidity", "max_liquidity",
+                   "min_age_sec", "max_age_sec", "min_holders",
+                   "max_holders", "min_volume", "dev_sold", "dex")
+                  if row.get(k) is not None}
+        chain = chain or row.get("chain")
+    else:
+        for k, v in (("min_mc", min_mc), ("max_mc", max_mc),
+                     ("min_liquidity", min_liquidity),
+                     ("max_liquidity", max_liquidity),
+                     ("min_age_sec", min_age_sec),
+                     ("max_age_sec", max_age_sec),
+                     ("min_holders", min_holders),
+                     ("max_holders", max_holders),
+                     ("dev_sold", dev_sold), ("dex", dex)):
+            if v is not None:
+                bounds[k] = v
+    got = R.evaluate_universe(bounds, chain=chain, limit=min(int(limit), 500),
+                              since_hours=int(since_hours))
+    return {"ok": True, "chain": chain, "bounds": bounds,
+            "groups": R.FILTER_GROUPS, "chains": R.chains(),
+            "presets": R.presets(enabled_only=False), **got}
+
 
 @router.post("/radar/preset")
 def radar_preset(body: dict = Body(...),

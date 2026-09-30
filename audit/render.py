@@ -4277,8 +4277,21 @@ def track_keyboard(chain: str, token: str, state: dict | None = None) -> dict:
         return {"inline_keyboard": [row(
             ("▶️ Resume", "a", "tk", "re", chain, token),
             ("⚙️ Edit alerts", "a", "tk", "ed", chain, token))]}
-    return {"inline_keyboard": [row(
-        ("🔔 Track this token", "a", "tk", "ed", chain, token))]}
+    # "on", NOT "ed". Reported: "It keeps on looping between images I sent.
+    # It doesn't actually start the tracking for a token."
+    #
+    # This button opened the FORM, whose commit is a "Save tracking" row at
+    # the bottom of about thirty buttons. So the sequence was: press Track,
+    # read a panel that still says TRACKING: OFF, configure, never reach the
+    # save, press Track again -- a loop between two screens, neither of
+    # which ever started anything.
+    #
+    # A button that says "Track this token" now tracks the token. The form
+    # is for CHANGING a subscription that already exists, which is the only
+    # thing a form should ever be doing.
+    return {"inline_keyboard": [
+        row(("🔔 Track this token", "a", "tk", "on", chain, token)),
+        row(("⚙️ Choose alerts first", "a", "tk", "ed", chain, token))]}
 
 
 def tracking_panel(state: dict, token: str, symbol=None,

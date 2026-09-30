@@ -1,78 +1,63 @@
-// DEX Radar: the second way a token gets in, and what it costs.
+// DEX Radar: the scanner.
 //
-// §16, §17. Radar is a FUNNEL and this page is built to show that rather
-// than to list tokens: universe -> cheap filter -> candidate -> escalation
-// on evidence. A page that only showed candidates would hide the part that
-// matters, which is how few of them there are and why.
+// §3: "Do NOT treat Radar as 'Choose a coin category.' Treat Radar as
+// 'Define exact measurable conditions under which a token becomes
+// interesting.'" So the page is CHAIN -> CONDITIONS -> the token universe
+// being judged, and the tokens are the primary object on it.
 //
-// THE PRESET TABLE CARRIES ITS OWN WARNING. A preset can be configured
-// against a field the free universe does not carry -- a holder floor, most
-// obviously, since the deployments feed has no holder count -- and such a
-// preset matches nothing FOR EVER while looking like it is working. The
-// backend names those in `run_once`, and this page says so on the row
-// rather than leaving somebody to wonder why a filter never fires.
+// §3A: the three big summary cards (Presets / In State Seen / Last Sweep
+// Saw) are gone. They were the loudest thing on a page whose subject is a
+// list of tokens, and "3" in 48-point type is not worth the fold it cost.
+// The same numbers are one line under the heading, where a count belongs.
+//
+// §3D and §3E: every token carries its VERDICT and, when it failed, the
+// ONE bound that stopped it. A list of everything a token is not is not an
+// explanation. "Seen" never means "qualified" -- they are different
+// columns, because the first is "we looked at it" and the second is "it
+// met your conditions", and conflating them is how a funnel flatters
+// itself.
+//
+// Nothing is computed here. The verdicts come from `services/radar.py`,
+// which is the same `passes()` the sweep uses -- a second implementation
+// in the browser would drift from the one that actually opens watches.
 
+import { useState } from "react";
 import { useUrlState } from "../lib/urlstate";
 import { useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, Panel, Stat, Table, TokenLink, ago, num, usd,
+  Badge, Body, Chain, Freshly, Panel, Table, TokenLink, num, usd,
 } from "../lib/ui";
 
-interface Preset {
-  id: number;
-  name: string;
-  chain: string | null;
-  enabled: number;
-  min_age_sec: number | null;
-  max_age_sec: number | null;
-  min_mc: number | null;
-  max_mc: number | null;
-  min_liquidity: number | null;
-  min_holders: number | null;
-  last_run_ts: number | null;
-  last_run_seen: number | null;
-}
-
-interface Candidate {
-  id: number;
-  source: string;
+interface Row {
   chain: string;
   token: string;
   symbol: string | null;
-  seen_at: number;
   mc: number | null;
   liquidity: number | null;
   holders: number | null;
   age_sec: number | null;
   dex: string | null;
-  preset_id: number | null;
-  state: string;
-  escalated_at: number | null;
-  escalate_why: string | null;
-  dropped_why: string | null;
+  dev_sold: boolean | null;
+  passed: boolean;
+  why: string;
+  state: string | null;
 }
 
-// HOW a token got here, which is a different question from how it is
-// doing. A token a preset found is a discovery; one somebody typed in
-// is not, and counting the second as the first would flatter the radar
-// with work it did not do -- so the two never share a number.
-const SOURCES = [
-  { key: "", label: "All" },
-  { key: "SWEEP", label: "Found by a preset" },
-  { key: "MANUAL", label: "Added by hand" },
-  { key: "WATCHLIST", label: "From the watchlist" },
-];
+interface Preset { id: number; name: string; chain: string | null;
+                   enabled: number }
+interface ChainRow { chain: string; name: string; enabled: boolean }
 
-const SOURCE_LABEL: Record<string, string> = {
-  SWEEP: "preset", MANUAL: "by hand", WATCHLIST: "watchlist",
-};
-
-const STATES = [
-  { key: "SEEN", label: "Seen" },
-  { key: "OBSERVING", label: "Observing" },
-  { key: "ESCALATED", label: "Escalated" },
-  { key: "DROPPED", label: "Dropped" },
-];
+interface Scan {
+  ok: boolean;
+  considered: number;
+  qualified: number;
+  rejected: number;
+  why: Record<string, number>;
+  rows: Row[];
+  presets: Preset[];
+  chains: ChainRow[];
+  bounds: Record<string, number | string>;
+}
 
 function hours(sec: number | null): string {
   if (sec == null) return "—";
@@ -81,149 +66,140 @@ function hours(sec: number | null): string {
   return `${Math.round(sec / 86400)}d`;
 }
 
-// Which bounds the free universe cannot answer. Kept here rather than
-// inferred from data, because a preset that has never run has no evidence
-// yet and should still carry the warning the first time it is looked at.
-const UNSERVED = ["min_holders", "min_volume"];
-
-function Bounds({ p }: { p: Preset }) {
-  const bits: string[] = [];
-  // A one-sided bound reads as one-sided. "mc —–$500K" looks like a range
-  // whose floor failed to load; "mc ≤ $500K" is what it actually means.
-  const span = (label: string, lo: string | null, hi: string | null) => {
-    if (lo && hi) bits.push(`${label} ${lo}–${hi}`);
-    else if (hi) bits.push(`${label} ≤ ${hi}`);
-    else if (lo) bits.push(`${label} ≥ ${lo}`);
-  };
-  span("age", p.min_age_sec != null ? hours(p.min_age_sec) : null,
-       p.max_age_sec != null ? hours(p.max_age_sec) : null);
-  span("mc", p.min_mc != null ? usd(p.min_mc) : null,
-       p.max_mc != null ? usd(p.max_mc) : null);
-  if (p.min_liquidity != null) bits.push(`liq ≥ ${usd(p.min_liquidity)}`);
-  if (p.min_holders != null) bits.push(`holders ≥ ${num(p.min_holders)}`);
-  return <span className="muted">{bits.join(" · ") || "no bounds"}</span>;
+// What a token IS, separately from whether it passed. A token can meet
+// every condition and already be watched, and the page has to be able to
+// say so rather than offering it as a discovery.
+function State({ row }: { row: Row }) {
+  if (row.state === "watching")
+    return <Badge tone="ok">watching</Badge>;
+  if (row.state === "escalated") return <Badge tone="ok">escalated</Badge>;
+  if (row.state === "dropped") return <Badge>dropped</Badge>;
+  if (row.state) return <Badge tone="warn">{row.state}</Badge>;
+  return row.passed
+    ? <Badge tone="warn">qualified</Badge>
+    : <span className="muted">—</span>;
 }
 
 export default function Radar() {
-  const [state, setState] = useUrlState<string>("state", "SEEN");
-  const [source, setSource] = useUrlState<string>("source", "");
-  const live = useLive<{ ok: boolean; presets: Preset[]; rows: Candidate[] }>(
-    `/product/radar?state=${state}&limit=200`
-      + (source ? `&source=${source}` : ""),
-    { interval: 90, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
-  );
-  const presets = live.data?.presets ?? [];
-  const rows = live.data?.rows ?? [];
-  const barren = presets.filter(
-    (p) => p.enabled && UNSERVED.some(
-      (k) => (p as unknown as Record<string, unknown>)[k] != null));
+  const [chain, setChain] = useUrlState<string>("chain", "");
+  const [preset, setPreset] = useUrlState<string>("preset", "");
+  const [showRejected, setShowRejected] = useState(false);
+
+  const q = new URLSearchParams({ limit: "200" });
+  if (chain) q.set("chain", chain);
+  if (preset) q.set("preset_id", preset);
+  const live = useLive<Scan>(`/product/radar/scan?${q}`, { interval: 90 });
+
+  const d = live.data;
+  const rows = (d?.rows ?? []).filter((r) => showRejected || r.passed);
+  const chains = d?.chains ?? [];
+  const presets = (d?.presets ?? []).filter((p) => p.enabled);
+  // The top reasons tokens failed. §3E in aggregate: if one bound is
+  // rejecting everything, that is a misconfigured filter and not a quiet
+  // market, and the difference has to be visible without reading 200 rows.
+  const why = Object.entries(d?.why ?? {})
+    .sort((a, b) => b[1] - a[1]).slice(0, 4);
 
   return (
     <>
       <div className="page-head">
         <h1>DEX Radar</h1>
         <Freshly state={live.state} updatedAt={live.updatedAt}
-                  error={live.error} />
+                 error={live.error} />
       </div>
+      {/* The counts, as a line. They were three cards above the fold on a
+          page about tokens; a count is context, not the subject. */}
       <p className="muted">
-        Secondary discovery. It reads the deployments RayTrack already
-        collected — no provider calls — and a candidate becomes a real watch
-        only when something justifies it.
+        {d
+          ? <>Judged <b>{num(d.considered)}</b> launches ·{" "}
+              <b>{num(d.qualified)}</b> met your conditions ·{" "}
+              {num(d.rejected)} did not. Reads what RayTrack already
+              collected — no provider calls.</>
+          : <>Reads the launches RayTrack already collected — no provider
+              calls.</>}
       </p>
 
-      <section className="kpis">
-        <Stat label="Presets" value={num(presets.length)}
-              hint={`${presets.filter((p) => p.enabled).length} enabled`} />
-        <Stat label={`In state ${state.toLowerCase()}`}
-              value={num(rows.length)}
-              hint="switch below to see the others" />
-        <Stat label="Last sweep saw"
-              value={num(presets.reduce(
-                (n, p) => Math.max(n, p.last_run_seen ?? 0), 0))}
-              hint="tokens considered" />
-      </section>
+      <div className="scan-bar">
+        <label className="scan-field">
+          <span>Chain</span>
+          <select value={chain} onChange={(e) => setChain(e.target.value)}>
+            <option value="">every chain</option>
+            {chains.map((c) => (
+              <option key={c.chain} value={c.chain}
+                      disabled={!c.enabled}>
+                {c.chain}{c.enabled ? "" : " (sweep off)"}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="scan-field">
+          <span>Conditions</span>
+          <select value={preset} onChange={(e) => setPreset(e.target.value)}>
+            <option value="">no filter — everything</option>
+            {presets.map((p) => (
+              <option key={p.id} value={String(p.id)}>{p.name}</option>
+            ))}
+          </select>
+        </label>
+        <label className="scan-toggle">
+          <input type="checkbox" checked={showRejected}
+                 onChange={(e) => setShowRejected(e.target.checked)} />
+          <span>show what failed</span>
+        </label>
+        <a className="ghost tiny" href="/admin/radar/settings">Edit filters</a>
+      </div>
 
-      {barren.length > 0 && (
+      {why.length > 0 && showRejected && (
         <div className="gap-note">
-          {barren.length} preset{barren.length === 1 ? "" : "s"} filter on a
-          field the free universe does not carry (holders or volume), so
-          {barren.length === 1 ? " it matches" : " they match"} nothing until
-          a source providing it is added — not because nothing qualifies.
+          Mostly rejected for:{" "}
+          {why.map(([w, n], i) => (
+            <span key={w}>{i ? " · " : ""}<b>{w}</b> ({num(n)})</span>
+          ))}
         </div>
       )}
 
-      <Panel title="PRESETS">
-        <Body live={live} empty="No presets yet.">
-          {(d) => (
+      <Panel
+        title={showRejected ? "TOKEN UNIVERSE" : "QUALIFYING TOKENS"}
+        note="A token qualifies when it meets every condition you set. Qualified is not the same as watched — escalation still needs a reason, and the Status column says which have one."
+      >
+        <Body live={live}
+              empty={preset
+                ? "Nothing in this window met those conditions. Tick “show what failed” to see what was considered."
+                : "No launches in the window."}>
+          {() => rows.length === 0 ? (
+            <p className="empty">
+              {d && d.considered > 0
+                ? <>None of the {num(d.considered)} launches judged met these
+                    conditions. Tick <b>show what failed</b> to see which
+                    bound stopped them.</>
+                : "No launches in the window."}
+            </p>
+          ) : (
             <Table
-              head={["Preset", "Chain", "Bounds", "Enabled", "Last run",
-                     "Seen"]}
-              rows={d.presets.map((p) => {
-                const blind = UNSERVED.some(
-                  (k) => (p as unknown as Record<string, unknown>)[k] != null);
-                return [
-                  <>
-                    {p.name}{" "}
-                    {blind ? <Badge tone="warn">cannot fire</Badge> : null}
-                  </>,
-                  p.chain ? <Chain chain={p.chain} />
-                    : <span className="muted">any</span>,
-                  <Bounds p={p} />,
-                  p.enabled ? <Badge tone="ok">on</Badge> : <Badge>off</Badge>,
-                  p.last_run_ts ? ago(p.last_run_ts)
-                    : <span className="muted">never</span>,
-                  num(p.last_run_seen),
-                ];
-              })}
-            />
-          )}
-        </Body>
-      </Panel>
-
-      <nav className="chips" aria-label="Candidate state">
-        {STATES.map((s) => (
-          <button key={s.key} className={s.key === state ? "on" : ""}
-                  onClick={() => setState(s.key)}>{s.label}</button>
-        ))}
-      </nav>
-      <nav className="chips" aria-label="How it got here">
-        {SOURCES.map((s) => (
-          <button key={s.key || "all"} className={s.key === source ? "on" : ""}
-                  onClick={() => setSource(s.key)}>{s.label}</button>
-        ))}
-      </nav>
-
-      <Panel title="CANDIDATES">
-        <Body live={live} empty="Nothing in this state.">
-          {(d) => (
-            <Table
-              head={["Token", "How", "Preset", "Seen", "Age", "Market cap",
-                     "Liquidity", "DEX", "State", "Why"]}
-              rows={d.rows.map((r) => [
+              head={["Token", "Age", "Market cap", "Liquidity", "Holders",
+                     "Dev", "Source", "Status", "Verdict"]}
+              rows={rows.map((r) => [
                 <>
                   <TokenLink chain={r.chain} token={r.token}
                              symbol={r.symbol} />{" "}
                   <Chain chain={r.chain} />
                 </>,
-                <Badge tone={r.source === "SWEEP" ? undefined : "warn"}>
-                  {SOURCE_LABEL[r.source] ?? "preset"}
-                </Badge>,
-                <span className="muted">
-                  {presets.find((p) => p.id === r.preset_id)?.name
-                    ?? "—"}
-                </span>,
-                ago(r.seen_at),
                 hours(r.age_sec),
                 usd(r.mc),
                 usd(r.liquidity),
+                r.holders == null
+                  ? <span className="muted" title="not audited yet">—</span>
+                  : num(r.holders),
+                r.dev_sold == null
+                  ? <span className="muted" title="no trades on record">—</span>
+                  : r.dev_sold
+                    ? <Badge tone="bad">sold</Badge>
+                    : <Badge tone="ok">holding</Badge>,
                 r.dex ?? <span className="muted">—</span>,
-                <Badge tone={r.state === "ESCALATED" ? "ok"
-                  : r.state === "DROPPED" ? undefined : "warn"}>
-                  {r.state.toLowerCase()}
-                </Badge>,
-                <span className="muted">
-                  {r.escalate_why || r.dropped_why || "—"}
-                </span>,
+                <State row={r} />,
+                r.passed
+                  ? <span className="ok small">✓ meets every condition</span>
+                  : <span className="muted small">✕ {r.why}</span>,
               ])}
             />
           )}

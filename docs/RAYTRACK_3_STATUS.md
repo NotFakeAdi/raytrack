@@ -123,6 +123,44 @@ through `watch_events`. It names the most actionable gap now.
 
 ---
 
+## RECONCILED 2026-09-30 — what is genuinely done
+
+Audited against the master brief rather than against what was written.
+Statuses here mean the BEHAVIOUR works, not that code exists.
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| Radar is a scanner | **PASS** | chain + conditions -> universe judged, per-token verdict, one bound named per rejection |
+| Radar filter groups | **PARTIAL** | Market, Activity, Holders, Dev, Source. Missing: volume, price change, curve/migration, social, sniper/bundle/insider/top-10 % |
+| Token universe visible | **PASS** | `evaluate_universe`, computed not stored |
+| `/watchlist` -> radar | **PASS** | `watch_service.start` -> `wallet_alpha.watch_manually` |
+| radar -> `/watchlist` | **PARTIAL** | shown as its own section; no write-back |
+| Removal syncs | **PASS** | `/unwatch` archives the MANUAL watch; a wallet-triggered one is left alone |
+| `/dexradar` | **PARTIAL** | routed, home-gated, renders; never executed in a real group |
+| `/help` | **PASS** | listed |
+| Home-group default | **PARTIAL** | seeded once + fallback chat; not yet observed on a production pass |
+| Alpha reaches Telegram | **FAIL** | `delivered_24h: 0`; needs `OPS_ROUTING_ENABLED=1` AND an empty `watch_events` explained |
+| Alpha diagnostics | **PASS** | four stages live; corrected its own false IDLE |
+| Track button works | **PASS** | was a loop; now starts a live subscription |
+| Wallet XLSX | **PARTIAL** | 3 of 8 tabs (Overview, Dormant, Rankings). TopWallets, Watchers, Compare, Behaviour, Candidates have no export at all |
+| Discovery 20/page | **PASS** | one constant, three uses |
+| Frontend redesign | **PARTIAL** | Radar pages only. Wallets/Discovery/Alpha/Watchlist/Settings untouched |
+| API utilization audit | **FAIL** | not started |
+| Provenance | **FAIL** | not started |
+| Engines retired | **PASS** | production `enabled=False, passes=0, last_pass_ts=None` |
+| Retention safety | **PASS** | derived emptied, intelligence untouched, Postgres-portable |
+| Disk before/after | **BLOCKED** | `/health` table counts are cached; unmeasurable from outside |
+
+### The two corrections this audit produced
+
+1. **Activity filters were never provider-bound.** Transactions, buys,
+   sells, buy/sell ratio, unique buyers, tracked buyers and dev-holding %
+   all come from `trades` and `positions`, which are ours. Calling them
+   impossible was wrong and cost a round.
+2. **Watch sync was called done when only ADD worked.** Removal was never
+   wired, and an asymmetric sync is worse than none — it looks correct
+   until somebody unwatches.
+
 ## NOT STARTED
 
 | Phase | What | Size | Note |

@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 43
+SCHEMA_VERSION = 44
 
 # Tables a deleted subsystem left behind.
 #
@@ -2797,6 +2797,29 @@ CREATE TABLE IF NOT EXISTS radar_presets (
   -- address and `trades` already holds its sells. No provider call,
   -- which is why it may be a bound at all.
   dev_sold      BOOL_,
+  -- ACTIVITY. Every one of these is answerable from `trades`, which
+  -- this bot writes for itself -- so they are bounds in the CHEAP
+  -- filter rather than a second stage. Volume and price change are
+  -- not here for exactly the opposite reason: they need a provider
+  -- call per token, which is the spray the funnel exists to prevent.
+  min_tx            INT_,
+  max_tx            INT_,
+  min_buys          INT_,
+  max_buys          INT_,
+  min_sells         INT_,
+  max_sells         INT_,
+  -- Buys per sell. A ratio rather than a difference: 40 buys and 20
+  -- sells is a different token from 22 and 2, and the difference
+  -- calls them the same.
+  min_buy_ratio     REAL_,
+  min_unique_buyers INT_,
+  max_unique_buyers INT_,
+  -- Wallets in OUR universe that bought it. The wallet-first engine
+  -- is the product; this is the radar asking it a question.
+  min_tracked_buyers INT_,
+  -- What the DEPLOYER still holds, as a percent of supply. From
+  -- `positions` and `tokens.supply`, both ours.
+  max_dev_pct       REAL_,
   dex           TEXT_,
   token_type    TEXT_,
   last_run_ts   INT_,

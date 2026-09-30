@@ -109,7 +109,10 @@ def put_preset(name: str, **f) -> None:
     """
     cols = ("chain", "min_age_sec", "max_age_sec", "min_mc", "max_mc",
             "min_liquidity", "max_liquidity", "min_holders", "max_holders",
-            "min_volume", "dev_sold", "dex", "token_type")
+            "min_volume", "dev_sold", "min_tx", "max_tx", "min_buys", "max_buys", "min_sells",
+            "max_sells", "min_buy_ratio", "min_unique_buyers",
+            "max_unique_buyers", "min_tracked_buyers", "max_dev_pct",
+            "dex", "token_type")
     now = _now()
     sets = ", ".join(f"{c}=COALESCE(excluded.{c}, radar_presets.{c})"
                      for c in cols)
@@ -145,7 +148,10 @@ def update_preset(preset_id: int, **f) -> bool:
     """
     cols = ("name", "chain", "min_age_sec", "max_age_sec", "min_mc",
             "max_mc", "min_liquidity", "max_liquidity", "min_holders",
-            "max_holders", "min_volume", "dev_sold", "dex", "token_type")
+            "max_holders", "min_volume", "dev_sold", "min_tx", "max_tx", "min_buys", "max_buys", "min_sells",
+            "max_sells", "min_buy_ratio", "min_unique_buyers",
+            "max_unique_buyers", "min_tracked_buyers", "max_dev_pct",
+            "dex", "token_type")
     given = [(c, f[c]) for c in cols if c in f]
     if "enabled" in f:
         given.append(("enabled", 1 if f["enabled"] else 0))
@@ -319,6 +325,23 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
         ("min_holders", "holders", lambda a, b: a >= b, "too few holders"),
         ("max_holders", "holders", lambda a, b: a <= b, "too many holders"),
         ("min_volume", "volume_24h", lambda a, b: a >= b, "quiet"),
+        # ACTIVITY, all from our own `trades`.
+        ("min_tx", "tx", lambda a, b: a >= b, "too few trades"),
+        ("max_tx", "tx", lambda a, b: a <= b, "too busy"),
+        ("min_buys", "buys", lambda a, b: a >= b, "too few buys"),
+        ("max_buys", "buys", lambda a, b: a <= b, "too many buys"),
+        ("min_sells", "sells", lambda a, b: a >= b, "too few sells"),
+        ("max_sells", "sells", lambda a, b: a <= b, "too many sells"),
+        ("min_buy_ratio", "buy_ratio", lambda a, b: a >= b,
+         "too many sellers for the buyers"),
+        ("min_unique_buyers", "unique_buyers", lambda a, b: a >= b,
+         "too few separate buyers"),
+        ("max_unique_buyers", "unique_buyers", lambda a, b: a <= b,
+         "too many separate buyers"),
+        ("min_tracked_buyers", "tracked_buyers", lambda a, b: a >= b,
+         "no wallet we track has bought it"),
+        ("max_dev_pct", "dev_pct", lambda a, b: a <= b,
+         "the dev still holds too much"),
     )
     for bound, field, ok, why in checks:
         limit = preset.get(bound)
@@ -503,6 +526,8 @@ def from_deployments(since_hours: int = 48, limit: int = PER_PASS,
     rows = [r for r in rows if (r.get("chain") or "") in on]
     holders = _holder_counts(rows)
     dumped = _dev_sold(rows)
+    acts = _activity(rows)
+    devpct = _dev_holding(rows)
     now = _now()
     out = []
     for r in rows:
@@ -523,9 +548,102 @@ def from_deployments(since_hours: int = 48, limit: int = PER_PASS,
             # token, which is the one thing this funnel exists not to spend.
             "volume_24h": None,
             "dev_sold": dumped.get(key),
+            "dev_pct": devpct.get(key),
+            **(acts.get(key) or {}),
             "age_sec": max(0, now - int(born)) if born else None,
             "dex": r.get("factory") or r.get("source"),
         })
+    return out
+
+
+def _activity(rows: list[dict]) -> dict:
+    """Trading activity per token, for the whole batch, from OUR trades.
+
+    §3C's ACTIVITY group -- transactions, buys, sells, the buy/sell ratio,
+    unique buyers -- and every one of them is a row this bot already wrote.
+    That is why they are bounds in the CHEAP filter and volume is not:
+    volume needs a provider call per token, and a first stage that spends
+    one is the spray this whole funnel is built to prevent.
+
+    ONE QUERY for the batch. A per-token count would be the N+1 that makes
+    a free stage expensive.
+
+    `tracked_buyers` is the wallet-first engine answering the radar: how
+    many wallets WE follow bought this. It is the strongest thing the
+    product can say about a token, so it is a bound and not a footnote.
+    """
+    toks = [r.get("token") for r in rows if r.get("token")]
+    if not toks:
+        return {}
+    marks = ",".join("?" for _ in toks)
+    live = ",".join("?" for _ in U.LIVE_STATES)
+    got = engine.query(
+        f"SELECT t.chain AS chain, t.token AS token, "
+        f"COUNT(*) AS tx, "
+        f"SUM(CASE WHEN t.side='buy' THEN 1 ELSE 0 END) AS buys, "
+        f"SUM(CASE WHEN t.side='sell' THEN 1 ELSE 0 END) AS sells, "
+        f"COUNT(DISTINCT CASE WHEN t.side='buy' THEN t.wallet END) "
+        f"AS unique_buyers, "
+        f"COUNT(DISTINCT CASE WHEN t.side='buy' AND w.address IS NOT NULL "
+        f"THEN t.wallet END) AS tracked_buyers "
+        f"FROM trades t LEFT JOIN wallet_universe w "
+        f"ON w.chain=t.chain AND w.address=t.wallet "
+        f"AND w.status IN ({live}) "
+        f"WHERE t.token IN ({marks}) GROUP BY t.chain, t.token",
+        (*U.LIVE_STATES, *toks)) or []
+    out = {}
+    for g in got:
+        buys = int(g["buys"] or 0)
+        sells = int(g["sells"] or 0)
+        out[(g["chain"], g["token"])] = {
+            "tx": int(g["tx"] or 0),
+            "buys": buys,
+            "sells": sells,
+            # A RATIO, not a difference: 40 buys against 20 sells and 22
+            # against 2 are different tokens, and the difference calls them
+            # the same. No sells at all is not "infinite" -- it is buys,
+            # which is the honest ceiling.
+            "buy_ratio": (buys / sells) if sells else (float(buys) or None),
+            "unique_buyers": int(g["unique_buyers"] or 0),
+            "tracked_buyers": int(g["tracked_buyers"] or 0),
+        }
+    return out
+
+
+def _dev_holding(rows: list[dict]) -> dict:
+    """What the DEPLOYER still holds, as a percent of supply.
+
+    From `positions` and `tokens.supply`, both ours. Absent where either
+    is unknown -- and `passes` rejects a missing field rather than reading
+    it as zero, because "the dev holds nothing" and "we have never seen
+    the dev's position" are opposite conclusions from the same silence.
+    """
+    devs = [(r.get("chain"), r.get("token"), r.get("deployer")) for r in rows
+            if r.get("chain") and r.get("token") and r.get("deployer")]
+    if not devs:
+        return {}
+    marks = ",".join("?" for _ in devs)
+    held = {(x["chain"], x["wallet"], x["token"]): float(x["qty"] or 0)
+            for x in (engine.query(
+                f"SELECT chain, wallet, token, qty FROM positions "
+                f"WHERE token IN ({marks})",
+                tuple(t for _, t, _ in devs)) or [])}
+    supply = {(x["chain"], x["address"]): x["supply"]
+              for x in (engine.query(
+                  f"SELECT chain, address, supply FROM tokens "
+                  f"WHERE supply IS NOT NULL AND address IN ({marks})",
+                  tuple(t for _, t, _ in devs)) or [])}
+    out = {}
+    for c, t, d in devs:
+        qty = held.get((c, d, t))
+        sup = supply.get((c, t))
+        try:
+            sup = float(sup) if sup else 0.0
+        except (TypeError, ValueError):
+            sup = 0.0
+        if qty is None or sup <= 0:
+            continue
+        out[(c, t)] = 100.0 * qty / sup
     return out
 
 
@@ -720,3 +838,111 @@ def evaluate_candidates(limit: int = 200, now: int | None = None) -> dict:
             out["by"][why.split(" since")[0][:40]] = \
                 out["by"].get(why.split(" since")[0][:40], 0) + 1
     return out
+
+
+# --------------------------------------------------------- the scanner ----
+#
+# §3: "Do NOT treat Radar as 'Choose a coin category.' Treat Radar as
+# 'Define exact measurable conditions under which a token becomes
+# interesting.'" The funnel above STORES what matched; this shows the whole
+# universe being judged, including what did not and why.
+#
+# COMPUTED, NEVER STORED. Rejections are not written down -- there are
+# hundreds of thousands of them, they change every sweep, and a table of
+# "tokens that failed yesterday's threshold" is a table nobody can use.
+# The universe is a read we already do and `passes` is pure arithmetic, so
+# the scanner view is recomputed on demand and costs one indexed query.
+#
+# WHICH MEANS AD-HOC BOUNDS ARE FREE. A preset is one saved set of bounds
+# (§3F); this takes the same shape either way, so the screen can evaluate
+# something nobody has saved yet without writing anything.
+
+def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
+                      limit: int = PER_PASS,
+                      since_hours: int = 48) -> dict:
+    """Judge the whole universe against one set of bounds. Spends nothing.
+
+    Returns every token considered with its verdict and, when it failed,
+    the ONE bound that stopped it -- not a list of everything it is not.
+    §3E: "Users need to understand why did RayTrack flag this", and the
+    answer to the opposite question has to be equally short.
+    """
+    preset = dict(bounds or {})
+    if chain:
+        preset["chain"] = chain
+    rows = from_deployments(since_hours=since_hours, limit=int(limit),
+                            chain=chain)
+    out: dict = {"considered": 0, "qualified": 0, "rejected": 0,
+                 "why": {}, "rows": []}
+    for r in rows:
+        out["considered"] += 1
+        ok, why = passes(preset, r)
+        if ok:
+            out["qualified"] += 1
+        else:
+            out["rejected"] += 1
+            out["why"][why] = out["why"].get(why, 0) + 1
+        # WHAT IT IS ALREADY, so the screen can tell "qualified" from
+        # "qualified and we are on it". Free: one indexed read per row on a
+        # table we own, and the alternative is a page that offers to watch
+        # something it is already watching.
+        state = None
+        if U.get_watch(r["chain"], r["token"]):
+            state = "watching"
+        else:
+            cand = engine.one(
+                "SELECT state FROM radar_candidates WHERE chain=? AND token=? "
+                "ORDER BY id DESC LIMIT 1", (r["chain"], r["token"]))
+            if cand:
+                state = str(cand["state"]).lower()
+        out["rows"].append({**r, "passed": ok, "why": why, "state": state})
+    # Qualified first, then the near misses: a screen sorted by age puts the
+    # answer wherever it happens to fall.
+    out["rows"].sort(key=lambda x: (not x["passed"], x.get("age_sec") or 0))
+    return out
+
+
+#: The bounds the scanner offers, grouped as §3C asks, with the unit each
+#: is expressed in. ONE list, read by the API and by the page, because two
+#: lists of filter names is the drift trap with extra steps -- a bound the
+#: screen offers and the filter does not answer is a control that silently
+#: does nothing.
+FILTER_GROUPS = (
+    {"key": "market", "label": "Market", "bounds": (
+        {"key": "mc", "label": "Market cap", "unit": "usd",
+         "min": "min_mc", "max": "max_mc"},
+        {"key": "liquidity", "label": "Liquidity", "unit": "usd",
+         "min": "min_liquidity", "max": "max_liquidity"},
+        {"key": "age", "label": "Token age", "unit": "hours",
+         "min": "min_age_sec", "max": "max_age_sec"},
+    )},
+    {"key": "activity", "label": "Activity", "bounds": (
+        {"key": "tx", "label": "Transactions", "unit": "count",
+         "min": "min_tx", "max": "max_tx"},
+        {"key": "buys", "label": "Buys", "unit": "count",
+         "min": "min_buys", "max": "max_buys"},
+        {"key": "sells", "label": "Sells", "unit": "count",
+         "min": "min_sells", "max": "max_sells"},
+        {"key": "buy_ratio", "label": "Buys per sell", "unit": "ratio",
+         "min": "min_buy_ratio", "max": None},
+        {"key": "unique_buyers", "label": "Unique buyers",
+         "unit": "count", "min": "min_unique_buyers",
+         "max": "max_unique_buyers"},
+        {"key": "tracked_buyers", "label": "Wallets we track",
+         "unit": "count", "min": "min_tracked_buyers", "max": None},
+    )},
+    {"key": "holders", "label": "Holder structure", "bounds": (
+        {"key": "holders", "label": "Holders", "unit": "count",
+         "min": "min_holders", "max": "max_holders"},
+    )},
+    {"key": "dev", "label": "Dev", "bounds": (
+        {"key": "dev_sold", "label": "Dev has sold", "unit": "tristate",
+         "min": "dev_sold", "max": None},
+        {"key": "dev_pct", "label": "Dev holds (max %)", "unit": "pct",
+         "min": None, "max": "max_dev_pct"},
+    )},
+    {"key": "source", "label": "Source", "bounds": (
+        {"key": "dex", "label": "Launchpad", "unit": "text",
+         "min": "dex", "max": None},
+    )},
+)

@@ -9613,6 +9613,278 @@ def test_wallet_exports_offer_xlsx_and_never_lie_about_a_number():
     check("openpyxl is in requirements", "openpyxl" in reqs, True)
 
 
+def test_the_radar_scanner_judges_the_universe_and_says_why():
+    """§3: "Do NOT treat Radar as 'Choose a coin category.' Treat Radar as
+    'Define exact measurable conditions under which a token becomes
+    interesting.'" The funnel STORES what matched; the scanner shows the
+    whole universe being judged, including what did not and why.
+
+    COMPUTED, NEVER STORED. There are hundreds of thousands of rejections,
+    they change every sweep, and a table of "tokens that failed yesterday's
+    threshold" is a table nobody can use. The universe is a read we already
+    do and `passes` is pure arithmetic, so this costs one indexed query and
+    writes nothing.
+
+    ONE REASON, NOT A LIST. §3E wants "why did RayTrack flag this"
+    answerable, and the opposite question has to be equally short: the ONE
+    bound that stopped a token, not everything it is not.
+
+    AND SEEN IS NEVER QUALIFIED. They are different columns because they
+    are different claims -- "we looked at it" and "it met your conditions"
+    -- and a funnel that conflates them flatters itself.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate, universe as U
+    for m in (migrate, U):
+        importlib.reload(m)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+
+    now = int(time.time())
+    spec = (("BIG", 900_000.0, 80_000.0), ("GOOD", 120_000.0, 45_000.0),
+            ("THIN", 110_000.0, 900.0), ("OK2", 300_000.0, 60_000.0))
+    for i, (sym, fdv, liq) in enumerate(spec):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", "T%d" % i + "z" * 38, sym, now - 7200, now - 7200,
+             "pump", fdv, liq, 1), write=True)
+
+    got = R.evaluate_universe({"max_mc": 500_000, "min_liquidity": 25_000})
+    check("it judged the whole universe", got["considered"], 4)
+    check("two met the conditions", got["qualified"], 2)
+    check("and two did not", got["rejected"], 2)
+
+    by = {r["symbol"]: r for r in got["rows"]}
+    check("a token inside every bound passes", by["GOOD"]["passed"], True)
+    check("and says so", by["GOOD"]["why"], "matched")
+    # THE ONE BOUND THAT STOPPED IT, not a list of everything it is not.
+    check("a thin token names liquidity", by["THIN"]["why"], "thin liquidity")
+    check("and a big one names the ceiling",
+          by["BIG"]["why"], "market cap above ceiling")
+    check("neither is reported as passing",
+          [by["THIN"]["passed"], by["BIG"]["passed"]], [False, False])
+    check("the reasons are counted for the aggregate view",
+          sorted(got["why"]), ["market cap above ceiling", "thin liquidity"])
+
+    # QUALIFIED FIRST. A screen sorted by age puts the answer wherever it
+    # happens to fall.
+    check("qualifying tokens sort first",
+          [r["passed"] for r in got["rows"]][:2], [True, True])
+
+    # NOTHING WAS WRITTEN. The rejections are recomputed, not stored.
+    check("no candidate row was created",
+          e.scalar("SELECT COUNT(*) AS n FROM radar_candidates",
+                   default=0), 0)
+
+    # SEEN IS NOT QUALIFIED, and a token already being watched says so
+    # rather than being offered as a discovery.
+    U.open_watch("solana", "T1" + "z" * 38, reason=U.MANUAL_WATCH,
+                 symbol="GOOD")
+    again = {r["symbol"]: r for r in
+             R.evaluate_universe({"max_mc": 500_000,
+                                  "min_liquidity": 25_000})["rows"]}
+    check("a token already watched is marked as such",
+          again["GOOD"]["state"], "watching")
+    check("and still reports that it qualifies",
+          again["GOOD"]["passed"], True)
+    check("while an unwatched one has no state",
+          again["OK2"]["state"], None)
+
+    # The filter groups the screen renders are the radar's own list, or a
+    # control could offer a bound the filter does not answer.
+    # A one-sided bound has a None on the other end -- "dev holds at
+    # most X%" has no floor -- so both halves are filtered. The first
+    # version filtered only `max` and `sorted` raised on the None.
+    keys = {b[side] for g in R.FILTER_GROUPS for b in g["bounds"]
+            for side in ("min", "max") if b[side]}
+    import inspect
+    src = inspect.getsource(R.passes)
+    for k in sorted(keys):
+        check(f"the filter actually reads {k}", k in src, True)
+
+
+def test_track_this_token_actually_tracks_the_token():
+    """Reported with two screenshots: "It keeps on looping between images I
+    sent. It doesn't actually start the tracking for a token."
+
+    Exactly right, and the loop was in the wiring. "Track this token" sent
+    `a:tk:ed` -- OPEN THE FORM -- and the form's commit was a "Save
+    tracking" row at the BOTTOM of about thirty buttons. So: press Track,
+    read a panel still headed TRACKING: OFF, tick some events, never reach
+    the save, press Track again. Two screens, neither starting anything.
+
+    A button that says "Track this token" tracks the token. The form is
+    for CHANGING a subscription that already exists, which is the only
+    thing a form should be doing.
+
+    IT COSTS NOTHING TO START. The default events are the wallet ones and
+    `costs_provider_calls` is False for them, so tracking without being
+    asked cannot spend a provider call on somebody's behalf.
+    """
+    import asyncio
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "trkbtn.db"))
+    import commands
+    from audit import render
+    from services import tracking_service as ts
+
+    CHAT, MID, CH = -1002, 55, "ethereum"
+    TOK = "0x75e2fc69ff2ac12af65ba7d321bbf4f878c535d2"
+
+    # THE BUTTON ITSELF. Asserting the handler alone would pass while the
+    # keyboard still pointed at the form -- which is the bug.
+    kb = render.track_keyboard(CH, TOK, {"tracking": False})
+    first = kb["inline_keyboard"][0][0]
+    check("the offer button says it tracks", "Track this token" in first["text"],
+          True)
+    check("and it is wired to start, not to open a form",
+          first["callback_data"].split(":")[2], "on")
+
+    sent = []
+    real_edit, real_reply = commands._safe_edit_or_send, commands.reply
+
+    async def fake_edit(client, chat_id, mid, text, markup):
+        sent.append((text, markup))
+
+    async def fake_reply(client, chat_id, text, mid, **k):
+        sent.append(("REPLY " + str(text), None))
+
+    commands._safe_edit_or_send, commands.reply = fake_edit, fake_reply
+    try:
+        check("nothing is tracked to begin with",
+              ts.get(CHAT, CH, TOK).get("tracking"), False)
+        owned = asyncio.run(commands._track_callback(
+            None, ["a", "tk", "on", CH, TOK], CHAT, MID))
+        check("the press is handled", owned, True)
+    finally:
+        commands._safe_edit_or_send, commands.reply = real_edit, real_reply
+
+    st = ts.get(CHAT, CH, TOK)
+    check("and the token IS now tracked", st.get("tracking"), True)
+    check("with a live subscription", st.get("status"), "active")
+    check("that expires", bool(st.get("expires_in")), True)
+    check("and real events selected", bool(st.get("events")), True)
+
+    # THE PANEL AND THE KEYBOARD BOTH MOVE ON, or it still reads as a loop.
+    text, markup = sent[-1]
+    check("the panel stops saying off", "Tracking:</b> off" in text, False)
+    labels = [b["text"] for r in markup["inline_keyboard"] for b in r]
+    check("and the button becomes Stop, not Track again",
+          any("Stop tracking" in x for x in labels), True)
+    check("with no second offer to start it",
+          any("Track this token" in x for x in labels), False)
+
+    # A second press is idempotent, not a duplicate subscription.
+    commands._safe_edit_or_send, commands.reply = fake_edit, fake_reply
+    try:
+        asyncio.run(commands._track_callback(
+            None, ["a", "tk", "on", CH, TOK], CHAT, MID))
+    finally:
+        commands._safe_edit_or_send, commands.reply = real_edit, real_reply
+    from data import engine as _e
+    check("pressing it twice is one subscription",
+          _e.scalar("SELECT COUNT(*) AS n FROM tracking WHERE token=?",
+                    (TOK,), default=0), 1)
+
+    # And the form's commit is reachable without scrolling thirty buttons.
+    form = commands._track_keyboard(
+        commands._track_draft(CHAT, MID + 1, CH, TOK))
+    top = [b["text"] for b in form["inline_keyboard"][0]]
+    check("the form offers Save on its first row",
+          any("Save tracking" in x for x in top), True)
+
+
+def test_unwatching_in_telegram_closes_the_engines_watch_too():
+    """§4 wants ONE watch system seen two ways, and it was half-built:
+    `watch_service.start` opened a `token_watches` row, `stop` never closed
+    one. So /unwatch removed the token from Telegram and left it on the
+    radar's watchlist for ever, and the two screens disagreed.
+
+    AN ASYMMETRIC SYNC IS WORSE THAN NONE. It looks correct right up until
+    somebody unwatches something, and then there is no way to tell a stale
+    row from a live one.
+
+    BUT ONLY THE WATCH THIS ROOM ASKED FOR. A token watched because a
+    TRACKED WALLET bought it belongs to the wallet-first engine, and one
+    person unwatching their own copy must not switch off the engine's own
+    reason for looking.
+    """
+    import asyncio
+    import importlib
+    import os
+    import tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate, universe as U
+    for m in (migrate, U):
+        importlib.reload(m)
+    migrate.migrate()
+    from services import watch_service
+    importlib.reload(watch_service)
+
+    CHAT = -1002
+    MINE = "So" + "m" * 42
+    ENGINE = "So" + "g" * 42
+
+    # One watch this room asked for, one the engine opened for itself.
+    U.open_watch("solana", MINE, reason=U.MANUAL_WATCH, symbol="MINE")
+    U.open_watch("solana", ENGINE, reason=U.TRACKED_WALLET_BUY, symbol="ENG")
+    check("both are open to begin with",
+          [bool(U.get_watch("solana", MINE)),
+           bool(U.get_watch("solana", ENGINE))], [True, True])
+
+    # `watch.remove` is the Telegram side and needs no store; stub it so the
+    # test is about the SYNC rather than about the legacy watch registry.
+    from audit import watch as _w
+    real_remove, real_entry = _w.remove, _w.entry
+
+    async def fake_remove(mint, chat_id):
+        return True
+
+    _w.remove = fake_remove
+    _w.entry = lambda mint: {"chain": "solana"}
+    try:
+        got = asyncio.run(watch_service.stop(MINE, CHAT))
+        check("the stop succeeded", got.get("ok"), True)
+        asyncio.run(watch_service.stop(ENGINE, CHAT))
+    finally:
+        _w.remove, _w.entry = real_remove, real_entry
+
+    mine = U.get_watch("solana", MINE)
+    check("the watch this room opened is closed",
+          (mine or {}).get("status") in (None, "ARCHIVED"), True)
+    # THE HALF THAT MATTERS: the engine keeps its own reason to look.
+    eng = U.get_watch("solana", ENGINE)
+    check("but a wallet-triggered watch is untouched", bool(eng), True)
+    # NOT "ARCHIVED" -- the literal matters less than the property, and
+    # asserting "open" guessed a status name the store does not use.
+    check("and not archived", (eng or {}).get("status") == "ARCHIVED",
+          False)
+
+    # And `start` still opens one, or the sync is one-way the other way.
+    import inspect
+    check("start opens a token watch",
+          "watch_manually" in inspect.getsource(watch_service.start), True)
+    check("and stop closes one",
+          "archive_watch" in inspect.getsource(watch_service.stop), True)
+
+
 def test_import_says_exactly_what_it_refused():
     """Section 5. An import of four hundred wallets is fed from a paste
     box, so malformed lines are the NORMAL case, not the exception.

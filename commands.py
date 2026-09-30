@@ -2612,7 +2612,13 @@ def _track_keyboard(d: dict) -> dict:
     def tick(on, text):
         return ("✅ " if on else "▫️ ") + text
 
-    rows = [[{"text": "⏱ How long", "callback_data": "a:tk:noop"}]]
+    # SAVE FIRST, and again at the end. This keyboard runs to about thirty
+    # buttons, so a commit row only at the bottom is a commit nobody
+    # reaches -- reported as a loop between the offer and the form, with
+    # tracking never starting. The top row is the one always on screen.
+    save = [{"text": "💾 Save tracking", "callback_data": "a:tk:sv"},
+            {"text": "✕ Cancel", "callback_data": "a:tk:x"}]
+    rows = [list(save), [{"text": "⏱ How long", "callback_data": "a:tk:noop"}]]
     rows.append([{"text": tick(d["duration"] == name, name),
                   "callback_data": f"a:tk:d:{name}"}
                  for name in tracking_service.DURATIONS])
@@ -2653,10 +2659,7 @@ def _track_keyboard(d: dict) -> dict:
                             "callback_data": f"a:tk:t:{tk}"})
             rows.append(row)
 
-    rows.append([
-        {"text": "💾 Save tracking", "callback_data": "a:tk:sv"},
-        {"text": "✕ Cancel", "callback_data": "a:tk:x"},
-    ])
+    rows.append(list(save))
     return {"inline_keyboard": rows}
 
 
@@ -2691,6 +2694,40 @@ async def _track_callback(client, parts, chat_id, mid, who=None) -> bool:
     """
     what = parts[2] if len(parts) > 2 else ""
     if what == "noop":
+        return True
+
+    if what == "on":                       # START TRACKING, now
+        # The button says "Track this token", so it tracks the token. It
+        # used to open the form, whose commit was a Save row at the bottom
+        # of thirty buttons -- reported as a loop between two screens that
+        # never started anything.
+        #
+        # DEFAULTS, and they cost nothing: `costs_provider_calls` is False
+        # for the wallet events, so starting without asking cannot spend a
+        # provider call on somebody's behalf. Everything is editable after.
+        chain = parts[3] if len(parts) > 3 else "solana"
+        token = ":".join(parts[4:])
+        if not token:
+            return True
+        live = tracking_service.get(chat_id, chain, token)
+        res = tracking_service.enable(
+            chat_id, chain, token, symbol=live.get("symbol"),
+            duration=tracking_service.DEFAULTS["duration"],
+            intervals=list(tracking_service.DEFAULTS["intervals"]),
+            events=list(tracking_service.DEFAULTS["events"]),
+            thresholds=dict(live.get("thresholds") or {}))
+        state = tracking_service.get(chat_id, chain, token)
+        await _safe_edit_or_send(
+            client, chat_id, mid,
+            audit_render.tracking_panel(state, token, state.get("symbol"),
+                                        _track_vocab()),
+            audit_render.track_keyboard(chain, token, state))
+        if not res.get("ok"):
+            # Said out loud. A button that silently does nothing is the bug
+            # this whole change exists to remove.
+            await reply(client, chat_id,
+                        f"<i>{audit_render.esc(res.get('detail') or res.get('error') or 'could not start tracking')}</i>",
+                        mid)
         return True
 
     if what == "ed":                       # open the form

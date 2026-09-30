@@ -48,15 +48,20 @@ interface Preset {
 
 interface ChainRow { chain: string; name: string; enabled: boolean }
 
-// Each range, with the unit an operator thinks in. Hours rather than
-// seconds: the store keeps seconds because that is what the filter
-// arithmetic wants, and nobody types 172800.
-const RANGES = [
-  { label: "age (h)", lo: "min_age_sec", hi: "max_age_sec", hours: true },
-  { label: "market cap", lo: "min_mc", hi: "max_mc", hours: false },
-  { label: "liquidity", lo: "min_liquidity", hi: "max_liquidity", hours: false },
-  { label: "holders", lo: "min_holders", hi: "max_holders", hours: false },
-] as const;
+// THE BOUNDS COME FROM THE SERVER. `services/radar.FILTER_GROUPS` is the
+// one list, and `passes()` reads the same keys -- a control offering a
+// bound the filter does not answer is a control that silently does
+// nothing, and it looks exactly like one that works. The shapes below
+// describe what arrives; they do not decide what it is.
+interface Bound {
+  key: string; label: string; unit: string;
+  min: string | null; max: string | null;
+}
+interface Group { key: string; label: string; bounds: Bound[] }
+
+// Hours rather than seconds, because the store keeps seconds for the
+// arithmetic and nobody types 172800.
+const inHours = (b: Bound) => b.unit === "hours";
 
 const CHAINS = ["solana", "ethereum", "base", "bnb", "robinhood"];
 
@@ -69,7 +74,8 @@ const LAUNCHPADS = ["pump", "bonk", "boop", "bags", "meteora", "raydium",
 type Draft = Record<string, string>;
 
 export default function RadarSettings() {
-  const live = useLive<{ ok: boolean; presets: Preset[]; chains: ChainRow[] }>(
+  const live = useLive<{ ok: boolean; presets: Preset[]; chains: ChainRow[];
+                        groups: Group[] }>(
     "/product/radar?state=SEEN&limit=1",
     { interval: 120 },
   );
@@ -79,6 +85,11 @@ export default function RadarSettings() {
   const [token, setToken] = useState("");
   const presets = live.data?.presets ?? [];
   const chains = live.data?.chains ?? [];
+  // FROM THE SERVER. `services/radar.FILTER_GROUPS` is the one
+  // list and `passes()` reads the same keys, so the editor
+  // cannot offer a bound the filter ignores.
+  const groups = live.data?.groups ?? [];
+  const bounds = groups.flatMap((g) => g.bounds);
 
   const edit = (id: number, key: string, v: string) =>
     setDrafts((d) => ({ ...d, [id]: { ...(d[id] ?? {}), [key]: v } }));
@@ -105,9 +116,9 @@ export default function RadarSettings() {
       else if (k === "dev_sold") body.dev_sold = v === "" ? null : Number(v);
       else if (v.trim() === "") body[k] = null;
       else {
-        const r = RANGES.find((x) => x.lo === k || x.hi === k);
+        const b = bounds.find((x) => x.min === k || x.max === k);
         const n = Number(v);
-        if (Number.isFinite(n)) body[k] = r?.hours ? n * 3600 : n;
+        if (Number.isFinite(n)) body[k] = inHours(b!) ? n * 3600 : n;
       }
     }
     return body;
@@ -205,16 +216,25 @@ export default function RadarSettings() {
                         </select>
                       </div>
 
-                      {RANGES.map((r) => (
-                        <div className="preset-field" key={r.lo}>
-                          <label>{r.label}</label>
-                          <span className="preset-range">
-                            {numField(p, r.lo, r.hours, "from")}
-                            <span className="to">→</span>
-                            {numField(p, r.hi, r.hours, "to")}
-                          </span>
-                        </div>
-                      ))}
+                      {groups.map((g) => g.bounds.map((b) => {
+                        if (b.unit === "tristate" || b.unit === "text")
+                          return null;   // rendered as their own controls
+                        const h = inHours(b);
+                        return (
+                          <div className="preset-field" key={b.key}>
+                            <label>{b.label}</label>
+                            <span className="preset-range">
+                              {b.min
+                                ? numField(p, b.min, h, "from")
+                                : <span className="muted small">any</span>}
+                              <span className="to">→</span>
+                              {b.max
+                                ? numField(p, b.max, h, "to")
+                                : <span className="muted small">any</span>}
+                            </span>
+                          </div>
+                        );
+                      }))}
 
                       <div className="preset-field">
                         <label htmlFor={`dev-${p.id}`}>dev</label>

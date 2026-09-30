@@ -99,9 +99,28 @@ async def stop(mint: str, chat_id) -> dict:
     if not gone:
         return _no("that chat was not watching it", mint=mint)
     entry = watch.entry(mint) or {}
+    chain = entry.get("chain") or "solana"
     if datarecord:
-        datarecord.watch_closed(mint, chat_id,
-                                chain=entry.get("chain") or "solana")
+        datarecord.watch_closed(mint, chat_id, chain=chain)
+    # AND CLOSE THE ENGINE'S WATCH, or the sync is one-way. `start` has
+    # opened a `token_watches` row since section 12; stopping never closed
+    # one, so /unwatch left the token on the radar's watchlist for ever and
+    # the two interfaces disagreed about what is being watched. An
+    # asymmetric sync is worse than none: it looks correct until somebody
+    # unwatches something.
+    #
+    # ONLY A WATCH THIS ROOM'S REQUEST OPENED. A token being watched
+    # because a tracked wallet bought it is the ENGINE's, and a person
+    # unwatching their own copy must not switch off the wallet-first
+    # engine's reason for looking.
+    try:
+        from data import universe as _U
+        w = _U.get_watch(chain, mint)
+        if w and w.get("reason") == _U.MANUAL_WATCH and w.get("id"):
+            _U.archive_watch(int(w["id"]), "STOPPED", "unwatched in Telegram")
+    except Exception as e:                                   # noqa: BLE001
+        print("[watch_service] token watch not closed",
+              type(e).__name__, str(e)[:120])
     return _ok(mint=mint)
 
 

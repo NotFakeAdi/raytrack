@@ -313,6 +313,19 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # preset that already exists keeps meaning exactly what it meant.
     ("radar_presets", "ADD COLUMN max_holders INT_"),
     ("radar_presets", "ADD COLUMN dev_sold BOOL_"),
+    # The activity bounds. Nullable, so every preset that already
+    # exists keeps meaning exactly what it meant.
+    ("radar_presets", "ADD COLUMN min_tx INT_"),
+    ("radar_presets", "ADD COLUMN max_tx INT_"),
+    ("radar_presets", "ADD COLUMN min_buys INT_"),
+    ("radar_presets", "ADD COLUMN max_buys INT_"),
+    ("radar_presets", "ADD COLUMN min_sells INT_"),
+    ("radar_presets", "ADD COLUMN max_sells INT_"),
+    ("radar_presets", "ADD COLUMN min_buy_ratio REAL_"),
+    ("radar_presets", "ADD COLUMN min_unique_buyers INT_"),
+    ("radar_presets", "ADD COLUMN max_unique_buyers INT_"),
+    ("radar_presets", "ADD COLUMN min_tracked_buyers INT_"),
+    ("radar_presets", "ADD COLUMN max_dev_pct REAL_"),
 ]
 
 

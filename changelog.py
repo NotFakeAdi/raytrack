@@ -16,6 +16,40 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.256",
+        "headline": "“Track this token” actually tracks the token",
+        "fixed": [
+            "<b>The track button opened a form instead of tracking.</b> "
+            "Reported as “it keeps looping — it doesn’t actually "
+            "start the tracking”, and that is exactly what it did: the "
+            "button opened the alert settings, whose Save sat at the "
+            "bottom of about thirty buttons, so you configured, still saw "
+            "TRACKING: OFF, and pressed Track again. It starts tracking "
+            "now — 24h, wallet events, checked hourly — and the "
+            "settings are for changing it afterwards.",
+            "<b>Save is on the first row of the settings too</b>, not "
+            "only the last, so the commit is always on screen.",
+        ],
+        "added": [
+            "<b>The Radar is a scanner.</b> Pick a chain and conditions "
+            "and see the token universe being judged — what qualified, "
+            "what did not, and the one bound that stopped each one. The "
+            "three big summary cards are gone; the counts are a line.",
+            "<b>Activity filters</b>, all answered from trades this bot "
+            "already recorded, so they cost nothing: transactions, buys, "
+            "sells, buys-per-sell, unique buyers, and how many wallets "
+            "<i>you track</i> bought it. Plus how much the dev still "
+            "holds, as a percent of supply.",
+        ],
+        "known": [
+            "<b>Volume, price change, social links and sniper/bundle "
+            "shares are still missing</b> from the filters. Each needs a "
+            "provider call per token, which would turn opening the radar "
+            "into a bill — they belong in a second pass over the few "
+            "tokens that already qualified, and that is not built yet.",
+        ],
+    },
+    {
         "version": "2026.09.25.255",
         "headline": "XLSX exports, a bigger scan history, and the AI pages "
                     "out of the way",

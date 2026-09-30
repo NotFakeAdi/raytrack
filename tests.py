@@ -22802,6 +22802,123 @@ def test_the_api_does_not_publish_its_own_map():
         importlib.reload(appmod)
 
 
+def test_every_ranking_can_fill_the_columns_the_page_renders():
+    """Reported from the Rankings page: "complete info isn't available,
+    pls make the page fully informative, don't skip any boxes unfilled."
+
+    The screenshot showed WORTH and WEALTH side by side holding the SAME
+    figure on the rows that had one and a dash on the rows that did not.
+    Two separate faults wearing one appearance:
+
+    THE SAME FIELD UNDER TWO HEADINGS. `extras()` added a "Worth" column
+    reading `worth_usd` while the always-present "Wealth" column read
+    `worth_usd` too. Five of the eleven rankings did this -- profit
+    takers reprinted its metric as "Realised", DCA as "Staged
+    positions", dormant as "Dormancy", early as "Avg peak".
+
+    AND A HEADING OVER A FACT NOBODY ASKED FOR. "Wealth" and "Last seen"
+    render on EVERY ranking, but only `discovery` and `smart_money` ever
+    touched the `wallets` table -- so on the other nine those columns
+    could not have had a value on any row, ever. Not a gap in the data:
+    a column the query was never asked to produce.
+
+    The fix is one batched read attached at the single exit, so a
+    ranking added later cannot forget it.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import wallet_perf as W
+    importlib.reload(W)
+
+    now = int(time.time())
+    e.execute(
+        "INSERT INTO wallets(chain,address,first_seen,last_seen,worth_usd,"
+        "worth_kind,observed_capital,position_count,last_observed_ts,"
+        "discovery_count,unique_tokens,discovery_value,best_signal) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("solana", "WalA", now, now, 337200.0, "floor", 41000.0, 7,
+         now - 3600, 9, 4, 72.5, 88.0), write=True)
+    # BNB carries no portfolio source at all, so its blank is a LIMIT.
+    e.execute(
+        "INSERT INTO wallets(chain,address,first_seen,last_seen,"
+        "observed_capital,last_observed_ts,discovery_count) "
+        "VALUES(?,?,?,?,?,?,?)",
+        ("bnb", "WalB", now, now, 1200.0, now - 7200, 9), write=True)
+    for wal, chain in (("WalA", "solana"), ("WalB", "bnb")):
+        for i in range(3):
+            e.execute(
+                "INSERT INTO positions(chain,wallet,token,qty,cost_usd,"
+                "realised_usd,closed_ts,buys,opened_ts) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (chain, wal, "T%d" % i, 0, 100.0, 50.0, now - 100, 1,
+                 now - 500), write=True)
+
+    # PROFIT TAKERS GROUPS OVER `positions` AND NEVER SAW `wallets`, so
+    # both of these were a dash on every row of this ranking for ever.
+    rows = {r["wallet"]: r for r in
+            W.ranking("profit_takers", limit=5, exclude_bots=False)["rows"]}
+    check("a positions-only ranking now carries the wallet's worth",
+          rows["WalA"]["worth_usd"], 337200.0)
+    check("with the basis, because a floor is not a total",
+          rows["WalA"]["worth_kind"], "floor")
+    check("and a last-seen the other nine rankings already had",
+          bool(rows["WalA"]["last_seen"]), True)
+    check("and what it was watched putting in, which needs no price read",
+          rows["WalA"]["observed_capital"], 41000.0)
+
+    # A CHAIN THAT CANNOT ANSWER IS NOT A MISSING READING. The page has
+    # different words for the two and must be handed which one applies.
+    check("a chain with no portfolio source says so",
+          rows["WalB"]["worth_state"], "unsupported")
+    check("rather than reporting it as never measured",
+          rows["WalA"].get("worth_state"), None)
+
+    # EVERY RANKING, not the two that happened to join. Asserting only
+    # profit_takers would pass while eight others still could not.
+    for kind in W.RANKINGS:
+        got = W.ranking(kind, limit=5, exclude_bots=False)
+        for r in got["rows"]:
+            check(f"{kind} rows carry the wallet facts the page renders",
+                  all(k in r for k in ("worth_usd", "worth_kind",
+                                       "observed_capital", "last_seen")),
+                  True)
+            break               # one row is enough to prove the shape
+
+    # ONE EXIT. Seven `return` lines meant seven chances to forget, and
+    # the branch nobody remembered is the one that ships dashes.
+    import inspect
+    src = inspect.getsource(W.ranking)
+    check("no ranking returns without the enrichment",
+          'return {"rows": rows' in src, False)
+
+    # AND THE PAGE STOPPED PRINTING ONE FIELD UNDER TWO HEADINGS.
+    page = open("dashboard/web/src/pages/Rankings.tsx",
+                encoding="utf-8").read()
+    check("Worth is no longer a second copy of Wealth",
+          'label: "Worth"' in page, False)
+    check("nor Realised a second copy of the profit-takers metric",
+          'label: "Realised"' in page, False)
+    check("nor Dormancy of the dormant metric",
+          'label: "Dormancy"' in page, False)
+    check("nor Staged positions of the DCA metric",
+          'label: "Staged positions"' in page, False)
+    # And the fetched-and-discarded column is rendered.
+    check("the best signal it was already fetching is shown",
+          'label: "Best signal"' in page, True)
+    check("beside what it was watched deploying",
+          'label: "Capital watched"' in page, True)
+
+
 def test_a_ranking_downloads_as_the_rows_on_the_screen():
     """§17 asked for an export on the rankings page and there was no endpoint.
 
@@ -22823,11 +22940,28 @@ def test_a_ranking_downloads_as_the_rows_on_the_screen():
     check("a ranking always carries its floor",
           bool(bundle["meta"].get("floor_note")), True)
 
+    # `metric`, WHICH IS WHAT THE WRITER PRODUCES. This fixture used to
+    # seed `value` -- a key no branch of `wallet_perf.ranking` has ever
+    # written -- and the exporters read `value` too, so the test agreed
+    # with the bug: every real download printed "not enough evidence" for
+    # the metric and an empty CSV cell, on every row of every ranking.
+    # tests.md: when a test seeds a value, check the writer produces it.
+    produced = set()
+    for k in ("discovery", "profit_takers", "consistent", "dca", "dormant",
+              "fresh", "early", "x2", "smart_money"):
+        for row in wallet_perf.ranking(k, limit=1)["rows"]:
+            produced |= set(row)
+    check("no ranking has ever produced a 'value' key",
+          "value" in produced, False)
+    src = __import__("inspect").getsource(wallet_export.ranking_csv)
+    check("so the exporter must not read one",
+          'r.get("value")' in src, False)
+
     # A row that was judged, and one that was not.
     bundle = {"meta": dict(bundle["meta"]),
-              "rows": [{"chain": "solana", "wallet": "Rank1", "value": 42.5,
+              "rows": [{"chain": "solana", "wallet": "Rank1", "metric": 42.5,
                         "sample": 7},
-                       {"chain": "solana", "wallet": "Rank2", "value": None,
+                       {"chain": "solana", "wallet": "Rank2", "metric": None,
                         "sample": None}]}
 
     txt = wallet_export.render("ranking", "txt", bundle)
@@ -22847,7 +22981,26 @@ def test_a_ranking_downloads_as_the_rows_on_the_screen():
     check("the header names the metric", lines[0].startswith("rank,chain,wallet,discovery"), True)
     # The whole reason this is a separate renderer.
     check("an unjudged wallet is an EMPTY cell, never a zero",
-          lines[2].endswith(",,"), True)
+          lines[2].split(",")[3], "")
+    check("and a judged one carries its number", lines[1].split(",")[3], "42.5")
+
+    # THE FILE CARRIES THE SCREEN'S COLUMNS. It carried five, of which the
+    # metric was always blank; the XLSX carried the WALLETS page's list,
+    # whose address key a ranking row does not even have -- forty-four
+    # columns, thirty-nine permanently empty, and no wallet in any of them.
+    cols = [c for _k, c in wallet_export.ranking_columns("discovery")]
+    check("the ranking file names the wallet", "wallet" in cols, True)
+    for wanted in ("worth_usd", "worth_basis", "capital_watched_usd",
+                   "last_seen", "unique_tokens"):
+        check(f"and carries {wanted}", wanted in cols, True)
+    # EVERY KEY IT READS IS ONE A RANKING ROW CAN HAVE, or the file grows
+    # a column that is empty by construction -- which is the bug this
+    # whole change is about, reintroduced one layer out.
+    known = produced | {"metric", "sample", "chain", "wallet"} | set(
+        wallet_perf.WALLET_FACTS) | {"last_seen"}
+    for k, _label in wallet_export.ranking_columns("discovery"):
+        check(f"the export key {k} is one the ranking produces",
+              k in known, True)
     check("csv is served as csv", media.startswith("text/csv"), True)
 
     js = wallet_export.render("ranking", "json", bundle)

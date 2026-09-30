@@ -16,6 +16,51 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.263",
+        "headline": "The rankings fill their own columns",
+        "fixed": [
+            "<b>Wealth and Last seen were empty on nine of the eleven "
+            "rankings, on every row.</b> Both columns are drawn for every "
+            "ranking, but only two of the queries ever read the wallet "
+            "table — so those headings sat over a fact nothing had "
+            "asked for. Every ranking now carries the wallet’s worth, "
+            "what it was watched putting in, its positions and when it "
+            "was last seen.",
+            "<b>The same number was printed twice under two headings.</b> "
+            "“Worth” and “Wealth” were one field; so "
+            "were Realised and the profit-takers score, Staged positions "
+            "and the DCA score, Dormancy and the dormant score, Avg peak "
+            "and the early score. The duplicates are gone.",
+            "<b>A floor now says it is a floor.</b> A wealth figure the "
+            "bot could only establish a minimum for reads "
+            "“≥ $337.2K”, and a blank says which kind of "
+            "blank it is — BNB and Robinhood have no portfolio source "
+            "at all, which is a limit, not a gap.",
+            "<b>The window tabs did nothing on two rankings.</b> Discovery "
+            "and smart money ignored 30D/90D/6M/1Y and returned the same "
+            "rows every time while the page said which window it was "
+            "showing. The smart-money list also advertised a sample floor "
+            "it never applied.",
+            "<b>Downloads carried almost none of it.</b> The main column "
+            "was empty in every TXT and CSV ever exported — they read "
+            "a field the rankings have never produced — and the "
+            "spreadsheet used the Wallets page’s column list, so 39 "
+            "of its 44 columns were permanently blank and none of them "
+            "was the wallet address. Files now carry the columns on the "
+            "screen, and the sample floor you set travels with them.",
+        ],
+        "added": [
+            "<b>Best signal</b> on the discovery and smart-money lists — "
+            "it was being fetched on every refresh and thrown away.",
+        ],
+        "notes": [
+            "A wallet’s portfolio worth still needs a price read, so "
+            "where none has ever answered the cell says exactly that "
+            "rather than showing a zero. “Capital watched” is "
+            "beside it and needs no lookup at all.",
+        ],
+    },
+    {
         "version": "2026.09.25.262",
         "headline": "Open a token, see what it is worth",
         "added": [

@@ -20,7 +20,8 @@ import { useLive } from "../lib/refresh";
 import { SavedViews } from "../components/Workspace";
 import { useUrlState } from "../lib/urlstate";
 import {
-  Badge, Body, Chain, Freshly, Panel, Tabs, WalletLink, ago, num, pct, usd,
+  Badge, Body, Chain, DataState, Freshly, Panel, Tabs, WalletLink, ago, num,
+  pct, usd,
 } from "../lib/ui";
 import ClearFilters from "../components/ClearFilters";
 import { ExportMenu, WalletActions } from "../components/WalletActions";
@@ -53,6 +54,18 @@ interface Row {
   worth_usd?: number | null;
   unique_tokens?: number | null;
   best_signal?: number | null;
+  // Attached to EVERY ranking by wallet_perf._attach_wallet_facts. Before
+  // it, "Wealth" and "Last seen" rendered on all eleven rankings while
+  // only two queries produced them -- a heading over a fact nobody asked
+  // for, dashed on every row of the other nine.
+  worth_kind?: string | null;
+  worth_state?: string | null;
+  observed_capital?: number | null;
+  position_count?: number | null;
+  tx_count?: number | null;
+  tx_count_exact?: number | boolean | null;
+  first_observed_ts?: number | null;
+  data_quality?: string | null;
 }
 
 interface Meta {
@@ -90,9 +103,10 @@ function days(seconds: number | null | undefined): string {
 function extras(kind: string): Column<Row>[] {
   if (kind === "profit_takers")
     return [
-      { key: "realised", label: "Realised", align: "right",
-        cell: (r) => <span className={(r.realised ?? 0) >= 0 ? "ok" : "bad"}>{usd(r.realised ?? null)}</span>,
-        sort: (r) => r.realised },
+      // "Realised" was `r.metric` under a second heading -- the
+      // profit_takers metric IS SUM(realised_usd) (wallet_perf.py sets
+      // metric = realised), so the same dollar figure printed twice in
+      // adjacent columns. Same deletion as Worth/Wealth below.
       { key: "roi_pct", label: "ROI", align: "right",
         cell: (r) => pct(r.roi_pct), sort: (r) => r.roi_pct },
       { key: "win_rate", label: "Win", align: "right",
@@ -101,8 +115,8 @@ function extras(kind: string): Column<Row>[] {
     ];
   if (kind === "dca")
     return [
-      { key: "staged", label: "Staged positions", align: "right",
-        cell: (r) => num(r.staged), sort: (r) => r.staged },
+      // "Staged positions" is the dca metric (metric = staged) and the
+      // sample too -- it was the same integer in three columns.
       { key: "buys", label: "Buys", align: "right",
         cell: (r) => num(r.buys), sort: (r) => r.buys },
       { key: "cost", label: "Committed", align: "right",
@@ -110,9 +124,8 @@ function extras(kind: string): Column<Row>[] {
     ];
   if (kind === "dormant")
     return [
-      { key: "confidence", label: "Dormancy", align: "right",
-        hint: "The bot's own confidence at the time that the gap was real dormancy.",
-        cell: (r) => <ScoreChip value={r.confidence} />, sort: (r) => r.confidence },
+      // "Dormancy" is the dormant metric (metric = confidence), already
+      // the headline column.
       { key: "longest_gap", label: "Longest gap", align: "right",
         cell: (r) => days(r.longest_gap), sort: (r) => r.longest_gap },
       { key: "gap_ratio", label: "vs its median", align: "right",
@@ -131,20 +144,40 @@ function extras(kind: string): Column<Row>[] {
     ];
   if (kind === "smart_money" || kind === "discovery")
     return [
-      { key: "worth_usd", label: "Worth", align: "right",
-        cell: (r) => usd(r.worth_usd ?? null), sort: (r) => r.worth_usd },
+      // "Worth" was `r.worth_usd` and so is the always-present "Wealth"
+      // below -- one field under two headings, which is why the operator
+      // saw $337.2K twice on one row and a dash twice on another.
       { key: "unique_tokens", label: "Tokens", align: "right",
-        cell: (r) => num(r.unique_tokens), sort: (r) => r.unique_tokens },
+        cell: (r) => (r.unique_tokens == null
+          ? <DataState state="not_measured"
+                       note="No sighting of this wallet has been rolled up yet. Not zero tokens." />
+          : <span>{num(r.unique_tokens)}</span>),
+        sort: (r) => r.unique_tokens },
+      // SELECTED ALL ALONG AND THROWN AWAY. `w.best_signal` crossed the
+      // wire on every poll and no column rendered it.
+      { key: "best_signal", label: "Best signal", align: "right",
+        hint: "The strongest signal score this wallet has ever carried.",
+        cell: (r) => <ScoreChip value={r.best_signal} />,
+        sort: (r) => r.best_signal },
     ];
   return [
-    { key: "avg_peak", label: "Avg peak", align: "right",
-      cell: (r) => pct(r.avg_peak), sort: (r) => r.avg_peak },
+    // `early` ranks ON AVG(peak_roi_pct), which is exactly what this
+    // column showed, so the metric appeared twice for that kind alone.
+    ...(kind === "early" ? [] : [
+      { key: "avg_peak", label: "Avg peak", align: "right" as const,
+        cell: (r: Row) => pct(r.avg_peak), sort: (r: Row) => r.avg_peak },
+    ]),
     { key: "drawdown", label: "Worst drawdown", align: "right",
       cell: (r) => pct(r.drawdown), sort: (r) => r.drawdown },
     { key: "tokens", label: "Tokens", align: "right",
       cell: (r) => num(r.tokens), sort: (r) => r.tokens },
   ];
 }
+
+/** Worth bases that mean AT LEAST this much, so the cell must say so.
+ *  `audit/worth.py` is the authority on the words; these are the ones
+ *  that are a floor rather than a settled total. */
+const FLOOR_KINDS = ["floor", "partial", "at_least"];
 
 const FILTER_KEYS = ["window", "chain", "bots", "floor"] as const;
 /** Floors an operator can RAISE a ranking to. The ranking's own is the minimum. */
@@ -225,15 +258,66 @@ export default function Rankings() {
       key: "wealth",
       label: "Wealth",
       align: "right",
-      hint: "The wallet's stored worth. Not read by every ranking — a dash is 'not stored here', never zero.",
-      cell: (r) => usd(r.worth_usd ?? null),
+      hint: "The wallet's whole portfolio, priced. Every ranking reads it now — and a floor says 'at least', because a floor is not a total.",
+      cell: (r) =>
+        r.worth_usd == null ? (
+          // THREE DIFFERENT SENTENCES, not one dash. BNB and Robinhood
+          // have no free portfolio source at all, so a blank there is a
+          // limit and never a gap somebody should go and fix.
+          <DataState
+            state={r.worth_state === "unsupported" ? "unsupported" : "not_measured"}
+            note={r.worth_state === "unsupported"
+              ? "This chain has no free portfolio source, so worth can never be read here. A limit, not a fault."
+              : "No portfolio read has ever answered for this wallet. Unknown, not zero — 'Capital watched' is what we did see it deploy."} />
+        ) : (
+          // A FLOOR IS NOT A TOTAL. Every other wallet list in this
+          // dashboard prints the basis beside the figure; this was the
+          // one that printed a floor as though it were the whole sum.
+          <span title={r.worth_kind ? `basis: ${r.worth_kind}` : undefined}>
+            {FLOOR_KINDS.includes(String(r.worth_kind)) ? "≥ " : ""}
+            {usd(r.worth_usd)}
+          </span>
+        ),
       sort: (r) => r.worth_usd,
+    },
+    {
+      key: "observed_capital",
+      label: "Capital watched",
+      align: "right",
+      hint: "What this wallet was seen putting into the tokens it was alerted on. Ours to know — it needs no price read — and a different question from what its portfolio is worth.",
+      cell: (r) =>
+        r.observed_capital == null ? (
+          <DataState state="not_measured"
+                     note="No sighting of this wallet carried a priced buy." />
+        ) : (
+          <span>{usd(r.observed_capital)}</span>
+        ),
+      sort: (r) => r.observed_capital,
+    },
+    {
+      key: "position_count",
+      label: "Positions",
+      align: "right",
+      hint: "Positions RayTrack has folded for this wallet.",
+      cell: (r) =>
+        r.position_count == null
+          ? <DataState state="not_measured"
+                       note="Nothing has folded this wallet's trades into positions yet." />
+          : <span>{num(r.position_count)}</span>,
+      sort: (r) => r.position_count,
     },
     {
       key: "last_seen",
       label: "Last seen",
       align: "right",
-      cell: (r) => (r.last_seen ? `${ago(r.last_seen)} ago` : "—"),
+      hint: "The last time RayTrack saw this wallet in an alert.",
+      cell: (r) =>
+        r.last_seen ? (
+          <span>{ago(r.last_seen)} ago</span>
+        ) : (
+          <DataState state="not_measured"
+                     note="This wallet reached the ranking through its positions, not through a sighting, so there is no observation to date." />
+        ),
       sort: (r) => r.last_seen,
     },
     {
@@ -318,6 +402,11 @@ export default function Rankings() {
             const p = new URLSearchParams({ fmt, window: win, limit: "200" });
             if (chain) p.set("chain", chain);
             if (bots) p.set("include_bots", "1");
+            // THE FLOOR TOO. It was in the URL and in FILTER_KEYS and was
+            // the one filter the download left behind, so a file taken
+            // from a screen raised to 20 sightings came back with every
+            // row the ranking's own minimum allowed.
+            if (floor) p.set("min_sample", floor);
             // The same parameters the list is showing, so the file is the
             // screen rather than a second opinion about it.
             return download(`/intel/rankings/${kind}/export?${p}`);

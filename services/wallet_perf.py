@@ -457,6 +457,98 @@ RANKINGS: dict[str, dict] = {
 }
 
 
+#: What the `wallets` row can tell us about a ranked wallet that the
+#: ranking's own query does not. Every one of these is already stored and
+#: was already being thrown away.
+WALLET_FACTS = ("worth_usd", "worth_kind", "observed_capital",
+                "position_count", "unique_tokens", "best_signal",
+                "discovery_value", "discovery_count", "tx_count",
+                "tx_count_exact", "first_observed_ts", "last_observed_ts",
+                "data_quality")
+
+
+@safe(None)
+def _attach_wallet_facts(rows: list) -> None:
+    """Fill in what `wallets` knows about each ranked wallet. ONE query.
+
+    The Rankings page renders "Wealth" and "Last seen" on EVERY ranking,
+    but only `discovery` and `smart_money` ever touched the `wallets`
+    table -- so on the other nine those two headings sat over a column
+    that could not have a value, on every row, for ever. Reported as
+    "complete info isn't available ... don't skip any boxes unfilled",
+    and that is what it was: a heading over a fact nobody had asked for.
+
+    ATTACHED HERE RATHER THAN JOINED IN ELEVEN QUERIES. Nine of the
+    branches group over `wallet_observations` or `positions`, so a join
+    would have to be written nine times and would then be nine places
+    that drift -- the file's own shared-query comment says the same
+    thing. One batched read over at most `limit` wallets, keyed on the
+    UNIQUE (chain, address) index, costs one query for the whole page.
+
+    IT NEVER OVERWRITES. A branch that already selected `worth_usd` or a
+    `last_seen` of its own keeps it: `discovery` means the wallet's own
+    rollup and `profit_takers` means the last position it closed, and
+    quietly replacing one with the other would make a column mean two
+    things depending on which tab you were on.
+    """
+    pairs = {(r.get("chain"), r.get("wallet")) for r in rows
+             if r.get("chain") and r.get("wallet")}
+    if not pairs:
+        return
+    # ONE COLUMN IN THE `IN`, and the chain matched in Python. A row-value
+    # `IN ((?,?),(?,?))` says exactly what is meant and is standard SQL,
+    # but it is not a shape this repo has ever run through the Postgres
+    # translation, and `pgcheck` only sees statements a seeded pass
+    # actually executes -- so it would ship unverified. An address list is
+    # the shape `radar._activity` already proves, and the pair match below
+    # keeps it exact: the same 0x address is a different wallet on Base
+    # and on Ethereum.
+    addrs = sorted({w for _c, w in pairs})
+    marks = ",".join("?" for _ in addrs)
+    got = engine.query(
+        f"SELECT chain, address, {', '.join(WALLET_FACTS)} FROM wallets "
+        f"WHERE address IN ({marks})", tuple(addrs)) or []
+    by = {(r["chain"], r["address"]): r for r in got}
+    for r in rows:
+        w = by.get((r.get("chain"), r.get("wallet"))) or {}
+        for k in WALLET_FACTS:
+            if r.get(k) is None:
+                r[k] = w.get(k)
+        # `last_seen` is the one the page renders, and two branches --
+        # profit_takers and dca -- produce none at all, so the column was
+        # a dash on every row of both. The wallet's own last sighting is
+        # the same claim the other nine make.
+        if r.get("last_seen") is None:
+            r["last_seen"] = w.get("last_observed_ts")
+        # A CHAIN THAT CANNOT ANSWER IS NOT A MISSING READING. BNB and
+        # Robinhood are watch-and-price only -- no portfolio source --
+        # so a blank there is a limit, not a gap, and the page has a
+        # different word for each.
+        if r.get("worth_usd") is None:
+            r["worth_state"] = ("unsupported"
+                                if r.get("chain") in NO_PORTFOLIO
+                                else "not_measured")
+
+
+#: Chains with no free portfolio source, so "worth" can never be read
+#: there. `evm-chains.md`: BNB and Robinhood are watch-and-price only.
+NO_PORTFOLIO = ("bnb", "robinhood")
+
+
+def _done(rows: list, spec: dict, kind: str, window: str,
+          exclude_bots: bool, floor: int) -> dict:
+    """Every ranking leaves through here, enriched, with its meta.
+
+    Seven `return {"rows": ..., "meta": _meta(...)}` lines meant seven
+    places to remember a new step, and the branch nobody remembered is
+    the one that ships a column of dashes. One exit; a branch added
+    tomorrow gets the wallet facts without being told.
+    """
+    _attach_wallet_facts(rows)
+    return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots,
+                                        floor)}
+
+
 @safe({"rows": [], "meta": {}})
 def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
             window: str = DEFAULT_WINDOW, exclude_bots: bool = True,
@@ -517,7 +609,7 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
                             if r.get("cost") else None)
             r["metric"] = r["realised"]
             r["sample"] = r["closed"]
-        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
+        return _done(rows, spec, kind, window, exclude_bots, floor)
 
     if kind == "dca":
         pw = ["p.buys > 1"]
@@ -539,7 +631,7 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
         for r in rows:
             r["metric"] = r["staged"]
             r["sample"] = r["staged"]
-        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
+        return _done(rows, spec, kind, window, exclude_bots, floor)
 
     if kind == "dormant":
         rows = engine.query(
@@ -559,7 +651,7 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
         for r in rows:
             r["metric"] = r["confidence"]
             r["sample"] = r["signals"]
-        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
+        return _done(rows, spec, kind, window, exclude_bots, floor)
 
     if kind == "fresh":
         rows = engine.query(
@@ -576,7 +668,7 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
         for r in rows:
             r["metric"] = r["signals"]
             r["sample"] = r["signals"]
-        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
+        return _done(rows, spec, kind, window, exclude_bots, floor)
 
     if kind == "smart_money":
         cw = ["s.kind='smart_money'", "s.score IS NOT NULL"]
@@ -584,6 +676,15 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
         if chain:
             cw.append("s.chain = ?")
             cargs.append(chain)
+        # THE WINDOW ACTUALLY NARROWS IT NOW. This branch and `discovery`
+        # both built their own WHERE and never appended the cut, so the
+        # 30D / 90D / 6M / 1Y tabs changed the heading and nothing else --
+        # every window returned the same rows and the page said which
+        # window it was showing. A filter that silently does nothing is
+        # worse than no filter, because the reader believes it.
+        if cut is not None:
+            cw.append("w.last_observed_ts >= ?")
+            cargs.append(cut)
         rows = engine.query(
             f"SELECT s.chain, s.wallet, s.score AS metric, s.score, "
             f"w.discovery_count AS sample, w.unique_tokens, w.worth_usd, "
@@ -592,10 +693,12 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
             f"LEFT JOIN wallets w ON w.chain=s.chain AND w.address=s.wallet "
             f"LEFT JOIN wallet_scores b ON b.chain=s.chain AND b.wallet=s.wallet "
             f"AND b.kind='bot' "
-            f"WHERE {' AND '.join(cw)}"
+            f"WHERE {' AND '.join(cw)} "
+            f"AND COALESCE(w.discovery_count,0) >= ?"
             f"{' AND (b.score IS NULL OR b.score < 60)' if exclude_bots else ''} "
-            f"ORDER BY s.score DESC LIMIT ?", tuple(cargs) + (limit,)) or []
-        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
+            f"ORDER BY s.score DESC LIMIT ?",
+            tuple(cargs) + (floor, limit)) or []
+        return _done(rows, spec, kind, window, exclude_bots, floor)
 
     if kind == "discovery":
         cw = ["w.discovery_value IS NOT NULL"]
@@ -603,6 +706,11 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
         if chain:
             cw.append("w.chain = ?")
             cargs.append(chain)
+        # See the note in `smart_money`: the window tabs were decorative
+        # on both of the rankings that read the `wallets` table.
+        if cut is not None:
+            cw.append("w.last_observed_ts >= ?")
+            cargs.append(cut)
         rows = engine.query(
             f"SELECT w.chain, w.address AS wallet, w.discovery_value AS metric, "
             f"w.discovery_value, w.discovery_count AS sample, w.unique_tokens, "
@@ -614,7 +722,7 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
             f"{' AND (b.score IS NULL OR b.score < 60)' if exclude_bots else ''} "
             f"ORDER BY w.discovery_value DESC LIMIT ?",
             tuple(cargs) + (floor, limit)) or []
-        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
+        return _done(rows, spec, kind, window, exclude_bots, floor)
 
     # The outcome-shaped rankings share one query and differ only in what they
     # rank on -- written once so a fix to the join reaches all four.
@@ -643,7 +751,7 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
         f"GROUP BY o.chain, o.wallet HAVING COUNT(*) >= ? "
         f"ORDER BY metric DESC, COUNT(*) DESC LIMIT ?",
         tuple(args) + (floor, limit)) or []
-    return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
+    return _done(rows, spec, kind, window, exclude_bots, floor)
 
 
 def _meta(spec: dict, kind: str, window: str, exclude_bots: bool,

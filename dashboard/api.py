@@ -2005,6 +2005,7 @@ def intel_ranking_export(kind: str, fmt: str = Query("txt"),
                          chain: str | None = None,
                          limit: int = Query(200, le=500), window: str = "all",
                          include_bots: int = 0,
+                         min_sample: int | None = Query(None, ge=1, le=1000),
                          authorization: str | None = Header(default=None)):
     """One ranking as a file (§17).
 
@@ -2020,8 +2021,13 @@ def intel_ranking_export(kind: str, fmt: str = Query("txt"),
     if window not in wallet_perf.WINDOWS:
         raise HTTPException(400, f"window must be one of "
                                  f"{list(wallet_perf.WINDOWS)}")
+    # THE FLOOR TRAVELS TOO. The page lets an operator RAISE a ranking's
+    # sample floor and the export ignored it, so a file downloaded from a
+    # screen showing eleven rows came back with two hundred -- "an export
+    # takes the page's whole filter set", and this one took four of five.
     bundle = wallet_perf.ranking(kind, chain=chain, limit=limit, window=window,
-                                 exclude_bots=not include_bots)
+                                 exclude_bots=not include_bots,
+                                 min_sample=min_sample)
     out = wallet_export.render("ranking", fmt, bundle)
     if out is None:
         raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")

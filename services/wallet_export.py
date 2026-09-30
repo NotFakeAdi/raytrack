@@ -954,6 +954,59 @@ def dormant_csv(bundle: dict) -> str:
                 DORMANT_COLUMNS)
 
 
+def _blank(v):
+    """Empty, never 0. A spreadsheet will happily average a zero."""
+    return "" if v is None else v
+
+
+#: The columns each ranking's file carries beyond rank/chain/wallet/
+#: metric/sample -- MIRRORING `extras(kind)` in Rankings.tsx, plus the
+#: wallet facts every ranking now gets.
+#:
+#: The XLSX used `WALLET_COLUMNS`, the Wallets PAGE's list, whose very
+#: first address key is `address` while a ranking row keys it `wallet`:
+#: forty-four columns of which thirty-nine were permanently empty and one
+#: of the empty ones was the wallet itself. A file naming no wallets is
+#: not a shorter file.
+RANKING_EXTRAS = {
+    "profit_takers": (("roi_pct", "roi_pct"), ("win_rate", "win_rate"),
+                      ("closed", "closed_positions"), ("cost", "cost_usd")),
+    "dca": (("buys", "buys"), ("cost", "committed_usd"),
+            ("realised", "realised_usd")),
+    "dormant": (("longest_gap", "longest_gap_sec"),
+                ("gap_ratio", "gap_vs_median"), ("avg_signal", "avg_signal"),
+                ("best_peak", "best_peak_pct")),
+    "fresh": (("avg_signal", "avg_signal"), ("best_peak", "best_peak_pct")),
+    "discovery": (("unique_tokens", "unique_tokens"),
+                  ("best_signal", "best_signal")),
+    "smart_money": (("unique_tokens", "unique_tokens"),
+                    ("best_signal", "best_signal")),
+}
+
+#: Attached to every ranking by `wallet_perf._attach_wallet_facts`, so
+#: every file carries them whatever the kind.
+RANKING_TAIL = (("worth_usd", "worth_usd"), ("worth_kind", "worth_basis"),
+                ("observed_capital", "capital_watched_usd"),
+                ("position_count", "positions"),
+                ("data_quality", "data_quality"),
+                ("last_seen", "last_seen"))
+
+
+def _ranking_extras(kind: str) -> tuple:
+    base = RANKING_EXTRAS.get(kind)
+    if base is None:                       # consistent, early, x2, x5, x10
+        base = (("avg_peak", "avg_peak_pct"), ("drawdown", "worst_drawdown_pct"),
+                ("tokens", "tokens"))
+    return tuple(base) + RANKING_TAIL
+
+
+def ranking_columns(kind: str) -> list:
+    """Every column a ranking file carries, as (key, label) for `_xlsx`."""
+    return ([("chain", "chain"), ("wallet", "wallet"),
+             ("metric", kind or "metric"), ("sample", "sample")]
+            + [(k, label) for k, label in _ranking_extras(kind)])
+
+
 def ranking_txt(bundle: dict) -> str:
     """One ranking as a readable file.
 
@@ -976,7 +1029,14 @@ def ranking_txt(bundle: dict) -> str:
            f"generated: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}",
            ""]
     for i, r in enumerate(rows, 1):
-        value = r.get("value")
+        # `metric`, NOT `value`. Every branch of `wallet_perf.ranking`
+        # writes `metric`; nothing has ever written `value`, so this line
+        # read None on every row of every ranking ever downloaded and the
+        # honest-looking "not enough evidence" below printed for wallets
+        # with a perfectly good number. The test that guards this file
+        # hand-built rows with a `value` key -- seeding a field the writer
+        # does not produce, which is the one thing tests.md says not to do.
+        value = r.get("metric")
         out.append(f"{i:>3}. {r.get('wallet') or '?'}  [{r.get('chain') or '?'}]")
         # "not enough evidence" rather than a blank or a zero: the whole point
         # of the sample floor is that those are different answers.
@@ -993,13 +1053,20 @@ def ranking_csv(bundle: dict) -> str:
     m = bundle.get("meta") or {}
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator=LF)
-    w.writerow(["rank", "chain", "wallet", m.get("kind") or "value", "sample"])
+    # THE SCREEN'S COLUMNS, not five of them. The table shows the metric,
+    # the sample, the ranking's own extras, the wallet's worth and when it
+    # was last seen; the file carried three of those and left the rest to
+    # be re-derived by hand.
+    kind = str(m.get("kind") or "")
+    w.writerow(["rank", "chain", "wallet", m.get("kind") or "value", "sample"]
+               + [label for _k, label in _ranking_extras(kind)])
     for i, r in enumerate(rows, 1):
         # Empty, never 0. A wallet with too little history to judge did not
         # score nothing, and a spreadsheet will happily average a zero.
         w.writerow([i, r.get("chain"), r.get("wallet"),
-                    "" if r.get("value") is None else r.get("value"),
-                    "" if r.get("sample") is None else r.get("sample")])
+                    "" if r.get("metric") is None else r.get("metric"),
+                    "" if r.get("sample") is None else r.get("sample")]
+                   + [_blank(r.get(k)) for k, _label in _ranking_extras(kind)])
     return buf.getvalue()
 
 
@@ -1094,8 +1161,9 @@ def dormant_xlsx(bundle: dict) -> bytes:
 
 
 def ranking_xlsx(bundle: dict) -> bytes:
+    kind = str((bundle.get("meta") or {}).get("kind") or "")
     return _xlsx([_flatten(r) for r in bundle.get("rows") or []],
-                 WALLET_COLUMNS, "Ranking")
+                 ranking_columns(kind), "Ranking")
 
 
 def wallet_one_xlsx(bundle: dict) -> bytes:

@@ -22931,6 +22931,51 @@ def test_every_ranking_can_fill_the_columns_the_page_renders():
     # parts and a recommendation the page has no use for.
     check("and the raw blob does not travel", "discovery_detail" in d, False)
 
+    # THE DISCARDED FLOOR. `wallets.worth_usd` had one real writer --
+    # an alert -- and it stored the total ONLY when every holding priced
+    # (`usdTotal if usdKnown else None`). A portfolio where nine of
+    # eleven tokens priced is a perfectly good floor, and it was thrown
+    # away for not being exact: that is why this page said "not priced"
+    # about wallets the bot HAD read the holdings of. Not a missing
+    # read, a discarded answer.
+    from services import wallet_backfill as B
+    mixed = [{"token": "T%d" % i, "symbol": "S", "qty": 10.0,
+              "price_usd": 1.0, "usd": 100.0} for i in range(9)]
+    mixed += [{"token": "U%d" % i, "symbol": "X", "qty": 5.0,
+               "price_usd": None, "usd": None} for i in range(2)]
+    B._persist_snapshot("solana", "WalP", mixed, "helius", more=False)
+    wp = e.one("SELECT worth_usd, worth_kind FROM wallets WHERE chain=? "
+               "AND address=?", ("solana", "WalP"))
+    check("a partly priced portfolio is kept as a floor",
+          [wp["worth_usd"], wp["worth_kind"]], [900.0, "floor"])
+    allp = [{"token": "A%d" % i, "symbol": "A", "qty": 1.0,
+             "price_usd": 2.0, "usd": 50.0} for i in range(3)]
+    B._persist_snapshot("solana", "WalQ", allp, "helius", more=False)
+    wq = e.one("SELECT worth_usd, worth_kind FROM wallets WHERE chain=? "
+               "AND address=?", ("solana", "WalQ"))
+    check("and a fully priced one is exact, not a floor",
+          [wq["worth_usd"], wq["worth_kind"]], [150.0, "exact"])
+    # THROUGH `audit.worth.reading`, the one place that decides what a
+    # wallet is worth -- not a second opinion written beside it.
+    import inspect as _i
+    check("decided in the one place that decides it",
+          "worth.reading" in _i.getsource(B._persist_snapshot), True)
+
+    # AND THE PAGE CAN ASK FOR THE REST. A POST, because it spends.
+    from dashboard import api as _api
+    paths = {r.path: getattr(r, "methods", set()) for r in _api.router.routes}
+    key = "/admin/api/intel/rankings/{kind}/price"
+    check("the page has a way to price what is still unpriced",
+          key in paths and "POST" in paths[key] and "GET" not in paths[key],
+          True)
+    src = _i.getsource(_api.intel_ranking_price)
+    # ONLY THE ROWS THAT NEED IT, or pressing it spends a call to learn
+    # what is already on record.
+    check("it asks only about wallets with no worth",
+          'r.get("worth_usd") is None' in src, True)
+    check("and never about a chain that has no portfolio source",
+          '"unsupported"' in src, True)
+
     # AND THE PAGE STOPPED PRINTING ONE FIELD UNDER TWO HEADINGS.
     page = open("dashboard/web/src/pages/Rankings.tsx",
                 encoding="utf-8").read()

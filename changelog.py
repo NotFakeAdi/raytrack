@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.265",
+        "headline": "Wealth fills in",
+        "fixed": [
+            "<b>A partly priced portfolio was being thrown away.</b> The "
+            "wallet’s worth was stored only when EVERY holding "
+            "priced — so a wallet where nine of eleven tokens had a "
+            "price, a perfectly good “at least” figure, was "
+            "recorded as nothing at all. That is why Rankings said "
+            "“not priced” about wallets the bot had already "
+            "read the holdings of: not a missing read, a discarded "
+            "answer. Floors are kept now, and labelled as floors.",
+        ],
+        "added": [
+            "<b>“Price top wallets” on the Rankings page.</b> "
+            "Portfolio worth is the one column that cannot come from what "
+            "RayTrack already stores — only a provider knows it. The "
+            "button reads the top ten wallets on the list that have no "
+            "worth on record, once, and stores what it finds. It skips "
+            "wallets already priced and chains with no portfolio source, "
+            "so pressing it twice costs nothing the second time.",
+        ],
+    },
+    {
         "version": "2026.09.25.264",
         "headline": "The discovery score says how sure it is",
         "added": [

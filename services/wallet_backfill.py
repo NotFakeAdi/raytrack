@@ -680,8 +680,39 @@ def _persist_snapshot(chain: str, wallet: str, rows: list, provider: str, *,
                 write=True)
         if tok and x.get("symbol"):
             repo.upsert_token(chain, tok, symbol=x["symbol"])
+    # AND THE WALLET'S OWN WORTH, which this function has built the
+    # evidence for since it was written and never wrote down.
+    #
+    # `wallets.worth_usd` had exactly one real writer -- `data/record.py`,
+    # from an alert -- and it stores the total ONLY when every holding
+    # priced (`usdTotal if usdKnown else None`). A portfolio where nine
+    # of eleven tokens priced is a perfectly good FLOOR, and it was
+    # thrown away for not being exact. That is why the Rankings page
+    # showed "not priced" for wallets this bot had read the holdings of:
+    # not a missing read, a discarded answer.
+    #
+    # THROUGH `audit.worth.reading`, which is the one place that decides
+    # what a wallet is worth, and `_persist_snapshot` already builds the
+    # exact payload shape it expects. `worth_kind` is what makes the
+    # floor safe to store: the page prints "at least" for it.
+    got = None
+    try:
+        from audit import worth as _worth
+        from data import repo as _repo
+        got = _worth.reading(payload)
+        if got.get("usd") is not None and got.get("kind") in ("exact", "floor"):
+            _repo.upsert_wallet(chain, wallet, worth_usd=float(got["usd"]),
+                                worth_kind=got["kind"],
+                                position_count=len(rows))
+    except Exception as e:                                   # noqa: BLE001
+        # The snapshot is still good; only the rollup is not.
+        print("[wallet_backfill] worth not stored", type(e).__name__,
+              str(e)[:120])
+
     return {"state": "ok", "provider": provider, "positions": len(rows),
             "usd_total": payload["usdTotal"], "at": now,
+            "worth_usd": (got or {}).get("usd"),
+            "worth_kind": (got or {}).get("kind"),
             "reused": reused}
 
 

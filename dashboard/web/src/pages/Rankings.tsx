@@ -10,7 +10,9 @@
 // automation score is still listed, because unscored is not the same as clean —
 // and the note under each ranking says so rather than leaving it implied.
 
+import { useState } from "react";
 import { Link } from "react-router-dom";
+import { api } from "../lib/api";
 import { Column, DataTable, ScoreChip } from "../components/DataTable";
 import ChainTabs from "../components/ChainTabs";
 import { usePeek } from "../components/QuickView";
@@ -185,6 +187,54 @@ const FLOOR_KINDS = ["floor", "partial", "at_least"];
 const FILTER_KEYS = ["window", "chain", "bots", "floor"] as const;
 /** Floors an operator can RAISE a ranking to. The ranking's own is the minimum. */
 const FLOORS = ["", "5", "10", "20", "50"];
+
+/**
+ * Price the wallets on this page, once, because somebody asked.
+ *
+ * Wealth is the one column that cannot be filled from what RayTrack
+ * already stores — it is the wallet's whole portfolio, and only a
+ * provider knows that. Everything else on this page was ours all along.
+ *
+ * A button rather than a page-load read: this is a league table of up to
+ * forty wallets and a tab left open on it would price them for ever.
+ * Only the rows that have no worth are asked about, so pressing it twice
+ * costs nothing the second time.
+ */
+function PriceButton({ kind, chain, win, bots, floor, onDone }: {
+  kind: string; chain: string; win: string; bots: boolean;
+  floor: string; onDone: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const run = async () => {
+    setBusy(true); setNote(null);
+    try {
+      const p = new URLSearchParams({ window: win, wallets: "10" });
+      if (chain) p.set("chain", chain);
+      if (bots) p.set("include_bots", "1");
+      if (floor) p.set("min_sample", floor);
+      const r = await api.post<{
+        asked: number; priced: number; failed_count?: number; why?: string;
+      }>(`/intel/rankings/${kind}/price?${p}`, {});
+      // "priced 6 of 10" is a different sentence from "priced", and a
+      // reader who cannot tell them apart will believe the second one.
+      setNote(r.why ?? (r.asked
+        ? `priced ${r.priced} of ${r.asked}`
+          + (r.failed_count ? ` · ${r.failed_count} had no answer` : "")
+        : "nothing needed pricing"));
+      if (r.priced) onDone();
+    } catch (e) { setNote(String(e)); } finally { setBusy(false); }
+  };
+  return (
+    <span className="row">
+      {note && <span className="muted small">{note}</span>}
+      <button disabled={busy} onClick={run}
+              title="Read the portfolio of the top wallets on this page that have no worth on record. One call each, stored — it starts nothing.">
+        {busy ? "pricing…" : "↻ Price top wallets"}
+      </button>
+    </span>
+  );
+}
 
 export default function Rankings() {
   const [, peek] = usePeek();
@@ -423,6 +473,8 @@ export default function Rankings() {
           </Badge>
         )}
               <span className="spacer" />
+        <PriceButton kind={kind} chain={chain} win={win} bots={bots}
+                     floor={floor} onDone={live.reload} />
         <ColumnChooser choice={choice} />
         <ExportMenu
           label="Download ranking"

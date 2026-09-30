@@ -2000,6 +2000,68 @@ def intel_ranking(kind: str, chain: str | None = None,
                                min_sample=min_sample)
 
 
+@router.post("/intel/rankings/{kind}/price")
+async def intel_ranking_price(kind: str, chain: str | None = None,
+                              window: str = "all", include_bots: int = 0,
+                              min_sample: int | None = Query(None, ge=1, le=1000),
+                              wallets: int = Query(10, ge=1, le=25),
+                              authorization: str | None = Header(default=None)):
+    """Price the top wallets of THIS ranking, now, on request.
+
+    The Wealth column is the one thing on the page that cannot be filled
+    from what RayTrack already stores: it is the wallet's whole portfolio,
+    and only a provider knows that. Everything else the page shows was
+    ours all along.
+
+    A POST, bounded, and never automatic -- the same rule `token_read`
+    and `holdings/refresh` follow: a GET here would price wallets every
+    time a tab was left open. `wallet_backfill.snapshot_holdings` is the
+    single implementation of "read what this wallet holds"; it already
+    reuses a /walletcheck read taken in the last fifteen minutes, stores
+    the prices for the ledger, and now writes the worth it established.
+
+    THE SAME ROWS THE SCREEN IS SHOWING, through the same `ranking()`
+    call with the same filters, so an operator prices what they are
+    looking at rather than whatever the default happened to be.
+    """
+    _auth(authorization)
+    import asyncio as _asyncio
+    from services import wallet_backfill as _wb
+    if kind not in wallet_perf.RANKINGS:
+        raise HTTPException(404, f"no ranking {kind!r}")
+    bundle = wallet_perf.ranking(kind, chain=chain, limit=int(wallets),
+                                 window=window, exclude_bots=not include_bots,
+                                 min_sample=min_sample)
+    # ONLY THE ONES THAT NEED IT. Re-reading a wallet whose worth is
+    # already on record spends a provider call to learn what we know.
+    todo = [(r.get("chain"), r.get("wallet")) for r in bundle.get("rows") or []
+            if r.get("wallet") and r.get("worth_usd") is None
+            and r.get("worth_state") != "unsupported"]
+    if not todo:
+        return {"ok": True, "priced": 0, "asked": 0,
+                "why": "every wallet on this page already has a worth, or is "
+                       "on a chain that has no portfolio source"}
+    got = await _asyncio.gather(
+        *(_wb.snapshot_holdings(ch, w, priority=1) for ch, w in todo),
+        return_exceptions=True)
+    priced, failed = 0, []
+    for (ch, w), r in zip(todo, got):
+        if isinstance(r, dict) and r.get("worth_usd") is not None:
+            priced += 1
+        else:
+            failed.append({"chain": ch, "wallet": w,
+                           "why": (r.get("state") if isinstance(r, dict)
+                                   else type(r).__name__)})
+    for k in [k for k in _RESPONSE_CACHE
+              if any(w in str(k) for _c, w in todo)]:
+        _RESPONSE_CACHE.pop(k, None)
+    # `failed` travels on success too: "priced 6 of 10" is a different
+    # sentence from "priced", and a caller that cannot tell them apart
+    # will print the second one.
+    return {"ok": True, "asked": len(todo), "priced": priced,
+            "failed": failed[:10], "failed_count": len(failed)}
+
+
 @router.get("/intel/rankings/{kind}/export")
 def intel_ranking_export(kind: str, fmt: str = Query("txt"),
                          chain: str | None = None,

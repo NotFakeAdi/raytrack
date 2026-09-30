@@ -65,6 +65,29 @@ DEFAULT_PRESETS = (
      "max_mc": 500_000, "min_liquidity": 30_000},
     {"name": "Momentum", "min_age_sec": 86400, "max_age_sec": 7 * 86400,
      "min_mc": 500_000, "max_mc": 10_000_000, "min_liquidity": 50_000},
+    # The screens a terminal calls a filter, written with what this
+    # universe can actually answer. Every bound below is a column the
+    # free feed or our own store already holds -- none of them needs a
+    # provider call, which is the line this whole module is drawn around.
+    #
+    # A preset that reads well and can never match is worse than a missing
+    # one: it looks like a radar that is running and finding nothing.
+    {"name": "Dev still in", "min_age_sec": 0, "max_age_sec": 12 * 3600,
+     "min_liquidity": 15_000, "dev_sold": 0},
+    {"name": "Dev is out", "min_age_sec": 0, "max_age_sec": 7 * 86400,
+     "min_liquidity": 10_000, "dev_sold": 1},
+    # Still here a week later, which most are not.
+    {"name": "Survivors", "min_age_sec": 7 * 86400,
+     "max_age_sec": 45 * 86400, "min_mc": 250_000, "min_liquidity": 50_000},
+    # Liquidity large against the cap: harder to move, cheaper to leave.
+    {"name": "Deep for its size", "max_mc": 1_000_000,
+     "min_liquidity": 100_000},
+    # Holders come from `tokens.holder_count`, so this fires over the
+    # tokens this bot has audited and is honest about the rest.
+    {"name": "Has a crowd", "min_age_sec": 3600, "min_holders": 200,
+     "min_liquidity": 25_000},
+    {"name": "Very early", "min_age_sec": 0, "max_age_sec": 3600,
+     "min_liquidity": 8_000, "max_mc": 150_000},
 )
 
 
@@ -85,8 +108,8 @@ def put_preset(name: str, **f) -> None:
     would widen the filter rather than leave it alone.
     """
     cols = ("chain", "min_age_sec", "max_age_sec", "min_mc", "max_mc",
-            "min_liquidity", "max_liquidity", "min_holders", "min_volume",
-            "dex", "token_type")
+            "min_liquidity", "max_liquidity", "min_holders", "max_holders",
+            "min_volume", "dev_sold", "dex", "token_type")
     now = _now()
     sets = ", ".join(f"{c}=COALESCE(excluded.{c}, radar_presets.{c})"
                      for c in cols)
@@ -122,7 +145,7 @@ def update_preset(preset_id: int, **f) -> bool:
     """
     cols = ("name", "chain", "min_age_sec", "max_age_sec", "min_mc",
             "max_mc", "min_liquidity", "max_liquidity", "min_holders",
-            "min_volume", "dex", "token_type")
+            "max_holders", "min_volume", "dev_sold", "dex", "token_type")
     given = [(c, f[c]) for c in cols if c in f]
     if "enabled" in f:
         given.append(("enabled", 1 if f["enabled"] else 0))
@@ -294,6 +317,7 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
         ("min_liquidity", "liquidity", lambda a, b: a >= b, "thin liquidity"),
         ("max_liquidity", "liquidity", lambda a, b: a <= b, "too deep"),
         ("min_holders", "holders", lambda a, b: a >= b, "too few holders"),
+        ("max_holders", "holders", lambda a, b: a <= b, "too many holders"),
         ("min_volume", "volume_24h", lambda a, b: a >= b, "quiet"),
     )
     for bound, field, ok, why in checks:
@@ -305,6 +329,21 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
             return False, f"{why} (no {field} in the listing)"
         if not ok(float(have), float(limit)):
             return False, why
+    # TRI-STATE, and the None check is the load-bearing half. `if
+    # preset.get("dev_sold")` would treat "only tokens the dev still
+    # holds" (0) as "do not care", which is the opposite of what it says.
+    want_sold = preset.get("dev_sold")
+    if want_sold is not None:
+        got = row.get("dev_sold")
+        if got is None:
+            # UNKNOWN IS NOT A PASS and it is not a fail either -- it is a
+            # reject with its reason said, exactly like a missing holder
+            # count. We have not seen this deployer sell; that is not the
+            # same as knowing it has not.
+            return False, "the deployer's trades are not on record"
+        if bool(got) is not bool(want_sold):
+            return False, ("the dev has sold" if got
+                           else "the dev has not sold")
     if preset.get("chain") and row.get("chain") != preset["chain"]:
         return False, "wrong chain"
     if preset.get("dex") and (row.get("dex") or "").lower() != \
@@ -462,10 +501,13 @@ def from_deployments(since_hours: int = 48, limit: int = PER_PASS,
     # "wrong chain" per token would bury the switch in the noise.
     on = enabled_chains()
     rows = [r for r in rows if (r.get("chain") or "") in on]
+    holders = _holder_counts(rows)
+    dumped = _dev_sold(rows)
     now = _now()
     out = []
     for r in rows:
         born = r.get("deployed_at") or r.get("detected_at")
+        key = ((r.get("chain") or ""), (r.get("token") or ""))
         out.append({
             "chain": r.get("chain"),
             "token": r.get("token"),
@@ -476,11 +518,86 @@ def from_deployments(since_hours: int = 48, limit: int = PER_PASS,
             # other, and that is worth knowing before trusting a threshold.
             "mc": r.get("fdv_usd"),
             "liquidity": r.get("liq_usd"),
-            "holders": None,
+            "holders": holders.get(key),
+            # Still nothing free. `market_for` has it and costs a call per
+            # token, which is the one thing this funnel exists not to spend.
             "volume_24h": None,
+            "dev_sold": dumped.get(key),
             "age_sec": max(0, now - int(born)) if born else None,
             "dex": r.get("factory") or r.get("source"),
         })
+    return out
+
+
+def _holder_counts(rows: list[dict]) -> dict:
+    """Holder counts for a batch, from `tokens`.
+
+    THE FEED NEVER CARRIED THIS AND THE STORE ALWAYS DID. `deployments`
+    has no holder column, so every preset with a holder floor matched
+    nothing and was badged "cannot fire" -- correct about the feed and
+    wrong about the bot, which writes `tokens.holder_count` every time it
+    audits a token. The join is one indexed read for the whole pass.
+
+    It is STILL NULL for a token nobody has audited, and `passes` rejects
+    a missing field rather than passing it. So a holder floor now fires
+    over the tokens this bot knows and is honest about the rest, which is
+    a different thing from firing over everything.
+    """
+    pairs = [(r.get("chain"), r.get("token")) for r in rows
+             if r.get("chain") and r.get("token")]
+    if not pairs:
+        return {}
+    marks = ",".join("?" for _ in pairs)
+    got = engine.query(
+        f"SELECT chain, address, holder_count FROM tokens "
+        f"WHERE holder_count IS NOT NULL AND address IN ({marks})",
+        tuple(t for _, t in pairs)) or []
+    want = set(pairs)
+    return {(g["chain"], g["address"]): g["holder_count"] for g in got
+            if (g["chain"], g["address"]) in want}
+
+
+def _dev_sold(rows: list[dict]) -> dict:
+    """Has the deployer sold the token it deployed, per row in the batch.
+
+    Answerable from our own tables and therefore FREE: the deployer's
+    address is on the deployment and `trades` already holds its sells.
+    That is the whole reason this can be a radar bound at all -- anything
+    needing a provider call per candidate is the spray this funnel exists
+    to prevent.
+
+    ABSENT IS NOT FALSE. A deployment with no deployer recorded, or a
+    token whose trades this bot has never seen, is UNKNOWN and stays out
+    of the map entirely -- `passes` then rejects it for a preset that
+    asks, rather than reporting the dev as still holding. "We have not
+    seen a sale" and "there was no sale" are different sentences, and on
+    this particular question the difference is somebody's money.
+    """
+    devs = [(r.get("chain"), r.get("token"), r.get("deployer")) for r in rows
+            if r.get("chain") and r.get("token") and r.get("deployer")]
+    if not devs:
+        return {}
+    marks = ",".join("?" for _ in devs)
+    # BOTH QUESTIONS IN ONE READ: has this deployer traded the token at
+    # all, and was any of it a sell. Asking only the second turns "we have
+    # never seen this wallet trade" into "it has not sold" -- which is the
+    # answer a preset called "dev still in" would act on, about a deployer
+    # nobody has any record of. Caught by its own test, which is the only
+    # reason this is not still returning False.
+    seen = engine.query(
+        f"SELECT chain, wallet, token, "
+        f"MAX(CASE WHEN side='sell' THEN 1 ELSE 0 END) AS sold "
+        f"FROM trades WHERE token IN ({marks}) "
+        f"GROUP BY chain, wallet, token",
+        tuple(t for _, t, _ in devs)) or []
+    known = {(x["chain"], x["wallet"], x["token"]): bool(x["sold"])
+             for x in seen}
+    out = {}
+    for c, t, d in devs:
+        if (c, d, t) in known:
+            out[(c, t)] = known[(c, d, t)]
+        # Absent entirely, so `passes` rejects a preset that asks rather
+        # than reading the silence as a clean record.
     return out
 
 

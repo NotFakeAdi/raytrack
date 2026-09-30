@@ -8688,7 +8688,12 @@ def test_radar_is_a_funnel_and_cannot_spray():
     importlib.reload(R)
     now = int(_t.time())
 
-    check("the defaults are created once", R.ensure_defaults(), 3)
+    # FROM THE SOURCE, not a literal. This said 3, and adding six more
+    # presets failed it -- which is the test asserting a count nobody
+    # promised rather than the property it was written for: every
+    # default arrives on the first call and none on the second.
+    check("the defaults are created once", R.ensure_defaults(),
+          len(R.DEFAULT_PRESETS))
     check("and never re-created over an edit", R.ensure_defaults(), 0)
 
     p_ = [x for x in R.presets() if x["name"] == "Microcap"][0]
@@ -8901,6 +8906,136 @@ def test_the_radar_can_be_edited_and_a_typed_ca_is_not_a_discovery():
           len(R.candidates(state=R.ESCALATED)), 1)
     check("and the hand-added token is untouched",
           len(R.candidates(state=R.OBSERVING, source=R.MANUAL)), 1)
+
+
+def test_a_preset_bounds_only_what_the_universe_can_answer():
+    """Asked for: presets "like market cap from to to, fees paid, dev sold
+    etc? cto or not? Like we get presets on axiom or terminal trading app".
+
+    Three of those exist now and two deliberately do not, and the split is
+    the point. A filter on a number nothing can supply matches nothing for
+    ever while looking like a screen that works -- the rule the radar has
+    already paid for once, when all three presets in the original brief set
+    a holder floor the feed could not answer.
+
+    HOLDERS WERE NEVER IMPOSSIBLE, ONLY UNJOINED. `deployments` has no
+    holder column so the bound was badged "cannot fire", which was true
+    about the FEED and false about the bot: `tokens.holder_count` is
+    written every time a token is audited. One batched read per pass, and
+    the bound fires over what we know while staying honest about the rest.
+
+    DEV SOLD IS FREE FOR THE SAME REASON. The deployer is on the
+    deployment and its sells are in `trades`; both are ours. Anything
+    needing a provider call per candidate is the spray this funnel exists
+    to prevent, which is why fees and volume are not bounds -- see
+    `docs/RADAR_FIELDS.md`.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate, universe as U
+    for m in (migrate, U):
+        importlib.reload(m)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+    R.ensure_defaults()
+
+    now = int(time.time())
+    made = []
+    for i, (dev, sold, holders) in enumerate((
+            ("D" + "x" * 30, True, None),
+            ("D" + "y" * 30, False, None),
+            ("D" + "z" * 30, False, 420),
+            ("D" + "w" * 30, None, 90))):          # no trades at all
+        tok = "Tok%d" % i + "q" * 38
+        made.append(tok)
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,deployer,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", tok, "T%d" % i, dev, now - 7200, now - 7200, "pump",
+             120_000.0, 40_000.0, 1), write=True)
+        if sold is not None:
+            e.execute(
+                "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,"
+                "ts) VALUES(?,?,?,?,?,?,?,?)",
+                ("solana", "0x%d" % i, dev, tok,
+                 "sell" if sold else "buy", 1.0, 100.0, now), write=True)
+        if holders:
+            e.execute(
+                "INSERT INTO tokens(chain,address,symbol,holder_count,"
+                "first_seen,last_seen) VALUES(?,?,?,?,?,?)",
+                ("solana", tok, "T%d" % i, holders, now, now), write=True)
+
+    rows = {r["symbol"]: r for r in R.from_deployments()}
+    check("every deployment reached the universe", len(rows), 4)
+
+    # ---- holders, from the table the feed never joined -----------------
+    check("a holder count is carried where we have one",
+          rows["T2"]["holders"], 420)
+    check("and stays UNKNOWN where we do not",
+          rows["T0"]["holders"], None)
+    have = {p["name"]: p for p in R.presets(enabled_only=False)}
+    ok, why = R.passes({"min_holders": 200}, rows["T2"])
+    check("a holder floor can now actually fire", (ok, why), (True, "matched"))
+    ok, why = R.passes({"min_holders": 200}, rows["T0"])
+    check("and an unknown count is a reject with its reason, not a pass",
+          (ok, "no holders" in why), (False, True))
+    ok, _ = R.passes({"max_holders": 100}, rows["T3"])
+    check("a holder CEILING works too", ok, True)
+
+    # ---- dev sold: tri-state, and the None check is load-bearing -------
+    check("a dev that sold is known to have",  rows["T0"]["dev_sold"], True)
+    check("a dev that only bought has not",    rows["T1"]["dev_sold"], False)
+    check("and a dev with no trades on record is UNKNOWN",
+          rows["T3"]["dev_sold"], None)
+    check("'still holding' excludes the one that sold",
+          R.passes({"dev_sold": 0}, rows["T0"])[0], False)
+    check("and admits the one that did not",
+          R.passes({"dev_sold": 0}, rows["T1"])[0], True)
+    check("'has sold' is the other way round",
+          (R.passes({"dev_sold": 1}, rows["T0"])[0],
+           R.passes({"dev_sold": 1}, rows["T1"])[0]), (True, False))
+    # ZERO IS NOT ABSENT. `if preset.get("dev_sold")` would read "only
+    # tokens the dev still holds" as "do not care" -- the opposite of what
+    # the preset says, and silently.
+    check("a preset that does not ask is unaffected",
+          R.passes({"dev_sold": None}, rows["T0"])[0], True)
+    ok, why = R.passes({"dev_sold": 0}, rows["T3"])
+    check("an unproven dev is refused, not assumed innocent",
+          (ok, "not on record" in why), (False, True))
+
+    # ---- the presets themselves ---------------------------------------
+    check("there are more than the original three",
+          len(have) >= 9, True)
+    for name in ("Dev still in", "Dev is out", "Survivors",
+                 "Deep for its size", "Has a crowd", "Very early"):
+        check(f"{name} exists", name in have, True)
+    # EVERY default must bound only fields the universe can answer, or it
+    # is a screen that looks like it works and never matches.
+    answerable = {"min_age_sec", "max_age_sec", "min_mc", "max_mc",
+                  "min_liquidity", "max_liquidity", "min_holders",
+                  "max_holders", "dev_sold", "chain", "dex"}
+    for p in R.DEFAULT_PRESETS:
+        bounds = {k for k in p if k != "name"}
+        check(f"{p['name']} bounds only what can be answered",
+              sorted(bounds - answerable), [])
+
+    # ---- and the cost did not move ------------------------------------
+    # Both enrichments are ONE batched read each, not one per candidate.
+    src = __import__("inspect").getsource(R._dev_sold)
+    check("dev-sold is a batch, not a loop of queries",
+          src.count("engine.query"), 1)
+    check("so is the holder read",
+          __import__("inspect").getsource(R._holder_counts)
+          .count("engine.query"), 1)
 
 
 def test_import_says_exactly_what_it_refused():

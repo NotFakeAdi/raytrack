@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 42
+SCHEMA_VERSION = 43
 
 # Tables a deleted subsystem left behind.
 #
@@ -2785,7 +2785,18 @@ CREATE TABLE IF NOT EXISTS radar_presets (
   min_liquidity REAL_,
   max_liquidity REAL_,
   min_holders   INT_,
+  max_holders   INT_,
   min_volume    REAL_,
+  -- Has the DEPLOYER sold this token? Tri-state and nullable, which is
+  -- the whole point: NULL is "do not care", 0 is "only tokens the dev
+  -- is still holding", 1 is "only tokens the dev has dumped". A
+  -- BOOLEAN defaulted to 0 would silently turn every preset into the
+  -- second of those.
+  --
+  -- Answerable from our OWN tables: `deployments.deployer` is the
+  -- address and `trades` already holds its sells. No provider call,
+  -- which is why it may be a bound at all.
+  dev_sold      BOOL_,
   dex           TEXT_,
   token_type    TEXT_,
   last_run_ts   INT_,

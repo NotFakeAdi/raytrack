@@ -2,31 +2,30 @@
 //
 // Asked for as: "need a editing page here, to edit chain, all presets of
 // watching, to turn off turn on any chain, adding specific ca's to radar,
-// also link / watchlist ca's to radar directly but in a diff category".
+// also link / watchlist ca's to radar directly but in a diff category",
+// then: "add more presets and improve this overall. Also Presets must
+// include like market cap 'from to to', fees paid, dev sold etc? cto or
+// not? Like we get presets on axiom or terminal trading app."
 //
-// FOUR CONTROLS, IN THE ORDER THEY OUTRANK EACH OTHER. A chain switched
-// off means nothing on it is swept whatever the presets say, so chains
-// come first; a preset is the filter inside a chain; and the last two put
-// a token on the radar with no filter at all, which is why they sit apart
-// from the two that do the filtering.
+// A CARD PER PRESET, NOT A ROW. The first version was a twelve-column
+// table and it asked you to count headers to work out which box you were
+// typing in. A range has to look like one, too: "min mc" and "max mc" as
+// two separate columns is the same pair of numbers saying less.
+//
+// WHAT IS NOT HERE IS DELIBERATE. Fees paid and CTO are not fields this
+// bot holds, from any source, and a filter on a number nothing can supply
+// would match nothing for ever while looking like a screen that works --
+// the "checkbox that cannot fire must not exist" rule, which the radar has
+// already paid for once. `docs/RADAR_FIELDS.md` records what each bound
+// reads and what it would take to add the missing ones.
 //
 // NOTHING HERE COMPUTES. Every button posts to `/product/radar/*` and the
 // arithmetic stays in `services/radar.py` -- an address normalised in the
-// browser would be normalised differently from one arriving through
-// Telegram, and a bound evaluated here would be a second radar reachable
-// only from the web.
-//
-// THE DRAFTS LIVE IN THIS COMPONENT, keyed by preset id, rather than in a
-// row component of their own: `Table` takes an array of CELLS per row, so
-// a row cannot be one component holding its own state without breaking
-// the table's shape. One draft map is also what makes "only send what
-// changed" possible, which is the rule below that matters most.
+// browser would normalise differently from one arriving through Telegram.
 
 import { useState } from "react";
 import { useLive } from "../lib/refresh";
-import {
-  Action, Badge, Body, Chain, Freshly, Panel, Table, ago, num,
-} from "../lib/ui";
+import { Action, Badge, Body, Chain, Freshly, Panel, Table, ago, num } from "../lib/ui";
 
 interface Preset {
   id: number;
@@ -38,26 +37,34 @@ interface Preset {
   min_mc: number | null;
   max_mc: number | null;
   min_liquidity: number | null;
+  max_liquidity: number | null;
   min_holders: number | null;
+  max_holders: number | null;
+  dev_sold: number | null;
+  dex: string | null;
   last_run_ts: number | null;
   last_run_seen: number | null;
 }
 
 interface ChainRow { chain: string; name: string; enabled: boolean }
 
-// The bounds an operator actually sets, with the unit they think in. Hours
-// rather than seconds: the store keeps seconds because that is what the
-// filter arithmetic wants, and nobody types 172800.
-const BOUNDS = [
-  { key: "min_age_sec", label: "min age (h)", hours: true },
-  { key: "max_age_sec", label: "max age (h)", hours: true },
-  { key: "min_mc", label: "min mc ($)", hours: false },
-  { key: "max_mc", label: "max mc ($)", hours: false },
-  { key: "min_liquidity", label: "min liq ($)", hours: false },
-  { key: "min_holders", label: "min holders", hours: false },
+// Each range, with the unit an operator thinks in. Hours rather than
+// seconds: the store keeps seconds because that is what the filter
+// arithmetic wants, and nobody types 172800.
+const RANGES = [
+  { label: "age (h)", lo: "min_age_sec", hi: "max_age_sec", hours: true },
+  { label: "market cap", lo: "min_mc", hi: "max_mc", hours: false },
+  { label: "liquidity", lo: "min_liquidity", hi: "max_liquidity", hours: false },
+  { label: "holders", lo: "min_holders", hi: "max_holders", hours: false },
 ] as const;
 
 const CHAINS = ["solana", "ethereum", "base", "bnb", "robinhood"];
+
+// The launchpads this bot actually records, as `deployments.factory` or
+// `.source`. Typed rather than free text so a filter cannot be set on a
+// spelling the feed never writes.
+const LAUNCHPADS = ["pump", "bonk", "boop", "bags", "meteora", "raydium",
+                    "jupiter_studio", "uniswap"];
 
 type Draft = Record<string, string>;
 
@@ -78,32 +85,39 @@ export default function RadarSettings() {
   const clear = (id: number) =>
     setDrafts((d) => { const n = { ...d }; delete n[id]; return n; });
 
-  // ONLY WHAT CHANGED IS SENT. Posting every field every time would turn a
-  // box somebody never touched into "remove this bound", which WIDENS a
-  // filter rather than leaving it alone -- the one failure mode here that
-  // costs provider calls instead of just being wrong.
-  const bodyFor = (p: Preset): Record<string, unknown> => {
-    const d = drafts[p.id] ?? {};
-    const body: Record<string, unknown> = { id: p.id };
-    for (const [k, v] of Object.entries(d)) {
-      if (k === "name") body.name = v.trim() || p.name;
-      else if (k === "chain") body.chain = v || null;
-      else if (v.trim() === "") body[k] = null;
-      else {
-        const b = BOUNDS.find((x) => x.key === k);
-        const n = Number(v);
-        if (Number.isFinite(n)) body[k] = b?.hours ? n * 3600 : n;
-      }
-    }
-    return body;
-  };
-
-  const shown = (p: Preset, key: string, hours: boolean) => {
+  const shown = (p: Preset, key: string, hours = false) => {
     const d = drafts[p.id]?.[key];
     if (d !== undefined) return d;
     const raw = p[key as keyof Preset] as number | null;
     return raw == null ? "" : String(hours ? raw / 3600 : raw);
   };
+
+  // ONLY WHAT CHANGED IS SENT. Posting every field every time would turn a
+  // box nobody touched into "remove this bound", which WIDENS a filter
+  // rather than leaving it alone -- the one failure mode here that costs
+  // provider calls instead of merely being wrong.
+  const bodyFor = (p: Preset): Record<string, unknown> => {
+    const d = drafts[p.id] ?? {};
+    const body: Record<string, unknown> = { id: p.id };
+    for (const [k, v] of Object.entries(d)) {
+      if (k === "name") body.name = v.trim() || p.name;
+      else if (k === "chain" || k === "dex") body[k] = v || null;
+      else if (k === "dev_sold") body.dev_sold = v === "" ? null : Number(v);
+      else if (v.trim() === "") body[k] = null;
+      else {
+        const r = RANGES.find((x) => x.lo === k || x.hi === k);
+        const n = Number(v);
+        if (Number.isFinite(n)) body[k] = r?.hours ? n * 3600 : n;
+      }
+    }
+    return body;
+  };
+
+  const numField = (p: Preset, key: string, hours: boolean, ph: string) => (
+    <input className="radar-in" inputMode="decimal" placeholder={ph}
+           aria-label={`${p.name} ${key}`} value={shown(p, key, hours)}
+           onChange={(e) => edit(p.id, key, e.target.value)} />
+  );
 
   return (
     <>
@@ -115,7 +129,7 @@ export default function RadarSettings() {
       <p className="muted">
         What the radar sweeps, what it looks for, and the tokens you put on
         it yourself. A chain switched off is not swept whatever the presets
-        say.
+        say. Blank means no bound.
       </p>
 
       <Panel title="CHAINS"
@@ -138,51 +152,106 @@ export default function RadarSettings() {
       </Panel>
 
       <Panel title="PRESETS"
-             note="Blank means no bound. Ages are in hours. Only the fields you change are sent, so an untouched box never removes a bound.">
+             note="Every bound here is answered by the free feed or by this bot's own store — none of them costs a provider call. Fees paid and CTO are not fields this bot holds from any source, so they are not offered rather than offered and dead.">
         <Body live={live} empty="No presets yet.">
           {() => (
-            <Table
-              head={["Name", "Chain", ...BOUNDS.map((b) => b.label),
-                     "Last run", "Seen", ""]}
-              rows={presets.map((p) => {
+            <div className="radar-presets">
+              {presets.map((p) => {
                 const dirty = Object.keys(drafts[p.id] ?? {}).length > 0;
-                return [
-                  <input className="cell-input" aria-label={`${p.name} name`}
-                         value={shown(p, "name", false)}
-                         onChange={(e) => edit(p.id, "name", e.target.value)} />,
-                  <select className="cell-input" aria-label={`${p.name} chain`}
-                          value={drafts[p.id]?.chain ?? (p.chain ?? "")}
-                          onChange={(e) => edit(p.id, "chain", e.target.value)}>
-                    <option value="">any</option>
-                    {CHAINS.map((c) => <option key={c} value={c}>{c}</option>)}
-                  </select>,
-                  ...BOUNDS.map((b) => (
-                    <input className="cell-input" inputMode="decimal"
-                           placeholder="—" aria-label={`${p.name} ${b.label}`}
-                           value={shown(p, b.key, b.hours)}
-                           onChange={(e) => edit(p.id, b.key, e.target.value)} />
-                  )),
-                  p.last_run_ts ? ago(p.last_run_ts)
-                    : <span className="muted">never</span>,
-                  num(p.last_run_seen),
-                  <span className="row-actions">
-                    {dirty ? (
-                      <Action label="Save" path="/product/radar/preset"
-                              body={bodyFor(p)}
-                              onDone={() => { clear(p.id); live.reload(); }} />
-                    ) : (
+                return (
+                  <div key={p.id}
+                       className={`preset-card${p.enabled ? "" : " off"}`}>
+                    <div className="preset-head">
+                      <span className="grow">
+                        <input className="preset-name"
+                               aria-label={`${p.name} name`}
+                               value={shown(p, "name")}
+                               onChange={(e) =>
+                                 edit(p.id, "name", e.target.value)} />
+                      </span>
+                      {p.enabled
+                        ? <Badge tone="ok">on</Badge>
+                        : <Badge>off</Badge>}
                       <Action label={p.enabled ? "Turn off" : "Turn on"}
                               path={`/product/radar/preset/${p.id}/enabled`}
                               body={{ on: !p.enabled }} onDone={live.reload} />
-                    )}
-                    <Action label="Delete" danger body={{}}
-                            path={`/product/radar/preset/${p.id}`}
-                            confirm={`Delete "${p.name}"? The candidates only it found go with it; anything already escalated stays.`}
-                            onDone={live.reload} />
-                  </span>,
-                ];
+                      <Action label="Delete" danger body={{}}
+                              path={`/product/radar/preset/${p.id}`}
+                              confirm={`Delete "${p.name}"? The candidates only it found go with it; anything already escalated stays.`}
+                              onDone={live.reload} />
+                    </div>
+
+                    <div className="preset-grid">
+                      <div className="preset-field">
+                        <label htmlFor={`chain-${p.id}`}>chain</label>
+                        <select id={`chain-${p.id}`} className="radar-in"
+                                value={drafts[p.id]?.chain ?? (p.chain ?? "")}
+                                onChange={(e) =>
+                                  edit(p.id, "chain", e.target.value)}>
+                          <option value="">any</option>
+                          {CHAINS.map((c) =>
+                            <option key={c} value={c}>{c}</option>)}
+                        </select>
+                      </div>
+                      <div className="preset-field">
+                        <label htmlFor={`dex-${p.id}`}>launchpad</label>
+                        <select id={`dex-${p.id}`} className="radar-in"
+                                value={drafts[p.id]?.dex ?? (p.dex ?? "")}
+                                onChange={(e) =>
+                                  edit(p.id, "dex", e.target.value)}>
+                          <option value="">any</option>
+                          {LAUNCHPADS.map((d) =>
+                            <option key={d} value={d}>{d}</option>)}
+                        </select>
+                      </div>
+
+                      {RANGES.map((r) => (
+                        <div className="preset-field" key={r.lo}>
+                          <label>{r.label}</label>
+                          <span className="preset-range">
+                            {numField(p, r.lo, r.hours, "from")}
+                            <span className="to">→</span>
+                            {numField(p, r.hi, r.hours, "to")}
+                          </span>
+                        </div>
+                      ))}
+
+                      <div className="preset-field">
+                        <label htmlFor={`dev-${p.id}`}>dev</label>
+                        <select id={`dev-${p.id}`} className="radar-in"
+                                value={drafts[p.id]?.dev_sold
+                                  ?? (p.dev_sold == null
+                                    ? "" : String(p.dev_sold))}
+                                onChange={(e) =>
+                                  edit(p.id, "dev_sold", e.target.value)}>
+                          <option value="">any</option>
+                          <option value="0">still holding</option>
+                          <option value="1">has sold</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="preset-foot">
+                      <span className="why">
+                        {p.last_run_ts
+                          ? <>last run {ago(p.last_run_ts)} · considered{" "}
+                              {num(p.last_run_seen)}</>
+                          : "never run"}
+                      </span>
+                      {dirty && (
+                        <Action label="Save changes"
+                                path="/product/radar/preset" body={bodyFor(p)}
+                                onDone={() => { clear(p.id); live.reload(); }} />
+                      )}
+                      {dirty && (
+                        <button className="ghost tiny"
+                                onClick={() => clear(p.id)}>discard</button>
+                      )}
+                    </div>
+                  </div>
+                );
               })}
-            />
+            </div>
           )}
         </Body>
       </Panel>

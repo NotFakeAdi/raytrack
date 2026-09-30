@@ -309,6 +309,10 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # How a candidate reached the radar. Existing rows were all swept,
     # which is exactly what the default says, so the backfill is free.
     ("radar_candidates", "ADD COLUMN source TEXT_ NOT NULL DEFAULT 'SWEEP'"),
+    # Two bounds the free universe can now answer. Nullable, so every
+    # preset that already exists keeps meaning exactly what it meant.
+    ("radar_presets", "ADD COLUMN max_holders INT_"),
+    ("radar_presets", "ADD COLUMN dev_sold BOOL_"),
 ]
 
 

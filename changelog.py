@@ -16,6 +16,44 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.252",
+        "headline": "Nine radar presets, real ranges, and a dev filter",
+        "added": [
+            "<b>Six more presets</b>: Dev still in, Dev is out, Survivors, "
+            "Deep for its size, Has a crowd, Very early — beside New "
+            "coins, Microcap and Momentum.",
+            "<b>Every bound is a range now.</b> Market cap, liquidity, age "
+            "and holders each read <i>from → to</i> instead of two "
+            "columns you had to pair up yourself.",
+            "<b>Filter on whether the dev sold.</b> Any, still holding, or "
+            "has sold — read from the deployer’s own trades, so it "
+            "costs nothing. A deployer this bot has no trades for is "
+            "UNKNOWN and is refused rather than counted as clean.",
+            "<b>Holder floors work now.</b> They were badged “cannot "
+            "fire” because the launch feed carries no holder count — "
+            "true of the feed, false of the bot, which stores one every "
+            "time it audits a token. A holder ceiling was added too.",
+            "<b>Filter by launchpad</b>, from the ones actually recorded.",
+        ],
+        "changed": [
+            "<b>The preset editor is a card per preset</b> rather than a "
+            "twelve-column table you had to count headers across. It "
+            "collapses to one column on a phone.",
+        ],
+        "known": [
+            "<b>Fees paid and CTO are not offered</b>, because this bot "
+            "holds neither from any source, and a filter on a number "
+            "nothing can supply matches nothing for ever while looking "
+            "like it works. What each bound reads, and what the missing "
+            "ones would cost, is written down in "
+            "<code>docs/RADAR_FIELDS.md</code>.",
+            "<b>Holders and dev-sold are known for a subset.</b> Both read "
+            "this bot’s own records, so they answer for tokens and "
+            "wallets it has already seen and refuse the rest rather than "
+            "guessing.",
+        ],
+    },
+    {
         "version": "2026.09.25.251",
         "headline": "Radar Controls: chains, presets, and tokens you choose",
         "added": [

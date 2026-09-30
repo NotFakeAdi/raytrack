@@ -113,10 +113,17 @@ through `watch_events`. It names the most actionable gap now.
 2. **`OPS_ROUTING_ENABLED=1`** — NOT set. Without it everything routes and
    nothing sends, which is exactly what production shows. This is the one
    variable between here and the first alert arriving.
-3. **Why `watch_events` is empty.** Measured, not guessed: no event in 24h
-   while 16,000 trades were ingested. The next thing to check is whether
-   `personal.tracked_addresses()` — the Helius webhook set — is empty, and
-   whether any watch is live. That is a production read, not a code fix.
+3. ~~**Why `watch_events` is empty.**~~ **ANSWERED 2026-10-01, and it was
+   not a fault.** `watch_events` is `audit/watch.py`'s table: a room
+   watching a token, a buy judged worth an alert. The WALLET-FIRST engine
+   — which is what this bot now is — never writes it;
+   `wallet_alpha.observe_trade` opens a token watch and appends to
+   `token_watch_events`. Empty meant "the old watcher saw nothing", which
+   says nothing about the engine. `pipeline_health` counted only the first
+   and therefore reported DETECTED 0 about the working half. Both are
+   counted now and shown apart, and `/ops/overview` serves the four stages
+   to the Operations page — they had been computed correctly for several
+   releases and served to no route at all.
 4. **Railway disk** cannot be measured from here beyond `/health`'s own
    report, and the file will not shrink without a VACUUM. Growth stops
    immediately; the number does not move.
@@ -139,7 +146,7 @@ Statuses here mean the BEHAVIOUR works, not that code exists.
 | `/dexradar` | **PARTIAL** | routed, home-gated, renders; never executed in a real group |
 | `/help` | **PASS** | listed |
 | Home-group default | **PARTIAL** | seeded once + fallback chat; not yet observed on a production pass |
-| Alpha reaches Telegram | **FAIL** | `delivered_24h: 0`; needs `OPS_ROUTING_ENABLED=1` AND an empty `watch_events` explained |
+| Alpha reaches Telegram | **FAIL** | `delivered_24h: 0`. One variable left: `OPS_ROUTING_ENABLED=1`. The empty `watch_events` is EXPLAINED — see below — and was never the blocker |
 | Alpha diagnostics | **PASS** | four stages live; corrected its own false IDLE |
 | Track button works | **PASS** | was a loop; now starts a live subscription |
 | Wallet XLSX | **PARTIAL** | 6 of 8: Overview, Dormant, Rankings, Top Wallets, Candidates, Watchers. See below for the two that are not row datasets |

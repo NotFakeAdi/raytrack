@@ -213,6 +213,15 @@ def _event(ch, row: dict) -> dict | None:
         "dex": ((rel.get("dex") or {}).get("data") or {}).get("id") or None,
         "fdv_usd": _num(a.get("fdv_usd")),
         "liq_usd": _num(a.get("reserve_in_usd")),
+        # FREE, and previously thrown away. The same row carries 24h
+        # volume and 24h price change, so the radar's volume bound could
+        # only ever answer "quiet (no volume_24h in the listing)" and a
+        # price-change bound was written off in the status doc as needing
+        # a provider call per token. It needs no call at all -- this
+        # response was already paid for by the pool poll.
+        "vol24h_usd": _num((a.get("volume_usd") or {}).get("h24")),
+        "change24h_pct": _num((a.get("price_change_percentage") or {})
+                              .get("h24")),
         # Whether this one is worth spending anything on. Kept as a field
         # rather than a filter so the caller stores everything and enriches
         # some -- §6 wants the boring ones on record.

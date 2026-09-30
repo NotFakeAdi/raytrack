@@ -291,7 +291,8 @@ def record_deployment(event: dict, resolution: dict | None = None,
 
     cols = ("pool", "symbol", "name", "deployer", "deploy_tx",
             "source", "kind", "deployer_via", "quality", "factory",
-            "fdv_usd", "liq_usd", "excluded", "exclude_detail",
+            "fdv_usd", "liq_usd", "vol24h_usd", "change24h_pct",
+            "excluded", "exclude_detail",
             "initiator", "creator", "creator_source", "deployer_role",
             # A2: detection-time facts. Every one of these is free from the
             # source that found the deployment, and every one was previously
@@ -330,6 +331,9 @@ def record_deployment(event: dict, resolution: dict | None = None,
         (res.get("quality") if res.get("deployer") else None),
         res.get("factory"),
         event.get("fdv_usd"), event.get("liq_usd"),
+        # Same order as `cols`, and the COALESCE below is what makes a
+        # later poll that carried no volume leave the number we had.
+        event.get("vol24h_usd"), event.get("change24h_pct"),
         excluded[0] if excluded else None,
         excluded[1] if excluded else None,
         # §4: the roles that were collapsed into one "deployer".

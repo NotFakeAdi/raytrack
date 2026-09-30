@@ -9042,13 +9042,34 @@ def test_a_preset_bounds_only_what_the_universe_can_answer():
         check(f"{name} exists", name in have, True)
     # EVERY default must bound only fields the universe can answer, or it
     # is a screen that looks like it works and never matches.
-    answerable = {"min_age_sec", "max_age_sec", "min_mc", "max_mc",
-                  "min_liquidity", "max_liquidity", "min_holders",
-                  "max_holders", "dev_sold", "chain", "dex"}
+    #
+    # ASKED OF `passes` ITSELF, not of a hand-written set of column
+    # names. That set went stale the moment volume and 24h price change
+    # became free (`.260`): two perfectly answerable presets failed a
+    # test whose whole subject is whether a preset can be answered.
+    # `passes` says "(no FIELD in the listing)" when it cannot, so the
+    # question can be put to it directly, and it can never drift.
+    full = {"age_sec": 3600, "mc": 250_000.0, "liquidity": 55_000.0,
+            "holders": 400, "volume_24h": 400_000.0, "change_24h": -30.0,
+            "dev_sold": True, "dev_pct": 1.0, "tx": 50, "buys": 30,
+            "sells": 20, "buy_ratio": 1.5, "unique_buyers": 25,
+            "tracked_buyers": 2, "chain": "solana", "dex": "raydium"}
     for p in R.DEFAULT_PRESETS:
-        bounds = {k for k in p if k != "name"}
+        unanswerable = []
+        for k, v in p.items():
+            if k == "name":
+                continue
+            why = R.passes({k: v}, full)[1]
+            if "in the listing" in why:
+                unanswerable.append(f"{k}: {why}")
         check(f"{p['name']} bounds only what can be answered",
-              sorted(bounds - answerable), [])
+              unanswerable, [])
+
+    # And the row the universe really builds carries every field that
+    # dictionary claims -- otherwise the check above is asking a fixture
+    # rather than the product.
+    check("the universe row carries every field a bound reads",
+          sorted(set(full) - set(rows["T0"]) - {"chain", "dex"}), [])
 
     # ---- and the cost did not move ------------------------------------
     # Both enrichments are ONE batched read each, not one per candidate.
@@ -9811,6 +9832,123 @@ def test_the_radar_panel_judges_against_the_presets_by_default():
             os.environ.pop("ADMIN_API_TOKEN", None)
         else:
             os.environ["ADMIN_API_TOKEN"] = before
+
+
+def test_the_radar_reads_the_volume_the_feed_was_already_paid_for():
+    """The API-utilization audit (§13) found one thing worth having and
+    one thing badly broken, and they are in the same path.
+
+    WORTH HAVING: GeckoTerminal's new_pools row carries `volume_usd.h24`
+    and `price_change_percentage.h24` in the SAME response that gives the
+    deployments table its fdv and liquidity. `deploy_feed._shape` dropped
+    both on the floor, so `passes` could only ever answer "quiet (no
+    volume_24h in the listing)" and the status doc had price change filed
+    under "needs a provider call per token". It needs no call at all.
+
+    BADLY BROKEN: running a SAVED preset from the panel extracted its
+    bounds through a hand-written tuple of eleven column names while the
+    radar had grown to twenty-five. Fourteen were silently dropped --
+    every activity bound, the dev ceiling, both new market ones -- so the
+    preset "Wallets we track bought it" scanned with NO BOUND AT ALL and
+    qualified the entire feed. That looks exactly like the radar working,
+    which is why it survived. One list now, `FILTER_GROUPS`, read by both.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import deploy_feed, radar as R
+    importlib.reload(R)
+
+    # THE FEED KEEPS IT. Asserting the column alone would pass while
+    # `_shape` still threw the number away, which is the bug.
+    from audit import chains
+    shaped = deploy_feed._event(chains.get("solana"), {
+        "id": "solana_pool1", "type": "pool",
+        "attributes": {"name": "VOL / SOL", "address": "pool1",
+                       "pool_created_at": "2026-09-30T00:00:00Z",
+                       "fdv_usd": "250000", "reserve_in_usd": "55000",
+                       "volume_usd": {"h24": "412000.5"},
+                       "price_change_percentage": {"h24": "-12.5"}},
+        "relationships": {"base_token": {"data": {"id": "solana_VOLz"}},
+                          "dex": {"data": {"id": "raydium"}}}})
+    check("the feed keeps the volume it was already given",
+          shaped.get("vol24h_usd"), 412000.5)
+    check("and the price change beside it",
+          shaped.get("change24h_pct"), -12.5)
+
+    # ALL THE WAY TO THE FILTER. A shaped dict nothing stores is a field
+    # that exists in one function.
+    now = int(time.time())
+    for sym, fdv, liq, vol, chg in (("LOUD", 250_000.0, 55_000.0,
+                                     412_000.0, -12.5),
+                                    ("QUIET", 240_000.0, 54_000.0,
+                                     900.0, 3.0)):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,vol24h_usd,change24h_pct,"
+            "stage) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            ("solana", sym + "v" * 38, sym, now - 3600, now - 3600,
+             "gecko", fdv, liq, vol, chg, 1), write=True)
+
+    got = R.evaluate_universe({"min_volume": 100_000})
+    by = {r["symbol"]: r for r in got["rows"]}
+    check("the volume bound answers now", by["LOUD"]["passed"], True)
+    check("and refuses a quiet token for being quiet",
+          [by["QUIET"]["passed"], by["QUIET"]["why"]], [False, "quiet"])
+
+    # SIGNED. A floor of -40 means "down no more than 40%", so LOUD at
+    # -12.5 clears it. Getting the comparison backwards would pass the
+    # token that fell hardest.
+    floor = {r["symbol"]: r["passed"] for r in
+             R.evaluate_universe({"min_change_24h": -40})["rows"]}
+    check("a price-change floor is read as a signed percent",
+          floor["LOUD"], True)
+    ceil = {r["symbol"]: r["passed"] for r in
+            R.evaluate_universe({"max_change_24h": -20})["rows"]}
+    check("and a ceiling refuses what has already run",
+          ceil["LOUD"], False)
+
+    # A ROW WRITTEN BEFORE THE COLUMN EXISTED IS UNKNOWN, NOT ZERO --
+    # and unknown must not pass a floor by accident.
+    e.execute("INSERT INTO deployments(chain,token,symbol,detected_at,"
+              "deployed_at,source,fdv_usd,liq_usd,stage) "
+              "VALUES(?,?,?,?,?,?,?,?,?)",
+              ("solana", "OLD" + "v" * 38, "OLD", now - 3600, now - 3600,
+               "gecko", 250_000.0, 55_000.0, 1), write=True)
+    old = {r["symbol"]: r for r in
+           R.evaluate_universe({"min_volume": 100_000})["rows"]}["OLD"]
+    check("a row from before the column does not pass a volume floor",
+          old["passed"], False)
+    check("and says the listing had no volume, not that it had none",
+          "no volume_24h" in old["why"], True)
+
+    # THE DRIFT. Every bound the screen offers is a bound a saved preset
+    # carries into the scan.
+    from dashboard import product_api as PA
+    offered = {b[side] for g in R.FILTER_GROUPS for b in g["bounds"]
+               for side in ("min", "max") if b[side]}
+    check("every bound the screen offers is applied when a preset runs",
+          sorted(offered - set(PA._preset_bound_names())), [])
+    check("and the radar can actually store every one of them",
+          sorted(offered - set(_radar_preset_columns())), [])
+
+
+def _radar_preset_columns() -> set:
+    """Columns `radar_presets` really has, read from the schema text."""
+    import re
+    from data import schema
+    body = schema.TABLES["radar_presets"]
+    return {m.group(1) for m in
+            re.finditer(r"^\s{2}([a-z][a-z0-9_]*)\s+\S", body, re.M)}
 
 
 def test_track_this_token_actually_tracks_the_token():

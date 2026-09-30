@@ -88,6 +88,18 @@ DEFAULT_PRESETS = (
      "min_liquidity": 25_000},
     {"name": "Very early", "min_age_sec": 0, "max_age_sec": 3600,
      "min_liquidity": 8_000, "max_mc": 150_000},
+    # VOLUME AND PRICE CHANGE, free since `.260`: both ride in the
+    # deployment feed's own row. Turnover against a small cap is the
+    # screen a terminal calls "trending"; the second is the one that
+    # actually earns money here, because a token still holding its
+    # liquidity after a 40% drawdown is where an early buyer with
+    # conviction is visible and a chart-chaser is not.
+    {"name": "Trading hard", "min_age_sec": 3600,
+     "max_age_sec": 3 * 86400, "min_volume": 250_000,
+     "min_liquidity": 40_000, "max_mc": 5_000_000},
+    {"name": "Sold off, still liquid", "min_age_sec": 86400,
+     "max_change_24h": -25, "min_liquidity": 50_000,
+     "min_volume": 50_000},
 )
 
 
@@ -109,8 +121,9 @@ def put_preset(name: str, **f) -> None:
     """
     cols = ("chain", "min_age_sec", "max_age_sec", "min_mc", "max_mc",
             "min_liquidity", "max_liquidity", "min_holders", "max_holders",
-            "min_volume", "dev_sold", "min_tx", "max_tx", "min_buys", "max_buys", "min_sells",
-            "max_sells", "min_buy_ratio", "min_unique_buyers",
+            "min_volume", "max_volume", "min_change_24h", "max_change_24h",
+            "dev_sold", "min_tx", "max_tx", "min_buys", "max_buys",
+            "min_sells", "max_sells", "min_buy_ratio", "min_unique_buyers",
             "max_unique_buyers", "min_tracked_buyers", "max_dev_pct",
             "dex", "token_type")
     now = _now()
@@ -148,8 +161,10 @@ def update_preset(preset_id: int, **f) -> bool:
     """
     cols = ("name", "chain", "min_age_sec", "max_age_sec", "min_mc",
             "max_mc", "min_liquidity", "max_liquidity", "min_holders",
-            "max_holders", "min_volume", "dev_sold", "min_tx", "max_tx", "min_buys", "max_buys", "min_sells",
-            "max_sells", "min_buy_ratio", "min_unique_buyers",
+            "max_holders", "min_volume", "max_volume", "min_change_24h",
+            "max_change_24h", "dev_sold", "min_tx", "max_tx", "min_buys",
+            "max_buys", "min_sells", "max_sells", "min_buy_ratio",
+            "min_unique_buyers",
             "max_unique_buyers", "min_tracked_buyers", "max_dev_pct",
             "dex", "token_type")
     given = [(c, f[c]) for c in cols if c in f]
@@ -325,6 +340,11 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
         ("min_holders", "holders", lambda a, b: a >= b, "too few holders"),
         ("max_holders", "holders", lambda a, b: a <= b, "too many holders"),
         ("min_volume", "volume_24h", lambda a, b: a >= b, "quiet"),
+        ("max_volume", "volume_24h", lambda a, b: a <= b, "too much volume"),
+        # SIGNED PERCENT, so `a >= b` is the right comparison in both
+        # directions: -40 as a floor means "down no more than 40%".
+        ("min_change_24h", "change_24h", lambda a, b: a >= b, "falling"),
+        ("max_change_24h", "change_24h", lambda a, b: a <= b, "already run"),
         # ACTIVITY, all from our own `trades`.
         ("min_tx", "tx", lambda a, b: a >= b, "too few trades"),
         ("max_tx", "tx", lambda a, b: a <= b, "too busy"),
@@ -544,9 +564,16 @@ def from_deployments(since_hours: int = 48, limit: int = PER_PASS,
             "mc": r.get("fdv_usd"),
             "liquidity": r.get("liq_usd"),
             "holders": holders.get(key),
-            # Still nothing free. `market_for` has it and costs a call per
-            # token, which is the one thing this funnel exists not to spend.
-            "volume_24h": None,
+            # FREE after all, and for a year it was not. Both of these ride
+            # in the SAME GeckoTerminal new_pools row that gives the table
+            # its fdv and liquidity -- `deploy_feed._shape` was dropping
+            # them on the floor, so the bound could only ever answer
+            # "quiet (no volume_24h in the listing)" and the status doc
+            # had price change filed under "needs a provider call per
+            # token". It needs no call at all. NULL on rows written before
+            # `.260`, which `passes` reports as unknown rather than zero.
+            "volume_24h": r.get("vol24h_usd"),
+            "change_24h": r.get("change24h_pct"),
             "dev_sold": dumped.get(key),
             "dev_pct": devpct.get(key),
             **(acts.get(key) or {}),
@@ -961,6 +988,14 @@ FILTER_GROUPS = (
          "min": "min_liquidity", "max": "max_liquidity"},
         {"key": "age", "label": "Token age", "unit": "hours",
          "min": "min_age_sec", "max": "max_age_sec"},
+        # Both free from the deployment feed's own row since `.260`. They
+        # are in MARKET rather than ACTIVITY because they are the pool's
+        # numbers, not counts of trades this bot saw -- a token can have
+        # $400K of volume and no trade in our `trades` table at all.
+        {"key": "volume", "label": "Volume 24h", "unit": "usd",
+         "min": "min_volume", "max": "max_volume"},
+        {"key": "change_24h", "label": "Price change 24h", "unit": "pct",
+         "min": "min_change_24h", "max": "max_change_24h"},
     )},
     {"key": "activity", "label": "Activity", "bounds": (
         {"key": "tx", "label": "Transactions", "unit": "count",

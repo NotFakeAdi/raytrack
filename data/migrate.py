@@ -326,6 +326,12 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("radar_presets", "ADD COLUMN max_unique_buyers INT_"),
     ("radar_presets", "ADD COLUMN min_tracked_buyers INT_"),
     ("radar_presets", "ADD COLUMN max_dev_pct REAL_"),
+    # Already in the feed's own response; see the schema comment.
+    ("deployments", "ADD COLUMN vol24h_usd REAL_"),
+    ("deployments", "ADD COLUMN change24h_pct REAL_"),
+    ("radar_presets", "ADD COLUMN max_volume REAL_"),
+    ("radar_presets", "ADD COLUMN min_change_24h REAL_"),
+    ("radar_presets", "ADD COLUMN max_change_24h REAL_"),
 ]
 
 

@@ -158,6 +158,15 @@ def radar(state: str = "SEEN", limit: int = 100, source: str | None = None,
 # would be a second implementation of the radar, reachable only from the
 # web, and Telegram would drift from it within a release.
 
+#: Every bound a preset can carry, taken from the radar's own group list
+#: so a bound added there is applied here without anyone remembering to.
+def _preset_bound_names() -> tuple:
+    from services import radar as R
+    return tuple(dict.fromkeys(
+        b[side] for g in R.FILTER_GROUPS for b in g["bounds"]
+        for side in ("min", "max") if b[side]))
+
+
 @router.get("/radar/scan")
 def radar_scan(chain: str | None = None, preset_id: int | None = None,
                limit: int = 200, since_hours: int = 48,
@@ -167,6 +176,9 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
                max_liquidity: float | None = None,
                min_age_sec: int | None = None, max_age_sec: int | None = None,
                min_holders: int | None = None, max_holders: int | None = None,
+               min_volume: float | None = None, max_volume: float | None = None,
+               min_change_24h: float | None = None,
+               max_change_24h: float | None = None,
                dev_sold: int | None = None, dex: str | None = None,
                authorization: str | None = Header(default=None)):
     """§3: the SCANNER. The whole universe judged, with why each failed.
@@ -184,10 +196,16 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
                     if int(p["id"]) == int(preset_id)), None)
         if not row:
             return {"ok": False, "why": "no such preset"}
-        bounds = {k: row.get(k) for k in
-                  ("min_mc", "max_mc", "min_liquidity", "max_liquidity",
-                   "min_age_sec", "max_age_sec", "min_holders",
-                   "max_holders", "min_volume", "dev_sold", "dex")
+        # FROM `FILTER_GROUPS`, NEVER A SECOND LIST. This was a
+        # hand-written tuple of eleven names and the radar had grown to
+        # twenty-five bounds, so running a SAVED preset from the panel
+        # silently dropped fourteen of them -- every activity bound, the
+        # dev-holding ceiling and both new market ones. The preset
+        # "Wallets we track bought it" therefore scanned with no bound at
+        # all and qualified the entire feed, which looks exactly like the
+        # radar working. Two lists deciding one fact drift, and the
+        # second list is the one nobody updates.
+        bounds = {k: row.get(k) for k in _preset_bound_names()
                   if row.get(k) is not None}
         chain = chain or row.get("chain")
     else:
@@ -198,6 +216,9 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
                      ("max_age_sec", max_age_sec),
                      ("min_holders", min_holders),
                      ("max_holders", max_holders),
+                     ("min_volume", min_volume), ("max_volume", max_volume),
+                     ("min_change_24h", min_change_24h),
+                     ("max_change_24h", max_change_24h),
                      ("dev_sold", dev_sold), ("dex", dex)):
             if v is not None:
                 bounds[k] = v

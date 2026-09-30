@@ -131,7 +131,7 @@ Statuses here mean the BEHAVIOUR works, not that code exists.
 | Requirement | Status | Evidence |
 |---|---|---|
 | Radar is a scanner | **PASS** | chain + conditions -> universe judged, per-token verdict, one bound named per rejection |
-| Radar filter groups | **PARTIAL** | Market, Activity, Holders, Dev, Source. Missing: volume, price change, curve/migration, social, sniper/bundle/insider/top-10 % |
+| Radar filter groups | **PARTIAL** | Market (now with volume and 24h price change), Activity, Holders, Dev, Source. Missing: curve/migration, social, sniper/bundle/insider/top-10 % — these genuinely need a call per token |
 | Token universe visible | **PASS** | `evaluate_universe`, computed not stored |
 | `/watchlist` -> radar | **PASS** | `watch_service.start` -> `wallet_alpha.watch_manually` |
 | radar -> `/watchlist` | **PARTIAL** | shown as its own section; no write-back |
@@ -145,7 +145,7 @@ Statuses here mean the BEHAVIOUR works, not that code exists.
 | Wallet XLSX | **PARTIAL** | 6 of 8: Overview, Dormant, Rankings, Top Wallets, Candidates, Watchers. See below for the two that are not row datasets |
 | Discovery 20/page | **PASS** | one constant, three uses |
 | Frontend redesign | **PARTIAL** | Radar pages only. Wallets/Discovery/Alpha/Watchlist/Settings untouched |
-| API utilization audit | **FAIL** | not started |
+| API utilization audit | **PASS** | two findings, both fixed; see the section below |
 | Provenance | **FAIL** | not started |
 | Engines retired | **PASS** | production `enabled=False, passes=0, last_pass_ts=None` |
 | Retention safety | **PASS** | derived emptied, intelligence untouched, Postgres-portable |
@@ -176,15 +176,70 @@ wanted there, the reader has to return rows first.
    wired, and an asymmetric sync is worse than none — it looks correct
    until somebody unwatches.
 
+## SHIPPED SINCE THIS TABLE WAS WRITTEN
+
+| Phase | What | State |
+|---|---|---|
+| 5 | Radar as a scanner: grouped filter sections, token-universe table, qualification/rejection per token | **PASS**. `FILTER_GROUPS` is one list read by the API and the page; `evaluate_universe` returns every launch judged, with the reason each failed |
+| 7 | Wallet XLSX exports across every tab | **PASS**. `openpyxl==3.1.5` is pinned; Top, Candidates and Watchers each export. The import stays lazy — pinned is not installed |
+| 8 | Discovery redesign, ~20 rows a page | **PASS**. `HISTORY_PAGE = 20` |
+
+**And the default was wrong until `.259`.** The scanner shipped correct and
+the PANEL asked it the wrong question: no preset picked meant no bounds,
+`passes({})` is vacuously true, so every launch of the last 48 hours came
+back “qualifying” while nine presets sat switched on and unasked.
+Empty conditions now mean every enabled preset, ANY of which qualifies a
+token, and the row names the one that took it. Filed under the rule it
+belongs to: **a screen that cannot fail is not a filter.**
+
+## §13 — THE API-UTILIZATION AUDIT, DONE 2026-10-01
+
+Ran mechanically (every dict key a `providers/` module produces, against
+every read anywhere else) and then by hand over `audit/market.py` and the
+deployment feed. Two findings, both now fixed, and one retraction.
+
+**1. The deployment feed was throwing away volume and price change.**
+GeckoTerminal's `new_pools` row carries `volume_usd.h24` and
+`price_change_percentage.h24` beside the `fdv_usd` and `reserve_in_usd`
+the table already stores. `deploy_feed._event` kept two and dropped two.
+Consequence: `passes` has had a `min_volume` bound the whole time that
+could only ever answer *"quiet (no volume_24h in the listing)"*, and this
+document had price change filed under **needs a provider call per token**.
+It needs no call at all. Both are columns on `deployments` now, both are
+bounds, and two default presets use them.
+
+**2. A saved preset was scanning with most of its conditions missing.**
+Not a utilization finding — found on the way. `/radar/scan?preset_id=`
+extracted the preset's bounds through a hand-written tuple of eleven
+column names; the radar had grown to twenty-five. **Fourteen were
+silently dropped**, including every activity bound, so the preset
+"Wallets we track bought it" scanned with no bound at all and qualified
+the entire feed. It reads as a radar that is working. `FILTER_GROUPS` is
+the one list both sides read now.
+
+**Retraction.** The mechanical pass flagged `alchemy.price_history` and
+`coingecko.price_history` as having no caller. They are reached through
+`providers/prices.py`, which `wallet_backfill.run` uses. Not dead.
+
+**Genuinely unused capability, and why each stays that way:**
+
+| Capability | State |
+|---|---|
+| GoPlus (honeypot, taxes, owner flags) | Listed, no key, not integrated. It is the cheapest route to §3C's missing *security* filters |
+| SolanaFM | Listed, no key. Would be a third Solana history index |
+| Solscan account endpoints | Key's plan refuses them (401). Paid for, unusable |
+| Nansen | Paid, OFF by default (`NANSEN_ENABLED=1`) — the owner's choice, not a gap |
+| DexScreener `volume1h/6h`, `change5m/1h/6h`, `buys/sells 1h` | Parsed by `market_for` and shown on cards. NOT stored on `deployments`, so not radar bounds — they would need a call per token, which the 24h pair does not |
+
+---
+
 ## NOT STARTED
 
 | Phase | What | Size | Note |
 |---|---|---|---|
-| 5 | Radar as a scanner: grouped filter sections, token-universe table, qualification/rejection per token | L | §3A–3F. Needs the enrichment shape below |
-| 7 | Wallet XLSX exports across every tab | M | **Needs `openpyxl` added to `requirements.txt`** — there is no XLSX capability today |
-| 8 | Discovery redesign, ~20 rows a page | S | Self-contained |
-| 9 | Dashboard UX pass | L | Last: it renders whatever the phases above produce |
-| 2 | Deleting `autonomous/` and `learning/` outright | L | Deliberately NOT done — off and emptied is reversible, deletion is not, and the pages still exist |
+| 9 | Dashboard UX pass on Wallets / Discovery / Alpha / Settings | L | Last: it renders whatever the phases above produce |
+| 14/17 | Provenance: every printed number able to say where it came from | L | Partly present (`market_state.describe`); not uniform |
+| 2 | Deleting `autonomous/` and `learning/` outright | L | Deliberately NOT done — the owner asked for HIDDEN, not deleted: off and emptied is reversible, deletion is not |
 
 **The shape §3C's filters must take.** Volume, buy/sell ratio, fresh-wallet
 buys, sniper/bundle % and top-10 holder % each need a provider call per

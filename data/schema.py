@@ -1158,6 +1158,15 @@ CREATE TABLE IF NOT EXISTS deployments (
   factory       TEXT_,
   fdv_usd       REAL_,
   liq_usd       REAL_,
+  -- FREE. GeckoTerminal's new_pools row carries `volume_usd.h24` and
+  -- `price_change_percentage.h24` in the SAME response that gives us
+  -- fdv and liquidity, and `_shape` discarded both -- so the radar's
+  -- volume bound could only ever answer "quiet (no volume_24h in the
+  -- listing)" and a price-change bound was written off as needing a
+  -- provider call per token. It needs no call at all. NULL where the
+  -- feed did not carry it, which `passes` treats as unknown.
+  vol24h_usd    REAL_,
+  change24h_pct REAL_,
   stage         INT_ NOT NULL DEFAULT 1,
   excluded      TEXT_,
   exclude_detail TEXT_,
@@ -2787,6 +2796,12 @@ CREATE TABLE IF NOT EXISTS radar_presets (
   min_holders   INT_,
   max_holders   INT_,
   min_volume    REAL_,
+  max_volume    REAL_,
+  -- 24h price change as a PERCENT, signed: -40 is "down no more than
+  -- 40%", 20 is "up at least 20%". Free from the same feed row as the
+  -- volume above.
+  min_change_24h REAL_,
+  max_change_24h REAL_,
   -- Has the DEPLOYER sold this token? Tri-state and nullable, which is
   -- the whole point: NULL is "do not care", 0 is "only tokens the dev
   -- is still holding", 1 is "only tokens the dev has dumped". A

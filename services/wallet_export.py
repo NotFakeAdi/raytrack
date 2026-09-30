@@ -1017,11 +1017,13 @@ def ranking_csv(bundle: dict) -> str:
 # total somebody acts on. Writing real numbers as numbers and unknowns as
 # genuinely empty cells is what makes the file safe to do arithmetic on.
 #
-# LAZY IMPORT, ALWAYS. `openpyxl` is not in requirements.txt and will not be
-# on the deployment; importing it at module scope would take the whole
-# export module -- and every CSV and JSON export with it -- down on a box
-# that does not have it. Absent, `FORMATS` simply does not offer xlsx and
-# the route answers 400 with the list that IS available.
+# LAZY IMPORT, ALWAYS -- and it stays lazy now that `openpyxl` IS pinned in
+# requirements.txt. A dependency being declared is not the same as it being
+# installed: a local checkout that has not re-run pip, a build whose wheel
+# step failed, an older image still serving. Importing it at module scope
+# would take the whole export module -- and every CSV and JSON export with
+# it -- down on any of those. Absent, `FORMATS` simply does not offer xlsx
+# and the route answers 400 with the list that IS available.
 
 def _xlsx_ready() -> bool:
     try:

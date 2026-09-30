@@ -16,6 +16,38 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.260",
+        "headline": "Volume and price-change filters, free",
+        "fixed": [
+            "<b>A saved preset was scanning without most of its "
+            "conditions.</b> Running one from the radar took its bounds "
+            "through a list of eleven names while the radar had grown to "
+            "twenty-five, so fourteen were silently dropped — every "
+            "activity condition, the dev-holding ceiling, both new ones. "
+            "“Wallets we track bought it” was therefore "
+            "scanning with no condition at all and qualifying the whole "
+            "feed, which looks exactly like the radar working. One list "
+            "now, so a condition on the screen is a condition in the scan.",
+            "<b>Volume and 24h price change are conditions now</b>, and "
+            "they cost nothing. Both numbers were already arriving in the "
+            "same response that gives the radar its market cap and "
+            "liquidity, and were being thrown away — so the volume "
+            "filter could only ever answer “quiet” and price "
+            "change was written off as needing a paid lookup per token. "
+            "It needs none.",
+            "<b>Two presets that use them:</b> “Trading hard” "
+            "(turnover against a small cap) and “Sold off, still "
+            "liquid” — down 25%+ in a day with the liquidity "
+            "still there, which is where a buyer with conviction shows up "
+            "and a chart-chaser does not.",
+        ],
+        "notes": [
+            "Tokens already on record keep an empty volume until the feed "
+            "sees them again; a volume filter reports those as unknown "
+            "rather than quietly failing them as zero.",
+        ],
+    },
+    {
         "version": "2026.09.25.259",
         "headline": "Qualifying tokens actually qualify",
         "fixed": [

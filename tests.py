@@ -9122,6 +9122,29 @@ def _home_routing_body(importlib, os, tempfile):
     check("an unrouted room refuses, and is not OFF",
           got["state"], c.NOT_CONFIGURED)
 
+    # AND WITH NOTHING CONFIGURED, alerts still land somewhere the owner
+    # can see. A producer firing into an empty destination list looks
+    # exactly like one that never fired -- the ambiguity that hid 33
+    # live producers emitting zero. Never an override: the assertion
+    # below is that a configured room wins.
+    import importlib as _il
+    _keep_ids = os.environ.get("TELEGRAM_CHAT_IDS")
+    os.environ.pop("TELEGRAM_CHAT_IDS", None)
+    import config as _cfg
+    _il.reload(_cfg)
+    _il.reload(D)
+    fallback = [d["address"] for d in D.discovered()
+                if d["provenance"] == c.FROM_ENV]
+    check("with nothing configured there is still a home",
+          fallback, [D.FALLBACK_HOME_CHAT])
+    os.environ["TELEGRAM_CHAT_IDS"] = _keep_ids or "-1009999000111"
+    _il.reload(_cfg)
+    _il.reload(D)
+    named = [d["address"] for d in D.discovered()
+             if d["provenance"] == c.FROM_ENV]
+    check("and a configured room always wins",
+          D.FALLBACK_HOME_CHAT in named, False)
+
     seeded = R.ensure_home_defaults()
     check("the first run seeds the home room", seeded["seeded"] > 0, True)
     got = R.decide(c.WHALE_BUY, c.P1, home, R.routes_for(int(home["id"])))
@@ -9161,6 +9184,26 @@ def _home_routing_body(importlib, os, tempfile):
     importlib.reload(P)
     check("with nothing seen, the diagnosis is upstream",
           P.pipeline_health()["state"], "IDLE")
+    # THE STAGES ARE NOT A CHAIN, and assuming they were hid the real
+    # failure. Production answered "the watcher has recorded nothing"
+    # while 19 signals had reached the routing layer in the same 24h:
+    # the deployment worker and the engine sink dispatch WITHOUT
+    # passing through `watch_events`. The most actionable gap wins.
+    import time as _t
+    _now = int(_t.time())
+    for i in range(19):
+        e.execute(
+            "INSERT INTO ops_deliveries(dedup_key,category,family,"
+            "priority,destination_id,state,created_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            ("k%d" % i, c.WHALE_BUY, c.WALLET, c.P1, 1, "ROUTED",
+             _now), write=True)
+    importlib.reload(P)
+    got = P.pipeline_health()
+    check("routed-but-never-sent outranks nothing-detected",
+          got["state"], "DEGRADED")
+    check("and it says how many were held",
+          "19 signal(s) were routed" in got["why"], True)
     os.environ["OPS_ENABLED"] = "0"
     importlib.reload(c)
     importlib.reload(P)
@@ -9469,6 +9512,105 @@ def test_dexradar_answers_in_the_home_room_and_nowhere_else():
 
     check("the refusal explains itself",
           "runs in the home room" in render.dexradar_elsewhere(), True)
+
+
+def test_discovery_history_is_a_dataset_not_a_widget():
+    """Reported: "The current Discovery history is too sparse and the
+    presentation is too small ... Do not make the page feel like a tiny
+    10-row widget." It was ten rows, and the scan history is the dataset
+    that page exists for.
+
+    TWENTY ON SCREEN, AND NOTHING TRUNCATED. The two are different
+    claims: the page size changed, the history did not. Every scan is
+    still kept and the pager still walks all of them -- a "fix" that
+    showed more by keeping less would be the opposite of what was asked.
+    """
+    import io as _io
+    src = _io.open("dashboard/web/src/pages/Discovery.tsx",
+                   encoding="utf-8").read()
+    check("the page size is named once", src.count("const HISTORY_PAGE"), 1)
+    check("and it is twenty", "const HISTORY_PAGE = 20;" in src, True)
+    # ONE CONSTANT, THREE USES. The fetch, the pager and the page size have
+    # to agree or the pager walks in steps the fetch does not take: a limit
+    # of 20 with a pager stepping 10 shows page two starting mid-page one.
+    check("the read, the pager and the size are the same number",
+          src.count("HISTORY_PAGE"), 3)
+    check("no literal limit is left behind",
+          "limit=10&offset=" in src, False)
+    check("and none of the history is dropped",
+          "offset=${recentOffset}" in src, True)
+
+
+def test_wallet_exports_offer_xlsx_and_never_lie_about_a_number():
+    """§11: "Export format: XLSX ... the user can download the dataset and
+    study it in Excel." Added beside CSV and JSON rather than instead of
+    them -- a CSV opens anywhere, and removing a working export to add one
+    is not an improvement.
+
+    TYPES ARE THE POINT, and for the same reason `_csv` writes an empty
+    cell for unknown: A SPREADSHEET SUMS A COLUMN. A number stored as text
+    is silently skipped by SUM, and a zero that meant "not read" becomes
+    part of a total somebody acts on. Numbers are written as numbers and
+    unknowns as genuinely empty cells.
+
+    AND IT IS OFFERED ONLY WHERE IT WORKS. `openpyxl` is imported lazily;
+    if it is missing, `FORMATS` does not advertise xlsx and the route
+    answers 400 naming what it does have, rather than a download that 500s.
+    """
+    import io as _io
+    from services import wallet_export as W
+
+    if "xlsx" not in W.FORMATS:
+        # Honest on a box without the library: say so rather than passing
+        # quietly, which would read as "verified" in a run that proved
+        # nothing.
+        check("openpyxl is installed so xlsx can be verified", False, True)
+        return
+
+    bundle = {"meta": {"status": "all"}, "rows": [{
+        "chain": "solana", "wallet": "W" * 32, "observed_capital": 4,
+        "worth_usd": 1234.5, "last_seen": 1790700000, "win_rate": None}]}
+    got = W.render("wallets", "xlsx", bundle)
+    check("render answers for xlsx", got is not None, True)
+    body, media, name = got
+    check("it is a spreadsheet", "spreadsheetml" in media, True)
+    check("and named as one", name.endswith(".xlsx"), True)
+    check("with real bytes", len(body) > 2000, True)
+
+    import openpyxl
+    ws = openpyxl.load_workbook(_io.BytesIO(body)).active
+    check("the header is frozen", ws.freeze_panes, "A2")
+    check("and filterable", bool(ws.auto_filter.ref), True)
+
+    head = list(next(ws.iter_rows(min_row=1, max_row=1, values_only=True)))
+    row = list(next(ws.iter_rows(min_row=2, max_row=2, values_only=True)))
+    cell = dict(zip(head, row))
+    # `observed_capital`, not `observations` -- the first version of this
+    # asserted a column the export does not carry, so it read as a broken
+    # export when the export was right and the fixture was not.
+    check("a number is a NUMBER, not text",
+          isinstance(cell.get("observed_capital"), (int, float)), True)
+    check("and so is money", isinstance(cell.get("worth_usd"), float), True)
+    # THE ONE THAT MATTERS. `win_rate` is None -- not measured. As an empty
+    # cell it cannot join an average; as 0 it would drag one down and look
+    # like a wallet that never wins.
+    check("an unknown is an EMPTY cell, never a zero",
+          cell.get("win_rate"), None)
+
+    # Every kind exports, or the menu offers a button that 500s.
+    for kind in ("wallets", "dormant", "ranking", "token"):
+        out = W.render(kind, "xlsx", bundle)
+        check(f"{kind} exports to xlsx", out is not None and len(out[0]) > 0,
+              True)
+
+    # The menu offers it, or none of the above is reachable.
+    ui = _io.open("dashboard/web/src/components/WalletActions.tsx",
+                  encoding="utf-8").read()
+    check("the export menu offers xlsx", '"xlsx"' in ui, True)
+    check("and still offers csv", '"csv"' in ui, True)
+    # And the dependency is declared, or the deployment does not have it.
+    reqs = _io.open("requirements.txt", encoding="utf-8").read()
+    check("openpyxl is in requirements", "openpyxl" in reqs, True)
 
 
 def test_import_says_exactly_what_it_refused():
@@ -44659,9 +44801,22 @@ def test_the_radar_is_in_the_sidebar_and_exactly_one_row_lights():
     lit = json.loads(run.stdout)
     # THE property. Two lit rows cannot say where you are and neither can
     # none, so both are the same bug and one assertion covers them.
-    check("exactly one sidebar row lights, everywhere",
+    # ONE ROW FOR A VISIBLE PAGE, NONE FOR A HIDDEN ONE. Engine and
+    # Learning were hidden rather than deleted, on request: switched
+    # off, costing nothing while nobody opens them, still routed for
+    # whoever turns them back on. A page with no sidebar home lighting
+    # nothing is correct; the bug would be it lighting somebody else.
+    hidden = set(lit.get("_hidden") or [])
+    check("Engine and Learning are hidden",
+          "/admin/autonomous" in hidden, True)
+    check("and so is everything under them",
+          "/admin/patterns/all" in hidden, True)
+    check("exactly one sidebar row lights for a visible page",
           sorted(k for k, v in lit.items()
-                 if not k.startswith("_") and len(v) != 1), [])
+                 if not k.startswith("_") and k not in hidden
+                 and len(v) != 1), [])
+    check("and a hidden page lights none, rather than somebody else's",
+          sorted(k for k in hidden if lit.get(k)), [])
     check("standing on the radar lights the radar",
           lit["/admin/radar"], ["DEX Radar"])
     check("and the page it used to hide behind lights its stand-in",
@@ -44681,9 +44836,14 @@ def test_the_radar_is_in_the_sidebar_and_exactly_one_row_lights():
           groups["Radar"], ["DEX Radar", "Radar Controls"])
     check("the AI section no longer takes the rows",
           "Autonomous" in groups, False)
-    check("but nothing in it was lost",
+    check("and the AI pages are out of the sidebar entirely",
           sorted(groups["Intelligence"]),
-          ["Alpha", "Deployments", "Discovery", "Engine", "Learning"])
+          ["Alpha", "Deployments", "Discovery"])
+    # HIDDEN IS NOT DELETED. Still routed, still in the palette.
+    check("but they are still routed",
+          sorted(p["path"] for p in R.pages()
+                 if p["path"] in ("autonomous", "learning")),
+          ["autonomous", "learning"])
     check("and the controls page lights its own row",
           lit["/admin/radar/settings"], ["Radar Controls"])
 

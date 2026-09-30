@@ -16,6 +16,56 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.255",
+        "headline": "XLSX exports, a bigger scan history, and the AI pages "
+                    "out of the way",
+        "added": [
+            "<b>Every wallet export can be XLSX</b> — wallets, dormant, "
+            "rankings, a single wallet, a token’s holders. Numbers "
+            "arrive as numbers so a column actually sums, and a value that "
+            "was never measured arrives as an EMPTY cell rather than a "
+            "zero — a zero joins an average, a blank cannot. CSV, JSON "
+            "and text are unchanged.",
+            "<b>Alerts have a home even when nothing is configured.</b> "
+            "With no chat set they go to the testing group rather than "
+            "nowhere: a producer firing into an empty list looks exactly "
+            "like one that never fired.",
+        ],
+        "changed": [
+            "<b>Previously scanned shows 20 a page</b>, not 10. Nothing is "
+            "truncated — every scan is kept and the pager walks all "
+            "of them.",
+            "<b>Engine and Learning are hidden.</b> Already switched off, "
+            "and now out of the sidebar and every tab strip so no page of "
+            "theirs polls anything. Still reachable by URL and search — "
+            "nothing was deleted.",
+        ],
+        "fixed": [
+            "<b>The alpha diagnostic was reading the wrong stage.</b> It "
+            "assumed the four stages were a chain and reported “nothing "
+            "detected” while 19 signals had been routed and none sent. "
+            "It names the most actionable gap now, not the earliest one.",
+        ],
+    },
+    {
+        "version": "2026.09.25.254",
+        "headline": "The radar promotes what it finds, and /dexradar",
+        "added": [
+            "<b>The radar now promotes candidates to real watches.</b> "
+            "It had no second stage at all — every token it found "
+            "aged out three days later, so it discovered things and "
+            "then forgot all of them. A candidate is promoted when a "
+            "tracked wallet buys it, when several do, when its "
+            "liquidity grows, or because you chose it — and the "
+            "watch records which.",
+            "<b>/dexradar</b> — what the radar is scanning for and "
+            "what it has promoted, in the home room. In /help.",
+            "<b>/watchlist shows what the radar found</b>, in its own "
+            "section. The two were separate lists that had never "
+            "heard of each other.",
+        ],
+    },
+    {
         "version": "2026.09.25.253",
         "headline": "Alerts reach the home group, and the shadow engines "
                     "stop eating the disk",
@@ -55,24 +105,6 @@ RELEASES = [
             "<b>No alert has fired recently</b> despite ~16,000 new trades. "
             "Routing was only half the problem; the other half is upstream "
             "and the new /health block is what will name it.",
-        ],
-    },
-    {
-        "version": "2026.09.25.254",
-        "headline": "The radar promotes what it finds, and /dexradar",
-        "added": [
-            "<b>The radar now promotes candidates to real watches.</b> "
-            "It had no second stage at all — every token it found "
-            "aged out three days later, so it discovered things and "
-            "then forgot all of them. A candidate is promoted when a "
-            "tracked wallet buys it, when several do, when its "
-            "liquidity grows, or because you chose it — and the "
-            "watch records which.",
-            "<b>/dexradar</b> — what the radar is scanning for and "
-            "what it has promoted, in the home room. In /help.",
-            "<b>/watchlist shows what the radar found</b>, in its own "
-            "section. The two were separate lists that had never "
-            "heard of each other.",
         ],
     },
     {

@@ -1005,7 +1005,107 @@ def ranking_csv(bundle: dict) -> str:
 
 # ---------------------------------------------------------------- facade
 
-FORMATS = ("txt", "csv", "json")
+# ------------------------------------------------------------------ XLSX
+#
+# Asked for: "Export format: XLSX ... The user can download the dataset and
+# study it in Excel." CSV is already here and stays -- this is beside it,
+# not instead of it, because a CSV opens anywhere and an XLSX carries types.
+#
+# WHY THE TYPES MATTER, and it is the same reason `_csv` writes an empty
+# cell for unknown: a spreadsheet SUMS a column. A number stored as text
+# is silently skipped by SUM and a zero that meant "not read" is added to a
+# total somebody acts on. Writing real numbers as numbers and unknowns as
+# genuinely empty cells is what makes the file safe to do arithmetic on.
+#
+# LAZY IMPORT, ALWAYS. `openpyxl` is not in requirements.txt and will not be
+# on the deployment; importing it at module scope would take the whole
+# export module -- and every CSV and JSON export with it -- down on a box
+# that does not have it. Absent, `FORMATS` simply does not offer xlsx and
+# the route answers 400 with the list that IS available.
+
+def _xlsx_ready() -> bool:
+    try:
+        import openpyxl                                      # noqa: F401
+        return True
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
+def _xlsx(rows: list, columns: list, sheet: str = "RayTrack") -> bytes:
+    """One sheet, typed cells, a frozen header and filters on.
+
+    `write_only` streams rather than building a whole workbook in memory:
+    these exports are the full filtered dataset, not a page of it, and the
+    ceiling is `MAX_ROWS` rather than whatever fits.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = sheet[:31] or "RayTrack"
+    ws.append([label for _key, label in columns])
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+    for r in rows:
+        out = []
+        for key, _label in columns:
+            v = r.get(key)
+            if key.endswith("_ts") or key in ("first_seen", "last_seen"):
+                out.append(_day(v) if v else None)
+            elif isinstance(v, bool):
+                # Before the int check: bool IS an int in Python, and a
+                # TRUE written as 1 is a number somebody will average.
+                out.append("yes" if v else "no")
+            elif isinstance(v, (int, float)):
+                out.append(v)
+            else:
+                # None stays None -- an EMPTY cell, which cannot be summed
+                # by accident. "" would be text and would still not sum,
+                # but it also would not read as missing.
+                out.append(None if v is None else str(v))
+        ws.append(out)
+    ws.freeze_panes = "A2"
+    if columns:
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{ws.max_row}"
+        for i, (_key, label) in enumerate(columns, start=1):
+            ws.column_dimensions[get_column_letter(i)].width = \
+                min(42, max(11, len(str(label)) + 3))
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def token_xlsx(bundle: dict) -> bytes:
+    return _xlsx(bundle.get("rows") or [], TOKEN_COLUMNS, "Token wallets")
+
+
+def wallets_xlsx(bundle: dict) -> bytes:
+    return _xlsx([_flatten(r) for r in bundle.get("rows") or []],
+                 WALLET_COLUMNS, "Wallets")
+
+
+def dormant_xlsx(bundle: dict) -> bytes:
+    return _xlsx([_flatten(r) for r in bundle.get("rows") or []],
+                 WALLET_COLUMNS, "Dormant")
+
+
+def ranking_xlsx(bundle: dict) -> bytes:
+    return _xlsx([_flatten(r) for r in bundle.get("rows") or []],
+                 WALLET_COLUMNS, "Ranking")
+
+
+def wallet_one_xlsx(bundle: dict) -> bytes:
+    return _xlsx([_flatten(r) for r in bundle.get("rows") or []],
+                 WALLET_COLUMNS, "Wallet")
+
+
+#: XLSX is offered only where `openpyxl` is importable. Advertising a
+#: format the box cannot produce would turn a download into a 500, and
+#: `render` answering 400 with the formats that DO work is the honest
+#: refusal -- the same shape as a provider with no key.
+FORMATS = ("txt", "csv", "json") + (("xlsx",) if _xlsx_ready() else ())
 
 
 @safe(None)
@@ -1023,24 +1123,28 @@ def render(kind: str, fmt: str, bundle: dict) -> tuple[str, str, str] | None:
     day = time.strftime("%Y%m%d", time.gmtime())
     if kind == "token":
         stem = f"raytrack-{m.get('symbol') or 'token'}-wallets-{day}"
-        body = {"txt": token_txt, "csv": token_csv, "json": as_json}[fmt](bundle)
+        body = {"txt": token_txt, "csv": token_csv, "json": as_json,
+                "xlsx": token_xlsx}[fmt](bundle)
     elif kind == "dormant":
         stem = f"raytrack-dormant-wallets-{day}"
         body = {"txt": dormant_txt, "csv": dormant_csv,
-                "json": as_json}[fmt](bundle)
+                "json": as_json, "xlsx": dormant_xlsx}[fmt](bundle)
     elif kind == "ranking":
         stem = f"raytrack-ranking-{m.get('kind') or 'metric'}-{day}"
         body = {"txt": ranking_txt, "csv": ranking_csv,
-                "json": as_json}[fmt](bundle)
+                "json": as_json, "xlsx": ranking_xlsx}[fmt](bundle)
     elif kind == "wallet":
         addr = m.get("wallet") or "wallet"
         stem = f"raytrack-wallet-{addr[:10]}-{day}"
         body = {"txt": wallet_txt, "csv": wallet_one_csv,
-                "json": as_json}[fmt](bundle)
+                "json": as_json, "xlsx": wallet_one_xlsx}[fmt](bundle)
     else:
         stem = f"raytrack-wallets-{m.get('status') or 'all'}-{day}"
-        body = {"txt": wallets_txt, "csv": wallets_csv, "json": as_json}[fmt](bundle)
+        body = {"txt": wallets_txt, "csv": wallets_csv,
+                "json": as_json, "xlsx": wallets_xlsx}[fmt](bundle)
     media = {"txt": "text/plain; charset=utf-8",
              "csv": "text/csv; charset=utf-8",
-             "json": "application/json"}[fmt]
+             "json": "application/json",
+             "xlsx": "application/vnd.openxmlformats-officedocument"
+                     ".spreadsheetml.sheet"}[fmt]
     return body, media, f"{stem}.{fmt}"

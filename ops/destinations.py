@@ -35,6 +35,22 @@ def _now() -> int:
 
 # ------------------------------------------------------------- discovery --
 
+#: Where alerts go when nothing else is configured.
+#:
+#: The owner's testing / grandfather group, given on 2026-09-30 with "all
+#: alerts, if not set up yet, should be default directed into this group".
+#: A LAST RESORT, not an override: if `TELEGRAM_CHAT_IDS` names any room,
+#: those are the home rooms and this is never reached. It exists so that a
+#: deploy which forgot the variable still delivers somewhere the owner can
+#: see, rather than routing 33 live producers into silence -- which is the
+#: exact failure this whole pass was opened to fix.
+#:
+#: A chat id, not a secret: it is a destination the bot posts to, and it is
+#: already in `access.json` on the volume. Nothing here may ever hold a
+#: token or a key.
+FALLBACK_HOME_CHAT = "-1004402212651"
+
+
 def discovered() -> list[dict]:
     """Every room the system already knows about, with its provenance.
 
@@ -59,7 +75,15 @@ def discovered() -> list[dict]:
         import config
         is_discord = getattr(config, "PLATFORM", "telegram") == "discord"
         group_kind = (c.DISCORD_CHANNEL if is_discord else c.TELEGRAM_GROUP)
-        for cid in getattr(config, "CHAT_IDS", []) or []:
+        home = list(getattr(config, "CHAT_IDS", []) or [])
+        if not home:
+            # NOTHING CONFIGURED. Alerts go to the owner's group
+            # rather than nowhere: a producer firing into an empty
+            # destination list is indistinguishable from one that
+            # never fired, and that ambiguity is what hid 33 live
+            # producers emitting zero for the life of the feature.
+            home = [FALLBACK_HOME_CHAT]
+        for cid in home:
             add(group_kind, cid, "Home room", c.FROM_ENV)
         # An admin id is a USER id, and a user id is their DM chat id on
         # Telegram. That is the safe admin destination §55 wants for the

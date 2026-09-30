@@ -20,3 +20,9 @@ psycopg[binary]==3.3.5
 # The optional reasoning layer (Phase 4). Optional in the strict sense: with no
 # ANTHROPIC_API_KEY, and with this package absent, every alert still fires.
 anthropic==0.69.0
+
+# XLSX exports (§11: "the user can download the dataset and study it in
+# Excel"). Imported LAZILY, only when an export is asked for, so it costs
+# the running bot nothing -- and `wallet_export.FORMATS` simply does not
+# offer xlsx if it is missing, rather than answering a download with a 500.
+openpyxl==3.1.5

@@ -28,6 +28,18 @@ export interface PageDef {
   group: string;
   /** In the sidebar. Everything else is reachable as a tab or by search. */
   primary?: boolean;
+  /**
+   * Deliberately absent from the sidebar AND from every tab strip,
+   * while staying routed. Not the same as "not primary": a tab is
+   * one click away and meant to be found, this is meant not to be.
+   *
+   * The autonomous engine and the learning layer are hidden rather
+   * than deleted, on request -- they are switched off, they cost
+   * nothing while nobody opens them, and a page that polls is load on
+   * the web. Reachable by URL and by the command palette for whoever
+   * switches them back on.
+   */
+  hidden?: boolean;
   /** The workspace this page is a tab of, by key. */
   workspace?: string;
   /** Its label in the tab strip, when the page title is too long for one. */
@@ -247,7 +259,7 @@ export const PAGES: PageDef[] = [
 
   // --------------------------------------------------------- Autonomous --
   { path: "autonomous", title: "Engine", icon: "cpu", group: "Intelligence",
-    primary: true, workspace: "engine", tabLabel: "Control Room",
+    hidden: true, workspace: "engine", tabLabel: "Control Room",
     keywords: ["autonomous", "engine", "intelligence",
                "control room"] },
   { path: "autonomous/watchers", title: "Pool Watchers", icon: "radar",
@@ -284,7 +296,7 @@ export const PAGES: PageDef[] = [
                "universe", "coverage", "timing", "trust", "integrity"] },
 
   { path: "learning", title: "Learning", icon: "flask", group: "Intelligence",
-    primary: true, workspace: "learning", tabLabel: "Data",
+    hidden: true, workspace: "learning", tabLabel: "Data",
     keywords: ["learning", "dataset", "training", "example", "outcome",
                "maturity", "horizon", "feature"] },
   { path: "learning/quality", title: "Point-in-Time", icon: "clock",
@@ -397,9 +409,12 @@ export function workspaceOf(path: string): WorkspaceDef | null {
 
 /** The tabs of a workspace, as pages, in the declared order. */
 export function workspaceTabs(ws: WorkspaceDef): PageDef[] {
+  // A hidden page is out of the TAB STRIP as well as the sidebar.
+  // Leaving it as a tab would be hiding it from the one place
+  // nobody looks and showing it in the one place they do.
   return ws.pages
     .map((p) => pageByPath(p))
-    .filter((p): p is PageDef => Boolean(p));
+    .filter((p): p is PageDef => Boolean(p) && !p!.hidden);
 }
 
 export const tabLabel = (p: PageDef) => p.tabLabel ?? p.title;

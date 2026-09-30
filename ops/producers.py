@@ -711,31 +711,42 @@ def pipeline_health() -> dict:
         except Exception:                                    # noqa: BLE001
             out[key] = None
 
-    # WHY IT STOPPED, as a sentence, at the FIRST stage that explains it.
-    # A list of everything that is off is a list somebody has to read; the
-    # first cause is the one to fix.
+    # WHY IT STOPPED, as a sentence.
+    #
+    # NOT A STRICT CHAIN, and the first version of this assumed it was.
+    # Production answered `IDLE -- the watcher has recorded nothing` while
+    # 19 signals had reached the routing layer in the same 24 hours: the
+    # deployment worker and the engine sink dispatch WITHOUT going through
+    # `watch_events`, so an empty first stage says nothing about the rest.
+    # Reading them in order hid the actionable failure behind a true but
+    # irrelevant one.
+    #
+    # So the most ACTIONABLE gap wins, not the earliest. Something routed
+    # and not delivered is a fixable configuration; nothing detected may
+    # just be a quiet day.
     if not c.enabled():
         out["state"] = "BLOCKED"
         out["why"] = ("OPS_ENABLED is not 1, so every producer returns "
                       "before dispatching. Nothing can be delivered.")
-    elif not out["detected_24h"]:
-        out["state"] = "IDLE"
-        out["why"] = ("the watcher has recorded nothing in 24h -- this is "
-                      "upstream of alerting entirely")
-    elif not out["persisted_24h"]:
+    elif out["dispatched_24h"] and not out["delivered_24h"]:
+        out["state"] = "DEGRADED"
+        out["why"] = (f"{out['dispatched_24h']} signal(s) were routed and "
+                      f"none was sent. Usually no route is configured for "
+                      f"the room, or observe mode (OPS_ROUTING_ENABLED=0) "
+                      f"is holding them")
+    elif out["persisted_24h"] and not out["dispatched_24h"]:
+        out["state"] = "DEGRADED"
+        out["why"] = ("alerts are firing but nothing reached the routing "
+                      "layer -- the producer hooks are not installed")
+    elif out["detected_24h"] and not out["persisted_24h"]:
         out["state"] = "DEGRADED"
         out["why"] = ("events are being seen but none became an alert: the "
                       "judge is refusing everything, or no watched wallet "
                       "is trading")
-    elif not out["dispatched_24h"]:
-        out["state"] = "DEGRADED"
-        out["why"] = ("alerts are firing but nothing reached the routing "
-                      "layer -- the producer hooks are not installed")
-    elif not out["delivered_24h"]:
-        out["state"] = "DEGRADED"
-        out["why"] = ("signals are routed but nothing sent. Usually no "
-                      "route is configured for the room, or observe mode "
-                      "(OPS_ROUTING_ENABLED=0) is holding them")
+    elif not (out["detected_24h"] or out["dispatched_24h"]):
+        out["state"] = "IDLE"
+        out["why"] = ("nothing has been seen and nothing routed in 24h -- "
+                      "this is upstream of alerting entirely")
     else:
         out["state"] = "LIVE"
         out["why"] = ""

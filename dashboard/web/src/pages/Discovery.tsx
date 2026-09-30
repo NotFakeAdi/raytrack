@@ -331,6 +331,13 @@ function exportRun(id: number, rows: DWallet[]) {
   URL.revokeObjectURL(a.href);
 }
 
+// TWENTY A PAGE, not ten. Reported as "too sparse ... too small ...
+// feels like a tiny 10-row widget", and it was: the history is the
+// dataset this page is FOR, and ten rows of it reads as a preview of
+// something else. Nothing is truncated -- every scan is still kept and
+// the pager walks all of them -- this is how many are on screen at once.
+const HISTORY_PAGE = 20;
+
 export default function Discovery() {
   const nav = useNavigate();
   const [, peek] = usePeek();
@@ -357,7 +364,7 @@ export default function Discovery() {
   const [recentOffset, setRecentOffset] = useUrlNumber("roff", 0);
   const loadRecent = useCallback(() => {
     api.get<{ rows: (Run & { scans?: number })[]; total: number }>(
-      `/discovery/contracts?limit=10&offset=${recentOffset}`)
+      `/discovery/contracts?limit=${HISTORY_PAGE}&offset=${recentOffset}`)
       .then((d) => { setRecent(d.rows); setRecentTotal(d.total); })
       .catch(() => undefined);
   }, [recentOffset]);
@@ -560,7 +567,8 @@ export default function Discovery() {
       <Panel
         title="Previously scanned"
         note="Every contract scanned from Telegram or here, once each — its latest run. Open shows the stored result; Rescan reads the holders again for the latest picture (a new run — the old one is kept)."
-        actions={<Pager offset={recentOffset} limit={10} total={recentTotal}
+        actions={<Pager offset={recentOffset} limit={HISTORY_PAGE}
+                        total={recentTotal}
                         onOffset={setRecentOffset} />}
       >
         <Table

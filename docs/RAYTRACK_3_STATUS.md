@@ -78,18 +78,48 @@ Earlier in the same programme (shipped `.251`–`.252`): radar controls
 
 ---
 
+## THE ALPHA ANSWER — measured 2026-09-30
+
+The diagnostic answered its own question on the first deploy that carried
+it, and corrected me in the process:
+
+```
+detected_24h      0     watch_events is empty
+persisted_24h     0     no alert has fired
+dispatched_24h   19     nineteen signals DID reach the routing layer
+delivered_24h     0     none of them was sent
+```
+
+**Two separate faults, not one.**
+
+1. **Delivery.** 19 signals routed, 0 sent. `OPS_ROUTING_ENABLED` is
+   **False** — observe mode, where everything routes into `ops_deliveries`
+   and nothing leaves the process. Combined with no routes existing, that
+   is why nothing has ever arrived. `.253` seeds the routes; the variable
+   is still needed.
+2. **Detection.** `watch_events` has had no row in 24 hours, so the wallet
+   alert path is producing nothing at all. That is upstream of everything
+   else and is still open.
+
+The first version of this diagnostic reported `IDLE — the watcher has
+recorded nothing`, which was true and useless: it assumed the four stages
+were a chain, so an empty first stage masked nineteen things stuck at the
+fourth. The deployment worker and the engine sink dispatch WITHOUT passing
+through `watch_events`. It names the most actionable gap now.
+
 ## BLOCKED — needs a person
 
-1. **`OPS_ENABLED=1` on Railway** — set by the owner 2026-09-30. Nothing
-   dispatches without it, and no local test can prove delivery.
-2. **Why no alert fires.** Ingest is healthy and nothing alerts. The new
-   `/health` `alpha` block names the stage on the next deploy; until a
-   production read is taken, the cause is **unknown and not guessed at**.
-   Most likely candidates, in order: nothing watched is trading, the judge
-   is refusing everything, or the webhook set is empty.
-3. **Railway disk** cannot be measured from here beyond `/health`'s own
-   report. A before/after needs a production read once `.253` has run a
-   reclaim pass.
+1. **`OPS_ENABLED=1`** — set by the owner 2026-09-30. ✅
+2. **`OPS_ROUTING_ENABLED=1`** — NOT set. Without it everything routes and
+   nothing sends, which is exactly what production shows. This is the one
+   variable between here and the first alert arriving.
+3. **Why `watch_events` is empty.** Measured, not guessed: no event in 24h
+   while 16,000 trades were ingested. The next thing to check is whether
+   `personal.tracked_addresses()` — the Helius webhook set — is empty, and
+   whether any watch is live. That is a production read, not a code fix.
+4. **Railway disk** cannot be measured from here beyond `/health`'s own
+   report, and the file will not shrink without a VACUUM. Growth stops
+   immediately; the number does not move.
 
 ---
 

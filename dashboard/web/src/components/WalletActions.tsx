@@ -37,7 +37,13 @@ export function ExportMenu({
   return (
     <span className="export-menu">
       <span className="export-label">{label}</span>
-      {["txt", "csv", "json"].map((f) => (
+      {/* XLSX first: it is what §11 asked for and what anybody
+          studying the dataset in Excel actually wants. The others
+          stay -- a CSV opens anywhere and txt is readable in a
+          terminal, and removing a working export to add one is not
+          an improvement. The server answers 400 naming the formats
+          it has if openpyxl is missing on the box. */}
+      {["xlsx", "csv", "json", "txt"].map((f) => (
         <button key={f} className="ghost tiny" onClick={(e) => {
           e.stopPropagation();
           go(f);

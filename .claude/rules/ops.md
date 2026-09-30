@@ -133,6 +133,14 @@ other route is de-authorised on the next `destinations.sync()`. That is a
 whitelist rather than a validation because the failure it prevents is not a
 typo.
 
+**One typed id exists**: `destinations.FALLBACK_HOME_CHAT`, the owner's
+testing group, used ONLY when `TELEGRAM_CHAT_IDS` is empty. It does not
+weaken the whitelist -- the rule is that no user-facing FIELD accepts a
+chat id, and a constant in source is the same kind of thing as the env
+var it stands in for. It exists because a producer firing into an empty
+destination list is indistinguishable from one that never fired, and that
+ambiguity hid 33 live producers emitting zero for the life of the feature.
+
 Resolution is exactly three steps: an exact CATEGORY rule, else the FAMILY
 rule, else nothing — `NOT_CONFIGURED`, which is neither on nor off. `decide()`
 is pure and returns a sentence, which is what makes "why did that not arrive"

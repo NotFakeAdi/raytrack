@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.264",
+        "headline": "The discovery score says how sure it is",
+        "added": [
+            "<b>The discovery score now shows its own confidence.</b> It "
+            "has always worked out a band, and a list of the parts it "
+            "could not measure, and stored both — so a 41.3 resting "
+            "on three sightings with nothing graded looked exactly like "
+            "a 41.3 resting on thirty with twelve graded. The band sits "
+            "beside the number and the hover names what was not "
+            "measured. The download carries it too.",
+        ],
+    },
+    {
         "version": "2026.09.25.263",
         "headline": "The rankings fill their own columns",
         "fixed": [
@@ -52,13 +65,6 @@ RELEASES = [
         "added": [
             "<b>Best signal</b> on the discovery and smart-money lists — "
             "it was being fetched on every refresh and thrown away.",
-            "<b>The discovery score now says how confident it is.</b> It "
-            "has always worked out a confidence band and a list of the "
-            "parts it could not measure, and stored both — so a 41.3 "
-            "resting on three sightings with nothing graded looked "
-            "exactly like a 41.3 resting on thirty with twelve graded. "
-            "The band sits beside the number and the hover says what was "
-            "not measured. The download carries it too.",
         ],
         "notes": [
             "A wallet’s portfolio worth still needs a price read, so "

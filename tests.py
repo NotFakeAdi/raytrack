@@ -9968,9 +9968,11 @@ def test_the_radar_reads_the_volume_the_feed_was_already_paid_for():
     # reasons are shown, so a row that is both far too large AND missing
     # a volume reading must lead with the size.
     mixed = R.passes({"max_mc": 1_000}, {"mc": 250_000.0})
+    # THE BLIND PRESET FIRST, or the assertion passes on preset order
+    # alone and proves nothing.
     both = R.evaluate_universe(
-        {}, against=[{"name": "size", "max_mc": 1_000},
-                     {"name": "vol", "min_volume": 10}])
+        {}, against=[{"name": "vol", "min_volume": 10},
+                     {"name": "size", "max_mc": 1_000}])
     row = {r["symbol"]: r for r in both["rows"]}["OLD"]
     check("the size it can see is named before the volume it cannot",
           row["why"].split("; ")[0], mixed[1])

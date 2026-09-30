@@ -960,13 +960,20 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
         # Fresh: thin liquidity" -- one fact, three times, truncated
         # before the second fact ever appeared. Deduped in order, so a
         # token stopped by two different things still says both.
-        seen, plain = set(), []
+        seen, plain, blind = set(), [], []
         for why in reasons:
             bare = why.split(": ", 1)[-1]
             if bare in seen:
                 continue
             seen.add(bare)
-            plain.append(bare)
+            # A MISSING FIELD IS A FACT ABOUT US, NOT ABOUT THE TOKEN, so
+            # it goes last. `passes` is right to refuse -- unknown is not
+            # zero -- but a row reading "quiet (no volume_24h in the
+            # listing)" when the same token is also far too large says
+            # the least useful of the two things first, and only three
+            # reasons are shown.
+            (blind if "in the listing" in bare else plain).append(bare)
+        plain += blind
         out["rows"].append({**r, "passed": ok, "matched": matched,
                             "why": ("; ".join(plain[:3]) if plain
                                     else "matched"),

@@ -27,6 +27,12 @@ RELEASES = [
             "everything it was meant to still read as an idle watcher. "
             "Both are counted now, and shown separately.",
         ],
+        "changed": [
+            "<b>A token that did not qualify leads with what is wrong with "
+            "it</b>, not with what the radar could not read. Only three "
+            "reasons fit on a row, and “no volume reading” was "
+            "crowding out “far too large”.",
+        ],
         "added": [
             "<b>Operations now shows where alpha stops</b>, in four "
             "numbers: seen, became an alert, routed, actually sent. The "

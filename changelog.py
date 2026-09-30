@@ -16,6 +16,48 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.262",
+        "headline": "Open a token, see what it is worth",
+        "added": [
+            "<b>Opening a token now reads its market, once.</b> A token "
+            "off the DEX Radar that nothing had ever sampled showed an "
+            "empty page — a detection market cap from its launch, and "
+            "NOT MEASURED for everything since — and the only way to "
+            "get a current number was to start watching it, which spends "
+            "a call every sweep for as long as the watch lives. Opening "
+            "the page is the request now: one read, stored, and it starts "
+            "nothing. No watch, no tracking, no schedule.",
+            "<b>A “Read now” button</b> beside Watch, for taking a "
+            "fresh reading whenever you want one. The automatic read "
+            "happens only when there is nothing to show, once per token, "
+            "so a page left open or refreshed never turns into a poller.",
+        ],
+        "fixed": [
+            "<b>A fully diluted value was being shown as a market cap.</b> "
+            "Three places fell back to FDV when an index reported no "
+            "market cap, and all three then threw away which number they "
+            "had stored — so a token with most of its supply locked "
+            "showed a figure several times its real cap under "
+            "“Current MC”. Which one it is is stored beside it "
+            "now, and the tile relabels itself.",
+            "<b>Readings taken from DexScreener now say so.</b> The other "
+            "two indexes always named themselves and the one that answers "
+            "first never did, so most stored readings were attributed to "
+            "“market index” and provenance stopped there.",
+            "<b>A token an index would not answer about is no longer "
+            "reported as unlisted.</b> A rate limit and a token nobody "
+            "has listed look identical from here, and only one of them is "
+            "a fact about the token.",
+        ],
+        "notes": [
+            "Holder counts still need a holder scan and are not part of "
+            "this — the page keeps saying they are not measured rather "
+            "than filling the column with something it did not read.",
+            "A token no index carries yet says exactly that, instead of "
+            "leaving a blank tile that reads as a verdict on the token.",
+        ],
+    },
+    {
         "version": "2026.09.25.261",
         "headline": "Where alpha stops, on the screen",
         "fixed": [

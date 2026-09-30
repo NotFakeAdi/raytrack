@@ -329,6 +329,13 @@ async def _fetch_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) 
             "earliestPairAddress": earliest.get("pairAddress") if earliest else None,
             "dex": best.get("dexId"),
             "chainId": best.get("chainId"),
+            # WHICH INDEX ANSWERED. `gecko_market` and `jupiter_market`
+            # have always set this and DexScreener -- the one that answers
+            # first, so the one behind most readings -- never did, so
+            # every caller storing `source` wrote the honest-but-useless
+            # "market index" for the majority of them and provenance
+            # stopped at "somebody said so".
+            "source": "dexscreener",
             # The other side of the pair, which an EVM watch needs to read a
             # swap log: which of the two amounts was paid, and in what.
             "quoteAddress": (best.get("quoteToken") or {}).get("address"),

@@ -1119,10 +1119,12 @@ async def refresh_watch_markets(client, market_for, *, now: float | None = None,
             _watch_market_failed[w["mint"]] = now
             continue
         _watch_market_failed.pop(w["mint"], None)
+        # Through `cap_of`, so this sweep and the two other writers agree
+        # on the fallback AND on saying which number they wrote.
+        _cap, _measure = _repo.cap_of(m)
         _repo.snapshot_token(
             w["chain"], w["mint"], price_usd=m.get("priceUsd"),
-            mcap_usd=(m.get("marketCap") if m.get("marketCap") is not None
-                      else m.get("fdv")),
+            mcap_usd=_cap, measure=_measure,
             liquidity_usd=m.get("liquidityUsd"), volume24h=m.get("volume24h"),
             source=m.get("source") or "watch sweep")
         stored += 1

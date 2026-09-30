@@ -1,6 +1,8 @@
 // One token: what it is, why RayTrack watched it, what fired, and what came of it.
 
+import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { api } from "../lib/api";
 import { LineChart } from "../lib/charts";
 import { TrackingPanel, type TrackingState } from "../components/TrackingPanel";
 import { TokenWallets } from "../components/TokenWallets";
@@ -309,6 +311,94 @@ const RANGES: [string, number | null][] = [
   ["1H", 3600], ["6H", 21600], ["24H", 86400], ["7D", 604800], ["ALL", null],
 ];
 
+/**
+ * Read this token's market once, on request, and store it.
+ *
+ * Reported as: opening a token off the DEX Radar showed an empty page,
+ * because nothing had ever sampled it — and the only way to get a number
+ * was to start watching, which spends a provider call every sweep for as
+ * long as the watch lives. "There's no need to keep tracking it 24/7."
+ *
+ * OPENING THE PAGE IS THE REQUEST, so it fires on its own — but ONCE per
+ * token, and only when there is nothing to show. The page is on a
+ * thirty-second clock: a read tied to the payload instead of to the token
+ * would re-fire on every refresh and turn one page into a permanent
+ * poller, which is the exact cost the report asked to avoid.
+ *
+ * ASKED IS A MODULE SET, NOT A REF, and that is the whole of a bug worth
+ * naming. A ref dies with the mount, and "already read" is not always
+ * visible afterwards: `_useful` server-side accepts a reading that
+ * carries only a PRICE, while `_token_market.entry()` returns null when
+ * mcap and liquidity are both absent — so a fresh launch DexScreener
+ * prices but does not cap can be read, stored and cooled, and still
+ * leave `hasReading` false. With a ref, every navigation back to that
+ * token re-fired, and once the server cooldown lapsed it spent again:
+ * one token the operator keeps revisiting, a permanent poller, no tile
+ * ever filling to stop it. The set outlives remounts, so the question is
+ * asked once per token per browser session and a hard reload is the only
+ * thing that asks again — which the server cooldown then absorbs.
+ */
+const ASKED = new Set<string>();
+
+/** Mirrors `services/token_read.FORCE_FLOOR_S` — for WORDING only. The
+ *  server owns the limit and returns the seconds it is actually holding
+ *  (`cooldown_s`), which is what the countdown runs on; this is just the
+ *  number the tooltip says out loud. */
+const FORCE_FLOOR_S = 15;
+function useReadNow(chain: string | undefined, token: string | undefined,
+                    hasReading: boolean, loaded: boolean, reload: () => void) {
+  const [reading, setReading] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  // Seconds the server says it is holding. Counted down here so a press
+  // during the window disables the button and names the wait, instead of
+  // silently doing nothing -- which is what a button that cannot spend
+  // looks like from the outside.
+  const [cooling, setCooling] = useState(0);
+  useEffect(() => {
+    if (cooling <= 0) return;
+    const t = window.setInterval(() => setCooling((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearInterval(t);
+  }, [cooling > 0]);
+
+  const read = useCallback(async (force: boolean) => {
+    if (!chain || !token) return;
+    setReading(true); setNote(null);
+    try {
+      const r = await api.post<{
+        ok: boolean; why?: string; spent?: boolean; stored?: boolean;
+        missing?: string[]; cooldown_s?: number;
+      }>(`/tokens/${chain}/${token}/read${force ? "?force=1" : ""}`, {});
+      if (!r.ok) { setNote(r.why ?? "could not read it");
+                   setCooling(r.cooldown_s ?? 0); }
+      else if (!r.spent) { setNote(r.why ?? "reusing a recent reading");
+                           setCooling(r.cooldown_s ?? 0); }
+      else {
+        // NAMED, not counted. "2 fields missing" tells an operator
+        // nothing; "the index reports no market cap for this" is the
+        // reason the tile is empty and is the whole answer.
+        setCooling(r.cooldown_s ?? 0);
+        setNote(r.missing?.length
+          ? `read · the index reports no ${r.missing
+              .map((m) => m.replace(/_usd$/, "").replace("mcap", "market cap"))
+              .join(" or ")}`
+          : r.stored === false ? "read, but it could not be stored" : "read");
+        reload();
+      }
+    } catch (e) {
+      setNote(String(e));
+    } finally { setReading(false); }
+  }, [chain, token, reload]);
+
+  useEffect(() => {
+    const key = `${chain}/${token}`;
+    if (!loaded || hasReading || ASKED.has(key)) return;
+    ASKED.add(key);
+    void read(false);
+  }, [chain, token, hasReading, loaded, read]);
+
+  return { reading, note, read, cooling };
+}
+
 export default function TokenDetail() {
   const { chain, token } = useParams();
   const [, peek] = usePeek();
@@ -331,6 +421,15 @@ export default function TokenDetail() {
     live.data?.identity?.name ?? undefined,
     chain,
   );
+
+  // A reading EXISTS when the latest entry actually carries a number. A
+  // `latest` object whose mcap and liquidity are both null is what an
+  // unsampled token has, and treating its presence as "already read"
+  // would leave the page exactly as empty as it was reported.
+  const latest = live.data?.market?.latest;
+  const hasReading = !!latest && (latest.mcap != null || latest.liquidity != null);
+  const readNow = useReadNow(chain, token, hasReading, !!live.data?.ok,
+                             live.reload);
 
   const [tab, setTab] = useUrlState<string>("tab", "overview", TABS.map((t) => t[0]));
   useCrumbName(`/admin/tokens/${chain}/${token}`,
@@ -382,6 +481,15 @@ export default function TokenDetail() {
                 ) : (
                   <WatchButton mint={d.token} onDone={live.reload} />
                 )}
+                <button disabled={readNow.reading || readNow.cooling > 0}
+                        title={readNow.cooling > 0
+                          ? `Just read. A press can take a fresh one every ${FORCE_FLOOR_S}s — the indexes rate-limit this bot by IP, and parking one costs the alert path too.`
+                          : "Read this token's price, market cap and liquidity now — one call, stored. It does not start a watch."}
+                        onClick={() => readNow.read(true)}>
+                  {readNow.reading ? "reading…"
+                    : readNow.cooling > 0 ? `↻ ${readNow.cooling}s`
+                    : "↻ Read now"}
+                </button>
                 <button onClick={() => {
                   setTab("overview");
                   window.setTimeout(() => document.getElementById("tracking")
@@ -418,11 +526,30 @@ export default function TokenDetail() {
               different questions — what it is worth now, what it was worth
               when a room started watching, when the bot interrupted one —
               and the answer to each is the reading stored at that moment.
-              Nothing here is fetched: this page never calls a provider, so
-              every figure says when it was taken.
+              Nothing here is fetched ON A TIMER: the thirty-second refresh
+              reads the store and never a provider, so every figure says
+              when it was taken. The exceptions are both a person asking —
+              opening a token nothing has sampled, once, and Read now —
+              and they STORE what they read, so these tiles keep reading
+              the store either way. The sentence this replaces said the
+              page never calls a provider, six lines above the button that
+              does; the user-facing note was corrected and the one the
+              maintainer reads was not, which is how the next person
+              decides a GET here may fetch.
             */}
             <MarketRow market={d.market} watched={!!d.market?.at_watch || !!d.watch}
                        alerted={d.alert_count > 0} detected={!!d.deployment} />
+            {/* WHAT THE READ DID, beside the tiles it filled. A button
+                whose only feedback is a tile that stays empty reads as a
+                broken button, when the truthful answer is usually that
+                no index carries this token yet. */}
+            {(readNow.reading || readNow.note) && (
+              <p className="col-note" style={{ margin: "-6px 0 14px" }}>
+                {readNow.reading
+                  ? "Reading this token's market now…"
+                  : readNow.note}
+              </p>
+            )}
 
             {d.missing_signals?.length > 0 && (
               <div className="gap-note">

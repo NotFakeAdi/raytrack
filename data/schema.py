@@ -691,7 +691,16 @@ CREATE TABLE IF NOT EXISTS token_performance_snapshots (
   mcap_usd      REAL_,
   liquidity_usd REAL_,
   volume24h     REAL_,
-  source        TEXT_
+  source        TEXT_,
+  -- WHICH NUMBER `mcap_usd` IS. Three writers fall back to FDV when the
+  -- index reports no market cap, and every one of them then threw away
+  -- which it had written -- so `_token_market` labelled all of them
+  -- "Current MC" and a token with most of its supply locked was shown a
+  -- figure several times its market cap under the wrong heading. NULL on
+  -- rows written before `.262`, which reads as "not stated" and is
+  -- rendered as a market cap exactly as it was before: unknown provenance
+  -- is not a licence to relabel history.
+  measure       TEXT_
 )"""
 
 

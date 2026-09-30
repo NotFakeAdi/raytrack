@@ -365,8 +365,9 @@ def scan(result: dict, *, telegram_id=None, chat_id=None, duration_ms=None,
                           # result through this function.
                           holder_count=stats.get("uniqueOwners"))
         if market.get("priceUsd") or market.get("marketCap"):
+            cap, measure = repo.cap_of(market)
             repo.snapshot_token(chain, token, price_usd=market.get("priceUsd"),
-                                mcap_usd=market.get("marketCap"),
+                                mcap_usd=cap, measure=measure,
                                 liquidity_usd=market.get("liquidityUsd"),
                                 volume24h=market.get("volume24h"),
                                 source="scan")

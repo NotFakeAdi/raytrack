@@ -894,14 +894,37 @@ def latest_snapshots(pairs: list) -> dict:
     return out
 
 
+def cap_of(market: dict | None) -> tuple:
+    """The cap to store for a market row, and WHICH NUMBER IT IS.
+
+    One function because three writers had this fallback copied -- the
+    watch sweep, the wallet holdings refresh and the token read -- and
+    all three dropped the distinction on the floor afterwards, so an FDV
+    landed in `mcap_usd` and every reader called it a market cap. A token
+    with most of its supply locked was then shown a figure several times
+    its own market cap under the heading "Current MC".
+
+    FDV IS A FALLBACK, NOT A SYNONYM. Storing it is right -- some number
+    beats none -- and calling it the other thing is not.
+    """
+    m = market or {}
+    if m.get("marketCap") is not None:
+        return m["marketCap"], "market_cap"
+    if m.get("fdv") is not None:
+        return m["fdv"], "fdv"
+    return None, None
+
+
 @safe()
 def snapshot_token(chain, token, *, price_usd=None, mcap_usd=None,
-                   liquidity_usd=None, volume24h=None, source=None) -> None:
+                   liquidity_usd=None, volume24h=None, source=None,
+                   measure=None) -> None:
     engine.execute(
         "INSERT INTO token_performance_snapshots(chain,token,ts,price_usd,"
-        "mcap_usd,liquidity_usd,volume24h,source) VALUES(?,?,?,?,?,?,?,?)",
+        "mcap_usd,liquidity_usd,volume24h,source,measure) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
         (chain, norm_address(chain, token), _now(), price_usd, mcap_usd,
-         liquidity_usd, volume24h, source), write=True)
+         liquidity_usd, volume24h, source, measure), write=True)
 
 
 # ------------------------------------------------- users and analytics ----

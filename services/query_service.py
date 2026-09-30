@@ -1057,6 +1057,10 @@ def _token_market(snapshots: list, alerts: list, live: dict,
 
     latest = snapshots[-1] if snapshots else None       # oldest-first above
     latest_source = "stored snapshot"
+    # WHICH NUMBER THE STORED CAP IS. NULL on rows written before `.262`,
+    # and NULL stays "market_cap" here on purpose: unknown provenance is
+    # not a licence to relabel history as FDV.
+    latest_measure = (latest or {}).get("measure") or "market_cap"
     # The bot's own cached reading wins when it is newer. It carries its own
     # time, so "latest" is never older than what the watchboard shows.
     if cached and (cached.get("mcap_usd") is not None
@@ -1068,6 +1072,14 @@ def _token_market(snapshots: list, alerts: list, live: dict,
                                    if cached.get("mcap_usd") is not None
                                    else cached.get("fdv_usd")),
                       "liquidity_usd": cached.get("liquidity_usd")}
+            # NEITHER IS NOT FDV. A DexScreener pool with depth and no
+            # supply data has no cap at all, and calling that "fdv"
+            # relabelled the tile "Current FDV" over an empty value --
+            # a heading about a number nobody read. Same rule as
+            # `repo.cap_of`, which returns (None, None) for this case.
+            latest_measure = ("market_cap" if cached.get("mcap_usd") is not None
+                              else "fdv" if cached.get("fdv_usd") is not None
+                              else "market_cap")
             latest_source = ("last reading the bot took"
                              if cached.get("mcap_usd") is not None
                              else "last reading the bot took (FDV; no market cap reported)")
@@ -1105,7 +1117,8 @@ def _token_market(snapshots: list, alerts: list, live: dict,
     now = time.time() if now is None else now
     latest_entry = entry((latest or {}).get("mcap_usd"),
                          (latest or {}).get("liquidity_usd"),
-                         (latest or {}).get("ts"), latest_source)
+                         (latest or {}).get("ts"), latest_source,
+                         measure=latest_measure)
     if latest_entry:
         age = (now - latest_entry["at"]) if latest_entry.get("at") else None
         latest_entry["age"] = int(age) if age is not None else None
@@ -1137,9 +1150,28 @@ def _token_market(snapshots: list, alerts: list, live: dict,
                               "the launch feed, when the launch was detected",
                               measure="fdv") if deployment else None,
         # Said once, here, so neither front end has to remember it.
-        "note": ("Nothing on this page is read live — the dashboard never "
-                 "calls a market provider. Each figure is the reading that "
-                 "was stored at the moment it names."),
+        #
+        # REWORDED, NOT RELAXED. "Never calls a market provider" stopped
+        # being true the moment Read now shipped, and a page carrying a
+        # button beside a sentence denying the button can exist is worse
+        # than either alone. What the rule actually says is that no
+        # automatic read spends: the page refreshes on a thirty-second
+        # clock, so a GET that fetched would poll a provider for ever.
+        # A press is not automatic.
+        # TRUE OF THE PAGE AS IT NOW BEHAVES. The first rewording said
+        # "loading or refreshing this page never calls a market provider"
+        # in the same release that made opening an unread token call one
+        # -- a page denying its own behaviour two lines above the button
+        # that does it. What is actually guaranteed is narrower and is
+        # the thing worth guaranteeing: nothing is on a CLOCK. The
+        # thirty-second refresh re-reads the store and never a provider;
+        # the one automatic read happens once, for a token with nothing
+        # to show, and never again for it.
+        "note": ("Nothing here is fetched on a timer: the page refreshes "
+                 "from what is stored, never from a provider. Each figure "
+                 "is the reading taken at the moment it names — opening "
+                 "a token nothing has sampled takes one reading, once, "
+                 "and Read now takes another when you ask."),
     }
 
 
@@ -1251,8 +1283,8 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         (chain, addr, trade_limit))
 
     snapshots = engine.query(
-        "SELECT ts, price_usd, mcap_usd, liquidity_usd, volume24h FROM "
-        "token_performance_snapshots WHERE chain=? AND token=? "
+        "SELECT ts, price_usd, mcap_usd, liquidity_usd, volume24h, measure "
+        "FROM token_performance_snapshots WHERE chain=? AND token=? "
         "ORDER BY ts DESC LIMIT 200", (chain, addr))
     snapshots.reverse()                      # oldest first, for a chart
 

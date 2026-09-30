@@ -9997,6 +9997,325 @@ def _radar_preset_columns() -> set:
             re.finditer(r"^\s{2}([a-z][a-z0-9_]*)\s+\S", body, re.M)}
 
 
+def test_opening_a_radar_token_reads_it_once_without_starting_a_watch():
+    """Reported with a screenshot of $CUTKA, six minutes old, opened from
+    the DEX Radar: "I am not able to see any info ... is it possible when
+    I click any token it loads on my request. there's no need to keep
+    tracking it 24/7. I just don't wanna see an empty page."
+
+    Exactly the right split, and the product had collapsed the two. The
+    page showed DETECTION FDV $31.5K -- the launch feed's own reading --
+    beside CURRENT MC "NOT MEASURED", because nothing had sampled it
+    since. The only thing that WOULD sample it was a watch, which spends
+    a provider call every sweep for as long as it lives. So the cheapest
+    question in the product, "what is this worth right now", had only the
+    most expensive answer.
+
+    A POST, because it spends (§40 keeps every GET a stored read --
+    the page refreshes on a thirty-second clock, so a GET that fetched
+    would poll a provider for ever). STORED, so the tiles, the chart and
+    every later reader see the same number. And it opens NOTHING: no
+    watch, no tracking, no schedule.
+    """
+    import asyncio
+    import importlib
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "tokenread.db"))
+    from audit import market as _market
+    from data import engine as e, universe as U
+    from services import token_read as T
+    importlib.reload(T)
+
+    CH, TOK = "solana", "6EWmbDkZNL6cWKQFVMHDewfmd88ANQUrdbiw9piLfdXp"
+    calls = []
+
+    async def fake_market(client, mint):
+        calls.append(mint)
+        return {"priceUsd": 0.0000315, "marketCap": 31500.0,
+                "liquidityUsd": 31100.0, "volume24h": 4200.0,
+                "symbol": "CUTKA", "chainId": "solana",
+                "source": "dexscreener"}
+
+    # AND THE WRITER REALLY PRODUCES THAT KEY. Seeding `source` was a
+    # fixture inventing a field: `gecko_market` and `jupiter_market` set
+    # it and `_fetch_market` -- the one that answers FIRST, so the one
+    # behind most readings -- did not, so every stored DexScreener
+    # reading was attributed to "market index" and the test was green
+    # about a provenance the product did not have.
+    import inspect as _inspect
+    check("the index the fixture names really names itself",
+          '"source": "dexscreener"' in
+          _inspect.getsource(_market._fetch_market), True)
+
+    real = _market.market_for
+    _market.market_for = fake_market
+    try:
+        got = asyncio.run(T.read_now(CH, TOK))
+        check("the read answers", got["ok"], True)
+        check("and says it spent a call", got["spent"], True)
+        check("it read the token it was asked about", calls, [TOK])
+        check("the number comes back", got["reading"]["mcap_usd"], 31500.0)
+        check("and says which index answered",
+              got["reading"]["source"], "dexscreener")
+        first_read_at = T._last[(CH, TOK)][0]
+
+        # STORED IS A FACT, NOT AN ASSUMPTION. `repo.snapshot_token` is
+        # `@safe()`: it swallows every exception and returns None, so an
+        # `except` around it can never fire and `stored = True` beside it
+        # was unconditional -- the page told its reading was on record
+        # while the write had failed.
+        check("and says the reading really is on record", got["stored"], True)
+
+        # STORED. A reading that lives only in the response leaves the
+        # page exactly as empty on its next load, which is the report.
+        row = e.one("SELECT mcap_usd, liquidity_usd, price_usd, source, "
+                    "measure FROM token_performance_snapshots "
+                    "WHERE chain=? AND token=?", (CH, TOK))
+        check("the reading is on record, not just in the reply",
+              [row["mcap_usd"], row["liquidity_usd"]], [31500.0, 31100.0])
+
+        # FDV IS NOT A MARKET CAP. One column holds the cap, so which
+        # number it is has to be stored beside it -- three writers fell
+        # back to FDV and all three dropped the distinction, so a token
+        # with most of its supply locked was shown a figure several
+        # times its own cap under the heading "Current MC".
+        check("a real market cap is stored as one",
+              row["measure"], "market_cap")
+
+        async def fdv_only(client, mint):
+            calls.append(mint)
+            return {"priceUsd": 0.001, "fdv": 900000.0,
+                    "liquidityUsd": 5000.0, "source": "geckoterminal"}
+        _market.market_for = fdv_only
+        T.reset_for_tests()
+        fdv = asyncio.run(T.read_now(CH, "FDVtok" + "z" * 38))
+        check("and an FDV fallback says it is an FDV",
+              fdv["reading"]["measure"], "fdv")
+        frow = e.one("SELECT mcap_usd, measure FROM "
+                     "token_performance_snapshots WHERE token=?",
+                     ("FDVtok" + "z" * 38,))
+        check("stored with the figure, not instead of it",
+              [frow["mcap_usd"], frow["measure"]], [900000.0, "fdv"])
+        # ONE FUNCTION DECIDES IT, or the three writers drift again.
+        from data import repo as _repo
+        check("and one function both the sweep and the page read",
+              [_repo.cap_of({"marketCap": 5.0, "fdv": 9.0}),
+               _repo.cap_of({"fdv": 9.0}), _repo.cap_of({})],
+              [(5.0, "market_cap"), (9.0, "fdv"), (None, None)])
+        _market.market_for = fake_market
+        # Put the original read back on the clock. `_last` holds
+        # (when, did-it-produce-a-reading) -- restoring a bare timestamp
+        # here made it falsy, so the cooldown checks below read NO
+        # cooldown and silently tested nothing.
+        T.reset_for_tests()
+        T._last[(CH, TOK)] = (first_read_at, True)
+
+        # AND NOTHING RECURRING BEGAN. "there's no need to keep tracking
+        # it 24/7" is half the report; a read that quietly opened a watch
+        # would answer the visible half and cost exactly what was refused.
+        # THE NAME CAME FREE WITH THE PRICE, and throwing it away left
+        # the token unnamed on every page that mentions it -- half the
+        # empty page the report is about.
+        check("the identity it paid for is kept",
+              (e.one("SELECT symbol FROM tokens WHERE chain=? AND address=?",
+                     (CH, TOK)) or {}).get("symbol"), "CUTKA")
+
+        check("no watch was opened", U.get_watch(CH, TOK), None)
+        check("and nothing is tracking it",
+              e.scalar("SELECT COUNT(*) AS n FROM tracking WHERE chain=? "
+                       "AND token=?", (CH, TOK), default=0), 0)
+
+        # THE COOLDOWN. A page that reads on open is one browser refresh
+        # away from being a poller with a human in it.
+        before_open = len(calls)
+        again = asyncio.run(T.read_now(CH, TOK))
+        check("a second open inside the cooldown spends nothing",
+              [again["ok"], again["spent"]], [True, False])
+        check("and did not call the index again",
+              len(calls) - before_open, 0)
+        check("while saying why, not refusing",
+              "reusing" in again["why"], True)
+        # A PRESS OVERRIDES IT -- BUT NOT WITHOUT LIMIT. The button is the
+        # operator saying they want a fresh one, and a cooldown that
+        # cannot be overridden is a button that lies. `force` skipping
+        # EVERY window is the other failure: the tiles stay empty on a
+        # token no index carries, which reads as a broken button, so it
+        # gets pressed twenty times -- twenty DexScreener -> Jupiter ->
+        # GeckoTerminal fan-outs. DexScreener rate-limits by IP and
+        # parking it costs the watcher's alert path, not just this page.
+        check("a press is held by the floor, not by the full cooldown",
+              [T.cooled(CH, TOK) > T.FORCE_FLOOR_S,
+               T.cooled(CH, TOK, force=True) > 0], [True, True])
+        before_press = len(calls)
+        held = asyncio.run(T.read_now(CH, TOK, force=True))
+        check("so a press inside the floor spends nothing",
+              [held["ok"], held["spent"]], [True, False])
+        check("and the index was not called again",
+              len(calls) - before_press, 0)
+        # THE NUMBER THE BUTTON COUNTS DOWN IS THE PRESS WINDOW. It has
+        # one consumer and the button always forces, so handing it the
+        # 90-second automatic window greyed the button out for 90s while
+        # the server would have honoured a press at 15.
+        check("while the answer says how long it is holding",
+              held["cooldown_s"] <= T.FORCE_FLOOR_S, True)
+        T.reset_for_tests()
+        spent_once = asyncio.run(T.read_now(CH, TOK))
+        check("and a spend reports the press window, not the long one",
+              spent_once["cooldown_s"], T.FORCE_FLOOR_S)
+        check("which is shorter than the automatic cooldown it also set",
+              T.FORCE_FLOOR_S < T.COOLDOWN_S, True)
+        # Past the floor, a press reads -- which is the half that makes
+        # it a button rather than a decoration.
+        was, had = T._last[(CH, TOK)]
+        T._last[(CH, TOK)] = (was - T.FORCE_FLOOR_S - 1, had)
+        before_press = len(calls)
+        asyncio.run(T.read_now(CH, TOK, force=True))
+        check("past the floor, an explicit press reads again",
+              len(calls) - before_press, 1)
+        check("and an automatic one is still held by the long cooldown",
+              asyncio.run(T.read_now(CH, TOK))["spent"], False)
+
+        # A FAILED READ IS NOT A FINDING, and must not be stored as one:
+        # a snapshot of NULLs reads as "we looked and it is worth
+        # nothing" to every later reader.
+        before = e.scalar("SELECT COUNT(*) AS n FROM "
+                          "token_performance_snapshots", default=0)
+
+        async def empty_market(client, mint):
+            return None
+        _market.market_for = empty_market
+        T.reset_for_tests()
+        miss = asyncio.run(T.read_now(CH, TOK))
+        check("a token no index carries is refused, not stored",
+              miss["ok"], False)
+        # AND IT IS COOLED. The useless read is the one a person reloads,
+        # and stamping only on success left exactly that case unrationed
+        # -- every reload another round through DexScreener, Jupiter and
+        # GeckoTerminal for a token that will keep saying nothing.
+        check("and the useless read is cooled like any other",
+              T.cooled(CH, TOK) > 0, True)
+        check("and says so in words about the index, not the token",
+              "no index answered" in miss["why"], True)
+        check("nothing was written", e.scalar(
+            "SELECT COUNT(*) AS n FROM token_performance_snapshots",
+            default=0), before)
+
+        # A REFUSAL IS NOT A VERDICT ABOUT THE TOKEN. `market_for`
+        # returns None identically for a token no index lists, a
+        # rate-limited DexScreener, a Jupiter miss and a GeckoTerminal
+        # non-200 -- so "no index carries this token yet" was our own
+        # failure printed as a fact about somebody's token.
+        check("an unanswered read names both possibilities",
+              "rate-limiting" in miss["why"] and "listed" in miss["why"],
+              True)
+        # AND THE COOLDOWN THAT FOLLOWS IT MUST NOT CLAIM A READING. The
+        # useless read has to be cooled -- it is the expensive case -- but
+        # answering the next caller "reusing it" about a reading that was
+        # never stored is a claim the data does not support, made by the
+        # guard added to be careful.
+        held2 = asyncio.run(T.read_now(CH, TOK))
+        check("the cooldown after a failed read does not claim one",
+              [held2["ok"], "reusing" in held2["why"]], [False, False])
+        check("it says what actually happened",
+              "no index answered" in held2["why"], True)
+
+        # `missing` NAMES THE MARKET CAP IN THE ONE CASE IT IS FOR. Read
+        # from the stored reading, `mcap_usd` already held the FDV, so an
+        # FDV-only answer reported nothing missing -- while the tile
+        # showed a number and nothing anywhere said which number.
+        async def fdv2(client, mint):
+            return {"priceUsd": 0.001, "fdv": 900000.0,
+                    "chainId": "solana", "source": "geckoterminal"}
+        _market.market_for = fdv2
+        T.reset_for_tests()
+        nm = asyncio.run(T.read_now(CH, "MISStok" + "y" * 38))
+        check("an FDV-only reading still reports the market cap missing",
+              "market cap" in (nm.get("missing") or []), True)
+        check("and the liquidity it also did not get",
+              "liquidity" in (nm.get("missing") or []), True)
+
+        # THE READING'S OWN CHAIN. `market_for` takes no chain -- it
+        # resolves from the address shape and returns the deepest pool on
+        # ANY network -- and an 0x address is valid on all of them at
+        # once, so filing by the URL's chain stores a Base pool as an
+        # Ethereum reading.
+        async def elsewhere(client, mint):
+            return {"priceUsd": 1.0, "marketCap": 10.0, "chainId": "base",
+                    "source": "dexscreener"}
+        _market.market_for = elsewhere
+        T.reset_for_tests()
+        wrong = asyncio.run(T.read_now("ethereum", "0x" + "b" * 40))
+        check("a token that prices on another chain is refused",
+              [wrong["ok"], wrong.get("priced_on")], [False, "base"])
+        check("and nothing was filed under the chain that was asked",
+              e.scalar("SELECT COUNT(*) AS n FROM "
+                       "token_performance_snapshots WHERE chain=?",
+                       ("ethereum",), default=0), 0)
+        _market.market_for = fake_market
+        T.reset_for_tests()
+
+        # AN UNKNOWN CHAIN IS REFUSED, not resolved. `chains.get` falls
+        # back to Solana, which would have sent a Base address to a
+        # Solana index and reported the refusal as the token's fault.
+        bad = asyncio.run(T.read_now("polygon", "0x" + "a" * 40))
+        check("a chain this bot does not read is named as such",
+              [bad["ok"], "not a chain" in bad["why"]], [False, True])
+    finally:
+        _market.market_for = real
+        T.reset_for_tests()
+
+    # THE ROUTE IS A POST. Asserting the service alone would pass while
+    # the page had no way to reach it -- and a GET would be spent on a
+    # thirty-second clock by every open tab.
+    import inspect
+    from dashboard import api as _api
+    paths = {r.path: getattr(r, "methods", set()) for r in _api.router.routes}
+    key = "/admin/api/tokens/{chain}/{token}/read"
+    check("the page has a route to ask through", key in paths, True)
+    check("and it is a POST, because it spends",
+          "POST" in paths[key] and "GET" not in paths[key], True)
+    # The response cache is evicted. Defensive today -- `token_detail`
+    # is not in `_RESPONSE_CACHE`, so the next GET already rebuilds from
+    # the store -- and pinned because `/command` and the wallet ledger
+    # ARE cached: the day this page joins them, a press would answer from
+    # the copy taken before the reading existed.
+    # THE CODE, NOT THE DOCSTRING. The first version grepped the whole
+    # function source for `_RESPONSE_CACHE`, and the docstring explaining
+    # the eviction contains that literal -- so deleting the eviction left
+    # the test green. A test satisfied by the comment describing it is
+    # worse than no test: it reports coverage of the thing it lost.
+    body = inspect.getsource(_api.token_read_now)
+    body = body.split('"""')[2] if body.count('"""') >= 2 else body
+    check("a successful read evicts any cached copy of the page",
+          "_RESPONSE_CACHE.pop" in body, True)
+
+    page = open("dashboard/web/src/pages/TokenDetail.tsx",
+                encoding="utf-8").read()
+    check("the page asks on its own when there is nothing to show",
+          "useReadNow" in page, True)
+    # ONCE PER TOKEN, AND THE MEMORY MUST OUTLIVE THE MOUNT. A `useRef`
+    # dies with the component, and "already read" is not always visible
+    # afterwards: `_useful` accepts a reading carrying only a PRICE while
+    # `_token_market.entry()` returns null when mcap and liquidity are
+    # both absent -- so a fresh launch DexScreener prices but does not
+    # cap is read, stored and cooled and STILL leaves the tiles empty.
+    # With a ref, every navigation back re-fired and the lapsed cooldown
+    # let it spend: one revisited token, a permanent poller, no tile ever
+    # filling to stop it.
+    check("and remembers across remounts, not just within one",
+          "ASKED.add(key)" in page and "useRef" not in page, True)
+    check("so the memory is a module set that a remount cannot clear",
+          "const ASKED = new Set<string>()" in page, True)
+    # AND THE GATE ITSELF. Both checks above pass with `hasReading`
+    # deleted from the guard -- which would read every token on every
+    # open, including the ones the watcher already prices.
+    check("and it only asks when there is nothing already to show",
+          "if (!loaded || hasReading || ASKED.has(key)) return;" in page,
+          True)
+
+
 def test_track_this_token_actually_tracks_the_token():
     """Reported with two screenshots: "It keeps on looping between images I
     sent. It doesn't actually start the tracking for a token."
@@ -22268,8 +22587,21 @@ def test_a_token_page_never_merges_four_different_market_caps():
     check("a token nobody watched has no at-watch reading", m["at_watch"], None)
     check("and no sampled peak until a horizon is measured",
           m["peak_sampled"], None)
-    check("the page says out loud that nothing here was fetched live",
-          "never calls a market provider" in m["note"], True)
+    # REWORDED WITH `Read now` (`.262`). The claim was "never calls a
+    # market provider", which a button that calls one makes false -- and a
+    # page denying its own button is worse than either sentence alone.
+    # What must stay true, and is what the rule protects, is that nothing
+    # AUTOMATIC spends: the page is on a thirty-second clock.
+    check("the page says out loud that nothing here is fetched on a timer",
+          "on a timer" in m["note"], True)
+    check("and that a refresh reads the store, not a provider",
+          "never from a provider" in m["note"], True)
+    # AND IT DOES NOT DENY THE ONE READ THAT DOES HAPPEN. The first
+    # rewording claimed "loading or refreshing this page never calls a
+    # market provider" in the release that made opening an unread token
+    # call one -- a page contradicting the button two lines below it.
+    check("while not denying the read that opening one takes",
+          "once" in m["note"] and "Read now" in m["note"], True)
 
 
 def test_a_column_header_orders_the_whole_set_not_the_fetched_page():

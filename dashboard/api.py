@@ -605,6 +605,40 @@ def token_detail(chain: str, token: str,
     return query_service.token_detail(chain, token)
 
 
+@router.post("/tokens/{chain}/{token}/read")
+async def token_read_now(chain: str, token: str, force: int = 0,
+                         authorization: str | None = Header(default=None)):
+    """Read this token's market NOW. One call, stored, on request.
+
+    Reported as: opening a token off the DEX Radar showed an empty page,
+    because nothing had ever sampled it -- and the only way to get a
+    reading was to start watching it, which is a provider call every
+    sweep for as long as the watch lives.
+
+    A POST because it spends, exactly like `holdings/refresh` above: the
+    GETs stay stored reads (§40 -- the page refreshes on a thirty-second
+    clock, so a GET that fetched would poll a provider for ever), and
+    only a person asking may spend. `services.token_read` owns the
+    cooldown and the provenance; this route owns the cache eviction.
+
+    The eviction is defensive today and deliberately kept: `token_detail`
+    is NOT in `_RESPONSE_CACHE`, so the page's next GET already rebuilds
+    from the store and sees the reading. The day somebody puts it behind
+    `_cached` -- as `/command` and the wallet ledger already are -- a
+    press would otherwise answer from the copy taken before the reading
+    existed, and the button would look broken for the length of the TTL.
+    """
+    _auth(authorization)
+    from data.models import norm_address as _norm
+    from services import token_read
+    out = await token_read.read_now(chain, token, force=bool(force))
+    if out.get("ok"):
+        addr = out.get("token") or _norm(chain, token)
+        for k in [k for k in _RESPONSE_CACHE if addr and addr in str(k)]:
+            _RESPONSE_CACHE.pop(k, None)
+    return out
+
+
 @router.get("/wallets")
 def wallets(limit: int = Query(50, le=200), chain: str | None = None,
             order_by: str = Query("worth"),
@@ -728,9 +762,8 @@ async def wallet_holdings_refresh(chain: str, address: str,
     _auth(authorization)
     import asyncio as _asyncio
     import httpx as _httpx
-    from audit import market as _market
-    from data import repo as _repo
     from data.models import norm_address as _norm
+    from services import token_read
     from services import wallet_ledger as _wl
     addr = _norm(chain, address)
 
@@ -742,22 +775,23 @@ async def wallet_holdings_refresh(chain: str, address: str,
                 and r.get("cost_state") != "not_applicable"]
 
     tokens = await _asyncio.to_thread(top_tokens)
+    # THROUGH `token_read`, which is the single implementation of "read
+    # one token's market and store it". This route had its own copy --
+    # its own idea of a useful answer, no cooldown, and `stored` counted
+    # by assumption -- so the two drifted the moment either was fixed,
+    # and the FDV-vs-market-cap bug had to be fixed twice. One reader,
+    # five tokens, its own cooldown honoured.
     async with _httpx.AsyncClient(timeout=15) as client:
-        got = await _asyncio.gather(*(_market.market_for(client, t) for t in tokens),
-                                    return_exceptions=True)
+        got = await _asyncio.gather(
+            *(token_read.read_now(chain, t, client=client, force=True)
+              for t in tokens), return_exceptions=True)
     stored, failed = 0, []
-    for t, m in zip(tokens, got):
-        if not isinstance(m, dict) or (m.get("priceUsd") is None
-                                       and m.get("marketCap") is None):
+    for t, r in zip(tokens, got):
+        if not isinstance(r, dict) or not r.get("ok"):
             failed.append(t)
             continue
-        _repo.snapshot_token(chain, t, price_usd=m.get("priceUsd"),
-                             mcap_usd=(m.get("marketCap") if m.get("marketCap") is not None
-                                       else m.get("fdv")),
-                             liquidity_usd=m.get("liquidityUsd"),
-                             volume24h=m.get("volume24h"),
-                             source=m.get("source") or "market index")
-        stored += 1
+        if r.get("stored"):
+            stored += 1
     for k in [k for k in _RESPONSE_CACHE if addr in str(k)]:
         _RESPONSE_CACHE.pop(k, None)
     return {"ok": True, "tokens": len(tokens), "refreshed": stored,

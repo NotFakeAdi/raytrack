@@ -686,8 +686,20 @@ def pipeline_health() -> dict:
     Each is the LAST one, so a gap between two of them is the stage that is
     broken and no reading of the others is needed to find it.
     """
+    # DETECTED READS BOTH EVENT TABLES, and reading only the first was a
+    # false negative for the whole product. `watch_events` is
+    # `audit/watch.py`'s: a room watching a token, a buy judged worth an
+    # alert. The WALLET-FIRST engine -- the thing this bot now is -- never
+    # touches it; `wallet_alpha.observe_trade` opens a token watch and
+    # appends to `token_watch_events` instead. So a day in which the
+    # engine detected everything it was supposed to and the old watcher
+    # detected nothing reported DETECTED 0, which reads as "the watcher
+    # is dead" about the half of the product that was working.
     out = {
-        "detected_at":   _last("SELECT MAX(ts) AS n FROM watch_events"),
+        "detected_at":   _last(
+            "SELECT MAX(ts) AS n FROM (SELECT MAX(ts) AS ts FROM "
+            "watch_events UNION ALL SELECT MAX(ts) AS ts FROM "
+            "token_watch_events) x"),
         "persisted_at":  _last("SELECT MAX(triggered_at) AS n FROM alerts"),
         "dispatched_at": _last("SELECT MAX(created_at) AS n FROM "
                                "ops_deliveries"),
@@ -700,6 +712,8 @@ def pipeline_health() -> dict:
     for key, sql in (
             ("detected_24h", "SELECT COUNT(*) AS n FROM watch_events "
                              "WHERE ts>?"),
+            ("engine_detected_24h",
+             "SELECT COUNT(*) AS n FROM token_watch_events WHERE ts>?"),
             ("persisted_24h", "SELECT COUNT(*) AS n FROM alerts "
                               "WHERE triggered_at>?"),
             ("dispatched_24h", "SELECT COUNT(*) AS n FROM ops_deliveries "
@@ -724,6 +738,11 @@ def pipeline_health() -> dict:
     # So the most ACTIONABLE gap wins, not the earliest. Something routed
     # and not delivered is a fixable configuration; nothing detected may
     # just be a quiet day.
+    # EITHER watcher counts as having seen something; see the note on
+    # `detected_at`. `or 0` because a failed count is None, and None in a
+    # boolean is the same as zero here but not the same claim -- the
+    # counts themselves keep the distinction for whoever reads them.
+    seen_24h = (out.get("detected_24h") or 0) +                (out.get("engine_detected_24h") or 0)
     if not c.enabled():
         out["state"] = "BLOCKED"
         out["why"] = ("OPS_ENABLED is not 1, so every producer returns "
@@ -738,12 +757,12 @@ def pipeline_health() -> dict:
         out["state"] = "DEGRADED"
         out["why"] = ("alerts are firing but nothing reached the routing "
                       "layer -- the producer hooks are not installed")
-    elif out["detected_24h"] and not out["persisted_24h"]:
+    elif seen_24h and not out["persisted_24h"]:
         out["state"] = "DEGRADED"
         out["why"] = ("events are being seen but none became an alert: the "
                       "judge is refusing everything, or no watched wallet "
                       "is trading")
-    elif not (out["detected_24h"] or out["dispatched_24h"]):
+    elif not (seen_24h or out["dispatched_24h"]):
         out["state"] = "IDLE"
         out["why"] = ("nothing has been seen and nothing routed in 24h -- "
                       "this is upstream of alerting entirely")

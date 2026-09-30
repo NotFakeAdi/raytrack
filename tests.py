@@ -9225,6 +9225,39 @@ def _home_routing_body(importlib, os, tempfile):
           got["state"], "DEGRADED")
     check("and it says how many were held",
           "19 signal(s) were routed" in got["why"], True)
+    # AND "DETECTED" MEANS EITHER WATCHER. `watch_events` is
+    # `audit/watch.py`'s table; the WALLET-FIRST engine -- what this bot
+    # now is -- appends to `token_watch_events` and never touches the
+    # first. Production read DETECTED 0 for a day while the engine was
+    # the half that worked, which reads as "the watcher is dead" about
+    # the wrong half.
+    e.execute("DELETE FROM ops_deliveries", write=True)
+    e.execute("INSERT INTO token_watch_events(watch_id,ts,kind,detail) "
+              "VALUES(?,?,?,?)", (1, _now, "BUY", "a tracked wallet"),
+              write=True)
+    importlib.reload(P)
+    got = P.pipeline_health()
+    check("the engine's own events count as detection",
+          got["engine_detected_24h"], 1)
+    check("so a working engine is not reported as an idle watcher",
+          got["state"], "DEGRADED")
+    check("and the two watchers are still counted apart",
+          got["detected_24h"], 0)
+
+    # AND IT IS SERVED. `pipeline_health` answered this for releases and
+    # reached no route -- computed, correct and invisible, which for the
+    # one question the operator keeps asking is the same as absent.
+    import inspect
+    from dashboard import ops_api
+    check("the operator's own screen is given it",
+          "pipeline_health" in inspect.getsource(ops_api.overview), True)
+    page = open("dashboard/web/src/pages/Ops.tsx", encoding="utf-8").read()
+    check("and the page renders all four stages",
+          all(k in page for k in ("detected_24h", "persisted_24h",
+                                  "dispatched_24h", "delivered_24h")), True)
+    check("counting the engine's detections, not only the old watcher's",
+          "engine_detected_24h" in page, True)
+
     os.environ["OPS_ENABLED"] = "0"
     importlib.reload(c)
     importlib.reload(P)
@@ -9930,6 +9963,17 @@ def test_the_radar_reads_the_volume_the_feed_was_already_paid_for():
           old["passed"], False)
     check("and says the listing had no volume, not that it had none",
           "no volume_24h" in old["why"], True)
+
+    # AND A FACT ABOUT US COMES AFTER A FACT ABOUT THE TOKEN. Only three
+    # reasons are shown, so a row that is both far too large AND missing
+    # a volume reading must lead with the size.
+    mixed = R.passes({"max_mc": 1_000}, {"mc": 250_000.0})
+    both = R.evaluate_universe(
+        {}, against=[{"name": "size", "max_mc": 1_000},
+                     {"name": "vol", "min_volume": 10}])
+    row = {r["symbol"]: r for r in both["rows"]}["OLD"]
+    check("the size it can see is named before the volume it cannot",
+          row["why"].split("; ")[0], mixed[1])
 
     # THE DRIFT. Every bound the screen offers is a bound a saved preset
     # carries into the scan.

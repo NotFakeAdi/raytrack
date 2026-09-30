@@ -34,8 +34,18 @@ interface Playbook {
   automatic: string; needs_human: boolean;
 }
 
+interface Alpha {
+  state: string; why: string;
+  detected_at: number | null; persisted_at: number | null;
+  dispatched_at: number | null; delivered_at: number | null;
+  detected_24h: number | null; engine_detected_24h: number | null;
+  persisted_24h: number | null; dispatched_24h: number | null;
+  delivered_24h: number | null;
+}
+
 interface Overview {
   enabled: boolean;
+  alpha: Alpha;
   why_off: string | null;
   switches: Record<string, boolean | number>;
   supervisor: {
@@ -102,6 +112,45 @@ export default function Ops() {
               {d.supervisor.last_error && (
                 <p className="note">Last error: {d.supervisor.last_error}</p>
               )}
+            </>
+          )}
+        </Body>
+      </Panel>
+
+      {/* WHERE ALPHA STOPS. Computed for releases and served by nothing,
+          so the one question the operator kept asking -- why has nothing
+          arrived -- had an answer nobody could see. First panel after
+          the supervisor, because it is the question. */}
+      <Panel title="Where alpha stops"
+             note="Four stages. The gap between two of them is the broken one — no reading of the others needed"
+             live={live}>
+        <Body live={live}>
+          {(d) => (
+            <>
+              <div className="kpis">
+                <Stat label="Pipeline" big
+                      value={<State value={d.alpha?.state ?? "UNKNOWN"} />} />
+                <Stat label="Detected 24h"
+                      value={(d.alpha?.detected_24h ?? 0)
+                             + (d.alpha?.engine_detected_24h ?? 0)}
+                      hint={`${d.alpha?.engine_detected_24h ?? 0} from the `
+                            + `wallet engine · ${d.alpha?.detected_24h ?? 0} `
+                            + `from token watches`} />
+                <Stat label="Became an alert"
+                      value={d.alpha?.persisted_24h ?? 0}
+                      hint={d.alpha?.persisted_at
+                        ? `last ${ago(d.alpha.persisted_at)}` : "none yet"} />
+                <Stat label="Routed"
+                      value={d.alpha?.dispatched_24h ?? 0}
+                      hint={d.alpha?.dispatched_at
+                        ? `last ${ago(d.alpha.dispatched_at)}` : "none yet"} />
+                <Stat label="Actually sent"
+                      value={d.alpha?.delivered_24h ?? 0}
+                      tone={d.alpha?.delivered_24h ? "ok" : "bad"}
+                      hint={d.alpha?.delivered_at
+                        ? `last ${ago(d.alpha.delivered_at)}` : "none yet"} />
+              </div>
+              {d.alpha?.why && <p className="note">{d.alpha.why}.</p>}
             </>
           )}
         </Body>

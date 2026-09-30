@@ -105,6 +105,13 @@ def overview(authorization: str | None = Header(default=None)):
         supervisor=sup,
         coverage=cov,
         producers=PROD.health(),
+        # WHERE ALPHA STOPS, on the screen the operator actually opens.
+        # `pipeline_health` has answered this for releases and was served
+        # by nothing: reachable only through `ops.worker.health()`, which
+        # has no route. So the one question the operator kept asking --
+        # why has nothing arrived -- had a computed answer nobody could
+        # see, which is the same as not having one.
+        alpha=PROD.pipeline_health(),
         routing=conf,
         delivery=DEL.health(),
         destinations=D.health(),

@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.261",
+        "headline": "Where alpha stops, on the screen",
+        "fixed": [
+            "<b>“Nothing detected” was being reported about the "
+            "half of the engine that works.</b> The pipeline check counted "
+            "only the old token-watcher's events. The wallet-first engine "
+            "— what this bot actually is — records its own, and "
+            "they were not being counted, so a day in which it saw "
+            "everything it was meant to still read as an idle watcher. "
+            "Both are counted now, and shown separately.",
+        ],
+        "added": [
+            "<b>Operations now shows where alpha stops</b>, in four "
+            "numbers: seen, became an alert, routed, actually sent. The "
+            "gap between two of them is the broken stage. This was being "
+            "worked out correctly for several releases and served to no "
+            "page, so the one question worth asking had an answer nobody "
+            "could see.",
+        ],
+    },
+    {
         "version": "2026.09.25.260",
         "headline": "Volume and price-change filters, free",
         "fixed": [

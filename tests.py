@@ -9906,6 +9906,9 @@ def test_every_wallet_tab_with_a_dataset_can_export_it():
             ("candidates", {"meta": {"tab": "PENDING"}, "rows": [{
                 "chain": "solana", "wallet": "C" * 32, "score": 71,
                 "sample": 9, "found_reason": "early in 2 winners"}]}),
+            ("watchers", {"meta": {"status": "active"}, "rows": [{
+                "chain": "solana", "wallet": "M" * 32, "status": "active",
+                "source": "scan"}]}),
     ):
         for fmt in ("csv", "json"):
             out = W.render(kind, fmt, bundle)
@@ -9923,10 +9926,13 @@ def test_every_wallet_tab_with_a_dataset_can_export_it():
     for want in ("/admin/api/intel/top-wallets/export",
                  "/admin/api/intel/candidates/export"):
         check(f"{want} is served", want in paths, True)
+    check("/admin/api/intel/watchers/export is served",
+          "/admin/api/intel/watchers/export" in paths, True)
 
     # And the PAGES offer it, or the routes have no caller.
     for page, route in (("TopWallets", "top-wallets/export"),
-                        ("Candidates", "candidates/export")):
+                        ("Candidates", "candidates/export"),
+                        ("Watchers", "watchers/export")):
         src = _io.open(f"dashboard/web/src/pages/{page}.tsx",
                        encoding="utf-8").read()
         check(f"{page} has an export control", "ExportMenu" in src, True)

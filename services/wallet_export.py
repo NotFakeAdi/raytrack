@@ -1155,6 +1155,32 @@ def gather_candidates(*, tab=None, chain=None, limit: int = MAX_ROWS,
                      "count": len(rows)}}
 
 
+WATCHER_COLUMNS = [
+    ("chain", "chain"), ("wallet", "wallet"), ("status", "status"),
+    ("label", "label"), ("source", "source"), ("added_by", "added by"),
+    ("added_ts", "added"), ("last_seen", "last seen"),
+    ("alerts", "alerts"), ("note", "note"),
+]
+
+
+@safe({"rows": [], "meta": {}})
+def gather_watchers(*, status="active", chain=None, **_ignored) -> dict:
+    """The wallets being monitored, through the page's own reader."""
+    from data import registry
+    rows = registry.watchers(status=status, chain=chain) or []
+    return {"rows": list(rows),
+            "meta": {"kind": "watchers", "status": status, "chain": chain,
+                     "count": len(rows)}}
+
+
+def watchers_csv(bundle: dict) -> str:
+    return _csv(bundle.get("rows") or [], WATCHER_COLUMNS)
+
+
+def watchers_xlsx(bundle: dict) -> bytes:
+    return _xlsx(bundle.get("rows") or [], WATCHER_COLUMNS, "Watchers")
+
+
 def top_csv(bundle: dict) -> str:
     return _csv(bundle.get("rows") or [], TOP_COLUMNS)
 
@@ -1208,6 +1234,10 @@ def render(kind: str, fmt: str, bundle: dict) -> tuple[str, str, str] | None:
         stem = f"raytrack-wallet-{addr[:10]}-{day}"
         body = {"txt": wallet_txt, "csv": wallet_one_csv,
                 "json": as_json, "xlsx": wallet_one_xlsx}[fmt](bundle)
+    elif kind == "watchers":
+        stem = f"raytrack-watchers-{m.get('status') or 'all'}-{day}"
+        body = {"txt": watchers_csv, "csv": watchers_csv,
+                "json": as_json, "xlsx": watchers_xlsx}[fmt](bundle)
     elif kind == "top":
         stem = f"raytrack-top-wallets-{m.get('period') or '30d'}-{day}"
         body = {"txt": top_csv, "csv": top_csv, "json": as_json,

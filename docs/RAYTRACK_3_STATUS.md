@@ -142,7 +142,7 @@ Statuses here mean the BEHAVIOUR works, not that code exists.
 | Alpha reaches Telegram | **FAIL** | `delivered_24h: 0`; needs `OPS_ROUTING_ENABLED=1` AND an empty `watch_events` explained |
 | Alpha diagnostics | **PASS** | four stages live; corrected its own false IDLE |
 | Track button works | **PASS** | was a loop; now starts a live subscription |
-| Wallet XLSX | **PARTIAL** | 3 of 8 tabs (Overview, Dormant, Rankings). TopWallets, Watchers, Compare, Behaviour, Candidates have no export at all |
+| Wallet XLSX | **PARTIAL** | 6 of 8: Overview, Dormant, Rankings, Top Wallets, Candidates, Watchers. See below for the two that are not row datasets |
 | Discovery 20/page | **PASS** | one constant, three uses |
 | Frontend redesign | **PARTIAL** | Radar pages only. Wallets/Discovery/Alpha/Watchlist/Settings untouched |
 | API utilization audit | **FAIL** | not started |
@@ -150,6 +150,21 @@ Statuses here mean the BEHAVIOUR works, not that code exists.
 | Engines retired | **PASS** | production `enabled=False, passes=0, last_pass_ts=None` |
 | Retention safety | **PASS** | derived emptied, intelligence untouched, Postgres-portable |
 | Disk before/after | **BLOCKED** | `/health` table counts are cached; unmeasurable from outside |
+
+### The two tabs with no export, and why
+
+`Compare` and `Behaviour` are the remaining two, and neither is a
+filtered row dataset:
+
+- **Compare** POSTs a handful of wallets somebody picked and returns a
+  side-by-side. There is no filter to honour and no "what matched" — the
+  wallets in it are already exportable from Overview, filtered.
+- **Behaviour** reads `/intelligence?limit=15` (50 max): a SUMMARY
+  object, not a list of rows.
+
+Adding an "Export" to either would hand back whatever was on screen,
+which is the substitution §18 names explicitly. If a dataset export is
+wanted there, the reader has to return rows first.
 
 ### The two corrections this audit produced
 

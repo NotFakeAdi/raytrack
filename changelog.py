@@ -28,10 +28,10 @@ RELEASES = [
             "502. It runs on its own thread now.",
         ],
         "added": [
-            "<b>Top Wallets and Candidates can be exported</b> — XLSX, "
-            "CSV or JSON. Neither had any export at all. The file is what "
-            "MATCHED your filters, not the rows that happened to be on "
-            "screen.",
+            "<b>Top Wallets, Candidates and Watchers can be exported</b> "
+            "— XLSX, CSV or JSON. None of the three had any export at "
+            "all. The file is what MATCHED your filters, not the rows that "
+            "happened to be on screen.",
         ],
     },
     {

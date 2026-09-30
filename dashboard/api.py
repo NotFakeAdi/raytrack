@@ -1743,6 +1743,22 @@ def intel_token_export(chain: str, token: str, fmt: str = Query("txt"),
         "Content-Disposition": f'attachment; filename="{filename}"'})
 
 
+@router.get("/intel/watchers/export")
+def watchers_export(fmt: str = Query("xlsx"), status: str | None = "active",
+                    chain: str | None = None,
+                    authorization: str | None = Header(default=None)):
+    """§11. The monitored-wallet list, with how each got there."""
+    _auth(authorization)
+    out = wallet_export.render("watchers", fmt,
+                               wallet_export.gather_watchers(
+                                   status=status, chain=chain))
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 @router.get("/intel/top-wallets/export")
 def top_wallets_export(fmt: str = Query("xlsx"), chain: str | None = None,
                        period: str = "30d", min_sample: int = 3,

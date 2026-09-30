@@ -10,7 +10,8 @@ import ChainTabs from "../components/ChainTabs";
 import { usePeek } from "../components/QuickView";
 import { useUrlState } from "../lib/urlstate";
 import { Column, DataTable } from "../components/DataTable";
-import { WatcherControl } from "../components/WalletActions";
+import { ExportMenu, WatcherControl } from "../components/WalletActions";
+import { download } from "../lib/api";
 import Lifecycle from "../components/Lifecycle";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
@@ -187,6 +188,12 @@ export default function Watchers() {
           Approved monitoring — a wallet is here because a person put it here.
         </span>
         <span className="spacer" />
+        {/* §11: this tab had no export. Takes the status and
+            chain on screen, so the file is the list being
+            looked at. */}
+        <ExportMenu label="Export" run={(fmt) => download(
+          `/intel/watchers/export?fmt=${fmt}&status=${status}`
+          + (chain ? `&chain=${chain}` : ""))} />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
 

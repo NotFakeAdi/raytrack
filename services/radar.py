@@ -449,6 +449,11 @@ def remove_example_presets() -> int:
     return gone
 
 
+#: Bounds whose value can be negative, so a zero on them is a real
+#: threshold rather than "no bound".
+SIGNED_BOUNDS = ("min_change_24h", "max_change_24h")
+
+
 def passes(preset: dict, row: dict) -> tuple[bool, str]:
     """The CHEAP FILTER. Pure arithmetic over a listing row.
 
@@ -498,6 +503,19 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
     for bound, field, ok, why in checks:
         limit = preset.get(bound)
         if limit is None:
+            continue
+        # A FLOOR OF ZERO IS NOT A FILTER. "At least 0 buys" is true of
+        # every token that has ever existed, so it asks nothing -- and
+        # the missing-field rule below then turned it into the opposite:
+        # a token with no buy count on record was REJECTED by a bound it
+        # could not fail. Reported as a filter with Buys 0, Sells 0 and
+        # Wallets 0 qualifying nothing at all.
+        #
+        # SIGNED FIELDS ARE EXCEPTED, and that is the whole care here:
+        # `min_change_24h` of 0 means "up or flat", which is a real
+        # question, and skipping it would quietly widen the filter.
+        if (bound.startswith("min_") and bound not in SIGNED_BOUNDS
+                and float(limit) == 0):
             continue
         have = row.get(field)
         if have is None:
@@ -1135,6 +1153,16 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
                                     else "matched"),
                             "state": state})
     out["rows"].sort(key=lambda x: (not x["passed"], x.get("age_sec") or 0))
+    # A CONDITION THAT CAN ONLY EVER REJECT. `passes` says "(no X in the
+    # listing)" when it refuses for a field the universe does not carry,
+    # and a filter resting on one of those finds nothing however the
+    # market is behaving. The sweep has named this for itself since the
+    # funnel was built; the SCREEN never did, so "0 qualified" read as a
+    # quiet two days when it was a holders floor against a feed that
+    # carries no holder counts.
+    out["unfireable"] = sorted(
+        {w for w in out["why"] if "in the listing" in w},
+        key=lambda w: -out["why"][w])
     return out
 
 

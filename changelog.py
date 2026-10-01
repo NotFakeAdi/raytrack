@@ -16,6 +16,33 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.274",
+        "headline": "A floor of zero was refusing everything",
+        "fixed": [
+            "<b>Setting Buys, Sells or Wallets to 0 qualified nothing.</b> "
+            "“At least 0 buys” asks nothing — but a token "
+            "with no trade count on record was then refused by a bound it "
+            "could not possibly fail, so a filter with three zeros in it "
+            "matched none of two hundred launches. A zero floor is "
+            "ignored now. A price-change floor of 0 still means "
+            "“up or flat”, because there zero is a real "
+            "threshold.",
+            "<b>A condition that can never match now says so, loudly.</b> "
+            "The launch feed carries market cap, liquidity, volume and "
+            "age for every pool; holders and trade counts exist only for "
+            "tokens already scanned or bought by a wallet you track. A "
+            "holders floor against new launches could only ever reject, "
+            "and the page left you to work that out from a grey line.",
+        ],
+        "changed": [
+            "<b>Rejected tokens are hidden until you ask for them.</b> "
+            "The list is what qualified; tick “show what "
+            "failed” to see the rest with the reason each was "
+            "refused. A wall of crosses was reading as a filter being "
+            "ignored.",
+        ],
+    },
+    {
         "version": "2026.09.25.273",
         "headline": "The radar was finding nothing. Now it sweeps your filter",
         "fixed": [

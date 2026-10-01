@@ -63,6 +63,7 @@ interface Scan {
   rows: Row[];
   filters: string[];
   unfiltered: boolean;
+  unfireable: string[];
   presets: Preset[];
   chains: ChainRow[];
   bounds: Record<string, number | string>;
@@ -94,7 +95,7 @@ function State({ row }: { row: Row }) {
 
 export default function Radar() {
   const [chain, setChain] = useUrlState<string>("chain", "");
-  const [showRejected, setShowRejected] = useState(true);
+  const [showRejected, setShowRejected] = useState(false);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -182,6 +183,23 @@ export default function Radar() {
         nothing on a chain switched off in Setup is read at all. Reading
         it costs no provider call.
       </p>
+
+      {/* THE CONDITION THAT CANNOT FIRE, named and loud. Reported as "I
+          put minimum mc 15000, and it stil shows 5k mc tokens" -- the
+          filter was working and every one of those said "market cap
+          below floor"; what was actually wrong was a holders floor
+          against a feed that carries no holder counts, and the page left
+          that to be worked out from a muted line. */}
+      {(d?.unfireable?.length ?? 0) > 0 && (
+        <div className="gap-note warn">
+          <b>A condition here cannot match anything in this universe.</b>{" "}
+          {d!.unfireable.join(" · ")}. The launch feed carries market cap,
+          liquidity, volume and age for every pool; holders and trade
+          counts only exist for tokens RayTrack has already scanned or
+          seen a tracked wallet buy. Clear that condition, or leave it for
+          a filter run over scanned tokens.
+        </div>
+      )}
 
       {why.length > 0 && showRejected && (
         <div className="gap-note">

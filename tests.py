@@ -9154,6 +9154,99 @@ def test_rescanning_many_contracts_is_a_queue_not_a_burst():
           "wallet history" in (out.get("error") or ""), True)
 
 
+def test_a_zero_floor_asks_nothing_and_an_unfireable_one_says_so():
+    """Reported: "I put minimum mc 15000, and it stil shows 5k mc tokens."
+
+    The market-cap bound was working -- every one of those rows said
+    "market cap below floor" and the page was showing rejects because
+    the toggle defaulted on. What was actually wrong was underneath, and
+    it was worse.
+
+    A FLOOR OF ZERO IS NOT A FILTER. "At least 0 buys" is true of every
+    token that has ever existed, so it asks nothing. But `passes`
+    refuses when the field is MISSING -- rightly, because unknown is not
+    zero -- and that turned a bound nothing can fail into a bound
+    nothing can pass: a filter with Buys 0, Sells 0 and Wallets 0
+    qualified not one launch out of two hundred.
+
+    SIGNED BOUNDS ARE EXCEPTED. `min_change_24h` of 0 means "up or flat",
+    which is a real question, and skipping it would quietly widen the
+    filter.
+
+    AND A CONDITION THAT CAN ONLY REJECT IS NAMED. The sweep has flagged
+    these for itself since the funnel was built; the screen never did, so
+    "0 qualified" read as a quiet two days when it was a holders floor
+    against a feed that carries no holder counts.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+
+    now = int(time.time())
+    e.execute(
+        "INSERT INTO deployments(chain,token,symbol,detected_at,"
+        "deployed_at,source,fdv_usd,liq_usd,stage) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        ("solana", "SPACEX" + "z" * 36, "SpaceX", now - 120, now - 120,
+         "pump", 362_000.0, 52_600.0, 1), write=True)
+    row = R.from_deployments()[0]
+    check("the launch feed carries no holder count", row["holders"], None)
+    check("nor a buy count", row.get("buys"), None)
+
+    # THE REPORTED FILTER. Market cap and liquidity are answerable; the
+    # zero floors are not filters at all.
+    flt = {"min_mc": 15_000, "max_mc": 500_000, "min_buys": 0,
+           "min_sells": 0, "min_tracked_buyers": 0}
+    check("a filter of zero floors qualifies the token",
+          R.passes(flt, row), (True, "matched"))
+
+    # A REAL FLOOR STILL BITES, which is what keeps this honest: the fix
+    # must not make every count bound a no-op.
+    ok, why = R.passes({**flt, "min_buys": 5}, row)
+    check("a floor above zero still refuses", ok, False)
+    check("and still says the listing carried none",
+          "no buys in the listing" in why, True)
+
+    # SIGNED: zero is a threshold, not an absence.
+    check("a zero price-change floor still means up or flat",
+          R.passes({"min_change_24h": 0}, {**row, "change_24h": -8.0})[0],
+          False)
+    check("and passes one that is flat",
+          R.passes({"min_change_24h": 0}, {**row, "change_24h": 0.0})[0],
+          True)
+
+    # NAMED ON THE ANSWER. A holders floor against this universe can only
+    # ever reject, and the scanner has to say so rather than leave "0
+    # qualified" to be read as a quiet market.
+    got = R.evaluate_universe({**flt, "min_holders": 100})
+    check("nothing qualifies", got["qualified"], 0)
+    check("and the condition that cannot fire is named",
+          any("holders" in w for w in got["unfireable"]), True)
+    # A FILTER THAT MERELY FOUND NOTHING IS NOT FLAGGED. The warning has
+    # to mean "this can never match", or it is noise on a quiet day.
+    quiet = R.evaluate_universe({"min_mc": 9_000_000})
+    check("a filter that simply matched nothing is not called broken",
+          quiet["unfireable"], [])
+
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    check("the page warns about it", "cannot match anything" in page, True)
+    # AND REJECTS ARE OFF BY DEFAULT. A wall of crosses under a heading
+    # that does not say "rejected" reads as a filter being ignored.
+    check("the failed rows are hidden until asked for",
+          "useState(false);" in page.split("showRejected")[1][:40], True)
+
+
 def test_the_radar_sweep_reads_the_same_filter_the_screen_does():
     """Reported: "based on the presets I gave, it should have given me a
     lot of Plays thats watching, why it didnt work?"

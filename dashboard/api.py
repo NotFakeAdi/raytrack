@@ -2516,6 +2516,55 @@ def discovery_wallet_runs(chain: str, address: str,
     return {"runs": wallet_discovery.wallet_runs(chain, address, limit=limit)}
 
 
+@router.get("/discovery/queue")
+def discovery_queue_status(authorization: str | None = Header(default=None)):
+    """What is waiting to be re-scanned, and what the last ones did."""
+    _auth(authorization)
+    from services import discovery_queue
+    return discovery_queue.status()
+
+
+@router.post("/discovery/queue")
+async def discovery_queue_add(request: Request,
+                              authorization: str | None = Header(default=None)):
+    """Queue contracts for a re-scan, one at a time.
+
+    A POST that spends NOTHING on its own: it writes rows and returns.
+    The worker drains them with a gap, because forty-one holder reads
+    fired together is the spike this product is built to avoid -- and
+    the rate limit it earns is shared with the watcher's alert path.
+
+    `all=1` queues every contract in the scan ledger rather than making
+    the browser post four hundred addresses it already has on the server.
+    """
+    _auth(authorization)
+    from services import discovery_queue
+    body = await request.json()
+    items = body.get("items") or []
+    if body.get("all"):
+        page = wallet_discovery.runs_page(limit=1000, offset=0)
+        items = [{"chain": r.get("chain"), "token": r.get("token"),
+                  "symbol": r.get("symbol")} for r in (page.get("rows") or [])]
+    if not items:
+        raise HTTPException(400, "nothing to queue")
+    out = discovery_queue.enqueue(items, requested_by="dashboard")
+    return {**out, **discovery_queue.status()}
+
+
+@router.delete("/discovery/queue")
+def discovery_queue_clear(state: str | None = None,
+                          authorization: str | None = Header(default=None)):
+    """Drop finished entries, or everything still waiting.
+
+    A RUNNING row is never dropped -- the scan is in flight, and deleting
+    its row leaves the worker writing an outcome nobody can read.
+    """
+    _auth(authorization)
+    from services import discovery_queue
+    left = discovery_queue.clear(state)
+    return {"ok": True, "remaining": left, **discovery_queue.status()}
+
+
 @router.post("/discovery/runs")
 async def discovery_start(request: Request,
                           authorization: str | None = Header(default=None)):
@@ -2536,48 +2585,18 @@ async def discovery_start(request: Request,
     if not token:
         raise HTTPException(400, "token contract address is required")
 
-    from audit import chains as _chains
-    ch = _chains.get(chain or None)
-    if not ch:
-        raise HTTPException(400, f"unknown chain {chain!r}")
-    if not ch.can(_chains.WALLET_HISTORY):
-        raise HTTPException(
-            422, f"{ch.name} cannot supply wallet history on a free provider, "
-                 f"so discovery would have nothing to judge. Missing: "
-                 f"{', '.join(ch.missing_signals()) or 'wallet history'}.")
-
-    run_id = wallet_discovery.start_run(
-        ch.key, token, symbol=body.get("symbol"),
+    # THROUGH THE SERVICE, which the queue worker also calls. This used to
+    # be written out here, and when the queue needed the same thing a
+    # second copy would have been a second place to forget `set_cost` or
+    # to record a failure differently.
+    out = await wallet_discovery.run_pipeline(
+        chain, token, symbol=body.get("symbol"),
         requested_by=body.get("requested_by"),
         token_context=body.get("token_context"), source="DASHBOARD")
-    if not run_id:
-        raise HTTPException(503, "the durable store is unavailable")
-
-    started = time.time()
-    try:
-        holders, summary = await wallet_discovery.read_holders_and_token(
-            ch.key, token)
-    except Exception as e:
-        from audit.redact import redact
-        wallet_discovery.finish_run(
-            run_id, counts={}, status=wallet_discovery.FAILED,
-            error=f"{type(e).__name__}: {redact(e)[:200]}")
-        raise HTTPException(502, f"could not read holders: {type(e).__name__}")
-
-    # The scan read the token's ticker, name and market. Kept on the run, so
-    # the page and the run history name the token rather than its address.
-    symbol = body.get("symbol") or summary.get("symbol")
-    context = {**(body.get("token_context") or {}),
-               **{k: v for k, v in summary.items() if v is not None}}
-    wallet_discovery.set_token(run_id, symbol=symbol, token_context=context)
-
-    out = wallet_discovery.analyse(
-        ch.key, token, holders, run_id=run_id, symbol=symbol,
-        token_context=context)
-    wallet_discovery.set_cost(run_id,
-                              duration_ms=(time.time() - started) * 1000,
-                              provider_calls=summary.get("provider_calls"))
-    return {"ok": True, "run_id": run_id, **(out or {"counts": {}})}
+    if not out.get("ok"):
+        raise HTTPException(int(out.get("status") or 400),
+                            out.get("error") or "discovery failed")
+    return out
 
 
 # ---------------------------------------------------- deployment intel --

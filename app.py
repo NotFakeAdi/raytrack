@@ -58,6 +58,7 @@ _worker: asyncio.Task | None = None
 _deploy_worker: asyncio.Task | None = None
 _autonomous_worker: asyncio.Task | None = None
 _patterns_worker: asyncio.Task | None = None
+_dqueue_worker: asyncio.Task | None = None
 _learning_worker: asyncio.Task | None = None
 _nansen_worker: asyncio.Task | None = None
 _ops_worker: asyncio.Task | None = None
@@ -80,7 +81,7 @@ _backfill_worker: asyncio.Task | None = None
 async def lifespan(_: FastAPI):
     global client, _worker, _deploy_worker, _autonomous_worker
     global _patterns_worker, _learning_worker, _nansen_worker
-    global _ops_worker, _backfill_worker, _alpha_worker
+    global _ops_worker, _backfill_worker, _alpha_worker, _dqueue_worker
     db.init()
     store.load_settings()
     # The durable store, opened and migrated on every boot. Idempotent, and it
@@ -179,6 +180,9 @@ async def lifespan(_: FastAPI):
     # from watching, and an operator has to be able to stop one without
     # stopping the other.
     _patterns_worker = asyncio.create_task(patterns_worker())
+    # The handle is kept like every other worker's: a bare create_task
+    # has its only reference dropped and can be garbage collected mid-run.
+    _dqueue_worker = asyncio.create_task(discovery_queue_worker())
     _learning_worker = asyncio.create_task(learning_worker())
     # Optional and OFF by default. The task is always created and the
     # loop inside it returns immediately while the switch is off, so
@@ -2542,6 +2546,51 @@ async def backfill_worker() -> None:
         raise
     except Exception as e:                                   # noqa: BLE001
         print("[backfill worker]", type(e).__name__, str(e)[:120])
+
+
+async def discovery_queue_worker() -> None:
+    """Drain the re-scan queue, ONE contract at a time.
+
+    Asked for as "scan them all at one time, or maybe add to queue": the
+    queue is the answer to the first half. Stage 1 of a run reads holders
+    from a provider, and forty-one of those together is the spike that
+    earns a rate limit -- one shared with the watcher's alert path, so a
+    burst here costs alerts somewhere else.
+
+    `GAP_SECONDS` between scans is a throttle on the BURST, not on any
+    one call: a loop that starts the next read the millisecond the last
+    returns is the same forty-one back-to-back reads wearing a queue's
+    name.
+    """
+    try:
+        from services import discovery_queue as Q
+        from services import wallet_discovery
+        while True:
+            job = Q.claim_next()
+            if not job:
+                await asyncio.sleep(10)
+                continue
+            try:
+                out = await wallet_discovery.run_pipeline(
+                    job["chain"], job["token"], symbol=job.get("symbol"),
+                    requested_by=job.get("requested_by"), source="QUEUE")
+                if out.get("ok"):
+                    Q.finish(int(job["id"]), run_id=out.get("run_id"))
+                else:
+                    # The reason travels onto the row. A queue entry that
+                    # just says FAILED sends somebody to the logs.
+                    Q.finish(int(job["id"]), run_id=out.get("run_id"),
+                             error=str(out.get("error") or "failed"))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:                           # noqa: BLE001
+                Q.finish(int(job["id"]),
+                         error=f"{type(e).__name__}: {str(e)[:160]}")
+            await asyncio.sleep(Q.GAP_SECONDS)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:                                   # noqa: BLE001
+        print("[discovery queue worker]", type(e).__name__, str(e)[:120])
 
 
 async def patterns_worker() -> None:

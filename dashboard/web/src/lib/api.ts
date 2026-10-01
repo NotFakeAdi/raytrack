@@ -158,6 +158,10 @@ export const api = {
     request<T>(path, signal ? { signal } : undefined),
   post: <T,>(path: string, body: unknown) =>
     request<T>(path, { method: "POST", body: JSON.stringify(body) }),
+  // DELETE carries no body here on purpose: every route that takes one
+  // reads its arguments from the query string, and a body on DELETE is
+  // the kind of thing one proxy forwards and the next drops.
+  del: <T,>(path: string) => request<T>(path, { method: "DELETE" }),
 };
 
 // ---------------------------------------------------------------- shapes --

@@ -2789,6 +2789,35 @@ CREATE TABLE IF NOT EXISTS winner_buyers (
   UNIQUE (chain, token, wallet)
 )"""
 
+# Contracts waiting to be re-scanned, one at a time.
+#
+# Asked for with a screenshot of forty-one previously-scanned tokens: "I
+# want to scan them all at one time, or maybe add to queue do something
+# about it." A queue rather than "all at once", because stage 1 of a
+# discovery run reads holders from a provider -- forty-one of those in
+# parallel is the spike this whole product is built to avoid, and the
+# rate limit it would earn is shared with the watcher's alert path.
+#
+# UNIQUE (chain, token) so queueing the same contract twice is one entry
+# rather than two scans of the same thing. A finished row is KEPT until
+# cleared: "scanned 12 minutes ago, failed, here is why" is a different
+# answer from an empty queue.
+TABLES["discovery_queue"] = """
+CREATE TABLE IF NOT EXISTS discovery_queue (
+  id           PK_,
+  chain        TEXT_ NOT NULL,
+  token        TEXT_ NOT NULL,
+  symbol       TEXT_,
+  state        TEXT_ NOT NULL,
+  requested_at INT_ NOT NULL,
+  requested_by TEXT_,
+  started_at   INT_,
+  finished_at  INT_,
+  run_id       INT_,
+  error        TEXT_,
+  UNIQUE (chain, token)
+)"""
+
 # A saved DEX Radar filter.
 TABLES["radar_presets"] = """
 CREATE TABLE IF NOT EXISTS radar_presets (
@@ -2980,6 +3009,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_alerts_type ON alerts(alert_type, triggered_at)",
     "CREATE INDEX IF NOT EXISTS ix_perf_due ON alert_performance(status, due_ts)",
     "CREATE INDEX IF NOT EXISTS ix_tokensnap ON token_performance_snapshots(chain, token, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_dqueue_state ON discovery_queue(state, requested_at)",
     "CREATE INDEX IF NOT EXISTS ix_activity_ts ON user_activity(ts)",
     "CREATE INDEX IF NOT EXISTS ix_commands_ts ON commands(ts)",
     "CREATE INDEX IF NOT EXISTS ix_commands_user ON commands(telegram_id, ts)",

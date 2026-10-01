@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.271",
+        "headline": "Re-scan everything, one at a time",
+        "added": [
+            "<b>Queue contracts for a re-scan from Discovery.</b> Tick "
+            "the ones you want, or press “Queue all” — "
+            "every contract in the scan ledger goes into a queue and is "
+            "scanned one at a time.",
+            "<b>It tells you where it is:</b> how many are waiting, "
+            "roughly how long is left, which one is scanning now, and "
+            "the reason beside anything that failed. “Stop "
+            "queue” drops what is waiting and leaves the one in "
+            "flight alone.",
+        ],
+        "notes": [
+            "A queue rather than all at once on purpose. Reading a "
+            "token’s holders is the one part of a scan that calls a "
+            "provider, and forty of those together earns a rate limit "
+            "— on indexes the alert path shares, so the burst would "
+            "cost alerts elsewhere. One every 20 seconds gets through "
+            "forty in about fifteen minutes and nothing else notices.",
+        ],
+    },
+    {
         "version": "2026.09.25.270",
         "headline": "Tracking works on 0x tokens",
         "fixed": [

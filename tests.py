@@ -9040,6 +9040,114 @@ def test_the_radar_has_one_filter_and_a_preset_is_a_saved_copy():
           "ctl-row" in setup, False)
 
 
+def test_rescanning_many_contracts_is_a_queue_not_a_burst():
+    """Asked for with a screenshot of forty-one previously-scanned
+    tokens: "I want to scan them all at one time, or maybe add to queue
+    do something about it."
+
+    A QUEUE, and the difference is the whole feature. Stage 1 of a
+    discovery run reads a token's holders from a provider; everything
+    after reads rows the bot already has. Forty-one of those fired
+    together is the spray this product is built to prevent, and the rate
+    limit it earns is not ours alone -- the indexes are shared with the
+    watcher's alert path, so a burst here costs alerts somewhere else.
+
+    ONE IMPLEMENTATION OF A RUN. The scan was written out inside the
+    dashboard route, and the worker needed the same thing: a second copy
+    would have been a second place to forget `set_cost` or to record a
+    failure differently. `wallet_discovery.run_pipeline` is the one both
+    call now.
+    """
+    import asyncio
+    import os
+    import tempfile
+    from data import engine as e
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "dq.db"))
+    from services import discovery_queue as Q
+    from services import wallet_discovery
+
+    items = [{"chain": "solana", "token": "So" + c * 42, "symbol": "T" + c}
+             for c in "abc"]
+    items.append({"chain": "ethereum", "token": "0x" + "A" * 40,
+                  "symbol": "EVM"})
+    got = Q.enqueue(items)
+    check("every contract is queued", got["added"], 4)
+
+    # IDEMPOTENT WHILE LIVE. Pressing "queue all" twice must not send
+    # something back to the end of the line, nor scan it twice.
+    again = Q.enqueue(items)
+    check("queueing the same ones again adds nothing", again["added"], 0)
+    check("and says they were already waiting", again["already_queued"], 4)
+    check("one row each, not two",
+          e.scalar("SELECT COUNT(*) AS n FROM discovery_queue", default=0), 4)
+
+    # EVM LOWER-CASED ON THE WAY IN, like every other store write.
+    check("an EVM address is normalised",
+          e.scalar("SELECT COUNT(*) AS n FROM discovery_queue WHERE token=?",
+                   ("0x" + "a" * 40,), default=0), 1)
+
+    # THE WAIT IS STATED. A queue that shows a count and not a time
+    # leaves somebody refreshing to find out.
+    st = Q.status()
+    check("it says how many are waiting", st["waiting"], 4)
+    check("and roughly how long that takes",
+          st["eta_seconds"], 4 * Q.GAP_SECONDS)
+
+    # ONE AT A TIME, and claimed so two workers cannot take the same row.
+    a = Q.claim_next()
+    b = Q.claim_next()
+    check("each claim takes a different contract", a["token"] != b["token"],
+          True)
+    check("and marks it running", a["state"], "RUNNING")
+    check("two waiting now", Q.status()["waiting"], 2)
+
+    # A FAILURE KEEPS ITS REASON. A row that just says FAILED sends
+    # somebody to the logs.
+    Q.finish(int(a["id"]), run_id=77)
+    Q.finish(int(b["id"]), error="could not read holders: TimeoutError")
+    rows = {r["token"]: r for r in Q.status()["rows"]}
+    check("a finished one records its run", rows[a["token"]]["run_id"], 77)
+    check("and a failed one says why",
+          "TimeoutError" in (rows[b["token"]]["error"] or ""), True)
+
+    # STOPPING THE QUEUE DROPS WHAT IS WAITING, never what is in flight:
+    # deleting a RUNNING row leaves the worker writing an outcome nobody
+    # can read.
+    running = Q.claim_next()
+    Q.clear("QUEUED")
+    left = {r["state"] for r in Q.status()["rows"]}
+    check("stopping it leaves nothing queued", "QUEUED" in left, False)
+    check("but the one in flight survives",
+          e.scalar("SELECT COUNT(*) AS n FROM discovery_queue WHERE id=?",
+                   (int(running["id"]),), default=0), 1)
+
+    # THE WORKER AND THE ROUTE RUN THE SAME PIPELINE. Asserting the queue
+    # alone would pass while the worker scanned differently from the
+    # button beside it.
+    import inspect
+    from dashboard import api as _api
+    check("the route runs the shared pipeline",
+          "run_pipeline" in inspect.getsource(_api.discovery_start), True)
+    import app as _app
+    check("and so does the worker",
+          "run_pipeline" in inspect.getsource(_app.discovery_queue_worker),
+          True)
+    # A GAP BETWEEN SCANS. Without it the queue is the same burst with
+    # extra steps.
+    check("the worker waits between contracts",
+          "GAP_SECONDS" in inspect.getsource(_app.discovery_queue_worker),
+          True)
+
+    # AN UNSUPPORTED CHAIN IS REFUSED WITH ITS REASON, not with an empty
+    # result -- an empty list reads as "no good wallets here", which is a
+    # claim about the token rather than about the chain.
+    out = asyncio.run(wallet_discovery.run_pipeline("bnb", "0x" + "b" * 40))
+    check("a chain with no wallet history is refused", out["ok"], False)
+    check("and names what is missing",
+          "wallet history" in (out.get("error") or ""), True)
+
+
 def test_the_radar_page_is_the_scanner_and_filters_are_a_modal_over_it():
     """Reported after four designs, in four messages, and they agree.
 

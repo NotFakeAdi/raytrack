@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useNavigate } from "react-router-dom";
 import { ApiError, api } from "../lib/api";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
-import { useRefresh } from "../lib/refresh";
+import { useLive, useRefresh } from "../lib/refresh";
 import { useSearchParams } from "react-router-dom";
 import { Segmented } from "../components/Segmented";
 import { WalletActions, WalletRowActions } from "../components/WalletActions";
@@ -338,6 +338,17 @@ function exportRun(id: number, rows: DWallet[]) {
 // the pager walks all of them -- this is how many are on screen at once.
 const HISTORY_PAGE = 20;
 
+interface QueueRow {
+  id: number; chain: string; token: string; symbol: string | null;
+  state: string; requested_at: number; started_at: number | null;
+  finished_at: number | null; run_id: number | null; error: string | null;
+}
+interface QueueState {
+  rows: QueueRow[]; waiting: number; running: number;
+  eta_seconds: number; gap_seconds: number;
+  counts: Record<string, number>;
+}
+
 export default function Discovery() {
   const nav = useNavigate();
   const [, peek] = usePeek();
@@ -489,6 +500,41 @@ export default function Discovery() {
     }
   }
 
+  // RE-SCANNING MANY. Asked for as "scan them all at one time, or maybe
+  // add to queue". A queue, because stage 1 of a run reads holders from a
+  // provider and forty-one of those at once is the spike that earns a
+  // rate limit -- one shared with the watcher's alert path.
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [queueBusy, setQueueBusy] = useState(false);
+  const key = (r: { chain: string; token: string }) => `${r.chain}:${r.token}`;
+  const queue = useLive<QueueState>("/discovery/queue", { interval: 15 });
+
+  const toggle = (k: string) =>
+    setPicked((p) => {
+      const n = new Set(p);
+      if (n.has(k)) n.delete(k); else n.add(k);
+      return n;
+    });
+
+  async function enqueue(all: boolean) {
+    setQueueBusy(true);
+    setError(null);
+    try {
+      const body = all
+        ? { all: true }
+        : { items: recent.filter((r) => picked.has(key(r)))
+              .map((r) => ({ chain: r.chain, token: r.token,
+                             symbol: r.symbol })) };
+      await api.post("/discovery/queue", body);
+      setPicked(new Set());
+      queue.reload();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setQueueBusy(false);
+    }
+  }
+
   async function openRun(id: number) {
     setError(null);
     try {
@@ -567,14 +613,57 @@ export default function Discovery() {
       <Panel
         title="Previously scanned"
         note="Every contract scanned from Telegram or here, once each — its latest run. Open shows the stored result; Rescan reads the holders again for the latest picture (a new run — the old one is kept)."
-        actions={<Pager offset={recentOffset} limit={HISTORY_PAGE}
-                        total={recentTotal}
-                        onOffset={setRecentOffset} />}
+        actions={<>
+          {/* QUEUE, NOT "ALL AT ONCE". The button says what it will do
+              and how long it takes, because a press that starts 41
+              provider reads should not be a surprise. */}
+          <button disabled={queueBusy || picked.size === 0}
+                  title="Queue the ticked contracts for a re-scan, one at a time"
+                  onClick={() => enqueue(false)}>
+            Queue {picked.size || ""} selected
+          </button>
+          <button disabled={queueBusy}
+                  title={`Queue every contract in the ledger — one scan every ${
+                    queue.data?.gap_seconds ?? 20}s, so it costs no burst`}
+                  onClick={() => enqueue(true)}>
+            Queue all {num(recentTotal)}
+          </button>
+          <Pager offset={recentOffset} limit={HISTORY_PAGE}
+                 total={recentTotal} onOffset={setRecentOffset} />
+        </>}
       >
+        {(queue.data?.waiting || queue.data?.running) ? (
+          <div className="gap-note">
+            {queue.data.running ? <b>Scanning now</b> : <b>Queued</b>}
+            {" · "}{num(queue.data.waiting)} waiting
+            {queue.data.eta_seconds
+              ? <> · about {Math.ceil(queue.data.eta_seconds / 60)} min left</>
+              : null}
+            {queue.data.counts?.FAILED
+              ? <> · <span className="bad">{num(queue.data.counts.FAILED)} failed</span></>
+              : null}
+            {" "}
+            <button className="ghost tiny"
+                    onClick={async () => {
+                      await api.del("/discovery/queue?state=QUEUED");
+                      queue.reload();
+                    }}>stop queue</button>
+          </div>
+        ) : null}
         <Table
-          head={["Token", "Chain", "Last scanned", "By", "Scans", "Top wallets", ""]}
+          head={[
+            <input key="all" type="checkbox" aria-label="select every row"
+                   checked={recent.length > 0
+                     && recent.every((r) => picked.has(key(r)))}
+                   onChange={(e) => setPicked(e.target.checked
+                     ? new Set(recent.map(key)) : new Set())} />,
+            "Token", "Chain", "Last scanned", "By", "Scans", "Top wallets", ""]}
           empty="Nothing scanned yet. Paste a contract above, or /scan one in Telegram."
           rows={recent.map((r) => [
+            <input key="s" type="checkbox"
+                   aria-label={`select ${r.symbol || r.token}`}
+                   checked={picked.has(key(r))}
+                   onChange={() => toggle(key(r))} />,
             <span key="t" title={r.token}>
               {r.symbol ? <b>${r.symbol}</b> : <span className="muted">unnamed</span>}{" "}
               <span className="muted small mono">{r.token.slice(0, 4)}…{r.token.slice(-4)}</span>

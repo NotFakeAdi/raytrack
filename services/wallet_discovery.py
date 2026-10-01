@@ -1484,6 +1484,67 @@ async def read_holders(chain: str, token: str, *, client=None) -> list:
     return rows
 
 
+async def run_pipeline(chain: str, token: str, *, symbol=None,
+                       requested_by=None, token_context=None,
+                       source: str = "DASHBOARD") -> dict:
+    """One contract, start to finish. THE one implementation.
+
+    Lifted out of `dashboard/api.discovery_start` when the queue needed
+    the same thing: a second copy would have been a second place to
+    forget `set_cost`, or to record a failure differently, and the two
+    would have disagreed about what a run is within a release.
+
+    Stage 1 -- reading holders -- is the only part that touches a
+    provider. Everything after reads rows the bot already has.
+    """
+    import time as _time
+    from audit import chains as _chains
+    from audit.redact import redact as _redact
+
+    ch = _chains.get(chain or None)
+    if not ch:
+        return {"ok": False, "error": f"unknown chain {chain!r}", "status": 400}
+    if not ch.can(_chains.WALLET_HISTORY):
+        # NOT AN EMPTY RESULT. An empty list reads as "no good wallets
+        # here", which is a claim about the token rather than about the
+        # chain's free providers.
+        return {"ok": False, "status": 422,
+                "error": (f"{ch.name} cannot supply wallet history on a free "
+                          f"provider, so discovery would have nothing to "
+                          f"judge. Missing: "
+                          f"{', '.join(ch.missing_signals()) or 'wallet history'}.")}
+
+    run_id = start_run(ch.key, token, symbol=symbol,
+                       requested_by=requested_by,
+                       token_context=token_context, source=source)
+    if not run_id:
+        return {"ok": False, "status": 503,
+                "error": "the durable store is unavailable"}
+
+    started = _time.time()
+    try:
+        holders, summary = await read_holders_and_token(ch.key, token)
+    except Exception as e:                                   # noqa: BLE001
+        finish_run(run_id, counts={}, status=FAILED,
+                   error=f"{type(e).__name__}: {_redact(e)[:200]}")
+        return {"ok": False, "status": 502, "run_id": run_id,
+                "error": f"could not read holders: {type(e).__name__}"}
+
+    # The scan read the token's ticker, name and market. Kept on the run so
+    # the page and the history name the token rather than its address.
+    sym = symbol or summary.get("symbol")
+    context = {**(token_context or {}),
+               **{k: v for k, v in summary.items() if v is not None}}
+    set_token(run_id, symbol=sym, token_context=context)
+
+    out = analyse(ch.key, token, holders, run_id=run_id, symbol=sym,
+                  token_context=context)
+    set_cost(run_id, duration_ms=(_time.time() - started) * 1000,
+             provider_calls=summary.get("provider_calls"))
+    return {"ok": True, "run_id": run_id, "symbol": sym,
+            **(out or {"counts": {}})}
+
+
 async def read_holders_and_token(chain: str, token: str, *,
                                  client=None) -> tuple[list, dict]:
     """The one step that touches a provider: who holds this contract.

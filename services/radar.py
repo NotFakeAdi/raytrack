@@ -215,7 +215,9 @@ def put_preset(name: str, **f) -> None:
     cols = ("chain", "min_age_sec", "max_age_sec", "min_mc", "max_mc",
             "min_liquidity", "max_liquidity", "min_holders", "max_holders",
             "min_volume", "max_volume", "min_change_24h", "max_change_24h",
-            "dev_sold", "hide_risky", "min_dev_pct", "min_tx", "max_tx", "min_buys", "max_buys",
+            "dev_sold", "hide_risky", "has_twitter", "has_telegram",
+            "has_website",
+            "min_dev_pct", "min_tx", "max_tx", "min_buys", "max_buys",
             "min_sells", "max_sells", "min_buy_ratio", "min_unique_buyers",
             "max_unique_buyers", "min_tracked_buyers", "max_dev_pct",
             "dex", "token_type")
@@ -255,7 +257,9 @@ def update_preset(preset_id: int, **f) -> bool:
     cols = ("name", "chain", "min_age_sec", "max_age_sec", "min_mc",
             "max_mc", "min_liquidity", "max_liquidity", "min_holders",
             "max_holders", "min_volume", "max_volume", "min_change_24h",
-            "max_change_24h", "dev_sold", "hide_risky", "min_dev_pct", "min_tx", "max_tx", "min_buys",
+            "max_change_24h", "dev_sold", "hide_risky",
+            "has_twitter", "has_telegram", "has_website",
+            "min_dev_pct", "min_tx", "max_tx", "min_buys",
             "max_buys", "min_sells", "max_sells", "min_buy_ratio",
             "min_unique_buyers",
             "max_unique_buyers", "min_tracked_buyers", "max_dev_pct",
@@ -626,6 +630,24 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
     if preset.get("hide_risky"):
         if str(row.get("risk_level") or "").lower() in ("high", "critical"):
             return False, "flagged risky"
+    # SOCIALS, and `socials_at` is why they can be asked at all. NULL in
+    # `twitter` means two incompatible things on its own -- "this token
+    # has no X account" and "nobody has ever read this token" -- and a
+    # filter that cannot tell them apart would answer "has none" for the
+    # whole universe. The stamp settles it: unread is UNKNOWN and is
+    # rejected with that said, the same way an unknown `dev_sold` is.
+    for field, col, label in (("has_twitter", "twitter", "an X account"),
+                              ("has_telegram", "telegram", "a Telegram"),
+                              ("has_website", "website", "a website")):
+        want = preset.get(field)
+        if want is None:
+            continue
+        if not row.get("socials_at"):
+            return False, "its links have not been read yet"
+        got = bool((row.get(col) or "").strip())
+        if got is not bool(int(want)):
+            return False, (f"it has {label}" if got
+                           else f"it has no {label}")
     return True, "matched"
 
 
@@ -824,8 +846,35 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
             "age_sec": max(0, now - int(born)) if born else None,
             "dex": r.get("factory") or r.get("source"),
             "risk_level": r.get("risk_level"),
+            # `socials_at` travels with them and is not decoration: it is
+            # the only thing separating "has no Telegram" from "nobody
+            # has read this token", and `passes` refuses the second
+            # rather than answering it as the first.
+            "website": r.get("website"),
+            "twitter": r.get("twitter"),
+            "telegram": r.get("telegram"),
+            "socials_at": r.get("socials_at"),
         })
     return out
+
+
+def socials_coverage(rows: list[dict]) -> dict:
+    """How much of this universe the Socials tab can speak for.
+
+    A control whose reach is a tenth of the list and does not say so is
+    a control that lies by omission -- it answers "has none" for every
+    token nobody has read. The tab prints this instead.
+    """
+    rows = rows or []
+    read = [r for r in rows if r.get("socials_at")]
+    def _has(col):
+        return sum(1 for r in read if (r.get(col) or "").strip())
+    return {
+        "total": len(rows), "read": len(read),
+        "unread": len(rows) - len(read),
+        "twitter": _has("twitter"), "telegram": _has("telegram"),
+        "website": _has("website"),
+    }
 
 
 def _activity(rows: list[dict]) -> dict:
@@ -1186,6 +1235,7 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
     out: dict = {"considered": 0, "qualified": 0, "rejected": 0,
                  "why": {}, "rows": [], "filters": [n for n, _ in sets if n],
                  "floor_mc": MIN_MC_USD, "window_days": UNIVERSE_DAYS,
+                 "socials": socials_coverage(rows),
                  "unfiltered": unfiltered}
     for r in rows:
         out["considered"] += 1
@@ -1319,18 +1369,18 @@ CONTROL_TABS = (
         {"label": "Quote token",
          "why": "the launch feed names the pool, not what it trades against"},
     )},
-    {"key": "audit", "label": "Audit", "controls": (
-        {"kind": "toggle", "label": "Hide flagged risky", "bound": "hide_risky",
-         "why": "Drops tokens our own validator rated high or critical. A "
-                "token nobody validated is NOT dropped."},
-        {"kind": "tristate", "label": "Dev sold", "bound": "dev_sold",
-         "options": (("", "Any"), ("1", "Has sold"), ("0", "Still holding"))},
-        {"kind": "range", "label": "Dev holds", "unit": "pct",
-         "min": "min_dev_pct", "max": "max_dev_pct"},
-    ), "unavailable": (
-        {"label": "Known bot",
-         "why": "bot scoring is per WALLET here, and a launch has no wallet yet"},
-    )},
+    # "add audit on metrics". The Audit tab held three controls and the
+    # Metrics tab held nine, and nobody setting up a radar thinks of
+    # "market cap" and "has the dev dumped" as two different screens --
+    # both are conditions on the token in front of you. One tab, in the
+    # order the question gets asked: what is it worth, how does it
+    # trade, who is holding it, and is the dev still in.
+    #
+    # The Audit tab is GONE rather than kept as a duplicate. There is
+    # exactly one filter configuration, so the same bound on two tabs
+    # would be one value with two homes -- harmless to the data and
+    # confusing to read, which is how the per-tab preset model that was
+    # rejected got started.
     {"key": "metrics", "label": "Metrics", "controls": (
         # THE FLOOR IS STATED ON THE CONTROL. A box that silently
         # ignores what is typed into it is worse than one that is not
@@ -1371,7 +1421,16 @@ CONTROL_TABS = (
          "min": "min_holders", "max": "max_holders"},
         {"kind": "range", "label": "Wallets we track bought", "unit": "count",
          "min": "min_tracked_buyers", "max": None},
+        {"kind": "tristate", "label": "Dev sold", "bound": "dev_sold",
+         "options": (("", "Any"), ("1", "Has sold"), ("0", "Still holding"))},
+        {"kind": "range", "label": "Dev holds", "unit": "pct",
+         "min": "min_dev_pct", "max": "max_dev_pct"},
+        {"kind": "toggle", "label": "Hide flagged risky", "bound": "hide_risky",
+         "why": "Drops tokens our own validator rated high or critical. A "
+                "token nobody validated is NOT dropped."},
     ), "unavailable": (
+        {"label": "Known bot",
+         "why": "bot scoring is per WALLET here, and a launch has no wallet yet"},
         {"label": "Fresh-wallet buys",
          "why": "a buyer's age is read per wallet; the universe is a day of launches"},
         {"label": "Top-10 holders %",
@@ -1379,9 +1438,33 @@ CONTROL_TABS = (
         {"label": "Snipers %", "why": "needs the first blocks of trades per token"},
         {"label": "Bundles %", "why": "needs the first blocks of trades per token"},
     )},
-    {"key": "socials", "label": "Socials", "controls": (), "unavailable": (
-        {"label": "Has a social / X / Telegram / Website",
-         "why": "the price index carries these, the launch feed we sweep does not"},
+    # REPORTED: "no tick for x, telegram website, needs a redo". It was
+    # an empty tab with an apology on it, and the apology was half
+    # right: the launch feed really does not carry socials, but the
+    # PRICE index does and `audit/market` has been parsing them all
+    # along with nowhere to store them. Four columns later it has.
+    #
+    # What the apology got wrong is that "we cannot get this" and "we
+    # have not got this yet for most rows" are different sentences, and
+    # only the second one is true. So the controls exist, and the
+    # coverage travels with them (`socials_coverage`) so the tab can say
+    # how much of the universe it can actually speak for -- the honest
+    # version of a control whose reach is partial, rather than no
+    # control at all or one that pretends.
+    {"key": "socials", "label": "Socials",
+     "note": "Filled by market reads that already happened — a watch sweep "
+             "or “Read now”. A token nobody has read is UNKNOWN, not "
+             "“has none”, and asking for one of these excludes it.",
+     "controls": (
+        {"kind": "tristate", "label": "X / Twitter", "bound": "has_twitter",
+         "options": (("", "Any"), ("1", "Has one"), ("0", "Has none"))},
+        {"kind": "tristate", "label": "Telegram", "bound": "has_telegram",
+         "options": (("", "Any"), ("1", "Has one"), ("0", "Has none"))},
+        {"kind": "tristate", "label": "Website", "bound": "has_website",
+         "options": (("", "Any"), ("1", "Has one"), ("0", "Has none"))},
+    ), "unavailable": (
+        {"label": "Follower counts / account age",
+         "why": "needs X's API, which is not a free tier any more"},
     )},
 )
 
@@ -1425,11 +1508,28 @@ FILTER_GROUPS = (
     {"key": "dev", "label": "Dev", "bounds": (
         {"key": "dev_sold", "label": "Dev has sold", "unit": "tristate",
          "min": "dev_sold", "max": None},
-        {"key": "dev_pct", "label": "Dev holds (max %)", "unit": "pct",
-         "min": None, "max": "max_dev_pct"},
+        {"key": "dev_pct", "label": "Dev holds", "unit": "pct",
+         "min": "min_dev_pct", "max": "max_dev_pct"},
+        # On the screen since the Audit tab existed and missing from
+        # this list the whole time, which made "every bound the filter
+        # answers" false by one.
+        {"key": "hide_risky", "label": "Hide flagged risky",
+         "unit": "tristate", "min": "hide_risky", "max": None},
     )},
     {"key": "source", "label": "Source", "bounds": (
         {"key": "dex", "label": "Launchpad", "unit": "text",
          "min": "dex", "max": None},
+    )},
+    # Here because this list is "every bound the filter answers", and
+    # leaving the three socials off it after `passes` learned them
+    # would make the list wrong in the one way it exists to prevent --
+    # a preset that silently cannot carry a condition the screen sets.
+    {"key": "socials", "label": "Socials", "bounds": (
+        {"key": "has_twitter", "label": "Has an X account",
+         "unit": "tristate", "min": "has_twitter", "max": None},
+        {"key": "has_telegram", "label": "Has a Telegram",
+         "unit": "tristate", "min": "has_telegram", "max": None},
+        {"key": "has_website", "label": "Has a website",
+         "unit": "tristate", "min": "has_website", "max": None},
     )},
 )

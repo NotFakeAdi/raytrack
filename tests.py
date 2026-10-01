@@ -9744,7 +9744,8 @@ def test_the_radar_page_is_the_scanner_and_filters_are_a_modal_over_it():
     # claim the store cannot support.
     R.put_preset(name="Microcap Momentum", max_mc=500_000,       # metrics
                  min_liquidity=20_000,
-                 dev_sold=1, hide_risky=1,                        # audit
+                 dev_sold=1, hide_risky=1,                 # metrics, was audit
+                 has_twitter=1,                                    # socials
                  dex="pump")                                      # protocols
     saved = next(p for p in R.presets(enabled_only=False)
                  if p["name"] == "Microcap Momentum")
@@ -9759,8 +9760,14 @@ def test_the_radar_page_is_the_scanner_and_filters_are_a_modal_over_it():
     check("one preset carries more than one section at once",
           len(sections) >= 3, True)
     check("including the metrics", "metrics" in sections, True)
-    check("the audit settings", "audit" in sections, True)
+    check("the socials", "socials" in sections, True)
     check("and the protocol choice", "protocols" in sections, True)
+    # The audit bounds are no longer a section of their own -- they
+    # moved onto Metrics -- so what matters is that the preset still
+    # CARRIES them. A merge that quietly dropped them from the store
+    # would pass a tab-name check and lose the filter.
+    for bound in ("dev_sold", "hide_risky"):
+        check(f"and still carries {bound}", bound in kept, True)
 
     # THE CHAIN PICKS THE UNIVERSE, and the page shows what was judged.
     now = int(time.time())
@@ -9870,15 +9877,44 @@ def test_the_radar_controls_are_a_curated_few_not_every_bound():
     import inspect
 
     tabs = R.CONTROL_TABS
-    check("four tabs, as asked",
-          [t["label"] for t in tabs],
-          ["Protocols", "Audit", "Metrics", "Socials"])
+    # THREE tabs, not four. "add audit on metrics": the Audit tab's
+    # three controls moved onto Metrics and the tab went away rather
+    # than staying as a second home for the same three values. There is
+    # one filter configuration, so a bound on two tabs is one value
+    # rendered twice -- which is how the per-tab preset model that was
+    # rejected got its start.
+    check("three tabs, audit folded into metrics",
+          [t["label"] for t in tabs], ["Protocols", "Metrics", "Socials"])
+    check("and no tab of its own any more",
+          [t for t in tabs if t["key"] == "audit"], [])
+    metrics = next(t for t in tabs if t["key"] == "metrics")
+    for bound in ("dev_sold", "hide_risky"):
+        check(f"{bound} is reachable on Metrics",
+              any(c.get("bound") == bound for c in metrics["controls"]), True)
+    check("including how much the dev still holds",
+          any(c.get("max") == "max_dev_pct" for c in metrics["controls"]),
+          True)
 
     live = [c for t in tabs for c in t["controls"]]
-    # THE WHOLE POINT. A dozen controls, not the filter's full surface.
-    check("a curated few rather than every bound", len(live) <= 14, True)
+    # THE WHOLE POINT. A curated set, not the filter's full surface.
+    # Counted in FIELDS rather than controls, because a `range` is two
+    # boxes and a `tristate` is one -- comparing control count to bound
+    # count let three one-box controls read as three min/max pairs.
+    fields = {k for c in live for k in (c.get("bound"), c.get("min"),
+                                        c.get("max")) if k}
+    answers = {k for g in R.FILTER_GROUPS for b in g["bounds"]
+               for k in (b["min"], b["max"]) if k}
+    # COUNT THE BOXES SOMEBODY HAS TO TYPE A NUMBER INTO, which is what
+    # the complaint was about -- "do NOT make users configure 20-30
+    # numeric fields". A dropdown with three words in it is not one of
+    # those, so a tri-state must not spend from this budget.
+    typed = {k for c in live if c["kind"] == "range"
+             for k in (c.get("min"), c.get("max")) if k}
+    check("a curated few rather than every bound", len(typed) <= 16, True)
     check("and fewer than the scanner can answer",
-          len(live) < sum(len(g["bounds"]) for g in R.FILTER_GROUPS), True)
+          len(fields) < len(answers), True)
+    check("every control on the screen is a bound this list admits to",
+          sorted(fields - answers), [])
 
     # EVERY CONTROL NAMES A BOUND `passes` REALLY READS. This is the
     # drift trap the FILTER_GROUPS test already guards, one list further
@@ -9913,9 +9949,32 @@ def test_the_radar_controls_are_a_curated_few_not_every_bound():
         check(f"{u['label']!r} says why it is not there",
               bool(u.get("why")) and len(u["why"]) > 15, True)
     named = " ".join(u["label"].lower() for u in gaps)
-    for wanted in ("sniper", "bundle", "top-10", "social"):
+    for wanted in ("sniper", "bundle", "top-10"):
         check(f"{wanted} is accounted for rather than ignored",
               wanted in named, True)
+
+    # SOCIALS ARE NO LONGER ONE OF THE GAPS, and that is the fix, not a
+    # hole in this test. "no tick for x, telegram website, needs a
+    # redo": the tab really was an apology with nothing on it. The
+    # launch feed carries no socials, which is what the apology said,
+    # but DexScreener's pair row does and `audit/market` had been
+    # parsing them for years with nowhere to put them.
+    socials = next(t for t in tabs if t["key"] == "socials")
+    for bound in ("has_twitter", "has_telegram", "has_website"):
+        check(f"{bound} is a real control now",
+              any(c.get("bound") == bound for c in socials["controls"]), True)
+        check(f"and {bound} is a bound a preset carries",
+              f'"{bound}"' in inspect.getsource(R.update_preset), True)
+    # AND IT SAYS HOW FAR IT REACHES. The links come from market reads
+    # that happen for other reasons, so most of the universe is UNREAD
+    # rather than link-less -- a tri-state that answered "has none" for
+    # every unread token would be the "unknown is not zero" rule broken
+    # three times on one tab.
+    check("the tab says what it does not know", "UNKNOWN" in
+          (socials.get("note") or ""), True)
+    src_p = inspect.getsource(R.passes)
+    check("and passes refuses an unread token rather than failing it",
+          "socials_at" in src_p, True)
 
     # THE SCANNER RENDERS THE SERVER'S LIST, never its own copy.
     page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
@@ -9928,6 +9987,205 @@ def test_the_radar_controls_are_a_curated_few_not_every_bound():
     check("a preset is one dropdown over the whole configuration",
           'id="radar-preset"' in modal, True)
 
+
+def test_the_socials_tab_has_real_ticks_not_an_apology():
+    """Reported with a screenshot of the Socials tab: "no tick for x,
+    telegram website, needs a redo".
+
+    The tab held zero controls and one line of apology -- "the price
+    index carries these, the launch feed we sweep does not" -- which
+    was half true and therefore the wrong answer. The launch feed
+    really has no socials. DexScreener's pair row does, in `info`, and
+    `audit/market` has parsed `website`/`twitter`/`telegram` out of it
+    for years with nowhere to store them. So the gap was four columns
+    wide, not unbridgeable.
+
+    THE HARD PART IS NOT THE COLUMNS, IT IS `socials_at`. Without a
+    stamp, NULL in `twitter` means both "this token has no X account"
+    and "nobody has ever read this token", and a tri-state asking for
+    one would answer "has none" for the whole universe -- "unknown is
+    not zero" broken three times on one tab. The stamp is set only by
+    a read that returned, so NULL there is the only thing that means
+    unread, and `passes` rejects an unread token with that said.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    # `deploy_store` is NOT reloaded: `importlib.reload` swaps the
+    # module object, and another test found out the expensive way that
+    # a hook installed elsewhere then points at the old one.
+    from data import deploy_store as DS
+    from services import radar as R
+    importlib.reload(R)
+
+    now = int(time.time())
+    for sym in ("LINKED", "BARE", "UNREAD"):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", sym + "q" * 38, sym, now - 600, now - 600,
+             "pump", 400_000.0, 40_000.0, 1), write=True)
+
+    # THE WRITER PRODUCES WHAT THE TEST WOULD OTHERWISE SEED. A fixture
+    # that INSERTs its own socials row would pass while `set_socials`
+    # was broken, which is the trap `tests.md` names.
+    wrote = DS.set_socials("solana", "LINKED" + "q" * 38, {
+        "website": "https://x.example", "twitter": "https://x.com/a",
+        "telegram": "https://t.me/a"})
+    check("a market read stores the links", wrote, True)
+    # A read that found nothing still COUNTS AS A READ.
+    check("and a read that found none is still recorded",
+          DS.set_socials("solana", "BARE" + "q" * 38, {}), True)
+    # A FAILED LOOKUP IS NOT A FINDING. `None` is what `market_for`
+    # returns when it could not read at all, and stamping that would
+    # record a timeout as "this token has no socials".
+    check("a failed lookup stamps nothing",
+          DS.set_socials("solana", "UNREAD" + "q" * 38, None), False)
+    check("and nothing is invented for a token not on the table",
+          DS.set_socials("solana", "GHOST" + "q" * 38, {"twitter": "u"}),
+          False)
+
+    rows = {r["symbol"]: r for r in R.from_deployments(chain="solana")}
+    check("the universe carries the links", bool(rows["LINKED"]["twitter"]),
+          True)
+    check("and carries the stamp that dates them",
+          bool(rows["LINKED"]["socials_at"]), True)
+    check("an unread token has no stamp", rows["UNREAD"]["socials_at"], None)
+
+    want_x = {"has_twitter": 1}
+    check("a token with an X account matches",
+          R.passes(want_x, rows["LINKED"])[0], True)
+    check("one read and found bare does not",
+          R.passes(want_x, rows["BARE"])[0], False)
+    # THE WHOLE POINT. Not False-because-absent, False-because-unknown,
+    # and the reason says which.
+    ok, why = R.passes(want_x, rows["UNREAD"])
+    check("and an unread token is refused as unknown", ok, False)
+    check("saying so rather than claiming it has none",
+          "not been read" in why, True)
+    check("which is a different sentence from the bare one",
+          R.passes(want_x, rows["BARE"])[1] != why, True)
+
+    # "Has none" must not quietly scoop up everything unread either.
+    none_x = {"has_twitter": 0}
+    check("asking for none finds the bare one", R.passes(none_x, rows["BARE"])[0], True)
+    check("and still not the unread one",
+          R.passes(none_x, rows["UNREAD"])[0], False)
+
+    cov = R.socials_coverage(list(rows.values()))
+    check("coverage counts what was read", cov["read"], 2)
+    check("and what was not", cov["unread"], 1)
+    check("and how many of the read ones have an X account",
+          cov["twitter"], 1)
+    check("the scan hands the coverage to the page",
+          "socials" in R.evaluate_universe(chain="solana"), True)
+
+    # ASSERT THE CALL, NOT JUST THE HELPER. `set_socials` passing its
+    # own test while nothing invoked it is the four-release failure
+    # `CLAUDE.md` describes; these are the two reads that already
+    # happen and are the only things that can fill the columns.
+    import inspect
+    from services import token_read as TR
+    from data import record as REC
+    check("the manual read fills them",
+          "set_socials" in inspect.getsource(TR), True)
+    check("and so does every scan", "set_socials" in inspect.getsource(REC),
+          True)
+
+    # AND THE PAGE SAYS HOW FAR IT REACHES.
+    modal = open("dashboard/web/src/components/RadarFilters.tsx",
+                 encoding="utf-8").read()
+    check("the modal renders the coverage", "socials.read" in modal, True)
+    check("and the tab's own caveat", "active.note" in modal, True)
+
+def test_the_token_wallet_views_say_what_they_hold():
+    """Reported with six screenshots of the WALLET INTELLIGENCE tabs:
+    "all these buttons have either incorrect data or a lot of empty
+    spaces, It's like so vague."
+
+    Twelve buttons, and the complaint was two different bugs wearing
+    one sentence.
+
+    INCORRECT: "Smart money" filters on `labels` and nothing else.
+    `registry.observe` writes `wallet_observations.labels` and the
+    column has existed since the table did -- but `wallets_for_token`
+    GROUPs BY wallet and never selected it, so every row reached the
+    browser with the field undefined. The view matched zero wallets on
+    every token, forever, and said "No wallet here matches Smart
+    money" -- a confident claim about data it was never sent.
+
+    VAGUE: "Top signal", "Top discovery", "Top holders" and "Biggest
+    buyers" only SORT. A sort by a column that is null on every row is
+    not a ranking; it hands back the default order under a name that
+    promises an order it cannot justify. Screenshot: DISCOVERY and
+    BOUGHT entirely dashes, under a button labelled "Biggest buyers".
+
+    So each view declares what it needs, the panel counts it, and the
+    button carries the count -- `services.md`, a checkbox that cannot
+    fire must not exist.
+    """
+    import time
+    from data import registry as REG
+    from services import wallet_intel as WI
+    # `_fresh_store`, not a hand-rolled DATA_DIR reload. Reloading
+    # `services.wallet_intel` here replaced the module object that
+    # `commands.py` installed as `audit.command`'s stored-record
+    # reader, so a test four thousand lines later found no reader and
+    # failed -- in the full run only, passing on its own.
+    _fresh_store()
+
+    chain, token = "solana", "T" + "k" * 43
+    now = int(time.time())
+    # THE WRITER PRODUCES IT. Seeding the observation row by hand would
+    # pass while `observe` dropped labels on the floor.
+    REG.observe(chain, "W" + "a" * 43, source="WATCH_ALERT", token=token,
+                alert_type="whale_buy", labels=["smart_money", "whale"],
+                signal_score=12.0, buy_usd=5000.0, observed_at=now - 60)
+    REG.observe(chain, "W" + "b" * 43, source="WATCH_ALERT", token=token,
+                alert_type="dormant_wake", labels=["dormant"],
+                signal_score=9.0, observed_at=now - 30)
+
+    rows = WI.token_wallets(chain, token)
+    check("the token's wallets come back", len(rows), 2)
+    by = {r["wallet"]: r for r in rows}
+    # THE BUG, in one assertion: the field the view filters on.
+    check("the labels reach the page at all",
+          by["W" + "a" * 43]["labels"], ["smart_money", "whale"])
+    check("and a wallet with none gets an empty list, not a missing key",
+          by["W" + "b" * 43]["labels"], ["dormant"])
+    check("every row carries the key",
+          all("labels" in r for r in rows), True)
+
+    # THE UNION ACROSS SIGHTINGS, not whichever row the GROUP BY picked.
+    REG.observe(chain, "W" + "b" * 43, source="WATCH_ALERT", token=token,
+                alert_type="fresh_buy", labels=["fresh"], observed_at=now - 10)
+    again = {r["wallet"]: r for r in WI.token_wallets(chain, token)}
+    check("a wallet seen twice keeps both label sets",
+          again["W" + "b" * 43]["labels"], ["dormant", "fresh"])
+
+    # AND THE PAGE DECIDES WHAT A BUTTON CAN SHOW BEFORE IT IS PRESSED.
+    page = open("dashboard/web/src/components/TokenWallets.tsx",
+                encoding="utf-8").read()
+    check("smart money looks at how it was found too",
+          't.includes("smart")' in page, True)
+    check("the views declare what they rank by", "needsLabel" in page, True)
+    check("the panel counts each view", "const counts" in page, True)
+    check("a view that cannot fire is disabled", "disabled={off}" in page, True)
+    # NOT HIDDEN. Somebody hunting for "Smart money" has to be able to
+    # see that it found nobody, which a missing button does not say.
+    check("but still rendered", "off = !!c.why" in page, True)
+    check("and an empty ranking says it is a gap, not a finding",
+          "gap in what we measured" in page, True)
 
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold

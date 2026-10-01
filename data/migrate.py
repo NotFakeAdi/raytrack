@@ -336,6 +336,17 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("token_performance_snapshots", "ADD COLUMN measure TEXT_"),
     ("radar_presets", "ADD COLUMN min_dev_pct REAL_"),
     ("radar_presets", "ADD COLUMN hide_risky BOOL_"),
+    # The Socials tab had no controls and one apology. These are what it
+    # takes to give it three. `socials_at` is the one that matters: it is
+    # how a reader tells "no X account" from "never read", which NULL in
+    # the three URL columns cannot do on its own.
+    ("deployments", "ADD COLUMN website TEXT_"),
+    ("deployments", "ADD COLUMN twitter TEXT_"),
+    ("deployments", "ADD COLUMN telegram TEXT_"),
+    ("deployments", "ADD COLUMN socials_at INT_"),
+    ("radar_presets", "ADD COLUMN has_twitter BOOL_"),
+    ("radar_presets", "ADD COLUMN has_telegram BOOL_"),
+    ("radar_presets", "ADD COLUMN has_website BOOL_"),
 ]
 
 

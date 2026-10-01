@@ -51,17 +51,43 @@ type ViewKey =
   | "profit_takers" | "accumulation" | "smart_money" | "fresh" | "whale"
   | "dormant" | "top_holders";
 
+// TWELVE BUTTONS, AND FIVE OF THEM USED TO LEAD NOWHERE IN SILENCE.
+// Reported with six screenshots: "all these buttons have either
+// incorrect data or a lot of empty spaces, It's like so vague."
+//
+// Both halves were true and they had different causes. "Smart money"
+// was INCORRECT -- it filters on `labels`, which the server wrote and
+// never sent, so it matched nothing on every token ever. The rest were
+// VAGUE: a view that sorts by a column no wallet here has a value for
+// is not a ranking, it is "All" wearing a different name and claiming
+// an order it cannot justify.
+//
+// So every view now declares what it NEEDS (`needs`), the panel counts
+// how many rows can satisfy it, and the button carries that count. A
+// view with nothing to show is DISABLED with the reason on it --
+// `services.md`: a checkbox that cannot fire must not exist, and the
+// precedent for wanting one anyway is to print the limit rather than
+// ship a dead control.
 const VIEWS: { key: ViewKey; label: string; note: string;
+               // What the view ranks by, when it ranks. A view whose
+               // key is null on every row is turned off rather than
+               // silently handing back the default order.
+               needs?: (r: Row) => boolean;
+               needsLabel?: string;
                filter?: (r: Row) => boolean;
                sort?: (a: Row, b: Row) => number }[] = [
   { key: "all", label: "All", note: "Every wallet this token taught us about." },
   { key: "top_signal", label: "Top signal", note: "Highest signal we ever gave it here.",
+    needs: (r) => r.best_signal != null, needsLabel: "a signal score",
     sort: (a, b) => (b.best_signal ?? -1) - (a.best_signal ?? -1) },
   { key: "top_quality", label: "Top discovery", note: "Wallets most valuable to us overall, seen here.",
+    needs: (r) => r.discovery_value != null, needsLabel: "a discovery score",
     sort: (a, b) => (b.discovery_value ?? -1) - (a.discovery_value ?? -1) },
   { key: "top_holders", label: "Top holders", note: "By wallet worth at the time we saw them.",
+    needs: (r) => r.worth_usd != null, needsLabel: "a recorded worth",
     sort: (a, b) => (b.worth_usd ?? -1) - (a.worth_usd ?? -1) },
   { key: "biggest_buyers", label: "Biggest buyers", note: "By what we watched them spend here.",
+    needs: (r) => r.bought_usd != null, needsLabel: "a priced buy",
     sort: (a, b) => (b.bought_usd ?? -1) - (a.bought_usd ?? -1) },
   { key: "biggest_sellers", label: "Biggest sellers", note: "By recorded sells on this token.",
     filter: (r) => (r.position?.sells ?? 0) > 0,
@@ -73,8 +99,13 @@ const VIEWS: { key: ViewKey; label: string; note: string;
     filter: (r) => (r.position?.buys ?? 0) > 1,
     sort: (a, b) => ((b.position?.buys ?? 0) - (b.position?.sells ?? 0))
                   - ((a.position?.buys ?? 0) - (a.position?.sells ?? 0)) },
+  // `alert_types` as well as `labels`, which the other three
+  // label-views always had and this one did not -- so even once the
+  // server started sending labels it would still have missed a wallet
+  // found by a smart-money alert that carried no label of its own.
   { key: "smart_money", label: "Smart money", note: "Labelled smart money when we saw them.",
-    filter: (r) => (r.labels ?? []).some((l) => l.includes("smart")) },
+    filter: (r) => (r.labels ?? []).some((l) => l.includes("smart"))
+      || (r.alert_types ?? []).some((t) => t.includes("smart")) },
   { key: "fresh", label: "Fresh", note: "New wallets at the time of the alert.",
     filter: (r) => (r.labels ?? []).some((l) => l.includes("fresh"))
       || (r.alert_types ?? []).some((t) => t.includes("fresh")) },
@@ -100,6 +131,29 @@ export function TokenWallets({ chain, token }: { chain: string; token: string })
     const kept = spec.filter ? all.filter(spec.filter) : [...all];
     return spec.sort ? kept.sort(spec.sort) : kept;
   }, [live.data, spec]);
+
+  // WHAT EACH BUTTON WOULD ACTUALLY SHOW, counted before it is pressed.
+  // `n` is how many rows match; `why` is set when the view cannot say
+  // anything here, and the two reasons are deliberately different
+  // sentences -- "no wallet is labelled this" is a finding, "nothing
+  // here has a discovery score" is a gap in what we measured, and a
+  // button that renders them the same way is the vagueness reported.
+  const counts = useMemo(() => {
+    const all = live.data?.rows ?? [];
+    const out: Record<string, { n: number; why: string | null }> = {};
+    for (const v of VIEWS) {
+      const kept = v.filter ? all.filter(v.filter) : all;
+      const usable = v.needs ? kept.filter(v.needs) : kept;
+      out[v.key] = {
+        n: v.needs ? usable.length : kept.length,
+        why: !all.length ? null
+          : v.needs && usable.length === 0
+            ? `no wallet here has ${v.needsLabel}`
+            : kept.length === 0 ? "no wallet here matches it" : null,
+      };
+    }
+    return out;
+  }, [live.data]);
 
   const allColumns: Column<Row>[] = [
     {
@@ -229,16 +283,27 @@ export function TokenWallets({ chain, token }: { chain: string; token: string })
                            run={(f) => exportToken(chain, token, f)} />}
     >
       <div className="filters wrap">
-        {VIEWS.map((v) => (
-          <button
-            key={v.key}
-            className={view === v.key ? "active tiny" : "tiny"}
-            title={v.note}
-            onClick={() => setView(v.key)}
-          >
-            {v.label}
-          </button>
-        ))}
+        {VIEWS.map((v) => {
+          const c = counts[v.key] ?? { n: 0, why: null };
+          // Disabled, not hidden. Somebody looking for "Smart money"
+          // needs to find out it found nobody here, not to wonder
+          // where the button went.
+          const off = !!c.why && v.key !== view;
+          return (
+            <button
+              key={v.key}
+              disabled={off}
+              className={view === v.key ? "active tiny" : "tiny"}
+              title={c.why ? `${v.note} — ${c.why}` : v.note}
+              onClick={() => setView(v.key)}
+            >
+              {v.label}
+              {live.data?.rows?.length ? (
+                <span className="muted"> {c.why ? "0" : c.n}</span>
+              ) : null}
+            </button>
+          );
+        })}
       </div>
       <div className="filters compact">
         <p className="muted small" style={{ margin: 0, flex: "1 1 auto" }}>
@@ -265,9 +330,14 @@ export function TokenWallets({ chain, token }: { chain: string; token: string })
             />
           ) : (
             <p className="empty">
-              No wallet here matches “{spec.label}”. That is a statement about
-              this view, not about the token — “All” shows{" "}
-              {live.data?.rows?.length ?? 0}.
+              {counts[spec.key]?.why === `no wallet here has ${spec.needsLabel}`
+                ? <>This view ranks by <b>{spec.needsLabel}</b>, and no wallet
+                    on this token has one — so there is no order to show. That
+                    is a gap in what we measured, not a finding about these
+                    wallets.</>
+                : <>No wallet here matches “{spec.label}”. That is a statement
+                    about this view, not about the token.</>}
+              {" "}“All” shows {live.data?.rows?.length ?? 0}.
             </p>
           )
         }

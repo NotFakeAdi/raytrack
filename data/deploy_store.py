@@ -167,6 +167,49 @@ def _status_of(stage: int | None, excluded=None) -> str:
 _KEEP_EARLIEST = ("first_mint_tx", "first_mint_block", "first_mint_at")
 
 
+@safe(False)
+def set_socials(chain: str, token: str, market: dict | None) -> bool:
+    """Record a token's links from a market read that SUCCEEDED.
+
+    Call this only with the result of a read that returned -- never with
+    `None` for a lookup that failed. The whole value of `socials_at` is
+    that it means "looked, on this date"; stamping it after a timeout
+    would record a failure as the finding that this token has no X
+    account, which is the one mistake this column exists to prevent.
+
+    The three URLs are written AS FOUND, including to NULL. That is not
+    the usual COALESCE-keep used everywhere else in this module, and
+    the difference is deliberate: a project that deleted its Telegram
+    should stop showing one, and because the stamp proves the read
+    happened, a NULL written here is evidence rather than absence.
+
+    Returns False for a row that is not on `deployments` -- nothing is
+    inserted. A token the radar has never seen gains nothing from a
+    half-built row, and `record_deployment` is the only writer allowed
+    to create one.
+    """
+    if not isinstance(market, dict):
+        return False
+    chain = (chain or "").strip().lower()
+    token = norm_address(chain, (token or "").strip())
+    if not chain or not token:
+        return False
+    row = engine.one(
+        "SELECT id FROM deployments WHERE chain=? AND token=?", (chain, token))
+    if not row:
+        return False
+    def _url(v):
+        v = (v or "").strip() if isinstance(v, str) else None
+        return v[:300] if v else None
+    engine.execute(
+        "UPDATE deployments SET website=?, twitter=?, telegram=?, "
+        "socials_at=? WHERE id=?",
+        (_url(market.get("website")), _url(market.get("twitter")),
+         _url(market.get("telegram")), int(time.time()), int(row["id"])),
+        write=True)
+    return True
+
+
 @safe(None)
 def record_deployment(event: dict, resolution: dict | None = None,
                       *, excluded: tuple[str, str] | None = None,

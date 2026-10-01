@@ -1176,6 +1176,24 @@ CREATE TABLE IF NOT EXISTS deployments (
   -- feed did not carry it, which `passes` treats as unknown.
   vol24h_usd    REAL_,
   change24h_pct REAL_,
+  -- NOT free, unlike the four above. The launch feed we sweep
+  -- (GeckoTerminal's new_pools) carries no socials at all; DexScreener's
+  -- pair row does, in `info`, and `audit/market` has parsed them for
+  -- years without anywhere to put them. So these are filled only by a
+  -- market read that actually happened -- a watch sweep or somebody
+  -- pressing "Read now" -- and are NULL on every row nobody has read.
+  --
+  -- `socials_at` IS THE POINT OF THIS GROUP. Without it, NULL in
+  -- `twitter` means both "this token has no X account" and "nobody has
+  -- ever looked", and a filter cannot tell those apart -- the "unknown
+  -- is not zero" rule, with a column per axis to get wrong. It holds
+  -- the time of the last SUCCESSFUL read, so NULL here is the only
+  -- thing that means unchecked, and a read that found nothing stamps
+  -- it while leaving the three URLs NULL.
+  website       TEXT_,
+  twitter       TEXT_,
+  telegram      TEXT_,
+  socials_at    INT_,
   stage         INT_ NOT NULL DEFAULT 1,
   excluded      TEXT_,
   exclude_detail TEXT_,
@@ -2845,6 +2863,16 @@ CREATE TABLE IF NOT EXISTS radar_presets (
   -- ones the validator flagged". `deployments.risk_level` is ours and
   -- already on the row the radar reads, so this costs no call.
   hide_risky    BOOL_,
+  -- Tri-state, same as the two above: NULL do not care, 1 must have
+  -- one, 0 must not. They read `deployments.twitter` and friends,
+  -- which are filled only by a market read that happened -- so a token
+  -- nobody has read is UNKNOWN on all three, not absent. `passes`
+  -- refuses an unknown for a `1` and the page prints the coverage
+  -- beside the controls, because a filter whose reach is a tenth of
+  -- the universe and does not say so is a filter that lies by omission.
+  has_twitter   BOOL_,
+  has_telegram  BOOL_,
+  has_website   BOOL_,
   -- Has the DEPLOYER sold this token? Tri-state and nullable, which is
   -- the whole point: NULL is "do not care", 0 is "only tokens the dev
   -- is still holding", 1 is "only tokens the dev has dumped". A

@@ -24,7 +24,7 @@
 import { useState } from "react";
 import { api } from "../lib/api";
 import {
-  RadarFilters, condOf, bodyOf, type Cond, type Tab,
+  RadarFilters, condOf, bodyOf, type Cond, type Socials, type Tab,
 } from "../components/RadarFilters";
 import { useUrlState } from "../lib/urlstate";
 import { useLive } from "../lib/refresh";
@@ -68,6 +68,7 @@ interface Scan {
             lo: number | null; hi: number | null }[];
   floor_mc: number;
   window_days: number;
+  socials: Socials | null;
   presets: Preset[];
   chains: ChainRow[];
   bounds: Record<string, number | string>;
@@ -275,7 +276,7 @@ export default function Radar() {
 
       <RadarFilters
         open={open} tabs={tabs} presets={presets} initial={current}
-        busy={busy}
+        busy={busy} socials={d?.socials ?? null}
         onClose={() => setOpen(false)}
         onApply={async (c) => {
           const id = d?.active?.id;
@@ -286,7 +287,7 @@ export default function Radar() {
 
       {(d?.watching?.rows?.length ?? 0) > 0 && (
         <Panel title={`WATCHING · ${num(d!.watching.total)}`}
-               note="Every token being watched right now, from the watchlist and from the radar's own escalations. A watch outlives the 48-hour window below, so these are not a subset of the list.">
+               note="Every token being watched right now, from the watchlist and from the radar's own escalations. A watch outlives the window below, so these are not a subset of the list.">
           <Table
             head={["Token", "Why", "Where from", "Started"]}
             rows={d!.watching.rows.map((w) => [

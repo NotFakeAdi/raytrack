@@ -1831,6 +1831,15 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
                               rgba(61, 123, 255, 0.12)); }
 .ctl-why { flex: 0 0 auto; }
 
+/* A tab's own caveat, above its controls. Socials needs one because the
+ * three ticks there only know about tokens somebody has read. */
+.ctl-note {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--line);
+  line-height: 1.5;
+}
+
 .ctl-tabs { margin: 2px 0 14px; }
 /* PACKED, not a column. Each control is one short row and they flow
  * across the panel, so a wide screen shows the whole tab at once. */

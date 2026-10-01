@@ -34,6 +34,11 @@ export interface Control {
 }
 export interface Tab {
   key: string; label: string;
+  // What the whole tab can and cannot speak for, when that is not the
+  // same for every control on it. Socials is the case it exists for:
+  // the controls work, and they only know about tokens somebody has
+  // read -- which the tab says rather than leaving the list to imply.
+  note?: string;
   controls: Control[];
   unavailable: { label: string; why: string }[];
 }
@@ -88,12 +93,19 @@ const same = (a: Cond, b: Cond) => {
   return true;
 };
 
+export interface Socials {
+  total: number; read: number; unread: number;
+  twitter: number; telegram: number; website: number;
+}
+
 export function RadarFilters({
   tabs, presets, initial, open, onClose, onApply, onSavePreset, busy,
+  socials,
 }: {
   tabs: Tab[];
   presets: PresetRow[];
   initial: Cond;
+  socials?: Socials | null;
   open: boolean;
   onClose: () => void;
   onApply: (c: Cond) => void;
@@ -101,6 +113,21 @@ export function RadarFilters({
   busy?: boolean;
 }) {
   const [tab, setTab] = useState(tabs[0]?.key ?? "metrics");
+  // HOW FAR THESE THREE CONTROLS REACH, on the tab that owns them. The
+  // links come from market reads that happen for other reasons, so most
+  // of the universe is UNREAD rather than link-less -- and asking for
+  // "has an X account" excludes every one of those. A number here is
+  // the difference between a filter that looks broken and one that is
+  // telling you what it does not know.
+  const coverage = tab === "socials" && socials && socials.total > 0 ? (
+    <p className="ctl-note muted small">
+      Links read for <b>{socials.read}</b> of {socials.total} tokens in
+      view{socials.unread > 0 && <> — the other {socials.unread} are{" "}
+      <b>unknown</b>, and asking for one of these leaves them out</>}.
+      {socials.read > 0 && <> Of those read: {socials.twitter} with X,{" "}
+      {socials.telegram} with Telegram, {socials.website} with a site.</>}
+    </p>
+  ) : null;
   // ONE configuration. Not one per tab, not one per preset.
   const [cond, setCond] = useState<Cond>(initial);
   const [from, setFrom] = useState<string | null>(null);
@@ -336,9 +363,13 @@ export function RadarFilters({
         </div>
 
         <div className="modal-body">
+          {active.note && (
+            <p className="ctl-note muted small">{active.note}</p>
+          )}
           <div className="ctl-panel">
             {active.controls.map(render)}
           </div>
+          {coverage}
           {active.unavailable.length > 0 && (
             <div className="ctl-gap">
               <span className="muted small">Not collected yet:</span>

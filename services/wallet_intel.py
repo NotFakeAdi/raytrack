@@ -881,8 +881,31 @@ def token_wallets(chain: str, token: str, limit: int = 500,
         if label:
             found.setdefault(x["wallet"], []).append(label)
 
+    # THE LABELS, WHICH NOTHING READ BACK FOR THE WHOLE LIFE OF THIS
+    # PAGE. `observe()` writes `wallet_observations.labels` and the
+    # column has been there since the table was; `wallets_for_token`
+    # groups by wallet and never selected it, so every row reached the
+    # browser with `labels` undefined. The "Smart money" view filters on
+    # exactly that field and nothing else, so it matched zero wallets on
+    # every token forever -- reported as "all these buttons have either
+    # incorrect data or a lot of empty spaces".
+    #
+    # A separate query because `labels` is JSON per observation and the
+    # listing is grouped: a wallet seen twice has two label sets, and
+    # the answer is their UNION, not whichever row the group picked.
+    labels: dict = {}
+    for x in engine.query(
+            f"SELECT wallet, labels FROM wallet_observations "
+            f"WHERE chain=? AND token=? AND wallet IN ({marks}) "
+            f"AND labels IS NOT NULL",
+            (chain, norm_address(chain, token), *addrs)) or []:
+        for lb in (engine.decode(x.get("labels")) or []):
+            if lb:
+                labels.setdefault(x["wallet"], set()).add(str(lb))
+
     for r in rows:
         r["alert_types"] = sorted(set(found.get(r["wallet"]) or []))
+        r["labels"] = sorted(labels.get(r["wallet"]) or [])
         # A NULL from the registry must not overwrite a figure the
         # observations already carry. `wallets.worth_usd` is often unset --
         # nothing writes it unless an enrichment ran -- and a blind update

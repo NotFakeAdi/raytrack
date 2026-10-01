@@ -16,6 +16,39 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.280",
+        "headline": "Socials are real ticks, and every wallet view says what it holds",
+        "added": [
+            "<b>X, Telegram and Website are filters now.</b> The tab was "
+            "empty with an apology on it, and the apology was half "
+            "right: the launch feed carries no socials, but the price "
+            "index does and the bot has been reading them for years "
+            "with nowhere to put them. A token nobody has read is "
+            "<b>unknown</b>, not “has none”, and the tab prints how "
+            "many of the tokens in view it can actually speak for.",
+        ],
+        "changed": [
+            "<b>Audit moved onto Metrics.</b> Four tabs became three. "
+            "Nobody setting up a radar thinks of “market cap” and “has "
+            "the dev dumped” as two different screens.",
+        ],
+        "fixed": [
+            "<b>“Smart money” matched nobody, on every token, ever.</b> "
+            "It filters on a wallet's labels; the labels were written "
+            "to the record and never read back out of it, so the view "
+            "answered “no wallet here matches” about data it had not "
+            "been sent.",
+            "<b>A view that cannot rank now says so instead of "
+            "pretending.</b> “Top discovery” and “Biggest buyers” only "
+            "sort, and sorting by a column that is empty for every "
+            "wallet is not a ranking — it was handing back the "
+            "ordinary list under a name promising an order. Each "
+            "button carries how many wallets it would show, and one "
+            "with nothing behind it is switched off with the reason on "
+            "it rather than leading somewhere blank.",
+        ],
+    },
+    {
         "version": "2026.09.25.279",
         "headline": "The floor is visible, and the bands are buttons",
         "fixed": [

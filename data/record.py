@@ -371,6 +371,12 @@ def scan(result: dict, *, telegram_id=None, chat_id=None, duration_ms=None,
                                 liquidity_usd=market.get("liquidityUsd"),
                                 volume24h=market.get("volume24h"),
                                 source="scan")
+        # The same read carries the project's links, and every scan is a
+        # read that already happened. Outside the `priceUsd or marketCap`
+        # guard above on purpose: a pair can answer with its socials and
+        # no usable price, and that still proves the links were checked.
+        from data import deploy_store as _ds
+        _ds.set_socials(chain, token, market)
 
         # The notable holders, into the permanent record.
         #

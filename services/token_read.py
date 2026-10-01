@@ -222,6 +222,18 @@ async def read_now(chain: str, token: str, *, client=None,
                         liquidity_usd=m.get("liquidityUsd"),
                         volume24h=m.get("volume24h"),
                         source=m.get("source") or "market index")
+    # FREE, AND IT ARRIVED IN THIS RESPONSE. DexScreener's pair row
+    # carries the project's links in `info` and `audit/market` has parsed
+    # them for years with nowhere to put them -- so the radar's Socials
+    # tab held three controls it could not offer. This is the only place
+    # they can come from: the launch feed the radar sweeps has no socials
+    # at all, and a read PER TOKEN to collect them is the spray this
+    # product is built to avoid. So they are filled by the reads that
+    # were going to happen anyway, and the tab prints its own coverage
+    # rather than implying it covers everything.
+    from data import deploy_store as _ds
+    _ds.set_socials(chain, addr, m)
+
     try:
         from data import engine as _engine
         newest = _engine.scalar(

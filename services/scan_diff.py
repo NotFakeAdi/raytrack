@@ -97,11 +97,23 @@ def _holders(result: dict) -> list[dict]:
         out.append({
             "owner": owner,
             "usd": h.get("usd") if h.get("usd") is not None else h.get("valueUsd"),
-            "pct": h.get("pctCirculating"),
+            # IDEMPOTENT, AND IT HAD TO BE. `capture()` normalises a
+            # scan's holders through here and STORES the result; then
+            # `scan_detail` feeds those stored rows back through
+            # `compare()`, which normalises them again -- and the
+            # second pass looked for `pctCirculating` and `worthUsd`,
+            # which a normalised row does not have. So `pct` and
+            # `worth` came back None for every stored holder, and the
+            # "Worth up" change could never fire on a scan diff.
+            #
+            # Each now falls back to its OWN output key, so normalising
+            # twice is the same as normalising once.
+            "pct": h.get("pctCirculating") if h.get("pctCirculating") is not None
+                   else h.get("pct"),
             "notable": bool(h.get("notable")),
             "labels": sorted(h.get("labels") or []),
-            "worth": h.get("worthUsd") if h.get("worthUsd") is not None
-                     else h.get("usdTotal"),
+            "worth": next((v for v in (h.get("worthUsd"), h.get("usdTotal"),
+                                       h.get("worth")) if v is not None), None),
             "scores": {k: v for k, v in (h.get("scores") or {}).items()
                        if isinstance(v, (int, float))} or None,
             "trades": h.get("tradeCount") if h.get("tradeCount") is not None

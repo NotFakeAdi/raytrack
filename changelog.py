@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.288",
+        "headline": "Numbers that disagreed with each other on the same screen",
+        "fixed": [
+            "<b>The Command Centre could say HEALTHY while the status "
+            "bar said DEGRADED</b>, a few pixels apart and from the "
+            "same counters — the header was judging on five "
+            "inputs and the status bar on seven, and the two missing "
+            "ones are what decide whether market data is in trouble. "
+            "One assembly, read by both.",
+            "<b>A scan comparison could never report “worth "
+            "up”.</b> Holder rows are tidied once when stored and "
+            "tidied again when compared, and the second pass looked "
+            "for the untidied field names — so every stored "
+            "holder’s worth and share came back empty.",
+            "<b>A count that could not be read printed as zero</b> on "
+            "every pattern status tile, which is a confident claim "
+            "about a store that did not answer.",
+            "<b>Two figures on a user’s page were page sizes.</b> "
+            "“Scans” and “Watches started” counted the "
+            "rows on screen, both capped at 40 — so a heavy user "
+            "read exactly 40 and 40 forever, over a period that did "
+            "not match the rest of the page either.",
+            "<b>A token read with liquidity but no market cap was "
+            "called LIVE</b> on a page whose headline number is the "
+            "market cap. Freshness comes from the one place that "
+            "weighs what a reading actually carried.",
+        ],
+    },
+    {
         "version": "2026.09.25.287",
         "headline": "Six controls that could not change the answer",
         "fixed": [

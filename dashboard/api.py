@@ -185,6 +185,44 @@ def _cached(key, seconds: float, build):
     return value
 
 
+def _pipeline_state(worker_state, providers=None) -> dict:
+    """The inputs `coverage.pipelines` judges. ONE assembly, two routes.
+
+    /health built it with seven keys and the Command Centre with five,
+    and the two missing ones are not decoration: `coverage.pipelines`
+    opens with `api = state.get("api") or {}` and decides the
+    Market-data row from DexScreener's failure rate, so with no `api`
+    key that row is ALWAYS healthy. The Command Centre could therefore
+    print HEALTHY while the status bar on the same screen said
+    DEGRADED, from the same counters, a few pixels apart.
+
+    Anything that can be read is read; a part that fails is simply
+    absent, which `coverage.pipelines` already treats as unknown
+    rather than as healthy.
+    """
+    from audit import evm, market
+    from data import store as datastore
+    state: dict = {}
+    for key, read in (
+            ("store", datastore.health),
+            ("market", market.health),
+            ("explorers", evm.explorer_health),
+            ("market_cooldown", market.dex_health)):
+        try:
+            state[key] = read()
+        except Exception:                                    # noqa: BLE001
+            pass
+    state["deployintel"] = worker_state
+    if providers is not None:
+        state["api"] = providers
+    try:
+        from intel import deployer as _deployer
+        state["rpc_cooldown"] = _deployer.rpc_health()
+    except Exception:                                        # noqa: BLE001
+        pass
+    return state
+
+
 @router.get("/command")
 def command_centre(hours: int = Query(24, ge=1, le=720),
                    authorization: str | None = Header(default=None)):
@@ -277,6 +315,11 @@ def _command_centre(hours: int):
         out["activity"] = (query_service.live_activity(limit=12) or {}).get("events") or []
     except Exception:                                        # noqa: BLE001
         out["activity"] = None
+    # Bound BEFORE the try. It is read again below, and a name defined
+    # only inside a `try` is a NameError in the handler that follows --
+    # which is the exact failure the comment under the next block was
+    # written about.
+    srcs: dict = {}
     try:
         from data import usage as _usage
         srcs = (_usage.summary(hours=1) or {}).get("sources") or {}
@@ -288,12 +331,11 @@ def _command_centre(hours: int):
     except Exception:                                        # noqa: BLE001
         out["providers"] = None
     try:
-        pipelines = coverage.pipelines({
-            "store": datastore.health(), "market": market.health(),
-            "explorers": evm.explorer_health(),
-            "market_cooldown": market.dex_health(),
-            "deployintel": worker_state,
-        })
+        # THE SAME STATE /health BUILDS. `srcs` is the provider usage
+        # this route already computed for its own widget, so the key
+        # that was missing costs nothing to supply.
+        pipelines = coverage.pipelines(
+            _pipeline_state(worker_state, providers=srcs or None))
     except Exception as e:                                   # noqa: BLE001
         # Imported here like the two handlers below: the name was never
         # imported, so the fallback for a failed pipeline check raised
@@ -1069,18 +1111,8 @@ def health(authorization: str | None = Header(default=None)):
     # Derived from the same counters, so it cannot disagree with them.
     try:
         from services import deploy_worker
-        pipeline_state = {
-            "store": datastore.health(), "market": market.health(),
-            "explorers": evm.explorer_health(),
-            "market_cooldown": market.dex_health(),
-            "deployintel": deploy_worker.health(),
-            "api": providers,
-        }
-        try:
-            from intel import deployer as _deployer
-            pipeline_state["rpc_cooldown"] = _deployer.rpc_health()
-        except Exception:                                    # noqa: BLE001
-            pass
+        pipeline_state = _pipeline_state(deploy_worker.health(),
+                                         providers=providers)
         pipelines = coverage.pipelines(pipeline_state)
     except Exception as e:
         from audit.redact import redact

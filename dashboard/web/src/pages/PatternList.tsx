@@ -236,7 +236,8 @@ export default function PatternList() {
                 <Stat
                   key={s}
                   label={words(s)}
-                  value={<Metric value={doc.counts ? (doc.counts[s] ?? 0) : null} />}
+                  value={<Metric value={doc.counts && Object.keys(doc.counts).length > 0
+                      ? (doc.counts[s] ?? 0) : null} />}
                   to={`${PAGES}/all?status=${s}${chain ? `&chain=${chain}` : ""}`}
                   hint={
                     s === "ACTIVE" ? "switched on by an operator"

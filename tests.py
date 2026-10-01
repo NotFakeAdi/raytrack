@@ -10823,6 +10823,91 @@ def test_a_control_that_cannot_change_the_answer_says_so():
     for live in ("patterns/candidates", "patterns/foundation"):
         check(f"{live} is a registered route", f'"{live}"' in routes, True)
 
+def test_two_surfaces_of_one_fact_do_not_disagree():
+    """Five findings from the cross-check pass. Every one is the
+    repo's first trap -- two places deciding one fact -- or its
+    cousin, a number that is not what its label says."""
+    import inspect
+    import time
+    _fresh_store()
+
+    # 1. THE COMMAND CENTRE AND THE STATUS BAR, ON THE SAME SCREEN.
+    # /health built the pipeline state with seven keys and /command
+    # with five, and the two it left out are load-bearing:
+    # `coverage.pipelines` opens `api = state.get("api") or {}` and
+    # decides the Market-data row from DexScreener's failure rate, so
+    # with no `api` key that row is ALWAYS healthy. HEALTHY in the
+    # header, DEGRADED in the status bar, a few pixels apart.
+    import dashboard.api as A
+    from services import deploy_worker
+    with_api = A._pipeline_state(deploy_worker.health(),
+                                 providers={"dexscreener":
+                                            {"calls": 10, "failures": 9}})
+    check("the provider usage reaches the judge", "api" in with_api, True)
+    check("and so does the rpc cooldown", "rpc_cooldown" in with_api, True)
+    # ONE assembler, so they cannot drift apart again.
+    src = open("dashboard/api.py", encoding="utf-8").read()
+    check("both routes build it in one place",
+          src.count("_pipeline_state(") >= 3, True)
+    check("and neither hand-rolls it any more",
+          '"deployintel": deploy_worker.health(),' in src, False)
+    # A name bound only inside a `try` is a NameError in the handler
+    # that follows -- which is what the comment under it warns about.
+    i = src.index("def _command_centre")
+    j = src.index("@router.get", i)
+    check("the provider dict is bound before its try",
+          "srcs: dict = {}" in src[i:j], True)
+
+    # 2. A SCAN DIFF COULD NEVER REPORT "WORTH UP". `capture()`
+    # normalises holders and STORES them; `scan_detail` feeds those
+    # stored rows back through the same normaliser, which looked for
+    # the RAW keys -- so `worth` and `pct` were None on every stored
+    # holder and the branch never fired.
+    from services import scan_diff
+    raw = {"holders": [{"owner": "W" + "a" * 43, "worthUsd": 5000.0,
+                        "pctCirculating": 1.5, "usd": 100.0}]}
+    once = scan_diff._holders(raw)
+    twice = scan_diff._holders({"holders": once})
+    check("normalising reads the worth", once[0]["worth"], 5000.0)
+    check("and normalising twice keeps it", twice[0]["worth"], 5000.0)
+    check("the share survives the round trip too", twice[0]["pct"], 1.5)
+
+    # 3. A FAILED COUNT RENDERED AS A CONFIDENT ZERO. `counts_by_status`
+    # is @safe({}), and {} is TRUTHY in JavaScript -- so a store that
+    # could not be read printed 0 on every status tile.
+    page = open("dashboard/web/src/pages/PatternList.tsx", encoding="utf-8").read()
+    check("an unreadable count is not rendered as zero",
+          "Object.keys(doc.counts).length > 0" in page, True)
+
+    # 4. TWO KPIs WERE PAGE SIZES. `scans` and `watches` are capped at
+    # 40 and the page rendered their LENGTHS, so a heavy user read
+    # exactly "40" and "40" forever. Both list queries also ignored the
+    # window the rest of the page uses.
+    from services import query_service as Q
+    src = inspect.getsource(Q.user_detail)
+    check("the user page gets a real scan count", '"scans_total"' in src, True)
+    check("and a real watch count", '"watches_total"' in src, True)
+    check("both over the same window as everything beside them",
+          src.count("cutoff") >= 4, True)
+    page = open("dashboard/web/src/pages/UserDetail.tsx", encoding="utf-8").read()
+    check("and the page stops counting its own rows",
+          "num(d.scans?.length)" in page, False)
+
+    # 5. "LIVE" WAS DECIDED FROM AGE ALONE. `entry()` returns a row
+    # when EITHER the cap or the liquidity is present, so a reading
+    # with liquidity and no market cap was published LIVE -- on a page
+    # whose headline number is the cap. `market_state` exists to stop
+    # exactly this and names the symptom in its own docstring.
+    src = inspect.getsource(Q)
+    i = src.index('latest_entry["freshness"]')
+    around = src[max(0, i - 1200):i + 200]
+    check("freshness comes from the one describer",
+          "_ms.describe(" in around, True)
+    check("and the legacy word is derived, not recomputed",
+          "_ms.legacy(" in around, True)
+    check("no surface decides LIVE from age by itself",
+          'else "LIVE" if age <= MARKET_LIVE_SECONDS' in src, False)
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".

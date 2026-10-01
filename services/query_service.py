@@ -1136,9 +1136,23 @@ def _token_market(snapshots: list, alerts: list, live: dict,
     if latest_entry:
         age = (now - latest_entry["at"]) if latest_entry.get("at") else None
         latest_entry["age"] = int(age) if age is not None else None
-        latest_entry["freshness"] = ("NOT_MEASURED" if age is None
-                                     else "LIVE" if age <= MARKET_LIVE_SECONDS
-                                     else "STALE")
+        # NEVER DECIDE "LIVE" FROM AGE ALONE -- `market_state` exists to
+        # stop exactly this, and its docstring names the symptom: "a
+        # reading taken a minute ago that carried no price, no cap and
+        # no liquidity was LIVE beside three NOT MEASURED tiles".
+        # `entry()` returns a row when EITHER the cap or the liquidity
+        # is present, so a reading with liquidity and no market cap was
+        # published as LIVE on a page whose headline number is the cap.
+        #
+        # One describer for every market surface, and the legacy word
+        # kept beside it so nothing reading `freshness` breaks.
+        from services import market_state as _ms
+        st = _ms.describe(latest if (latest or {}).get("ts") else None,
+                          now=now, live_seconds=MARKET_LIVE_SECONDS,
+                          source=latest_source,
+                          core=("mcap_usd", "liquidity_usd"))
+        latest_entry["market_state"] = st
+        latest_entry["freshness"] = _ms.legacy(st["state"])
     # LIQUIDITY THAT HAS GONE. Reported against a token showing $208.4K
     # at detection and $55.52 now, with the page saying "not_checked" in
     # three places and otherwise nothing at all.
@@ -1763,6 +1777,22 @@ def user_detail(telegram_id: int, days: int = 90) -> dict:
             "SELECT chain, token, symbol, chat_id, started_ts, ends_ts, "
             "ended_ts, active FROM watch_targets WHERE user_id=? "
             "ORDER BY started_ts DESC LIMIT 40", (telegram_id,)),
+        # THE COUNTS, AS COUNTS. The page rendered `scans.length` and
+        # `watches.length` as its two headline numbers, and both lists
+        # are capped at 40 -- so a heavy user read exactly "40" and
+        # "40" forever, which is a page-size constant doing duty as a
+        # metric. The lists stay capped; these are what the KPIs read.
+        #
+        # Both over the SAME window the rest of the page uses: the two
+        # list queries ignored `cutoff` while `frequency` and `recent`
+        # apply it, so even the capped figures were counting a
+        # different period from everything beside them.
+        "scans_total": engine.scalar(
+            "SELECT COUNT(*) AS n FROM scans WHERE telegram_id=? AND ts>=?",
+            (telegram_id, cutoff), default=0),
+        "watches_total": engine.scalar(
+            "SELECT COUNT(*) AS n FROM watch_targets WHERE user_id=? "
+            "AND started_ts>=?", (telegram_id, cutoff), default=0),
         "activity": engine.query(
             "SELECT kind, detail, chat_id, ts FROM user_activity WHERE "
             "telegram_id=? ORDER BY ts DESC LIMIT 60", (telegram_id,)),

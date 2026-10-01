@@ -17,6 +17,10 @@ interface D {
   watches: { chain: string; token: string; symbol: string | null;
              started_ts: number; active: number }[];
   activity: { kind: string; detail: string | null; ts: number }[];
+  // The real counts over the window. `scans` and `watches` above are
+  // capped at 40, so their lengths are a page size, not a measurement.
+  scans_total: number;
+  watches_total: number;
   chats: number;
   alerts_in_their_chats: number;
 }
@@ -50,8 +54,8 @@ export default function UserDetail() {
 
             <div className="stats" style={{ marginBottom: 12 }}>
               <Stat label="Commands" value={num(d.user.command_count)} big />
-              <Stat label="Scans" value={num(d.scans?.length)} />
-              <Stat label="Watches started" value={num(d.watches?.length)} />
+              <Stat label="Scans" value={num(d.scans_total)} />
+              <Stat label="Watches started" value={num(d.watches_total)} />
               <Stat label="Chats used" value={num(d.chats)} />
               <Stat label="Alerts in those chats"
                     value={num(d.alerts_in_their_chats)}

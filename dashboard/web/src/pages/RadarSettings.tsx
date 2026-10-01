@@ -1,32 +1,27 @@
 // The radar's controls: what applies to everything, which presets are on,
 // and the conditions behind each one.
 //
-// THIS IS THE THIRD DESIGN AND EACH FAILURE IS WORTH KEEPING.
+// THE FOURTH, AND THE THREE FAILURES ARE ALL ONE MISTAKE: treating a
+// preset as a THING TO CONFIGURE rather than a saved copy of the filter.
 //
-// The first rendered a card per preset with every bound `passes()` can
-// answer inside it -- twenty-five min/max pairs, eleven times down the
-// page: "it should NOT feel like a database administration screen."
+//   1. A card per preset, every bound inside it, eleven down the page:
+//      "it should NOT feel like a database administration screen."
+//   2. A curated dozen in four tabs -- but still per preset.
+//   3. A gate ABOVE the per-preset editor, which answered "some are
+//      universal questions" by adding a SECOND place to configure. The
+//      reply was "we dont need to set indivual values for different
+//      presets", and a layer on top is the opposite of that.
 //
-// The second cut that to a curated dozen in four tabs, and was still
-// wrong in a way the screenshot made obvious: "we dont need to set
-// indivual values for different presets ... some of them are just yes or
-// no, and some are universal questions."
+// There is ONE filter. The controls edit it, Apply saves it, and the
+// sweep reads it. A preset is a saved copy: picking one LOADS it into
+// the controls, and "+ Save preset" writes the controls back out under
+// a name. Nothing is configured per preset, because nothing has to be.
 //
-// Both shapes are real and neither is a form.
+// ONE PANEL, as asked: tabs, the controls, Apply. The chains switchboard
+// and the by-hand token box are separate concerns and sit below it.
 //
-//   A YES/NO is a switch. "Dev is out" is not a thing to open and fill
-//   in; its answer is on or off, so the chip IS the control and the
-//   pencil beside it is there for the few that are more than that.
-//
-//   A UNIVERSAL QUESTION belongs above all of them. A liquidity floor or
-//   "hide what we flagged risky" is a gate on the whole radar, and
-//   typing it into eleven presets is eleven chances to get it wrong and
-//   one place it silently was not. It is stored once and ANDed onto
-//   every preset in `services/radar.evaluate_universe`, so a preset
-//   created tomorrow is under it too.
-//
-// CONTROLS WE CANNOT ANSWER ARE SHOWN, DISABLED, WITH THE REASON. The
-// rule is that a checkbox which cannot fire must not exist, and
+// CONTROLS WE CANNOT ANSWER ARE SHOWN, as a footnote with the reason.
+// The rule is that a checkbox which cannot fire must not exist, and
 // `services.md`'s own precedent for wanting one anyway is to print the
 // limit on the form rather than ship a dead control.
 //
@@ -34,9 +29,9 @@
 // the arithmetic stays in `services/radar.py`.
 
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
 import { useLive } from "../lib/refresh";
-import { Action, Badge, Body, Chain, Freshly, Panel, Table, ago } from "../lib/ui";
+import { Segmented } from "../components/Segmented";
+import { Action, Badge, Body, Chain, Freshly, Panel, Table } from "../lib/ui";
 
 interface Preset {
   id: number;
@@ -193,27 +188,28 @@ function Conditions({ tabs, cond, set }: {
 
   return (
     <>
+      {/* THE APP'S OWN SEGMENTED CONTROL, not a row of blue pills this
+          page invented. Eleven things in brand blue is no hierarchy at
+          all -- `--brand` has to mean "the one you picked". */}
       <div className="ctl-tabs">
-        {tabs.map((t) => (
-          <button key={t.key} type="button"
-                  className={`chip${t.key === active.key ? " on" : ""}`}
-                  onClick={() => setTab(t.key)}>
-            {t.label}
-          </button>
-        ))}
+        <Segmented value={active.key} onChange={setTab}
+                   options={tabs.map((t) => [t.key, t.label] as [string, string])} />
       </div>
       <div className="ctl-panel">
         {active.controls.map(render)}
         {active.unavailable.length > 0 && (
           <div className="ctl-gap">
-            {/* SHOWN, DISABLED, WITH THE REASON. Silence here sends
-                somebody hunting for a control nobody built. */}
-            {active.unavailable.map((u) => (
-              <div className="ctl-row off" key={u.label}>
-                <label>{u.label}</label>
-                <span className="muted small">not collected — {u.why}</span>
-              </div>
-            ))}
+            {/* SHOWN WITH THE REASON, but as a footnote. Four greyed
+                rows with the same weight as the live controls read as
+                four things that are broken. */}
+            <span className="muted small">Not collected yet:</span>
+            <ul>
+              {active.unavailable.map((u) => (
+                <li key={u.label}>
+                  <b>{u.label}</b> — {u.why}
+                </li>
+              ))}
+            </ul>
           </div>
         )}
       </div>
@@ -224,45 +220,25 @@ function Conditions({ tabs, cond, set }: {
 export default function RadarSettings() {
   const live = useLive<{
     ok: boolean; presets: Preset[]; chains: ChainRow[]; tabs: Tab[];
-    universal: Preset | null;
+    active: Preset | null;
   }>("/product/radar?state=SEEN&limit=1", { interval: 120 });
 
   const presets = live.data?.presets ?? [];
   const chains = live.data?.chains ?? [];
   const tabs = live.data?.tabs ?? [];
-  const universal = live.data?.universal ?? null;
+  const active = live.data?.active ?? null;
 
-  const [picked, setPicked] = useState<number | null>(null);
   const [name, setName] = useState("");
-  const [busy, setBusy] = useState<number | null>(null);
+  const [loaded, setLoaded] = useState<string | null>(null);
 
-  const chosen = presets.find((p) => p.id === picked) ?? null;
-
-  // Two working sets, each loaded from its own row and keyed so a
-  // background re-poll never wipes what is being typed.
-  const [gate, setGate] = useState<Cond>({});
+  // ONE working set. There was a second one, per preset, and removing it
+  // is the whole of this change.
   const [cond, setCond] = useState<Cond>({});
-  useEffect(() => { setGate(condOf(universal, tabs)); },
+  useEffect(() => { setCond(condOf(active, tabs)); },
             // eslint-disable-next-line react-hooks/exhaustive-deps
-            [universal?.id, tabs.length]);
-  useEffect(() => { setCond(condOf(chosen, tabs)); },
-            // eslint-disable-next-line react-hooks/exhaustive-deps
-            [picked, tabs.length]);
+            [active?.id, tabs.length]);
 
-  // Straight to the route the Turn on / Turn off button uses, so a chip
-  // and that button cannot disagree about what a preset's switch is.
-  const flipPreset = async (p: Preset) => {
-    setBusy(p.id);
-    try {
-      await api.post(`/product/radar/preset/${p.id}/enabled`,
-                     { on: !p.enabled });
-      live.reload();
-    } finally { setBusy(null); }
-  };
-
-  const gateCount = Object.values(gate).filter((v) => v !== "").length;
-  const condCount = Object.values(cond).filter((v) => v !== "").length;
-  const onCount = presets.filter((p) => p.enabled).length;
+  const count = Object.values(cond).filter((v) => v !== "").length;
 
   return (
     <>
@@ -272,100 +248,60 @@ export default function RadarSettings() {
                  error={live.error} />
       </div>
       <p className="muted">
-        A preset is a question the radar asks, and a token qualifies if it
-        matches any one that is switched on. What is set below applies to
-        all of them. Blank means no bound.
+        One set of conditions. A preset is a saved copy of them — pick
+        one to load it, change what you want, Apply. Blank means no bound.
       </p>
 
-      <Panel title="APPLIES TO EVERYTHING"
-             note="One gate over every preset — the ones on now and any added later. A token has to clear this before a preset is even asked.">
-        <Conditions tabs={tabs} cond={gate}
-                    set={(k, v) => setGate((c) => ({ ...c, [k]: v }))} />
-        {universal && (
-          <div className="preset-actions">
-            <span className="muted small">
-              {gateCount
-                ? `${gateCount} condition${gateCount === 1 ? "" : "s"} on every preset`
-                : "nothing set — each preset is judged on its own"}
-            </span>
-            <Action label="Apply to everything"
-                    path="/product/radar/preset"
-                    body={{ id: universal.id, ...bodyOf(gate, tabs) }}
-                    onDone={live.reload} />
-          </div>
-        )}
-      </Panel>
+      <Panel title="RADAR CONTROLS"
+             note="What the radar looks for. Every bound here is answered by the free feed or by this bot's own store, so none of them costs a provider call.">
+        <div className="preset-row">
+          <span className="preset-row-label">Presets</span>
+          {presets.map((p) => (
+            <button key={p.id} type="button"
+                    className={`chip preset${loaded === p.name ? " on" : ""}`}
+                    title={`Load ${p.name}'s conditions into the controls`}
+                    onClick={() => {
+                      setCond(condOf(p, tabs));
+                      setLoaded(p.name);
+                    }}>
+              {p.name}
+            </button>
+          ))}
+        </div>
 
-      <Panel title="PRESETS"
-             note="Click one to switch it on or off. The pencil opens its own conditions, for the few that are more than a yes or no.">
-        <Body live={live} empty="No presets yet.">
-          {() => (
-            <div className="preset-chips">
-              {presets.map((p) => (
-                <span key={p.id} className="chip-pair">
-                  {/* A CHIP IS A SWITCH. "Dev is out" is a yes/no and
-                      its answer is on or off, not a card to open. */}
-                  <button type="button" disabled={busy === p.id}
-                          className={`chip preset${p.enabled ? " on" : " off"}`}
-                          title={`${p.name} — ${p.enabled ? "sweeping" : "off"}. `
-                            + (p.last_run_ts
-                              ? `Last run ${ago(p.last_run_ts)} ago.`
-                              : "Never run.")}
-                          onClick={() => flipPreset(p)}>
-                    {p.name}
-                  </button>
-                  <button type="button" aria-label={`Edit ${p.name}`}
-                          title={`Edit ${p.name}'s conditions`}
-                          className={`chip edit${picked === p.id ? " on" : ""}`}
-                          onClick={() =>
-                            setPicked(picked === p.id ? null : p.id)}>
-                    ✎
-                  </button>
-                </span>
-              ))}
-              <span className="inline-form">
-                <input value={name} placeholder="new preset name"
-                       aria-label="new preset name"
-                       onChange={(e) => setName(e.target.value)} />
-                <Action label="+ Save preset" path="/product/radar/preset"
-                        body={{ name }}
-                        onDone={() => { setName(""); live.reload(); }} />
-              </span>
-            </div>
-          )}
-        </Body>
-        <p className="muted small">
-          {onCount} of {presets.length} switched on.
-        </p>
-      </Panel>
+        <Conditions tabs={tabs} cond={cond}
+                    set={(k, v) => {
+                      // Typing makes it yours, so the chip stops claiming
+                      // these are still that preset's conditions.
+                      setLoaded(null);
+                      setCond((c) => ({ ...c, [k]: v }));
+                    }} />
 
-      {chosen && (
-        <Panel title={`CONDITIONS · ${chosen.name}`}
-               note="What makes this preset different. Anything under APPLIES TO EVERYTHING holds here too and does not need repeating.">
-          <Conditions tabs={tabs} cond={cond}
-                      set={(k, v) => setCond((c) => ({ ...c, [k]: v }))} />
-          <div className="preset-actions">
-            <Badge tone={chosen.enabled ? "ok" : undefined}>
-              {chosen.enabled ? "sweeping" : "off"}
-            </Badge>
-            <span className="muted small">
-              {condCount} condition{condCount === 1 ? "" : "s"} set
-            </span>
+        <div className="preset-actions">
+          <span className="muted small">
+            {count
+              ? `${count} condition${count === 1 ? "" : "s"}`
+              : "no conditions — every launch qualifies"}
+            {loaded && ` · loaded from ${loaded}`}
+          </span>
+          {active && (
             <Action label="Apply" path="/product/radar/preset"
-                    body={{ id: chosen.id, ...bodyOf(cond, tabs) }}
+                    body={{ id: active.id, ...bodyOf(cond, tabs) }}
                     onDone={live.reload} />
-            <Action label="Delete" danger body={{}}
-                    path={`/product/radar/preset/${chosen.id}`}
-                    confirm={`Delete "${chosen.name}"? The candidates only it found go with it; anything already escalated stays.`}
-                    onDone={() => { setPicked(null); live.reload(); }} />
-            <button type="button" className="ghost tiny"
-                    onClick={() => setPicked(null)}>close</button>
-          </div>
-        </Panel>
-      )}
+          )}
+          <span className="inline-form">
+            <input value={name} placeholder="save these as…"
+                   aria-label="new preset name"
+                   onChange={(e) => setName(e.target.value)} />
+            <Action label="+ Save preset" path="/product/radar/preset"
+                    body={{ name, ...bodyOf(cond, tabs) }}
+                    onDone={() => { setName(""); live.reload(); }} />
+          </span>
+        </div>
+      </Panel>
 
       <Panel title="CHAINS"
-             note="Outranks every preset. A chain switched off is not read at all, so nothing on it is counted as considered — rather than counted and rejected.">
+             note="Outranks the filter. A chain switched off is not read at all, so nothing on it is counted as considered — rather than counted and rejected.">
         <Body live={live} empty="No chains.">
           {() => (
             <Table

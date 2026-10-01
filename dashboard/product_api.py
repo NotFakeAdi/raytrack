@@ -147,7 +147,7 @@ def radar(state: str = "SEEN", limit: int = 100, source: str | None = None,
             # bound `passes()` does not read is a control that does
             # nothing, and it looks exactly like one that works.
             "groups": R.FILTER_GROUPS, "tabs": R.CONTROL_TABS,
-            "universal": R.universal(),
+            "active": R.active_filter(),
             "rows": R.candidates(state, limit=limit, source=source)}
 
 
@@ -223,19 +223,21 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
                      ("dev_sold", dev_sold), ("dex", dex)):
             if v is not None:
                 bounds[k] = v
-    # NO PRESET AND NO BOUNDS means "judge it against everything I have
-    # switched on", not "show me the raw feed". The unfiltered view is
-    # still reachable with `unfiltered=1`, because seeing what the universe
-    # actually looks like is a real question -- it just is not the default
-    # on a panel headed QUALIFYING TOKENS.
-    against = None
+    # NO PRESET AND NO BOUNDS means THE RADAR'S OWN FILTER -- the one
+    # set of conditions the controls edit. It used to mean "the OR of
+    # every preset switched on", which is what made eleven presets
+    # eleven things to configure. There is one filter; a preset is a
+    # saved copy of it. The raw feed stays reachable with
+    # `unfiltered=1`, because what the universe looks like is a real
+    # question -- just not the default on a panel headed QUALIFYING
+    # TOKENS.
     if not preset_id and not bounds and not unfiltered:
-        against = R.presets(enabled_only=True)
+        bounds = R.filter_bounds(R.active_filter())
     got = R.evaluate_universe(bounds, chain=chain, limit=min(int(limit), 500),
-                              since_hours=int(since_hours), against=against)
+                              since_hours=int(since_hours))
     return {"ok": True, "chain": chain, "bounds": bounds,
             "groups": R.FILTER_GROUPS, "tabs": R.CONTROL_TABS,
-            "universal": R.universal(), "chains": R.chains(),
+            "active": R.active_filter(), "chains": R.chains(),
             "presets": R.presets(enabled_only=False), **got}
 
 

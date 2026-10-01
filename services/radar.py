@@ -117,6 +117,35 @@ DEFAULT_PRESETS = (
 UNIVERSAL_NAME = "__everything__"
 
 
+#: Columns on a preset row that are bookkeeping, not conditions.
+_NOT_A_BOUND = ("id", "name", "enabled", "created_at", "updated_at",
+                "last_run_ts", "last_run_seen")
+
+
+def filter_bounds(row: dict | None) -> dict:
+    """The conditions on a preset row, without its bookkeeping."""
+    return {k: v for k, v in (row or {}).items()
+            if v is not None and k not in _NOT_A_BOUND}
+
+
+def active_filter() -> dict | None:
+    """THE radar's conditions. One set, the one the controls edit.
+
+    Reported twice. First: "the user edits CONDITIONS, not giant preset
+    cards." Then, when the answer was a gate ABOVE a per-preset editor:
+    "we dont need to set indivual values for different presets."
+
+    Both say the same thing and the second says it plainly -- there is
+    one filter. A preset is a SAVED COPY of it, so picking one loads it
+    into the controls and nothing is configured per preset at all.
+
+    Stored under the same reserved name the gate used, so a condition
+    already saved survives the change rather than being orphaned by a
+    rename.
+    """
+    return universal()
+
+
 @safe(list)
 def presets(enabled_only: bool = True, *, with_universal: bool = False) -> list[dict]:
     """The named presets. The universal row is NOT one of them.
@@ -968,37 +997,12 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
         sets.append((None, q))
     unfiltered = not against and not (bounds or {})
 
-    # THE GATE UNDER ALL OF THEM. The presets are alternatives -- a token
-    # qualifies if it matches ANY -- so a condition that must hold for
-    # every one of them cannot be expressed by adding it to each: the
-    # next preset somebody creates would not have it. It is ANDed here,
-    # once, and it is skipped for an ad-hoc `bounds` scan because that is
-    # somebody asking a specific question rather than running the radar.
-    gate = universal() if against else None
-    gate_bounds = {k: v for k, v in (gate or {}).items()
-                   if v is not None and k not in
-                   ("id", "name", "enabled", "created_at", "updated_at",
-                    "last_run_ts", "last_run_seen")} if gate else {}
-
     out: dict = {"considered": 0, "qualified": 0, "rejected": 0,
                  "why": {}, "rows": [], "filters": [n for n, _ in sets if n],
-                 "universal": sorted(gate_bounds),
-                 "unfiltered": unfiltered and not gate_bounds}
+                 "unfiltered": unfiltered}
     for r in rows:
         out["considered"] += 1
         matched, reasons = [], []
-        if gate_bounds:
-            ok, why = passes(gate_bounds, r)
-            if not ok:
-                # NAMED AS THE GATE, not as a preset. "Microcap: thin
-                # liquidity" about a token the floor stopped would send
-                # somebody editing the wrong thing.
-                out["rejected"] += 1
-                out["why"][why] = out["why"].get(why, 0) + 1
-                out["rows"].append({**r, "passed": False, "matched": [],
-                                    "why": f"{why} (applies to everything)",
-                                    "state": None})
-                continue
         for name, q in sets:
             ok, why = passes(q, r)
             if ok:

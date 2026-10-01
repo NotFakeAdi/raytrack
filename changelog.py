@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.268",
+        "headline": "One filter, and presets are saved copies of it",
+        "changed": [
+            "<b>Radar Controls is one panel now:</b> the tabs, the "
+            "conditions, Apply. Nothing is configured per preset, "
+            "because nothing has to be.",
+            "<b>A preset is a saved copy of the conditions.</b> Click "
+            "one and it loads into the controls; change what you want "
+            "and Apply; “Save preset” writes what is on "
+            "screen back out under a name.",
+            "<b>The sweep reads that one filter.</b> It used to run the "
+            "OR of every preset switched on, which is what turned "
+            "eleven presets into eleven things to open and set up.",
+        ],
+        "notes": [
+            "The previous release answered “too many things to "
+            "configure” by adding a second place to configure. "
+            "That panel is gone; anything saved in it is now simply the "
+            "filter.",
+        ],
+    },
+    {
         "version": "2026.09.25.267",
         "headline": "Set it once, switch the rest",
         "changed": [

@@ -8935,27 +8935,22 @@ def test_the_radar_can_be_edited_and_a_typed_ca_is_not_a_discovery():
           len(R.candidates(state=R.OBSERVING, source=R.MANUAL)), 1)
 
 
-def test_a_universal_condition_is_set_once_and_a_preset_is_a_switch():
-    """Reported with a screenshot of the second controls design: "we dont
-    need to set indivual values for different presets ... some of them
-    are just yes or no, and some are universal questions."
+def test_the_radar_has_one_filter_and_a_preset_is_a_saved_copy():
+    """Reported three times, and every answer missed the same point.
 
-    Two shapes, and the form was answering neither.
+    "The user edits CONDITIONS, not giant preset cards." Then, after the
+    cards became a curated dozen but stayed per-preset: "we dont need to
+    set indivual values for different presets ... some of them are just
+    yes or no, and some are universal questions."
 
-    A UNIVERSAL QUESTION cannot be expressed by adding it to each
-    preset, and that is the load-bearing half. The presets are
-    ALTERNATIVES -- a token qualifies if it matches ANY -- so a floor
-    written into all eleven is still not a floor: the twelfth preset
-    somebody creates is not under it, and neither is the one they forgot.
-    It is stored once and ANDed before any preset is asked.
+    The third answer -- a universal GATE above the per-preset editor --
+    was the worst of them, because it added a SECOND place to configure
+    in reply to being told there were too many.
 
-    A YES/NO is a switch. "Dev is out" is `dev_sold=1` and nothing else;
-    opening a card to change a number it does not have is the wrong
-    question. Its on/off flag is the control.
-
-    AND THE GATE NAMES ITSELF when it rejects. "Microcap: thin liquidity"
-    about a token the floor stopped would send somebody editing the
-    wrong thing.
+    There is ONE filter. The controls edit it, Apply saves it, the sweep
+    reads it. A preset is a SAVED COPY: picking one loads it into the
+    controls, and saving writes the controls back out under a name.
+    Nothing is configured per preset, so nothing has to be opened.
     """
     import importlib
     import os
@@ -8973,16 +8968,22 @@ def test_a_universal_condition_is_set_once_and_a_preset_is_a_switch():
     importlib.reload(R)
     R.ensure_defaults()
 
-    # NOT A PRESET. A chip for it would read as "match this OR that",
-    # which is the opposite of what it does.
+    # NOT A PRESET. It is the filter, so it must never appear in the row
+    # of saved copies -- picking "the filter" out of a list of presets
+    # is the confusion this whole change removes.
     names = [p["name"] for p in R.presets(enabled_only=False)]
-    check("the universal row is not offered as a preset",
+    check("the filter is not listed among the saved copies",
           R.UNIVERSAL_NAME in names, False)
-    check("but it exists", bool(R.universal()), True)
-    check("and it can be reached when asked for",
-          R.UNIVERSAL_NAME in [p["name"] for p in
-                               R.presets(enabled_only=False,
-                                         with_universal=True)], True)
+    check("but it exists and the page can read it",
+          bool(R.active_filter()), True)
+
+    # BOOKKEEPING IS NOT A CONDITION. `filter_bounds` is what the scan
+    # is handed, and an id or a name arriving as a bound would be a
+    # filter on a column `passes` does not read.
+    bounds = R.filter_bounds({"id": 3, "name": "x", "enabled": 1,
+                              "last_run_ts": 99, "min_mc": 5,
+                              "max_mc": None})
+    check("only the conditions travel", bounds, {"min_mc": 5})
 
     now = int(time.time())
     for sym, liq in (("RICH", 40_000.0), ("THIN", 900.0)):
@@ -8993,52 +8994,35 @@ def test_a_universal_condition_is_set_once_and_a_preset_is_a_switch():
             ("solana", sym + "z" * 38, sym, now - 3600, now - 3600,
              "pump", 60_000.0, liq, 1), write=True)
 
-    R.update_preset(int(R.universal()["id"]), min_liquidity=10_000)
-    got = R.evaluate_universe({}, against=R.presets(enabled_only=True))
-    by = {r["symbol"]: r for r in got["rows"]}
-    check("a token under the floor is stopped before any preset",
-          by["THIN"]["passed"], False)
-    check("and the row says the floor did it, not a preset",
-          "applies to everything" in by["THIN"]["why"], True)
-    check("while a token over it is still judged normally",
-          by["RICH"]["passed"], True)
-    check("and the answer says which conditions were universal",
-          got["universal"], ["min_liquidity"])
+    # SAVING THE CONTROLS IS SAVING THE FILTER, and the sweep reads that
+    # one row -- not the OR of eleven presets, which is what made eleven
+    # presets eleven things to configure.
+    R.update_preset(int(R.active_filter()["id"]), min_liquidity=10_000)
+    got = R.evaluate_universe(R.filter_bounds(R.active_filter()))
+    by = {r["symbol"]: r["passed"] for r in got["rows"]}
+    check("a token under the filter is refused", by["THIN"], False)
+    check("and one over it qualifies", by["RICH"], True)
 
-    # IT COVERS A PRESET CREATED AFTERWARDS, which is the whole reason
-    # it cannot just be copied into each one.
-    R.put_preset(name="Brand new")
-    later = R.evaluate_universe({}, against=R.presets(enabled_only=True))
-    check("a preset made after the gate is still under it",
-          {r["symbol"]: r["passed"] for r in later["rows"]}["THIN"], False)
-
-    # AN AD-HOC SCAN IS SOMEBODY ASKING A SPECIFIC QUESTION, so the
-    # radar's own floor does not silently narrow it.
-    adhoc = R.evaluate_universe({"max_mc": 1_000_000})
-    check("an ad-hoc bounds scan is not gated",
-          {r["symbol"]: r["passed"] for r in adhoc["rows"]}["THIN"], True)
-
-    # THE YES/NO HALF. "Dev is out" carries one condition, so its switch
-    # is the whole of its interface.
-    devout = next(p for p in R.presets(enabled_only=False)
-                  if p["name"] == "Dev is out")
-    check("a yes/no preset is switched, not configured",
-          devout["dev_sold"], 1)
-    R.set_preset_enabled(int(devout["id"]), False)
-    check("and switching it off takes it out of the sweep",
-          "Dev is out" in [p["name"] for p in R.presets(enabled_only=True)],
-          False)
+    # A PRESET IS A COPY OF THOSE CONDITIONS, which is the only thing
+    # that makes "pick one to load it" meaningful.
+    micro = next(p for p in R.presets(enabled_only=False)
+                 if p["name"] == "Microcap")
+    copied = R.filter_bounds(micro)
+    check("a preset carries conditions, not a reference to anything",
+          all(k in copied for k in ("max_mc", "min_liquidity")), True)
+    check("so loading it is just reading its bounds",
+          copied["max_mc"], 500_000)
 
     page = open("dashboard/web/src/pages/RadarSettings.tsx",
                 encoding="utf-8").read()
-    check("the page has a panel for what applies to everything",
-          "APPLIES TO EVERYTHING" in page, True)
-    check("and the preset chip is the switch itself",
-          "flipPreset" in page, True)
-    # ONE COMPONENT RENDERS BOTH, or the gate and a preset could offer
-    # different controls for the same filter.
-    check("both panels render the same controls",
-          page.count("<Conditions tabs={tabs}"), 2)
+    # ONE PANEL, ONE WORKING SET. Two <Conditions> was the gate design.
+    check("the page renders one set of controls",
+          page.count("<Conditions tabs={tabs}"), 1)
+    check("and no longer has a second place to configure",
+          "APPLIES TO EVERYTHING" in page, False)
+    check("a preset chip loads the filter rather than switching it",
+          "Load ${p.name}" in page or "setCond(condOf(p, tabs))" in page,
+          True)
 
 
 def test_the_radar_controls_are_a_curated_few_not_every_bound():
@@ -9122,7 +9106,7 @@ def test_the_radar_controls_are_a_curated_few_not_every_bound():
     check("and no longer draws a card per preset",
           "preset-card" in page, False)
     check("presets are chips that load their conditions",
-          "preset-chips" in page and "setPicked" in page, True)
+          "preset-row" in page and "setCond(condOf(p, tabs))" in page, True)
 
 
 def test_a_preset_bounds_only_what_the_universe_can_answer():
@@ -10042,11 +10026,20 @@ def test_the_radar_panel_judges_against_the_presets_by_default():
     before = os.environ.get("ADMIN_API_TOKEN")
     os.environ["ADMIN_API_TOKEN"] = "radarpresettok"
     try:
+        # THE RADAR'S OWN FILTER, with nothing selected. This used to
+        # mean "the OR of every preset switched on", which is exactly
+        # what made eleven presets eleven things to configure, and was
+        # replaced by one filter the controls edit. The PROPERTY the
+        # check was written for is unchanged and is the one that
+        # matters: a panel headed QUALIFYING TOKENS must not be showing
+        # the raw feed.
+        R.update_preset(int(R.active_filter()["id"]), max_mc=500_000,
+                        min_liquidity=25_000)
         out = PA.radar_scan(authorization="Bearer radarpresettok")
-        check("the panel applies the presets with nothing selected",
+        check("the panel applies the radar's filter with nothing selected",
               out["qualified"], 1)
-        check("and says how many filters it applied",
-              len(out["filters"]), len(on))
+        check("and says which conditions it applied",
+              sorted(out["bounds"]), ["max_mc", "min_liquidity"])
         check("and does not claim to be unfiltered",
               out["unfiltered"], False)
         # Asked for explicitly, the raw feed is still there -- the point

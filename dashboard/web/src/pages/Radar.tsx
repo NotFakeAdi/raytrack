@@ -167,10 +167,20 @@ export default function Radar() {
               <b>{setCount ? `${setCount} condition${setCount === 1 ? "" : "s"}`
                 : "nothing"}</b> ·{" "}
               <b>{num(d.qualified)}</b> qualified ·{" "}
-              {num(d.rejected)} did not. Reads what RayTrack already
-              collected — no provider calls.</>
-          : <>Reads the launches RayTrack already collected — no provider
-              calls.</>}
+              {num(d.rejected)} did not.</>
+          : <>Reads the launches RayTrack already collected.</>}
+      </p>
+      {/* WHAT THE UNIVERSE IS. Asked directly: "is it watching new
+          tokens or all existing tokens on dex which qualify this preset
+          metrics". New ones, from the launch feed, in a window -- and a
+          page that does not say so lets somebody read "0 qualified" as
+          a broken filter when it is a quiet two days. */}
+      <p className="muted small">
+        The universe is <b>new pools from the last 48 hours</b> that the
+        launch feed caught — not every token on the exchange. A coin that
+        launched last week is not here however well it matches, and
+        nothing on a chain switched off in Setup is read at all. Reading
+        it costs no provider call.
       </p>
 
       {why.length > 0 && showRejected && (

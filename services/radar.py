@@ -887,13 +887,29 @@ def _dev_sold(rows: list[dict]) -> dict:
 
 
 def run_once(now: int | None = None) -> dict:
-    """One radar pass over every enabled preset. Spends nothing."""
+    """One radar pass over THE FILTER. Spends nothing.
+
+    THE SWEEP AND THE SCREEN READ THE SAME THING, and for two releases
+    they did not. This walked `presets()` -- the named, saved copies --
+    while `radar_scan` had moved to the active filter the controls edit,
+    and then the examples were removed. So `presets()` returned nothing,
+    the sweep iterated nothing, no candidate was ever recorded and
+    nothing could escalate: the page listed qualifying tokens while the
+    radar found none of them. Reported as "based on the presets I gave,
+    it should have given me a lot of Plays thats watching, why it didnt
+    work?"
+
+    One filter, swept. A saved preset is a copy you can load into it,
+    not a second sweep -- two sweeps is what made eleven presets eleven
+    things to configure.
+    """
     t = int(now or _now())
     off = [c["chain"] for c in chains() if not c["enabled"]]
     out = {"presets": 0, "seen": 0, "matched": 0, "dropped": 0,
            "unfireable": [], "chains_off": off}
     rows = from_deployments()
-    for p in presets():
+    live = active_filter()
+    for p in ([live] if live and filter_bounds(live) else []):
         r = sweep(p, rows, now=t) or {}
         out["presets"] += 1
         out["seen"] += r.get("seen", 0)
@@ -1175,8 +1191,25 @@ CONTROL_TABS = (
          "min": "min_liquidity", "max": "max_liquidity"},
         {"kind": "range", "label": "Volume 24h", "unit": "usd",
          "min": "min_volume", "max": "max_volume"},
-        {"kind": "range", "label": "Token age", "unit": "hours",
-         "min": "min_age_sec", "max": "max_age_sec"},
+        # AGE IS A CHOICE, NOT A NUMBER TO TYPE. Reported: "It should be
+        # a filter on how many hours old, and etc. not a specific
+        # number... greater than less than."
+        #
+        # Right: nobody wants a token "between 7 and 31 hours old". The
+        # question is always younger-than or older-than some round
+        # figure, and two empty boxes made you invent one. The buckets
+        # live HERE rather than in the browser for the same reason every
+        # other bound does -- a range the page offers and `passes` does
+        # not answer is a control that silently does nothing.
+        #
+        # Each value is "minHours:maxHours", either side optional, so a
+        # pick is still just `min_age_sec` and `max_age_sec` underneath
+        # and the filter needed no new field at all.
+        {"kind": "picks", "label": "Token age", "unit": "hours",
+         "min": "min_age_sec", "max": "max_age_sec",
+         "options": (("", "Any"), ("0:1", "< 1h"), ("0:6", "< 6h"),
+                     ("0:24", "< 24h"), ("0:72", "< 3d"),
+                     ("24:168", "1–7d"), ("168:", "> 7d"))},
         {"kind": "range", "label": "Buys", "unit": "count",
          "min": "min_buys", "max": "max_buys"},
         {"kind": "range", "label": "Sells", "unit": "count",

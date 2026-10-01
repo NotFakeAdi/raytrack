@@ -22,7 +22,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 export interface Control {
-  kind: "range" | "chips" | "toggle" | "tristate";
+  kind: "range" | "picks" | "chips" | "toggle" | "tristate";
   label: string;
   unit?: string;
   bound?: string;
@@ -105,9 +105,22 @@ export function RadarFilters({
   const [from, setFrom] = useState<string | null>(null);
   const [name, setName] = useState("");
 
-  useEffect(() => { if (open) { setCond(initial); setFrom(null); } },
-            // eslint-disable-next-line react-hooks/exhaustive-deps
-            [open]);
+  // MIRROR THE FILTER UNTIL SOMEBODY TYPES. Capturing it once, when the
+  // modal opens, was destructive: `condOf` walks `tabs`, so opening
+  // before the scan had answered produced an EMPTY configuration, every
+  // box blank -- and Apply then posted a null for every bound and wiped
+  // the live filter. Seen directly: a modal reading "no conditions"
+  // while the server held five.
+  //
+  // `touched` is the whole guard. Until the first edit the form is a
+  // view of the filter and re-syncs as it arrives; after it, it is the
+  // operator's and nothing overwrites it mid-sentence.
+  const [touched, setTouched] = useState(false);
+  useEffect(() => { if (open) { setTouched(false); setFrom(null); } }, [open]);
+  useEffect(() => {
+    if (open && !touched) setCond(initial);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, touched, JSON.stringify(initial)]);
   useEffect(() => { if (!tabs.find((t) => t.key === tab) && tabs[0])
                       setTab(tabs[0].key); },
             // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -124,8 +137,10 @@ export function RadarFilters({
   const active = tabs.find((t) => t.key === tab) ?? tabs[0];
   if (!open || !active) return null;
 
-  const set = (k: string, v: string) =>
+  const set = (k: string, v: string) => {
+    setTouched(true);
     setCond((c) => ({ ...c, [k]: v }));
+  };
 
   // EVERY UNIT IS SAID, in the same shape. "Token age (h)" named its
   // unit and the money fields did not, so Market cap, Liquidity and
@@ -164,6 +179,31 @@ export function RadarFilters({
                  onChange={(e) => c.max && set(c.max, e.target.value)} />
         </span>
       ));
+    // A RANGE AS A ROW OF CHOICES. Two empty boxes made somebody invent
+    // a number; these are the questions actually being asked. Each value
+    // is "minHours:maxHours", either side optional, so it writes the
+    // same two bounds a typed range would.
+    if (c.kind === "picks") {
+      const cur = `${c.min ? cond[c.min] ?? "" : ""}:${c.max ? cond[c.max] ?? "" : ""}`;
+      return row(c.label, undefined, (
+        <span className="ctl-chips">
+          {(c.options ?? []).map((o) => {
+            const [v, label] = Array.isArray(o) ? o : [String(o), String(o)];
+            return (
+              <button key={v || "any"} type="button"
+                      className={`chip${cur === v ? " on" : ""}`}
+                      onClick={() => {
+                        const [lo, hi] = v.split(":");
+                        if (c.min) set(c.min, lo ?? "");
+                        if (c.max) set(c.max, hi ?? "");
+                      }}>
+                {label}
+              </button>
+            );
+          })}
+        </span>
+      ));
+    }
     if (c.kind === "chips")
       return row(c.label, c.unit, (
         <span className="ctl-chips">
@@ -223,6 +263,7 @@ export function RadarFilters({
                   onChange={(e) => {
                     const p = presets.find((x) => x.name === e.target.value);
                     if (!p) { setFrom(null); return; }
+                    setTouched(true);
                     setCond(condOf(p, tabs));   // the WHOLE configuration
                     setFrom(p.name);
                   }}>
@@ -241,8 +282,16 @@ export function RadarFilters({
                    aria-label="preset name"
                    onChange={(e) => setName(e.target.value)} />
             <button type="button" disabled={!name.trim() || busy}
-                    onClick={() => { onSavePreset(name.trim(), cond);
-                                     setName(""); }}>
+                    onClick={() => {
+                      const n = name.trim();
+                      onSavePreset(n, cond);
+                      // SELECT IT. Saving and leaving the box reading
+                      // "Custom" gives no sign it worked, which is how
+                      // somebody comes back expecting it and finds the
+                      // dropdown looking untouched.
+                      setFrom(n);
+                      setName("");
+                    }}>
               Save preset
             </button>
           </span>
@@ -286,7 +335,12 @@ export function RadarFilters({
           <button type="button" className="ghost tiny" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" disabled={busy}
+          {/* WITHOUT `tabs` THERE IS NO BODY TO POST, only a null for
+              every bound -- which is the wipe this guard exists to
+              prevent. */}
+          <button type="button" disabled={busy || tabs.length === 0}
+                  title={tabs.length === 0
+                    ? "Still loading the controls" : undefined}
                   onClick={() => onApply(cond)}>
             {busy ? "applying…" : "Apply"}
           </button>

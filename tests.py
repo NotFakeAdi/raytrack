@@ -8800,11 +8800,17 @@ def test_radar_is_a_funnel_and_cannot_spray():
                   "VALUES(?,?,?,?,?,?,?,?,?)",
                   ("solana", "Dep%d" % i + "z" * 38, sym, now - 3600,
                    now - 3600, "test", fdv, liq, 1), write=True)
-    R.put_preset("Holder gated", min_holders=500)
+    # ON THE FILTER, which is what the sweep runs now. The property is
+    # unchanged and is the one worth keeping: a filter rejecting every
+    # row for a field the universe does not carry is misconfigured, not
+    # unlucky, and must be named rather than quietly finding nothing.
+    R.update_preset(int(R.active_filter()["id"]), min_holders=500,
+                    min_mc=None, max_mc=None, min_liquidity=None,
+                    min_age_sec=None, max_age_sec=None)
     out = R.run_once(now=now)
     check("the free universe is read", out["seen"] > 0, True)
     names = [u["preset"] for u in out["unfireable"]]
-    check("a preset that cannot fire is named", "Holder gated" in names, True)
+    check("a filter that cannot fire is named", bool(names), True)
     check("and the working defaults are not",
           "Microcap" in names, False)
 
@@ -9148,6 +9154,91 @@ def test_rescanning_many_contracts_is_a_queue_not_a_burst():
           "wallet history" in (out.get("error") or ""), True)
 
 
+def test_the_radar_sweep_reads_the_same_filter_the_screen_does():
+    """Reported: "based on the presets I gave, it should have given me a
+    lot of Plays thats watching, why it didnt work?"
+
+    Because the sweep and the screen had stopped reading the same thing.
+    `run_once` walked `presets()` -- the named, saved copies -- while
+    `radar_scan` had moved to the active filter the controls edit. Then
+    the eleven shipped examples were removed, so `presets()` returned an
+    empty list: the sweep iterated nothing, recorded no candidate, and
+    nothing could escalate to a watch. The page listed qualifying tokens
+    the whole time and the radar found none of them, which is the worst
+    shape a bug can take -- it looks like it is working.
+
+    A saved preset is a COPY you load into the filter, never a second
+    sweep. Two sweeps is what made eleven presets eleven things to set up.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+    R.ensure_defaults()
+
+    now = int(time.time())
+    for sym, mc, liq in (("GOOD", 120_000.0, 40_000.0),
+                         ("DUST", 3_000.0, 900.0)):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", sym + "z" * 38, sym, now - 3600, now - 3600,
+             "pump", mc, liq, 1), write=True)
+
+    R.update_preset(int(R.active_filter()["id"]), min_liquidity=20_000,
+                    min_mc=None, max_mc=None)
+    out = R.run_once()
+    check("the sweep runs the filter rather than nothing",
+          out["presets"], 1)
+    check("and looks at the universe", out["seen"], 2)
+    check("recording what matched", out["matched"], 1)
+    seen = {r["symbol"] for r in R.candidates(state=R.SEEN)}
+    check("so a qualifying token becomes a candidate", "GOOD" in seen, True)
+    check("and one that does not is not invented", "DUST" in seen, False)
+
+    # A SAVED PRESET IS NOT A SECOND SWEEP. It is a copy to load.
+    R.put_preset(name="Something else", min_liquidity=999_999_999)
+    again = R.run_once()
+    check("a saved preset does not add a sweep of its own",
+          again["presets"], 1)
+
+    # THE SCREEN AND THE SWEEP, SAME BOUNDS. This is the property that
+    # broke: asserting either alone would have passed throughout.
+    from dashboard import product_api as PA
+    before = os.environ.get("ADMIN_API_TOKEN")
+    os.environ["ADMIN_API_TOKEN"] = "radarsweeptok"
+    try:
+        shown = PA.radar_scan(authorization="Bearer radarsweeptok")
+        check("the page judges on exactly the filter the sweep uses",
+              shown["bounds"], R.filter_bounds(R.active_filter()))
+        check("and agrees on which tokens qualify",
+              shown["qualified"], out["matched"])
+    finally:
+        if before is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = before
+
+    # AN EMPTY FILTER SWEEPS NOTHING, deliberately: a filter with no
+    # bounds matches every launch, and recording the entire feed as
+    # candidates is the spray the funnel exists to prevent.
+    R.update_preset(int(R.active_filter()["id"]), min_liquidity=None,
+                    min_age_sec=None, max_age_sec=None)
+    check("a filter with no conditions sweeps nothing",
+          R.run_once()["presets"], 0)
+
+
 def test_the_radar_page_is_the_scanner_and_filters_are_a_modal_over_it():
     """Reported after four designs, in four messages, and they agree.
 
@@ -9334,7 +9425,8 @@ def test_the_radar_controls_are_a_curated_few_not_every_bound():
                 check(f"the control {c['label']!r} reads {k}", k in src, True)
         check(f"{c['label']!r} is a shape the page can render",
               c["kind"], c["kind"] if c["kind"] in
-              ("range", "chips", "toggle", "tristate") else "unknown")
+              ("range", "picks", "chips", "toggle", "tristate")
+              else "unknown")
 
     # AND A PRESET CAN STILL CARRY EVERY BOUND. Narrowing the screen
     # must not narrow what a saved configuration holds, or the curation

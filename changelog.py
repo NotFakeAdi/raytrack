@@ -16,6 +16,34 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.273",
+        "headline": "The radar was finding nothing. Now it sweeps your filter",
+        "fixed": [
+            "<b>The sweep and the screen had stopped reading the same "
+            "filter.</b> The page listed qualifying tokens while the "
+            "radar swept the old saved-preset list — which is now "
+            "empty — so no candidate was ever recorded and nothing "
+            "could become a watch. It looked like it was working the "
+            "whole time. The sweep runs your filter now.",
+            "<b>Opening Filters before the page had loaded showed an "
+            "empty form</b>, and pressing Apply then cleared every "
+            "condition you had set. The form mirrors the live filter "
+            "until you type, and Apply waits for the controls.",
+        ],
+        "changed": [
+            "<b>Token age is a row of choices</b> — Any, &lt; 1h, "
+            "&lt; 6h, &lt; 24h, &lt; 3d, 1–7d, &gt; 7d — "
+            "instead of two boxes asking for a number. Nobody wants a "
+            "token “between 7 and 31 hours old”.",
+            "<b>Saving a preset now selects it</b>, so you can see it "
+            "took.",
+            "<b>The page says what it is looking at:</b> new pools from "
+            "the last 48 hours that the launch feed caught — not "
+            "every token on the exchange. A coin that launched last week "
+            "is not in the universe however well it matches.",
+        ],
+    },
+    {
         "version": "2026.09.25.272",
         "headline": "The filter boxes say what they are in",
         "fixed": [

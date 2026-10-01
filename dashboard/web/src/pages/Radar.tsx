@@ -359,6 +359,7 @@ export default function Radar() {
             // appears, as context, and only when the two differ.
             <button key={b.label} type="button" disabled={!b.n}
                     className={`band${b.n ? "" : " empty"}`
+                      + (b.n && !b.passed ? " dead" : "")
                       + (band === b.label ? " on" : "")}
                     title={b.n
                       ? `${b.passed} of the ${b.n} tokens in ${b.label}`
@@ -369,10 +370,10 @@ export default function Radar() {
               <span className="band-n">
                 <b>{num(b.passed)}</b>
                 {b.passed !== b.n && (
-                  <span className="muted"> / {num(b.n)}</span>
+                  <span className="band-tot">/{num(b.n)}</span>
                 )}
               </span>
-              <span className="muted small">{b.label}</span>
+              <span className="band-lab">{b.label}</span>
             </button>
           ))}
           {band && (

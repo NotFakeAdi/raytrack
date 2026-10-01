@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.295",
+        "headline": "The size chips actually look like something now",
+        "changed": [
+            "<b>Each chip’s number now sits over its label instead "
+            "of beside the empty half of it.</b> Left-aligned inside a "
+            "fixed width, the count floated at the top-left with dead "
+            "space next to it and a wider label underneath — two "
+            "unrelated items per chip, six across. They are centred, "
+            "tighter, aligned, with the considered total subdued and "
+            "an empty band’s figure dimmed so a row of them reads "
+            "as empty at a glance.",
+            "<b>Ranges use a proper en dash</b> — a hyphen between "
+            "two numbers reads as a minus sign.",
+            "<b>The button in the warning wears the warning’s own "
+            "colour</b> rather than the app’s blue, which on that "
+            "background was a clash and not an emphasis.",
+        ],
+    },
+    {
         "version": "2026.09.25.294",
         "headline": "When nothing qualifies, the radar says what stopped it",
         "changed": [

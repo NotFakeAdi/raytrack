@@ -9231,7 +9231,8 @@ def test_the_universe_has_a_floor_a_wider_window_and_a_distribution():
 
     # THE DISTRIBUTION, over what was considered.
     bands = {b["label"]: b["n"] for b in got["bands"]}
-    check("the bands start at the floor", "100k-250k" in bands, True)
+    lowest = R.MC_BANDS[0][1]
+    check("the bands start at the floor", lowest in bands, True)
     check("and run to the top", "5M+" in bands, True)
     check("a token is counted in exactly one", sum(bands.values()),
           got["considered"])
@@ -9239,7 +9240,7 @@ def test_the_universe_has_a_floor_a_wider_window_and_a_distribution():
     # AN EMPTY BAND IS STILL REPORTED: "0 between 1M and 5M" is the
     # answer to "why is my filter finding nothing".
     check("a band with nothing in it is still named",
-          "1M-5M" in bands, True)
+          R.MC_BANDS[3][1] in bands, True)
 
     # AND THE CONTROL SAYS THE FLOOR, because a box that silently
     # ignores what is typed into it is worse than one that is absent.
@@ -11183,7 +11184,7 @@ def test_a_band_you_press_shows_the_tokens_it_counted():
              now - 600, "pump", 150_000.0, liq, 1), write=True)
 
     got = R.evaluate_universe({"min_liquidity": 20_000})
-    band = next(b for b in got["bands"] if b["label"] == "100k-250k")
+    band = next(b for b in got["bands"] if b["label"] == R.MC_BANDS[0][1])
     check("the band counts what was considered", band["n"], 6)
     # AND CARRIES HOW MANY QUALIFY, which is what pressing it shows.
     # One number could not answer both reports; two can.
@@ -11345,8 +11346,17 @@ def test_a_condition_the_feed_cannot_answer_is_not_a_dead_end():
     check("the count and its total share a line", ".band-n {" in css, True)
     check("laid out as a row", "align-items: baseline" in
           css[css.index(".band-n {"):css.index(".band-n {") + 200], True)
-    check("every chip the same width",
-          ".band { min-width: 104px; }" in css, True)
+    # ANCHOR ON THE START OF A LINE. `.chip-hover .band {` exists
+    # higher up -- a different component borrowing the same word -- so
+    # a bare substring search found that rule and tested the wrong one.
+    i = css.index(chr(10) + ".band {") + 1
+    chip = css[i:i + 400]
+    check("a chip centres its content", "align-items: center" in chip, True)
+    check("and its text", "text-align: center" in chip, True)
+    check("the total is subdued, not a second headline",
+          ".band-n .band-tot" in css, True)
+    check("and a band that matched nothing dims its figure",
+          ".band.dead .band-n b" in css, True)
 
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold

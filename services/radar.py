@@ -64,10 +64,10 @@ UNIVERSE_DAYS = 30
 #: The size bands the scanner reports, as (exclusive ceiling, label).
 #: The first starts at `MIN_MC_USD`, because nothing below it is read.
 MC_BANDS = (
-    (250_000.0, "100k-250k"),
-    (500_000.0, "250k-500k"),
-    (1_000_000.0, "500k-1M"),
-    (5_000_000.0, "1M-5M"),
+    (250_000.0, "100k–250k"),
+    (500_000.0, "250k–500k"),
+    (1_000_000.0, "500k–1M"),
+    (5_000_000.0, "1M–5M"),
     (None, "5M+"),
 )
 

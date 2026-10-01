@@ -1817,28 +1817,37 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 /* The universe by size. A band with nothing in it stays on screen and
  * dims: "0 between 1M and 5M" is the answer to "why is my filter finding
  * nothing", and removing it would hide exactly that. */
-.band-strip { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch;
-  margin: 0 0 10px; }
-.band { display: flex; flex-direction: column; gap: 1px; padding: 6px 12px;
-  border: 1px solid var(--line); border-radius: 9px;
-  background: var(--panel-2); min-width: 86px; }
-.band b { font-size: 15px; }
-/* THE COUNT AND ITS TOTAL ARE ONE FACT, so they sit on one line.
- * `.band` is a flex column, so three children became three stacked
- * lines and the chip read as broken rather than as a ratio. */
-.band-n { display: flex; align-items: baseline; gap: 3px;
-  white-space: nowrap; line-height: 1.15; }
-.band-n .muted { font-size: 12px; }
-/* Every chip the same width, so a strip of them lines up instead of
- * jittering as the numbers change on each poll. */
-.band { min-width: 104px; }
+.band-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: stretch;
+  margin: 0 0 12px; }
+/* A CHIP IS ONE THING, so its number sits OVER its label rather than
+ * beside the empty half of it. Left-aligned inside a fixed width, the
+ * count floated at the top-left with dead space next to it and a wider
+ * label underneath -- two unrelated items per chip, six times across,
+ * which is what read as ragged. */
+.band { display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 2px; padding: 7px 14px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel-2); min-width: 92px;
+  cursor: pointer; font-family: inherit; text-align: center;
+  color: var(--text); }
+.band-n { display: flex; align-items: baseline; gap: 2px; line-height: 1;
+  white-space: nowrap; font-variant-numeric: tabular-nums; }
+.band-n b { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+/* The considered total is context, not the headline. */
+.band-n .band-tot { font-size: 12px; color: var(--faint);
+  font-variant-numeric: tabular-nums; }
+.band-lab { font-size: 11px; color: var(--muted); letter-spacing: 0.02em;
+  white-space: nowrap; }
+/* Nothing in this band matched: dim the figure so a row of them reads
+ * as empty at a glance instead of as six numbers to be compared. */
+.band.dead .band-n b { color: var(--faint); }
 .band.empty { opacity: 0.45; }
-.band { cursor: pointer; font-family: inherit; text-align: left; }
 .band:disabled { cursor: default; }
-.band:hover:not(:disabled) { border-color: var(--brand); }
-.band.on { border-color: rgba(61, 123, 255, 0.55);
-  background: linear-gradient(180deg, rgba(61, 123, 255, 0.26),
-                              rgba(61, 123, 255, 0.12)); }
+.band:hover:not(:disabled) { border-color: var(--line-strong); }
+.band.on { border-color: var(--brand);
+  background: linear-gradient(180deg, rgba(61, 123, 255, 0.22),
+                              rgba(61, 123, 255, 0.08)); }
+.band.on .band-lab { color: var(--dim); }
 .ctl-why { flex: 0 0 auto; }
 
 /* The action inside a warning, on its own line so the sentence above
@@ -1859,6 +1868,21 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
   font-size: 12px; line-height: 1.5;
 }
 .diag-chip b { font-size: 13px; }
+
+/* The action inside the amber box. `primary` is the app's blue, which
+ * on this background is a clash rather than an emphasis -- it wears
+ * the warning's own colour instead, so it reads as part of the thing
+ * it belongs to. */
+.gap-note.warn .gap-act button:not(.ghost) {
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: var(--warn);
+  font-weight: 600;
+}
+.gap-note.warn .gap-act button:not(.ghost):hover {
+  background: rgba(251, 191, 36, 0.22);
+  border-color: var(--warn);
+}
 
 /* A tab's own caveat, above its controls. Socials needs one because the
  * three ticks there only know about tokens somebody has read. */

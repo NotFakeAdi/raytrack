@@ -79,10 +79,19 @@ def get(chat_id: int, chain: str, token: str) -> dict | None:
 
     Returns the row even when expired or stopped, because "TRACKING: OFF" and
     "you tracked this until Tuesday" are different things to show somebody.
+
+    NORMALISED, LIKE THE WRITER. `upsert` stores an EVM address
+    lower-cased and this read did not, so a token whose address has any
+    capital in it was written and then never found again: pressing
+    "Track this token" on an 0x address started a real subscription and
+    the panel that re-rendered a line later still said TRACKING: OFF,
+    for ever. Reported as "tracking of token isn't working" against
+    0x75E2Fc69...  Solana addresses are case-sensitive and `norm_address`
+    leaves them alone, which is why this never showed up there.
     """
     return _named(engine.one(
         f"{_SELECT} WHERE t.chat_id=? AND t.chain=? AND t.token=?",
-        (chat_id, chain, token)))
+        (chat_id, chain, norm_address(chain, token))))
 
 
 @safe(None)
@@ -106,7 +115,16 @@ def for_chat(chat_id: int, status: str | None = None,
 
 @safe([])
 def for_token(chain: str, token: str, status: str | None = ACTIVE) -> list[dict]:
-    """Every room tracking this token. Used by the notification gate."""
+    """Every room tracking this token. Used by the notification gate.
+
+    THE SAME NORMALISATION BUG as `get`, and worse here: this is what
+    decides who gets told. An EVM token tracked through any path that
+    passes a checksummed address matched no rows, so the gate found
+    nobody subscribed and the checks it had been paying for went
+    nowhere. Half a fix is the dangerous kind -- `get` is the half
+    somebody notices.
+    """
+    token = norm_address(chain, token)
     if status:
         rows = engine.query(
             "SELECT * FROM tracking WHERE chain=? AND token=? AND status=?",

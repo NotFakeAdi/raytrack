@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.270",
+        "headline": "Tracking works on 0x tokens",
+        "fixed": [
+            "<b>Tracking an Ethereum, Base, BNB or Robinhood token did "
+            "nothing visible.</b> Pressing “Track this token” "
+            "started a real subscription and the panel that redrew a "
+            "moment later still said <i>Tracking: off</i> — because "
+            "the address is stored lower-cased and was being read back "
+            "with its capitals, so it was written and then never found "
+            "again.",
+            "<b>And the part that mattered more:</b> the same miss was "
+            "in the check that decides who gets told, so a subscription "
+            "on an 0x token could be running, spending its checks, and "
+            "delivering to nobody. Solana was never affected — "
+            "those addresses are case-sensitive and are left alone.",
+        ],
+    },
+    {
         "version": "2026.09.25.269",
         "headline": "The Radar is a scanner, and Filters is a panel on it",
         "changed": [

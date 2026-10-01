@@ -10642,6 +10642,104 @@ def test_opening_a_radar_token_reads_it_once_without_starting_a_watch():
           True)
 
 
+def test_tracking_an_evm_token_survives_being_read_back():
+    """Reported with a screenshot of the panel for
+    0x75E2Fc69Ff2ac12aF65Ba7D321bBf4f878c535d2: "tracking of token isn't
+    working."
+
+    It was working. It was being written and then never found again.
+
+    `data/tracking.upsert` normalises the token -- an EVM address is
+    lower-cased, which `data-store.md` has required since the beginning
+    -- and `get` looked it up with whatever case the caller held. So
+    pressing "Track this token" on an 0x address created a real, live
+    subscription, and the panel that re-rendered one line later read it
+    back, found nothing, and printed TRACKING: OFF. For ever. The button
+    appeared dead while the row sat in the table.
+
+    AND `for_token` HAD IT TOO, which is the worse half: that is the
+    notification gate. A checksummed address matched no rows, so the
+    checks a subscription was paying for were delivered to nobody. The
+    sibling rule exists for exactly this -- `get` is the half somebody
+    notices.
+
+    SOLANA NEVER SHOWED IT. Those addresses are case-sensitive and
+    `norm_address` leaves them alone, so every test and every manual try
+    on Solana passed.
+    """
+    import asyncio
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "trkevm.db"))
+    import commands
+    from audit import render
+    from data import tracking as dt
+    from services import tracking_service as ts
+
+    CHAT, MID = -1004402212651, 77
+    CH = "ethereum"
+    MIXED = "0x75E2Fc69Ff2ac12aF65Ba7D321bBf4f878c535d2"
+
+    ts.enable(CHAT, CH, MIXED, duration=ts.DEFAULTS["duration"],
+              intervals=list(ts.DEFAULTS["intervals"]),
+              events=list(ts.DEFAULTS["events"]), thresholds={})
+    check("the subscription is found by the address that made it",
+          ts.get(CHAT, CH, MIXED)["tracking"], True)
+    check("and by the lower-cased one it is stored under",
+          ts.get(CHAT, CH, MIXED.lower())["tracking"], True)
+    # THE GATE. This decides who is told, so a miss here is a
+    # subscription that costs checks and delivers nothing.
+    check("the notification gate finds the room either way",
+          [len(dt.for_token(CH, MIXED)), len(dt.for_token(CH, MIXED.lower()))],
+          [1, 1])
+
+    # SOLANA IS LEFT ALONE. Lower-casing those would break the opposite
+    # way, and silently.
+    SOL = "6EWmbDkZNL6cWKQFVMHDewfmd88ANQUrdbiw9piLfdXp"
+    ts.enable(CHAT, "solana", SOL, duration=ts.DEFAULTS["duration"],
+              intervals=list(ts.DEFAULTS["intervals"]),
+              events=list(ts.DEFAULTS["events"]), thresholds={})
+    check("a Solana mint keeps its case",
+          ts.get(CHAT, "solana", SOL)["tracking"], True)
+    check("and is not found by a lower-cased copy, which is a different mint",
+          ts.get(CHAT, "solana", SOL.lower())["tracking"], False)
+
+    # THE BUTTON, end to end: the press has to leave the panel saying ON.
+    # Asserting the service alone is what let this ship -- the service
+    # was right and the screen was wrong.
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "trkevm2.db"))
+    kb = render.track_keyboard(CH, MIXED, {"tracking": False})
+    data = kb["inline_keyboard"][0][0]["callback_data"]
+    check("the offer button carries the token", MIXED in data, True)
+
+    shown = []
+
+    async def fake_edit(client, chat_id, mid, text, markup):
+        shown.append(text)
+
+    async def fake_reply(client, chat_id, text, mid=None, **kw):
+        shown.append(text)
+
+    real_edit, real_reply = commands._safe_edit_or_send, commands.reply
+    commands._safe_edit_or_send, commands.reply = fake_edit, fake_reply
+    try:
+        asyncio.run(commands._track_callback(None, data.split(":"),
+                                             CHAT, MID))
+    finally:
+        commands._safe_edit_or_send, commands.reply = real_edit, real_reply
+
+    check("pressing it starts a live subscription",
+          ts.get(CHAT, CH, MIXED)["tracking"], True)
+    # THE SCREEN, not the row. The row was always right; the screenshot
+    # that was reported showed "Tracking: off" beside a live one.
+    panel = chr(10).join(shown)
+    check("and the panel it draws says active, not off",
+          "<b>Tracking:</b> active" in panel, True)
+    check("rather than the line the screenshot showed",
+          "<b>Tracking:</b> <i>off</i>" in panel, False)
+
+
 def test_track_this_token_actually_tracks_the_token():
     """Reported with two screenshots: "It keeps on looping between images I
     sent. It doesn't actually start the tracking for a token."

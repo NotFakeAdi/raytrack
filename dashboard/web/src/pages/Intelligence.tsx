@@ -1,9 +1,16 @@
-// Rankings, and an honest account of which ones cannot be produced yet.
+// Rankings, and an honest account of what each one is ranked BY.
 //
-// An empty "top smart money" reads as "no wallet is smart". The truth is
-// usually "no wallet has enough graded history to score", and the API says
-// which -- so the gaps are printed at the top rather than left as empty
-// panels for a reader to misinterpret.
+// An empty "top smart money" reads as "no wallet is smart". This page
+// used to answer that with "no wallet has enough graded history to
+// score on this axis" -- which was itself untrue: nothing has ever
+// scored five of these axes, so no history was read to be insufficient.
+// `repo.put_score` writes those kinds and has no callers.
+//
+// They are answered from the LABELS the alert path records instead,
+// which is a weaker claim and has to look like one: `basis` rides on
+// every row, the column is headed "Seen" rather than "Score", and the
+// gaps are printed at the top rather than left for a reader to
+// misinterpret.
 
 import { REFRESH, useLive } from "../lib/refresh";
 import {
@@ -11,8 +18,14 @@ import {
 } from "../lib/ui";
 
 interface Scored {
-  wallet: string; chain: string; score: number; computed_at: number;
+  wallet: string; chain: string; score: number | null; computed_at: number;
   worth_usd: number | null; worth_kind: string | null; tx_count: number | null;
+  // "score" when a real score exists, "sightings" when the axis is
+  // ranked by how often the wallet was SEEN under the label. Five of
+  // these axes have never had a scorer, so the distinction is the
+  // whole honesty of the panel.
+  basis?: "score" | "sightings";
+  sightings?: number | null;
 }
 interface Intel {
   ok: boolean;
@@ -34,19 +47,34 @@ interface Intel {
 }
 
 function ScoreTable({ rows, chain: _c }: { rows: Scored[]; chain?: string }) {
+  const bySighting = (rows ?? []).some((r) => r.basis === "sightings");
   return (
-    <Table
-      dense
-      head={["Wallet", "Chain", "Score", "Worth", "Txs"]}
-      rows={(rows ?? []).map((r) => [
-        <WalletLink chain={r.chain} address={r.wallet} />,
-        <Chain chain={r.chain} />,
-        <b>{r.score.toFixed(0)}</b>,
-        usd(r.worth_usd),
-        num(r.tx_count),
-      ])}
-      empty="No wallet has enough graded history to score on this axis yet."
-    />
+    <>
+      {bySighting && (
+        <p className="muted small" style={{ margin: "0 0 8px" }}>
+          Ranked by <b>how often we saw the label</b>, not by a score —
+          nothing scores this axis. A count is not a rating.
+        </p>
+      )}
+      <Table
+        dense
+        head={["Wallet", "Chain", bySighting ? "Seen" : "Score", "Worth", "Txs"]}
+        rows={(rows ?? []).map((r) => [
+          <WalletLink chain={r.chain} address={r.wallet} />,
+          <Chain chain={r.chain} />,
+          // NEVER render a sighting count in a column headed "Score".
+          r.basis === "sightings"
+            ? <span>{num(r.sightings)}&times;</span>
+            : r.score != null ? <b>{r.score.toFixed(0)}</b> : <span>—</span>,
+          usd(r.worth_usd),
+          num(r.tx_count),
+        ])}
+        // THE OLD MESSAGE WAS A CLAIM ABOUT HISTORY NOBODY READ. It
+        // said "no wallet has enough graded history to score on this
+        // axis" while nothing had ever scored the axis at all.
+        empty="No wallet has ever been seen under this label, and nothing scores this axis — so this is what we have not recorded, not what we judged and rejected."
+      />
+    </>
   );
 }
 

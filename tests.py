@@ -10209,6 +10209,87 @@ def test_the_token_wallet_views_say_what_they_hold():
     check("and an empty ranking says it is a gap, not a finding",
           "gap in what we measured" in page, True)
 
+def test_the_intelligence_axes_say_what_they_are_ranked_by():
+    """Found by seeding a store and reading the route: /intelligence
+    returned seven empty arrays beside two full ones, and five of the
+    seven could never have filled.
+
+    `top(kind)` reads `wallet_scores` for kinds 'smart_money', 'bot',
+    'kol_like', 'trader' and 'whale'. That table has exactly one
+    writer -- `wallet_intel.refresh_trust`, which writes kind 'trust'
+    -- and `repo.put_score`, the function that would write the others,
+    HAS NO CALLERS AT ALL. So five panels queried for rows nothing has
+    ever produced, and each said "No wallet has enough graded history
+    to score on this axis yet": a claim about history nobody read, and
+    the "a failed lookup is not a finding" rule broken five times on
+    one page.
+
+    The labels are recorded on every sighting, so the axes are
+    answerable -- as a weaker claim. Not "scored highest" but "seen
+    under this label most often", with `basis` on every row so the
+    page cannot show one as the other, and the count never rendered in
+    a column headed Score.
+    """
+    import time
+    from data import engine, registry
+    from services import query_service as Q
+    _fresh_store()
+
+    now = int(time.time())
+    W1, W2 = "Smart1" + "s" * 38, "Whaley" + "w" * 38
+    for i in range(3):
+        registry.observe("solana", W1, source="WATCH_ALERT",
+                         token="T" + "t" * 43, alert_type="whale_buy",
+                         labels=["smart_money", "whale"],
+                         observed_at=now - 600 * (i + 1))
+    registry.observe("solana", W2, source="WATCH_ALERT",
+                     token="T" + "t" * 43, alert_type="whale_buy",
+                     labels=["whale"], observed_at=now - 90)
+
+    d = Q.intelligence(limit=10)
+    sm = d.get("smart_money") or []
+    check("the smart-money axis is no longer empty", len(sm), 1)
+    check("and says it is ranked by sightings", sm[0]["basis"], "sightings")
+    check("with the count that ranked it", sm[0]["sightings"], 3)
+    # A COUNT IS NOT A SCORE. Putting 3 in the score column is how
+    # "seen three times" reads as "rated 3 out of 100".
+    check("and no score invented for it", sm[0]["score"], None)
+    wh = d.get("whales") or []
+    check("whales counts both wallets", len(wh), 2)
+    check("the one seen most often leads", wh[0]["sightings"], 3)
+    # An axis with no label recorded stays empty -- honestly.
+    check("an axis nothing was ever labelled with stays empty",
+          d.get("kol_like"), [])
+
+    # A REAL SCORE OUTRANKS THE FALLBACK, and says so.
+    from data import repo
+    repo.put_score("solana", W2, "smart_money", 88.0)
+    d = Q.intelligence(limit=10)
+    sm = d.get("smart_money") or []
+    check("a stored score is used when one exists", sm[0]["basis"], "score")
+    check("and it is the score, not a count", sm[0]["score"], 88.0)
+
+    # THE GAP IS NAMED. Three gaps explained themselves on this route
+    # and the one that mattered was not among them.
+    _fresh_store()
+    gaps = " ".join(Q.intelligence(limit=5).get("gaps") or [])
+    check("the page says nothing scores those five axes",
+          "nothing scores" in gaps, True)
+    check("naming the table that would have to fill",
+          "wallet_scores" in gaps, True)
+
+    page = open("dashboard/web/src/pages/Intelligence.tsx",
+                encoding="utf-8").read()
+    check("the table heads the column by what it holds",
+          'bySighting ? "Seen" : "Score"' in page, True)
+    # The RENDERED message, not the file: the old sentence survives in
+    # a comment explaining why it went, which is the point of it.
+    i = page.index("empty=")
+    check("and no longer claims history it never read",
+          "enough graded history" in page[i:i + 400], False)
+    check("saying instead what was not recorded",
+          "not what we judged and rejected" in page[i:i + 400], True)
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".

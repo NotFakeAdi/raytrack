@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.282",
+        "headline": "Five rankings that could never fill now answer from what we record",
+        "fixed": [
+            "<b>Top smart money, whales, bots, KOL-like and traders "
+            "were permanently empty.</b> Each read a score nothing has "
+            "ever written — the table behind them is only ever "
+            "filled with <code>trust</code>, and the function that "
+            "would write the rest has no callers. Five panels said "
+            "“no wallet has enough graded history” about "
+            "history that was never read.",
+            "<b>They answer from the labels every sighting records "
+            "instead</b>, and say so. That is a weaker claim — "
+            "“seen under this label most often”, not "
+            "“scored highest” — so the column is "
+            "headed <b>Seen</b> rather than Score and a count is never "
+            "printed as a rating. A real score still wins when one "
+            "exists.",
+            "<b>An axis with nothing recorded now says that</b>, "
+            "rather than implying it looked and judged.",
+        ],
+    },
+    {
         "version": "2026.09.25.281",
         "headline": "One watch list, read by every page that shows watches",
         "fixed": [

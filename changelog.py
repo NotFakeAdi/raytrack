@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.275",
+        "headline": "Watching counts every watch, and lists them",
+        "fixed": [
+            "<b>“Watching 0” beside a status bar saying 5.</b> "
+            "There are two watch records — the one /watchlist and "
+            "the status bar read, and the one the wallet engine opens "
+            "— and the chip was counting only the second. A watch "
+            "started before the two were wired together, or opened by "
+            "the engine alone, lives in just one of them, so counting "
+            "either by itself is wrong. It counts both now, and a token "
+            "held by both is one watch rather than two.",
+        ],
+        "added": [
+            "<b>The watchlist is on the DEX Radar.</b> Every token being "
+            "watched right now, with why it was opened and which record "
+            "holds it — watchlist, radar, or both — above the "
+            "launches being judged. A watch outlives the 48-hour window, "
+            "so these are not a subset of the list below them.",
+        ],
+    },
+    {
         "version": "2026.09.25.274",
         "headline": "A floor of zero was refusing everything",
         "fixed": [

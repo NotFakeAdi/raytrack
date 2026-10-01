@@ -29,7 +29,7 @@ import {
 import { useUrlState } from "../lib/urlstate";
 import { useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, Panel, Table, TokenLink, num, usd,
+  Badge, Body, Chain, Freshly, Panel, Table, TokenLink, ago, num, usd,
 } from "../lib/ui";
 
 interface Row {
@@ -69,7 +69,12 @@ interface Scan {
   bounds: Record<string, number | string>;
   tabs: Tab[];
   active: { id: number } | null;
-  watching: number;
+  watching: {
+    rows: { chain: string; token: string; symbol: string | null;
+            reason: string | null; source: string;
+            started_at: number | null; until: number | null }[];
+    total: number; watchlist: number; radar: number;
+  };
 }
 
 function hours(sec: number | null): string {
@@ -157,8 +162,12 @@ export default function Radar() {
           <span>show what failed</span>
         </label>
         <span className="spacer" />
-        <Badge tone={d?.watching ? "ok" : undefined}>
-          Watching {num(d?.watching ?? 0)}
+        <Badge tone={d?.watching?.total ? "ok" : undefined}
+               title={d?.watching
+                 ? `${d.watching.watchlist} on the watchlist · `
+                   + `${d.watching.radar} opened by the radar`
+                 : undefined}>
+          Watching {num(d?.watching?.total ?? 0)}
         </Badge>
       </div>
 
@@ -220,6 +229,36 @@ export default function Radar() {
           setOpen(false);
         }}
         onSavePreset={(name, c) => save({ name, ...bodyOf(c, tabs) })} />
+
+      {(d?.watching?.rows?.length ?? 0) > 0 && (
+        <Panel title={`WATCHING · ${num(d!.watching.total)}`}
+               note="Every token being watched right now, from the watchlist and from the radar's own escalations. A watch outlives the 48-hour window below, so these are not a subset of the list.">
+          <Table
+            head={["Token", "Why", "Where from", "Started"]}
+            rows={d!.watching.rows.map((w) => [
+              <>
+                <TokenLink chain={w.chain} token={w.token}
+                           symbol={w.symbol} />{" "}
+                <Chain chain={w.chain} />
+              </>,
+              <span className="muted small">
+                {(w.reason || "").replace(/_/g, " ").toLowerCase()}
+              </span>,
+              // WHICH RECORD HOLDS IT. The two have drifted before, and
+              // a reader who sees a number here that disagrees with the
+              // status bar needs to be able to find the difference.
+              w.source === "both"
+                ? <Badge tone="ok">watchlist + radar</Badge>
+                : w.source === "watchlist"
+                  ? <Badge>watchlist</Badge>
+                  : <Badge tone="info">radar</Badge>,
+              w.started_at
+                ? <span>{ago(w.started_at)} ago</span>
+                : <span className="muted">—</span>,
+            ])}
+          />
+        </Panel>
+      )}
 
       <Panel
         title="TOKENS"

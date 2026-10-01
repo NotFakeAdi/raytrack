@@ -9154,6 +9154,79 @@ def test_rescanning_many_contracts_is_a_queue_not_a_burst():
           "wallet history" in (out.get("error") or ""), True)
 
 
+def test_watching_counts_both_watch_records_and_lists_them():
+    """Reported with a screenshot of the chip: "why is this watching 0,
+    and I told you to redirect everything on /watchlist on dex radar."
+
+    Zero because this product has TWO watch records, which is a fact
+    about its history rather than a design. `watches.json` is what
+    `/watchlist` and the status bar read; `token_watches` is the
+    wallet-first engine's. `/watch` has opened a row in both since
+    section 12, but a watch started before that, or opened by the engine
+    alone, lives in exactly one -- so the chip counted the engine's
+    table and read 0 while the status bar, reading the other, said 5.
+
+    Counting either alone is wrong in one direction or the other. The
+    union, keyed on (chain, token) so a token in both is one watch, with
+    `source` saying which record holds it: somebody seeing 7 here and 5
+    in the status bar has to be able to find the two that differ.
+    """
+    import importlib
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "watching.db"))
+    from data import universe as U
+    from services import radar as R
+    importlib.reload(R)
+
+    ENG = "ENGINE" + "z" * 38
+    BOTH = "SHARED" + "z" * 38
+    U.open_watch("solana", ENG, reason=U.TRACKED_WALLET_BUY, symbol="ENG")
+    U.open_watch("solana", BOTH, reason=U.MANUAL_WATCH, symbol="BOTH")
+
+    got = R.watching()
+    by = {r["token"]: r for r in got["rows"]}
+    check("the engine's own watches are counted", got["total"], 2)
+    check("and each says which record holds it",
+          by[ENG]["source"], "radar")
+    check("with the reason it was opened",
+          by[ENG]["reason"], U.TRACKED_WALLET_BUY)
+
+    # THE REGISTRY HALF. Stubbed rather than driven through `watch.add`,
+    # which needs a Telegram client -- what is under test is the union,
+    # not the registry.
+    from services import watch_service
+    real = watch_service.listing
+    watch_service.listing = lambda chat_id=None: {"watches": [
+        {"mint": BOTH, "chain": "solana", "symbol": "BOTH",
+         "until": 99, "started": 5},
+        {"mint": "LISTONLY" + "z" * 36, "chain": "solana",
+         "symbol": "LIST", "until": 99, "started": 6},
+    ]}
+    try:
+        got = R.watching()
+        by = {r["token"]: r for r in got["rows"]}
+        check("a watch only the registry holds is counted too",
+              "LISTONLY" + "z" * 36 in by, True)
+        check("and a token in both records is ONE watch", got["total"], 3)
+        check("marked as held by both", by[BOTH]["source"], "both")
+        check("the two sides are reported separately",
+              [got["watchlist"], got["radar"]], [2, 2])
+        # THE CHIP READS THE UNION. Counting the engine's table alone is
+        # what made it say 0 beside a status bar saying 5.
+        check("the chip counts every watch", R.watching_count(), 3)
+    finally:
+        watch_service.listing = real
+
+    # AND IT IS ON THE SCANNER, which is the other half of the report.
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    check("the watchlist is listed on the radar",
+          "WATCHING ·" in page, True)
+    check("saying where each watch is recorded",
+          "watchlist + radar" in page, True)
+
+
 def test_a_zero_floor_asks_nothing_and_an_unfireable_one_says_so():
     """Reported: "I put minimum mc 15000, and it stil shows 5k mc tokens."
 

@@ -238,7 +238,11 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
     return {"ok": True, "chain": chain, "bounds": bounds,
             "groups": R.FILTER_GROUPS, "tabs": R.CONTROL_TABS,
             "active": R.active_filter(), "chains": R.chains(),
-            "watching": R.watching_count(chain),
+            # THE WATCHLIST, ON THE RADAR. Asked for twice: the scanner
+            # is where watched pairs belong, beside the tokens being
+            # judged -- and the chip has to agree with the status bar,
+            # which reads the other of the two watch records.
+            "watching": R.watching(chain),
             "presets": R.presets(enabled_only=False), **got}
 
 

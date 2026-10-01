@@ -53,6 +53,26 @@ async def start(client, mint: str, chat_id, user_id=None,
 
     entry = watch.entry(mint) or {}
     chain = entry.get("chain") or (token or {}).get("chain") or "solana"
+
+    # A WATCH NOTHING SWEEPS IS NOT A WATCH. `poll_evm_all` iterates
+    # `chains.EVM_CHAINS`, which is the EVM chains carrying
+    # WALLET_HISTORY -- ethereum and base. BNB and Robinhood are
+    # RPC_ONLY, so a watch placed on one of them is stored, counted,
+    # listed, expires on schedule, and can never produce a single
+    # alert. Nothing checked, because the chain is taken from whichever
+    # index happened to price the token.
+    #
+    # It is still PLACED, because watching also means price history and
+    # the watchlist, and the owner asked for those chains deliberately.
+    # What changes is that the card says what it cannot do, rather than
+    # letting silence read as "nothing happened".
+    sweepable = (chain == "solana"
+                 or any(c.key == chain for c in chains.EVM_CHAINS))
+    no_buys = None if sweepable else (
+        f"{chain} has no wallet history, so nothing sweeps it for buys: "
+        "this watch tracks price and stays on the watchlist, but it "
+        "cannot alert on a wallet.")
+
     if datarecord and added:
         datarecord.watch_opened(
             mint, chat_id, chain=chain, user_id=user_id,
@@ -88,7 +108,10 @@ async def start(client, mint: str, chat_id, user_id=None,
                # What the chain can and cannot look for, carried with the
                # answer so a caller can say so rather than leaving a reader to
                # read silence as a finding.
-               missing_signals=chains.get(chain).missing_signals())
+               missing_signals=chains.get(chain).missing_signals(),
+               # And the stronger version of the same point: on a chain
+               # no poller reads, "no alerts" is not a quiet market.
+               sweepable=sweepable, no_buys=no_buys)
 
 
 async def stop(mint: str, chat_id) -> dict:

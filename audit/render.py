@@ -2161,22 +2161,59 @@ def watch_ask_custom(symbol: str | None = None) -> str:
             "<i>or</i> <code>3d</code> — <i>up to 14 days.</i>")
 
 
+def _sweeps_for_buys(chain: str | None) -> bool | None:
+    """Does any poller read this chain for buys? None when unknown.
+
+    None rather than False for an unrecognised chain: "we do not sweep
+    it" and "we do not know what this is" are different sentences, and
+    only one of them belongs on a card as a warning.
+    """
+    if not chain:
+        return None
+    ch = str(chain).strip().lower()
+    if ch == "solana":
+        return True
+    try:
+        from audit import chains as _c
+        if not any(c.key == ch for c in _c.ALL):
+            return None
+        return any(c.key == ch for c in _c.EVM_CHAINS)
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
 def watch_started(mint: str, symbol: str, until: int, extended: bool = False,
-                  mcap: float | None = None) -> str:
-    """What was just set up, and the valuation it starts from.
+                  mcap: float | None = None, chain: str | None = None) -> str:
+    """What was just set up, the valuation it starts from, and -- on a
+    chain nothing sweeps -- what it will never be able to tell you.
 
     The cap is here because every alert afterwards measures against it: "up 87%
     since you started watching" means nothing if nobody was ever shown the
     number it is 87% above. It was not on this card at all.
+
+    THE CHAIN CAVEAT IS NOT DECORATION. `poll_evm_all` iterates
+    `chains.EVM_CHAINS`, which is the EVM chains carrying WALLET_HISTORY
+    -- ethereum and base. BNB and Robinhood are RPC_ONLY, so a watch on
+    one of them is placed, listed, counted, expires on schedule and can
+    never produce a single buy alert. Without this line the silence
+    afterwards reads as "nobody bought", which is a finding, rather
+    than "nothing was ever looking", which is the truth.
     """
     out = [f"👀 {'Extended' if extended else 'Watching'} <b>{esc(symbol)}</b> "
            f"until {_stamp(until)}"]
     if mcap:
         out.append(f"💎 <b>{money(mcap)}</b> <i>mcap now — alerts measure from "
                    "here</i>")
-    out += [f"🪙 <b>CA</b> <code>{esc(mint)}</code>", "",
-            "<i>Whales, dormant wallets and fresh ones only. "
-            "Stop early with</i> <code>/unwatch</code>"]
+    out += [f"🪙 <b>CA</b> <code>{esc(mint)}</code>", ""]
+    if _sweeps_for_buys(chain) is False:
+        out += [f"⚠️ <i>No wallet history is available on "
+                f"<b>{esc(chain or 'this chain')}</b>, so nothing sweeps it "
+                "for buys. Price and the watchlist work; a buy alert "
+                "cannot fire here.</i>", "",
+                "<i>Stop early with</i> <code>/unwatch</code>"]
+    else:
+        out += ["<i>Whales, dormant wallets and fresh ones only. "
+                "Stop early with</i> <code>/unwatch</code>"]
     return "\n".join(out)
 
 

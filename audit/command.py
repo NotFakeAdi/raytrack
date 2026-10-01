@@ -1561,7 +1561,8 @@ async def start_watch(client: httpx.AsyncClient, tg, chat_id, user_id, mint: str
             await _safe_edit(client, tg, chat_id, mid,
                              watch_started(mint, entry.get("symbol") or mint[:4],
                                            until, extended=(why == "extended"),
-                                           mcap=entry.get("mcapAtWatch")),
+                                           mcap=entry.get("mcapAtWatch"),
+                                           chain=entry.get("chain")),
                              markup={"inline_keyboard": []})
             if added:
                 # The pool has to reach Helius before anything streams. Imported

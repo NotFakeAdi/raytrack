@@ -169,6 +169,13 @@ def render(s: dict) -> str:
     else:
         L.append("<i>Nothing needs you.</i>")
 
+    # Where to go next, as text. This card used to carry six buttons
+    # and none of them was wired to anything; these three are commands
+    # that exist.
+    L += ["", "<i>" + " · ".join(f"{label} <code>{cmd}</code>"
+                                      for label, cmd in WHERE_NEXT)
+          + "</i>"]
+
     # `fit` takes the LINES, not a joined string: it drops whole lines so a
     # cut can never land inside a tag. Handing it a joined string makes it
     # iterate CHARACTERS -- which is the slicing bug it exists to prevent,
@@ -176,13 +183,30 @@ def render(s: dict) -> str:
     return R.fit(L)
 
 
-def keyboard() -> dict:
-    """Section 32's buttons. Every one goes somewhere that exists."""
-    return {"inline_keyboard": [
-        [{"text": "Tracked", "callback_data": "wa:tracked"},
-         {"text": "Activity", "callback_data": "wa:activity"}],
-        [{"text": "Live Tokens", "callback_data": "wa:live"},
-         {"text": "Winners", "callback_data": "wa:winners"}],
-        [{"text": "Candidates", "callback_data": "wa:cands"},
-         {"text": "Performance", "callback_data": "wa:perf"}],
-    ]}
+#: The three of section 32's six that have a Telegram card at all.
+#: The other three -- Winners, Candidates, Performance -- are dashboard
+#: views and nothing renders them here.
+WHERE_NEXT = (("Tracked wallets", "/trackedwallets"),
+              ("What fired", "/walletalerts"),
+              ("Live tokens", "/watchlist"))
+
+
+def keyboard() -> dict | None:
+    """No keyboard. The six buttons here were dead, every one of them.
+
+    They emitted `wa:tracked`, `wa:activity`, `wa:live`, `wa:winners`,
+    `wa:cands` and `wa:perf` under a docstring reading "Every one goes
+    somewhere that exists", and `handle_callback` dispatches on `a:`,
+    `fl|`, `bc|`, `tb|`, `cl|`, `du|`, `su|`, `go|`, `st|`, `tw|`,
+    `di|`, `wa|`, `h|` and `p|` -- so `wa:tracked` matched nothing and
+    fell out of the bottom. Six buttons, no handler, since the card
+    shipped. (`wa|` is close enough to look like a match and is the
+    alert-pause prefix, which would have mis-routed them.)
+
+    `services.md`: a checkbox that cannot fire must not exist. Three of
+    the six have a real command behind them and the card now names
+    those as text; the other three have no Telegram card to go to, so
+    inventing a button for them would be the same mistake again.
+    Returns None so `reply` sends no markup.
+    """
+    return None

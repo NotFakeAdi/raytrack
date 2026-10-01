@@ -16,6 +16,41 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.285",
+        "headline": "Commands that went silent, a flag that refused half the chains",
+        "fixed": [
+            "<b>Four published commands made a locked group go "
+            "silent.</b> <code>/walletalpha</code>, "
+            "<code>/dailyreport</code>, <code>/deployerstatus</code> "
+            "and <code>/flaglist</code> were in Telegram’s menu and "
+            "missing from the list the lock gate checks — and "
+            "silence is the one signal this bot reserves for “the "
+            "message never arrived”. The list is derived from "
+            "what is published now, so a new command cannot be left "
+            "out of it.",
+            "<b><code>/flag</code> rejected every Ethereum, Base, BNB "
+            "and Robinhood address</b>, while the watcher went on "
+            "checking flags for those buyers on every alert. A wallet "
+            "you could not flag was one it kept asking about and never "
+            "found.",
+            "<b><code>/wallet</code> answered “not tracked” about "
+            "wallets you had just added</b> — it read the old "
+            "system registry and <code>/add</code> writes your own "
+            "list. It also printed “None%” and “None "
+            "completed” for figures nobody had measured; those "
+            "say so now.",
+            "<b>All six buttons under <code>/walletalpha</code> were "
+            "dead</b> — their prefix matched no handler, since the "
+            "card shipped. Replaced with the three commands that "
+            "really exist.",
+            "<b>A watch on BNB or Robinhood could never alert.</b> No "
+            "poller reads those chains for buys, so the watch sat "
+            "there and the silence read as “nobody bought”. The "
+            "card says it outright now; price and the watchlist still "
+            "work.",
+        ],
+    },
+    {
         "version": "2026.09.25.284",
         "headline": "The radar reads the real universe, and six pages stop reading keys nobody sends",
         "fixed": [

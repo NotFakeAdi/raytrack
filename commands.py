@@ -871,15 +871,47 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
                     markup=helpmenu.keyboard("home"))
 
 
-# Every command the router answers to, so a typo can be pointed at the real one.
-KNOWN = ("help", "home", "info", "scan", "price", "holders", "holdercount", "walletcheck", "wallet", "status",
-         "watch", "unwatch", "watchlist", "dormantlist", "walletalerts", "trackedwallets",
-         "flag", "unflag", "flags",
-         "list", "top", "settings", "redeem", "add", "remove", "set",
-         "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
-         "lockdown", "usage", "health", "announce",
-         "deployintel", "deploy", "deployments", "bundle", "cluster",
-         "dexradar", "radar")
+# Every command the router answers to, so a typo can be pointed at the
+# real one -- and so the LOCK GATE answers it at all.
+#
+# DERIVED FROM WHAT IS PUBLISHED, not typed a second time. A command
+# missing here is not a cosmetic gap: the gate answers only
+# `private or (addressed and cmd in KNOWN)`, and the silence it falls
+# through to is the signal this code reserves for "the message was
+# never delivered -- privacy mode, not this gate". Four published
+# commands (walletalpha, dailyreport, deployerstatus, flaglist) were
+# missing, so a locked group asking for one got the symptom of a
+# different problem entirely.
+#
+# Hand-maintaining a second list of the same facts is the drift this
+# repo loses releases to; publishing a command now adds it here by
+# construction, and `_EXTRA_KNOWN` is only for the ones that route but
+# are deliberately not in Telegram's "/" menu (aliases, admin verbs).
+_EXTRA_KNOWN = (
+    "home", "info", "holdercount", "dormantlist", "deploy", "deployments",
+    "radar", "cluster", "lock", "selftest", "announce", "usage",
+    "terminatebot", "lockdown",
+    # Routed and NOT in the "/" menu. Checked against the previous
+    # hand-written list rather than assumed: deriving the set is only
+    # safe if nothing it used to contain quietly drops out.
+    "dexradar", "flags", "walletalerts",
+)
+
+
+def _known_commands() -> tuple:
+    try:
+        import setup_telegram as _st
+        published = tuple(c[0] for c in
+                          (list(_st.COMMANDS) + list(_st.ADMIN_COMMANDS)))
+    except Exception:                                        # noqa: BLE001
+        # The gate must not depend on an import. A locked group going
+        # silent because a helper module moved would be this bug again
+        # with a different cause.
+        published = ()
+    return tuple(dict.fromkeys(published + _EXTRA_KNOWN))
+
+
+KNOWN = _known_commands()
 
 
 # Commands that work in a locked chat, because they are how it stops being one.
@@ -1466,10 +1498,22 @@ async def _flag_command(client: httpx.AsyncClient, cmd: str, args: list,
         await reply(client, chat_id, text, mid, markup=kb)
         return
 
-    if not args or not B58.match(args[0]):
+    # EITHER CHAIN. This validated with `B58`, and base58 has no "0" --
+    # so every EVM address was rejected at the door while the alert path
+    # reads flags for EVM buyers on every leg it judges. A wallet you
+    # could not flag was a wallet whose flag the watcher kept asking
+    # about and never found.
+    #
+    # And the address is normalised on the way in: EVM lower-cased,
+    # Solana never (`data-store.md`). A checksummed write is a flag
+    # `flags.get` can never match, which would have been this same bug
+    # arriving one layer later.
+    if not args or not CA.match(args[0]):
         await reply(client, chat_id, _flag_usage(), mid)
         return
     wallet = args[0]
+    if wallet.startswith("0x"):
+        wallet = wallet.lower()
 
     if cmd == "unflag":
         f = flags.get(wallet)
@@ -1677,19 +1721,60 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     elif cmd == "wallet":
         if not args:
             await reply(client, chat_id, "usage: /wallet &lt;address&gt;", mid); return
+        # YOUR LIST FIRST, then the system registry. `/add` writes
+        # `personal`, this read `store` -- the old system-wide JSON,
+        # which nothing outside tests writes any more -- so a wallet
+        # somebody had just added always answered "not tracked", four
+        # lines under /add on the same help page.
+        mine = personal.get(chat_id, uid, args[0])
         w = store.get(args[0])
-        if not w:
-            await reply(client, chat_id, "not tracked", mid)
+        if not w and not mine:
+            await reply(client, chat_id,
+                        "Not on your list and not in the registry." + NL2
+                        + "<i>Add it:</i> <code>/add " + esc_(args[0])
+                        + "</code>", mid)
             return
-        lines = [f"<b>{w.get('tier', '?')}-TIER WALLET</b>", "",
-                 f"<code>{args[0]}</code>", "",
-                 f"Profit      <b>{(w.get('realized_sol_pnl') or 0):+,.2f} SOL</b>",
-                 f"Win rate    {w.get('real_win_rate')}%",
-                 f"Trades      {w.get('closed_positions')} completed",
-                 f"Activity    {w.get('swaps_per_day')} swaps/day",
-                 f"Holding     {w.get('sol_balance')} SOL",
-                 f"Airdrops    {(w.get('airdrop_share') or 0) * 100:.0f}% of sales"]
-        await reply(client, chat_id, "\n".join(lines), mid)
+        if not w:
+            # On the personal list and never profiled. Say that rather
+            # than printing a card of blanks: the two are different
+            # answers and only one of them is about the wallet.
+            name = (mine or {}).get("name")
+            await reply(client, chat_id,
+                        "\U0001F4E1 <b>On your list</b>"
+                        + (f" · {esc_(name)}" if name else "") + NL2
+                        + f"<code>{esc_(args[0])}</code>" + NL2
+                        + "<i>No performance profile has been built for it "
+                        "yet, so there are no figures to show.</i>" + NL2
+                        + "<code>/walletcheck " + esc_(args[0])
+                        + "</code> <i>reads it now.</i>", mid)
+            return
+
+        # NEVER PRINT "None%". Every one of these was interpolated raw,
+        # so an unprofiled field rendered as the word None beside a
+        # unit -- "None%" and "None completed" -- which reads as a
+        # measured value rather than a missing one.
+        def _n(v, suffix=""):
+            return "not measured" if v is None else f"{v}{suffix}"
+
+        out = [f"<b>{w.get('tier', '?')}-TIER WALLET</b>", "",
+               f"<code>{esc_(args[0])}</code>", ""]
+        if mine and mine.get("name"):
+            out += [f"On your list as <b>{esc_(mine['name'])}</b>", ""]
+        pnl = w.get("realized_sol_pnl")
+        out += [
+            "Profit      " + ("<b>not measured</b>" if pnl is None
+                              else f"<b>{float(pnl):+,.2f} SOL</b>"),
+            f"Win rate    {_n(w.get('real_win_rate'), '%')}",
+            "Trades      " + ("not measured"
+                              if w.get("closed_positions") is None
+                              else f"{w.get('closed_positions')} completed"),
+            f"Activity    {_n(w.get('swaps_per_day'), ' swaps/day')}",
+            f"Holding     {_n(w.get('sol_balance'), ' SOL')}",
+            "Airdrops    " + ("not measured"
+                              if w.get("airdrop_share") is None
+                              else f"{float(w['airdrop_share']) * 100:.0f}% of sales"),
+        ]
+        await reply(client, chat_id, "\n".join(out), mid)
 
     elif cmd == "redeem":
         # State before syntax. Asking someone to supply a code for a chat that

@@ -10530,6 +10530,93 @@ def test_the_pages_read_keys_their_routes_actually_send():
     check("and that section really exists",
           'id="details"' in page, True)
 
+def test_the_telegram_commands_answer_and_reach_the_right_store():
+    """Five findings from the command audit, each verified against the
+    router before it was touched."""
+    import inspect
+    import commands
+
+    # 1. A LOCKED GROUP WENT SILENT FOR FOUR PUBLISHED COMMANDS. The
+    # gate answers only `private or (addressed and cmd in KNOWN)`, and
+    # the silence it falls through to is the signal this code reserves
+    # for "never delivered -- privacy mode, not this gate". So a
+    # missing name does not degrade the reply, it impersonates a
+    # different fault.
+    import setup_telegram
+    published = {c[0] for c in
+                 (list(setup_telegram.COMMANDS)
+                  + list(setup_telegram.ADMIN_COMMANDS))}
+    missing = sorted(published - set(commands.KNOWN))
+    check("every published command is one the gate answers", missing, [])
+    for cmd in ("walletalpha", "dailyreport", "deployerstatus", "flaglist"):
+        check(f"including {cmd}, which it was not", cmd in commands.KNOWN, True)
+    # DERIVED, not typed twice. The whole class of bug is a second list.
+    check("the set is derived from what is published",
+          "setup_telegram" in inspect.getsource(commands._known_commands), True)
+    # And nothing the old hand-written list covered may quietly drop out.
+    for cmd in ("dexradar", "flags", "walletalerts", "scan", "watch",
+                "help", "add", "remove", "top", "set", "health"):
+        check(f"{cmd} is still known", cmd in commands.KNOWN, True)
+
+    # 2. /flag REJECTED EVERY EVM ADDRESS. It validated with base58,
+    # which has no "0", while the alert path reads flags for EVM buyers
+    # on every leg it judges -- a wallet you could not flag was one the
+    # watcher kept asking about and never found.
+    src = inspect.getsource(commands)
+    i = src.index("def _flag_command")
+    body = src[i:i + 3000]
+    check("the flag command accepts either chain", "CA.match(args[0])" in body, True)
+    check("and no longer rejects on base58 alone", "B58.match(args[0])" in body, False)
+    # A checksummed write is a flag `flags.get` can never match.
+    check("and lower-cases an EVM address on the way in",
+          'wallet.startswith("0x")' in body, True)
+
+    # 3. /wallet READ A DIFFERENT STORE FROM /add, so a wallet somebody
+    # had just added always answered "not tracked" -- four lines under
+    # /add on the same help page.
+    j = src.index('elif cmd == "wallet":')
+    body = src[j:j + 3200]
+    check("/wallet checks the list /add writes to",
+          "personal.get(chat_id, uid, args[0])" in body, True)
+    # NEVER PRINT "None%". Each figure was interpolated raw.
+    check("an unmeasured figure is not printed as the word None",
+          '"not measured"' in body, True)
+    check("and the raw interpolation is gone",
+          "{w.get('real_win_rate')}%" in body, False)
+
+    # 4. SIX BUTTONS WITH NO HANDLER. They emitted `wa:...` and the
+    # router dispatches `a:`, `fl|`, `tw|`, `wa|`, `h|`, `p|` and the
+    # rest -- `wa:tracked` matched none and fell out of the bottom.
+    from services import wallet_alpha_card
+    check("the dead keyboard is gone", wallet_alpha_card.keyboard(), None)
+    _fresh_store()      # `summary()` reads the universe tables
+    card = wallet_alpha_card.render(wallet_alpha_card.summary() or {})
+    for _, cmd in wallet_alpha_card.WHERE_NEXT:
+        check(f"the card names {cmd}, which exists", cmd in card, True)
+        check(f"and {cmd} is a command the router knows",
+              cmd.lstrip("/") in commands.KNOWN, True)
+
+    # 5. A WATCH ON A CHAIN NOTHING SWEEPS. `poll_evm_all` iterates
+    # EVM_CHAINS -- the EVM chains with WALLET_HISTORY -- so a BNB or
+    # Robinhood watch is placed, listed, counted, expires on schedule
+    # and can never produce one buy alert. The silence afterwards read
+    # as "nobody bought".
+    from audit import render as AR
+    bnb = AR.watch_started("0x" + "a" * 40, "BNBTOK", 9999999999, chain="bnb")
+    check("a BNB watch says nothing sweeps it", "No wallet history" in bnb, True)
+    check("and still offers to stop it", "/unwatch" in bnb, True)
+    for ok_chain in ("base", "ethereum", "solana"):
+        card = AR.watch_started("0x" + "a" * 40, "T", 9999999999, chain=ok_chain)
+        check(f"a {ok_chain} watch carries no such warning",
+              "No wallet history" in card, False)
+    # UNKNOWN IS NOT A WARNING. "We do not sweep it" and "we do not
+    # know what this is" are different sentences.
+    check("an unnamed chain is not accused of anything",
+          "No wallet history" in AR.watch_started("x", "T", 999), False)
+    check("the caveat reaches the card the command sends",
+          "chain=entry.get(\"chain\")" in
+          open("audit/command.py", encoding="utf-8").read(), True)
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".

@@ -11075,6 +11075,96 @@ def test_the_chart_does_not_promise_history_it_did_not_fetch():
     check("and the note says what ALL actually covers",
           "not all of the history" in page, True)
 
+def test_a_band_you_press_shows_the_tokens_it_counted():
+    """Reported with a screenshot of the size strip: "I am seeing
+    different number of coins in each category but when I click on
+    them separately the screen doesn't change... I am just looking at
+    numbers but not able to access them."
+
+    A COUNT OVER ONE SET AND A LIST OVER ANOTHER -- the same shape as
+    the floor-after-limit bug, one layer up. The bands count every
+    token CONSIDERED, passed or rejected, and that is deliberate: a
+    distribution of the survivors cannot show a filter aimed at an
+    empty band. But the table below shows only what QUALIFIED, because
+    "show what failed" is off by default. So pressing "unpriced - 3"
+    filtered a list holding none of those three, and the screen did
+    not move.
+
+    Seen directly in a seeded browser: the table held DDD, BBB and AAA
+    (the three that passed); the unpriced band held NOP0-2 (all
+    rejected); pressing it produced an empty table that looked
+    identical to no change at all.
+    """
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+
+    # PICKING A BAND OVERRIDES "show what failed" rather than
+    # intersecting with it, because the number counted the rejects.
+    check("a picked band shows rejected rows too",
+          "(picked ? true : showRejected || r.passed)" in page, True)
+    # And the membership test is shared by the list and the count, so
+    # the row the table shows and the row the note counts cannot differ.
+    check("one band-membership test", page.count("const inBand ="), 1)
+    check("the count of qualifiers uses it too",
+          "r.passed && inBand(r)" in page, True)
+
+    # AND IT SAYS WHAT THE NUMBER IS MADE OF, because the band total
+    # and the qualifying count are different facts and both are real.
+    check("the page explains the split",
+          "{num(bandPassing)} of them match the" in page, True)
+    check("naming the band it is showing", "{picked.label}" in page, True)
+    check("with a way back out", "show everything" in page, True)
+
+    # THE LIST WAS ALSO OFF THE BOTTOM OF THE SCREEN. The WATCHING
+    # panel sits between the strip and the table, so even a working
+    # filter changed something nobody could see.
+    check("pressing a band takes you to the table",
+          "tokensRef.current?.scrollIntoView" in page, True)
+    # Only on a real pick: scrolling somebody somewhere they did not
+    # ask to go is its own bug.
+    check("and only when a band is actually picked",
+          "band && band !== lastBand.current" in page, True)
+    check("the scroll target is rendered",
+          "<div ref={tokensRef} />" in page, True)
+
+    # THE BANDS STILL COUNT THE WHOLE UNIVERSE. If this ever narrows to
+    # the survivors the strip stops being able to say "your filter is
+    # pointed at an empty band", which is what it is for.
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+
+    now = int(time.time())
+    # Three that qualify, three that are considered and rejected for
+    # thin liquidity, all in the SAME band.
+    for i, liq in enumerate((40_000.0, 40_000.0, 40_000.0, 50.0, 50.0, 50.0)):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", f"BAND{i}" + "z" * 38, f"B{i}", now - 600 - i,
+             now - 600, "pump", 150_000.0, liq, 1), write=True)
+
+    got = R.evaluate_universe({"min_liquidity": 20_000})
+    band = next(b for b in got["bands"] if b["label"] == "100k-250k")
+    check("the band counts what was considered", band["n"], 6)
+    check("not what survived", got["qualified"], 3)
+    check("and the rejected ones are in the rows to be shown",
+          len([r for r in got["rows"] if not r["passed"]]), 3)
+    # The range travels with the band so the page filters by number
+    # rather than parsing a label back into bounds.
+    check("the band carries its own range",
+          (band["lo"], band["hi"]), (100_000.0, 250_000.0))
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".

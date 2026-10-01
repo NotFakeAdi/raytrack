@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.291",
+        "headline": "The size bands open now",
+        "fixed": [
+            "<b>Pressing a market-cap band did nothing you could "
+            "see.</b> The bands count every token <i>considered</i> — "
+            "that is the point of them, since a breakdown of only the "
+            "survivors can never show a filter aimed at an empty band "
+            "— but the list below shows only what <i>qualified</i>. "
+            "So “unpriced · 3” filtered a list holding none "
+            "of those three, and the screen stayed put. Reported as "
+            "“I am just looking at numbers but not able to access "
+            "them”.",
+            "<b>A band now shows the tokens it counted</b>, rejected "
+            "ones included, each with the reason it did not qualify. "
+            "A line underneath says how many of them match your "
+            "filter, so the two numbers no longer look like they "
+            "disagree.",
+            "<b>And it takes you to the list.</b> The watching panel "
+            "sits between the bands and the table, so even a working "
+            "filter was changing something off the bottom of the "
+            "screen.",
+        ],
+    },
+    {
         "version": "2026.09.25.290",
         "headline": "A tile now counts what pressing it shows",
         "fixed": [

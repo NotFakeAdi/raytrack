@@ -21,7 +21,7 @@
 // which is the same `passes()` the sweep uses -- a second implementation
 // in the browser would drift from the one that actually opens watches.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import {
   RadarFilters, condOf, bodyOf, type Cond, type Socials, type Tab,
@@ -118,15 +118,46 @@ export default function Radar() {
 
   const d = live.data;
   const picked = (d?.bands ?? []).find((b) => b.label === band);
+  const inBand = (r: Row) => {
+    if (!picked) return true;
+    if (picked.label === "unpriced") return r.mc == null;
+    if (r.mc == null) return false;
+    return r.mc >= (picked.lo ?? 0)
+      && (picked.hi == null || r.mc < picked.hi);
+  };
+  // A BAND'S NUMBER COUNTS EVERY TOKEN CONSIDERED, passed or rejected
+  // -- that is the whole point of it, since a distribution of the
+  // survivors cannot show a filter aimed at an empty band. So pressing
+  // one has to be able to SHOW those tokens, including the rejected
+  // ones, or the count is a number you cannot open: reported as "I am
+  // just looking at numbers but not able to access them".
+  //
+  // Picking a band therefore overrides "show what failed" rather than
+  // intersecting with it. Every row already carries its own ✓/✕ and
+  // the reason it failed, so a rejected row here is the answer to
+  // "what IS in this band", not noise.
   const rows = (d?.rows ?? [])
-    .filter((r) => showRejected || r.passed)
-    .filter((r) => {
-      if (!picked) return true;
-      if (picked.label === "unpriced") return r.mc == null;
-      if (r.mc == null) return false;
-      return r.mc >= (picked.lo ?? 0)
-        && (picked.hi == null || r.mc < picked.hi);
-    });
+    .filter((r) => (picked ? true : showRejected || r.passed))
+    .filter(inBand);
+  const bandPassing = picked
+    ? (d?.rows ?? []).filter((r) => r.passed && inBand(r)).length
+    : 0;
+
+  // AND TAKE THEM TO IT. The WATCHING panel sits between the band
+  // strip and the token table, so pressing a band changed a list that
+  // was off the bottom of the screen -- the filter worked and looked
+  // like it had done nothing. Only on a real pick, never on clear, and
+  // never on the first render: scrolling somebody somewhere they did
+  // not ask to go is its own bug.
+  const tokensRef = useRef<HTMLDivElement | null>(null);
+  const lastBand = useRef<string>("");
+  useEffect(() => {
+    if (band && band !== lastBand.current) {
+      tokensRef.current?.scrollIntoView({ behavior: "smooth",
+                                          block: "start" });
+    }
+    lastBand.current = band;
+  }, [band]);
   const chains = d?.chains ?? [];
   const tabs: Tab[] = d?.tabs ?? [];
   const presets = d?.presets ?? [];
@@ -265,6 +296,20 @@ export default function Radar() {
         </div>
       )}
 
+      {/* WHAT THE NUMBER YOU PRESSED IS MADE OF. The band counts
+          everything considered and the list below normally shows only
+          what qualified, so without this the two look like they
+          disagree. */}
+      {picked && (
+        <div className="gap-note">
+          Showing all <b>{num(rows.length)}</b> tokens in{" "}
+          <b>{picked.label}</b> — {num(bandPassing)} of them match the
+          filter, the rest show why they did not.{" "}
+          <button type="button" className="ghost tiny"
+                  onClick={() => setBand("")}>show everything</button>
+        </div>
+      )}
+
       {why.length > 0 && showRejected && (
         <div className="gap-note">
           Mostly rejected for:{" "}
@@ -315,6 +360,7 @@ export default function Radar() {
         </Panel>
       )}
 
+      <div ref={tokensRef} />
       <Panel
         title="TOKENS"
         note="Every launch in the window with the verdict your filter gave it. Qualified is not the same as watched — escalation still needs a reason, and the Status column says which have one."

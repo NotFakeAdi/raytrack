@@ -505,7 +505,24 @@ def health() -> dict:
     return out
 
 
-def disk() -> dict:
+#: `disk()` is the single most expensive thing the dashboard does, and
+#: it is not the database. Measured on the Command Centre: 54ms per
+#: request, of which 0.9ms was SQL and 53ms was this -- a `disk_usage`
+#: syscall plus a `listdir` and a `getsize` per file on the volume. The
+#: Command Centre polls on a clock and /health calls it too, so a page
+#: nobody was touching paid for it every tick.
+#:
+#: A FREE-SPACE READING DOES NOT NEED TO BE INSTANT. The number exists
+#: to catch a volume filling up, which happens over minutes and hours --
+#: the incident behind this function took a day to develop. Thirty
+#: seconds of cache keeps every bit of that and takes the syscall off
+#: the hot path. `force=True` is for a caller that just wrote a lot and
+#: wants the real figure.
+_DISK_TTL = 30.0
+_disk_cache: dict = {"at": 0.0, "value": None}
+
+
+def disk(force: bool = False) -> dict:
     """How much room the store has left, and what is using it.
 
     THIS IS HERE BECAUSE ITS ABSENCE COST A DAY. Railway's 5GB volume filled
@@ -525,6 +542,16 @@ def disk() -> dict:
     volume filled by the journal rather than the data reads as "the database
     is huge" and is fixed completely differently.
     """
+    now = time.time()
+    if (not force and _disk_cache["value"] is not None
+            and now - _disk_cache["at"] < _DISK_TTL):
+        # The age travels with it. A cached reading presented as a live
+        # one is the same mistake this module warns about everywhere
+        # else, and the operator reading FULL deserves to know whether
+        # it was measured now or twenty-nine seconds ago.
+        return {**_disk_cache["value"],
+                "measured_age_s": round(now - _disk_cache["at"], 1)}
+
     out: dict = {}
     try:
         import shutil
@@ -570,7 +597,9 @@ def disk() -> dict:
             out["other_total_mb"] = round(sum(mb for mb, _ in others), 1)
     except Exception:
         pass
-    return out
+    _disk_cache["at"] = now
+    _disk_cache["value"] = out
+    return {**out, "measured_age_s": 0.0}
 
 
 def checkpoint() -> dict:

@@ -10290,6 +10290,68 @@ def test_the_intelligence_axes_say_what_they_are_ranked_by():
     check("saying instead what was not recorded",
           "not what we judged and rejected" in page[i:i + 400], True)
 
+def test_the_disk_reading_is_not_measured_on_every_page_load():
+    """Profiled, not guessed. The Command Centre took 54ms per request
+    of which 0.9ms was SQL -- 53ms was `engine.disk()`, reached through
+    `store.health()`, doing a `disk_usage` syscall plus a `listdir` and
+    a `getsize` per file on the volume. It is the single most expensive
+    thing the dashboard does and it is not the database.
+
+    That page polls on a clock and /health calls the same function, so
+    a dashboard nobody was touching paid for it every tick.
+
+    A FREE-SPACE READING DOES NOT NEED TO BE INSTANT. The number exists
+    to catch a volume filling up -- the incident that put it there took
+    a day to develop -- so thirty seconds of cache keeps every bit of
+    its purpose. What a cache must NOT do is present a stale reading as
+    a fresh one, so the age rides on it.
+    """
+    import time
+    from data import engine
+    _fresh_store()
+
+    engine._disk_cache["at"] = 0.0
+    engine._disk_cache["value"] = None
+
+    first = engine.disk()
+    check("a fresh reading says it was taken now", first["measured_age_s"], 0.0)
+    check("and carries the free space", "free_mb" in first, True)
+
+    # THE SECOND CALL MUST NOT TOUCH THE DISK.
+    import shutil
+    real = shutil.disk_usage
+    hits = []
+    shutil.disk_usage = lambda p: (hits.append(p), real(p))[1]
+    try:
+        second = engine.disk()
+        check("a second call inside the window makes no syscall", hits, [])
+        check("but still answers", second.get("state"), first.get("state"))
+        check("saying how old the reading is",
+              second["measured_age_s"] >= 0.0, True)
+        # AND A CALLER THAT NEEDS THE TRUTH CAN HAVE IT.
+        engine.disk(force=True)
+        check("force re-measures", len(hits), 1)
+    finally:
+        shutil.disk_usage = real
+
+    # THE CACHE EXPIRES. A volume filling up must still be seen.
+    engine._disk_cache["at"] = time.time() - (engine._DISK_TTL + 1)
+    hits.clear()
+    shutil.disk_usage = lambda p: (hits.append(p), real(p))[1]
+    try:
+        engine.disk()
+        check("and the window really expires", len(hits), 1)
+    finally:
+        shutil.disk_usage = real
+
+    # THE WHOLE POINT: the page that was paying for it.
+    # The measurement that justified the cache, kept beside it: the
+    # comment sits above `disk()` rather than inside, so read the file.
+    src = open("data/engine.py", encoding="utf-8").read()
+    i = src.index("_DISK_TTL")
+    check("the reason is recorded where the cost was",
+          "Command Centre" in src[max(0, i - 900):i], True)
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".

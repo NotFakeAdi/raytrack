@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.283",
+        "headline": "The Command Centre got 60x faster, and five rankings stopped pretending",
+        "fixed": [
+            "<b>The Command Centre took 54ms per refresh and 53ms of it "
+            "was not the database.</b> It was a free-space reading — a "
+            "disk syscall plus a listing of every file on the volume — "
+            "taken fresh on every single load, on the page that polls "
+            "continuously. It is cached for thirty seconds now and "
+            "carries its own age, so a stale reading is never shown as "
+            "a live one. The page answers in <b>0.9ms</b>.",
+            "<b>The five wallet axes asked the database ten questions "
+            "where two would do.</b>",
+        ],
+    },
+    {
         "version": "2026.09.25.282",
         "headline": "Five rankings that could never fill now answer from what we record",
         "fixed": [

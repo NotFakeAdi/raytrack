@@ -2007,50 +2007,84 @@ def intelligence(limit: int = 15) -> dict:
     #: scores. Not a guess: these are the words the alert path writes.
     _AS_LABEL = {"smart_money": "smart", "bot": "bot", "kol_like": "kol",
                  "trader": "trader", "whale": "whale"}
+    #: How far back the label fallback reads. Unbounded, this is a scan
+    #: of every sighting ever recorded on the page somebody opens first.
+    _LABEL_DAYS = 90
+    _LABEL_ROWS = 4000
+
+    # FIVE AXES, TWO QUERIES -- not ten. Asking per kind meant a scored
+    # lookup and a fallback lookup each, on a page already doing sixty.
+    # Both sides come back once and are partitioned here.
+    #
+    # FIVE OF THESE LISTS COULD NEVER FILL. `wallet_scores` has exactly
+    # one writer, `wallet_intel.refresh_trust`, and it writes kind
+    # 'trust'; `repo.put_score` -- which would write the others -- has
+    # no callers at all. So "top smart money", "whales", "bots",
+    # "kol-like" and "traders" each queried for a kind nothing has ever
+    # produced, and five permanently empty panels said "no wallet has
+    # enough graded history", a claim about history nobody read.
+    #
+    # The labels ARE recorded, on every sighting, and answering from
+    # them is a weaker but honest claim: not "scored highest on this
+    # axis" but "seen under this label most often". `basis` says which,
+    # on every row, so the page cannot present one as the other.
+    _scored: dict = {}
+    for r in engine.query(
+            "SELECT s.kind, s.wallet, s.score, s.computed_at, w.chain, "
+            "w.worth_usd, w.worth_kind, w.tx_count FROM wallet_scores s "
+            "LEFT JOIN wallets w ON w.chain=s.chain AND w.address=s.wallet "
+            "WHERE s.kind IN (?,?,?,?,?) AND s.score IS NOT NULL "
+            "ORDER BY s.score DESC", tuple(_AS_LABEL)) or []:
+        _scored.setdefault(r["kind"], []).append(
+            {**{k: v for k, v in r.items() if k != "kind"},
+             "basis": "score", "sightings": None})
+
+    _bylabel: dict = {}
+    if len(_scored) < len(_AS_LABEL):
+        for r in engine.query(
+                "SELECT o.chain, o.wallet, o.labels, COUNT(*) AS sightings, "
+                "MAX(o.observed_at) AS computed_at, w.worth_usd, "
+                "w.worth_kind, w.tx_count FROM wallet_observations o "
+                "LEFT JOIN wallets w ON w.chain=o.chain AND w.address=o.wallet "
+                "WHERE o.labels IS NOT NULL AND o.observed_at >= ? "
+                "GROUP BY o.chain, o.wallet, o.labels, w.worth_usd, "
+                "w.worth_kind, w.tx_count LIMIT ?",
+                (int(time.time()) - _LABEL_DAYS * 86400, _LABEL_ROWS)) or []:
+            words = " ".join(str(x).lower()
+                             for x in (engine.decode(r.get("labels")) or []))
+            for kind, word in _AS_LABEL.items():
+                if word not in words:
+                    continue
+                key = (r["chain"], r["wallet"])
+                cur = _bylabel.setdefault(kind, {}).get(key)
+                if cur:
+                    # One wallet, two label sets: add the sightings
+                    # rather than letting the second row replace the
+                    # first with a smaller count.
+                    cur["sightings"] += int(r["sightings"] or 0)
+                    cur["computed_at"] = max(cur["computed_at"] or 0,
+                                             r["computed_at"] or 0)
+                    continue
+                _bylabel[kind][key] = {
+                    "chain": r["chain"], "wallet": r["wallet"],
+                    # score stays NULL. A sighting count is not a score,
+                    # and putting one in the score column is how "seen 3
+                    # times" becomes "rated 3 out of 100".
+                    "score": None, "sightings": int(r["sightings"] or 0),
+                    "computed_at": r["computed_at"],
+                    "worth_usd": r.get("worth_usd"),
+                    "worth_kind": r.get("worth_kind"),
+                    "tx_count": r.get("tx_count"), "basis": "sightings",
+                }
 
     def top(kind: str) -> list[dict]:
-        """The wallets on one axis, from a score if one exists -- and
-        from the sightings if one does not.
-
-        FIVE OF THESE LISTS COULD NEVER FILL. `wallet_scores` has
-        exactly one writer, `refresh_trust`, and it writes kind
-        'trust'; `repo.put_score` -- the function that would write the
-        others -- has no callers at all. So "top smart money",
-        "whales", "bots", "kol-like" and "traders" each queried for a
-        kind nothing has ever produced, and five permanently empty
-        panels said "no wallet has enough graded history", which is a
-        claim about history nobody read.
-
-        The labels ARE recorded, on every sighting, and answering from
-        them is a weaker but honest claim: not "scored highest on this
-        axis" but "seen under this label most often". `basis` says
-        which, on every row, so the page cannot present one as the
-        other.
-        """
-        scored = engine.query(
-            "SELECT s.wallet, s.score, s.computed_at, w.chain, w.worth_usd, "
-            "w.worth_kind, w.tx_count FROM wallet_scores s "
-            "LEFT JOIN wallets w ON w.chain=s.chain AND w.address=s.wallet "
-            "WHERE s.kind=? AND s.score IS NOT NULL "
-            "ORDER BY s.score DESC LIMIT ?", (kind, limit)) or []
-        if scored:
-            return [{**r, "basis": "score", "sightings": None} for r in scored]
-        word = _AS_LABEL.get(kind)
-        if not word:
-            return []
-        rows = engine.query(
-            "SELECT o.chain, o.wallet, COUNT(*) AS sightings, "
-            "MAX(o.observed_at) AS computed_at, w.worth_usd, w.worth_kind, "
-            "w.tx_count FROM wallet_observations o "
-            "LEFT JOIN wallets w ON w.chain=o.chain AND w.address=o.wallet "
-            "WHERE o.labels IS NOT NULL AND LOWER(o.labels) LIKE ? "
-            "GROUP BY o.chain, o.wallet "
-            "ORDER BY COUNT(*) DESC, MAX(o.observed_at) DESC LIMIT ?",
-            (f"%{word}%", limit)) or []
-        # score stays NULL. A sighting count is not a score, and putting
-        # one in the score column is how "seen 3 times" becomes "rated
-        # 3 out of 100" on a page nobody reads twice.
-        return [{**r, "score": None, "basis": "sightings"} for r in rows]
+        """One axis: a real score if any exists, else the sightings."""
+        if _scored.get(kind):
+            return _scored[kind][:limit]
+        rows = list((_bylabel.get(kind) or {}).values())
+        rows.sort(key=lambda r: (-(r["sightings"] or 0),
+                                 -(r["computed_at"] or 0)))
+        return rows[:limit]
 
     profitable = engine.query(
         "SELECT chain, wallet, SUM(realised_usd) AS realised, "

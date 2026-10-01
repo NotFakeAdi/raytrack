@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.276",
+        "headline": "A token whose pool has emptied says so",
+        "added": [
+            "<b>A token page now says when its liquidity is gone.</b> "
+            "Both numbers were already on the screen — the pool at "
+            "detection and the pool now — in two tiles with the "
+            "subtraction left to you. One showed $208.4K and $55.52 and "
+            "the page called it “not checked” three times. It "
+            "states the drop now, with both readings and when each was "
+            "taken.",
+            "<b>A Refresh button on the DEX Radar</b>, for when a sweep "
+            "lands between the page’s own 90-second polls. It "
+            "re-reads the store and costs no provider call.",
+        ],
+        "notes": [
+            "It does not use the word “rug”. A pool empties "
+            "because somebody pulled it, because a migration moved it, "
+            "or because the token died — and which of those it was "
+            "is not something RayTrack read. The measurement is what "
+            "there is. A pool that merely shrank, or one too small to "
+            "matter, is not flagged at all.",
+        ],
+    },
+    {
         "version": "2026.09.25.275",
         "headline": "Watching counts every watch, and lists them",
         "fixed": [

@@ -156,6 +156,15 @@ export default function Radar() {
         <button type="button" onClick={() => setOpen(true)}>
           ⚙ Filters{setCount ? ` · ${setCount}` : ""}
         </button>
+        {/* A MANUAL READ OF THE STORE, not of a provider. The page polls
+            every 90s and a sweep lands between polls, so waiting for the
+            clock to agree with what just happened is the one thing this
+            button saves. */}
+        <button type="button" disabled={live.state === "loading"}
+                title="Re-read the launches and watches from the store. Costs no provider call."
+                onClick={() => live.reload()}>
+          {live.state === "loading" ? "refreshing…" : "↻ Refresh"}
+        </button>
         <label className="scan-toggle">
           <input type="checkbox" checked={showRejected}
                  onChange={(e) => setShowRejected(e.target.checked)} />

@@ -192,6 +192,13 @@ interface Detail {
     at_last_alert: Reading | null;
     peak_sampled: Reading | null;
     at_detection: Reading | null;
+    /** Set when the pool has all but emptied since detection. The two
+     *  readings it came from travel with it, because the number means
+     *  nothing without them. */
+    liquidity_collapse: {
+      from: number; to: number; pct: number;
+      from_at: number | null; to_at: number | null;
+    } | null;
     note: string;
   } | null;
   /** Concentration from the newest stored scan; null when never scanned. */
@@ -537,6 +544,31 @@ export default function TokenDetail() {
               maintainer reads was not, which is how the next person
               decides a GET here may fetch.
             */}
+            {/* THE POOL IS GONE, said before the tiles rather than left
+                as a subtraction between two of them. Reported against a
+                token reading $208.4K at detection and $55.52 now while
+                the page called it "not_checked" three times and
+                otherwise said nothing.
+
+                NOT "RUG": that is a claim about intent, and a pool
+                empties because somebody pulled it, because a migration
+                moved it, or because the token died. The measurement is
+                what there is. */}
+            {d.market?.liquidity_collapse && (
+              <div className="gap-note warn" style={{ marginBottom: 14 }}>
+                <b>Its liquidity is gone.</b> The pool held{" "}
+                <b>{usd(d.market.liquidity_collapse.from)}</b> when the
+                launch feed first saw it
+                {d.market.liquidity_collapse.from_at
+                  ? <> ({ago(d.market.liquidity_collapse.from_at)} ago)</>
+                  : null}
+                {" "}and <b>{usd(d.market.liquidity_collapse.to)}</b> at the
+                last reading — down {d.market.liquidity_collapse.pct}%.
+                Nothing can be traded out of what is left. Why it emptied
+                is not something RayTrack read, so this says what was
+                measured and not who did it.
+              </div>
+            )}
             <MarketRow market={d.market} watched={!!d.market?.at_watch || !!d.watch}
                        alerted={d.alert_count > 0} detected={!!d.deployment} />
             {/* WHAT THE READ DID, beside the tiles it filled. A button

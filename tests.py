@@ -9154,6 +9154,81 @@ def test_rescanning_many_contracts_is_a_queue_not_a_burst():
           "wallet history" in (out.get("error") or ""), True)
 
 
+def test_a_pool_that_emptied_says_so_without_calling_it_a_rug():
+    """Reported with one word -- "rug/ bad" -- against a token page
+    showing DETECTION LIQUIDITY $208.4K and CURRENT LIQUIDITY $55.52,
+    with RISK, TRADEABILITY and ACTIONABILITY all reading "not checked"
+    and the page otherwise saying nothing at all.
+
+    BOTH NUMBERS WERE ALREADY ON THE SCREEN. The page printed them in
+    two tiles and left the subtraction to whoever was looking, which is
+    the same failure as a blank column: the data supports a finding and
+    nothing states it.
+
+    IT DOES NOT SAY "RUG". That is a claim about somebody's intent and
+    nothing here can support it -- a pool empties because the dev pulled
+    it, because a migration moved it, or because the token died on its
+    own. The measurement is what there is, so the verdict names the drop
+    and the two readings it came from and stops.
+
+    AND A FLOOR, because arithmetic is not a finding: a launch detected
+    with $40 of liquidity now holding $1 is a 97% drop and means nothing.
+    """
+    from services import query_service as Q
+
+    ethx = Q._token_market(
+        [{"ts": 100, "mcap_usd": 29.0, "liquidity_usd": 55.52}],
+        [], {"ok": False},
+        {"fdv_usd": 238.0, "liq_usd": 208_400.0, "detected_at": 50})
+    got = ethx["liquidity_collapse"]
+    check("the collapse is reported", bool(got), True)
+    check("with what the pool held", got["from"], 208_400.0)
+    check("and what is left", got["to"], 55.52)
+    check("and how much is gone", got["pct"], 99.97)
+    check("carrying both moments, so the claim can be checked",
+          [got["from_at"], got["to_at"]], [50, 100])
+
+    # A DUST POOL IS NOT A FINDING.
+    tiny = Q._token_market(
+        [{"ts": 100, "mcap_usd": 1.0, "liquidity_usd": 9.0}],
+        [], {"ok": False},
+        {"fdv_usd": 1.0, "liq_usd": 1_000.0, "detected_at": 50})
+    check("a pool too small to matter is not flagged",
+          tiny["liquidity_collapse"], None)
+
+    # NEITHER IS A POOL THAT MERELY SHRANK. The word has to mean "there
+    # is nothing left to trade out of".
+    drift = Q._token_market(
+        [{"ts": 100, "mcap_usd": 50.0, "liquidity_usd": 80_000.0}],
+        [], {"ok": False},
+        {"fdv_usd": 1.0, "liq_usd": 100_000.0, "detected_at": 50})
+    check("a pool that shrank is not called empty",
+          drift["liquidity_collapse"], None)
+
+    # AND NOTHING IS CLAIMED FROM A MISSING READING. No detection row,
+    # or no current one, is not evidence of anything.
+    for args in (([{"ts": 100, "liquidity_usd": 1.0}], None),
+                 ([], {"liq_usd": 200_000.0, "detected_at": 50})):
+        snaps, dep = args
+        check("an absent reading proves nothing",
+              Q._token_market(snaps, [], {"ok": False},
+                              dep)["liquidity_collapse"], None)
+
+    page = open("dashboard/web/src/pages/TokenDetail.tsx",
+                encoding="utf-8").read()
+    check("the page states it rather than leaving a subtraction",
+          "liquidity_collapse" in page, True)
+    check("and says plainly what happened",
+          "liquidity is gone" in page, True)
+    # THE HONEST SENTENCE, asserted directly. Grepping the file for
+    # "rug" fails on the comment that exists to explain why the word is
+    # absent, so what is pinned is the claim the banner DOES make: the
+    # measurement, and that the cause was not read.
+    check("and refuses to name a cause it cannot know",
+          "Why it emptied" in page and "not something RayTrack read" in page,
+          True)
+
+
 def test_watching_counts_both_watch_records_and_lists_them():
     """Reported with a screenshot of the chip: "why is this watching 0,
     and I told you to redirect everything on /watchlist on dex radar."

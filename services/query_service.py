@@ -1028,6 +1028,16 @@ def _cached_market(*keys: str) -> dict | None:
     return None
 
 
+#: A pool has to have been worth something for its emptying to mean
+#: anything. Without a floor, a launch detected with $40 of liquidity
+#: that now holds $1 reads as a 97% collapse -- arithmetic, not a finding.
+LIQ_COLLAPSE_FLOOR_USD = 5_000.0
+
+#: And how much has to be gone. Pools drift; this is the share at which
+#: what is left cannot be traded out of at any size.
+LIQ_COLLAPSE_SHARE = 0.90
+
+
 @_safe({"ok": False})
 def _token_market(snapshots: list, alerts: list, live: dict,
                   deployment: dict | None, cached: dict | None = None,
@@ -1125,8 +1135,37 @@ def _token_market(snapshots: list, alerts: list, live: dict,
         latest_entry["freshness"] = ("NOT_MEASURED" if age is None
                                      else "LIVE" if age <= MARKET_LIVE_SECONDS
                                      else "STALE")
+    # LIQUIDITY THAT HAS GONE. Reported against a token showing $208.4K
+    # at detection and $55.52 now, with the page saying "not_checked" in
+    # three places and otherwise nothing at all.
+    #
+    # BOTH NUMBERS ARE ALREADY HERE, so this costs no read: the depth the
+    # launch feed saw against the last depth anything measured. The page
+    # was printing the two tiles side by side and leaving the subtraction
+    # to whoever was looking.
+    #
+    # IT DOES NOT SAY "RUG". That is a claim about intent and nothing
+    # here can support it -- a pool empties because somebody pulled it,
+    # because a migration moved it, or because the token simply died. The
+    # measurement is what we have, so the verdict names the drop and the
+    # two readings it came from and stops there.
+    collapse = None
+    was = (deployment or {}).get("liq_usd")
+    nowliq = (latest or {}).get("liquidity_usd")
+    if (isinstance(was, (int, float)) and isinstance(nowliq, (int, float))
+            and was >= LIQ_COLLAPSE_FLOOR_USD and was > 0):
+        drop = 1.0 - (float(nowliq) / float(was))
+        if drop >= LIQ_COLLAPSE_SHARE:
+            collapse = {
+                "from": float(was), "to": float(nowliq),
+                "pct": round(drop * 100.0, 2),
+                "from_at": (deployment or {}).get("detected_at"),
+                "to_at": (latest or {}).get("ts"),
+            }
+
     return {
         "latest": latest_entry,
+        "liquidity_collapse": collapse,
         "at_watch": entry(at_watch.get("mcapAt"), None, at_watch.get("at"),
                           "when this token was first watched") if at_watch else None,
         "at_first_alert": entry((first_alert or {}).get("trigger_mcap"),

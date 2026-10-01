@@ -1185,6 +1185,7 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
 
     out: dict = {"considered": 0, "qualified": 0, "rejected": 0,
                  "why": {}, "rows": [], "filters": [n for n, _ in sets if n],
+                 "floor_mc": MIN_MC_USD, "window_days": UNIVERSE_DAYS,
                  "unfiltered": unfiltered}
     for r in rows:
         out["considered"] += 1
@@ -1266,9 +1267,17 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
             if ceiling is None or float(mc) < ceiling:
                 bands[label] += 1
                 break
-    out["bands"] = [{"label": lb, "n": bands[lb]}
-                    for _c, lb in MC_BANDS] + [
-        {"label": "unpriced", "n": bands["unpriced"]}]
+    # EACH BAND CARRIES ITS OWN RANGE, so clicking one filters by number
+    # rather than by parsing its label back into a pair of bounds.
+    lo = MIN_MC_USD
+    out["bands"] = []
+    for ceiling, lb in MC_BANDS:
+        out["bands"].append({"label": lb, "n": bands[lb],
+                             "lo": lo, "hi": ceiling})
+        if ceiling is not None:
+            lo = ceiling
+    out["bands"].append({"label": "unpriced", "n": bands["unpriced"],
+                         "lo": None, "hi": None})
 
     out["unfireable"] = sorted(
         {w for w in out["why"] if "in the listing" in w},
@@ -1329,8 +1338,8 @@ CONTROL_TABS = (
         # drops everything under it before judging.
         {"kind": "range", "label": "Market cap", "unit": "usd",
          "min": "min_mc", "max": "max_mc",
-         "why": f"Nothing under ${int(MIN_MC_USD):,} is read at all, "
-                f"whatever is set here."},
+         "floor": MIN_MC_USD,
+         "why": f"nothing under ${int(MIN_MC_USD):,} is read"},
         {"kind": "range", "label": "Liquidity", "unit": "usd",
          "min": "min_liquidity", "max": "max_liquidity"},
         {"kind": "range", "label": "Volume 24h", "unit": "usd",

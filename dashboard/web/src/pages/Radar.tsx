@@ -64,7 +64,10 @@ interface Scan {
   filters: string[];
   unfiltered: boolean;
   unfireable: string[];
-  bands: { label: string; n: number }[];
+  bands: { label: string; n: number;
+            lo: number | null; hi: number | null }[];
+  floor_mc: number;
+  window_days: number;
   presets: Preset[];
   chains: ChainRow[];
   bounds: Record<string, number | string>;
@@ -102,6 +105,9 @@ function State({ row }: { row: Row }) {
 export default function Radar() {
   const [chain, setChain] = useUrlState<string>("chain", "");
   const [showRejected, setShowRejected] = useState(false);
+  // In the URL, so a band someone is looking at survives a refresh and
+  // can be sent to somebody else.
+  const [band, setBand] = useUrlState<string>("band", "");
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -110,7 +116,16 @@ export default function Radar() {
   const live = useLive<Scan>(`/product/radar/scan?${q}`, { interval: 90 });
 
   const d = live.data;
-  const rows = (d?.rows ?? []).filter((r) => showRejected || r.passed);
+  const picked = (d?.bands ?? []).find((b) => b.label === band);
+  const rows = (d?.rows ?? [])
+    .filter((r) => showRejected || r.passed)
+    .filter((r) => {
+      if (!picked) return true;
+      if (picked.label === "unpriced") return r.mc == null;
+      if (r.mc == null) return false;
+      return r.mc >= (picked.lo ?? 0)
+        && (picked.hi == null || r.mc < picked.hi);
+    });
   const chains = d?.chains ?? [];
   const tabs: Tab[] = d?.tabs ?? [];
   const presets = d?.presets ?? [];
@@ -196,11 +211,12 @@ export default function Radar() {
           page that does not say so lets somebody read "0 qualified" as
           a broken filter when it is a quiet two days. */}
       <p className="muted small">
-        The universe is <b>new pools from the last 48 hours</b> that the
-        launch feed caught — not every token on the exchange. A coin that
-        launched last week is not here however well it matches, and
-        nothing on a chain switched off in Setup is read at all. Reading
-        it costs no provider call.
+        The universe is <b>pools from the last {num(d?.window_days ?? 30)} days</b>{" "}
+        that the launch feed caught, <b>worth ${num(d?.floor_mc ?? 100000)} or
+        more</b> — not every token on the exchange. Anything under that
+        market cap is not read at all, so it is never counted as judged;
+        nothing on a chain switched off in Setup is read either. Reading
+        costs no provider call.
       </p>
 
       {/* THE CONDITION THAT CANNOT FIRE, named and loud. Reported as "I
@@ -227,11 +243,24 @@ export default function Radar() {
       {(d?.bands?.length ?? 0) > 0 && (
         <div className="band-strip">
           {d!.bands.map((b) => (
-            <span key={b.label} className={`band${b.n ? "" : " empty"}`}>
+            // A COUNT YOU CANNOT OPEN IS A DEAD END. Clicking a band
+            // filters the list to it; clicking it again clears, so the
+            // strip is a filter rather than a one-way trip.
+            <button key={b.label} type="button" disabled={!b.n}
+                    className={`band${b.n ? "" : " empty"}`
+                      + (band === b.label ? " on" : "")}
+                    title={b.n ? `Show only the ${b.label} tokens`
+                      : "Nothing in this band"}
+                    onClick={() =>
+                      setBand(band === b.label ? "" : b.label)}>
               <b>{num(b.n)}</b>
               <span className="muted small">{b.label}</span>
-            </span>
+            </button>
           ))}
+          {band && (
+            <button type="button" className="ghost tiny"
+                    onClick={() => setBand("")}>clear</button>
+          )}
         </div>
       )}
 

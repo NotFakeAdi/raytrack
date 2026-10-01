@@ -1823,6 +1823,13 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
   background: var(--panel-2); min-width: 86px; }
 .band b { font-size: 15px; }
 .band.empty { opacity: 0.45; }
+.band { cursor: pointer; font-family: inherit; text-align: left; }
+.band:disabled { cursor: default; }
+.band:hover:not(:disabled) { border-color: var(--brand); }
+.band.on { border-color: rgba(61, 123, 255, 0.55);
+  background: linear-gradient(180deg, rgba(61, 123, 255, 0.26),
+                              rgba(61, 123, 255, 0.12)); }
+.ctl-why { flex: 0 0 auto; }
 
 .ctl-tabs { margin: 2px 0 14px; }
 /* PACKED, not a column. Each control is one short row and they flow

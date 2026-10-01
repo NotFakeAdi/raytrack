@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.279",
+        "headline": "The floor is visible, and the bands are buttons",
+        "fixed": [
+            "<b>The market cap floor is now on the control that it "
+            "governs.</b> It was enforced on the server and nowhere on "
+            "the screen, so a minimum of $5,000 could be typed, saved "
+            "and believed — while the sweep went on reading nothing "
+            "under $100,000. The field now carries the floor as its "
+            "placeholder, refuses a smaller number, and says why "
+            "underneath.",
+            "<b>The page said “48 hours” long after the window became a "
+            "month.</b> It now prints the real window and the real "
+            "floor, both read from the server rather than typed into "
+            "the sentence.",
+        ],
+        "added": [
+            "<b>The market cap bands filter the list.</b> They were a "
+            "read-out of where the tokens fell; clicking one now shows "
+            "that band and nothing else, with its own clear. Tokens the "
+            "feed could not price are their own band rather than "
+            "quietly absent.",
+        ],
+    },
+    {
         "version": "2026.09.25.278",
         "headline": "A $100k floor, a month of history, and a size breakdown",
         "changed": [

@@ -23,6 +23,7 @@ import { useEffect, useMemo, useState } from "react";
 
 export interface Control {
   kind: "range" | "picks" | "chips" | "toggle" | "tristate";
+  floor?: number | null;
   label: string;
   unit?: string;
   bound?: string;
@@ -155,24 +156,48 @@ export function RadarFilters({
     usd: " ($)", pct: " (%)", hours: " (h)", ratio: " (×)",
   };
 
-  const row = (label: string, unit: string | undefined, body: JSX.Element) => (
+  const row = (label: string, unit: string | undefined, body: JSX.Element,
+               why?: string) => (
     <div className="ctl-row" key={label}>
-      <label>
+      <label title={why}>
         {label}
         {UNITS[unit ?? ""] ?? ""}
       </label>
       {body}
+      {/* THE CONTROL'S OWN NOTE. The server has been sending `why` for
+          the market-cap floor and only the toggle renderer ever read it,
+          so the one control with a hard limit was the one that never
+          said so. */}
+      {why && <span className="ctl-why muted small">{why}</span>}
     </div>
   );
 
+  const rowWhy = (c: Control, body: JSX.Element) =>
+    row(c.label, c.unit, body, c.why);
+
   const render = (c: Control) => {
     if (c.kind === "range")
-      return row(c.label, c.unit, (
+      return rowWhy(c, (
         <span className="ctl-range">
-          <input className="radar-in" inputMode="decimal" placeholder="Min"
+          <input className="radar-in" inputMode="decimal"
+                 // THE FLOOR IS THE PLACEHOLDER, so an empty box says
+                 // where it starts. A minimum typed under it was being
+                 // accepted and then ignored by the scanner, which is a
+                 // control that lies rather than one that is absent.
+                 placeholder={c.floor != null ? `${c.floor}` : "Min"}
+                 min={c.floor ?? undefined}
                  aria-label={`${c.label} min`}
                  value={c.min ? cond[c.min] ?? "" : ""}
-                 onChange={(e) => c.min && set(c.min, e.target.value)} />
+                 onChange={(e) => c.min && set(c.min, e.target.value)}
+                 onBlur={(e) => {
+                   // Clamped on blur, not per keystroke: raising "5" to
+                   // the floor mid-type makes "50000" impossible to
+                   // enter.
+                   if (!c.min || c.floor == null) return;
+                   const n = Number(e.target.value);
+                   if (e.target.value.trim() !== "" && Number.isFinite(n)
+                       && n < c.floor) set(c.min, String(c.floor));
+                 }} />
           <input className="radar-in" inputMode="decimal" placeholder="Max"
                  aria-label={`${c.label} max`} disabled={!c.max}
                  value={c.max ? cond[c.max] ?? "" : ""}

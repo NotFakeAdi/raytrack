@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.294",
+        "headline": "When nothing qualifies, the radar says what stopped it",
+        "changed": [
+            "<b>A board with nothing on it now shows the reasons, "
+            "ranked, with counts</b> — “9 thin liquidity · 5 "
+            "too few holders · 3 market cap below floor”. Those "
+            "counts were always being worked out and were hidden "
+            "behind a checkbox, below the table, which is exactly "
+            "where they are no use. They replace the paragraph of "
+            "explanation that used to sit there.",
+            "<b>Conditions are named in words, not column names.</b> "
+            "The page was offering to “judge without max_dev_pct, "
+            "min_dev_pct, min_holders” at somebody who just wanted "
+            "to see plays.",
+        ],
+        "fixed": [
+            "<b>Setting those conditions aside used to hide its own "
+            "notice the moment it worked</b> — and with it the only "
+            "way to put them back. A filter quietly running with less "
+            "than you set is the one thing that control must never be.",
+        ],
+    },
+    {
         "version": "2026.09.25.293",
         "headline": "One blind condition no longer empties the board",
         "fixed": [

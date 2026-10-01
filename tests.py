@@ -9631,7 +9631,12 @@ def test_a_zero_floor_asks_nothing_and_an_unfireable_one_says_so():
           quiet["unfireable"], [])
 
     page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
-    check("the page warns about it", "cannot match anything" in page, True)
+    # The page used to carry a paragraph headed "a condition here
+    # cannot match anything in this universe". It carries the same
+    # fact as a ranked count of what stopped each launch, which is the
+    # diagnosis rather than a description of one.
+    check("the page says nothing matched", "Nothing matched your" in page, True)
+    check("and ranks what stopped them", "diag-chip" in page, True)
     # AND REJECTS ARE OFF BY DEFAULT. A wall of crosses under a heading
     # that does not say "rejected" reads as a filter being ignored.
     check("the failed rows are hidden until asked for",
@@ -11305,10 +11310,31 @@ def test_a_condition_the_feed_cannot_answer_is_not_a_dead_end():
           inspect.getsource(R.passes), True)
 
     page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
-    check("the page offers it", "judge without" in page, True)
-    check("and can put it back", "apply them again" in page, True)
-    check("saying it changed nothing saved",
-          "leaves the rest of your filter alone" in page, True)
+    check("the page offers it", "Judge without" in page, True)
+    check("and can put it back", "put them back" in page, True)
+    check("saying it changed nothing saved", "saved changes" in page, True)
+    # IN HUMAN WORDS. It was printing `max_dev_pct, min_dev_pct,
+    # min_holders` -- database column names -- at somebody who wanted
+    # to see plays.
+    check("named in words, not column names",
+          "d!.labels?.[k] ?? k" in page, True)
+    from services import radar as _R
+    labels = _R.bound_labels()
+    check("every bound has a human name",
+          [k for k in ("min_holders", "max_dev_pct", "min_liquidity",
+                       "min_mc", "min_buys") if k not in labels], [])
+    check("and none of them is the key itself",
+          labels["max_dev_pct"] != "max_dev_pct", True)
+    # THE NOTICE OUTLIVES THE FIX. It used to sit inside the
+    # nothing-qualified block, so the moment setting the conditions
+    # aside WORKED, the notice that they were set aside disappeared --
+    # along with the only way to put them back. A filter quietly
+    # running with less than you set is what this control exists not
+    # to be.
+    i = page.index("{skipDead && (d?.unanswerable")
+    j = page.index("{(d?.bands?.length", i)
+    check("the notice stands on its own, not inside the empty case",
+          "put them back" in page[i:j], True)
     check("the view survives a refresh",
           'useUrlState<string>("ignore_blind"' in page, True)
 

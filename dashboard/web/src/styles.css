@@ -1843,8 +1843,22 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 
 /* The action inside a warning, on its own line so the sentence above
  * it stays readable and the button is not mistaken for part of it. */
-.gap-act { margin-top: 8px; display: flex; flex-wrap: wrap;
-  align-items: center; gap: 6px; }
+.gap-act { margin-top: 10px; display: flex; flex-wrap: wrap;
+  align-items: center; gap: 8px; }
+
+/* WHY NOTHING QUALIFIED, as numbers rather than a paragraph. The
+ * counts were always computed and were hidden behind a checkbox below
+ * the table -- which is where they are no use at all. */
+.diag-head { margin-bottom: 8px; }
+.diag-why { display: flex; flex-wrap: wrap; gap: 6px; }
+.diag-chip {
+  display: inline-flex; align-items: baseline; gap: 5px;
+  padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.18);
+  font-size: 12px; line-height: 1.5;
+}
+.diag-chip b { font-size: 13px; }
 
 /* A tab's own caveat, above its controls. Socials needs one because the
  * three ticks there only know about tokens somebody has read. */

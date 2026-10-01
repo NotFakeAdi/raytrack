@@ -67,6 +67,8 @@ interface Scan {
   // The bound KEYS no row in this universe can answer, so the page can
   // offer to set them aside rather than only warn about them.
   unanswerable: string[];
+  // Those keys as words. The page was printing column names.
+  labels: Record<string, string>;
   skipped_unanswerable: boolean;
   bands: { label: string; n: number; passed: number;
             lo: number | null; hi: number | null }[];
@@ -279,51 +281,65 @@ export default function Radar() {
         costs no provider call.
       </p>
 
-      {/* THE CONDITION THAT CANNOT FIRE, named and loud. Reported as "I
-          put minimum mc 15000, and it stil shows 5k mc tokens" -- the
-          filter was working and every one of those said "market cap
-          below floor"; what was actually wrong was a holders floor
-          against a feed that carries no holder counts, and the page left
-          that to be worked out from a muted line. */}
-      {(d?.unfireable?.length ?? 0) > 0 && (
+      {/* NOTHING QUALIFIED: SAY WHAT STOPPED THEM, WITH NUMBERS.
+          This page used to answer that with four lines of prose and a
+          button offering to turn off `max_dev_pct, min_dev_pct,
+          min_holders` -- database column names, at somebody who just
+          wanted to see plays. The counts were already computed and
+          were hidden behind a checkbox, below the table, which is
+          exactly where they are no use.
+
+          The reasons are the diagnosis: one line, ranked, so the
+          condition doing the damage is obvious at a glance instead of
+          being deduced from a paragraph. */}
+      {(d?.considered ?? 0) > 0 && (d?.qualified ?? 0) === 0 && (
         <div className="gap-note warn">
-          <b>A condition here cannot match anything in this universe.</b>{" "}
-          {d!.unfireable.join(" · ")}. The launch feed carries market cap,
-          liquidity, volume and age for every pool; holders and trade
-          counts only exist for tokens RayTrack has already scanned or
-          seen a tracked wallet buy.
-          {/* AND A WAY OUT. One condition the feed cannot answer
-              rejects every row -- correctly, since unknown is not zero
-              -- so the board reads "judged 200, 0 qualified" and looks
-              broken rather than misconfigured. Setting them aside is
-              offered, never done quietly: dropping a condition
-              somebody set, without saying so, makes a filter
-              impossible to trust. */}
-          {(d?.unanswerable?.length ?? 0) > 0 && (
+          <div className="diag-head">
+            <b>Nothing matched your {num(setCount)} conditions.</b>{" "}
+            <span className="muted">What stopped the {num(d!.considered)}:</span>
+          </div>
+          <div className="diag-why">
+            {why.slice(0, 5).map(([w, n]) => (
+              <span className="diag-chip" key={w}>
+                <b>{num(n)}</b> {w.replace(/ \(no .*?\)/, "")}
+              </span>
+            ))}
+          </div>
+          {(d?.unanswerable?.length ?? 0) > 0 && !skipDead && (
             <div className="gap-act">
-              {skipDead ? (
-                <>
-                  <b>Ignoring {d!.unanswerable.join(", ")}</b> for this
-                  view — everything else still applies.{" "}
-                  <button type="button" className="ghost tiny"
-                          onClick={() => setSkipDead("")}>
-                    apply them again
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button type="button" className="ghost tiny"
-                          onClick={() => setSkipDead("1")}>
-                    judge without {d!.unanswerable.join(", ")}
-                  </button>{" "}
-                  <span className="muted small">
-                    — leaves the rest of your filter alone, and changes
-                    nothing you saved.
-                  </span>
-                </>
-              )}
+              <button type="button" className="primary tiny"
+                      onClick={() => setSkipDead("1")}>
+                Judge without{" "}
+                {d!.unanswerable.map((k) => d!.labels?.[k] ?? k).join(", ")}
+              </button>{" "}
+              <span className="muted small">
+                The launch feed has no holder or trade counts, so those
+                conditions reject every pool. Nothing you saved changes.
+              </span>
             </div>
           )}
+        </div>
+      )}
+
+      {/* AND WHEN IT IS IN FORCE, SAY SO -- wherever that leaves the
+          count. This lived inside the block above, which only renders
+          when NOTHING qualified: the moment setting the conditions
+          aside worked, the notice that they were set aside vanished
+          along with the only way to put them back. A filter quietly
+          running with less than you set is the thing this whole
+          control exists not to be. */}
+      {skipDead && (d?.unanswerable?.length ?? 0) > 0 && (
+        <div className="gap-note">
+          <span className="muted">
+            Ignoring{" "}
+            <b>{d!.unanswerable.map((k) => d!.labels?.[k] ?? k).join(", ")}</b>
+            {" "}— the launch feed cannot answer them. Every other
+            condition still applies.
+          </span>{" "}
+          <button type="button" className="ghost tiny"
+                  onClick={() => setSkipDead("")}>
+            put them back
+          </button>
         </div>
       )}
 
@@ -391,7 +407,9 @@ export default function Radar() {
         </div>
       )}
 
-      {why.length > 0 && showRejected && (
+      {/* The same counts, for when SOME qualified -- the block at the
+          top only appears when none did. */}
+      {why.length > 0 && showRejected && (d?.qualified ?? 0) > 0 && (
         <div className="gap-note">
           Mostly rejected for:{" "}
           {why.map(([w, n], i) => (

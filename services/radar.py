@@ -550,6 +550,33 @@ _CHECKS = (
 )
 
 
+def bound_labels() -> dict:
+    """Every bound key as a HUMAN name, for the screen.
+
+    The page was printing `max_dev_pct, min_dev_pct, min_holders` at
+    somebody -- database column names, in a sentence offering to turn
+    them off. Built from the lists that already name these things, so
+    there is no third place to keep the words.
+    """
+    out: dict = {}
+    for g in FILTER_GROUPS:
+        for b in g["bounds"]:
+            for side in ("min", "max"):
+                key = b.get(side)
+                if not key:
+                    continue
+                label = str(b.get("label") or key)
+                both = b.get("min") and b.get("max")
+                out[key] = (f"{'min' if side == 'min' else 'max'} "
+                            f"{label.lower()}") if both else label.lower()
+    for t in CONTROL_TABS:
+        for c in t["controls"]:
+            for key in (c.get("bound"), c.get("min"), c.get("max")):
+                if key and key not in out:
+                    out[key] = str(c.get("label") or key).lower()
+    return out
+
+
 def unanswerable_bounds(bounds: dict, rows: list[dict]) -> dict:
     """The bounds set here that NO row in this universe can answer.
 
@@ -1276,6 +1303,8 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
                  # Which bounds this universe cannot answer, so the
                  # page can offer to set them aside rather than only warn.
                  "unanswerable": sorted(dead),
+                 # The same keys as words somebody can read.
+                 "labels": {k: bound_labels().get(k, k) for k in dead},
                  "skipped_unanswerable": bool(skip_unanswerable and dead),
                  "unfiltered": unfiltered}
     # TWO QUERIES FOR THE WHOLE PAGE, not two per row. This loop asked

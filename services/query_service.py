@@ -114,7 +114,15 @@ def alerts(limit: int = 50, chain: str | None = None,
     # The summary is about the same chain / type / token, before the time and
     # outcome filters narrow it -- otherwise picking POSITIVE would make
     # "Unmeasured" read zero, which is the filter talking, not the data.
-    summary = _alert_summary(" AND ".join(where), tuple(args))
+    # The horizon travels WITH the summary, because the tiles are
+    # clickable: pressing Positive filters on `alert_performance` at
+    # the chosen horizon, and the tile counted `alerts.peak_roi_pct`
+    # -- the best reading at ANY horizon. So the number on the tile
+    # and the number of rows you got for pressing it were measuring
+    # different things, and on a token whose 1h was flat and whose 24h
+    # ran they disagreed hard.
+    summary = _alert_summary(" AND ".join(where), tuple(args),
+                             horizon=horizon if horizon in HORIZONS else None)
     if days:
         where.append("triggered_at>=?")
         args.append(int(time.time()) - days * 86400)
@@ -200,16 +208,44 @@ ALERT_KIND_COUNT = {"dormant": "dormant_count", "fresh": "freshie_count",
                     "whale": "whale_count", "smart_money": "smart_money_count"}
 
 
-def _alert_summary(where: str, args: tuple) -> dict | None:
-    """Total / today / measured / positive / unmeasured, in one read."""
+def _alert_summary(where: str, args: tuple,
+                   horizon: str | None = None) -> dict | None:
+    """Total / today / measured / positive / unmeasured, in one read.
+
+    COUNTED THE SAME WAY THE TILE'S OWN LINK FILTERS. The tiles are
+    clickable and the filter behind them reads `alert_performance` at
+    one horizon with `repo.measured_sql`; this counted
+    `alerts.peak_roi_pct`, which is the best reading at ANY horizon.
+    So "Positive 7" could open a list of two, and nothing on the page
+    explained the difference because there was nothing wrong with
+    either number on its own.
+
+    With no horizon chosen the peak is the right answer and is still
+    what is used -- that is what the unfiltered page means by measured.
+    """
+    from data import repo
     try:
-        row = engine.one(
-            f"SELECT COUNT(*) AS total, "
-            f"SUM(CASE WHEN triggered_at>=? THEN 1 ELSE 0 END) AS today, "
-            f"SUM(CASE WHEN peak_roi_pct IS NOT NULL THEN 1 ELSE 0 END) AS measured, "
-            f"SUM(CASE WHEN peak_roi_pct>0 THEN 1 ELSE 0 END) AS positive "
-            f"FROM alerts WHERE {where}",
-            (int(time.time()) - 86400, *args)) or {}
+        if horizon:
+            measured = repo.measured_sql("p")
+            hit = (f"SELECT 1 FROM alert_performance p "
+                   f"WHERE p.alert_id=alerts.id AND p.horizon=? "
+                   f"AND {measured} AND p.pct_change IS NOT NULL")
+            row = engine.one(
+                f"SELECT COUNT(*) AS total, "
+                f"SUM(CASE WHEN triggered_at>=? THEN 1 ELSE 0 END) AS today, "
+                f"SUM(CASE WHEN EXISTS ({hit}) THEN 1 ELSE 0 END) AS measured, "
+                f"SUM(CASE WHEN EXISTS ({hit} AND p.pct_change>0) "
+                f"THEN 1 ELSE 0 END) AS positive "
+                f"FROM alerts WHERE {where}",
+                (int(time.time()) - 86400, horizon, horizon, *args)) or {}
+        else:
+            row = engine.one(
+                f"SELECT COUNT(*) AS total, "
+                f"SUM(CASE WHEN triggered_at>=? THEN 1 ELSE 0 END) AS today, "
+                f"SUM(CASE WHEN peak_roi_pct IS NOT NULL THEN 1 ELSE 0 END) AS measured, "
+                f"SUM(CASE WHEN peak_roi_pct>0 THEN 1 ELSE 0 END) AS positive "
+                f"FROM alerts WHERE {where}",
+                (int(time.time()) - 86400, *args)) or {}
     except Exception:                                        # noqa: BLE001
         return None
     total = row.get("total")
@@ -1380,11 +1416,23 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         "FROM trades WHERE chain=? AND token=? ORDER BY ts DESC LIMIT ?",
         (chain, addr, trade_limit))
 
+    #: The chart's cap. Not a window -- the newest N readings, whatever
+    #: span they happen to cover.
+    SNAPSHOT_CAP = 200
     snapshots = engine.query(
         "SELECT ts, price_usd, mcap_usd, liquidity_usd, volume24h, measure "
         "FROM token_performance_snapshots WHERE chain=? AND token=? "
-        "ORDER BY ts DESC LIMIT 200", (chain, addr))
+        "ORDER BY ts DESC LIMIT ?", (chain, addr, SNAPSHOT_CAP))
     snapshots.reverse()                      # oldest first, for a chart
+    # "SINCE SAMPLING BEGAN" WAS NOT TRUE WHENEVER THIS CAP BIT. The
+    # panel is titled that and offers an ALL range whose filter passes
+    # everything, over a fixed newest-200 read -- so on a token with
+    # more readings than that, ALL quietly meant "the most recent 200"
+    # and the earliest history the title promises was never fetched.
+    # The page cannot know that by looking at the rows, so it is told.
+    snapshots_total = engine.scalar(
+        "SELECT COUNT(*) AS n FROM token_performance_snapshots "
+        "WHERE chain=? AND token=?", (chain, addr), default=0) or 0
 
     from . import watch_service
     live = watch_service.one(token)
@@ -1470,6 +1518,10 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         "wallets": wallets_rows,
         "trades": trades_rows,
         "snapshots": snapshots,
+        # How many there really are, and whether the chart is all of
+        # them. The panel says "since sampling began".
+        "snapshots_total": snapshots_total,
+        "snapshots_truncated": snapshots_total > len(snapshots or []),
         "market": market,
         "holders": holders,
         "missing_signals": ch.missing_signals(),

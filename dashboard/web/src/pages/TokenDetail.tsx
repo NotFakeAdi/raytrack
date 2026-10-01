@@ -215,6 +215,10 @@ interface Detail {
             price_usd: number | null; ts: number; venue: string | null }[];
   snapshots: { ts: number; price_usd: number | null; mcap_usd: number | null;
                liquidity_usd: number | null }[];
+  // How many readings exist, and whether the chart holds all of them.
+  // The panel's title and its ALL range both claim the whole history.
+  snapshots_total: number;
+  snapshots_truncated: boolean;
   missing_signals: string[];
   capabilities?: string[];
   /** Each market reading, saying WHICH one it is and when it was taken. */
@@ -677,8 +681,12 @@ export default function TokenDetail() {
                   <Stat label="Wallets seen" value={num(d.wallets?.length)} />
                 </div>
                 <div className="grid side">
-                  <Panel title="Market cap since sampling began"
-                         note={d.note}
+                  <Panel title={d.snapshots_truncated
+                                ? "Market cap, newest readings"
+                                : "Market cap since sampling began"}
+                         note={d.snapshots_truncated
+                           ? `${d.note} Showing the most recent ${d.snapshots?.length ?? 0} of ${d.snapshots_total} readings — ALL means all of these, not all of the history.`
+                           : d.note}
                          actions={
                            <Segmented value={range} onChange={setRange}
                                       options={RANGES.map(([k]) => [k, k] as [string, string])} />

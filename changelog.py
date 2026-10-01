@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.290",
+        "headline": "A tile now counts what pressing it shows",
+        "fixed": [
+            "<b>The Positive and Unmeasured tiles counted a different "
+            "set from the list they open.</b> The tiles read the best "
+            "outcome at <i>any</i> horizon; pressing one filters at "
+            "the horizon you picked — so a token that was flat at "
+            "1h and ran at 24h was counted by one and not the other, "
+            "and nothing on the page explained the gap because "
+            "neither number was wrong on its own.",
+            "<b>“Market cap since sampling began” showed the "
+            "newest 200 readings.</b> With more than that stored, the "
+            "ALL range quietly meant “the most recent 200” and "
+            "the earliest history the title promises was never "
+            "fetched. It now says which it is showing.",
+        ],
+    },
+    {
         "version": "2026.09.25.289",
         "headline": "A floor is not a total, and a widget keeps its page's window",
         "fixed": [

@@ -10979,6 +10979,102 @@ def test_a_widget_describes_the_window_its_page_claims():
     w_one, p_one = deploy_store._recent_where(protocol="pump")
     check("and a named launchpad still binds", p_one, ["pump"])
 
+def test_a_tile_counts_what_pressing_it_shows():
+    """Two findings where a number described a different set from the
+    one behind it."""
+    import time
+    from data import engine, record, repo
+    from services import query_service as Q
+    _fresh_store()
+
+    # Two alerts: one that ran at 24h and was flat at 1h, one the
+    # other way round. The peak is positive for both; the HORIZON is
+    # not -- which is the whole disagreement.
+    now = int(time.time())
+    ids = []
+    for i, sym in enumerate(("AAA", "BBB")):
+        aid = record.watch_alert({
+            "chain": "solana", "mint": f"T{i}" + "t" * 42,
+            "owner": f"W{i}" + "w" * 42, "labels": ["whale"],
+            "buyUsd": 1000.0, "mcap": 500_000.0, "symbol": sym,
+            "sig": f"s{i}" + "x" * 20, "usdKnown": True, "kind": "major"},
+            chat_id=-100, message_id=10 + i)
+        ids.append(aid)
+    repo.record_performance(ids[0], "1h", price_usd=2.0,
+                            trigger_price=1.0, mcap_usd=1.0)
+    repo.record_performance(ids[1], "24h", price_usd=2.0,
+                            trigger_price=1.0, mcap_usd=1.0)
+
+    # THE TILE AND THE LIST IT OPENS. Pressing Positive filters on
+    # `alert_performance` AT THE CHOSEN HORIZON; the tile counted
+    # `alerts.peak_roi_pct`, the best reading at ANY horizon. So the
+    # number on the tile and the rows you got for pressing it were
+    # measuring different things.
+    for h in ("1h", "24h"):
+        at = Q.alerts(limit=50, horizon=h)
+        pressed = Q.alerts(limit=50, horizon=h, outcome="positive")
+        check(f"the {h} positive tile counts what it opens",
+              at["summary"]["positive"], len(pressed["alerts"]))
+        check(f"and only one alert ran at {h}", at["summary"]["measured"], 1)
+        check(f"so the other is unmeasured at {h}",
+              at["summary"]["unmeasured"], 1)
+
+    # WITHOUT A HORIZON the peak is the right answer and is still what
+    # is used -- that is what the unfiltered page means by measured.
+    allh = Q.alerts(limit=50)
+    check("unfiltered, both alerts are measured",
+          allh["summary"]["measured"], 2)
+
+    # A SWALLOWED NameError IS A SUMMARY THAT VANISHES. `@_safe` here
+    # would have turned a missing import into "no tiles at all".
+    check("the summary survives a horizon", Q.alerts(
+        limit=5, horizon="24h").get("summary") is not None, True)
+
+
+def test_the_chart_does_not_promise_history_it_did_not_fetch():
+    """The panel is titled "Market cap since sampling began" and
+    offers an ALL range whose filter passes everything -- over a read
+    capped at the newest 200. On a token with more readings than that,
+    ALL quietly meant "the most recent 200" and the earliest history
+    the title promises was never fetched. The page cannot tell by
+    looking at the rows, so it has to be told."""
+    import time
+    from data import repo
+    from services import query_service as Q
+    _fresh_store()
+
+    chain, token = "solana", "S" + "s" * 43
+    now = int(time.time())
+    # ONE THROUGH THE WRITER, so the columns below are the ones it
+    # really produces rather than a shape invented by the fixture.
+    repo.snapshot_token(chain, token, price_usd=1.0, mcap_usd=1000.0,
+                        measure="fdv", liquidity_usd=50.0, source="seed")
+    from data import engine as _e
+    cols = {r["name"] for r in _e.query(
+        "PRAGMA table_info(token_performance_snapshots)") or []}
+    for needed in ("ts", "price_usd", "mcap_usd", "measure"):
+        check(f"the writer produces {needed}", needed in cols, True)
+    # `snapshot_token` stamps `_now()` itself and the cap is about
+    # ORDER, so the rest are inserted directly to vary the timestamp.
+    for i in range(204):
+        _e.execute(
+            "INSERT INTO token_performance_snapshots(chain,token,ts,"
+            "price_usd,mcap_usd,liquidity_usd,volume24h,source,measure) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (chain, token, now - (300 * (205 - i)), 1.0 + i, 1000.0 + i,
+             50.0, None, "seed", "fdv"), write=True)
+    d = Q.token_detail(chain, token) or {}
+    check("the chart is capped", len(d.get("snapshots") or []), 200)
+    check("and the real total is reported", d.get("snapshots_total"), 205)
+    check("and it says the chart is not all of it",
+          d.get("snapshots_truncated"), True)
+
+    page = open("dashboard/web/src/pages/TokenDetail.tsx", encoding="utf-8").read()
+    check("the title stops claiming the whole history when it is not",
+          "Market cap, newest readings" in page, True)
+    check("and the note says what ALL actually covers",
+          "not all of the history" in page, True)
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".

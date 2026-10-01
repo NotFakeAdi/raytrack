@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.267",
+        "headline": "Set it once, switch the rest",
+        "changed": [
+            "<b>A preset is a switch now.</b> “Dev is out” is a "
+            "yes or no — one click turns it on or off in the sweep, "
+            "and the pencil beside it is there for the few presets that "
+            "are more than that. No opening a card to change a number it "
+            "does not have.",
+            "<b>APPLIES TO EVERYTHING.</b> A liquidity floor, or hiding "
+            "what we flagged risky, is a question about the whole radar "
+            "— set it once at the top and every preset is judged on "
+            "top of it, including ones you add later. Writing it into "
+            "each preset never actually worked: they are alternatives, so "
+            "the next one you make would not have had it.",
+            "<b>A token stopped by that gate says so</b> — "
+            "“thin liquidity (applies to everything)” — "
+            "rather than blaming whichever preset was asked first.",
+        ],
+    },
+    {
         "version": "2026.09.25.266",
         "headline": "Radar controls, compact",
         "changed": [

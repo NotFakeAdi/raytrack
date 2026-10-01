@@ -8710,12 +8710,17 @@ def test_radar_is_a_funnel_and_cannot_spray():
     importlib.reload(R)
     now = int(_t.time())
 
-    # FROM THE SOURCE, not a literal. This said 3, and adding six more
-    # presets failed it -- which is the test asserting a count nobody
-    # promised rather than the property it was written for: every
-    # default arrives on the first call and none on the second.
-    check("the defaults are created once", R.ensure_defaults(),
-          len(R.DEFAULT_PRESETS))
+    # THE PROPERTY, NOT A COUNT -- and the comment that used to be here
+    # said exactly that while still pinning one. It read 3, then
+    # `len(DEFAULT_PRESETS)`, and the reserved `__everything__` row broke
+    # it again: `ensure_defaults` creates everything MISSING, which is
+    # the presets plus that. Counted against the table itself, adding
+    # either kind of default never fails this again.
+    made = R.ensure_defaults()
+    check("the defaults are created once",
+          made, len(R.presets(enabled_only=False, with_universal=True)))
+    check("and that is every named preset plus the universal row",
+          made, len(R.DEFAULT_PRESETS) + 1)
     check("and never re-created over an edit", R.ensure_defaults(), 0)
 
     p_ = [x for x in R.presets() if x["name"] == "Microcap"][0]
@@ -8928,6 +8933,112 @@ def test_the_radar_can_be_edited_and_a_typed_ca_is_not_a_discovery():
           len(R.candidates(state=R.ESCALATED)), 1)
     check("and the hand-added token is untouched",
           len(R.candidates(state=R.OBSERVING, source=R.MANUAL)), 1)
+
+
+def test_a_universal_condition_is_set_once_and_a_preset_is_a_switch():
+    """Reported with a screenshot of the second controls design: "we dont
+    need to set indivual values for different presets ... some of them
+    are just yes or no, and some are universal questions."
+
+    Two shapes, and the form was answering neither.
+
+    A UNIVERSAL QUESTION cannot be expressed by adding it to each
+    preset, and that is the load-bearing half. The presets are
+    ALTERNATIVES -- a token qualifies if it matches ANY -- so a floor
+    written into all eleven is still not a floor: the twelfth preset
+    somebody creates is not under it, and neither is the one they forgot.
+    It is stored once and ANDed before any preset is asked.
+
+    A YES/NO is a switch. "Dev is out" is `dev_sold=1` and nothing else;
+    opening a card to change a number it does not have is the wrong
+    question. Its on/off flag is the control.
+
+    AND THE GATE NAMES ITSELF when it rejects. "Microcap: thin liquidity"
+    about a token the floor stopped would send somebody editing the
+    wrong thing.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+    R.ensure_defaults()
+
+    # NOT A PRESET. A chip for it would read as "match this OR that",
+    # which is the opposite of what it does.
+    names = [p["name"] for p in R.presets(enabled_only=False)]
+    check("the universal row is not offered as a preset",
+          R.UNIVERSAL_NAME in names, False)
+    check("but it exists", bool(R.universal()), True)
+    check("and it can be reached when asked for",
+          R.UNIVERSAL_NAME in [p["name"] for p in
+                               R.presets(enabled_only=False,
+                                         with_universal=True)], True)
+
+    now = int(time.time())
+    for sym, liq in (("RICH", 40_000.0), ("THIN", 900.0)):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", sym + "z" * 38, sym, now - 3600, now - 3600,
+             "pump", 60_000.0, liq, 1), write=True)
+
+    R.update_preset(int(R.universal()["id"]), min_liquidity=10_000)
+    got = R.evaluate_universe({}, against=R.presets(enabled_only=True))
+    by = {r["symbol"]: r for r in got["rows"]}
+    check("a token under the floor is stopped before any preset",
+          by["THIN"]["passed"], False)
+    check("and the row says the floor did it, not a preset",
+          "applies to everything" in by["THIN"]["why"], True)
+    check("while a token over it is still judged normally",
+          by["RICH"]["passed"], True)
+    check("and the answer says which conditions were universal",
+          got["universal"], ["min_liquidity"])
+
+    # IT COVERS A PRESET CREATED AFTERWARDS, which is the whole reason
+    # it cannot just be copied into each one.
+    R.put_preset(name="Brand new")
+    later = R.evaluate_universe({}, against=R.presets(enabled_only=True))
+    check("a preset made after the gate is still under it",
+          {r["symbol"]: r["passed"] for r in later["rows"]}["THIN"], False)
+
+    # AN AD-HOC SCAN IS SOMEBODY ASKING A SPECIFIC QUESTION, so the
+    # radar's own floor does not silently narrow it.
+    adhoc = R.evaluate_universe({"max_mc": 1_000_000})
+    check("an ad-hoc bounds scan is not gated",
+          {r["symbol"]: r["passed"] for r in adhoc["rows"]}["THIN"], True)
+
+    # THE YES/NO HALF. "Dev is out" carries one condition, so its switch
+    # is the whole of its interface.
+    devout = next(p for p in R.presets(enabled_only=False)
+                  if p["name"] == "Dev is out")
+    check("a yes/no preset is switched, not configured",
+          devout["dev_sold"], 1)
+    R.set_preset_enabled(int(devout["id"]), False)
+    check("and switching it off takes it out of the sweep",
+          "Dev is out" in [p["name"] for p in R.presets(enabled_only=True)],
+          False)
+
+    page = open("dashboard/web/src/pages/RadarSettings.tsx",
+                encoding="utf-8").read()
+    check("the page has a panel for what applies to everything",
+          "APPLIES TO EVERYTHING" in page, True)
+    check("and the preset chip is the switch itself",
+          "flipPreset" in page, True)
+    # ONE COMPONENT RENDERS BOTH, or the gate and a preset could offer
+    # different controls for the same filter.
+    check("both panels render the same controls",
+          page.count("<Conditions tabs={tabs}"), 2)
 
 
 def test_the_radar_controls_are_a_curated_few_not_every_bound():

@@ -1732,7 +1732,16 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .chip.on { border-color: var(--brand); color: var(--brand);
   background: color-mix(in srgb, var(--brand) 12%, transparent); }
 .chip:disabled { opacity: 0.45; cursor: default; }
-.chip.preset.off { opacity: 0.6; }
+/* A PRESET CHIP IS A SWITCH, so it has to LOOK like one: on is filled,
+ * off is struck through and dimmed. The pencil is a second target on the
+ * same chip for the few presets that are more than a yes or no. */
+.chip.preset.off { opacity: 0.55; text-decoration: line-through; }
+.chip-pair { display: inline-flex; align-items: stretch; }
+.chip-pair > .chip.preset { border-top-right-radius: 0;
+  border-bottom-right-radius: 0; border-right: none; }
+.chip-pair > .chip.edit { border-top-left-radius: 0; padding: 0 8px;
+  border-bottom-left-radius: 0; color: var(--muted); font-size: 11px; }
+.chip-pair > .chip.edit:hover { color: var(--brand); }
 .ctl-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 12px; }
 /* ONE COLUMN OF LABELLED ROWS, not a grid of twenty-five. A range reads
  * as one control because its two boxes sit together under one label. */

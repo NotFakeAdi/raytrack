@@ -103,12 +103,43 @@ DEFAULT_PRESETS = (
 )
 
 
+#: The conditions that apply to EVERY preset, stored as one reserved
+#: preset row so that every bound is already storable and every writer
+#: already works on it.
+#:
+#: Reported as: "we dont need to set indivual values for different
+#: presets ... some of them are just yes or no, and some are universal
+#: questions." Exactly the two shapes. A liquidity floor or "hide the
+#: ones we flagged risky" is a gate on the whole radar, and typing it
+#: into eleven presets is eleven chances to get it wrong and one place
+#: it silently was not. "Dev is out" is the other shape: a yes/no, and
+#: its on/off switch is the answer -- not a card to open and configure.
+UNIVERSAL_NAME = "__everything__"
+
+
 @safe(list)
-def presets(enabled_only: bool = True) -> list[dict]:
+def presets(enabled_only: bool = True, *, with_universal: bool = False) -> list[dict]:
+    """The named presets. The universal row is NOT one of them.
+
+    Hidden by default everywhere, because it is not a preset somebody
+    picks -- it is the floor under all of them. A chip for it in the
+    preset row would read as "match this OR that", which is the
+    opposite of what it does.
+    """
     sql = "SELECT * FROM radar_presets"
-    if enabled_only:
-        sql += " WHERE enabled=1"
-    return engine.query(sql + " ORDER BY name") or []
+    where = [] if enabled_only is False else ["enabled=1"]
+    if not with_universal:
+        where.append("name <> ?")
+    sql += (" WHERE " + " AND ".join(where)) if where else ""
+    args = () if with_universal else (UNIVERSAL_NAME,)
+    return engine.query(sql + " ORDER BY name", args) or []
+
+
+@safe(None)
+def universal() -> dict | None:
+    """The conditions every preset is judged on top of."""
+    return engine.one("SELECT * FROM radar_presets WHERE name=?",
+                      (UNIVERSAL_NAME,))
 
 
 @safe(None)
@@ -310,7 +341,13 @@ def link_watchlist(limit: int = 100) -> dict:
 def ensure_defaults() -> int:
     """Create the example presets, once. Never overwrites an edit."""
     made = 0
-    have = {p["name"] for p in presets(enabled_only=False)}
+    have = {p["name"] for p in presets(enabled_only=False,
+                                       with_universal=True)}
+    if UNIVERSAL_NAME not in have:
+        # No bounds: it starts as a gate that stops nothing, so adding
+        # the row cannot change what the radar already finds.
+        put_preset(name=UNIVERSAL_NAME)
+        made += 1
     for p in DEFAULT_PRESETS:
         if p["name"] in have:
             continue
@@ -931,12 +968,37 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
         sets.append((None, q))
     unfiltered = not against and not (bounds or {})
 
+    # THE GATE UNDER ALL OF THEM. The presets are alternatives -- a token
+    # qualifies if it matches ANY -- so a condition that must hold for
+    # every one of them cannot be expressed by adding it to each: the
+    # next preset somebody creates would not have it. It is ANDed here,
+    # once, and it is skipped for an ad-hoc `bounds` scan because that is
+    # somebody asking a specific question rather than running the radar.
+    gate = universal() if against else None
+    gate_bounds = {k: v for k, v in (gate or {}).items()
+                   if v is not None and k not in
+                   ("id", "name", "enabled", "created_at", "updated_at",
+                    "last_run_ts", "last_run_seen")} if gate else {}
+
     out: dict = {"considered": 0, "qualified": 0, "rejected": 0,
                  "why": {}, "rows": [], "filters": [n for n, _ in sets if n],
-                 "unfiltered": unfiltered}
+                 "universal": sorted(gate_bounds),
+                 "unfiltered": unfiltered and not gate_bounds}
     for r in rows:
         out["considered"] += 1
         matched, reasons = [], []
+        if gate_bounds:
+            ok, why = passes(gate_bounds, r)
+            if not ok:
+                # NAMED AS THE GATE, not as a preset. "Microcap: thin
+                # liquidity" about a token the floor stopped would send
+                # somebody editing the wrong thing.
+                out["rejected"] += 1
+                out["why"][why] = out["why"].get(why, 0) + 1
+                out["rows"].append({**r, "passed": False, "matched": [],
+                                    "why": f"{why} (applies to everything)",
+                                    "state": None})
+                continue
         for name, q in sets:
             ok, why = passes(q, r)
             if ok:

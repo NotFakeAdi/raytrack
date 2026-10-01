@@ -341,12 +341,19 @@ export default function PatternList() {
                       {doc.why
                         ?? "Nothing has been recorded here yet — on a new install that means the miner has not run."}
                     </p>
+                    {/* BOTH OF THESE WENT TO NotFound. `/patterns/lab`
+                        and `/patterns/health` exist as API routes and no
+                        page was ever built for either, so the empty
+                        state -- the one moment somebody needs a way
+                        forward -- offered two dead ends. These two are
+                        registered routes. */}
                     <div className="page-actions">
-                      <Link className="button-link primary" to={`${PAGES}/lab`}>
-                        Mining lab
+                      <Link className="button-link primary"
+                            to={`${PAGES}/candidates`}>
+                        Candidates
                       </Link>
-                      <Link className="button-link" to={`${PAGES}/health`}>
-                        Research health
+                      <Link className="button-link" to={`${PAGES}/foundation`}>
+                        Foundation
                       </Link>
                     </div>
                   </div>

@@ -16,6 +16,37 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.287",
+        "headline": "Six controls that could not change the answer",
+        "fixed": [
+            "<b>The three automation filters never filtered "
+            "anything.</b> AUTOMATED, “show bots” and "
+            "“Bot ≤” all read a score nothing writes — "
+            "while the note beside them claimed wallets scoring 60+ "
+            "were hidden. They are switched off with the reason now, "
+            "and come back by themselves the day a scorer lands.",
+            "<b>Two of the four “Data quality” options matched "
+            "nothing.</b> The column shows one of two fields and the "
+            "filter only ever read the first, so <b>Verified</b> and "
+            "<b>Insufficient</b> returned nothing whatever was in the "
+            "table.",
+            "<b>The window tabs did nothing on the DCA ranking.</b> "
+            "Every other ranking applies the cutoff; that one built "
+            "its query and never looked at it, so 7D and 1Y gave the "
+            "same rows.",
+            "<b>“Include partial periods” changed the screen "
+            "and not the export</b>, so the file quietly disagreed "
+            "with the page it came from.",
+            "<b>Enable tracking could never save on a token that was "
+            "not already watched</b> — the room picker only "
+            "appeared once there were two rooms to pick, and an "
+            "untracked token has none.",
+            "<b>The pattern list’s empty state offered two dead "
+            "links</b>, at the one moment somebody needs a way "
+            "forward.",
+        ],
+    },
+    {
         "version": "2026.09.25.286",
         "headline": "Work that grew with the rows now happens once",
         "fixed": [

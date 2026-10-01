@@ -1810,14 +1810,27 @@ def top_wallets_export(fmt: str = Query("xlsx"), chain: str | None = None,
                        order_by: str = "total_pnl_usd",
                        order_dir: str = "desc",
                        measured_only: int = 1,
+                       include_partial: int = 0,
                        limit: int = Query(5000, le=5000),
                        authorization: str | None = Header(default=None)):
-    """§11. The same reader the page uses, so the file IS the page."""
+    """§11. The same reader the page uses, so the file IS the page.
+
+    IT WAS NOT. The list route takes `include_partial` and the page
+    sends that spelling to both; this one only knew `measured_only`,
+    so FastAPI dropped the unknown parameter and the export always ran
+    measured-only. Ticking "Include partial periods" changed the
+    screen and not the file, silently -- which is worse than an export
+    that refuses, because a file that disagrees with the page it came
+    from is one somebody acts on.
+
+    `measured_only` stays as the older spelling so an existing link
+    keeps working; `include_partial` wins when it is sent.
+    """
     _auth(authorization)
     out = wallet_export.render("top", fmt, wallet_export.gather_top(
         chain=chain, period=period, limit=limit, min_sample=min_sample,
         order_by=order_by, order_dir=order_dir,
-        measured_only=bool(measured_only)))
+        measured_only=(not include_partial) and bool(measured_only)))
     if out is None:
         raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
     body, media, filename = out

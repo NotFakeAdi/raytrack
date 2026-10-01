@@ -104,7 +104,18 @@ def _filters(f: dict) -> tuple[str, list]:
         where.append("COALESCE(w.first_observed_ts,0) <= ?")
         args.append(f["until_ts"])
     if f.get("quality"):
-        where.append("w.data_quality = ?")
+        # TWO COLUMNS, TWO VOCABULARIES, and the filter only knew one.
+        # `wallets.data_quality` is written as 'exact' or 'partial';
+        # `wallet_profiles.quality` as 'none'/'thin'/'ok'/'partial'.
+        # The CELL already renders `data_quality ?? quality`, so the
+        # screen showed words -- ok, thin -- that the filter could
+        # never match: two of its four options returned nothing, every
+        # time, whatever was in the table.
+        #
+        # COALESCE in the same order the cell displays them, so the
+        # filter and the column it filters agree by construction. The
+        # join is already in `_JOINS`.
+        where.append("COALESCE(w.data_quality, p.quality) = ?")
         args.append(f["quality"])
     if f.get("search"):
         where.append("w.address LIKE ?")
@@ -176,6 +187,62 @@ _JOINS = (
 )
 
 
+#: Whether an automation score has ever been written, cached. The
+#: answer flips at most once in the product's life -- the day a scorer
+#: lands -- and `test_the_leaderboard_is_one_query_not_one_per_wallet`
+#: holds that route to three queries, which is a budget worth keeping
+#: rather than spending on a constant.
+_BOT_SCORED: dict = {"at": 0.0, "value": None}
+_BOT_SCORED_TTL = 300.0
+
+
+@safe(False)
+def bot_scores_exist() -> bool:
+    """Has anything ever written an automation score?
+
+    `repo.put_score` is the function that would, and it has no callers
+    -- `wallet_scores` is only ever written by `refresh_trust`, with
+    kind 'trust'. So every control resting on `b.kind='bot'` (the
+    AUTOMATED sort, the "show bots" checkbox, the "Bot <=" ceiling, and
+    `exclude_bots` on every ranking) filters on a column that is
+    empty in every row, in every deployment, always.
+
+    Checked rather than assumed, so the day a scorer does land the
+    controls come back on by themselves.
+    """
+    now = _now()
+    if (_BOT_SCORED["value"] is not None
+            and now - _BOT_SCORED["at"] < _BOT_SCORED_TTL):
+        return bool(_BOT_SCORED["value"])
+    got = bool(engine.scalar(
+        "SELECT 1 AS n FROM wallet_scores WHERE kind='bot' LIMIT 1",
+        default=0))
+    _BOT_SCORED["at"], _BOT_SCORED["value"] = now, got
+    return got
+
+
+def bot_note(exclude_bots: bool, max_bot=None) -> str:
+    """One sentence about the automation filter, told truthfully.
+
+    It used to say "Wallets scoring 60+ on automation are hidden",
+    which describes a filter doing work. Nothing writes those scores,
+    so nothing was ever hidden -- the sentence claimed a judgement that
+    had not happened, which is the one thing this codebase is most
+    careful about elsewhere.
+    """
+    if not bot_scores_exist():
+        return ("Nothing scores wallets for automation yet, so this "
+                "filter has no effect: no wallet is hidden by it and "
+                "none is marked automated. That is a gap in what we "
+                "measure, not a finding that every wallet is clean.")
+    if exclude_bots or max_bot is not None:
+        floor = max_bot if max_bot is not None else BOT_HIDDEN_FROM
+        return (f"Wallets scoring {floor:.0f}+ on automation are hidden. "
+                "A wallet with no automation score is still shown - "
+                "unscored is not the same as clean.")
+    return "Automated wallets are included."
+
+
 @safe({"rows": [], "total": 0})
 def leaderboard(*, limit: int = 50, offset: int = 0, chain: str | None = None,
                 status: str | None = None, order_by: str = DEFAULT_ORDER, order_dir: str = "desc",
@@ -234,12 +301,11 @@ def leaderboard(*, limit: int = 50, offset: int = 0, chain: str | None = None,
     return {"rows": rows, "total": total.get("n", 0),
             "limit": limit, "offset": offset, "order_by": order_by,
             "filters": {k: f.get(k) for k in FILTER_KEYS},
-            "bot_note": ("Wallets scoring "
-                         f"{max_bot if max_bot is not None else BOT_HIDDEN_FROM:.0f}+ "
-                         "on automation are hidden. A wallet with no automation "
-                         "score is still shown - unscored is not the same as "
-                         "clean." if (exclude_bots or max_bot is not None)
-                         else "Automated wallets are included.")}
+            "bot_note": bot_note(exclude_bots, max_bot),
+            # Whether the control can do ANYTHING, so the page can grey
+            # it out instead of offering a filter with no column behind
+            # it. See `bot_scores_exist`.
+            "bot_scored": bot_scores_exist()}
 
 
 @safe({})

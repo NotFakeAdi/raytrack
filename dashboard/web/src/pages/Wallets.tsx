@@ -169,6 +169,10 @@ export default function Wallets() {
     interval: 60,
     isEmpty: (d) => !(d as Leaderboard).rows?.length,
   });
+  // Only once the server has answered. Greying the controls out while
+  // the first request is still in flight would be a claim about the
+  // data made before reading any.
+  const botDead = live.data ? live.data.bot_scored === false : false;
 
   const set = (k: string, v: unknown) => {
     setOffset(0);
@@ -496,8 +500,17 @@ export default function Wallets() {
                       onClick={() => set("min_worth", f.min_worth === WHALE_USD ? "" : WHALE_USD)}>
                 WHALE
               </button>
-              <button className={!f.exclude_bots && f.order_by === "bot" ? "active" : ""}
-                      title="Show automated wallets, most automated first"
+              {/* OFF WHEN NOTHING SCORES IT. All three automation
+                  controls rest on wallet_scores kind='bot', and the
+                  function that would write those has no callers -- so
+                  sorting by it returned the default order and hiding
+                  by it hid nothing. The server says whether a score
+                  has ever been written, so these come back by
+                  themselves the day one does. */}
+              <button disabled={botDead}
+                      className={!f.exclude_bots && f.order_by === "bot" ? "active" : ""}
+                      title={botDead ? live.data?.bot_note
+                                     : "Show automated wallets, most automated first"}
                       onClick={() => setF((o) => ({ ...o, exclude_bots: false, order_by: "bot", order_dir: "desc" }))}>
                 AUTOMATED
               </button>
@@ -547,17 +560,24 @@ export default function Wallets() {
             <input type="number" min={0} max={100} style={{ width: 64 }} value={f.min_discovery}
                    onChange={(e) => set("min_discovery", e.target.value)} />
           </span>
-          <label className="check" title={live.data?.bot_note}>
-            <input type="checkbox" checked={!f.exclude_bots}
+          <label className={botDead ? "check muted" : "check"}
+                 title={live.data?.bot_note}>
+            <input type="checkbox" disabled={botDead}
+                   checked={!f.exclude_bots}
                    onChange={(e) => set("exclude_bots", !e.target.checked)} />
             Show bots
           </label>
           <span className="filter-group">
-            <label>Bot ≤</label>
+            <label className={botDead ? "muted" : undefined}>Bot ≤</label>
             <input type="number" min={0} max={100} style={{ width: 64 }}
-                   title="Hide anything scoring above this on automation. Blank uses the default of 60."
+                   disabled={botDead}
+                   title={botDead ? live.data?.bot_note
+                          : "Hide anything scoring above this on automation. Blank uses the default of 60."}
                    value={f.max_bot} onChange={(e) => set("max_bot", e.target.value)} />
           </span>
+          {botDead && (
+            <span className="muted small">{live.data?.bot_note}</span>
+          )}
         </div>
         <div className="filter-row">
           <ClearFilters keys={FILTER_KEYS} labels={{ min_observations: "signals ≥",

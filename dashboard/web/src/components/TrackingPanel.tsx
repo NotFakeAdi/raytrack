@@ -11,6 +11,7 @@
 
 import { useEffect, useState } from "react";
 import { ApiError, api } from "../lib/api";
+import { REFRESH, useLive } from "../lib/refresh";
 import { Badge, Field, Panel } from "../lib/ui";
 
 interface EventSpec {
@@ -73,6 +74,32 @@ export function TrackingPanel({
   onChanged?: () => void;
 }) {
   const [vocab, setVocab] = useState<Vocabulary | null>(null);
+  // THE ROOMS THIS TOKEN HAS SEEN, PLUS EVERY ROOM THERE IS. `rooms`
+  // is the union of the token's subscriptions and its watch seats, so
+  // for an UNWATCHED, UNTRACKED token it is empty -- and the select
+  // only rendered above one entry, so there was no way to pick a room
+  // and `save()` refused with "Pick a room first". Enable tracking
+  // could never succeed on exactly the tokens somebody opens it for.
+  //
+  // `/rooms` is where `WatchButton` already gets this, so the two
+  // controls on the same page now offer the same list.
+  const allRooms = useLive<{ rooms: { id: string; title: string | null }[] }>(
+    "/rooms", { interval: REFRESH.fixed });
+  const choices: { id: string; label: string; tracking: boolean }[] = (() => {
+    const out = rooms.map((r) => ({
+      id: String(r.id),
+      label: `chat ${r.id}`,
+      tracking: !!r.state.tracking,
+    }));
+    const have = new Set(out.map((r) => r.id));
+    for (const r of allRooms.data?.rooms ?? []) {
+      if (!have.has(String(r.id))) {
+        out.push({ id: String(r.id), label: r.title || `chat ${r.id}`,
+                   tracking: false });
+      }
+    }
+    return out;
+  })();
   const [chatId, setChatId] = useState<string>(
     rooms.length ? String(rooms[0].id) : "",
   );
@@ -161,12 +188,17 @@ export function TrackingPanel({
       note="An alert is a signal. Tracking is the recurring work, and it only happens if you ask for it."
       actions={
         <>
-          {rooms.length > 1 && (
-            <select value={chatId} onChange={(e) => setChatId(e.target.value)}>
-              {rooms.map((r) => (
+          {/* Shown whenever there is anything to pick OR nothing is
+              picked yet. Hiding it below two entries is what made Save
+              unreachable on an untracked token. */}
+          {(choices.length > 1 || !chatId) && (
+            <select value={chatId}
+                    onChange={(e) => setChatId(e.target.value)}>
+              {!chatId && <option value="">pick a room…</option>}
+              {choices.map((r) => (
                 <option key={r.id} value={r.id}>
-                  chat {r.id}
-                  {r.state.tracking ? " · tracking" : ""}
+                  {r.label}
+                  {r.tracking ? " · tracking" : ""}
                 </option>
               ))}
             </select>

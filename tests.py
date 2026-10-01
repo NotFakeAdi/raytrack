@@ -10735,6 +10735,94 @@ def test_the_hot_read_paths_do_not_scale_with_their_rows():
     check("and skips the null deployer that was one phantom group",
           "a.deployer IS NOT NULL" in src, True)
 
+def test_a_control_that_cannot_change_the_answer_says_so():
+    """Six controls from the audit that looked live and were not.
+
+    `services.md`: a checkbox that cannot fire must not exist, and the
+    precedent for wanting one anyway is to print the limit rather than
+    ship a dead box.
+    """
+    import inspect
+    _fresh_store()
+
+    # 1. THE AUTOMATION CONTROLS. The AUTOMATED sort, "show bots" and
+    # "Bot <=" all rest on `wallet_scores` kind='bot'; `repo.put_score`
+    # would write it and has no callers, so sorting by it returned the
+    # default order and hiding by it hid nothing -- while the note
+    # claimed "wallets scoring 60+ are hidden", a judgement that had
+    # not happened.
+    from services import wallet_intel as W
+    W._BOT_SCORED["value"] = None
+    check("nothing has scored automation", W.bot_scores_exist(), False)
+    note = W.bot_note(True)
+    check("the note says the filter has no effect",
+          "has no effect" in note, True)
+    check("and does not claim wallets were hidden",
+          "are hidden" in note, False)
+    # A GAP IS NOT A FINDING.
+    check("nor that every wallet is clean",
+          "not a finding" in note, True)
+    board = W.leaderboard(limit=5)
+    check("the page is told the control is dead", board["bot_scored"], False)
+
+    # The day a scorer lands, it comes back on by itself.
+    from data import repo
+    repo.put_score("solana", "Bot1" + "b" * 40, "bot", 91.0)
+    W._BOT_SCORED["value"] = None
+    check("a real score switches it back on", W.bot_scores_exist(), True)
+    check("and the note describes a filter again",
+          "are hidden" in W.bot_note(True), True)
+
+    # ONE SENTENCE, ONE PLACE. Two copies of a claim about the same
+    # column is how one stays wrong after the other is fixed.
+    from services import wallet_perf
+    check("the rankings read the same note",
+          "_bot_note(" in inspect.getsource(wallet_perf), True)
+
+    # 2. THE DCA WINDOW TABS WERE DECORATIVE. Every other branch
+    # applies the cutoff; this one built its WHERE and never looked at
+    # it, so 7D and 1Y returned the same rows.
+    src = inspect.getsource(wallet_perf.ranking)
+    i = src.index('if kind == "dca":')
+    check("the dca ranking applies its window",
+          "p.opened_ts >= ?" in src[i:i + 900], True)
+
+    # 3. TWO OF FOUR QUALITY OPTIONS MATCHED NOTHING. The cell renders
+    # `data_quality ?? quality` -- two columns with two vocabularies --
+    # and the filter read only the first, so "Verified" and
+    # "Insufficient" returned nothing whatever was in the table.
+    src = inspect.getsource(W)
+    check("the quality filter reads what the cell displays",
+          "COALESCE(w.data_quality, p.quality) = ?" in src, True)
+
+    # 4. THE EXPORT DROPPED THE OPTION THE PAGE SENDS, so ticking
+    # "Include partial periods" changed the screen and not the file.
+    api = open("dashboard/api.py", encoding="utf-8").read()
+    i = api.index("def top_wallets_export(")
+    body = api[i:i + 1500]
+    check("the export accepts the parameter the page sends",
+          "include_partial" in body, True)
+    check("and still honours the older spelling",
+          "measured_only" in body, True)
+
+    # 5. THE TRACKING PANEL COULD NEVER SAVE on an untracked token: the
+    # room select rendered only above one entry, and the list is empty
+    # for a token with no watch and no subscription.
+    page = open("dashboard/web/src/components/TrackingPanel.tsx",
+                encoding="utf-8").read()
+    check("the panel fetches the rooms there are", '"/rooms"' in page, True)
+    check("and shows the picker when nothing is chosen",
+          "choices.length > 1 || !chatId" in page, True)
+
+    # 6. THE EMPTY STATE POINTED AT TWO PAGES THAT DO NOT EXIST --
+    # the one moment somebody needs a way forward.
+    page = open("dashboard/web/src/pages/PatternList.tsx", encoding="utf-8").read()
+    routes = open("dashboard/web/src/main.tsx", encoding="utf-8").read()
+    for dead in ("${PAGES}/lab", "${PAGES}/health"):
+        check(f"{dead} is gone", dead in page, False)
+    for live in ("patterns/candidates", "patterns/foundation"):
+        check(f"{live} is a registered route", f'"{live}"' in routes, True)
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".

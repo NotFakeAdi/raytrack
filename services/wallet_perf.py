@@ -550,6 +550,16 @@ def _done(rows: list, spec: dict, kind: str, window: str,
 
 
 @safe({"rows": [], "meta": {}})
+def _bot_note(exclude_bots: bool) -> str:
+    from services import wallet_intel as _wi
+    return _wi.bot_note(exclude_bots)
+
+
+def _bot_scored() -> bool:
+    from services import wallet_intel as _wi
+    return _wi.bot_scores_exist()
+
+
 def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
             window: str = DEFAULT_WINDOW, exclude_bots: bool = True,
             min_sample: int | None = None) -> dict:
@@ -614,6 +624,16 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
     if kind == "dca":
         pw = ["p.buys > 1"]
         pargs = []
+        # THE WINDOW TABS WERE DECORATIVE HERE AND NOWHERE ELSE. Every
+        # other branch applies the cutoff -- profit_takers on
+        # `closed_ts`, the observation branches through `w`, and
+        # smart_money and discovery were explicitly fixed to append it
+        # with a comment reading "a filter that silently does nothing
+        # is worse than no filter". This one built its WHERE and never
+        # looked at `cut`, so 7D and 1Y returned the same rows.
+        if cut is not None:
+            pw.append("p.opened_ts >= ?")
+            pargs.append(cut)
         if chain:
             pw.append("p.chain = ?")
             pargs.append(chain)
@@ -787,10 +807,11 @@ def _meta(spec: dict, kind: str, window: str, exclude_bots: bool,
         "floor_note": (f"Wallets with fewer than {floor} "
                        f"{spec['unit']} are not ranked at all - a floor, not a "
                        f"filter applied afterwards."),
-        "bot_note": ("Wallets scoring 60+ on automation are hidden. A wallet "
-                     "with no automation score is still shown: unscored is not "
-                     "the same as clean." if exclude_bots else
-                     "Automated wallets are included."),
+        # ONE sentence, from one place. Two copies of a claim about the
+        # same column is how one of them stays wrong after the other is
+        # fixed.
+        "bot_note": _bot_note(exclude_bots),
+        "bot_scored": _bot_scored(),
     }
 
 

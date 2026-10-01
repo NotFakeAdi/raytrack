@@ -86,6 +86,9 @@ export interface Leaderboard {
   sortable?: string[];
   filters: Record<string, unknown>;
   bot_note: string;
+  // Whether anything has EVER written an automation score. False means
+  // the three bot controls cannot filter and are shown switched off.
+  bot_scored?: boolean;
 }
 
 export interface Perf {

@@ -208,7 +208,7 @@ export default function WalletDetail() {
                                   status={watcher.status}
                                   onDone={() => { d.reload(); dossier.reload(); }} />
                 </span>
-                <button onClick={() => jump("lifecycle")}>Track</button>
+                <button onClick={() => { setDetail("lifecycle"); jump("details"); }}>Track</button>
                 <Link className="button-link"
                       to={`/admin/compare?w=${w.chain}:${w.address}`}>Compare</Link>
                 <Copy value={w.address} label="copy" />

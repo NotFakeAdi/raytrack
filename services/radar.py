@@ -764,24 +764,29 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
     wants holders needs a source that carries them; `passes` says so in
     its reason, which is how that gets noticed.
     """
+    # BOTH OF THESE ARE IN THE SQL, AND THAT IS THE WHOLE FIX. They
+    # used to run in Python on the rows LIMIT had already chosen, which
+    # made the universe "the newest 200 detected, minus whichever of
+    # those 200 fall under $100k or sit on a chain that is switched
+    # off" -- often a handful, out of a table holding 820,000 rows. The
+    # page then reported "judged 17 launches, 0 qualified" and read as
+    # a quiet market while thousands of qualifying pools in the same
+    # window had never been read. Reported as "it should have a lot
+    # more ca's being on radar, but it shows very less".
+    #
+    # A FILTER APPLIED AFTER `LIMIT` DOES NOT FILTER THE UNIVERSE, IT
+    # FILTERS THE PAGE. The same trap as a paginated list counting its
+    # own visible rows, one layer down.
+    #
+    # A chain switched off is still filtered at the universe rather
+    # than inside `passes`: a preset bound is a reason a TOKEN did not
+    # match and belongs in the why-counts, while a chain being off is a
+    # reason nothing on it was ever looked at, and reporting that
+    # per-token would bury the switch in the noise.
     rows = DEPLOY.recent(since=int(_now() - since_hours * 3600),
-                         chain=chain, excluded=False, limit=limit) or []
-    # A CHAIN SWITCHED OFF IS NOT SWEPT. Filtered here, at the universe,
-    # rather than inside `passes` -- a preset bound is a reason a TOKEN
-    # did not match and belongs in the why-counts; a chain being off is a
-    # reason nothing on it was ever looked at, and reporting that as
-    # "wrong chain" per token would bury the switch in the noise.
-    on = enabled_chains()
-    rows = [r for r in rows if (r.get("chain") or "") in on]
-    # THE FLOOR, before anything is enriched or judged. Dropped here
-    # rather than as a bound so it cannot be cleared from the screen and
-    # so a dust pool is never "considered and rejected" -- it was never
-    # in the universe. A row the feed could not price is KEPT: unknown
-    # is not zero, and refusing it would silently narrow the universe to
-    # whatever the feed happened to value.
-    rows = [r for r in rows
-            if r.get("fdv_usd") is None
-            or float(r["fdv_usd"]) >= MIN_MC_USD]
+                         chain=chain, excluded=False, limit=limit,
+                         chains=sorted(enabled_chains()),
+                         min_fdv=MIN_MC_USD) or []
     holders = _holder_counts(rows)
     dumped = _dev_sold(rows)
     acts = _activity(rows)
@@ -1206,7 +1211,15 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
 
     out: dict = {"considered": 0, "qualified": 0, "rejected": 0,
                  "why": {}, "rows": [], "filters": [n for n, _ in sets if n],
-                 "floor_mc": MIN_MC_USD, "window_days": UNIVERSE_DAYS,
+                 "floor_mc": MIN_MC_USD,
+                 # THE WINDOW ACTUALLY SWEPT, not the constant. The
+                 # default was widened to 30 days and the route kept its
+                 # own hardcoded 48 hours, so the page printed "pools
+                 # from the last 30 days" over a two-day scan -- the
+                 # sentence was read from the server precisely so it
+                 # could not drift, and it drifted anyway because the
+                 # server reported an intention rather than a fact.
+                 "window_days": round(since_hours / 24.0, 1),
                  "socials": socials_coverage(rows),
                  "unfiltered": unfiltered}
     for r in rows:

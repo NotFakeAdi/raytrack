@@ -1594,7 +1594,7 @@ def alert_rows_for(deployment_ids: list) -> dict:
 def _recent_where(*, since=None, chain=None, excluded=None, protocol=None,
                   tradeability=None, risk=None, actionability=None,
                   trigger=None, min_score=None, status=None, q=None,
-                  max_age=None):
+                  max_age=None, chains=None, min_fdv=None):
     """The WHERE clause every deployments list and its count share.
 
     One builder, so a page's rows and the "of N" beside them are always the
@@ -1608,6 +1608,31 @@ def _recent_where(*, since=None, chain=None, excluded=None, protocol=None,
     if chain:
         where.append("chain = ?")
         params.append(chain)
+    # A SET of chains, for the radar's "which chains are swept" switch.
+    # In SQL rather than in Python afterwards, because a filter applied
+    # after LIMIT does not filter the universe -- it filters the page.
+    if chains is not None:
+        chains = [c for c in chains if c]
+        if not chains:
+            where.append("1 = 0")
+        else:
+            where.append("chain IN (" + ",".join("?" for _ in chains) + ")")
+            params += list(chains)
+    # THE RADAR'S FLOOR, AND THE REASON IT IS HERE RATHER THAN IN PYTHON.
+    # It used to run on the rows LIMIT had already chosen, so "the newest
+    # 200 detected" became "whichever of those 200 happened to clear
+    # $100k" -- often a handful out of a table holding 820,000 rows. The
+    # page then said it had judged 17 launches and reported a quiet
+    # market, while thousands of qualifying pools in the same window were
+    # never read at all. Reported as "it should have a lot more ca's
+    # being on radar, but it shows very less".
+    #
+    # NULL IS KEPT. A pool the feed could not price is unknown, not zero,
+    # and refusing it would narrow the universe to whatever the feed
+    # happened to value.
+    if min_fdv is not None:
+        where.append("(fdv_usd IS NULL OR fdv_usd >= ?)")
+        params.append(float(min_fdv))
     if excluded is True:
         where.append("excluded IS NOT NULL")
     elif excluded is False:

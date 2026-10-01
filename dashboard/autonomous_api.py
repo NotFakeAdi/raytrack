@@ -1036,6 +1036,7 @@ def _timeline(investigation_id: int, cap: int) -> dict:
     if marks is None:
         return {"timeline": [],
                 "timeline_note": "the checkpoint table could not be read",
+                "timeline_truncated": False,
                 "what_changed": None,
                 "what_changed_state": contract.UNAVAILABLE}
     out = []
@@ -1055,9 +1056,15 @@ def _timeline(investigation_id: int, cap: int) -> dict:
         note = ("this investigation has not been checked a second time yet, so "
                 "there is nothing to compare against")
         latest, state = None, contract.NOT_MEASURED
+    truncated = len(marks) >= cap
     return {"timeline": out,
             "timeline_note": note + (" (oldest shown are trimmed)"
-                                     if len(marks) >= cap else ""),
+                                     if truncated else ""),
+            # The page has a panel that says which checkpoints are
+            # missing and it keyed off a flag this never sent, so the
+            # explanation was never shown -- a trimmed timeline read as
+            # a complete one.
+            "timeline_truncated": truncated,
             "what_changed": latest, "what_changed_state": state}
 
 
@@ -1420,8 +1427,16 @@ def _signal_where(chain, reason, decision, since) -> tuple[str, list]:
 def _signal_rows(*, chain, reason, decision, since, limit, offset):
     where, args = _signal_where(chain, reason, decision, since)
     rows = _rows(
-        "SELECT i.id AS investigation_id, i.entity_type, i.entity_id, "
+        # `i.id` AS WELL AS the alias. The page links by `id` and the
+        # query only aliased it, so `InvestigationLink` saw undefined
+        # and rendered a dash on every row -- an "open" column where
+        # nothing opened. Four more columns were declared by the page
+        # and never selected, so State, Looks and Cost were blank on
+        # every row of a table whose job is to show them.
+        "SELECT i.id, i.id AS investigation_id, i.entity_type, i.entity_id, "
         "i.chain, i.reason, i.decision, i.decided_at, i.alert_id, "
+        "i.status, i.observations, i.cost_spent, i.cost_budget, "
+        "i.decision_why, "
         "i.evidence, a.peak_roi_pct, a.symbol FROM "
         f"autonomous_investigations i LEFT JOIN alerts a ON a.id = i.alert_id"
         f"{where} ORDER BY COALESCE(i.decided_at, i.updated_at) DESC, i.id "
@@ -1735,8 +1750,16 @@ def _health() -> dict:
         # which this route did not send, so the whole page rendered as an
         # error boundary. The same block /overview carries, for the same
         # reason: off is a state worth stating on every surface.
+        # `state` AND `why`, because the page reads them. Without a
+        # state the health card fell through every ok/warn/muted branch
+        # and landed on "bad", so a perfectly healthy engine rendered
+        # as a red FAILED card with a dash for its reason.
         engine={"enabled": contract.engine_enabled(),
                 "env": "AUTONOMOUS_ENGINE",
+                "state": (contract.CURRENT if contract.engine_enabled()
+                          else contract.NOT_APPLICABLE),
+                "why": ("running" if contract.engine_enabled()
+                        else "AUTONOMOUS_ENGINE is not set"),
                 "note": ("off is a supported state: every command, watch and "
                          "card works with the engine switched off")},
         store={"readable": readable, "backend": engine.backend(),

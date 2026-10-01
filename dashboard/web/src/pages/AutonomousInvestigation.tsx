@@ -177,15 +177,49 @@ export default function AutonomousInvestigation() {
 
       <Body live={live} rows={12}>
         {(x) => {
-          const i = x.investigation;
-          const t = x.trigger_event;
+          // THE ROUTE RETURNS A FLAT DOCUMENT AND THIS PAGE WAS WRITTEN
+          // AGAINST NESTED OBJECTS, so every open read `.decision` off
+          // `undefined` and crashed to the error boundary -- the detail
+          // page for the whole autonomous subsystem, unopenable, for as
+          // long as it has existed.
+          //
+          // Normalised once here rather than at the twenty call sites
+          // below, and tolerant of BOTH shapes: the flat keys are the
+          // route's published contract and nothing else should have to
+          // change for this page to work.
+          const doc = x as unknown as Record<string, unknown>;
+          const i = (x.investigation ?? doc) as InvestigationRow;
+          const t = (x.trigger_event ?? doc.trigger ?? null) as EventRow | null;
+          const decision = (typeof doc.decision === "object" && doc.decision
+            ? doc.decision
+            : {
+                decision: (doc.decision as string) ?? null,
+                why: (doc.decision_why as string) ?? null,
+                at: (doc.decided_at as number) ?? null,
+                alert_id: (doc.alert_id as number) ?? null,
+                // Not "no decision yet" dressed as a reading: an
+                // investigation that has not decided is NOT APPLICABLE
+                // on this axis, which is the §18 word for it.
+                state: doc.decision ? "CURRENT" : "NOT APPLICABLE",
+              }) as Detail["decision"];
+          const budget = doc.cost_budget as number | null | undefined;
+          const spent = doc.cost_spent as number | null | undefined;
+          const cost = (doc.cost ?? {
+            spent: spent ?? null,
+            budget: budget ?? null,
+            // UNKNOWN, not zero. A budget nobody set does not make the
+            // remainder nothing.
+            remaining: budget == null ? null
+              : Math.round((budget - (spent ?? 0)) * 10000) / 10000,
+            unit: "provider calls",
+          }) as Detail["cost"];
           const horizons = Object.entries(x.outcome.horizons ?? {}) as
             [string, Horizon][];
           return (
             <>
               <div className="page-actions">
                 <InvestigationState status={i.status} />
-                <Decision decision={x.decision.decision} />
+                <Decision decision={decision.decision} />
                 {isWallet ? (
                   <button className="ghost"
                           onClick={() => peek("wallet", i.chain, i.entity_id)}>
@@ -204,9 +238,9 @@ export default function AutonomousInvestigation() {
                   </a>
                 )}
                 <Copy value={i.entity_id} label="Copy address" />
-                {x.decision.alert_id ? (
-                  <Link to={`/admin/alerts?peek=alert:${i.chain}:${x.decision.alert_id}`}>
-                    <button className="ghost">Alert #{x.decision.alert_id}</button>
+                {decision.alert_id ? (
+                  <Link to={`/admin/alerts?peek=alert:${i.chain}:${decision.alert_id}`}>
+                    <button className="ghost">Alert #{decision.alert_id}</button>
                   </Link>
                 ) : null}
                 <Link to={`${AUTO}/investigations?chain=${i.chain}&reason=${i.reason}`}>
@@ -364,15 +398,15 @@ export default function AutonomousInvestigation() {
                         ) : null}
                       </li>
                     ))}
-                    {x.decision.at && (
+                    {decision.at && (
                       <li className={DOT.DECISION}>
-                        <span className="t-when" title={stamp(x.decision.at)}>
-                          {ago(x.decision.at)} ago
+                        <span className="t-when" title={stamp(decision.at)}>
+                          {ago(decision.at)} ago
                         </span>
                         <span className="t-kind">decision</span>
-                        <b>{words(x.decision.decision)}</b>
+                        <b>{words(decision.decision)}</b>
                         <span className="muted small">
-                          {x.decision.why ?? "no reasoning was recorded"}
+                          {decision.why ?? "no reasoning was recorded"}
                         </span>
                       </li>
                     )}
@@ -411,23 +445,23 @@ export default function AutonomousInvestigation() {
                   note="A decision is not a send. Sending is the existing alert gate's, with its own rules about which room asked for what."
                 >
                   <p className="lead-line">
-                    <Decision decision={x.decision.decision} />{" "}
-                    {x.decision.why
-                      ?? (x.decision.decision
+                    <Decision decision={decision.decision} />{" "}
+                    {decision.why
+                      ?? (decision.decision
                         ? "no reasoning was recorded for this decision"
                         : "still open — nothing has been decided")}
                   </p>
-                  <Field label="State" value={<DataFlag state={x.decision.state} />} />
+                  <Field label="State" value={<DataFlag state={decision.state} />} />
                   <Field label="Decided"
-                         value={x.decision.at
-                           ? `${stamp(x.decision.at)} · ${ago(x.decision.at)} ago`
+                         value={decision.at
+                           ? `${stamp(decision.at)} · ${ago(decision.at)} ago`
                            : "not decided"} />
                   <Field label="Handed to the gate"
-                         value={x.decision.alert_id
-                           ? <Link to={`/admin/alerts?peek=alert:${i.chain}:${x.decision.alert_id}`}>
-                               alert #{x.decision.alert_id}
+                         value={decision.alert_id
+                           ? <Link to={`/admin/alerts?peek=alert:${i.chain}:${decision.alert_id}`}>
+                               alert #{decision.alert_id}
                              </Link>
-                           : x.decision.decision === "ALERT"
+                           : decision.decision === "ALERT"
                              ? "decided ALERT — the gate has not acted on it yet"
                              : "no; this decision did not ask for one"} />
                   <Field label="Looks"
@@ -556,11 +590,11 @@ export default function AutonomousInvestigation() {
                            ) : null}
                          </span>} />
                   <Field label="Cost"
-                         value={<Cost spent={x.cost.spent} budget={x.cost.budget} />} />
+                         value={<Cost spent={cost.spent} budget={cost.budget} />} />
                   <Field label="Remaining"
-                         value={x.cost.remaining == null
+                         value={cost.remaining == null
                            ? <DataFlag state="UNKNOWN" />
-                           : `${num(x.cost.remaining)} ${x.cost.unit}`} />
+                           : `${num(cost.remaining)} ${cost.unit}`} />
                   <Field label="Last updated"
                          value={i.updated_at
                            ? `${stamp(i.updated_at)} · ${ago(i.updated_at)} ago`

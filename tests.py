@@ -10352,6 +10352,184 @@ def test_the_disk_reading_is_not_measured_on_every_page_load():
     check("the reason is recorded where the cost was",
           "Command Centre" in src[max(0, i - 900):i], True)
 
+def test_the_radar_floor_runs_in_sql_so_limit_picks_from_the_universe():
+    """Reported: "it should have a lot more ca's being on radar, but it
+    shows very less."
+
+    The floor was real and the chain switch was real, and both ran in
+    PYTHON on the rows `LIMIT` had already chosen. So the universe was
+    not "every pool in the window worth $100k" -- it was "the newest
+    200 detected, minus whichever of those 200 happened to clear the
+    floor or sit on an enabled chain". Against a table of 820,000 rows
+    that is often a handful, and the page reported "judged 17 launches,
+    0 qualified" as though the market were quiet.
+
+    A FILTER APPLIED AFTER `LIMIT` DOES NOT FILTER THE UNIVERSE, IT
+    FILTERS THE PAGE -- the same mistake as a paginated list counting
+    its own visible rows, one layer down.
+
+    This is the shape that proves it: sub-floor rows detected MORE
+    RECENTLY than the qualifying ones. Ordered by detection and cut to
+    two, the old code returned nothing at all.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+
+    now = int(time.time())
+    # Two that qualify, detected FIRST.
+    for i, (sym, mc) in enumerate((("KEEPA", 400_000.0), ("KEEPB", 250_000.0))):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", sym + "z" * 39, sym, now - 9000 + i, now - 9000,
+             "pump", mc, 30_000.0, 1), write=True)
+    # Five dust pools detected AFTER them -- the newest rows in the table.
+    for i in range(5):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", f"DUST{i}" + "z" * 39, f"DUST{i}", now - 60 + i,
+             now - 60, "pump", 4_000.0, 900.0, 1), write=True)
+    # And one on a chain that is switched off, also newer.
+    R.set_chain("ethereum", False)
+    e.execute(
+        "INSERT INTO deployments(chain,token,symbol,detected_at,deployed_at,"
+        "source,fdv_usd,liq_usd,stage) VALUES(?,?,?,?,?,?,?,?,?)",
+        ("ethereum", "0x" + "e" * 40, "OFFCHAIN", now - 30, now - 30,
+         "uniswap", 900_000.0, 80_000.0, 1), write=True)
+
+    # THE ASSERTION. Two rows asked for, and the two that qualify are
+    # the ones returned -- not the two newest, which are dust.
+    rows = R.from_deployments(limit=2)
+    syms = sorted(r["symbol"] for r in rows)
+    check("the limit selects from what could qualify", syms, ["KEEPA", "KEEPB"])
+    check("so a page of dust does not empty the radar", len(rows), 2)
+
+    # A row the feed could not price is UNKNOWN, not zero, and is kept.
+    e.execute(
+        "INSERT INTO deployments(chain,token,symbol,detected_at,deployed_at,"
+        "source,fdv_usd,liq_usd,stage) VALUES(?,?,?,?,?,?,?,?,?)",
+        ("solana", "NOPRICE" + "z" * 37, "NOPRICE", now - 20, now - 20,
+         "pump", None, None, 1), write=True)
+    syms = {r["symbol"] for r in R.from_deployments(limit=50)}
+    check("an unpriced pool is still in the universe", "NOPRICE" in syms, True)
+    check("and the dust still is not", "DUST0" in syms, False)
+    check("nor is the chain that is switched off", "OFFCHAIN" in syms, False)
+
+    # THE FILTERS ARE IN THE SQL, not applied to the rows afterwards.
+    import inspect
+    src = inspect.getsource(R.from_deployments)
+    check("the floor is passed to the query", "min_fdv=" in src, True)
+    check("and so is the chain set", "chains=" in src, True)
+    check("nothing filters the page after the fact",
+          "for r in rows if" in src, False)
+
+    # AND THE PAGE IS TOLD THE WINDOW THAT WAS SWEPT, not the constant.
+    # The default was widened to 30 days while the route kept its own
+    # hardcoded 48 hours, so the sentence read from the server -- read
+    # from the server precisely so it could not drift -- said "the last
+    # 30 days" over a two-day scan.
+    got = R.evaluate_universe(since_hours=48)
+    check("a 48-hour scan says two days", got["window_days"], 2.0)
+    got = R.evaluate_universe()
+    check("and the default says what the default is",
+          got["window_days"], float(R.UNIVERSE_DAYS))
+    api = open("dashboard/product_api.py", encoding="utf-8").read()
+    i = api.index('def radar_scan(')
+    check("the route no longer hardcodes a second window",
+          "since_hours: int = 48" in api[i:i + 900], False)
+
+def test_the_pages_read_keys_their_routes_actually_send():
+    """Six findings with one shape: a page declaring a key, a route
+    never sending it, and nothing in between to notice.
+
+    `dashboard.md` already records this class -- "a field-name mismatch
+    renders as missing data... when a whole column is dashes, check the
+    key before believing it" -- and these are the ones that were still
+    out there. The worst of them does not render a dash: it crashes.
+    """
+    import inspect
+    import dashboard.autonomous_api as A
+
+    # 1. EVERY OPEN OF AN INVESTIGATION CRASHED. The route returns a
+    # FLAT document; the page was written against nested
+    # `investigation` / `trigger_event` / `decision` / `cost` objects,
+    # so it read `.decision` off `undefined` and hit the error
+    # boundary. The detail page for the whole subsystem, unopenable.
+    page = open("dashboard/web/src/pages/AutonomousInvestigation.tsx",
+                encoding="utf-8").read()
+    check("the page normalises the document it is actually sent",
+          "x.investigation ?? doc" in page, True)
+    check("tolerating a flat decision as well as a nested one",
+          'typeof doc.decision === "object"' in page, True)
+    check("and no longer reaches into a nested cost that is not there",
+          "x.cost." in page, False)
+    # A budget nobody set does not make the remainder zero.
+    check("an unset budget leaves the remainder unknown",
+          "budget == null ? null" in page, True)
+
+    # 2. THE SIGNALS TABLE LINKED BY A COLUMN IT NEVER SELECTED.
+    src = inspect.getsource(A._signal_rows)
+    check("the signals query selects the id the page links by",
+          "SELECT i.id, i.id AS investigation_id" in src, True)
+    for col in ("i.status", "i.observations", "i.cost_spent",
+                "i.decision_why"):
+        check(f"and selects {col}, which the page renders", col in src, True)
+
+    # 3. A HEALTHY ENGINE RENDERED AS A RED FAILED CARD, because the
+    # route sent no `state` and the component's fall-through is "bad".
+    src = inspect.getsource(A._health)
+    i = src.index('"env": "AUTONOMOUS_ENGINE"')
+    check("the engine block carries a state",
+          '"state"' in src[max(0, i - 400):i + 400], True)
+    check("and the reason for it",
+          '"why"' in src[max(0, i - 400):i + 400], True)
+
+    # 4. A TRIMMED TIMELINE READ AS A COMPLETE ONE. The page has a
+    # panel explaining which checkpoints are missing, keyed off a flag
+    # nothing sent.
+    src = inspect.getsource(A._timeline)
+    check("truncation is reported as the flag the page reads",
+          src.count('"timeline_truncated"'), 2)
+
+    # 5. THE PROVIDERS PAGE READ A KEY THE SERVICE DOES NOT RETURN.
+    # Needs a migrated store: `metrics()` is @safe, so against an empty
+    # one it returns {} and this would assert against the wrapper
+    # rather than against the real shape.
+    _fresh_store()
+    from services import wallet_backfill
+    keys = set((wallet_backfill.metrics() or {}).keys())
+    page = open("dashboard/web/src/pages/Providers.tsx", encoding="utf-8").read()
+    check("the backfill queue depth is a key the service returns",
+          "queue_depth" in keys, True)
+    check("and `pending`, which it never returned, is gone",
+          "backfill_queue?.pending" in page, False)
+    check("the page reads the real one",
+          "backfill_queue?.queue_depth" in page, True)
+
+    # 6. A BUTTON THAT SCROLLED NOWHERE. `jump("lifecycle")` looked up
+    # an element id that is rendered by nothing; the lifecycle view is
+    # a MODE of the details section, not a section.
+    page = open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    check("Track no longer jumps to an id nothing renders",
+          'jump("lifecycle")' in page, False)
+    check("it selects the lifecycle view and scrolls to a real section",
+          'setDetail("lifecycle"); jump("details")' in page, True)
+    check("and that section really exists",
+          'id="details"' in page, True)
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".

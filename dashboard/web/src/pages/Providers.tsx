@@ -74,7 +74,7 @@ export default function Providers() {
                 <Stat label="Refused by plan" value={unsupported.length}
                       tone={unsupported.length ? "warn" : undefined} />
                 <Stat label="Backfill queue"
-                      value={num(d.backfill_queue?.pending ?? null)}
+                      value={num(d.backfill_queue?.queue_depth ?? null)}
                       hint="bounded wallet-history jobs waiting" />
               </div>
             );

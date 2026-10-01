@@ -16,6 +16,39 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.284",
+        "headline": "The radar reads the real universe, and six pages stop reading keys nobody sends",
+        "fixed": [
+            "<b>The radar’s $100k floor ran AFTER the row limit, so "
+            "it filtered the page instead of the universe.</b> The "
+            "sweep took the newest 200 launches and then dropped the "
+            "ones under the floor — often leaving a handful, out of "
+            "a table holding 820,000 rows — then reported a quiet "
+            "market. Reported as “it should have a lot more ca’s "
+            "being on radar, but it shows very less.” Both the "
+            "floor and the chain switch are in the query now, so the "
+            "limit picks from what could actually qualify.",
+            "<b>The scanner swept 48 hours while the page said 30 "
+            "days.</b> The window was widened and the route kept its "
+            "own hardcoded copy. The page now prints the window that "
+            "was really swept.",
+            "<b>Opening any autonomous investigation crashed the "
+            "page.</b> It read nested fields off a document the route "
+            "sends flat — the detail page for that whole subsystem, "
+            "unopenable.",
+            "<b>The signals table’s “open” link was a dash on "
+            "every row</b>, and its State, Looks and Cost columns were "
+            "blank, because the query never selected them.",
+            "<b>A healthy autonomous engine showed as a red FAILED "
+            "card</b> — the route sent no state, and the card’s "
+            "fall-through is failure.",
+            "<b>A trimmed timeline read as a complete one</b>, the "
+            "Providers page read a queue key the service never "
+            "returned, and the wallet page’s <b>Track</b> button "
+            "scrolled to an element that does not exist.",
+        ],
+    },
+    {
         "version": "2026.09.25.283",
         "headline": "The Command Centre got 60x faster, and five rankings stopped pretending",
         "fixed": [

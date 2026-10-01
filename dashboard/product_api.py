@@ -170,7 +170,7 @@ def _preset_bound_names() -> tuple:
 
 @router.get("/radar/scan")
 def radar_scan(chain: str | None = None, preset_id: int | None = None,
-               limit: int = 200, since_hours: int = 48,
+               limit: int = 200, since_hours: int | None = None,
                unfiltered: int = 0,
                min_mc: float | None = None, max_mc: float | None = None,
                min_liquidity: float | None = None,
@@ -234,7 +234,9 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
     if not preset_id and not bounds and not unfiltered:
         bounds = R.filter_bounds(R.active_filter())
     got = R.evaluate_universe(bounds, chain=chain, limit=min(int(limit), 500),
-                              since_hours=int(since_hours))
+                              since_hours=int(
+                                  since_hours if since_hours is not None
+                                  else R.UNIVERSE_DAYS * 24))
     return {"ok": True, "chain": chain, "bounds": bounds,
             "groups": R.FILTER_GROUPS, "tabs": R.CONTROL_TABS,
             "active": R.active_filter(), "chains": R.chains(),

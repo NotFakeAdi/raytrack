@@ -64,6 +64,7 @@ interface Scan {
   filters: string[];
   unfiltered: boolean;
   unfireable: string[];
+  bands: { label: string; n: number }[];
   presets: Preset[];
   chains: ChainRow[];
   bounds: Record<string, number | string>;
@@ -216,6 +217,21 @@ export default function Radar() {
           counts only exist for tokens RayTrack has already scanned or
           seen a tracked wallet buy. Clear that condition, or leave it for
           a filter run over scanned tokens.
+        </div>
+      )}
+
+      {/* WHERE THE UNIVERSE SITS BY SIZE. Over what was CONSIDERED, not
+          what qualified: the point is to show a filter pointed at an
+          empty band, and a distribution of the survivors would be empty
+          too. */}
+      {(d?.bands?.length ?? 0) > 0 && (
+        <div className="band-strip">
+          {d!.bands.map((b) => (
+            <span key={b.label} className={`band${b.n ? "" : " empty"}`}>
+              <b>{num(b.n)}</b>
+              <span className="muted small">{b.label}</span>
+            </span>
+          ))}
         </div>
       )}
 

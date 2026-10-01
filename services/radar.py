@@ -41,6 +41,36 @@ STALE_AFTER = 3 * 86400
 #: bounded thing; this bounds what we do with it.
 PER_PASS = 200
 
+#: THE FLOOR NOTHING GETS BELOW. Asked for in these words: "keep the
+#: market cap static at 100k below that it shouldn't even considerate".
+#:
+#: A floor rather than a filter bound, and the difference matters: a
+#: bound can be cleared, lowered or left blank, and then the universe is
+#: forty thousand dust pools again. Nothing under this is READ, so it is
+#: never counted as considered and never appears in a reject reason --
+#: it is not in the universe at all.
+#:
+#: A row with NO market cap is kept. Unknown is not zero, and the launch
+#: feed has not priced every pool it reports.
+MIN_MC_USD = 100_000.0
+
+#: How far back the universe reaches. It was 48 hours because the radar
+#: was a NEW-LAUNCH screen; asked to widen it -- "for now we dont need
+#: new pairs" -- because a token worth $100k is rarely two days old.
+#: Still a window rather than everything: `deployments` holds 820,000
+#: rows and a sweep that reads all of them is not a cheap first stage.
+UNIVERSE_DAYS = 30
+
+#: The size bands the scanner reports, as (exclusive ceiling, label).
+#: The first starts at `MIN_MC_USD`, because nothing below it is read.
+MC_BANDS = (
+    (250_000.0, "100k-250k"),
+    (500_000.0, "250k-500k"),
+    (1_000_000.0, "500k-1M"),
+    (5_000_000.0, "1M-5M"),
+    (None, "5M+"),
+)
+
 SEEN, OBSERVING, ESCALATED, DROPPED = "SEEN", "OBSERVING", "ESCALATED", "DROPPED"
 
 #: The presets the specification gives as examples -- MINUS the bounds the
@@ -721,7 +751,8 @@ def drop_stale(now: int | None = None) -> int:
 
 # ----------------------------------------------------------- the universe --
 
-def from_deployments(since_hours: int = 48, limit: int = PER_PASS,
+def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
+                     limit: int = PER_PASS,
                      chain: str | None = None) -> list[dict]:
     """The DEX universe, FREE.
 
@@ -748,6 +779,15 @@ def from_deployments(since_hours: int = 48, limit: int = PER_PASS,
     # "wrong chain" per token would bury the switch in the noise.
     on = enabled_chains()
     rows = [r for r in rows if (r.get("chain") or "") in on]
+    # THE FLOOR, before anything is enriched or judged. Dropped here
+    # rather than as a bound so it cannot be cleared from the screen and
+    # so a dust pool is never "considered and rejected" -- it was never
+    # in the universe. A row the feed could not price is KEPT: unknown
+    # is not zero, and refusing it would silently narrow the universe to
+    # whatever the feed happened to value.
+    rows = [r for r in rows
+            if r.get("fdv_usd") is None
+            or float(r["fdv_usd"]) >= MIN_MC_USD]
     holders = _holder_counts(rows)
     dumped = _dev_sold(rows)
     acts = _activity(rows)
@@ -1106,7 +1146,8 @@ def evaluate_candidates(limit: int = 200, now: int | None = None) -> dict:
 # something nobody has saved yet without writing anything.
 
 def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
-                      limit: int = PER_PASS, since_hours: int = 48,
+                      limit: int = PER_PASS,
+                      since_hours: int = UNIVERSE_DAYS * 24,
                       against: list | None = None) -> dict:
     """Judge the whole universe. Spends nothing.
 
@@ -1207,6 +1248,28 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
     # funnel was built; the SCREEN never did, so "0 qualified" read as a
     # quiet two days when it was a holders floor against a feed that
     # carries no holder counts.
+    # WHERE THE UNIVERSE SITS, by size. Asked for as: "separate them on
+    # categories like less than 15k, 50k, 100k then 500k, 1m then 5m
+    # like this for market cap or make a distribution."
+    #
+    # Over what was CONSIDERED, not over what qualified: the point of it
+    # is to show that a filter is pointed at an empty band, which a
+    # distribution of the survivors cannot do -- it would be empty too.
+    bands: dict = {b[1]: 0 for b in MC_BANDS}
+    bands["unpriced"] = 0
+    for r in out["rows"]:
+        mc = r.get("mc")
+        if mc is None:
+            bands["unpriced"] += 1
+            continue
+        for ceiling, label in MC_BANDS:
+            if ceiling is None or float(mc) < ceiling:
+                bands[label] += 1
+                break
+    out["bands"] = [{"label": lb, "n": bands[lb]}
+                    for _c, lb in MC_BANDS] + [
+        {"label": "unpriced", "n": bands["unpriced"]}]
+
     out["unfireable"] = sorted(
         {w for w in out["why"] if "in the listing" in w},
         key=lambda w: -out["why"][w])
@@ -1260,8 +1323,14 @@ CONTROL_TABS = (
          "why": "bot scoring is per WALLET here, and a launch has no wallet yet"},
     )},
     {"key": "metrics", "label": "Metrics", "controls": (
+        # THE FLOOR IS STATED ON THE CONTROL. A box that silently
+        # ignores what is typed into it is worse than one that is not
+        # there, so the minimum says where it starts and the scanner
+        # drops everything under it before judging.
         {"kind": "range", "label": "Market cap", "unit": "usd",
-         "min": "min_mc", "max": "max_mc"},
+         "min": "min_mc", "max": "max_mc",
+         "why": f"Nothing under ${int(MIN_MC_USD):,} is read at all, "
+                f"whatever is set here."},
         {"kind": "range", "label": "Liquidity", "unit": "usd",
          "min": "min_liquidity", "max": "max_liquidity"},
         {"kind": "range", "label": "Volume 24h", "unit": "usd",

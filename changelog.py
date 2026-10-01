@@ -16,6 +16,37 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.278",
+        "headline": "A $100k floor, a month of history, and a size breakdown",
+        "changed": [
+            "<b>Nothing under $100k market cap is looked at.</b> A floor "
+            "rather than a condition you can clear — those tokens "
+            "are not read at all, so they are never “considered "
+            "and rejected” and never bury the real reasons. A pool "
+            "the feed could not price is still read: unknown is not "
+            "zero.",
+            "<b>The universe is a month, not 48 hours.</b> It was two "
+            "days because the radar was a new-launch screen; a token "
+            "worth $100k is rarely two days old, which is most of why "
+            "so few were showing.",
+            "<b>A size breakdown above the list</b> — 100k–250k, "
+            "250k–500k, 500k–1M, 1M–5M, 5M+ and "
+            "unpriced — counted over everything judged, not over "
+            "what survived. An empty band stays on screen, because "
+            "“0 between 1M and 5M” is the answer to why a "
+            "filter is finding nothing.",
+        ],
+        "fixed": [
+            "<b>The holders list is notable wallets now</b> — whale, "
+            "rich, dormant, fresh — with a control to pick one "
+            "kind, instead of fifty rows that are mostly fish. The "
+            "counts above it are still the whole scan.",
+            "<b>The Overview’s holder count reads the scan</b> when "
+            "the token row has none, so it no longer shows a dash while "
+            "the Holders tab shows 459.",
+        ],
+    },
+    {
         "version": "2026.09.25.277",
         "headline": "A token page shows what happened, not what did not",
         "added": [

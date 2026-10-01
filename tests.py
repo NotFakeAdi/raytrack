@@ -9000,13 +9000,15 @@ def test_the_radar_has_one_filter_and_a_preset_is_a_saved_copy():
     check("only the conditions travel", bounds, {"min_mc": 5})
 
     now = int(time.time())
+    # Both clear the $100k floor on purpose -- what is under test is
+    # the LIQUIDITY bound, and a token the floor removes never reaches it.
     for sym, liq in (("RICH", 40_000.0), ("THIN", 900.0)):
         e.execute(
             "INSERT INTO deployments(chain,token,symbol,detected_at,"
             "deployed_at,source,fdv_usd,liq_usd,stage) "
             "VALUES(?,?,?,?,?,?,?,?,?)",
             ("solana", sym + "z" * 38, sym, now - 3600, now - 3600,
-             "pump", 60_000.0, liq, 1), write=True)
+             "pump", 250_000.0, liq, 1), write=True)
 
     # SAVING THE CONTROLS IS SAVING THE FILTER, and the sweep reads that
     # one row -- not the OR of eleven presets, which is what made eleven
@@ -9152,6 +9154,167 @@ def test_rescanning_many_contracts_is_a_queue_not_a_burst():
     check("a chain with no wallet history is refused", out["ok"], False)
     check("and names what is missing",
           "wallet history" in (out.get("error") or ""), True)
+
+
+def test_the_universe_has_a_floor_a_wider_window_and_a_distribution():
+    """Reported: "based on the presets I gave, it should have a lot more
+    ca's being on radar, but it shows very less... keep the market cap
+    static at 100k below that it shouldn't even considerate... separate
+    them on categories like less than 15k, 50k, 100k then 500k, 1m then
+    5m like this for market cap or make a distribution."
+
+    THREE SEPARATE THINGS, and the first is why the count was low.
+
+    A FLOOR, NOT A BOUND. A bound can be cleared, lowered or left blank,
+    and then the universe is forty thousand dust pools again. Nothing
+    under the floor is READ, so it is never counted as considered and
+    never appears in a reject reason -- it was not in the universe. But
+    a row the feed could not PRICE is kept: unknown is not zero, and
+    dropping it would narrow the universe to whatever the feed happened
+    to value.
+
+    A WIDER WINDOW. 48 hours was right for a new-launch screen and wrong
+    for this -- "for now we dont need new pairs" -- because a token
+    worth $100k is rarely two days old. Still a window: `deployments`
+    holds 820,000 rows and a sweep that reads all of them is not a cheap
+    first stage.
+
+    AND A DISTRIBUTION OVER WHAT WAS CONSIDERED, never over what
+    qualified. The whole use of it is showing a filter pointed at an
+    empty band, and a distribution of the survivors would be empty too.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+
+    now = int(time.time())
+    spec = [("DUST", 3_400.0, 1), ("SMALL", 60_000.0, 1),
+            ("OK", 120_000.0, 5), ("BIG", 2_000_000.0, 20),
+            ("UNPRICED", None, 3), ("OLD", 400_000.0, 25),
+            ("ANCIENT", 400_000.0, 400)]
+    for sym, mc, days in spec:
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", sym + "z" * 38, sym, now - days * 86400,
+             now - days * 86400, "pump", mc, 50_000.0, 1), write=True)
+
+    seen = {r["symbol"] for r in R.from_deployments()}
+    check("a dust pool is not in the universe at all",
+          "DUST" in seen or "SMALL" in seen, False)
+    check("a token over the floor is", "OK" in seen, True)
+    check("and one the feed could not price is kept",
+          "UNPRICED" in seen, True)
+    # THE WINDOW. Wide enough for a token that grew into $100k, bounded
+    # so the sweep stays a cheap first stage.
+    check("a three-week-old token is in range", "OLD" in seen, True)
+    check("and one from last year is not", "ANCIENT" in seen, False)
+
+    # NEVER COUNTED AS CONSIDERED. A floor that rejected would bury the
+    # real reasons under forty thousand "market cap below floor".
+    got = R.evaluate_universe({})
+    check("the dust is not counted as judged",
+          got["considered"], len(seen))
+    check("nor as rejected", got["rejected"], 0)
+
+    # THE DISTRIBUTION, over what was considered.
+    bands = {b["label"]: b["n"] for b in got["bands"]}
+    check("the bands start at the floor", "100k-250k" in bands, True)
+    check("and run to the top", "5M+" in bands, True)
+    check("a token is counted in exactly one", sum(bands.values()),
+          got["considered"])
+    check("an unpriced row has its own band", bands["unpriced"], 1)
+    # AN EMPTY BAND IS STILL REPORTED: "0 between 1M and 5M" is the
+    # answer to "why is my filter finding nothing".
+    check("a band with nothing in it is still named",
+          "1M-5M" in bands, True)
+
+    # AND THE CONTROL SAYS THE FLOOR, because a box that silently
+    # ignores what is typed into it is worse than one that is absent.
+    mc_ctl = next(c for t in R.CONTROL_TABS for c in t["controls"]
+                  if c["label"] == "Market cap")
+    check("the market cap control states the floor",
+          "100,000" in (mc_ctl.get("why") or ""), True)
+
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    check("the scanner shows the distribution", "band-strip" in page, True)
+
+
+def test_the_holders_list_is_notable_wallets_not_every_fish():
+    """Reported against a scanned token: "on holder count I dont have any
+    option to chose from freshie, rich, dormant, whale. mainly notable
+    wallets, so keep it to notable wallets from holders. I dont wanna see
+    top 50 or any shit."
+
+    And the same screen showed HOLDERS 459 in the scan panel while the
+    Overview tile two tabs away read a dash, because one reads the scan
+    and the other read only `tokens.holder_count`.
+
+    A FISH IS A SIZE, NOT A FINDING. The four kinds a scan actually
+    concludes something from are whale, rich, dormant and fresh -- the
+    same words `wallet_discovery.category_of` uses, so the page and the
+    scanner cannot drift on what "whale" means.
+
+    THE COUNTS STAY WHOLE. Filtering the list must not change the
+    headline numbers above it: "7 whales" is a fact about the scan, not
+    about what is on screen.
+    """
+    from services import query_service as Q
+
+    rows = Q._notable_first([
+        {"owner": "WHALE", "labels": ["whale"], "worth_usd": 224_200,
+         "pct": 1.0},
+        {"owner": "FISH", "labels": ["fish"], "worth_usd": 19_000,
+         "pct": 9.0},
+        {"owner": "MIXED", "labels": ["arb", "dormant_10d", "rich"],
+         "worth_usd": 21_300, "pct": 0.1},
+        {"owner": "FRESHIE", "labels": ["fish", "fresh", "new_holder"],
+         "worth_usd": 16_800, "pct": 0.2},
+        {"owner": "BARE", "labels": [], "worth_usd": 50, "pct": 0.0},
+    ])
+    by = {r["owner"]: r for r in rows}
+    check("a whale is notable", by["WHALE"]["kinds"], ["whale"])
+    check("a wallet can carry more than one kind",
+          by["MIXED"]["kinds"], ["rich", "dormant"])
+    check("a freshie is found inside its other labels",
+          by["FRESHIE"]["kinds"], ["fresh"])
+    check("a fish is not a finding", by["FISH"]["notable"], False)
+    check("and neither is no label at all", by["BARE"]["notable"], False)
+
+    # NOTABLE FIRST, THEN BY WORTH. The table prints wallet worth and was
+    # ordered by share of supply, so the biggest wallets on a token could
+    # sit below dust that happened to hold more of it.
+    check("notable wallets lead", [r["owner"] for r in rows][:3],
+          ["WHALE", "MIXED", "FRESHIE"])
+    check("and the richest of them is first",
+          rows[0]["worth_usd"], 224_200)
+    check("the fish are kept, not dropped",
+          {"FISH", "BARE"} <= {r["owner"] for r in rows}, True)
+
+    page = open("dashboard/web/src/pages/TokenDetail.tsx",
+                encoding="utf-8").read()
+    check("the list defaults to notable",
+          'useState("notable")' in page, True)
+    check("with a control to pick one kind",
+          "setHolderKind" in page, True)
+    # THE OVERVIEW READS THE SCAN when the token row has no count. One
+    # tile said 459 and another said "—" on the same token.
+    check("the holder tile falls back to the scan's count",
+          "d.holders?.holder_count" in page, True)
+    check("and says where that number came from",
+          "from the scan" in page, True)
 
 
 def test_a_token_page_shows_what_happened_and_hides_what_did_not():
@@ -9486,8 +9649,11 @@ def test_the_radar_sweep_reads_the_same_filter_the_screen_does():
     R.ensure_defaults()
 
     now = int(time.time())
+    # DUST is under the liquidity bound, not under the floor -- a token
+    # the floor removes would never be swept at all, which would prove
+    # nothing about the sweep.
     for sym, mc, liq in (("GOOD", 120_000.0, 40_000.0),
-                         ("DUST", 3_000.0, 900.0)):
+                         ("DUST", 300_000.0, 900.0)):
         e.execute(
             "INSERT INTO deployments(chain,token,symbol,detected_at,"
             "deployed_at,source,fdv_usd,liq_usd,stage) "
@@ -9598,9 +9764,10 @@ def test_the_radar_page_is_the_scanner_and_filters_are_a_modal_over_it():
 
     # THE CHAIN PICKS THE UNIVERSE, and the page shows what was judged.
     now = int(time.time())
-    for sym, mc, liq, ch in (("TICO", 22_000.0, 8_800.0, "solana"),
-                             ("USA", 89_000.0, 25_000.0, "solana"),
-                             ("ETHY", 50_000.0, 30_000.0, "ethereum")):
+    # Over the floor: the subject is the chain and the liquidity bound.
+    for sym, mc, liq, ch in (("TICO", 220_000.0, 8_800.0, "solana"),
+                             ("USA", 890_000.0, 25_000.0, "solana"),
+                             ("ETHY", 500_000.0, 30_000.0, "ethereum")):
         e.execute(
             "INSERT INTO deployments(chain,token,symbol,detected_at,"
             "deployed_at,source,fdv_usd,liq_usd,stage) "
@@ -10636,9 +10803,11 @@ def test_the_radar_panel_judges_against_the_presets_by_default():
     importlib.reload(R)
 
     now = int(time.time())
-    # TIGHT is inside a microcap preset; HUGE is outside every one of
-    # them, and under the old behaviour both were "qualifying".
-    for i, (sym, fdv, liq) in enumerate((("TIGHT", 60_000.0, 40_000.0),
+    # TIGHT sits inside the filter and HUGE outside it; under the old
+    # behaviour both were "qualifying". Both clear the $100k floor,
+    # because a token the floor removes is not in the universe and would
+    # prove nothing about the filter.
+    for i, (sym, fdv, liq) in enumerate((("TIGHT", 300_000.0, 40_000.0),
                                          ("HUGE", 90_000_000.0, 12.0))):
         e.execute(
             "INSERT INTO deployments(chain,token,symbol,detected_at,"

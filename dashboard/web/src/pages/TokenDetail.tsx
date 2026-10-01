@@ -240,9 +240,11 @@ interface Detail {
     scanned_at: number; source: string; holder_count: number | null;
     scanned: number | null; top1_pct: number | null; top5_pct: number | null;
     top10_pct: number | null; notable: number | null;
-    whales: number; fresh: number; dormant: number;
+    whales: number; fresh: number; dormant: number; rich: number;
+    kinds: string[];
     rows: { owner: string; usd: number | null; pct: number | null;
-            worth: number | null; labels: string[]; trades: number | null }[];
+            worth: number | null; labels: string[]; trades: number | null;
+            kinds: string[]; notable: boolean }[];
   } | null;
   tracking: { id: number; chat_id: number; status: string; live: boolean;
               expires_at: number; expires_in: number; intervals: string[];
@@ -473,6 +475,16 @@ export default function TokenDetail() {
                              live.reload);
 
   const [tab, setTab] = useUrlState<string>("tab", "overview", TABS.map((t) => t[0]));
+  // Which holders to list. NOTABLE by default: a fish is a size, not a
+  // finding, and a table that is mostly dust buries the seven whales.
+  const [holderKind, setHolderKind] = useState("notable");
+  const holderRows = live.data?.holders?.rows ?? [];
+  const notableRows = holderRows.filter((h) => h.notable);
+  const shownHolders = holderKind === "all"
+    ? holderRows
+    : holderKind === "notable"
+      ? notableRows
+      : holderRows.filter((h) => h.kinds?.includes(holderKind));
   useCrumbName(`/admin/tokens/${chain}/${token}`,
                 live.data?.identity?.symbol ? `$${live.data.identity.symbol}` : null);
 
@@ -639,14 +651,21 @@ export default function TokenDetail() {
                   <Stat label="Alerts" value={num(d.alert_count)} big
                         to={`/admin/alerts?q=${encodeURIComponent(d.token)}&range=all`} />
                   <Stat label="Holders"
-                        value={num(d.identity.holder_count)}
+                        // THE SCAN'S COUNT when `tokens.holder_count` has
+                        // none. The Holders tab was reading 459 from the
+                        // newest scan while this tile, reading only the
+                        // token row, showed a dash on the same screen.
+                        value={num(d.identity.holder_count
+                                   ?? d.holders?.holder_count ?? null)}
                         // §11: "If holders are unavailable: explain why." The
                         // capability string is lower-case (`holders`); matching
                         // on "HOLDERS" made every chain look incapable.
                         hint={d.identity.holder_count == null
-                          ? (d.capabilities?.includes("holders")
-                              ? "no holder count stored — nothing has read it yet"
-                              : `holders cannot be read on ${d.chain}`)
+                          ? (d.holders?.holder_count != null
+                              ? `from the scan ${d.holders.scanned_at ? ago(d.holders.scanned_at) + " ago" : ""}`
+                              : d.capabilities?.includes("holders")
+                                ? "no holder count stored — nothing has read it yet"
+                                : `holders cannot be read on ${d.chain}`)
                           : undefined} />
                   <Stat label="Age" value={age?.v ?? "—"}
                         hint={age?.why ?? "no deployment or first sighting recorded"} />
@@ -752,6 +771,9 @@ export default function TokenDetail() {
                        note={d.holders
                          ? `From the ${d.holders.source}, ${ago(d.holders.scanned_at)} ago — concentration moves, so its age matters.`
                          : undefined}>
+                  {/* Derived here rather than inline: the filter, the
+                      counts on its options and the table all have to
+                      agree about what "notable" means. */}
                   {d.holders ? (
                     <>
                       <div className="stats">
@@ -766,14 +788,43 @@ export default function TokenDetail() {
                         <Stat label="Fresh" value={num(d.holders.fresh)} />
                         <Stat label="Dormant" value={num(d.holders.dormant)} />
                       </div>
+                      {/* NOTABLE ONLY, BY DEFAULT. Asked for in these
+                          words: "mainly notable wallets, so keep it to
+                          notable wallets from holders. I dont wanna see
+                          top 50 or any shit." A fish is a size, not a
+                          finding; these four are what a scan actually
+                          concludes. The counts above are the whole
+                          scan either way, so nothing is hidden -- the
+                          list is just no longer mostly dust. */}
+                      <Segmented
+                        label="Show"
+                        value={holderKind}
+                        onChange={setHolderKind}
+                        options={[
+                          ["notable", `Notable · ${num(notableRows.length)}`],
+                          ...(d.holders.kinds ?? []).map((k) => [
+                            k,
+                            `${k[0].toUpperCase()}${k.slice(1)} · ${
+                              num(d.holders!.rows.filter(
+                                (h) => h.kinds?.includes(k)).length)}`,
+                          ] as [string, string]),
+                          ["all", `All · ${num(d.holders.rows.length)}`],
+                        ]} />
                       <Table
-                        head={["Wallet", "Value", "% supply", "Wallet worth", "Labels", "Actions"]}
-                        onRow={(i) => peek("wallet", d.chain, d.holders!.rows[i].owner)}
-                        rows={d.holders.rows.slice(0, 50).map((h) => [
+                        head={["Wallet", "Wallet worth", "% supply", "Value", "Labels", "Actions"]}
+                        onRow={(i) => peek("wallet", d.chain, shownHolders[i].owner)}
+                        empty={holderKind === "notable"
+                          ? "No whale, rich, dormant or fresh wallet in this scan — every holder it read was a fish."
+                          : "No holder of that kind in this scan."}
+                        rows={shownHolders.map((h) => [
                           <WalletLink chain={d.chain} address={h.owner} />,
-                          usd(h.usd),
-                          h.pct != null ? `${h.pct.toFixed(2)}%` : <span className="muted">—</span>,
+                          // WORTH LEADS. It is the column somebody is
+                          // scanning for, and the header moved without
+                          // the cells the first time -- which prints
+                          // every number under the wrong heading.
                           usd(h.worth),
+                          h.pct != null ? `${h.pct.toFixed(2)}%` : <span className="muted">—</span>,
+                          usd(h.usd),
                           (h.labels ?? []).length
                             ? <span className="row-actions" style={{ opacity: 1 }}>
                                 {h.labels.map((l) => <Signal key={l} kind={l} />)}</span>
@@ -787,7 +838,6 @@ export default function TokenDetail() {
                             )}
                           </span>,
                         ])}
-                        empty="The scan stored no holder rows."
                       />
                     </>
                   ) : (

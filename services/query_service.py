@@ -1265,9 +1265,41 @@ def _holders_view(chain: str, addr: str) -> dict | None:
         "top_n_pct": summary.get("topNPct"),
         "notable": row.get("notable"), "notable_pct": row.get("notable_pct"),
         "whales": labelled("whale"), "fresh": labelled("fresh"),
-        "dormant": labelled("dormant"),
-        "rows": sorted(holders, key=lambda h: -(h.get("pct") or 0))[:50],
+        "dormant": labelled("dormant"), "rich": labelled("rich"),
+        "kinds": list(NOTABLE_KINDS),
+        "rows": _notable_first(holders),
     }
+
+
+#: What makes a holder worth looking at. Asked for in these words:
+#: "on holder count I dont have any option to chose from freshie, rich,
+#: dormant, whale. mainly notable wallets, so keep it to notable wallets
+#: from holders. I dont wanna see top 50 or any shit."
+#:
+#: `fish` is a size and so is the absence of a label; neither is a
+#: finding. These four are the ones a scan actually concludes something
+#: from, and they are the same words `wallet_discovery.category_of`
+#: uses, so the page and the scanner cannot drift on what "whale" means.
+NOTABLE_KINDS = ("whale", "rich", "dormant", "fresh")
+
+
+def _notable_first(holders: list) -> list:
+    """Every holder, each tagged with the notable kinds it carries.
+
+    SORTED BY WORTH rather than by share of supply. The table prints
+    wallet worth and was ordered by percentage, so the biggest wallets on
+    a token could sit below dust that happened to hold more of it -- and
+    worth is the number somebody is scanning the column for.
+    """
+    out = []
+    for h in holders:
+        labels = [str(lb).lower() for lb in (h.get("labels") or [])]
+        kinds = [k for k in NOTABLE_KINDS
+                 if any(k in lb for lb in labels)]
+        out.append({**h, "kinds": kinds, "notable": bool(kinds)})
+    return sorted(out, key=lambda h: (not h["notable"],
+                                      -(h.get("worth_usd") or 0),
+                                      -(h.get("pct") or 0)))[:120]
 
 
 def token_detail(chain: str, token: str, *, alert_limit: int = 60,

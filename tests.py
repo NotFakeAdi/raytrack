@@ -11097,10 +11097,28 @@ def test_a_band_you_press_shows_the_tokens_it_counted():
     """
     page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
 
-    # PICKING A BAND OVERRIDES "show what failed" rather than
-    # intersecting with it, because the number counted the rejects.
-    check("a picked band shows rejected rows too",
-          "(picked ? true : showRejected || r.passed)" in page, True)
+    # THE LIST ALWAYS RESPECTS THE FILTER. The first fix made a picked
+    # band override "show what failed", so pressing one could show the
+    # rejects it had counted -- and the next report was "I have put
+    # liquidity minimum 5000, yet there are some plays with liq 4k".
+    # A list that contradicts the filter which produced it is worse
+    # than the dead end it was fixing.
+    check("the list never contradicts the filter",
+          "(picked ? true : showRejected || r.passed)" in page, False)
+    check("it filters the same way with or without a band",
+          ".filter((r) => showRejected || r.passed)" in page, True)
+    # ONE NUMBER COULD NOT SERVE BOTH REPORTS. Two can: the band leads
+    # with how many QUALIFY -- the count you press is the count you get
+    # -- and carries the considered total behind it, which is what
+    # shows a filter aimed at a band that is not empty.
+    check("the band leads with what pressing it shows",
+          "<b>{num(b.passed)}</b>" in page, True)
+    check("and shows the considered total when they differ",
+          "b.passed !== b.n" in page, True)
+    check("the rejects are one labelled click away, not mixed in",
+          "show why" in page, True)
+    check("counted so the offer is never made for nothing",
+          "const bandHidden" in page, True)
     # And the membership test is shared by the list and the count, so
     # the row the table shows and the row the note counts cannot differ.
     check("one band-membership test", page.count("const inBand ="), 1)
@@ -11109,10 +11127,9 @@ def test_a_band_you_press_shows_the_tokens_it_counted():
 
     # AND IT SAYS WHAT THE NUMBER IS MADE OF, because the band total
     # and the qualifying count are different facts and both are real.
-    check("the page explains the split",
-          "{num(bandPassing)} of them match the" in page, True)
+    check("the page explains the split", "considered." in page, True)
     check("naming the band it is showing", "{picked.label}" in page, True)
-    check("with a way back out", "show everything" in page, True)
+    check("with a way back out", "show every band" in page, True)
 
     # THE LIST WAS ALSO OFF THE BOTTOM OF THE SCREEN. The WATCHING
     # panel sits between the strip and the table, so even a working
@@ -11157,6 +11174,9 @@ def test_a_band_you_press_shows_the_tokens_it_counted():
     got = R.evaluate_universe({"min_liquidity": 20_000})
     band = next(b for b in got["bands"] if b["label"] == "100k-250k")
     check("the band counts what was considered", band["n"], 6)
+    # AND CARRIES HOW MANY QUALIFY, which is what pressing it shows.
+    # One number could not answer both reports; two can.
+    check("and how many of them qualify", band["passed"], 3)
     check("not what survived", got["qualified"], 3)
     check("and the rejected ones are in the rows to be shown",
           len([r for r in got["rows"] if not r["passed"]]), 3)
@@ -11164,6 +11184,44 @@ def test_a_band_you_press_shows_the_tokens_it_counted():
     # rather than parsing a label back into bounds.
     check("the band carries its own range",
           (band["lo"], band["hi"]), (100_000.0, 250_000.0))
+
+def test_a_column_empty_on_every_row_says_why_once():
+    """Reported with a screenshot of the token table: "mc, dev, and
+    status is empty" -- three columns of dashes, all the way down.
+
+    They were honestly empty. Holders comes from a holder audit and
+    Dev from the deployer's trades, both of which are work this bot
+    does to a token AFTER it has a reason to; on a page of launches
+    nobody has looked at yet they are blank by construction. Status is
+    blank for a token that is neither watched nor a candidate.
+
+    But a dash per row, repeated down three columns, reads as broken
+    rather than as not-collected -- and this repo's own rule is that a
+    blank must carry its reason. One sentence under the table does
+    that; N x 3 silent dashes do not.
+    """
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    check("the page works out which columns are empty throughout",
+          "const blankCols" in page, True)
+    check("and says so under the table",
+          "Empty for every row here:" in page, True)
+    for col, why in (("Holders", "holder audit"),
+                     ("Dev", "no trade by these deployers"),
+                     ("Status", "candidate list")):
+        check(f"{col} carries a reason", why in page, True)
+
+    # ONLY WHEN EVERY ROW IS EMPTY. A column filled for some rows is
+    # doing its job, and the per-cell dash already carries its own
+    # reason -- repeating it underneath would be noise.
+    check("a partly-filled column is left alone",
+          "rows.every((r) => r.holders == null)" in page, True)
+    check("and an empty table claims nothing at all",
+          "rows.length === 0 ? [] : [" in page, True)
+
+    # ABSENT IS NOT FALSE, said in the sentence itself: a deployer we
+    # have seen no trade from is unknown, not "still holding".
+    check("the Dev reason refuses the false reading",
+          "absent is not" in page, True)
 
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold

@@ -16,6 +16,36 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.292",
+        "headline": "The band you press is the number you get",
+        "fixed": [
+            "<b>The list no longer contradicts your own filter.</b> "
+            "Yesterday’s fix let a band show the rejected tokens it "
+            "had counted, and the next thing that happened was “I "
+            "put liquidity minimum 5000, yet there are plays with liq "
+            "4k”. Fair — those rows were correctly marked "
+            "<i>thin liquidity</i>, but a list that disagrees with the "
+            "filter which produced it is worse than the dead end it "
+            "replaced.",
+            "<b>Each band now shows two numbers: how many match, and "
+            "how many were looked at.</b> One number could not answer "
+            "both complaints; two can. The big figure is what pressing "
+            "it shows, so the count you click is the count you get, "
+            "and the ones that failed are a labelled click away rather "
+            "than mixed in unasked.",
+            "<b>A band where nothing matches says so</b> instead of "
+            "opening an empty table — “0 shown of 3 considered, "
+            "3 did not match your filter”, with a button to see "
+            "why.",
+            "<b>Holders, Dev and Status explain themselves.</b> Three "
+            "columns of dashes read as broken; they are blank because "
+            "those facts come from work the bot does to a token after "
+            "it has a reason to. One line under the table now says "
+            "which are empty and why, and only when they are empty on "
+            "every row.",
+        ],
+    },
+    {
         "version": "2026.09.25.291",
         "headline": "The size bands open now",
         "fixed": [

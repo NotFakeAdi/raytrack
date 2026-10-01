@@ -1322,16 +1322,31 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
     # Over what was CONSIDERED, not over what qualified: the point of it
     # is to show that a filter is pointed at an empty band, which a
     # distribution of the survivors cannot do -- it would be empty too.
+    #: TWO NUMBERS PER BAND, and the difference between them is the
+    #: whole point. `n` is how many were CONSIDERED there -- which is
+    #: what shows a filter aimed at an empty band, and cannot be
+    #: computed from the survivors. `passed` is how many of those meet
+    #: the filter, which is what pressing the band shows.
+    #:
+    #: Reported twice, from opposite directions: first "I am just
+    #: looking at numbers but not able to access them" (the band
+    #: counted rejects the list would not show), then "I have put
+    #: liquidity minimum 5000, yet there are some plays with liq 4k"
+    #: (the first fix made the list show rejects, so it contradicted
+    #: the filter). One number cannot answer both; two can.
     bands: dict = {b[1]: 0 for b in MC_BANDS}
-    bands["unpriced"] = 0
+    passed_in: dict = {b[1]: 0 for b in MC_BANDS}
+    bands["unpriced"] = passed_in["unpriced"] = 0
     for r in out["rows"]:
         mc = r.get("mc")
         if mc is None:
             bands["unpriced"] += 1
+            passed_in["unpriced"] += 1 if r.get("passed") else 0
             continue
         for ceiling, label in MC_BANDS:
             if ceiling is None or float(mc) < ceiling:
                 bands[label] += 1
+                passed_in[label] += 1 if r.get("passed") else 0
                 break
     # EACH BAND CARRIES ITS OWN RANGE, so clicking one filters by number
     # rather than by parsing its label back into a pair of bounds.
@@ -1339,10 +1354,12 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
     out["bands"] = []
     for ceiling, lb in MC_BANDS:
         out["bands"].append({"label": lb, "n": bands[lb],
+                             "passed": passed_in[lb],
                              "lo": lo, "hi": ceiling})
         if ceiling is not None:
             lo = ceiling
     out["bands"].append({"label": "unpriced", "n": bands["unpriced"],
+                         "passed": passed_in["unpriced"],
                          "lo": None, "hi": None})
 
     out["unfireable"] = sorted(

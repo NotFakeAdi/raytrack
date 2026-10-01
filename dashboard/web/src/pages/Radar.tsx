@@ -64,7 +64,7 @@ interface Scan {
   filters: string[];
   unfiltered: boolean;
   unfireable: string[];
-  bands: { label: string; n: number;
+  bands: { label: string; n: number; passed: number;
             lo: number | null; hi: number | null }[];
   floor_mc: number;
   window_days: number;
@@ -125,23 +125,42 @@ export default function Radar() {
     return r.mc >= (picked.lo ?? 0)
       && (picked.hi == null || r.mc < picked.hi);
   };
-  // A BAND'S NUMBER COUNTS EVERY TOKEN CONSIDERED, passed or rejected
-  // -- that is the whole point of it, since a distribution of the
-  // survivors cannot show a filter aimed at an empty band. So pressing
-  // one has to be able to SHOW those tokens, including the rejected
-  // ones, or the count is a number you cannot open: reported as "I am
-  // just looking at numbers but not able to access them".
+  // THE LIST ALWAYS RESPECTS THE FILTER. A band briefly overrode
+  // "show what failed", so that pressing one could show the rejects it
+  // had counted -- and the next report was "I have put liquidity
+  // minimum 5000, yet there are some plays with liq 4k". Of course:
+  // the list was contradicting the filter that produced it, which is
+  // worse than the dead end it was fixing.
   //
-  // Picking a band therefore overrides "show what failed" rather than
-  // intersecting with it. Every row already carries its own ✓/✕ and
-  // the reason it failed, so a rejected row here is the answer to
-  // "what IS in this band", not noise.
+  // One number could not serve both. Two can: the band shows how many
+  // QUALIFY and, when they differ, how many were considered -- so the
+  // count you press is the count you get, and the rejects are one
+  // labelled click away rather than mixed in unasked.
   const rows = (d?.rows ?? [])
-    .filter((r) => (picked ? true : showRejected || r.passed))
+    .filter((r) => showRejected || r.passed)
     .filter(inBand);
-  const bandPassing = picked
-    ? (d?.rows ?? []).filter((r) => r.passed && inBand(r)).length
-    : 0;
+  const bandSeen = picked
+    ? (d?.rows ?? []).filter(inBand).length : 0;
+  const bandHidden = picked && !showRejected
+    ? (d?.rows ?? []).filter((r) => !r.passed && inBand(r)).length : 0;
+
+  // A COLUMN THAT IS EMPTY ON EVERY ROW SHOULD SAY SO ONCE, not render
+  // a dash per row in silence. Holders and Dev come from work this bot
+  // does to a token AFTER it has a reason to -- a holder audit, and
+  // trades by its deployer -- so on a page of launches nobody has
+  // looked at yet they are blank by construction, and three columns of
+  // dashes read as "broken" rather than "not collected".
+  //
+  // Only when EVERY row is empty: a column that is filled for some is
+  // doing its job, and the per-cell dash already carries its reason.
+  const blankCols = rows.length === 0 ? [] : [
+    rows.every((r) => r.holders == null)
+      && ["Holders", "no holder audit has been run on these yet — a scan writes it"],
+    rows.every((r) => r.dev_sold == null)
+      && ["Dev", "we have seen no trade by these deployers; absent is not “still holding”"],
+    rows.every((r) => !r.state)
+      && ["Status", "none of these is watched or on the radar’s candidate list yet"],
+  ].filter(Boolean) as [string, string][];
 
   // AND TAKE THEM TO IT. The WATCHING panel sits between the band
   // strip and the token table, so pressing a band changed a list that
@@ -278,14 +297,23 @@ export default function Radar() {
             // A COUNT YOU CANNOT OPEN IS A DEAD END. Clicking a band
             // filters the list to it; clicking it again clears, so the
             // strip is a filter rather than a one-way trip.
+            // THE BIG NUMBER IS WHAT PRESSING IT SHOWS. It used to
+            // be the considered count, so a band reading 84 opened a
+            // list of three -- or of none. The considered total still
+            // appears, as context, and only when the two differ.
             <button key={b.label} type="button" disabled={!b.n}
                     className={`band${b.n ? "" : " empty"}`
                       + (band === b.label ? " on" : "")}
-                    title={b.n ? `Show only the ${b.label} tokens`
+                    title={b.n
+                      ? `${b.passed} of the ${b.n} tokens in ${b.label}`
+                        + ` match your filter`
                       : "Nothing in this band"}
                     onClick={() =>
                       setBand(band === b.label ? "" : b.label)}>
-              <b>{num(b.n)}</b>
+              <b>{num(b.passed)}</b>
+              {b.passed !== b.n && (
+                <span className="muted small"> / {num(b.n)}</span>
+              )}
               <span className="muted small">{b.label}</span>
             </button>
           ))}
@@ -302,11 +330,22 @@ export default function Radar() {
           disagree. */}
       {picked && (
         <div className="gap-note">
-          Showing all <b>{num(rows.length)}</b> tokens in{" "}
-          <b>{picked.label}</b> — {num(bandPassing)} of them match the
-          filter, the rest show why they did not.{" "}
+          <b>{picked.label}</b>: {num(rows.length)} shown of{" "}
+          {num(bandSeen)} considered.{" "}
+          {bandHidden > 0 ? (
+            <>
+              {/* NAMED, NOT HIDDEN. A band holding only rejects would
+                  otherwise open an empty table, which is the dead end
+                  this strip was fixed for in the first place. */}
+              <b>{num(bandHidden)}</b> did not match your filter.{" "}
+              <button type="button" className="ghost tiny"
+                      onClick={() => setShowRejected(true)}>
+                show why
+              </button>{" "}
+            </>
+          ) : null}
           <button type="button" className="ghost tiny"
-                  onClick={() => setBand("")}>show everything</button>
+                  onClick={() => setBand("")}>show every band</button>
         </div>
       )}
 
@@ -408,6 +447,16 @@ export default function Radar() {
             />
           )}
         </Body>
+        {blankCols.length > 0 && (
+          <p className="muted small" style={{ margin: "10px 2px 0" }}>
+            Empty for every row here:{" "}
+            {blankCols.map(([name, why], i) => (
+              <span key={name}>
+                {i ? " · " : ""}<b>{name}</b> — {why}
+              </span>
+            ))}
+          </p>
+        )}
       </Panel>
     </>
   );

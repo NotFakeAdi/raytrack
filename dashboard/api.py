@@ -386,7 +386,10 @@ def watches(scope: str = Query("active"), chain: str | None = None,
     _auth(authorization)
     if scope != "active":
         return watch_service.history(chain=chain)
-    out = watch_service.listing()
+    # BOTH RECORDS. `listing()` is the registry alone, so a token the
+    # radar escalated -- which lands in `token_watches` and nowhere else
+    # -- was invisible on the page whose whole job is to list watches.
+    out = watch_service.everything(chain=chain)
 
     # §10 wants the watchboard to read like a trading screen -- current cap,
     # liquidity, price -- and §23 forbids the browser causing a provider call

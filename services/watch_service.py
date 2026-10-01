@@ -228,6 +228,89 @@ def one(mint: str) -> dict:
     return _ok(watch=row)
 
 
+def everything(chain: str | None = None, limit: int = 500) -> dict:
+    """Every token being watched, from BOTH records, deduped. THE one.
+
+    "Why is this watching 0" was reported about a page showing nothing
+    while three watches were open, and the cause is that this product
+    has two watch records -- a fact about its history, not a design:
+
+    * `audit/watch.py`'s registry (`watches.json` on the volume) is what
+      `/watch`, the webhook and the status bar use.
+    * `token_watches` is the wallet-first engine's, written by
+      `universe.open_watch` when the radar escalates or a tracked wallet
+      buys.
+
+    `/watch` has opened a row in both since section 12, but a watch
+    started before that, or by the ENGINE alone, lives in exactly one.
+    So the Watches page (registry only) could not see a radar
+    escalation, and the radar could not see a manual watch -- each
+    counting a different half and both calling it "watching".
+
+    This lives in `watch_service` rather than in `radar` because every
+    surface needs the same answer: CLAUDE.md's first trap is two places
+    deciding one fact, and the fix it names is one function both callers
+    read. Rows come back in the same shape `listing()` produces, so a
+    caller can swap one for the other, plus `source` ("registry",
+    "engine" or "both") and `reason` -- a reader who sees 7 here and 5
+    in the status bar has to be able to find the two that differ.
+    """
+    rows: dict = {}
+    base = listing() or {}
+    for w in base.get("watches") or []:
+        ch = (w.get("chain") or "solana").lower()
+        if chain and ch != chain:
+            continue
+        rows[(ch, w.get("mint"))] = {**w, "source": "registry",
+                                     "reason": w.get("reason") or "watchlist"}
+    try:
+        from data import universe as _uni
+        for w in _uni.watches(status="open", limit=limit) or []:
+            ch = (w.get("chain") or "").lower()
+            if chain and ch != chain:
+                continue
+            key = (ch, w.get("token"))
+            prior = rows.get(key)
+            if prior:
+                # BOTH, and the registry's clock wins: `until` is what
+                # the sweep actually honours, and the engine row's
+                # `expires_at` is the engine's own bookkeeping.
+                prior["source"] = "both"
+                prior["symbol"] = prior.get("symbol") or w.get("symbol")
+                prior["reason"] = w.get("reason") or prior.get("reason")
+                continue
+            until = w.get("expires_at")
+            rows[key] = _shape({
+                "mint": w.get("token"), "symbol": w.get("symbol"),
+                "chain": ch, "pool": w.get("pool"), "until": until,
+                "added": w.get("started_at"),
+                "mcapAtWatch": w.get("first_mc"),
+            }, rooms=1 if w.get("chat_id") else None,
+                chats=[int(w["chat_id"])] if w.get("chat_id") else None)
+            rows[key]["source"] = "engine"
+            rows[key]["reason"] = w.get("reason")
+            # Engine-only extras the registry has no column for. They are
+            # the reason the row exists, so dropping them to fit one
+            # shape would make the merged list poorer than either half.
+            rows[key]["state"] = w.get("status")
+            rows[key]["holders"] = w.get("holders")
+            rows[key]["peak_mc"] = w.get("peak_mc")
+            rows[key]["latest_mc"] = w.get("latest_mc")
+    except Exception as e:                                   # noqa: BLE001
+        print("[watch_service] engine watches unavailable",
+              type(e).__name__, str(e)[:90])
+
+    out = sorted(rows.values(), key=lambda r: -(r.get("started") or 0))
+    return {
+        "ok": True, "watches": out[:limit], "total": len(rows),
+        "registry": sum(1 for r in rows.values()
+                        if r["source"] in ("registry", "both")),
+        "engine": sum(1 for r in rows.values()
+                      if r["source"] in ("engine", "both")),
+        "scope": "all",
+    }
+
+
 def _shape(row: dict, rooms: int | None = None,
            chats: list | None = None) -> dict:
     chain = row.get("chain") or "solana"

@@ -9522,6 +9522,28 @@ def test_watching_counts_both_watch_records_and_lists_them():
     check("saying where each watch is recorded",
           "watchlist + radar" in page, True)
 
+    # ONE MERGE, AND EVERY SURFACE READS IT. The union lived in `radar`
+    # and the WATCHES PAGE still called `listing()` -- so three open
+    # engine watches rendered as an empty watchboard, seen directly in
+    # a seeded browser: 3 rows in `token_watches`, 0 on the page whose
+    # whole job is to list them. The Tokens page's WATCHING filter and
+    # its per-row badge had the same half-answer.
+    import inspect
+    merge = inspect.getsource(watch_service.everything)
+    check("the merge belongs to the watch service",
+          "token_watches" in merge or "universe" in merge, True)
+    check("and the radar no longer keeps a second copy",
+          "watch_service.everything" in inspect.getsource(R.watching), True)
+    api = open("dashboard/api.py", encoding="utf-8").read()
+    i = api.index('@router.get("/watches")')
+    check("the watches page reads both records",
+          "watch_service.everything" in api[i:i + 1200], True)
+    qs = open("services/query_service.py", encoding="utf-8").read()
+    check("so does the tokens page's WATCHING filter",
+          qs.count("watch_service.everything()") >= 2, True)
+    check("and nothing on those two paths reads the registry alone",
+          "watch_service.listing()[\"watches\"]" in qs, False)
+
 
 def test_a_zero_floor_asks_nothing_and_an_unfireable_one_says_so():
     """Reported: "I put minimum mc 15000, and it stil shows 5k mc tokens."

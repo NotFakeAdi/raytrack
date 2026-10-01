@@ -322,60 +322,32 @@ def chains() -> list[dict]:
 
 @safe(dict)
 def watching(chain: str | None = None, limit: int = 200) -> dict:
-    """Every token being watched, from BOTH systems, deduped.
+    """Every token being watched, in the radar's words.
 
-    "Watching 0" was wrong and the reason is that this product has two
-    watch records, which is a fact about its history rather than a
-    design: `watches.json` is the live registry `/watchlist` and the
-    status bar read, and `token_watches` is the wallet-first engine's.
-    `/watch` has opened a row in both since section 12, but a watch
-    started before that, or by the engine alone, lives in exactly one --
-    so counting either by itself is wrong in one direction or the other.
-
-    Keyed on (chain, token) so a token held by both is one watch, and
-    `source` says which records it: a reader who sees 7 here and 5 in
-    the status bar should be able to find the two that differ.
+    The MERGE itself is `watch_service.everything` -- this product has
+    two watch records and exactly one place is allowed to reconcile
+    them. That place used to be here, which was backwards: the Watches
+    page, the Tokens badge and search all needed the same answer and
+    none of them should have to import the radar to get it.
     """
-    rows: dict = {}
-    # The engine's own, which carry WHY the radar is interested.
-    for w in U.watches(status="open", limit=limit) or []:
-        ch = (w.get("chain") or "").lower()
-        if chain and ch != chain:
-            continue
-        rows[(ch, w.get("token"))] = {
-            "chain": ch, "token": w.get("token"), "symbol": w.get("symbol"),
-            "reason": w.get("reason"), "source": "radar",
-            "started_at": w.get("started_at"), "until": None}
-    # And the registry `/watchlist` prints, which is the one the status
-    # bar counts.
+    out = {}
     try:
         from services import watch_service
-        for w in (watch_service.listing() or {}).get("watches") or []:
-            ch = (w.get("chain") or "").lower()
-            if chain and ch != chain:
-                continue
-            key = (ch, w.get("mint"))
-            prior = rows.get(key)
-            if prior:
-                prior["source"] = "both"
-                prior["until"] = w.get("until")
-                prior["symbol"] = prior["symbol"] or w.get("symbol")
-            else:
-                rows[key] = {
-                    "chain": ch, "token": w.get("mint"),
-                    "symbol": w.get("symbol"), "reason": "watchlist",
-                    "source": "watchlist", "started_at": w.get("started"),
-                    "until": w.get("until")}
+        out = watch_service.everything(chain=chain, limit=limit) or {}
     except Exception as e:                                   # noqa: BLE001
-        print("[radar] watchlist unavailable", type(e).__name__, str(e)[:90])
-
-    out = sorted(rows.values(),
-                 key=lambda r: -(r.get("started_at") or 0))[:limit]
-    return {"rows": out, "total": len(rows),
-            "watchlist": sum(1 for r in rows.values()
-                             if r["source"] in ("watchlist", "both")),
-            "radar": sum(1 for r in rows.values()
-                         if r["source"] in ("radar", "both"))}
+        print("[radar] watches unavailable", type(e).__name__, str(e)[:90])
+    rows = out.get("watches") or []
+    # The radar's own vocabulary over the shared answer. `watch_service`
+    # calls them registry/engine because that is what they are to it;
+    # here the engine IS the radar, so the page says so.
+    for r in rows:
+        r["token"] = r.get("token") or r.get("mint")
+        r["started_at"] = r.get("started_at") or r.get("started")
+        r["source"] = {"registry": "watchlist", "engine": "radar"}.get(
+            r.get("source"), r.get("source"))
+    return {"rows": rows, "total": out.get("total") or 0,
+            "watchlist": out.get("registry") or 0,
+            "radar": out.get("engine") or 0}
 
 
 @safe(0)

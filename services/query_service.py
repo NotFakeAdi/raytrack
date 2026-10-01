@@ -387,7 +387,10 @@ def token_performance(limit: int = 50, chain: str | None = None,
     # in-process dict, so this is free.
     try:
         from . import watch_service
-        live_rows = watch_service.listing()["watches"]
+        # Both records: a radar escalation is a watch, and a WATCHING
+        # filter that hides it is a filter that disagrees with the page
+        # the user escalated it from.
+        live_rows = watch_service.everything()["watches"]
         live = {w["mint"] for w in live_rows}
         live_by_chain = {}
         for w in live_rows:
@@ -2106,7 +2109,7 @@ def token_labels(pairs: list) -> dict:
     # Watches carry their symbol in the live registry.
     try:
         from . import watch_service
-        for w in watch_service.listing()["watches"]:
+        for w in watch_service.everything()["watches"]:
             k = (w.get("chain"), norm_address(w.get("chain"), w.get("mint")))
             if k in dict.fromkeys(keys) and w.get("symbol"):
                 cur = out.setdefault(k, {"symbol": None, "name": None})
@@ -2267,7 +2270,11 @@ def search(q: str, limit: int = 12) -> dict:
     # often the one running right now, which may have no stored rows at all.
     try:
         from . import watch_service
-        for w in watch_service.listing()["watches"]:
+        # Both records, like every other watch reader: a token the
+        # radar escalated is being watched, and search saying "never
+        # seen" about it is the worst version of this bug -- "nothing"
+        # and "never seen" are indistinguishable to whoever pasted it.
+        for w in watch_service.everything()["watches"]:
             if (w["mint"].lower() == low or
                     (w.get("symbol") or "").lower() == low):
                 if not any(r["id"] == w["mint"] for r in out):

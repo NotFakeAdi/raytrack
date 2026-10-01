@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.281",
+        "headline": "One watch list, read by every page that shows watches",
+        "fixed": [
+            "<b>The Watches page could not see a watch the radar "
+            "started.</b> This product keeps two watch records — the "
+            "live registry behind <code>/watchlist</code>, and the "
+            "wallet-first engine's own table — and the watchboard "
+            "read only the first. Seen directly: three open watches in "
+            "the engine, zero rows on the page whose whole job is to "
+            "list them. The same half-answer was behind the Tokens "
+            "page's WATCHING filter and badge, and behind search "
+            "replying “never seen” about a token being watched "
+            "right now.",
+            "<b>There is now one merge and every surface reads it.</b> "
+            "It had been written inside the radar, so anything else "
+            "wanting the real answer would have had to ask the radar "
+            "for it. Each row still says which record holds it — "
+            "registry, engine, or both — so two counts that "
+            "disagree can be reconciled rather than argued about.",
+        ],
+    },
+    {
         "version": "2026.09.25.280",
         "headline": "Socials are real ticks, and every wallet view says what it holds",
         "added": [

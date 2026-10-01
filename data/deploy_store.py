@@ -1640,6 +1640,13 @@ def _recent_where(*, since=None, chain=None, excluded=None, protocol=None,
     if protocol:
         if protocol == "none":
             where.append("protocol IS NULL")
+        elif protocol == "any":
+            # "Attributed to some launchpad, I do not mind which." The
+            # Launchpads tab wants the newest ATTRIBUTED launches, and
+            # without this it had to fetch an unfiltered page and sieve
+            # it in the browser -- which finds nothing as soon as the
+            # unattributed ones outnumber the page.
+            where.append("protocol IS NOT NULL")
         else:
             where.append("protocol = ?")
             params.append(protocol)

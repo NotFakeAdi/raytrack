@@ -10908,6 +10908,77 @@ def test_two_surfaces_of_one_fact_do_not_disagree():
     check("no surface decides LIVE from age by itself",
           'else "LIVE" if age <= MARKET_LIVE_SECONDS' in src, False)
 
+def test_a_floor_is_not_a_total_on_any_surface():
+    """CLAUDE.md: "A floor is not a total: 'at least $X'."
+
+    Four wallet surfaces printed `usd(worth_usd)` bare -- the Wallets
+    list, the comparison rows, a token's observed wallets and the
+    wallet terminal -- so a figure meaning "at least this much, we
+    could only price part of it" rendered identically to a settled
+    sum. Only Rankings got it right, and the comment sitting above its
+    correct code CLAIMED every other list did too, which is most of
+    why the other four stayed wrong for so long.
+    """
+    ui = open("dashboard/web/src/lib/ui.tsx", encoding="utf-8").read()
+    check("there is one worth renderer", "export function Worth(" in ui, True)
+    check("and one list of the kinds that are floors",
+          'export const FLOOR_KINDS' in ui, True)
+    check("a floor is marked", '"≥ "' in ui, True)
+    check("and says so in words too", "at least this much" in ui, True)
+
+    # EVERY SURFACE USES IT, and none keeps its own copy.
+    for path in ("dashboard/web/src/pages/Wallets.tsx",
+                 "dashboard/web/src/pages/Rankings.tsx",
+                 "dashboard/web/src/lib/compare-rows.tsx",
+                 "dashboard/web/src/components/TokenWallets.tsx"):
+        src = open(path, encoding="utf-8").read()
+        name = path.rsplit("/", 1)[-1]
+        check(f"{name} renders worth through it", "<Worth " in src, True)
+        check(f"{name} imports it", "Worth," in src or "Worth }" in src, True)
+        check(f"{name} keeps no second copy of the kinds",
+              'FLOOR_KINDS = [' in src, False)
+        check(f"{name} no longer prints the figure bare",
+              "usd(r.worth_usd)}</span>" in src
+              or "usd(w.worth_usd)}</span>" in src, False)
+
+
+def test_a_widget_describes_the_window_its_page_claims():
+    """Two findings: a list with no time bound under a heading that
+    names one, and a list filtered in the browser instead of the
+    query."""
+    src = open("dashboard/web/src/pages/Overview.tsx", encoding="utf-8").read()
+    # THE WIDGET WAS UNWINDOWED. The route adds no time bound of its
+    # own, so "Live alerts" showed the newest eight of ALL TIME under a
+    # header reading "last 24h", beside a KPI that really was 24h -- on
+    # a quiet day it listed last week while the tile said 0.
+    check("the alerts widget asks for a window", "hours=${COMMAND_HOURS}" in src, True)
+    check("and there is one window for the page",
+          "const COMMAND_HOURS = 24" in src, True)
+    check("the aggregate uses the same one",
+          "/command?hours=${COMMAND_HOURS}" in src, True)
+    check("no call hardcodes a second window",
+          '"/alerts?limit=8"' in src, False)
+
+    # "RECENT LAUNCHES" SIEVED A PAGE THE SERVER NEVER FILTERED: no
+    # protocol predicate was sent at all, and the feed is ordered by
+    # detection across all five chains, where Solana alone produces
+    # about 55,000 pools a day. So it could read empty under a stat
+    # counting thousands.
+    page = open("dashboard/web/src/pages/Deployments.tsx", encoding="utf-8").read()
+    check("the launchpads tab asks for attributed launches",
+          'feedQ.set("protocol", "any")' in page, True)
+
+    from data import deploy_store
+    where, params = deploy_store._recent_where(protocol="any")
+    check("and the query has a predicate for it",
+          "protocol IS NOT NULL" in where, True)
+    check("which binds nothing", params, [])
+    # The other two spellings still mean what they meant.
+    w_none, _ = deploy_store._recent_where(protocol="none")
+    check("unattributed is still its own filter", "protocol IS NULL" in w_none, True)
+    w_one, p_one = deploy_store._recent_where(protocol="pump")
+    check("and a named launchpad still binds", p_one, ["pump"])
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".
@@ -13570,7 +13641,13 @@ def test_the_command_centre_is_one_request():
     import io
     import re
     src = io.open("dashboard/web/src/pages/Overview.tsx", encoding="utf-8").read()
-    calls = re.findall(r'useLive<[^>]*>\(\s*"([^"]+)"', src)
+    # BOTH QUOTING STYLES. This matched only double-quoted paths, so
+    # the day a call became a template literal -- to carry the page's
+    # window into it -- the guard went blind and passed vacuously. A
+    # poll the regex cannot see is the exact thing this test exists to
+    # catch, so it has to see every way of writing one.
+    calls = re.findall(r'useLive<[^>]*>\(\s*["`]([^"`]+)', src)
+    check("the page's polls were found at all", len(calls) >= 1, True)
     check("the command centre polls at most two endpoints", len(calls) <= 2, True)
     # A component that polls for itself is a poll the regex above cannot see.
     # These fetch on their own clock, so the home page must not mount them.

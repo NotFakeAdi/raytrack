@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.289",
+        "headline": "A floor is not a total, and a widget keeps its page's window",
+        "fixed": [
+            "<b>Four wallet lists printed “at least $X” as "
+            "though it were the whole sum.</b> A worth we could only "
+            "partly price looked exactly like a settled total. One "
+            "renderer now marks a floor with ≥ wherever worth "
+            "appears — and the comment claiming every list already "
+            "did this, which is most of why four of them did not, is "
+            "gone.",
+            "<b>“Live alerts” on the home page had no time "
+            "window</b> while the heading above it said “last "
+            "24h” and the count beside it really was 24h. On a "
+            "quiet day it listed last week next to a tile reading 0.",
+            "<b>“Recent launches” could read empty under a "
+            "stat counting thousands.</b> It asked for an unfiltered "
+            "page and sieved it in the browser, so once unattributed "
+            "launches outnumbered the page there was nothing left to "
+            "show.",
+        ],
+    },
+    {
         "version": "2026.09.25.288",
         "headline": "Numbers that disagreed with each other on the same screen",
         "fixed": [

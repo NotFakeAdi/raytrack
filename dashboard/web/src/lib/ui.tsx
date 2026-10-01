@@ -51,6 +51,35 @@ export function usd(v: number | null | undefined): string {
   return `${s}$${small(a)}`;
 }
 
+/** A WALLET'S WORTH, WITH WHETHER IT IS A FLOOR OR A TOTAL.
+ *
+ * CLAUDE.md: "A floor is not a total: 'at least $X'." Four surfaces
+ * printed `usd(worth_usd)` bare -- the Wallets list, the comparison
+ * rows, a token's observed wallets and the wallet terminal -- so a
+ * figure meaning "at least this much, we could only price part of it"
+ * rendered identically to a settled sum. Only Rankings got it right,
+ * and its own comment claimed every other list did too, which is how
+ * the other four stayed wrong.
+ *
+ * One component, so a fifth surface cannot get it wrong by omission.
+ * The basis stays on the title either way: "≥" says there is more, and
+ * the word says where the number came from. */
+export const FLOOR_KINDS = ["floor", "partial", "at_least"];
+
+export function Worth({ usd: v, kind }: {
+  usd: number | null | undefined;
+  kind?: string | null;
+}) {
+  const floor = FLOOR_KINDS.includes(String(kind ?? ""));
+  return (
+    <span title={kind
+      ? (floor ? `at least this much — basis: ${kind}` : `basis: ${kind}`)
+      : "no basis recorded"}>
+      {floor && v !== null && v !== undefined ? "≥ " : ""}{usd(v)}
+    </span>
+  );
+}
+
 /** A token's unit price: always four significant figures, never K/M. */
 export function price(v: number | null | undefined): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";

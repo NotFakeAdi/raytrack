@@ -7,7 +7,7 @@
 import type { CompareRow } from "../pages/Compare";
 import { ScoreChip } from "../components/DataTable";
 import { WINDOWS } from "./intel";
-import { num, pct, usd } from "./ui";
+import { Worth, num, pct, usd } from "./ui";
 
 export interface Row {
   label: string;
@@ -78,7 +78,7 @@ export const COMPARE_ROWS: Row[] = [
   {
     label: "Wallet worth",
     cell: (r) => (
-      <span title={r.worth_kind ?? "no basis recorded"}>{usd(r.worth_usd)}</span>
+      <Worth usd={r.worth_usd} kind={r.worth_kind} />
     ),
   },
   {

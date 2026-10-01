@@ -408,6 +408,15 @@ export default function Deployments() {
   });
 
   const feedQ = new URLSearchParams({ window: window_, limit: String(FEED_PAGE) });
+  if (tab === "launchpads") {
+    // ASK THE SERVER FOR ATTRIBUTED LAUNCHES. This sent no protocol
+    // predicate at all and then filtered the 100 rows that came back
+    // -- ordered by detection across all five chains, where Solana
+    // alone produces about 55,000 pools a day. So "Recent launches"
+    // could read empty under a stat counting thousands.
+    feedQ.set("protocol", "any");
+    if (chain) feedQ.set("chain", chain);
+  }
   if (tab !== "launchpads") {
     if (chain) feedQ.set("chain", chain);
     feedQ.set("excluded", tab === "unresolved" ? "true" : "false");

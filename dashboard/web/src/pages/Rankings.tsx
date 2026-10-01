@@ -22,8 +22,8 @@ import { useLive } from "../lib/refresh";
 import { SavedViews } from "../components/Workspace";
 import { useUrlState } from "../lib/urlstate";
 import {
-  Badge, Body, Chain, DataState, Freshly, Panel, Tabs, WalletLink, ago, num,
-  pct, usd,
+  Badge, Body, Chain, DataState, Freshly, Panel, Tabs, WalletLink, Worth,
+  ago, num, pct, usd,
 } from "../lib/ui";
 import ClearFilters from "../components/ClearFilters";
 import { ExportMenu, WalletActions } from "../components/WalletActions";
@@ -182,8 +182,6 @@ function extras(kind: string): Column<Row>[] {
 /** Worth bases that mean AT LEAST this much, so the cell must say so.
  *  `audit/worth.py` is the authority on the words; these are the ones
  *  that are a floor rather than a settled total. */
-const FLOOR_KINDS = ["floor", "partial", "at_least"];
-
 const FILTER_KEYS = ["window", "chain", "bots", "floor"] as const;
 /** Floors an operator can RAISE a ranking to. The ranking's own is the minimum. */
 const FLOORS = ["", "5", "10", "20", "50"];
@@ -348,13 +346,14 @@ export default function Rankings() {
               ? "This chain has no free portfolio source, so worth can never be read here. A limit, not a fault."
               : "No portfolio read has ever answered for this wallet. Unknown, not zero — 'Capital watched' is what we did see it deploy."} />
         ) : (
-          // A FLOOR IS NOT A TOTAL. Every other wallet list in this
-          // dashboard prints the basis beside the figure; this was the
-          // one that printed a floor as though it were the whole sum.
-          <span title={r.worth_kind ? `basis: ${r.worth_kind}` : undefined}>
-            {FLOOR_KINDS.includes(String(r.worth_kind)) ? "≥ " : ""}
-            {usd(r.worth_usd)}
-          </span>
+          // A FLOOR IS NOT A TOTAL -- and the comment that used to sit
+          // here said "every other wallet list in this dashboard prints
+          // the basis beside the figure", which was false. Four of them
+          // printed `usd(worth_usd)` bare, so a figure meaning "at
+          // least this much" looked exactly like a settled sum. A
+          // comment asserting the other callers are fine is worth less
+          // than one component they all use.
+          <Worth usd={r.worth_usd} kind={r.worth_kind} />
         ),
       sort: (r) => r.worth_usd,
     },

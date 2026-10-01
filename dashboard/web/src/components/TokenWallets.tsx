@@ -18,7 +18,7 @@ import { ExportMenu, WalletActions } from "./WalletActions";
 import { exportToken } from "../lib/intel";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { useLive } from "../lib/refresh";
-import { Badge, Body, Panel, Signal, WalletLink, ago, num, usd } from "../lib/ui";
+import { Badge, Body, Panel, Signal, WalletLink, Worth, ago, num, usd } from "../lib/ui";
 
 interface Row {
   wallet: string;
@@ -215,7 +215,7 @@ export function TokenWallets({ chain, token }: { chain: string; token: string })
       key: "worth_usd",
       label: "Worth",
       align: "right",
-      cell: (r) => <span title={r.worth_kind ?? "unknown basis"}>{usd(r.worth_usd)}</span>,
+      cell: (r) => <Worth usd={r.worth_usd} kind={r.worth_kind} />,
       sort: (r) => r.worth_usd,
     },
     {

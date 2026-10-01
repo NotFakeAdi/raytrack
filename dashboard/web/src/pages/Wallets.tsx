@@ -34,8 +34,8 @@ import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { useLive } from "../lib/refresh";
 import { Link } from "react-router-dom";
 import {
-  Badge, Body, Chain, Freshly, Panel, Stat, Table, Tabs, WalletLink, ago,
-  num, pct, usd,
+  Badge, Body, Chain, Freshly, Panel, Stat, Table, Tabs, WalletLink, Worth,
+  ago, num, pct, usd,
 } from "../lib/ui";
 import ChainTabs from "../components/ChainTabs";
 import ClearFilters from "../components/ClearFilters";
@@ -320,7 +320,7 @@ export default function Wallets() {
       label: "Worth",
       align: "right",
       cell: (w) => (
-        <span title={w.worth_kind ?? "no basis recorded"}>{usd(w.worth_usd)}</span>
+        <Worth usd={w.worth_usd} kind={w.worth_kind} />
       ),
       sort: (w) => w.worth_usd,
     },

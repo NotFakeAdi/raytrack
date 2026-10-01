@@ -198,6 +198,11 @@ function useLayout() {
 
 // ------------------------------------------------------------------- page --
 
+//: The window this whole page describes. One constant, because the
+//: header, the alerts KPI and the Live alerts widget all have to mean
+//: the same 24 hours -- the widget used to ask for no window at all.
+const COMMAND_HOURS = 24;
+
 export default function Overview() {
   const nav = useNavigate();
   const { layout, move, hide, show, reset } = useLayout();
@@ -212,8 +217,15 @@ export default function Overview() {
     return packGrid(el);
   }, []);
 
-  const live = useLive<Cmd>("/command?hours=24", { interval: REFRESH.active });
-  const alerts = useLive<{ alerts: AlertRow[] }>("/alerts?limit=8", {
+  const live = useLive<Cmd>(`/command?hours=${COMMAND_HOURS}`,
+                            { interval: REFRESH.active });
+  // WINDOWED, like the header above it and the KPI beside it. The
+  // route adds no time bound of its own, so this returned the newest
+  // eight alerts of ALL TIME under a heading reading "last 24h" and
+  // next to a count that really was 24h -- on a quiet day the widget
+  // listed last week while the tile said 0.
+  const alerts = useLive<{ alerts: AlertRow[] }>(
+    `/alerts?limit=8&hours=${COMMAND_HOURS}`, {
     interval: REFRESH.active,
     skip: hidden("alerts"),
   });

@@ -1222,6 +1222,40 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
                  "window_days": round(since_hours / 24.0, 1),
                  "socials": socials_coverage(rows),
                  "unfiltered": unfiltered}
+    # TWO QUERIES FOR THE WHOLE PAGE, not two per row. This loop asked
+    # `U.get_watch` and then `radar_candidates` once PER TOKEN, so a
+    # 500-row scan was a thousand round trips -- on a panel the browser
+    # polls. Read up front, keyed, and looked up in memory.
+    keys = [((r.get("chain") or ""), r.get("token")) for r in rows
+            if r.get("token")]
+    watched: set = set()
+    states: dict = {}
+    if keys:
+        marks = ",".join("(?,?)" for _ in keys)
+        flat: list = []
+        for ch, tok in keys:
+            flat += [ch, tok]
+        try:
+            watched = {(w.get("chain"), w.get("token")) for w in (
+                engine.query(
+                    f"SELECT chain, token FROM token_watches "
+                    f"WHERE (chain, token) IN ({marks}) "
+                    f"AND status IN ({','.join('?' for _ in U.OPEN_WATCH_STATES)})",
+                    (*flat, *U.OPEN_WATCH_STATES)) or [])}
+            # The NEWEST candidate per token, which is what the per-row
+            # query's `ORDER BY id DESC LIMIT 1` meant.
+            for c in (engine.query(
+                    f"SELECT chain, token, state, id FROM radar_candidates "
+                    f"WHERE (chain, token) IN ({marks}) ORDER BY id ASC",
+                    tuple(flat)) or []):
+                states[(c.get("chain"), c.get("token"))] = c.get("state")
+        except Exception as e:                               # noqa: BLE001
+            # A batched read that fails must not take the scan with it:
+            # the state column is a decoration on a row whose verdict is
+            # already decided.
+            print("[radar] state lookup unavailable",
+                  type(e).__name__, str(e)[:90])
+
     for r in rows:
         out["considered"] += 1
         matched, reasons = [], []
@@ -1243,15 +1277,12 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
             # a panel of twenty launches reported hundreds of failures.
             for key in {why.split(": ", 1)[-1] for why in reasons}:
                 out["why"][key] = out["why"].get(key, 0) + 1
+        key = (r.get("chain"), r.get("token"))
         state = None
-        if U.get_watch(r["chain"], r["token"]):
+        if key in watched:
             state = "watching"
-        else:
-            cand = engine.one(
-                "SELECT state FROM radar_candidates WHERE chain=? AND token=? "
-                "ORDER BY id DESC LIMIT 1", (r["chain"], r["token"]))
-            if cand:
-                state = str(cand["state"]).lower()
+        elif states.get(key) is not None:
+            state = str(states[key]).lower()
         # THE ROW SAYS WHAT IS WRONG WITH THE TOKEN, not what is wrong
         # with it nine times. Prefixing each reason with its preset made
         # the cell "Microcap: thin liquidity; Dev is out: thin liquidity;

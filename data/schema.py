@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 44
+SCHEMA_VERSION = 45
 
 # Tables a deleted subsystem left behind.
 #
@@ -3233,6 +3233,25 @@ INDEXES = [
     # v25. The backfill worker's only question: what is the most urgent job
     # that is due. State first because nearly every row is finished.
     "CREATE INDEX IF NOT EXISTS ix_backfill_queue ON wallet_backfills(state, priority, requested_ts)",
+
+    # --- From the full-dashboard audit: sorts and lookups with no index.
+    #
+    # /activity and the Command Centre both ORDER BY these and neither
+    # column was indexed, so the two busiest read paths in the product
+    # sorted a whole table to show twenty rows.
+    "CREATE INDEX IF NOT EXISTS ix_wevents_ts ON watch_events(ts)",
+    "CREATE INDEX IF NOT EXISTS ix_targets_started ON watch_targets(started_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_targets_active ON watch_targets(active)",
+    # `_attach_wallet_facts` filters `wallets` by ADDRESS alone, and the
+    # only index on that table leads with `chain` -- so every ranking
+    # full-scanned it. Keeping the lookup address-first is right (the
+    # caller has addresses from several chains at once); it just needed
+    # an index that matches.
+    "CREATE INDEX IF NOT EXISTS ix_wallets_address ON wallets(address)",
+    # Dormancy is filtered on this and nothing covered it.
+    "CREATE INDEX IF NOT EXISTS ix_alertintel_dormancy ON alert_intel(dormancy_confidence)",
+    # `deployment_alerts` is read by window on every Command Centre build.
+    "CREATE INDEX IF NOT EXISTS ix_deployalert_deployer ON deployment_alerts(chain, deployer)",
 ]
 
 

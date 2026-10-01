@@ -36,6 +36,20 @@ SORTABLE = ("total_pnl_usd", "realised_usd", "unrealised_usd", "roi_pct",
 
 _cache: dict[str, tuple[float, dict]] = {}
 _lock = threading.Lock()
+#: One build at a time PER CHAIN. The cache lock was taken to read the
+#: entry and released before `_build`, so every request arriving during
+#: a build started its own -- and `_build` replays a ledger per wallet
+#: for two hundred wallets, about a thousand queries. Five concurrent
+#: readers of a cold cache were five thousand. Keyed rather than one
+#: global lock so a build for one chain does not block a cached read of
+#: another.
+_builds: dict[str, threading.Lock] = {}
+_builds_guard = threading.Lock()
+
+
+def _build_lock(key: str) -> threading.Lock:
+    with _builds_guard:
+        return _builds.setdefault(key, threading.Lock())
 
 
 def _candidates(chain: str | None) -> tuple[list[dict], int]:
@@ -130,9 +144,18 @@ def top_wallets(*, chain: str | None = None, period: str = "30d",
     with _lock:
         hit = _cache.get(key)
     if not hit or time.time() - hit[0] > CACHE_TTL:
-        built = _build(chain)
-        with _lock:
-            _cache[key] = (time.time(), built)
+        with _build_lock(key):
+            # SECOND LOOK, INSIDE THE LOCK. Whoever was ahead of us has
+            # finished by now, and the whole point is not to repeat the
+            # work they just did.
+            with _lock:
+                hit = _cache.get(key)
+            if not hit or time.time() - hit[0] > CACHE_TTL:
+                built = _build(chain)
+                with _lock:
+                    _cache[key] = (time.time(), built)
+            else:
+                built = hit[1]
     else:
         built = hit[1]
     rows = [r for r in built["periods"].get(period, [])

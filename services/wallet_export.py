@@ -111,13 +111,30 @@ def gather_token(chain: str, token: str, *, limit: int = MAX_ROWS) -> dict:
         "FROM wallet_observations WHERE chain=? AND token=?",
         (chain, addr)) or {}
 
-    for r in rows:
-        r["alerts_detail"] = engine.query(
-            "SELECT observed_at, alert_type, source, signal_score, labels "
-            "FROM wallet_observations WHERE chain=? AND wallet=? AND token=? "
-            "ORDER BY observed_at DESC LIMIT 10", (chain, r["wallet"], addr)) or []
-        for a in r["alerts_detail"]:
+    # ONE READ FOR THE WHOLE EXPORT, not one per wallet. MAX_ROWS is
+    # 5000, so this loop was up to five thousand round trips inside a
+    # single request -- in a module whose own comment four lines below
+    # says the windows are "fetched in bulk, one query each, never per
+    # row". The per-wallet cap of ten is applied in Python, which is
+    # where a LIMIT-per-group has to happen without a window function.
+    detail: dict = {}
+    addrs = [r["wallet"] for r in rows if r.get("wallet")]
+    if addrs:
+        marks = ",".join("?" for _ in addrs)
+        for a in (engine.query(
+                f"SELECT wallet, observed_at, alert_type, source, "
+                f"signal_score, labels FROM wallet_observations "
+                f"WHERE chain=? AND token=? AND wallet IN ({marks}) "
+                f"ORDER BY wallet, observed_at DESC",
+                (chain, addr, *addrs)) or []):
+            got = detail.setdefault(a["wallet"], [])
+            if len(got) >= 10:
+                continue
+            a = {k: v for k, v in a.items() if k != "wallet"}
             a["labels"] = engine.decode(a.get("labels")) or []
+            got.append(a)
+    for r in rows:
+        r["alerts_detail"] = detail.get(r.get("wallet")) or []
 
     return {"rows": rows,
             "meta": {"chain": chain, "token": addr,

@@ -1968,9 +1968,28 @@ def deployer_summary_stats(*, since: int | None = None) -> dict:
         f"MAX(CASE WHEN dormancy_days > 0 THEN 1 ELSE 0 END) AS dormant "
         f"FROM deployments WHERE {w} GROUP BY chain, deployer) x",
         tuple(params)) or {}
+    # WINDOWED, LIKE EVERY OTHER FIGURE IN THIS DICT. It was not, and
+    # the two numbers end up in one sentence: the Command Centre prints
+    # "N alerted - M deployers" and the Deployments page puts them in
+    # one stat row under a note reading "Counted over the window". So a
+    # quiet day read "412 alerted - 9 deployers" -- more deployers
+    # alerted on than existed in the window -- and the implied alert
+    # rate was wrong by orders of magnitude.
+    #
+    # `deployer IS NOT NULL` for the same reason the grouped query
+    # above has it: `deployment_alerts.deployer` is nullable, so every
+    # alert with an unresolved deployer collapsed into one extra
+    # phantom group and added one to the count.
+    #
+    # And it is a scan of the whole table on every /command build,
+    # which the window fixes as a side effect: `ix_deployalert_sent`
+    # covers `sent_at`.
     alerted = engine.scalar(
-        f"SELECT COUNT(*) AS n FROM (SELECT a.chain, a.deployer FROM "
-        f"deployment_alerts a GROUP BY a.chain, a.deployer) x", ()) or 0
+        "SELECT COUNT(*) AS n FROM (SELECT a.chain, a.deployer FROM "
+        "deployment_alerts a WHERE a.deployer IS NOT NULL"
+        + (" AND a.sent_at >= ?" if since else "")
+        + " GROUP BY a.chain, a.deployer) x",
+        (int(since),) if since else ()) or 0
 
     return {
         "unique_deployers": int(row.get("unique_deployers") or 0),

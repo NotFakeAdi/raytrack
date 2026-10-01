@@ -10617,6 +10617,124 @@ def test_the_telegram_commands_answer_and_reach_the_right_store():
           "chain=entry.get(\"chain\")" in
           open("audit/command.py", encoding="utf-8").read(), True)
 
+def test_the_hot_read_paths_do_not_scale_with_their_rows():
+    """Four N+1s and a cache stampede, from the performance audit.
+
+    Each is the same shape: work that is constant per REQUEST written
+    as work per ROW, in a path the browser polls.
+    """
+    import importlib
+    import inspect
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+
+    # 1. THE INDEXES THAT WERE NOT THERE. /activity and the Command
+    # Centre both ORDER BY these, so the two busiest reads in the
+    # product sorted a whole table to show twenty rows.
+    got = {x["name"] for x in e.query(
+        "SELECT name FROM sqlite_master WHERE type='index'") or []}
+    for ix in ("ix_wevents_ts", "ix_targets_started", "ix_wallets_address",
+               "ix_alertintel_dormancy", "ix_deployalert_deployer"):
+        check(f"{ix} exists", ix in got, True)
+
+    # 2. THE RADAR ASKED TWO QUESTIONS PER ROW. A 500-row scan was a
+    # thousand round trips, on a panel the browser polls.
+    from services import radar as R
+    importlib.reload(R)
+    now = int(time.time())
+    for i in range(12):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", f"PERF{i:02d}" + "z" * 37, f"P{i}", now - 600 - i,
+             now - 600, "pump", 300_000.0, 25_000.0, 1), write=True)
+
+    seen = []
+    on = {"v": False}
+    real = e.query
+
+    def wrap(sql, params=(), **k):
+        if on["v"]:
+            seen.append(" ".join(str(sql).split()))
+        return real(sql, params, **k)
+
+    e.query = wrap
+    try:
+        R.evaluate_universe(chain="solana")        # warm
+        seen.clear()
+        on["v"] = True
+        got12 = R.evaluate_universe(chain="solana")
+        on["v"] = False
+        n12 = len(seen)
+        for i in range(12, 30):
+            e.execute(
+                "INSERT INTO deployments(chain,token,symbol,detected_at,"
+                "deployed_at,source,fdv_usd,liq_usd,stage) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                ("solana", f"PERF{i:02d}" + "z" * 37, f"P{i}", now - 600 - i,
+                 now - 600, "pump", 300_000.0, 25_000.0, 1), write=True)
+        seen.clear()
+        on["v"] = True
+        got30 = R.evaluate_universe(chain="solana")
+        on["v"] = False
+        n30 = len(seen)
+    finally:
+        e.query = real
+
+    check("the scan saw the extra rows",
+          (got12["considered"], got30["considered"]), (12, 30))
+    # THE ASSERTION THAT MATTERS: more rows, same number of queries.
+    check("and asked the database no more questions for them", n30, n12)
+    src = inspect.getsource(R.evaluate_universe)
+    check("the state lookups are batched before the loop",
+          "SELECT chain, token FROM token_watches" in src, True)
+    loop = src[src.index("for r in rows:"):]
+    check("and nothing queries inside the loop",
+          ("engine.one(" in loop) or ("engine.query(" in loop), False)
+    check("nor asks the watch store per row", "U.get_watch(" in loop, False)
+
+    # 3. THE EXPORT RAN ONE QUERY PER WALLET, up to five thousand of
+    # them, in a module whose own comment says the windows are "fetched
+    # in bulk, one query each, never per row".
+    from services import wallet_export
+    src = inspect.getsource(wallet_export.token_wallets_export
+                            if hasattr(wallet_export, "token_wallets_export")
+                            else wallet_export)
+    check("the export reads every wallet's sightings at once",
+          "wallet IN ({marks})" in src or "wallet IN (" in src, True)
+    check("and no longer one wallet at a time",
+          "AND wallet=? AND token=?" in src, False)
+
+    # 4. THE CACHE LOCK WAS RELEASED BEFORE THE BUILD, so every request
+    # arriving during one started its own -- and the build replays a
+    # ledger per wallet for two hundred wallets.
+    from services import top_wallets
+    src = inspect.getsource(top_wallets)
+    check("a build is held under its own lock", "_build_lock" in src, True)
+    i = src.index("_build_lock(key)")
+    after = src[i:i + 700]
+    check("and the cache is re-read inside it before building again",
+          "_cache.get(key)" in after, True)
+
+    # 5. THE ALERTED DEPLOYER COUNT IGNORED THE WINDOW, so it sat in a
+    # windowed stat row and in one sentence beside a windowed figure --
+    # "412 alerted - 9 deployers" on a quiet day.
+    from data import deploy_store
+    src = inspect.getsource(deploy_store.deployer_summary_stats)
+    check("the alerted count is windowed like everything beside it",
+          "a.sent_at >= ?" in src, True)
+    check("and skips the null deployer that was one phantom group",
+          "a.deployer IS NOT NULL" in src, True)
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".

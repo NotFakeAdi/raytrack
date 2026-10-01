@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.286",
+        "headline": "Work that grew with the rows now happens once",
+        "fixed": [
+            "<b>The radar asked the database two questions per token.</b> "
+            "A 500-row scan was a thousand round trips, on a panel the "
+            "browser polls. Both reads happen once for the whole page "
+            "now — measured: 12 rows and 30 rows cost the same "
+            "number of queries.",
+            "<b>A token’s wallet export ran one query per wallet, up "
+            "to five thousand of them</b>, in a module whose own note "
+            "says these are fetched in bulk.",
+            "<b>Six indexes that were not there.</b> The activity feed "
+            "and the Command Centre both sort by columns nothing "
+            "indexed, so the two busiest reads in the product sorted a "
+            "whole table to show twenty rows.",
+            "<b>A cold Top Wallets cache rebuilt once per concurrent "
+            "reader.</b> The lock was released before the build, and "
+            "the build replays a ledger for two hundred wallets.",
+            "<b>The “alerted” deployer count ignored the time "
+            "window</b> while sitting in a row of windowed figures — "
+            "so a quiet day could read “412 alerted · 9 "
+            "deployers”, more alerted than existed.",
+        ],
+    },
+    {
         "version": "2026.09.25.285",
         "headline": "Commands that went silent, a flag that refused half the chains",
         "fixed": [

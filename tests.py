@@ -9266,6 +9266,25 @@ def test_the_radar_page_is_the_scanner_and_filters_are_a_modal_over_it():
           "setCond(condOf(p, tabs));" in modal, True)
     check("and editing after that says Custom", "Custom" in modal, True)
 
+    # EVERY UNIT IS SAID. "Token age (h)" named its unit and the money
+    # fields did not, so Market cap, Liquidity and Volume read as bare
+    # numbers -- and 5000 is a very different filter depending on whether
+    # it means dollars. Reported as "mc, liq, volume all taken in $. it's
+    # not mentioned."
+    #
+    # Checked against the units the SERVER declares, so a bound added to
+    # CONTROL_TABS with a unit the modal does not spell arrives here as a
+    # failure rather than as an unlabelled box.
+    units = {c.get("unit") for t in R.CONTROL_TABS for c in t["controls"]
+             if c.get("unit") and c.get("unit") != "count"}
+    check("there are units worth stating", bool(units), True)
+    for u in sorted(units):
+        check(f"the modal spells the {u} unit", f'{u}: " (' in modal, True)
+    # A COUNT IS BARE. "Buys (n)" is noise, and the only units worth the
+    # parenthesis are the ones a number is ambiguous without.
+    check("and a plain count is left unlabelled",
+          'count: " (' in modal, False)
+
 
 def test_the_radar_controls_are_a_curated_few_not_every_bound():
     """Reported after the first controls page shipped: "STOP

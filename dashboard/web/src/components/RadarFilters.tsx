@@ -127,11 +127,24 @@ export function RadarFilters({
   const set = (k: string, v: string) =>
     setCond((c) => ({ ...c, [k]: v }));
 
+  // EVERY UNIT IS SAID, in the same shape. "Token age (h)" named its
+  // unit and the money fields did not, so Market cap, Liquidity and
+  // Volume read as bare numbers -- and 5000 is a very different filter
+  // depending on whether it means dollars. Reported as: "mc, liq, volume
+  // all taken in $. it's not mentioned."
+  //
+  // From the control's own `unit`, which `services/radar.CONTROL_TABS`
+  // already carries, rather than from a list of field names here: a
+  // bound added there would otherwise arrive unlabelled.
+  const UNITS: Record<string, string> = {
+    usd: " ($)", pct: " (%)", hours: " (h)", ratio: " (×)",
+  };
+
   const row = (label: string, unit: string | undefined, body: JSX.Element) => (
     <div className="ctl-row" key={label}>
       <label>
         {label}
-        {unit === "pct" ? " %" : unit === "hours" ? " (h)" : ""}
+        {UNITS[unit ?? ""] ?? ""}
       </label>
       {body}
     </div>

@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.272",
+        "headline": "The filter boxes say what they are in",
+        "fixed": [
+            "<b>Market cap, Liquidity and Volume did not say they are in "
+            "dollars.</b> Token age said “(h)” and the money "
+            "fields said nothing, so 5000 could have meant anything. They "
+            "read <b>($)</b> now, and Dev holds reads <b>(%)</b> in the "
+            "same shape. Plain counts stay bare — “Buys "
+            "(n)” is noise.",
+        ],
+    },
+    {
         "version": "2026.09.25.271",
         "headline": "Re-scan everything, one at a time",
         "added": [

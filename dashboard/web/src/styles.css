@@ -1752,6 +1752,53 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
   background: linear-gradient(180deg, rgba(61, 123, 255, 0.3),
                               rgba(61, 123, 255, 0.14)); }
 
+/* THE FILTERS MODAL. The Radar page is the scanner and these are its
+ * knobs, so they sit over it rather than on a page of their own -- which
+ * is how four designs managed to never show the tokens being filtered
+ * beside the thing filtering them.
+ *
+ * Mounted inside `main`, which is a container (`container: page /
+ * inline-size`) and therefore a containing block for position:fixed --
+ * so the scrim covers the page area and not the top bar. That is the
+ * same limit QuickView and the palette work around by mounting higher;
+ * here it is wanted, because the chain picker and the token count stay
+ * readable behind it. */
+.modal-scrim { position: fixed; inset: 0; z-index: 60; display: flex;
+  align-items: flex-start; justify-content: center; padding: 48px 16px;
+  background: rgba(3, 7, 15, 0.72); overflow: auto; }
+.modal { background: var(--panel); border: 1px solid var(--line);
+  border-radius: 14px; width: 100%; max-width: 560px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55); }
+.modal-head { display: flex; align-items: center; gap: 8px;
+  padding: 12px 14px; border-bottom: 1px solid var(--line-soft);
+  font-size: 13px; }
+.modal-head .spacer { flex: 1 1 auto; }
+.modal-preset { display: flex; align-items: center; gap: 8px;
+  flex-wrap: wrap; padding: 12px 14px;
+  border-bottom: 1px solid var(--line-soft); }
+.modal-preset > label { font-size: 10.5px; text-transform: uppercase;
+  letter-spacing: 0.8px; color: var(--muted); font-weight: 700; }
+.modal-preset select { background: var(--bg); color: var(--text);
+  border: 1px solid var(--line); border-radius: 8px; padding: 0 10px;
+  height: 30px; font-size: 12.5px; font-family: inherit; min-width: 170px; }
+.modal-preset .inline-form input { min-width: 120px; flex: 0 1 150px;
+  height: 30px; }
+.filters-modal .tabs { margin: 12px 14px 0; }
+.modal-body { padding: 14px; }
+/* ONE COLUMN inside a 560px modal: a two-up grid here is what made the
+ * page version read as a form. */
+.modal-body .ctl-panel { display: flex; flex-direction: column; gap: 7px;
+  max-width: none; }
+.modal-body .ctl-row > label { flex: 0 0 140px; }
+.modal-foot { display: flex; align-items: center; gap: 8px;
+  padding: 12px 14px; border-top: 1px solid var(--line-soft); }
+.modal-foot .spacer { flex: 1 1 auto; }
+@media (max-width: 560px) {
+  .modal-scrim { padding: 16px 8px; }
+  .modal-body .ctl-row { flex-wrap: wrap; }
+  .modal-body .ctl-row > label { flex: 1 0 100%; }
+}
+
 /* The presets sit ON the controls panel, as one row above the tabs:
  * they are shortcuts into this filter, not a section of their own. */
 .preset-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;

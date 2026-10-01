@@ -16,6 +16,36 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.269",
+        "headline": "The Radar is a scanner, and Filters is a panel on it",
+        "changed": [
+            "<b>DEX Radar is the scanner.</b> Pick a chain, and the page "
+            "is the tokens being judged — market cap, liquidity, "
+            "age, and a tick or a cross with the one condition that "
+            "stopped it. Nothing is hidden: what failed is listed with "
+            "its reason.",
+            "<b>Filters is a panel over that list</b>, opened from the "
+            "button beside the chain, so the conditions are set next to "
+            "the tokens they are judging instead of on a page of their "
+            "own.",
+            "<b>There is ONE set of conditions.</b> Protocols, Audit, "
+            "Metrics and Socials are four views of it — switching "
+            "tabs shows a different section and changes nothing else. A "
+            "preset is a saved snapshot of all four together, picked "
+            "from one dropdown; edit anything after loading one and it "
+            "says Custom.",
+            "<b>The eleven example presets are gone.</b> They were the "
+            "same few controls at arbitrary different numbers, and two "
+            "of them were the Dev sold dropdown wearing a chip. Any you "
+            "had edited are kept; the untouched ones are cleared.",
+        ],
+        "notes": [
+            "Radar Controls is now Radar Setup: which chains are swept, "
+            "and tokens put on by hand. The conditions live on the "
+            "scanner.",
+        ],
+    },
+    {
         "version": "2026.09.25.268",
         "headline": "One filter, and presets are saved copies of it",
         "changed": [

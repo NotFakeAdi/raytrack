@@ -58,7 +58,10 @@ SEEN, OBSERVING, ESCALATED, DROPPED = "SEEN", "OBSERVING", "ESCALATED", "DROPPED
 #: correct the moment a universe carrying holders is plugged in -- and
 #: until then `run_once` reports the reason, so the gap is visible rather
 #: than silent.
-DEFAULT_PRESETS = (
+#: The examples this product used to ship. KEPT ONLY AS A MATCHER for
+#: `remove_example_presets`: an untouched row is recognised by still
+#: equalling one of these exactly. Nothing creates them any more.
+EXAMPLE_PRESETS = (
     {"name": "New coins", "min_age_sec": 0, "max_age_sec": 2 * 86400,
      "min_mc": 50_000, "max_mc": 5_000_000, "min_liquidity": 25_000},
     {"name": "Microcap", "min_age_sec": 0, "max_age_sec": 48 * 3600,
@@ -283,6 +286,23 @@ def chains() -> list[dict]:
             for c in C.ALL]
 
 
+@safe(0)
+def watching_count(chain: str | None = None) -> int:
+    """Live token watches, for the scanner's "Watching N" chip.
+
+    Counted from `token_watches` rather than from the scan's own rows:
+    the page shows a window of launches and a watch older than that
+    window is still a watch.
+    """
+    marks = ",".join("?" for _ in U.LIVE_STATES)
+    sql = f"SELECT COUNT(*) AS n FROM token_watches WHERE status IN ({marks})"
+    args = list(U.LIVE_STATES)
+    if chain:
+        sql += " AND chain=?"
+        args.append(chain)
+    return int(engine.scalar(sql, tuple(args), default=0) or 0)
+
+
 def enabled_chains() -> set:
     return {c["chain"] for c in chains() if c["enabled"]}
 
@@ -367,22 +387,66 @@ def link_watchlist(limit: int = 100) -> dict:
     return {"linked": made, "looked": len(rows)}
 
 
+#: Where the filter starts on a fresh install. ONE set of conditions,
+#: not eleven bundles to choose between.
+STARTING_FILTER = {"min_age_sec": 0, "max_age_sec": 48 * 3600,
+                   "min_mc": 50_000, "max_mc": 5_000_000,
+                   "min_liquidity": 25_000}
+
+
 def ensure_defaults() -> int:
-    """Create the example presets, once. Never overwrites an edit."""
+    """Create the radar's filter, once, and clear the shipped examples.
+
+    THE ELEVEN EXAMPLES ARE GONE AND THAT IS THE FIX. Reported with
+    three screenshots of the same panel: clicking "New coins" set market
+    cap 50k-5M, "Microcap" set a 500k ceiling, "Dev still in" set
+    liquidity 15,000 and age 12 -- "why I need a different shit for diff
+    presets."
+
+    Because they were never really presets. Nine of the eleven were the
+    same four controls at arbitrary different numbers, and two of them
+    -- "Dev is out" and "Dev still in" -- were the Dev sold dropdown
+    wearing a chip, which is the redundancy the earlier report named
+    exactly ("some of them are just yes or no"). A row of them across
+    the top makes choosing one look required, and clicking between them
+    throws away whatever you had set.
+
+    So the radar ships with ONE filter and no examples. A preset is
+    something you save after setting the controls, and until you save
+    one there are none.
+    """
     made = 0
     have = {p["name"] for p in presets(enabled_only=False,
                                        with_universal=True)}
     if UNIVERSAL_NAME not in have:
-        # No bounds: it starts as a gate that stops nothing, so adding
-        # the row cannot change what the radar already finds.
-        put_preset(name=UNIVERSAL_NAME)
+        put_preset(name=UNIVERSAL_NAME, **STARTING_FILTER)
         made += 1
-    for p in DEFAULT_PRESETS:
-        if p["name"] in have:
-            continue
-        put_preset(**p)
-        made += 1
+    made += remove_example_presets()
     return made
+
+
+@safe(0)
+def remove_example_presets() -> int:
+    """Drop the shipped examples -- but ONLY the untouched ones.
+
+    A row still carrying its shipped definition exactly is one nobody
+    has edited, so removing it loses nothing somebody chose. One that
+    differs by a single bound is now that person's preset and stays,
+    whatever it is called: this clears clutter the product put there
+    and never somebody's own work.
+    """
+    gone = 0
+    by_name = {p["name"]: p for p in presets(enabled_only=False)}
+    for shipped in EXAMPLE_PRESETS:
+        row = by_name.get(shipped["name"])
+        if not row:
+            continue
+        mine = {k: v for k, v in shipped.items() if k != "name"}
+        if filter_bounds(row) != mine:
+            continue                      # edited; it belongs to them now
+        delete_preset(int(row["id"]))
+        gone += 1
+    return gone
 
 
 def passes(preset: dict, row: dict) -> tuple[bool, str]:

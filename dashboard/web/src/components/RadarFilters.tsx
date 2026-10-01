@@ -1,0 +1,284 @@
+// The DEX Radar's filter panel: ONE configuration, four sections, in a modal.
+//
+// THE DATA MODEL IS THE WHOLE POINT, and getting it wrong is what four
+// previous designs did. Stated plainly in the report:
+//
+//   "There must be exactly ONE current Radar condition configuration...
+//    PROTOCOLS / AUDIT / METRICS / SOCIALS are sections/TABS of the SAME
+//    configuration. Changing tabs does NOT change the preset. Changing a
+//    metric does NOT switch presets... There must NEVER be separate
+//    preset state per tab/category."
+//
+// So there is one `cond` object here and the tab only decides which slice
+// of it is on screen. A preset is a saved snapshot of ALL FOUR sections
+// together -- never "a Metrics preset" -- and loading one replaces the
+// whole configuration. Touch any field afterwards and the indicator says
+// Custom, because what is on screen is no longer that saved copy.
+//
+// A MODAL, because the Radar page is the scanner and these are the knobs
+// on it. The earlier designs made the knobs a page of their own, which is
+// why the tokens being filtered were never on screen beside them.
+
+import { useEffect, useMemo, useState } from "react";
+
+export interface Control {
+  kind: "range" | "chips" | "toggle" | "tristate";
+  label: string;
+  unit?: string;
+  bound?: string;
+  min?: string | null;
+  max?: string | null;
+  why?: string;
+  options?: (string | [string, string])[];
+}
+export interface Tab {
+  key: string; label: string;
+  controls: Control[];
+  unavailable: { label: string; why: string }[];
+}
+export type Cond = Record<string, string>;
+export interface PresetRow {
+  id: number; name: string; [k: string]: unknown;
+}
+
+const isHours = (c: Control) => c.unit === "hours";
+
+/** A stored row -> the shape the controls edit. */
+export function condOf(row: Record<string, unknown> | null, tabs: Tab[]): Cond {
+  const out: Cond = {};
+  if (!row) return out;
+  for (const t of tabs)
+    for (const c of t.controls)
+      for (const k of [c.bound, c.min, c.max])
+        if (k) {
+          const raw = row[k];
+          if (raw !== null && raw !== undefined)
+            out[k] = String(isHours(c) && k !== c.bound
+              ? Number(raw) / 3600 : raw);
+        }
+  return out;
+}
+
+/** What the controls send back: every control on EVERY tab, because a
+ *  save is a save of the whole configuration. A box somebody emptied has
+ *  to become "no bound" rather than silently keeping the old value. */
+export function bodyOf(cond: Cond, tabs: Tab[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const t of tabs)
+    for (const c of t.controls)
+      for (const k of [c.bound, c.min, c.max]) {
+        if (!k) continue;
+        const v = (cond[k] ?? "").trim();
+        if (v === "") { out[k] = null; continue; }
+        if (c.kind === "chips") out[k] = v;
+        else if (c.kind === "tristate") out[k] = Number(v);
+        else if (c.kind === "toggle") out[k] = v === "1" ? 1 : null;
+        else {
+          const n = Number(v);
+          if (Number.isFinite(n)) out[k] = isHours(c) ? n * 3600 : n;
+        }
+      }
+  return out;
+}
+
+const same = (a: Cond, b: Cond) => {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const k of keys) if ((a[k] ?? "") !== (b[k] ?? "")) return false;
+  return true;
+};
+
+export function RadarFilters({
+  tabs, presets, initial, open, onClose, onApply, onSavePreset, busy,
+}: {
+  tabs: Tab[];
+  presets: PresetRow[];
+  initial: Cond;
+  open: boolean;
+  onClose: () => void;
+  onApply: (c: Cond) => void;
+  onSavePreset: (name: string, c: Cond) => void;
+  busy?: boolean;
+}) {
+  const [tab, setTab] = useState(tabs[0]?.key ?? "metrics");
+  // ONE configuration. Not one per tab, not one per preset.
+  const [cond, setCond] = useState<Cond>(initial);
+  const [from, setFrom] = useState<string | null>(null);
+  const [name, setName] = useState("");
+
+  useEffect(() => { if (open) { setCond(initial); setFrom(null); } },
+            // eslint-disable-next-line react-hooks/exhaustive-deps
+            [open]);
+  useEffect(() => { if (!tabs.find((t) => t.key === tab) && tabs[0])
+                      setTab(tabs[0].key); },
+            // eslint-disable-next-line react-hooks/exhaustive-deps
+            [tabs.length]);
+
+  // CUSTOM the moment it stops matching the snapshot it came from.
+  const dirty = useMemo(() => {
+    if (!from) return false;
+    const p = presets.find((x) => x.name === from);
+    return !p || !same(cond, condOf(p, tabs));
+  }, [cond, from, presets, tabs]);
+
+  const count = Object.values(cond).filter((v) => v !== "").length;
+  const active = tabs.find((t) => t.key === tab) ?? tabs[0];
+  if (!open || !active) return null;
+
+  const set = (k: string, v: string) =>
+    setCond((c) => ({ ...c, [k]: v }));
+
+  const row = (label: string, unit: string | undefined, body: JSX.Element) => (
+    <div className="ctl-row" key={label}>
+      <label>
+        {label}
+        {unit === "pct" ? " %" : unit === "hours" ? " (h)" : ""}
+      </label>
+      {body}
+    </div>
+  );
+
+  const render = (c: Control) => {
+    if (c.kind === "range")
+      return row(c.label, c.unit, (
+        <span className="ctl-range">
+          <input className="radar-in" inputMode="decimal" placeholder="Min"
+                 aria-label={`${c.label} min`}
+                 value={c.min ? cond[c.min] ?? "" : ""}
+                 onChange={(e) => c.min && set(c.min, e.target.value)} />
+          <input className="radar-in" inputMode="decimal" placeholder="Max"
+                 aria-label={`${c.label} max`} disabled={!c.max}
+                 value={c.max ? cond[c.max] ?? "" : ""}
+                 onChange={(e) => c.max && set(c.max, e.target.value)} />
+        </span>
+      ));
+    if (c.kind === "chips")
+      return row(c.label, c.unit, (
+        <span className="ctl-chips">
+          {(c.options ?? []).map((o) => {
+            const v = String(o);
+            const on = c.bound ? cond[c.bound] === v : false;
+            return (
+              <button key={v} type="button"
+                      className={`chip${on ? " on" : ""}`}
+                      onClick={() => c.bound && set(c.bound, on ? "" : v)}>
+                {v.replace("_", " ")}
+              </button>
+            );
+          })}
+        </span>
+      ));
+    if (c.kind === "toggle")
+      return row(c.label, undefined, (
+        <span title={c.why}>
+          <input type="checkbox" aria-label={c.label}
+                 checked={c.bound ? cond[c.bound] === "1" : false}
+                 onChange={(e) =>
+                   c.bound && set(c.bound, e.target.checked ? "1" : "")} />
+        </span>
+      ));
+    return row(c.label, c.unit, (
+      <select className="radar-in" aria-label={c.label}
+              value={c.bound ? cond[c.bound] ?? "" : ""}
+              onChange={(e) => c.bound && set(c.bound, e.target.value)}>
+        {(c.options ?? []).map((o) => {
+          const [v, label] = Array.isArray(o) ? o : [String(o), String(o)];
+          return <option key={v} value={v}>{label}</option>;
+        })}
+      </select>
+    ));
+  };
+
+  return (
+    <div className="modal-scrim" role="presentation"
+         onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal filters-modal" role="dialog" aria-modal="true"
+           aria-label="Radar filters">
+        <div className="modal-head">
+          <b>Filters</b>
+          <span className="spacer" />
+          <button type="button" className="ghost tiny" aria-label="Close"
+                  onClick={onClose}>✕</button>
+        </div>
+
+        {/* A PRESET IS A SAVED SNAPSHOT OF THE WHOLE CONFIGURATION, so it
+            is one dropdown above the tabs -- not a chip row per section,
+            which is what made it look like each tab had its own. */}
+        <div className="modal-preset">
+          <label htmlFor="radar-preset">Preset</label>
+          <select id="radar-preset"
+                  value={dirty ? "" : (from ?? "")}
+                  onChange={(e) => {
+                    const p = presets.find((x) => x.name === e.target.value);
+                    if (!p) { setFrom(null); return; }
+                    setCond(condOf(p, tabs));   // the WHOLE configuration
+                    setFrom(p.name);
+                  }}>
+            <option value="">{dirty || !from ? "Custom" : "Custom"}</option>
+            {presets.map((p) => (
+              <option key={p.id} value={p.name}>{p.name}</option>
+            ))}
+          </select>
+          {from && dirty && (
+            <span className="muted small" title="Edited since it was loaded">
+              {from} *
+            </span>
+          )}
+          <span className="inline-form">
+            <input value={name} placeholder="save as…"
+                   aria-label="preset name"
+                   onChange={(e) => setName(e.target.value)} />
+            <button type="button" disabled={!name.trim() || busy}
+                    onClick={() => { onSavePreset(name.trim(), cond);
+                                     setName(""); }}>
+              Save preset
+            </button>
+          </span>
+        </div>
+
+        {/* THE TAB ONLY CHANGES WHICH SECTION IS VISIBLE. It does not
+            change the preset and it does not change the configuration. */}
+        <div className="tabs" role="tablist" aria-label="Filter sections">
+          {tabs.map((t) => (
+            <button key={t.key} type="button" role="tab"
+                    aria-selected={t.key === active.key}
+                    className={t.key === active.key ? "active" : ""}
+                    onClick={() => setTab(t.key)}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="modal-body">
+          <div className="ctl-panel">
+            {active.controls.map(render)}
+          </div>
+          {active.unavailable.length > 0 && (
+            <div className="ctl-gap">
+              <span className="muted small">Not collected yet:</span>
+              <ul>
+                {active.unavailable.map((u) => (
+                  <li key={u.label}><b>{u.label}</b> — {u.why}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+
+        <div className="modal-foot">
+          <span className="muted small">
+            {count ? `${count} condition${count === 1 ? "" : "s"}` : "no conditions"}
+            {from && !dirty ? ` · ${from}` : from ? " · Custom" : ""}
+          </span>
+          <span className="spacer" />
+          <button type="button" className="ghost tiny" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" disabled={busy}
+                  onClick={() => onApply(cond)}>
+            {busy ? "applying…" : "Apply"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

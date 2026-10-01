@@ -22,6 +22,10 @@
 // in the browser would drift from the one that actually opens watches.
 
 import { useState } from "react";
+import { api } from "../lib/api";
+import {
+  RadarFilters, condOf, bodyOf, type Cond, type Tab,
+} from "../components/RadarFilters";
 import { useUrlState } from "../lib/urlstate";
 import { useLive } from "../lib/refresh";
 import {
@@ -44,8 +48,10 @@ interface Row {
   state: string | null;
 }
 
+// A preset row carries every bound column too, which is what makes it a
+// saved snapshot of the whole configuration rather than a label.
 interface Preset { id: number; name: string; chain: string | null;
-                   enabled: number }
+                   enabled: number; [k: string]: unknown }
 interface ChainRow { chain: string; name: string; enabled: boolean }
 
 interface Scan {
@@ -60,6 +66,9 @@ interface Scan {
   presets: Preset[];
   chains: ChainRow[];
   bounds: Record<string, number | string>;
+  tabs: Tab[];
+  active: { id: number } | null;
+  watching: number;
 }
 
 function hours(sec: number | null): string {
@@ -85,25 +94,33 @@ function State({ row }: { row: Row }) {
 
 export default function Radar() {
   const [chain, setChain] = useUrlState<string>("chain", "");
-  const [preset, setPreset] = useUrlState<string>("preset", "");
-  const [showRejected, setShowRejected] = useState(false);
+  const [showRejected, setShowRejected] = useState(true);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   const q = new URLSearchParams({ limit: "200" });
   if (chain) q.set("chain", chain);
-  // "" means every enabled filter. "raw" is the unjudged feed, which
-  // is a real question and a terrible default for a panel headed
-  // QUALIFYING TOKENS.
-  if (preset === "raw") q.set("unfiltered", "1");
-  else if (preset) q.set("preset_id", preset);
   const live = useLive<Scan>(`/product/radar/scan?${q}`, { interval: 90 });
 
   const d = live.data;
   const rows = (d?.rows ?? []).filter((r) => showRejected || r.passed);
   const chains = d?.chains ?? [];
-  const presets = (d?.presets ?? []).filter((p) => p.enabled);
-  // The top reasons tokens failed. §3E in aggregate: if one bound is
-  // rejecting everything, that is a misconfigured filter and not a quiet
-  // market, and the difference has to be visible without reading 200 rows.
+  const tabs: Tab[] = d?.tabs ?? [];
+  const presets = d?.presets ?? [];
+  const bounds = d?.bounds ?? {};
+  const setCount = Object.keys(bounds).length;
+
+  // The filter as the controls edit it, from the bounds the scan just
+  // reported -- so the modal opens showing what produced the list behind
+  // it rather than a second copy that could disagree with it.
+  const current: Cond = condOf(bounds as Record<string, unknown>, tabs);
+
+  const save = async (patch: Record<string, unknown>) => {
+    setBusy(true);
+    try { await api.post("/product/radar/preset", patch); live.reload(); }
+    finally { setBusy(false); }
+  };
+
   const why = Object.entries(d?.why ?? {})
     .sort((a, b) => b[1] - a[1]).slice(0, 4);
 
@@ -114,53 +131,47 @@ export default function Radar() {
         <Freshly state={live.state} updatedAt={live.updatedAt}
                  error={live.error} />
       </div>
-      {/* The counts, as a line. They were three cards above the fold on a
-          page about tokens; a count is context, not the subject. */}
-      <p className="muted">
-        {d
-          ? <>Judged <b>{num(d.considered)}</b> launches against{" "}
-              <b>{d.unfiltered ? "nothing"
-                : d.filters?.length
-                  ? `${d.filters.length} filter${
-                      d.filters.length === 1 ? "" : "s"}`
-                  : "one filter"}</b> ·{" "}
-              <b>{num(d.qualified)}</b> qualified ·{" "}
-              {num(d.rejected)} did not. Reads what RayTrack already
-              collected — no provider calls.</>
-          : <>Reads the launches RayTrack already collected — no provider
-              calls.</>}
-      </p>
 
+      {/* CHAIN -> FILTERS -> THE TOKENS. The chain picks the universe,
+          the button opens the knobs, and the list under it is the
+          subject of the page. */}
       <div className="scan-bar">
         <label className="scan-field">
           <span>Chain</span>
           <select value={chain} onChange={(e) => setChain(e.target.value)}>
             <option value="">every chain</option>
             {chains.map((c) => (
-              <option key={c.chain} value={c.chain}
-                      disabled={!c.enabled}>
+              <option key={c.chain} value={c.chain} disabled={!c.enabled}>
                 {c.chain}{c.enabled ? "" : " (sweep off)"}
               </option>
             ))}
           </select>
         </label>
-        <label className="scan-field">
-          <span>Conditions</span>
-          <select value={preset} onChange={(e) => setPreset(e.target.value)}>
-            <option value="">every filter I have on</option>
-            {presets.map((p) => (
-              <option key={p.id} value={String(p.id)}>{p.name}</option>
-            ))}
-            <option value="raw">— the raw feed, unjudged —</option>
-          </select>
-        </label>
+        <button type="button" onClick={() => setOpen(true)}>
+          ⚙ Filters{setCount ? ` · ${setCount}` : ""}
+        </button>
         <label className="scan-toggle">
           <input type="checkbox" checked={showRejected}
                  onChange={(e) => setShowRejected(e.target.checked)} />
           <span>show what failed</span>
         </label>
-        <a className="ghost tiny" href="/admin/radar/settings">Edit filters</a>
+        <span className="spacer" />
+        <Badge tone={d?.watching ? "ok" : undefined}>
+          Watching {num(d?.watching ?? 0)}
+        </Badge>
       </div>
+
+      <p className="muted">
+        {d
+          ? <>Judged <b>{num(d.considered)}</b> launches against{" "}
+              <b>{setCount ? `${setCount} condition${setCount === 1 ? "" : "s"}`
+                : "nothing"}</b> ·{" "}
+              <b>{num(d.qualified)}</b> qualified ·{" "}
+              {num(d.rejected)} did not. Reads what RayTrack already
+              collected — no provider calls.</>
+          : <>Reads the launches RayTrack already collected — no provider
+              calls.</>}
+      </p>
 
       {why.length > 0 && showRejected && (
         <div className="gap-note">
@@ -171,35 +182,43 @@ export default function Radar() {
         </div>
       )}
 
+      <RadarFilters
+        open={open} tabs={tabs} presets={presets} initial={current}
+        busy={busy}
+        onClose={() => setOpen(false)}
+        onApply={async (c) => {
+          const id = d?.active?.id;
+          if (id) await save({ id, ...bodyOf(c, tabs) });
+          setOpen(false);
+        }}
+        onSavePreset={(name, c) => save({ name, ...bodyOf(c, tabs) })} />
+
       <Panel
-        title={showRejected ? "TOKEN UNIVERSE" : "QUALIFYING TOKENS"}
-        note="A token qualifies when it meets every condition you set. Qualified is not the same as watched — escalation still needs a reason, and the Status column says which have one."
+        title="TOKENS"
+        note="Every launch in the window with the verdict your filter gave it. Qualified is not the same as watched — escalation still needs a reason, and the Status column says which have one."
       >
-        <Body live={live}
-              empty={preset
-                ? "Nothing in this window met those conditions. Tick “show what failed” to see what was considered."
-                : "No launches in the window."}>
+        <Body live={live} empty="No launches in the window.">
           {() => rows.length === 0 ? (
             <p className="empty">
               {d && d.considered > 0
-                ? <>None of the {num(d.considered)} launches judged met these
+                ? <>None of the {num(d.considered)} launches judged met your
                     conditions. Tick <b>show what failed</b> to see which
-                    bound stopped them.</>
+                    one stopped them.</>
                 : "No launches in the window."}
             </p>
           ) : (
             <Table
-              head={["Token", "Age", "Market cap", "Liquidity", "Holders",
-                     "Dev", "Source", "Status", "Verdict"]}
+              head={["Token", "Market cap", "Liquidity", "Age", "Holders",
+                     "Dev", "Status", ""]}
               rows={rows.map((r) => [
                 <>
                   <TokenLink chain={r.chain} token={r.token}
                              symbol={r.symbol} />{" "}
                   <Chain chain={r.chain} />
                 </>,
-                hours(r.age_sec),
                 usd(r.mc),
                 usd(r.liquidity),
+                hours(r.age_sec),
                 r.holders == null
                   ? <span className="muted" title="not audited yet">—</span>
                   : num(r.holders),
@@ -208,21 +227,14 @@ export default function Radar() {
                   : r.dev_sold
                     ? <Badge tone="bad">sold</Badge>
                     : <Badge tone="ok">holding</Badge>,
-                r.dex ?? <span className="muted">—</span>,
                 <State row={r} />,
+                // THE VERDICT, as a tick or a cross with the ONE thing
+                // that stopped it. A list of everything a token is not
+                // is not an explanation.
                 r.passed
-                  ? <span className="ok small">
-                      {/* WHICH filter, named. "meets every condition"
-                          against no conditions read as an endorsement
-                          of a minute-old pool holding $900. */}
-                      ✓ {r.matched?.length
-                        ? r.matched.slice(0, 2).join(", ")
-                          + (r.matched.length > 2
-                            ? ` +${r.matched.length - 2}` : "")
-                        : "no conditions set"}
-                    </span>
+                  ? <span className="ok" title="meets your conditions">✓</span>
                   : <span className="muted small" title={r.why}>
-                      ✕ {r.why}
+                      ✕ {r.why.split(";")[0]}
                     </span>,
               ])}
             />

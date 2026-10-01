@@ -8710,19 +8710,23 @@ def test_radar_is_a_funnel_and_cannot_spray():
     importlib.reload(R)
     now = int(_t.time())
 
-    # THE PROPERTY, NOT A COUNT -- and the comment that used to be here
-    # said exactly that while still pinning one. It read 3, then
-    # `len(DEFAULT_PRESETS)`, and the reserved `__everything__` row broke
-    # it again: `ensure_defaults` creates everything MISSING, which is
-    # the presets plus that. Counted against the table itself, adding
-    # either kind of default never fails this again.
+    # THE RADAR SHIPS ONE FILTER AND NO EXAMPLES. It used to create
+    # eleven, and a row of them across the controls made picking one
+    # look required while clicking between them threw away whatever was
+    # set: "why I need a different shit for diff presets."
     made = R.ensure_defaults()
-    check("the defaults are created once",
-          made, len(R.presets(enabled_only=False, with_universal=True)))
-    check("and that is every named preset plus the universal row",
-          made, len(R.DEFAULT_PRESETS) + 1)
+    check("a fresh radar creates its filter and nothing else", made, 1)
+    check("and ships no example presets at all",
+          R.presets(enabled_only=False), [])
+    check("the filter starts with conditions, so it filters",
+          bool(R.filter_bounds(R.active_filter())), True)
     check("and never re-created over an edit", R.ensure_defaults(), 0)
 
+    # The funnel below is about what a preset DOES, so this one is made
+    # here rather than relied on from a shipped list that no longer
+    # exists.
+    R.put_preset(name="Microcap", min_age_sec=0, max_age_sec=48 * 3600,
+                 max_mc=500_000, min_liquidity=30_000)
     p_ = [x for x in R.presets() if x["name"] == "Microcap"][0]
     rows = [
         {"chain": "solana", "token": "Good" + "1" * 40, "symbol": "GOOD",
@@ -8866,6 +8870,7 @@ def test_the_radar_can_be_edited_and_a_typed_ca_is_not_a_discovery():
     check("and the others still do", "solana" in seen, True)
 
     # ---- presets are editable BY ID, including the name ----------------
+    R.put_preset(name="Microcap", max_mc=500_000, min_liquidity=30_000)
     micro = [p for p in R.presets() if p["name"] == "Microcap"][0]
     R.update_preset(micro["id"], name="Microcap SOL", chain="solana",
                     min_liquidity=99_000)
@@ -8917,6 +8922,9 @@ def test_the_radar_can_be_edited_and_a_typed_ca_is_not_a_discovery():
            if r["token"].startswith("So")], [])
 
     # ---- deleting a preset takes only what it alone found -------------
+    # Made here: nothing ships presets any more, and this is about what
+    # DELETING one does rather than about which ones exist.
+    R.put_preset(name="Momentum", min_mc=500_000, min_liquidity=50_000)
     mom = [p for p in R.presets() if p["name"] == "Momentum"][0]
     e.execute("INSERT INTO radar_candidates(preset_id,chain,token,seen_at,"
               "state,source,updated_at) VALUES(?,?,?,?,?,?,?)",
@@ -9005,6 +9013,7 @@ def test_the_radar_has_one_filter_and_a_preset_is_a_saved_copy():
 
     # A PRESET IS A COPY OF THOSE CONDITIONS, which is the only thing
     # that makes "pick one to load it" meaningful.
+    R.put_preset(name="Microcap", max_mc=500_000, min_liquidity=30_000)
     micro = next(p for p in R.presets(enabled_only=False)
                  if p["name"] == "Microcap")
     copied = R.filter_bounds(micro)
@@ -9013,16 +9022,141 @@ def test_the_radar_has_one_filter_and_a_preset_is_a_saved_copy():
     check("so loading it is just reading its bounds",
           copied["max_mc"], 500_000)
 
-    page = open("dashboard/web/src/pages/RadarSettings.tsx",
-                encoding="utf-8").read()
-    # ONE PANEL, ONE WORKING SET. Two <Conditions> was the gate design.
+    # THE CONTROLS MOVED ONTO THE SCANNER, behind Filters, beside the
+    # tokens they judge -- so these read the modal now, not the setup
+    # page, which no longer configures anything.
+    modal = open("dashboard/web/src/components/RadarFilters.tsx",
+                 encoding="utf-8").read()
+    setup = open("dashboard/web/src/pages/RadarSettings.tsx",
+                 encoding="utf-8").read()
     check("the page renders one set of controls",
-          page.count("<Conditions tabs={tabs}"), 1)
+          modal.count("useState<Cond>"), 1)
     check("and no longer has a second place to configure",
-          "APPLIES TO EVERYTHING" in page, False)
-    check("a preset chip loads the filter rather than switching it",
-          "Load ${p.name}" in page or "setCond(condOf(p, tabs))" in page,
-          True)
+          "APPLIES TO EVERYTHING" in modal or "APPLIES TO EVERYTHING" in setup,
+          False)
+    check("a preset loads the whole configuration",
+          "setCond(condOf(p, tabs));" in modal, True)
+    check("and the setup page configures nothing",
+          "ctl-row" in setup, False)
+
+
+def test_the_radar_page_is_the_scanner_and_filters_are_a_modal_over_it():
+    """Reported after four designs, in four messages, and they agree.
+
+    "The Radar page is the token scanner; Filters is a compact
+    modal/panel controlling that scanner; presets are merely saved
+    filter configurations. The selected chain determines the token
+    universe, and the main page must visibly show the tokens being
+    evaluated and filtered."
+
+    And the data model, which is what the previous four got wrong:
+    "There must be exactly ONE current Radar condition configuration...
+    PROTOCOLS / AUDIT / METRICS / SOCIALS are sections/TABS of the SAME
+    configuration. Changing tabs does NOT change the preset... There
+    must NEVER be separate preset state per tab/category."
+
+    A preset is a saved snapshot of ALL FOUR sections together -- never
+    a Metrics preset -- and editing anything after loading one makes the
+    indicator say Custom.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+    R.ensure_defaults()
+
+    # A PRESET SPANS EVERY SECTION. If it could only carry one tab's
+    # worth, "saved snapshot of the entire configuration" would be a
+    # claim the store cannot support.
+    R.put_preset(name="Microcap Momentum", max_mc=500_000,       # metrics
+                 min_liquidity=20_000,
+                 dev_sold=1, hide_risky=1,                        # audit
+                 dex="pump")                                      # protocols
+    saved = next(p for p in R.presets(enabled_only=False)
+                 if p["name"] == "Microcap Momentum")
+    kept = R.filter_bounds(saved)
+    tabs_of = {}
+    for t in R.CONTROL_TABS:
+        for c in t["controls"]:
+            for k in (c.get("bound"), c.get("min"), c.get("max")):
+                if k:
+                    tabs_of[k] = t["key"]
+    sections = {tabs_of[k] for k in kept if k in tabs_of}
+    check("one preset carries more than one section at once",
+          len(sections) >= 3, True)
+    check("including the metrics", "metrics" in sections, True)
+    check("the audit settings", "audit" in sections, True)
+    check("and the protocol choice", "protocols" in sections, True)
+
+    # THE CHAIN PICKS THE UNIVERSE, and the page shows what was judged.
+    now = int(time.time())
+    for sym, mc, liq, ch in (("TICO", 22_000.0, 8_800.0, "solana"),
+                             ("USA", 89_000.0, 25_000.0, "solana"),
+                             ("ETHY", 50_000.0, 30_000.0, "ethereum")):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (ch, sym + "z" * 38, sym, now - 600, now - 600, "pump",
+             mc, liq, 1), write=True)
+    R.update_preset(int(R.active_filter()["id"]), min_liquidity=20_000,
+                    max_mc=None, min_mc=None, min_age_sec=None,
+                    max_age_sec=None)
+    bounds = R.filter_bounds(R.active_filter())
+
+    every = R.evaluate_universe(bounds)
+    one = R.evaluate_universe(bounds, chain="solana")
+    check("every chain is judged when none is picked",
+          every["considered"], 3)
+    check("and picking one narrows the universe", one["considered"], 2)
+
+    # THE TOKENS ARE THE PAGE. Every launch comes back with a verdict --
+    # the ones that failed included, each with the one thing that
+    # stopped it, because a scanner that hides what it rejected cannot
+    # be checked.
+    by = {r["symbol"]: r for r in one["rows"]}
+    check("a token that clears the filter is marked so",
+          by["USA"]["passed"], True)
+    check("one that does not is still listed", "TICO" in by, True)
+    check("with the single reason it failed",
+          by["TICO"]["why"], "thin liquidity")
+
+    # THE MODAL, AND ITS DATA MODEL.
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    modal = open("dashboard/web/src/components/RadarFilters.tsx",
+                 encoding="utf-8").read()
+    check("the scanner opens the filters over itself",
+          "<RadarFilters" in page, True)
+    check("and the filters are a modal, not a page",
+          "modal-scrim" in modal and 'role="dialog"' in modal, True)
+    check("the chain picker is on the scanner",
+          'useUrlState<string>("chain"' in page, True)
+    check("and so is the watching count", '"watching"' in modal
+          or "d?.watching" in page, True)
+
+    # ONE CONFIGURATION. Two `useState<Cond>` would be two, and a `cond`
+    # keyed by tab would be four.
+    check("the modal holds exactly one configuration",
+          modal.count("useState<Cond>"), 1)
+    # The tab only picks which slice is visible: it must not write to
+    # the configuration or to the preset.
+    tabline = [l for l in modal.splitlines() if "setTab(t.key)" in l]
+    check("switching tabs only changes what is shown", len(tabline), 1)
+    check("and does not touch the configuration",
+          any("setCond" in l or "setFrom" in l for l in tabline), False)
+    check("loading a preset replaces the whole configuration",
+          "setCond(condOf(p, tabs));" in modal, True)
+    check("and editing after that says Custom", "Custom" in modal, True)
 
 
 def test_the_radar_controls_are_a_curated_few_not_every_bound():
@@ -9098,15 +9232,16 @@ def test_the_radar_controls_are_a_curated_few_not_every_bound():
         check(f"{wanted} is accounted for rather than ignored",
               wanted in named, True)
 
-    # THE PAGE RENDERS THE SERVER'S LIST, never its own copy.
-    page = open("dashboard/web/src/pages/RadarSettings.tsx",
-                encoding="utf-8").read()
+    # THE SCANNER RENDERS THE SERVER'S LIST, never its own copy.
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    modal = open("dashboard/web/src/components/RadarFilters.tsx",
+                 encoding="utf-8").read()
     check("the page reads the tabs from the server",
-          "live.data?.tabs" in page, True)
+          "d?.tabs" in page, True)
     check("and no longer draws a card per preset",
-          "preset-card" in page, False)
-    check("presets are chips that load their conditions",
-          "preset-row" in page and "setCond(condOf(p, tabs))" in page, True)
+          "preset-card" in modal, False)
+    check("a preset is one dropdown over the whole configuration",
+          'id="radar-preset"' in modal, True)
 
 
 def test_a_preset_bounds_only_what_the_universe_can_answer():
@@ -9214,11 +9349,10 @@ def test_a_preset_bounds_only_what_the_universe_can_answer():
           (ok, "not on record" in why), (False, True))
 
     # ---- the presets themselves ---------------------------------------
-    check("there are more than the original three",
-          len(have) >= 9, True)
-    for name in ("Dev still in", "Dev is out", "Survivors",
-                 "Deep for its size", "Has a crowd", "Very early"):
-        check(f"{name} exists", name in have, True)
+    # THE EXAMPLES ARE NO LONGER SHIPPED, so this is about the tuple
+    # itself: it survives as the matcher that recognises an untouched
+    # row, and a bound in it the universe cannot answer would make that
+    # matcher refer to a filter nobody could have run.
     # EVERY default must bound only fields the universe can answer, or it
     # is a screen that looks like it works and never matches.
     #
@@ -9233,7 +9367,7 @@ def test_a_preset_bounds_only_what_the_universe_can_answer():
             "dev_sold": True, "dev_pct": 1.0, "tx": 50, "buys": 30,
             "sells": 20, "buy_ratio": 1.5, "unique_buyers": 25,
             "tracked_buyers": 2, "chain": "solana", "dex": "raydium"}
-    for p in R.DEFAULT_PRESETS:
+    for p in R.EXAMPLE_PRESETS:
         unanswerable = []
         for k, v in p.items():
             if k == "name":
@@ -9998,20 +10132,21 @@ def test_the_radar_panel_judges_against_the_presets_by_default():
     # The same call the bot makes at boot (`app.py`), so the test is
     # judging the state production is actually in.
     R.ensure_defaults()
-    on = R.presets(enabled_only=True)
-    check("the radar ships with presets switched on", bool(on), True)
+    # THE RADAR'S ONE FILTER. This used to be the OR of eleven shipped
+    # presets, and both the presets and the OR are gone -- but the
+    # subject of this test is not either of those. It is that a panel
+    # headed QUALIFYING TOKENS must not be showing the raw feed.
+    check("the radar has a filter out of the box",
+          bool(R.filter_bounds(R.active_filter())), True)
+    R.update_preset(int(R.active_filter()["id"]), max_mc=500_000,
+                    min_liquidity=25_000)
 
-    got = R.evaluate_universe({}, against=on)
+    got = R.evaluate_universe(R.filter_bounds(R.active_filter()))
     by = {r["symbol"]: r for r in got["rows"]}
-    check("a token no preset wants does not qualify",
+    check("a token outside the filter does not qualify",
           by["HUGE"]["passed"], False)
     check("and it is counted as rejected", got["rejected"], 1)
-    check("a token a preset wants qualifies", by["TIGHT"]["passed"], True)
-    # ANY, not ALL. Nine presets and a token has to match one.
-    check("and the row names the preset that took it",
-          bool(by["TIGHT"]["matched"]), True)
-    check("which is a preset that is actually switched on",
-          set(by["TIGHT"]["matched"]) <= {p["name"] for p in on}, True)
+    check("a token inside it qualifies", by["TIGHT"]["passed"], True)
 
     # ONE FACT PER TOKEN PER REASON. Nine presets refusing one pool for
     # thin liquidity is one thing wrong with the pool, not nine, and the
@@ -10038,8 +10173,11 @@ def test_the_radar_panel_judges_against_the_presets_by_default():
         out = PA.radar_scan(authorization="Bearer radarpresettok")
         check("the panel applies the radar's filter with nothing selected",
               out["qualified"], 1)
+        # CONTAINS, not equals: the filter also carries what it ships
+        # with, and pinning the exact set makes this fail every time the
+        # starting conditions are tuned.
         check("and says which conditions it applied",
-              sorted(out["bounds"]), ["max_mc", "min_liquidity"])
+              {"max_mc", "min_liquidity"} <= set(out["bounds"]), True)
         check("and does not claim to be unfiltered",
               out["unfiltered"], False)
         # Asked for explicitly, the raw feed is still there -- the point
@@ -46402,7 +46540,7 @@ def test_the_radar_is_in_the_sidebar_and_exactly_one_row_lights():
     check("Monitor leads with the watchlist",
           groups["Monitor"][0], "Live Tokens")
     check("and the radar has a group of its own",
-          groups["Radar"], ["DEX Radar", "Radar Controls"])
+          groups["Radar"], ["DEX Radar", "Radar Setup"])
     check("the AI section no longer takes the rows",
           "Autonomous" in groups, False)
     check("and the AI pages are out of the sidebar entirely",
@@ -46413,8 +46551,8 @@ def test_the_radar_is_in_the_sidebar_and_exactly_one_row_lights():
           sorted(p["path"] for p in R.pages()
                  if p["path"] in ("autonomous", "learning")),
           ["autonomous", "learning"])
-    check("and the controls page lights its own row",
-          lit["/admin/radar/settings"], ["Radar Controls"])
+    check("and the setup page lights its own row",
+          lit["/admin/radar/settings"], ["Radar Setup"])
 
 
 # ---------------------------------------------------------------------------

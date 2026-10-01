@@ -238,6 +238,7 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
     return {"ok": True, "chain": chain, "bounds": bounds,
             "groups": R.FILTER_GROUPS, "tabs": R.CONTROL_TABS,
             "active": R.active_filter(), "chains": R.chains(),
+            "watching": R.watching_count(chain),
             "presets": R.presets(enabled_only=False), **got}
 
 

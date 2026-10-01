@@ -64,6 +64,10 @@ interface Scan {
   filters: string[];
   unfiltered: boolean;
   unfireable: string[];
+  // The bound KEYS no row in this universe can answer, so the page can
+  // offer to set them aside rather than only warn about them.
+  unanswerable: string[];
+  skipped_unanswerable: boolean;
   bands: { label: string; n: number; passed: number;
             lo: number | null; hi: number | null }[];
   floor_mc: number;
@@ -109,11 +113,16 @@ export default function Radar() {
   // In the URL, so a band someone is looking at survives a refresh and
   // can be sent to somebody else.
   const [band, setBand] = useUrlState<string>("band", "");
+  // Set aside the conditions this universe cannot answer. In the URL
+  // like the band, so the view somebody is looking at survives a
+  // refresh and can be sent to someone else.
+  const [skipDead, setSkipDead] = useUrlState<string>("ignore_blind", "");
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const q = new URLSearchParams({ limit: "200" });
   if (chain) q.set("chain", chain);
+  if (skipDead) q.set("skip_unanswerable", "1");
   const live = useLive<Scan>(`/product/radar/scan?${q}`, { interval: 90 });
 
   const d = live.data;
@@ -282,8 +291,39 @@ export default function Radar() {
           {d!.unfireable.join(" · ")}. The launch feed carries market cap,
           liquidity, volume and age for every pool; holders and trade
           counts only exist for tokens RayTrack has already scanned or
-          seen a tracked wallet buy. Clear that condition, or leave it for
-          a filter run over scanned tokens.
+          seen a tracked wallet buy.
+          {/* AND A WAY OUT. One condition the feed cannot answer
+              rejects every row -- correctly, since unknown is not zero
+              -- so the board reads "judged 200, 0 qualified" and looks
+              broken rather than misconfigured. Setting them aside is
+              offered, never done quietly: dropping a condition
+              somebody set, without saying so, makes a filter
+              impossible to trust. */}
+          {(d?.unanswerable?.length ?? 0) > 0 && (
+            <div className="gap-act">
+              {skipDead ? (
+                <>
+                  <b>Ignoring {d!.unanswerable.join(", ")}</b> for this
+                  view — everything else still applies.{" "}
+                  <button type="button" className="ghost tiny"
+                          onClick={() => setSkipDead("")}>
+                    apply them again
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button type="button" className="ghost tiny"
+                          onClick={() => setSkipDead("1")}>
+                    judge without {d!.unanswerable.join(", ")}
+                  </button>{" "}
+                  <span className="muted small">
+                    — leaves the rest of your filter alone, and changes
+                    nothing you saved.
+                  </span>
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -310,10 +350,12 @@ export default function Radar() {
                       : "Nothing in this band"}
                     onClick={() =>
                       setBand(band === b.label ? "" : b.label)}>
-              <b>{num(b.passed)}</b>
-              {b.passed !== b.n && (
-                <span className="muted small"> / {num(b.n)}</span>
-              )}
+              <span className="band-n">
+                <b>{num(b.passed)}</b>
+                {b.passed !== b.n && (
+                  <span className="muted"> / {num(b.n)}</span>
+                )}
+              </span>
               <span className="muted small">{b.label}</span>
             </button>
           ))}

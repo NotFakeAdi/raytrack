@@ -507,6 +507,75 @@ def remove_example_presets() -> int:
 SIGNED_BOUNDS = ("min_change_24h", "max_change_24h")
 
 
+#: Every bound `passes` answers, as (bound key, row field, test,
+#: reason). AT MODULE SCOPE because two things read it now: the check
+#: itself, and `unanswerable_bounds`, which has to know which FIELD a
+#: bound rests on to tell whether this universe can answer it at all.
+#: A second copy of this mapping is the drift this file warns about
+#: three times over.
+_CHECKS = (
+    ("min_age_sec", "age_sec", lambda a, b: a >= b, "too new"),
+    ("max_age_sec", "age_sec", lambda a, b: a <= b, "too old"),
+    ("min_mc", "mc", lambda a, b: a >= b, "market cap below floor"),
+    ("max_mc", "mc", lambda a, b: a <= b, "market cap above ceiling"),
+    ("min_liquidity", "liquidity", lambda a, b: a >= b, "thin liquidity"),
+    ("max_liquidity", "liquidity", lambda a, b: a <= b, "too deep"),
+    ("min_holders", "holders", lambda a, b: a >= b, "too few holders"),
+    ("max_holders", "holders", lambda a, b: a <= b, "too many holders"),
+    ("min_volume", "volume_24h", lambda a, b: a >= b, "quiet"),
+    ("max_volume", "volume_24h", lambda a, b: a <= b, "too much volume"),
+    # SIGNED PERCENT, so `a >= b` is the right comparison in both
+    # directions: -40 as a floor means "down no more than 40%".
+    ("min_change_24h", "change_24h", lambda a, b: a >= b, "falling"),
+    ("max_change_24h", "change_24h", lambda a, b: a <= b, "already run"),
+    # ACTIVITY, all from our own `trades`.
+    ("min_tx", "tx", lambda a, b: a >= b, "too few trades"),
+    ("max_tx", "tx", lambda a, b: a <= b, "too busy"),
+    ("min_buys", "buys", lambda a, b: a >= b, "too few buys"),
+    ("max_buys", "buys", lambda a, b: a <= b, "too many buys"),
+    ("min_sells", "sells", lambda a, b: a >= b, "too few sells"),
+    ("max_sells", "sells", lambda a, b: a <= b, "too many sells"),
+    ("min_buy_ratio", "buy_ratio", lambda a, b: a >= b,
+     "too many sellers for the buyers"),
+    ("min_unique_buyers", "unique_buyers", lambda a, b: a >= b,
+     "too few separate buyers"),
+    ("max_unique_buyers", "unique_buyers", lambda a, b: a <= b,
+     "too many separate buyers"),
+    ("min_tracked_buyers", "tracked_buyers", lambda a, b: a >= b,
+     "no wallet we track has bought it"),
+    ("max_dev_pct", "dev_pct", lambda a, b: a <= b,
+     "the dev still holds too much"),
+    ("min_dev_pct", "dev_pct", lambda a, b: a >= b,
+     "the dev holds too little"),
+)
+
+
+def unanswerable_bounds(bounds: dict, rows: list[dict]) -> dict:
+    """The bounds set here that NO row in this universe can answer.
+
+    A condition on a field every row is missing rejects every row --
+    correctly, because unknown is not zero -- and so one of them zeroes
+    the whole board. The page has warned about that for a while and
+    offered nothing to do about it, which is how a radar judging 200
+    launches reports 0 qualified and reads as broken.
+
+    Returns {bound_key: field}, so the caller can say exactly which
+    conditions to set aside and run again without them. Deliberately
+    NOT automatic: dropping a condition somebody set, without saying
+    so, is the kind of help that makes a filter untrustworthy.
+    """
+    rows = rows or []
+    out: dict = {}
+    if not rows:
+        return out
+    for key, field, _op, _why in _CHECKS:
+        if bounds.get(key) is None:
+            continue
+        if all(r.get(field) is None for r in rows):
+            out[key] = field
+    return out
+
+
 def passes(preset: dict, row: dict) -> tuple[bool, str]:
     """The CHEAP FILTER. Pure arithmetic over a listing row.
 
@@ -518,41 +587,7 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
     the listing carried no holder count, the token has not met it: unknown
     is not zero, and it is not "good enough" either.
     """
-    checks = (
-        ("min_age_sec", "age_sec", lambda a, b: a >= b, "too new"),
-        ("max_age_sec", "age_sec", lambda a, b: a <= b, "too old"),
-        ("min_mc", "mc", lambda a, b: a >= b, "market cap below floor"),
-        ("max_mc", "mc", lambda a, b: a <= b, "market cap above ceiling"),
-        ("min_liquidity", "liquidity", lambda a, b: a >= b, "thin liquidity"),
-        ("max_liquidity", "liquidity", lambda a, b: a <= b, "too deep"),
-        ("min_holders", "holders", lambda a, b: a >= b, "too few holders"),
-        ("max_holders", "holders", lambda a, b: a <= b, "too many holders"),
-        ("min_volume", "volume_24h", lambda a, b: a >= b, "quiet"),
-        ("max_volume", "volume_24h", lambda a, b: a <= b, "too much volume"),
-        # SIGNED PERCENT, so `a >= b` is the right comparison in both
-        # directions: -40 as a floor means "down no more than 40%".
-        ("min_change_24h", "change_24h", lambda a, b: a >= b, "falling"),
-        ("max_change_24h", "change_24h", lambda a, b: a <= b, "already run"),
-        # ACTIVITY, all from our own `trades`.
-        ("min_tx", "tx", lambda a, b: a >= b, "too few trades"),
-        ("max_tx", "tx", lambda a, b: a <= b, "too busy"),
-        ("min_buys", "buys", lambda a, b: a >= b, "too few buys"),
-        ("max_buys", "buys", lambda a, b: a <= b, "too many buys"),
-        ("min_sells", "sells", lambda a, b: a >= b, "too few sells"),
-        ("max_sells", "sells", lambda a, b: a <= b, "too many sells"),
-        ("min_buy_ratio", "buy_ratio", lambda a, b: a >= b,
-         "too many sellers for the buyers"),
-        ("min_unique_buyers", "unique_buyers", lambda a, b: a >= b,
-         "too few separate buyers"),
-        ("max_unique_buyers", "unique_buyers", lambda a, b: a <= b,
-         "too many separate buyers"),
-        ("min_tracked_buyers", "tracked_buyers", lambda a, b: a >= b,
-         "no wallet we track has bought it"),
-        ("max_dev_pct", "dev_pct", lambda a, b: a <= b,
-         "the dev still holds too much"),
-        ("min_dev_pct", "dev_pct", lambda a, b: a >= b,
-         "the dev holds too little"),
-    )
+    checks = _CHECKS
     for bound, field, ok, why in checks:
         limit = preset.get(bound)
         if limit is None:
@@ -1174,7 +1209,8 @@ def evaluate_candidates(limit: int = 200, now: int | None = None) -> dict:
 def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
                       limit: int = PER_PASS,
                       since_hours: int = UNIVERSE_DAYS * 24,
-                      against: list | None = None) -> dict:
+                      against: list | None = None,
+                      skip_unanswerable: bool = False) -> dict:
     """Judge the whole universe. Spends nothing.
 
     TWO MODES, and the default is the useful one:
@@ -1207,6 +1243,22 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
         if chain:
             q["chain"] = chain
         sets.append((None, q))
+    # THE CONDITIONS THIS UNIVERSE CANNOT ANSWER, named either way and
+    # set aside only when asked. A holder floor against a feed that
+    # carries no holder counts rejects every row -- correctly, since
+    # unknown is not zero -- so ONE of them reports "judged 200, 0
+    # qualified" and the board reads as broken rather than as
+    # misconfigured. Reported as "earlier it was showing a lot of
+    # plays, now its just not showing anything".
+    #
+    # Never automatic. Dropping a condition somebody set, silently, is
+    # the kind of help that makes a filter impossible to trust.
+    dead: dict = {}
+    for _name, _q in sets:
+        dead.update(unanswerable_bounds(_q, rows))
+    if skip_unanswerable and dead:
+        sets = [(n, {k: v for k, v in q.items() if k not in dead})
+                for n, q in sets]
     unfiltered = not against and not (bounds or {})
 
     out: dict = {"considered": 0, "qualified": 0, "rejected": 0,
@@ -1221,6 +1273,10 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
                  # server reported an intention rather than a fact.
                  "window_days": round(since_hours / 24.0, 1),
                  "socials": socials_coverage(rows),
+                 # Which bounds this universe cannot answer, so the
+                 # page can offer to set them aside rather than only warn.
+                 "unanswerable": sorted(dead),
+                 "skipped_unanswerable": bool(skip_unanswerable and dead),
                  "unfiltered": unfiltered}
     # TWO QUERIES FOR THE WHOLE PAGE, not two per row. This loop asked
     # `U.get_watch` and then `radar_candidates` once PER TOKEN, so a

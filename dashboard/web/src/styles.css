@@ -1817,11 +1817,21 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 /* The universe by size. A band with nothing in it stays on screen and
  * dims: "0 between 1M and 5M" is the answer to "why is my filter finding
  * nothing", and removing it would hide exactly that. */
-.band-strip { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.band-strip { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch;
+  margin: 0 0 10px; }
 .band { display: flex; flex-direction: column; gap: 1px; padding: 6px 12px;
   border: 1px solid var(--line); border-radius: 9px;
   background: var(--panel-2); min-width: 86px; }
 .band b { font-size: 15px; }
+/* THE COUNT AND ITS TOTAL ARE ONE FACT, so they sit on one line.
+ * `.band` is a flex column, so three children became three stacked
+ * lines and the chip read as broken rather than as a ratio. */
+.band-n { display: flex; align-items: baseline; gap: 3px;
+  white-space: nowrap; line-height: 1.15; }
+.band-n .muted { font-size: 12px; }
+/* Every chip the same width, so a strip of them lines up instead of
+ * jittering as the numbers change on each poll. */
+.band { min-width: 104px; }
 .band.empty { opacity: 0.45; }
 .band { cursor: pointer; font-family: inherit; text-align: left; }
 .band:disabled { cursor: default; }
@@ -1830,6 +1840,11 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
   background: linear-gradient(180deg, rgba(61, 123, 255, 0.26),
                               rgba(61, 123, 255, 0.12)); }
 .ctl-why { flex: 0 0 auto; }
+
+/* The action inside a warning, on its own line so the sentence above
+ * it stays readable and the button is not mistaken for part of it. */
+.gap-act { margin-top: 8px; display: flex; flex-wrap: wrap;
+  align-items: center; gap: 6px; }
 
 /* A tab's own caveat, above its controls. Socials needs one because the
  * three ticks there only know about tokens somebody has read. */

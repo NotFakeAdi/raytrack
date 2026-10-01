@@ -9942,7 +9942,13 @@ def test_the_radar_controls_are_a_curated_few_not_every_bound():
     # drift trap the FILTER_GROUPS test already guards, one list further
     # out: a second list of control names is a second chance to offer a
     # filter that silently does nothing.
-    src = inspect.getsource(R.passes)
+    # BOTH HALVES OF IT. The bounds table moved to module scope when
+    # `unanswerable_bounds` needed to know which FIELD each rests on;
+    # the tri-states (dev_sold, hide_risky, the socials) are still
+    # checked in the body. Reading only `passes` after that move left
+    # this guard unable to see nine of the twelve controls -- a test
+    # that stops looking is worse than one that never did.
+    src = inspect.getsource(R.passes) + " " + repr(R._CHECKS)
     for c in live:
         for k in (c.get("bound"), c.get("min"), c.get("max")):
             if k:
@@ -11223,6 +11229,99 @@ def test_a_column_empty_on_every_row_says_why_once():
     check("the Dev reason refuses the false reading",
           "absent is not" in page, True)
 
+def test_a_condition_the_feed_cannot_answer_is_not_a_dead_end():
+    """Reported: "earlier it was showing a lot of plays, now its just
+    not showing anything." The board read "judged 200 launches, 0
+    qualified" across every band.
+
+    Nothing had broken. The filter carried a HOLDER floor, and the
+    launch feed carries no holder counts -- so `passes` rejected all
+    200 for a field it could not read, which is correct (unknown is
+    not zero) and leaves a radar that looks dead. The page had warned
+    about this for a while and offered nothing to do about it.
+
+    The warning is now an action. Never automatic: dropping a
+    condition somebody set, silently, makes a filter impossible to
+    trust.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+
+    now = int(time.time())
+    for i in range(6):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", f"BLIND{i}" + "z" * 37, f"BL{i}", now - 600 - i,
+             now - 600, "pump", 150_000.0, 30_000.0, 1), write=True)
+
+    # A holder floor the feed cannot answer, beside two it can.
+    bounds = {"min_mc": 100_000, "min_liquidity": 5_000, "min_holders": 50}
+    got = R.evaluate_universe(bounds)
+    check("one blind condition rejects everything", got["qualified"], 0)
+    check("and it is named, not left to be worked out",
+          got["unanswerable"], ["min_holders"])
+    check("the bands all read zero", [b["passed"] for b in got["bands"]],
+          [0, 0, 0, 0, 0, 0])
+
+    # THE WAY OUT. Everything else still applies.
+    out = R.evaluate_universe(bounds, skip_unanswerable=True)
+    check("setting it aside brings the plays back", out["qualified"], 6)
+    check("and the page is told that is what happened",
+          out["skipped_unanswerable"], True)
+
+    # THE REST OF THE FILTER IS UNTOUCHED -- this is not "ignore the
+    # filter", it is "ignore what this universe cannot answer".
+    tight = dict(bounds)
+    tight["min_liquidity"] = 90_000
+    out = R.evaluate_universe(tight, skip_unanswerable=True)
+    check("a condition the feed CAN answer still bites",
+          out["qualified"], 0)
+    check("and is not called unanswerable", out["unanswerable"],
+          ["min_holders"])
+
+    # A bound nobody set is never reported, however blind the feed is.
+    out = R.evaluate_universe({"min_mc": 100_000})
+    check("only conditions actually set are named", out["unanswerable"], [])
+
+    # ONE TABLE, read by the check and by the blindness test. A second
+    # copy of which field each bound rests on is the drift this file
+    # warns about three times over.
+    check("the bounds table is shared", len(R._CHECKS) > 20, True)
+    import inspect
+    check("the check walks it", "checks = _CHECKS" in
+          inspect.getsource(R.passes), True)
+
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    check("the page offers it", "judge without" in page, True)
+    check("and can put it back", "apply them again" in page, True)
+    check("saying it changed nothing saved",
+          "leaves the rest of your filter alone" in page, True)
+    check("the view survives a refresh",
+          'useUrlState<string>("ignore_blind"' in page, True)
+
+    # AND THE CHIP READS AS A RATIO, not three stacked lines. `.band`
+    # is a flex COLUMN, so the count, the total and the label became
+    # three rows and the strip looked broken.
+    css = open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    check("the count and its total share a line", ".band-n {" in css, True)
+    check("laid out as a row", "align-items: baseline" in
+          css[css.index(".band-n {"):css.index(".band-n {") + 200], True)
+    check("every chip the same width",
+          ".band { min-width: 104px; }" in css, True)
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".
@@ -12055,7 +12154,11 @@ def test_the_radar_scanner_judges_the_universe_and_says_why():
     keys = {b[side] for g in R.FILTER_GROUPS for b in g["bounds"]
             for side in ("min", "max") if b[side]}
     import inspect
-    src = inspect.getsource(R.passes)
+    # The bounds table moved to module scope so `unanswerable_bounds`
+    # could read which FIELD each bound rests on. Both halves count as
+    # "what `passes` reads": the table it walks, and the tri-states
+    # checked in its body.
+    src = inspect.getsource(R.passes) + " " + repr(R._CHECKS)
     for k in sorted(keys):
         check(f"the filter actually reads {k}", k in src, True)
 

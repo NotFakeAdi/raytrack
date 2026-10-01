@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.293",
+        "headline": "One blind condition no longer empties the board",
+        "fixed": [
+            "<b>A radar judging 200 launches and qualifying none was "
+            "not broken — it was holding one condition the launch "
+            "feed cannot answer.</b> A holder floor against a feed that "
+            "carries no holder counts rejects every single row, "
+            "correctly, because unknown is not zero. The page warned "
+            "about it and offered nothing to do, so the board just "
+            "looked dead.",
+            "<b>The warning is now a button.</b> “Judge without "
+            "min_holders” sets aside only the conditions this "
+            "universe cannot answer, leaves the rest of your filter "
+            "biting, and changes nothing you saved — one click back "
+            "to put it in force again. Never automatic: dropping a "
+            "condition you set, silently, is how a filter stops being "
+            "worth trusting.",
+            "<b>The size chips read as a ratio again.</b> The count, "
+            "the total and the label were stacking into three lines, "
+            "which is what made the strip look broken.",
+        ],
+    },
+    {
         "version": "2026.09.25.292",
         "headline": "The band you press is the number you get",
         "fixed": [

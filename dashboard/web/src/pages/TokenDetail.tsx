@@ -89,6 +89,12 @@ function MarketRow({ market, watched, alerted, detected }: {
     ["MC at watch", m?.at_watch, watched, "never watched"],
     ["MC at first alert", m?.at_first_alert, alerted, "no alert yet"],
     ["MC at last alert", m?.at_last_alert, alerted, "no alert yet"],
+    // THE RADAR'S OWN SIGHTING. A token that ARRIVED from the radar
+    // opened on a page saying "launch not detected by RayTrack", which
+    // is true of the launch feed and says nothing about how this token
+    // got here. It has been stored since the funnel was built.
+    ["MC when radar saw it", m?.at_radar, !!m?.at_radar,
+     "the radar has not picked this one up"],
     ["Detection MC", m?.at_detection, detected, "launch not detected by RayTrack"],
     ["Peak sampled MC", m?.peak_sampled, alerted, "nothing sampled after an alert"],
   ];
@@ -97,8 +103,17 @@ function MarketRow({ market, watched, alerted, detected }: {
     ["Liquidity at watch", null, watched,
      "a watch records the cap it started at, not the pool depth"],
     ["Liquidity at alert", m?.at_first_alert, alerted, "no alert yet"],
+    ["Liquidity when radar saw it", m?.at_radar, !!m?.at_radar,
+     "the radar has not picked this one up"],
     ["Liquidity at detection", m?.at_detection, detected, "launch not detected by RayTrack"],
   ];
+  // A TILE FOR A MOMENT THAT NEVER HAPPENED IS NOISE. Six of them, each
+  // saying "no alert yet" in its own box, was the wall reported as "too
+  // many empty places inside" -- and a page of absences buries the three
+  // readings that exist. The moments that DID happen keep their tile
+  // whether or not a number was measured, because "we were there and
+  // read nothing" is a finding and hiding it would be the opposite
+  // failure. The rest are listed in one line underneath.
   const tile = ([label, r, happened, why]: [string, Reading | null | undefined, boolean, string],
                 field: "mcap" | "liquidity", i: number) => {
     const v = r?.[field];
@@ -116,8 +131,26 @@ function MarketRow({ market, watched, alerted, detected }: {
   };
   return (
     <>
-      <div className="stats">{caps.map((c, i) => tile(c, "mcap", i))}</div>
-      <div className="stats">{liqs.map((c, i) => tile(c, "liquidity", i))}</div>
+      <div className="stats">
+        {caps.filter((c) => c[2]).map((c, i) => tile(c, "mcap", i))}
+      </div>
+      <div className="stats">
+        {liqs.filter((c) => c[2]).map((c, i) => tile(c, "liquidity", i))}
+      </div>
+      {(() => {
+        const absent = [...caps, ...liqs].filter((c) => !c[2]);
+        if (!absent.length) return null;
+        const seen = new Set<string>();
+        const lines = absent.filter((c) => !seen.has(c[3]) && seen.add(c[3]));
+        return (
+          <p className="col-note" style={{ margin: "-6px 0 14px" }}>
+            Not shown, because it never happened:{" "}
+            {lines.map((c, i) => (
+              <span key={c[0]}>{i ? " · " : ""}{c[3]}</span>
+            ))}.
+          </p>
+        );
+      })()}
       {m?.note && <p className="col-note" style={{ margin: "-6px 0 14px" }}>{m.note}</p>}
     </>
   );
@@ -191,6 +224,7 @@ interface Detail {
     at_first_alert: Reading | null;
     at_last_alert: Reading | null;
     peak_sampled: Reading | null;
+    at_radar: Reading | null;
     at_detection: Reading | null;
     /** Set when the pool has all but emptied since detection. The two
      *  readings it came from travel with it, because the number means
@@ -763,8 +797,20 @@ export default function TokenDetail() {
                         Nothing has scanned this token, so holder shares are <b>not measured</b> —
                         not zero. A <code>/scan</code> in Telegram, or a Discovery run here, stores them.
                       </p>
-                      <p><Link className="button-link" to={`/admin/discovery?chain=${d.chain}&token=${d.token}`}>
-                        Run a holder scan in Discovery</Link></p>
+                      {/* HERE, not on another page. The link sent you
+                          to Discovery to paste the address you were
+                          already looking at; the scan is the same
+                          `run_pipeline` either way, so it may as well
+                          run where the empty panel is. It spends
+                          provider calls, so it stays a button. */}
+                      <p className="row">
+                        <ScanHolders chain={d.chain} token={d.token}
+                                     onDone={live.reload} />
+                        <Link className="button-link"
+                              to={`/admin/discovery?chain=${d.chain}&token=${d.token}`}>
+                          Open in Discovery
+                        </Link>
+                      </p>
                     </div>
                   )}
                 </Panel>
@@ -945,4 +991,36 @@ function trackingRooms(d: Detail): { id: number; state: TrackingState }[] {
       });
   }
   return [...out.entries()].map(([id, state]) => ({ id, state }));
+}
+
+/**
+ * Scan this token's holders, now, from the page that is missing them.
+ *
+ * The same `/discovery/runs` the Discovery page posts, so it is the one
+ * pipeline rather than a second holder reader -- and it is a button
+ * because stage 1 of a run reads holders from a provider.
+ */
+function ScanHolders({ chain, token, onDone }: {
+  chain: string; token: string; onDone: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  return (
+    <>
+      <button disabled={busy} onClick={async () => {
+        setBusy(true); setNote(null);
+        try {
+          await api.post("/discovery/runs", { chain, token });
+          onDone();
+        } catch (e) {
+          // Said out loud: a chain with no wallet history refuses with
+          // its reason, and a button that goes quiet is the bug.
+          setNote(String(e));
+        } finally { setBusy(false); }
+      }}>
+        {busy ? "scanning holders…" : "Scan holders now"}
+      </button>
+      {note && <span className="muted small">{note}</span>}
+    </>
+  );
 }

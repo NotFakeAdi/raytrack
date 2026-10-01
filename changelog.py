@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.277",
+        "headline": "A token page shows what happened, not what did not",
+        "added": [
+            "<b>What the radar saw, and when.</b> The market cap and "
+            "pool depth at the moment a token first met your conditions "
+            "have been recorded since the funnel was built and never "
+            "shown — so a token that arrived FROM the radar opened "
+            "on a page saying “launch not detected by "
+            "RayTrack”.",
+            "<b>Scan holders from the token page.</b> The empty holders "
+            "panel linked to Discovery so you could paste the address "
+            "you were already looking at. It scans in place now, through "
+            "the same pipeline.",
+        ],
+        "changed": [
+            "<b>Moments that never happened no longer each get a "
+            "tile.</b> “No alert yet” three times, "
+            "“never watched”, “not detected” "
+            "twice — a wall of absences burying the three readings "
+            "that exist. They are one line now. A moment that DID happen "
+            "keeps its tile even when no number came out of it, because "
+            "“we were there and read nothing” is a finding.",
+        ],
+    },
+    {
         "version": "2026.09.25.276",
         "headline": "A token whose pool has emptied says so",
         "added": [

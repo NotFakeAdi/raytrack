@@ -1041,7 +1041,8 @@ LIQ_COLLAPSE_SHARE = 0.90
 @_safe({"ok": False})
 def _token_market(snapshots: list, alerts: list, live: dict,
                   deployment: dict | None, cached: dict | None = None,
-                  now: float | None = None) -> dict:
+                  now: float | None = None,
+                  sighting: dict | None = None) -> dict:
     """Every market cap and liquidity reading this token has, each SAYING
     WHICH ONE IT IS and when it was taken.
 
@@ -1183,6 +1184,15 @@ def _token_market(snapshots: list, alerts: list, live: dict,
         # FDV, not market cap: the launch feed reports fully diluted value,
         # and a fresh launch's FDV can sit far above its circulating cap. It
         # was labelled as a market cap.
+        # The radar's own first reading. A separate moment from
+        # detection: the launch feed sees a pool appear, the radar sees
+        # it meet conditions, and those are hours apart on a token that
+        # had to grow into them.
+        "at_radar": entry((sighting or {}).get("mc"),
+                          (sighting or {}).get("liquidity"),
+                          (sighting or {}).get("seen_at"),
+                          "the radar, when it first met your conditions")
+        if sighting else None,
         "at_detection": entry((deployment or {}).get("fdv_usd"),
                               (deployment or {}).get("liq_usd"),
                               (deployment or {}).get("detected_at"),
@@ -1361,7 +1371,19 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
             "SELECT COUNT(*) AS n FROM deployment_alerts WHERE deployment_id=?",
             (deployment["id"],), default=0)
 
+    # WHAT THE RADAR SAW, AND WHEN. `radar_candidates` has stored the
+    # market at the moment a token was first picked up since the funnel
+    # was built, and nothing has ever shown it -- so a token that ARRIVED
+    # from the radar opened on a page reading "launch not detected by
+    # RayTrack", which is true of the launch feed and says nothing about
+    # how this token actually got here.
+    sighting = engine.one(
+        "SELECT seen_at, mc, liquidity, holders, age_sec, dex, state, source "
+        "FROM radar_candidates WHERE chain=? AND token=? "
+        "ORDER BY seen_at LIMIT 1", (chain, addr))
+
     market = _token_market(snapshots, alerts_rows, live, deployment,
+                           sighting=sighting,
                            cached=_cached_market(addr, token))
     holders = _holders_view(chain, addr)
 

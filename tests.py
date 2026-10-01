@@ -9154,6 +9154,64 @@ def test_rescanning_many_contracts_is_a_queue_not_a_burst():
           "wallet history" in (out.get("error") or ""), True)
 
 
+def test_a_token_page_shows_what_happened_and_hides_what_did_not():
+    """Reported with a $DOGINU screenshot: "it had to many empty places
+    inside, atleast when I open, it should show best things which are
+    visible... when it saw on radar, peaked mc at, mc at time of
+    watching."
+
+    Two faults, opposite directions.
+
+    A MOMENT THE RADAR RECORDED WAS NOT SHOWN AT ALL.
+    `radar_candidates` has stored the market at the instant a token
+    first met the conditions since the funnel was built, and nothing
+    read it -- so a token that ARRIVED from the radar opened on a page
+    reading "launch not detected by RayTrack", which is true of the
+    launch feed and says nothing about how this token got here.
+
+    AND SIX MOMENTS THAT NEVER HAPPENED EACH HAD A TILE. "no alert yet"
+    three times, "never watched", "launch not detected" twice: a wall of
+    absences burying the three readings that exist. A moment that did
+    not happen is one line now, and a moment that DID keeps its tile
+    whether or not a number came out of it -- "we were there and read
+    nothing" is a finding, and hiding that would be the opposite
+    mistake.
+    """
+    from services import query_service as Q
+
+    seen = {"mc": 61_000.0, "liquidity": 24_000.0, "seen_at": 77}
+    m = Q._token_market([], [], {"ok": False}, None, sighting=seen)
+    check("the radar's own sighting is a reading",
+          [m["at_radar"]["mcap"], m["at_radar"]["liquidity"]],
+          [61_000.0, 24_000.0])
+    check("carrying when it was taken", m["at_radar"]["at"], 77)
+    check("and saying what it is a reading OF",
+          "radar" in m["at_radar"]["source"], True)
+
+    # A TOKEN THE RADAR NEVER SAW CLAIMS NOTHING.
+    none = Q._token_market([], [], {"ok": False}, None)
+    check("no sighting means no reading invented", none["at_radar"], None)
+
+    page = open("dashboard/web/src/pages/TokenDetail.tsx",
+                encoding="utf-8").read()
+    check("the page renders the radar sighting",
+          "MC when radar saw it" in page, True)
+    check("and its pool depth at that moment",
+          "Liquidity when radar saw it" in page, True)
+    # HIDDEN, NOT DELETED: the reasons are still printed, once, together.
+    check("moments that never happened are not each given a tile",
+          "caps.filter((c) => c[2])" in page, True)
+    check("but they are still named",
+          "Not shown, because it never happened" in page, True)
+
+    # AND THE EMPTY WALLET PANEL CAN FILL ITSELF. The link sent somebody
+    # to another page to paste the address they were already looking at.
+    check("holders can be scanned from the page that is missing them",
+          "ScanHolders" in page, True)
+    check("through the same pipeline Discovery posts to",
+          '"/discovery/runs"' in page, True)
+
+
 def test_a_pool_that_emptied_says_so_without_calling_it_a_rug():
     """Reported with one word -- "rug/ bad" -- against a token page
     showing DETECTION LIQUIDITY $208.4K and CURRENT LIQUIDITY $55.52,

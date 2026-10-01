@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.296",
+        "headline": "A token you type in now appears on the radar",
+        "fixed": [
+            "<b>“Put a token on the radar” put it somewhere the "
+            "radar does not look.</b> The box wrote to one table and "
+            "the scanner reads another, so a contract you typed in "
+            "could never show up — and the form said it had worked.",
+            "<b>It skips the filter and the $100k floor, as it always "
+            "said it would.</b> Those exist to keep the sweep cheap; "
+            "neither is a reason to hide a contract you asked for by "
+            "name. The row says <b>✓ by hand</b> rather than a bare "
+            "tick, so it is never mistaken for one that met your "
+            "conditions.",
+            "<b>No market cap is invented for it.</b> A token the "
+            "launch feed never caught has no reading, and the row "
+            "shows that honestly until one is taken — watch it, or "
+            "open it and press Read now.",
+        ],
+    },
+    {
         "version": "2026.09.25.295",
         "headline": "The size chips actually look like something now",
         "changed": [

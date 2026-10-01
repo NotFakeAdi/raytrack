@@ -614,6 +614,15 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
     the listing carried no holder count, the token has not met it: unknown
     is not zero, and it is not "good enough" either.
     """
+    # SOMEBODY TYPED THIS IN. `add_manual`'s own docstring has said
+    # since it was written that a hand-picked token "skips the filter
+    # entirely -- somebody typed it, which is a stronger reason than
+    # any preset". It never reached `passes` to be skipped, because it
+    # was written to a table the scanner does not read; now that it
+    # does, the promise has to be kept here.
+    if row.get("hand_picked"):
+        return True, "added by hand"
+
     checks = _CHECKS
     for bound, field, ok, why in checks:
         limit = preset.get(bound)
@@ -893,6 +902,90 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
             "twitter": r.get("twitter"),
             "telegram": r.get("telegram"),
             "socials_at": r.get("socials_at"),
+        })
+    # TOKENS SOMEBODY TYPED IN, on the end of the universe. They bypass
+    # the $100k floor and the window deliberately: those exist to keep
+    # the SWEEP cheap and honest, and neither is a reason to hide a
+    # contract the operator asked for by name. Deduped by (chain,
+    # token), so a hand-picked token the feed also caught keeps the
+    # feed's richer row and simply gains the flag.
+    seen = {(r["chain"], r["token"]) for r in out}
+    for h in _hand_picked(chain=chain) or []:
+        key = (h["chain"], h["token"])
+        if key in seen:
+            for r in out:
+                if (r["chain"], r["token"]) == key:
+                    r["hand_picked"] = True
+                    r["why_here"] = h["why_here"]
+            continue
+        out.append(h)
+    return out
+
+
+@safe([])
+def _hand_picked(chain: str | None = None, limit: int = 100) -> list[dict]:
+    """Tokens somebody typed in, shaped like a universe row.
+
+    "PUT A TOKEN ON THE RADAR" wrote to `radar_candidates` and the
+    scanner reads `deployments` -- two different tables -- so a
+    contract you typed into the box on the radar page could never
+    appear on the radar page. Reported as "this didnt show on radar".
+
+    NOT written into `deployments` to fix it: that table means "a
+    launch the feed detected", and inventing a row there is how a
+    routine mint got into the deployment record once already. They are
+    unioned in at read time instead, carrying whatever market reading
+    the bot already has and NULL where it has none.
+    """
+    where, args = ["c.source = ?"], [MANUAL]
+    if chain:
+        where.append("c.chain = ?")
+        args.append(chain)
+    rows = engine.query(
+        f"SELECT c.chain, c.token, c.symbol, c.seen_at, c.escalate_why, "
+        f"t.symbol AS tsym, t.name AS tname, t.holder_count "
+        f"FROM radar_candidates c "
+        f"LEFT JOIN tokens t ON t.chain=c.chain AND t.address=c.token "
+        f"WHERE {' AND '.join(where)} "
+        f"ORDER BY c.seen_at DESC LIMIT ?", (*args, int(limit))) or []
+    if not rows:
+        return []
+    # The newest stored reading for each, if one exists. One query, and
+    # it reads only rows the bot already wrote -- no provider call, the
+    # rule every dashboard path here follows.
+    marks = ",".join("(?,?)" for _ in rows)
+    flat: list = []
+    for r in rows:
+        flat += [r["chain"], r["token"]]
+    latest: dict = {}
+    for m in (engine.query(
+            f"SELECT chain, token, mcap_usd, liquidity_usd, volume24h, ts "
+            f"FROM token_performance_snapshots "
+            f"WHERE (chain, token) IN ({marks}) ORDER BY ts ASC",
+            tuple(flat)) or []):
+        latest[(m["chain"], m["token"])] = m
+    now = _now()
+    out = []
+    for r in rows:
+        m = latest.get((r["chain"], r["token"])) or {}
+        out.append({
+            "chain": r["chain"], "token": r["token"],
+            "symbol": r.get("tsym") or r.get("symbol"),
+            "name": r.get("tname"),
+            "mc": m.get("mcap_usd"), "liquidity": m.get("liquidity_usd"),
+            "volume_24h": m.get("volume24h"),
+            "holders": r.get("holder_count"),
+            # Age from when it was PUT here. The deployment time is not
+            # known for a token the feed never caught, and guessing one
+            # would date it from an event that did not happen.
+            "age_sec": max(0, now - int(r["seen_at"] or now)),
+            "dex": None, "risk_level": None,
+            "dev_sold": None, "dev_pct": None, "change_24h": None,
+            "website": None, "twitter": None, "telegram": None,
+            "socials_at": None,
+            # The flag every reader downstream keys off.
+            "hand_picked": True,
+            "why_here": r.get("escalate_why") or "added by hand",
         })
     return out
 

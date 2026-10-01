@@ -46,6 +46,11 @@ interface Row {
   matched: string[];
   why: string;
   state: string | null;
+  // Typed into "Put a token on the radar". It bypasses the filter and
+  // the floor, so the row has to say that rather than showing a bare
+  // tick somebody would read as "met your conditions".
+  hand_picked?: boolean;
+  why_here?: string | null;
 }
 
 // A preset row carries every bound column too, which is what makes it a
@@ -499,7 +504,13 @@ export default function Radar() {
                 // THE VERDICT, as a tick or a cross with the ONE thing
                 // that stopped it. A list of everything a token is not
                 // is not an explanation.
-                r.passed
+                r.hand_picked
+                  ? <span className="ok"
+                          title={r.why_here
+                            ?? "you put this on the radar by hand — it skips the filter"}>
+                      ✓ by hand
+                    </span>
+                  : r.passed
                   ? <span className="ok" title="meets your conditions">✓</span>
                   : <span className="muted small" title={r.why}>
                       ✕ {r.why.split(";")[0]}

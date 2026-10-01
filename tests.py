@@ -11358,6 +11358,86 @@ def test_a_condition_the_feed_cannot_answer_is_not_a_dead_end():
     check("and a band that matched nothing dims its figure",
           ".band.dead .band-n b" in css, True)
 
+def test_a_token_you_type_in_appears_on_the_radar():
+    """Reported with a screenshot of the "PUT A TOKEN ON THE RADAR" box
+    and a pump.fun address in it: "this didnt show on radar".
+
+    It could not. `add_manual` writes to `radar_candidates`; the
+    scanner reads `deployments`. Two different tables, so a contract
+    typed into the box on the radar page never appeared on the radar
+    page -- and the box said it had worked.
+
+    `add_manual`'s docstring has promised since it was written that a
+    hand-picked token "skips the filter entirely -- somebody typed it,
+    which is a stronger reason than any preset". It never reached
+    `passes` to be skipped, because it was written somewhere the
+    scanner does not look.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+
+    now = int(time.time())
+    e.execute(
+        "INSERT INTO deployments(chain,token,symbol,detected_at,deployed_at,"
+        "source,fdv_usd,liq_usd,stage) VALUES(?,?,?,?,?,?,?,?,?)",
+        ("solana", "FEED" + "z" * 40, "FEED", now - 600, now - 600,
+         "pump", 400_000.0, 40_000.0, 1), write=True)
+
+    TOK = "DvdmEnztCmXwBnAbedD48XVGZJSxq31zNvnyftXdpump"
+    check("the add is accepted", R.add_manual("solana", TOK)["ok"], True)
+
+    by = {r["token"]: r for r in R.from_deployments()}
+    check("and the token is in the universe", TOK in by, True)
+    check("marked as one somebody chose", by[TOK]["hand_picked"], True)
+    # UNKNOWN, NOT ZERO. The feed never caught it, so there is no
+    # market reading -- and inventing one would be the worse bug.
+    check("with no market cap invented for it", by[TOK]["mc"], None)
+    check("the feed's own row is still there", "FEED" + "z" * 40 in by, True)
+    check("and is not flagged", by["FEED" + "z" * 40].get("hand_picked"), None)
+
+    # THE PROMISE KEPT. A filter nothing else survives must not hide it.
+    got = R.evaluate_universe({"min_mc": 1_000_000, "min_liquidity": 500_000})
+    hand = next((r for r in got["rows"] if r["token"] == TOK), None)
+    check("a hand-picked token survives any filter", bool(hand), True)
+    check("as a pass, not a reject", hand["passed"], True)
+    feed = next(r for r in got["rows"] if r["symbol"] == "FEED")
+    check("while the swept rows are still judged", feed["passed"], False)
+
+    # AND THE FLOOR DOES NOT HIDE IT EITHER. The $100k floor keeps the
+    # SWEEP cheap; it is not a reason to hide a contract asked for by
+    # name, and this token has no market cap at all.
+    check("the floor does not apply to it",
+          TOK in {r["token"] for r in R.from_deployments()}, True)
+
+    # ONE ROW, NOT TWO, when the feed also caught it.
+    R.add_manual("solana", "FEED" + "z" * 40, "look at this one")
+    rows = [r for r in R.from_deployments() if r["token"] == "FEED" + "z" * 40]
+    check("a token in both records is one row", len(rows), 1)
+    check("keeping the feed's market data", rows[0]["mc"], 400_000.0)
+    check("and gaining the flag", rows[0]["hand_picked"], True)
+
+    # NOT WRITTEN INTO `deployments` TO ACHIEVE ANY OF THIS. That table
+    # means "a launch the feed detected", and inventing rows in it is
+    # how a routine mint got into the deployment record once already.
+    n = e.scalar("SELECT COUNT(*) AS n FROM deployments", default=0)
+    check("the deployment record is not invented into", n, 1)
+
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    check("the row says it was chosen, not that it qualified",
+          "✓ by hand" in page, True)
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".

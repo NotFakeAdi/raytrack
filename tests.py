@@ -52281,6 +52281,131 @@ def test_a_store_that_refused_is_not_reported_as_an_empty_one():
     for writer in ("derive_cotrading", "derive_funding_relationships"):
         check(f"coverage names {writer}", writer in cov, True)
 
+def test_a_control_that_does_the_opposite_of_its_label_and_a_guard_that_never_fires():
+    """The autonomous-ops findings. Four of them are guards written for
+    exactly the case they can never see.
+
+    "Include acknowledged" on Incidents sent `?state=DETECTED`, which
+    NARROWS to detected and hides the acknowledged rows it offers to show
+    -- and there was no way to ask for every state, because no `state`
+    means `open_incidents` (which excludes RESOLVED and ACKNOWLEDGED on
+    purpose) and any `state` is one state.
+
+    The control room's "Part of this overview could not be read" banner
+    could never fire: `/overview` set `data_state=CURRENT` unconditionally.
+    Its three `Unknown` banners read `unknown_states`/`unknown_statuses`,
+    which no route has ever sent -- so a state the engine started writing
+    would have appeared as a chip nobody could explain, with no banner
+    naming it, which is the whole thing that guard exists to prevent.
+
+    Engine Health reported "Every watcher is in a working state" when the
+    watcher table had not answered, because the route wrote `unhealthy or
+    []` and the page tested `by_status == null` where `_counts` returns
+    `{}`. Its "Where events came from" unread branch was dead the same way.
+
+    The event state chips were counted WITH the state filter applied, so
+    clicking DELIVERED zeroed HELD and DROPPED -- the chips that exist to
+    say where the rest of the events went.
+
+    The watcher chain filter asked `chain = ?`, and a chain-wide watcher
+    (scope_type ALL) has no chain because it covers every one -- so
+    picking a chain hid exactly the watchers covering it.
+
+    And "Not handed over" subtracted the `/outcomes` total from the
+    `/signals` total: two routes, two WHERE clauses, one of which takes
+    the time window.
+    """
+    import inspect
+
+    from dashboard import autonomous_api as A
+    from dashboard import ops_api
+
+    # 1. THE TOGGLE ASKS FOR WHAT IT SAYS.
+    src = inspect.getsource(ops_api.incidents)
+    check("the route can be asked for every state",
+          'scope or "").lower() == "all"' in src, True)
+    page = open("dashboard/web/src/pages/OpsIncidents.tsx",
+                encoding="utf-8").read()
+    check("and the toggle asks for that", "?scope=all" in page, True)
+    check("not for detected only", "?state=DETECTED" in page, False)
+
+    # 2. THE OVERVIEW'S STATE IS DERIVED.
+    from autonomous import contract as c
+    readable = {"events": {"by_state": {c.PROMOTED: 1}},
+                "watchers": {"by_status": {}},
+                "investigations": {"by_status": {}}}
+    got = A._overview_state(readable)
+    check("an unread breakdown is UNAVAILABLE",
+          got["data_state"], c.UNAVAILABLE)
+    check("and it names which blocks", "watchers" in got["why"], True)
+    all_read = {"events": {"by_state": {c.PROMOTED: 0}},
+                "watchers": {"by_status": {c.ACTIVE: 0}},
+                "investigations": {"by_status": {"OPEN": 0}}}
+    check("a readable but empty one is CURRENT",
+          A._overview_state(all_read)["data_state"], c.CURRENT)
+
+    # 3. THE UNKNOWN-WORD GUARD HAS SOMETHING TO READ.
+    check("a word outside the vocabulary is reported",
+          A._unknown_words({"ACTIVE": 1, "SOMETHING_NEW": 2},
+                           c.WATCHER_STATES), ["SOMETHING_NEW"])
+    check("and a known one is not",
+          A._unknown_words({c.ACTIVE: 1}, c.WATCHER_STATES), [])
+    _fresh_store()
+    from data import engine
+    now = int(time.time())
+    engine.execute(
+        "INSERT INTO autonomous_watchers (name,kind,scope_type,status,"
+        "priority,cooldown_s,created_at,updated_at,events_seen) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        ("w", "poll", "chain", "SOMETHING_NEW", 1, 60, now, now, 0))
+    full = A._engine(24)
+    check("the engine route publishes it",
+          full["watchers"]["unknown_statuses"], ["SOMETHING_NEW"])
+    check("and the count still carries the row",
+          full["watchers"]["by_status"].get("SOMETHING_NEW"), 1)
+    for block, key in (("events", "unknown_states"),
+                       ("investigations", "unknown_statuses")):
+        check(f"{block} carries {key}", key in full[block], True)
+
+    # 4. AN UNREAD LIST STAYS NULL.
+    api = open("dashboard/autonomous_api.py", encoding="utf-8").read()
+    code = " ".join(ln for ln in api.splitlines()
+                    if not ln.strip().startswith("#"))
+    check("the source list is not defaulted to empty",
+          '"by_source_last_hour": by_source or []' in code, False)
+    check("nor the unhealthy watcher list",
+          '"unhealthy": unhealthy or []' in code, False)
+    hp = open("dashboard/web/src/pages/AutonomousHealth.tsx",
+              encoding="utf-8").read()
+    check("and the page reads the state it was given",
+          'x.watchers.data_state === "UNAVAILABLE"' in hp, True)
+
+    # 5. THE CHIPS COUNT WITHOUT THEIR OWN FILTER.
+    check("there is a chip-specific where", "chip_where" in code, True)
+    check("built without the state term",
+          '_filters((("chain", chain), ("event_type", type),\n'
+          in api or "chip_where, chip_args = _filters(" in code, True)
+    check("and the state breakdown is read once, not twice",
+          code.count("GROUP BY state"), 2)   # the engine block, and events
+
+    # 6. A CHAIN-WIDE WATCHER COVERS EVERY CHAIN.
+    plain = A._filters((("chain", "solana"),))
+    wide = A._filters((("chain", "solana"),), chain_covers_all=True)
+    check("the plain filter is exact", plain[0], " WHERE chain = ?")
+    check("and the watcher one admits chain-wide rows",
+          wide[0], " WHERE (chain = ? OR chain IS NULL)")
+    check("with the same single argument", wide[1], ["solana"])
+
+    # 7. "NOT HANDED OVER" COMES FROM ONE SET.
+    sp = open("dashboard/web/src/pages/AutonomousSignals.tsx",
+              encoding="utf-8").read()
+    check("the page reads the server's count",
+          "d?.summary?.not_handed_over" in sp, True)
+    check("and no longer subtracts two routes' totals",
+          "d.total - outs.data.total" in sp, False)
+    check("the server counts confirmed-with-no-alert",
+          'not_handed = sum(' in api, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

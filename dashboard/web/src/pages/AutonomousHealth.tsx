@@ -73,7 +73,9 @@ interface Doc {
   };
   watchers: {
     by_status: Counts | null;
-    unhealthy: UnhealthyWatcher[];
+    /** Null when the watcher table did not answer -- which `or []` used to
+     *  hide, so an unread table read as a healthy one. */
+    unhealthy: UnhealthyWatcher[] | null;
     data_state: string;
   };
   providers: {
@@ -167,14 +169,20 @@ export default function AutonomousHealth() {
                     ? `${num(x.cost.over_budget)} investigations have spent past their budget and will make no further provider calls.`
                     : `${num(x.cost.spent)} ${x.cost.unit} spent against ${num(x.cost.budget)} budgeted.`}
                 />
+                {/* `data_state`, not `by_status == null`. `_counts`
+                    returns an empty OBJECT for a group-by it could not
+                    run, which is not null -- so this reported "every
+                    watcher is in a working state" about a table that had
+                    said nothing. `data_state` is the key that already
+                    knows which it was. */}
                 <Svc
                   name="Watchers"
-                  status={x.watchers.by_status == null ? "UNAVAILABLE"
-                    : x.watchers.unhealthy.length ? "DEGRADED" : "HEALTHY"}
-                  why={x.watchers.by_status == null
+                  status={x.watchers.data_state === "UNAVAILABLE" ? "UNAVAILABLE"
+                    : (x.watchers.unhealthy ?? []).length ? "DEGRADED" : "HEALTHY"}
+                  why={x.watchers.data_state === "UNAVAILABLE"
                     ? "The watcher table did not answer."
-                    : x.watchers.unhealthy.length
-                      ? `${x.watchers.unhealthy.length} watchers are degraded, errored or expired. What they cover is unread, not quiet.`
+                    : (x.watchers.unhealthy ?? []).length
+                      ? `${(x.watchers.unhealthy ?? []).length} watchers are degraded, errored or expired. What they cover is unread, not quiet.`
                       : "Every watcher is in a working state."}
                 />
               </div>
@@ -284,8 +292,13 @@ export default function AutonomousHealth() {
                 <Table
                   dense
                   head={["Watcher", "Chain", "State", "Last answered", "Error"]}
-                  empty="No watcher is degraded, errored or expired. Every one of them is in a state it can work from."
-                  rows={x.watchers.unhealthy.map((w) => [
+                  // Null means the table did not answer, which is not the
+                  // same as nothing being wrong -- and that sentence is
+                  // the one somebody acts on.
+                  empty={x.watchers.unhealthy === null
+                    ? "The watcher table did not answer, so this is unread rather than clean."
+                    : "No watcher is degraded, errored or expired. Every one of them is in a state it can work from."}
+                  rows={(x.watchers.unhealthy ?? []).map((w) => [
                     <span key="n" title={w.watcher_id}>
                       <b>{w.name}</b>
                       <em className="muted small"> {words(w.kind)}</em>

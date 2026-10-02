@@ -220,6 +220,21 @@ def _counts(rows: list | None, field: str, vocabulary) -> dict:
     return out
 
 
+def _unknown_words(counts: dict, vocabulary) -> list:
+    """The words the STORE used that this vocabulary does not know.
+
+    `_counts` already folds them in under their own key -- a row must never
+    disappear because the frontend has not been taught a new state -- so
+    the information was there and nothing published it. The three
+    `Unknown` banners on the control room read `unknown_states` and
+    `unknown_statuses`, which no route has ever sent, so the whole guard
+    was dead: a state the engine started writing would have shown up as a
+    chip nobody could explain and no banner naming it.
+    """
+    known = set(vocabulary or ())
+    return sorted(w for w in (counts or {}) if w not in known)
+
+
 def _pairs(rows: list | None, field: str) -> list:
     """A GROUP BY as an ordered [{field, n}] list, biggest first."""
     out = [{field: r.get(field), "n": int(r.get("n") or 0)}
@@ -227,13 +242,24 @@ def _pairs(rows: list | None, field: str) -> list:
     return sorted(out, key=lambda r: -r["n"])
 
 
-def _filters(pairs) -> tuple[str, list]:
-    """(column, value) pairs where value is not None -> a WHERE and its args."""
+def _filters(pairs, *, chain_covers_all: bool = False) -> tuple[str, list]:
+    """(column, value) pairs where value is not None -> a WHERE and its args.
+
+    `chain_covers_all` makes the `chain` column mean "this chain, or
+    everywhere". A watcher with `scope_type = ALL` has no chain because it
+    covers all of them, and `chain = ?` hid exactly those -- so picking
+    SOLANA on the Watchers page removed the chain-wide watchers that are
+    the ones actually covering Solana. The same shape as a chain-agnostic
+    pattern, and it needs the same answer.
+    """
     clauses, args = [], []
     for column, value in pairs:
         if value is None:
             continue
-        clauses.append(f"{column} = ?")
+        if column == "chain" and chain_covers_all:
+            clauses.append("(chain = ? OR chain IS NULL)")
+        else:
+            clauses.append(f"{column} = ?")
         args.append(value)
     return (" WHERE " + " AND ".join(clauses)) if clauses else "", args
 
@@ -314,6 +340,22 @@ def _engine(hours: int) -> dict:
     # already recorded. `contract.event_key` exists for this number, and
     # without it on screen nobody can tell a working de-duplicator from a
     # feed that simply never repeated itself.
+    # EACH BREAKDOWN ONCE, so the counts and the unknown-word list come
+    # from one read rather than two. `_counts` already folds a word the
+    # vocabulary does not know under its own key; `_unknown_words` is what
+    # finally publishes those, for the three `Unknown` banners on the
+    # control room that have been reading keys no route sent.
+    event_states = _counts(
+        _rows("SELECT state, COUNT(*) AS n FROM autonomous_events "
+              "WHERE observed_at >= ? GROUP BY state", (since,)),
+        "state", contract.EVENT_STATES)
+    watcher_states = _counts(
+        _rows("SELECT status, COUNT(*) AS n FROM autonomous_watchers "
+              "GROUP BY status"), "status", contract.WATCHER_STATES)
+    inv_states = _counts(
+        _rows("SELECT status, COUNT(*) AS n FROM autonomous_investigations "
+              "GROUP BY status"), "status", contract.INVESTIGATION_STATES)
+
     repeats = None
     if ev.get("n") is not None and ev.get("deliveries") is not None:
         repeats = max(0, int(ev["deliveries"]) - int(ev["n"]))
@@ -370,10 +412,9 @@ def _engine(hours: int) -> dict:
             "in_window": seen,
             "total": all_time_events,
             "last_observed_at": ev.get("newest_at"),
-            "by_state": _counts(
-                _rows("SELECT state, COUNT(*) AS n FROM autonomous_events "
-                      "WHERE observed_at >= ? GROUP BY state", (since,)),
-                "state", contract.EVENT_STATES),
+            "by_state": event_states,
+            "unknown_states": _unknown_words(event_states,
+                                             contract.EVENT_STATES),
             "by_type": _pairs(
                 _rows("SELECT event_type, COUNT(*) AS n FROM autonomous_events "
                       "WHERE observed_at >= ? GROUP BY event_type", (since,)),
@@ -395,22 +436,21 @@ def _engine(hours: int) -> dict:
         },
         watchers={
             "total": watch_total,
-            "by_status": _counts(
-                _rows("SELECT status, COUNT(*) AS n FROM autonomous_watchers "
-                      "GROUP BY status"), "status", contract.WATCHER_STATES),
+            "by_status": watcher_states,
             "overdue": overdue,
             "next_check": next_check,
             "sources_failing": [
                 {"name": r.get("source") or r.get("name"),
                  "why": r.get("last_error") or f"status {r.get('status')}"}
                 for r in (failing or [])],
+            "unknown_statuses": _unknown_words(
+                watcher_states, contract.WATCHER_STATES),
         },
         investigations={
             "open": inv_open,
-            "by_status": _counts(
-                _rows("SELECT status, COUNT(*) AS n FROM "
-                      "autonomous_investigations GROUP BY status"),
-                "status", contract.INVESTIGATION_STATES),
+            "by_status": inv_states,
+            "unknown_statuses": _unknown_words(
+                inv_states, contract.INVESTIGATION_STATES),
             "due_now": due_now,
             "oldest_open_at": oldest,
             "decided_window": _counts(
@@ -536,8 +576,41 @@ def overview(hours: int = Query(24, ge=1, le=720),
         signals=full.get("signals"),
         cost=full.get("cost"),
         ok=full.get("ok", True),
-        data_state=contract.CURRENT,
+        # DERIVED, not asserted. This said CURRENT unconditionally, so the
+        # control room's "Part of this overview could not be read" banner
+        # -- written for exactly this -- could never fire, and a store that
+        # answered nothing rendered as an engine with nothing to report.
+        #
+        # `_counts` returns {} for an unreadable group-by and a dict of
+        # zeros for a readable empty one, which is the distinction the
+        # banner turns on, so an empty breakdown where the vocabulary says
+        # there should be keys IS the unread case.
+        **_overview_state(full),
     )
+
+
+def _overview_state(full: dict) -> dict:
+    """CURRENT, or UNAVAILABLE with the reason, from what was actually read.
+
+    Three breakdowns on this page come from `_counts`, which returns `{}`
+    when the group-by could not be run and `{word: 0, ...}` when it ran and
+    found nothing. An empty dict against a non-empty vocabulary is the
+    unread case, and it is the only one the banner should fire on.
+    """
+    unread = []
+    for block, key, vocab in (
+            ("events", "by_state", contract.EVENT_STATES),
+            ("watchers", "by_status", contract.WATCHER_STATES),
+            ("investigations", "by_status", contract.INVESTIGATION_STATES)):
+        got = (full.get(block) or {}).get(key)
+        if vocab and isinstance(got, dict) and not got:
+            unread.append(block)
+    if not unread:
+        return {"data_state": contract.CURRENT}
+    return {"data_state": contract.UNAVAILABLE,
+            "why": ("the durable store did not answer for "
+                    + ", ".join(unread)
+                    + " -- those figures are unread, not zero")}
 
 
 # ----------------------------------------------------------------- watchers --
@@ -563,8 +636,11 @@ def watchers(kind: str | None = None, status: str | None = None,
     status = _one_of(status, contract.WATCHER_STATES, "status")
     chain = _chain(chain)
 
+    # A chain-wide watcher (scope_type ALL) has no chain, because it covers
+    # every one. Filtering `chain = ?` hid precisely the watchers that DO
+    # cover the chain somebody picked.
     where, args = _filters((("kind", kind), ("status", status),
-                            ("chain", chain)))
+                            ("chain", chain)), chain_covers_all=True)
     rows = _rows(f"SELECT {_WATCHER_COLUMNS} FROM autonomous_watchers{where} "
                  "ORDER BY priority DESC, updated_at DESC LIMIT ? OFFSET ?",
                  (*args, limit, offset))
@@ -573,7 +649,8 @@ def watchers(kind: str | None = None, status: str | None = None,
     for r in rows or []:
         r["event_types"] = engine.decode(r.get("event_types")) or []
 
-    cwhere, cargs = _filters((("kind", kind), ("chain", chain)))
+    cwhere, cargs = _filters((("kind", kind), ("chain", chain)),
+                             chain_covers_all=True)
     by_status = _counts(
         _rows(f"SELECT status, COUNT(*) AS n FROM autonomous_watchers{cwhere} "
               "GROUP BY status", tuple(cargs)), "status",
@@ -791,10 +868,22 @@ def events(chain: str | None = None, type: str | None = None,
 
     where, args = _filters((("chain", chain), ("event_type", type),
                             ("state", state), ("source", source)))
+    # THE CHIPS COUNT WITHOUT THEIR OWN FILTER, which is the only way they
+    # can be used to navigate. Counted WITH it, picking DELIVERED showed
+    # "delivered 412, held 0, dropped 0" -- so the chips that exist to say
+    # where the rest of the events went were zeroed by looking at one of
+    # them. Same shape as a filter dropdown built from its own filtered
+    # rows: the breakdown describes what is SHOWN, and these describe what
+    # is there.
+    chip_where, chip_args = _filters((("chain", chain), ("event_type", type),
+                                      ("source", source)))
     if hours:
         joiner = " AND" if where else " WHERE"
         where += f"{joiner} observed_at >= ?"
         args = [*args, engine.now() - hours * 3600]
+        cjoin = " AND" if chip_where else " WHERE"
+        chip_where += f"{cjoin} observed_at >= ?"
+        chip_args = [*chip_args, engine.now() - hours * 3600]
 
     columns = _EVENT_COLUMNS + (", evidence" if include_evidence else "")
     rows = _rows(f"SELECT {columns} FROM autonomous_events{where} "
@@ -814,6 +903,11 @@ def events(chain: str | None = None, type: str | None = None,
     if agg.get("n") is not None and agg.get("deliveries") is not None:
         repeats = max(0, int(agg["deliveries"]) - int(agg["n"]))
 
+    by_state = _counts(
+        _rows(f"SELECT state, COUNT(*) AS n FROM "
+              f"autonomous_events{chip_where} GROUP BY state",
+              tuple(chip_args)), "state", contract.EVENT_STATES)
+
     return _page(rows, total, limit, offset,
                  "one row per FACT: the same event delivered twice is one row "
                  "with a higher seen count, never two",
@@ -821,18 +915,17 @@ def events(chain: str | None = None, type: str | None = None,
                  # `counts` is the name every page reads; `by_state` is kept
                  # because it says WHICH group-by this is, and a reader of the
                  # raw route should not have to guess.
-                 counts=_counts(
-                     _rows(f"SELECT state, COUNT(*) AS n FROM "
-                           f"autonomous_events{where} GROUP BY state",
-                           tuple(args)), "state", contract.EVENT_STATES),
-                 by_state=_counts(
-                     _rows(f"SELECT state, COUNT(*) AS n FROM "
-                           f"autonomous_events{where} GROUP BY state",
-                           tuple(args)), "state", contract.EVENT_STATES),
+                 # ONE read for the state breakdown, not two. `counts`
+                 # and `by_state` are the same group-by under two names --
+                 # the second kept because it says WHICH group-by it is --
+                 # and it was being executed twice per request.
+                 counts=by_state,
+                 by_state=by_state,
                  by_type=_counts(
                      _rows(f"SELECT event_type, COUNT(*) AS n FROM "
-                           f"autonomous_events{where} GROUP BY event_type",
-                           tuple(args)), "event_type", contract.EVENT_TYPES),
+                           f"autonomous_events{chip_where} GROUP BY event_type",
+                           tuple(chip_args)), "event_type",
+                     contract.EVENT_TYPES),
                  repeats_collapsed=repeats,
                  types=list(contract.EVENT_TYPES),
                  states=list(contract.EVENT_STATES))
@@ -1528,12 +1621,26 @@ def _signal_summary(*, chain, reason, decision, since):
     if rows is None:
         return ({"confirmed": None, "alerted": None, "measured": None,
                  "unmeasured": None, "positive": None,
+                 "not_handed_over": None,
                  "median_peak_pct": None, "meaningful": False}, [],
                 None)
     _attach_signal_outcomes(rows)
 
     confirmed = sum(1 for r in rows if r.get("status") == contract.CONFIRMED)
     alerted = sum(1 for r in rows if r.get("alert_id"))
+    # NOT HANDED OVER, from ONE set. The page computed it by subtracting
+    # the `/outcomes` total from the `/signals` total -- two routes, two
+    # WHERE clauses, and only one of them takes the time window -- so with
+    # a window set the figure was a difference between two different
+    # periods, and `/outcomes` INNER JOINs `alerts` while this counts a
+    # decided investigation whether or not one was ever written.
+    #
+    # It is a property of these rows: decided, and no alert row. Same
+    # filter, same window, same cap, so it cannot be a difference of two
+    # unlike numbers.
+    not_handed = sum(1 for r in rows
+                     if r.get("status") == contract.CONFIRMED
+                     and not r.get("alert_id"))
     graded = [r for r in rows if r.get("outcome_state") == contract.CURRENT]
     peaks = [r.get("peak_roi_pct") for r in graded
              if r.get("peak_roi_pct") is not None]
@@ -1541,6 +1648,7 @@ def _signal_summary(*, chain, reason, decision, since):
     horizons = {r.get("horizon") for r in graded if r.get("horizon")}
 
     summary = {
+        "not_handed_over": not_handed,
         "confirmed": confirmed, "alerted": alerted,
         "measured": len(graded), "unmeasured": len(rows) - len(graded),
         "positive": positive if graded else None,
@@ -1778,7 +1886,13 @@ def _health() -> dict:
         events={
             "last_observed_at": last_at,
             "age_seconds": (now - int(last_at)) if last_at else None,
-            "by_source_last_hour": by_source or [],
+            # `or []` TURNED A REFUSAL INTO A QUIET HOUR. `_rows` returns
+            # None when the read failed and a list when it worked, and the
+            # page has a branch for each -- which could never fire, because
+            # this collapsed them into one empty list. So the panel printed
+            # "No event arrived in the last hour" about a table that had
+            # not answered.
+            "by_source_last_hour": by_source,
             # Silence here is ambiguous by nature: a quiet hour and a stopped
             # worker look identical from the store. The age is the number that
             # tells them apart, so it is reported rather than judged.
@@ -1787,7 +1901,13 @@ def _health() -> dict:
                            else contract.UNAVAILABLE),
             "why": None if last_at else _empty_why(),
         },
-        watchers={"by_status": watcher_states, "unhealthy": unhealthy or [],
+        # Same again: `unhealthy or []` made a failed read look like a
+        # clean one, and the page's test was `by_status == null` while
+        # `_counts` returns `{}` for an unreadable group-by -- so Engine
+        # Health reported "Every watcher is in a working state" about a
+        # table that had said nothing. `data_state` is the key that
+        # already knows, and the page reads it now.
+        watchers={"by_status": watcher_states, "unhealthy": unhealthy,
                   "data_state": contract.CURRENT if watcher_states
                                 else contract.UNAVAILABLE},
         providers={**(provider_registry.status() or {}),

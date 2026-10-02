@@ -67,8 +67,12 @@ function PacketView({ p }: { p: Packet }) {
 
 export default function OpsIncidents() {
   const [showAll, setShowAll] = useState(false);
+  // `scope=all`, NOT `state=DETECTED`. The toggle says "include
+  // acknowledged" and asked for detected only -- which narrows the list
+  // and hides the very rows it offers to show. There was no way to ask
+  // for every state until the route grew one.
   const live = useLive<Doc>(
-    `${API}/incidents${showAll ? "?state=DETECTED" : ""}`,
+    `${API}/incidents${showAll ? "?scope=all" : ""}`,
     { interval: REFRESH.steady,
       isEmpty: (d) => !(d as Doc).incidents?.length });
 

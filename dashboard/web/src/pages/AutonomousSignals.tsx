@@ -82,7 +82,18 @@ interface OutcomeRow {
   outcome_why: string | null;
 }
 
-interface SignalDoc extends Page<SignalRow> { reasons: string[] }
+interface SignalDoc extends Page<SignalRow> {
+  reasons: string[];
+  summary?: {
+    confirmed: number | null; alerted: number | null;
+    measured: number | null; unmeasured: number | null;
+    positive: number | null;
+    /** Confirmed with no alert row, counted over the SAME filtered set --
+     *  not a difference between two routes' totals. */
+    not_handed_over: number | null;
+    median_peak_pct: number | null; meaningful: boolean;
+  } | null;
+}
 interface OutcomeDocPage extends Page<OutcomeRow> {
   measured_by: string;
   note: string;
@@ -133,13 +144,15 @@ export default function AutonomousSignals() {
         {/* Only when the two totals are counting the same set. `/outcomes`
             takes no reason filter, so subtracting across one would be a
             number made of two different questions. */}
+        {/* FROM ONE SET, counted by the server. This subtracted the
+            `/outcomes` total from the `/signals` total: two routes, two
+            WHERE clauses, and only one of them takes the time window, so
+            with a window set it was a difference between two different
+            periods. It works for a reason filter now, because it is the
+            same rows the rest of this page is about. */}
         <Stat label="Not handed over"
-              value={reason
-                ? <DataFlag state="NOT_APPLICABLE"
-                            note="The outcome route does not take a reason filter, so this cannot be counted for one reason without mixing two different sets." />
-                : <Metric value={d?.total != null && outs.data?.total != null
-                    ? Math.max(0, d.total - outs.data.total) : null} />}
-              hint="decided, but the gate has not acted. Not a refusal." />
+              value={<Metric value={d?.summary?.not_handed_over ?? null} />}
+              hint="confirmed, but no alert was written. Not a refusal." />
         <Stat label="Open investigations"
               value={<span className="muted small">see the list</span>}
               to={`${AUTO}/investigations?open=1`}

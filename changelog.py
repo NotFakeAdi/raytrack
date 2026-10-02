@@ -16,6 +16,37 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.311",
+        "headline": "A button that did the opposite, and four guards that could never fire",
+        "fixed": [
+            "<b>“Include acknowledged” on Incidents hid the "
+            "acknowledged rows.</b> It narrowed the list to detected only "
+            "— and there was no way to ask for every state at all.",
+            "<b>The control room’s “could not be read” "
+            "banner could never appear.</b> The route said everything was "
+            "current whatever had answered, so a store that said nothing "
+            "rendered as an engine with nothing to report.",
+            "<b>Three banners for “a state we do not recognise” "
+            "were wired to keys no route sent.</b> A new state would have "
+            "shown up as a chip nobody could explain, with nothing naming "
+            "it — the exact thing those banners exist to prevent.",
+            "<b>Engine Health said “every watcher is in a working "
+            "state” when the watcher table had not answered</b>, and "
+            "“no event arrived in the last hour” when the "
+            "event table had not either.",
+            "<b>Clicking an event state chip zeroed the other two.</b> The "
+            "chips were counted with the filter they set, so the chips "
+            "that say where the rest of the events went were emptied by "
+            "looking at one of them.",
+            "<b>Picking a chain on the Watchers page hid the watchers "
+            "covering it.</b> A chain-wide watcher has no chain, because "
+            "it covers every one.",
+            "<b>“Not handed over” subtracted two different "
+            "questions.</b> Two routes, two filters, and only one of them "
+            "took the time window. It is counted over one set now.",
+        ],
+    },
+    {
         "version": "2026.09.25.310",
         "headline": "A store that was down read as a store with nothing in it",
         "fixed": [

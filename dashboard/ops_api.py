@@ -151,12 +151,28 @@ def coverage(authorization: str | None = Header(default=None)):
 @router.get("/incidents")
 def incidents(authorization: str | None = Header(default=None),
               state: str | None = Query(default=None),
+              scope: str | None = Query(default=None),
               limit: int = Query(default=100, ge=1, le=500)):
+    """`scope=all` is every state, which is what "include acknowledged"
+    means.
+
+    The page's toggle sent `?state=DETECTED` for that, which NARROWS to
+    detected -- the exact opposite of its own label, and it hid the
+    acknowledged rows it offered to show. There was no way to ask for
+    everything: no `state` means `open_incidents`, which excludes RESOLVED
+    and ACKNOWLEDGED on purpose, and any `state` is one state.
+    """
     _auth(authorization)
+    if (scope or "").lower() == "all":
+        rows = I.recent_incidents(limit)
+    elif state:
+        rows = I.recent_incidents(limit, state)
+    else:
+        rows = I.open_incidents(limit)
     return _doc("what is wrong, deduplicated on a fingerprint so one "
                 "broken thing is one row",
-                incidents=(I.recent_incidents(limit, state) if state
-                           else I.open_incidents(limit)),
+                incidents=rows,
+                scope=(scope or "open"),
                 all_states=list(c.INCIDENT_STATES),
                 health=I.health())
 

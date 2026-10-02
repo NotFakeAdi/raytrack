@@ -102,7 +102,7 @@ def alerts(limit: int = 50, chain: str | None = None,
            until: int | None = None, outcome: str | None = None,
            horizon: str | None = None,
            offset: int = 0, hours: int | None = None,
-           kind: str | None = None) -> dict:
+           kind: str | None = None, scope: str = "wallet") -> dict:
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     where, args = ["1=1"], []
@@ -121,6 +121,14 @@ def alerts(limit: int = 50, chain: str | None = None,
     elif kind:
         where.append("alert_type=?")
         args.append(kind)
+    # WALLET ALERTS ONLY, unless asked otherwise. Deployment and autonomous
+    # alerts share this table and have their own pages; listing them here
+    # made the count on a page headed "Wallet Alerts" a different number
+    # from the thing it names. `scope=all` is the way to see everything.
+    if (scope or "wallet") == "wallet" and not kind:
+        marks = ",".join("?" for _ in NON_WALLET_ALERT_TYPES)
+        where.append(f"(alert_type IS NULL OR alert_type NOT IN ({marks}))")
+        args += list(NON_WALLET_ALERT_TYPES)
     if token:
         where.append("token=?")
         args.append(token.lower() if token.startswith("0x") else token)
@@ -230,6 +238,16 @@ def alerts(limit: int = 50, chain: str | None = None,
 
 ALERT_KIND_COUNT = {"dormant": "dormant_count", "fresh": "freshie_count",
                     "whale": "whale_count", "smart_money": "smart_money_count"}
+
+#: `alerts` is the ONE alert ledger, and three subsystems write to it:
+#: the wallet watcher, `deploy_worker` (alert_type "deployment") and the
+#: autonomous engine (alert_type "autonomous", or its own kind).
+#:
+#: The page titled "Wallet Alerts" listed and counted all three, under a
+#: hint reading "every wallet alert", while saying in its own subtitle that
+#: the other two live elsewhere. Named here rather than in the page,
+#: because the writers are here.
+NON_WALLET_ALERT_TYPES = ("deployment", "autonomous")
 
 
 def _alert_summary(where: str, args: tuple,
@@ -1074,7 +1092,13 @@ def scan_detail(chat_id, chain: str, token: str) -> dict:
                               "market": {"marketCap": latest.get("mcap_usd"),
                                          "liquidityUsd": latest.get("liquidity_usd")},
                               "stats": {"uniqueOwners": latest.get("holder_count")}},
-                             prior) if prior else {
+                             prior,
+                             # THE LATEST SCAN'S OWN TIME. Without it the
+                             # noise gate measures from NOW, so the same
+                             # two stored scans read as "too close
+                             # together" on the day and as comparable the
+                             # next morning.
+                             at=latest.get("ts")) if prior else {
         "available": False,
         "reason": "only one scan of this token is stored for this chat"}
     return {"ok": True, "latest": latest, "previous": prior, "diff": diff,

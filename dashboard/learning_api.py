@@ -602,7 +602,13 @@ def assessment_outcomes(metric: str = Query("forward_return_pct"),
         horizons=[h for h, _s in c.HORIZONS],
         metrics=sorted(c.METRICS),
         assessments=list(ls.ASSESSMENTS),
-        health=lv.health(),
+        # SCOPED TO THIS PAGE'S VERSION AND HORIZON. It was all-time and
+        # version-pooled, on a page whose own tile reads "versions are
+        # never pooled" -- so "Evaluations", the maturity breakdown and
+        # "over N scans" described a superset of the table underneath
+        # them, and the two could not both be right.
+        health=lv.health(version=report.get("assessment_version"),
+                         horizon=horizon),
     )
 
 

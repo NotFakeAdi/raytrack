@@ -52685,6 +52685,95 @@ def test_the_learning_pages_say_what_the_layer_actually_does():
     check("and the page prefers them",
           "(d.targets ?? TARGETS_FALLBACK)" in mp, True)
 
+def test_a_page_counts_what_it_is_named_for_and_a_gap_is_between_two_scans():
+    """The alerts-and-scans findings.
+
+    `alerts` is the ONE alert ledger and three subsystems write to it: the
+    wallet watcher, `deploy_worker` (alert_type "deployment") and the
+    autonomous engine ("autonomous"). The page titled "Wallet Alerts"
+    listed and counted all three, under a hint reading "every wallet
+    alert", while its own subtitle says the other two live elsewhere.
+
+    `scan_diff.compare` measured the noise gate as `now - prev.ts`, which
+    is right for a LIVE scan -- the scan being compared is happening now --
+    and wrong for the two STORED scans the detail page compares: the gap
+    grew every second the page was not opened, so a pair taken forty
+    seconds apart was "too close together to tell a change from noise" on
+    the day and a valid comparison the next morning. Same two rows, two
+    verdicts, depending on when somebody looked.
+
+    And the Assessment Outcomes health tiles were all-time and
+    version-POOLED, on a page carrying a tile that reads "versions are
+    never pooled".
+    """
+    _fresh_store()
+    from data import engine
+    from services import query_service as qs
+    from services import scan_diff
+
+    now = int(time.time())
+    for i, kind in enumerate(("dormant", "deployment", "autonomous",
+                              "whale")):
+        engine.execute(
+            "INSERT INTO alerts (chain, token, symbol, alert_type, "
+            "triggered_at, chat_id) VALUES (?,?,?,?,?,?)",
+            ("solana", "A%d" % i + "a" * 42, "S%d" % i, kind, now - i, -100))
+
+    # 1. THE PAGE COUNTS WHAT IT IS NAMED FOR.
+    check("every alert is in the table", qs.alerts(limit=20,
+                                                   scope="all")["total"], 4)
+    check("but the wallet page counts the wallet ones",
+          qs.alerts(limit=20)["total"], 2)
+    got = {a["alert_type"] for a in qs.alerts(limit=20)["alerts"]}
+    check("and lists only those", sorted(got), ["dormant", "whale"])
+    check("the excluded kinds are named once, where they are written",
+          sorted(qs.NON_WALLET_ALERT_TYPES), ["autonomous", "deployment"])
+    # Asking for one of them explicitly still works -- the scope is a
+    # default, not a wall.
+    check("a deployment alert is still reachable by type",
+          qs.alerts(limit=20, kind="deployment")["total"], 1)
+
+    # 2. THE GAP IS BETWEEN THE TWO SCANS.
+    close = scan_diff.compare({"holders": []}, {"ts": 1000, "holders": []},
+                              at=1040)
+    check("two stored scans 40s apart are too close",
+          close.get("available"), False)
+    check("and the sentence says what it measured",
+          "the two scans are 40s apart" in (close.get("reason") or ""), True)
+    far = scan_diff.compare({"holders": []}, {"ts": 1000, "holders": []},
+                            at=4600)
+    check("an hour apart is comparable", far.get("available"), True)
+    check("and the reported gap is the real one", far.get("gap_seconds"), 3600)
+    # WITHOUT `at` the live path is unchanged: the scan IS now.
+    live = scan_diff.compare({"holders": []},
+                             {"ts": now - 7200, "holders": []})
+    check("a live scan still measures from now", live.get("available"), True)
+    src = open("services/query_service.py", encoding="utf-8").read()
+    check("the detail page passes the scan's own time",
+          "at=latest.get(\"ts\")" in src, True)
+
+    # 3. THE HEALTH TILES ARE THIS PAGE'S VERSION AND HORIZON.
+    from learning import validate as lv
+    check("health can be scoped",
+          lv.health(version=3, horizon="24h").get("scope"),
+          {"version": 3, "horizon": "24h"})
+    check("and unscoped is still all-time",
+          lv.health().get("scope"), {"version": None, "horizon": None})
+    api = open("dashboard/learning_api.py", encoding="utf-8").read()
+    check("the route scopes it",
+          'lv.health(version=report.get("assessment_version"),' in api, True)
+    page = open("dashboard/web/src/pages/AssessmentOutcomes.tsx",
+                encoding="utf-8").read()
+    check("and an unknown scan count is not printed as zero",
+          "the scan count is not available" in page, True)
+
+    # 4. AND THE INDEXES THOSE READS NEEDED EXIST.
+    from data import schema
+    for name in ("ix_positions_token", "ix_positions_closed",
+                 "ix_positions_opened", "ix_users_seen"):
+        check(f"{name} is declared",
+              any(name in i for i in schema.INDEXES), True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

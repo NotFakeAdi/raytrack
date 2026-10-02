@@ -3264,6 +3264,29 @@ INDEXES = [
     # caller has addresses from several chains at once); it just needed
     # an index that matches.
     "CREATE INDEX IF NOT EXISTS ix_wallets_address ON wallets(address)",
+
+    # ------------------------------------------------------------ v35 --
+    # THREE TABLES THAT EVERY QUERY SCANNED.
+    #
+    # `positions` has a primary key of (chain, wallet, token), which covers
+    # every `WHERE chain=? AND wallet=?` read -- most of this file's. It
+    # does NOT cover the two that matter on a polled page:
+    #
+    #   * the token side (`WHERE chain=? AND token=?`), which the radar's
+    #     dev-holding check asks once per sweep;
+    #   * the rankings, which filter `closed_ts >= ?` or `opened_ts >= ?`
+    #     and GROUP BY (chain, wallet) -- a full aggregate of the table
+    #     behind a window the page offers five of.
+    #
+    # `users` had NO index at all beyond its primary key, and the Users
+    # page orders the whole table by `last_seen`.
+    "CREATE INDEX IF NOT EXISTS ix_positions_token "
+    "ON positions(chain, token)",
+    "CREATE INDEX IF NOT EXISTS ix_positions_closed "
+    "ON positions(chain, closed_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_positions_opened "
+    "ON positions(chain, opened_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_users_seen ON users(last_seen)",
     # Dormancy is filtered on this and nothing covered it.
     "CREATE INDEX IF NOT EXISTS ix_alertintel_dormancy ON alert_intel(dormancy_confidence)",
     # `deployment_alerts` is read by window on every Command Centre build.

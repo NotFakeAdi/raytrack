@@ -523,6 +523,7 @@ def alerts(limit: int = Query(50, le=200), chain: str | None = None,
            horizon: str | None = None,
            offset: int = Query(0, ge=0),
            kind: str | None = None,
+           scope: str = Query("wallet"),
            authorization: str | None = Header(default=None)):
     """`horizon` makes the outcome filter mean the column on screen.
 
@@ -535,7 +536,7 @@ def alerts(limit: int = Query(50, le=200), chain: str | None = None,
                                alert_type=alert_type, token=token,
                                days=days, hours=hours, outcome=outcome,
                                horizon=horizon,
-                               offset=offset, kind=kind)
+                               offset=offset, kind=kind, scope=scope)
     query_service.fill_symbols((out or {}).get("alerts") or [])
     return out
 

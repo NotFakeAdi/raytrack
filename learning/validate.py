@@ -461,17 +461,38 @@ def coverage_report(since: int = 0, version: int | None = None) -> dict:
 
 
 @safe({})
-def health() -> dict:
-    """What the evaluation layer has and has not managed to do."""
+def health(version: int | None = None, horizon: str | None = None) -> dict:
+    """What the evaluation layer has and has not managed to do.
+
+    `version` and `horizon` narrow the counted set to the one the page is
+    actually about. Without them these were all-time and version-POOLED on
+    a page whose own tile reads "versions are never pooled" -- so the
+    "Evaluations" figure, the maturity breakdown and "over N scans"
+    described a superset of the table underneath them, and a reader
+    comparing the two found numbers that could not both be right.
+
+    The all-time figures are still what an unfiltered call returns, which
+    is what the system-health surfaces want.
+    """
+    where, args = [], []
+    if version is not None:
+        where.append("version = ?")
+        args.append(int(version))
+    if horizon:
+        where.append("horizon = ?")
+        args.append(horizon)
+    w = (" WHERE " + " AND ".join(where)) if where else ""
     by_maturity = {r["maturity"]: r["n"] for r in (engine.query(
-        "SELECT maturity, COUNT(*) AS n FROM assessment_evaluations "
-        "GROUP BY maturity") or [])}
+        f"SELECT maturity, COUNT(*) AS n FROM assessment_evaluations{w} "
+        f"GROUP BY maturity", tuple(args)) or [])}
     return {
+        "scope": {"version": version, "horizon": horizon},
         "evaluations": engine.scalar(
-            "SELECT COUNT(*) AS n FROM assessment_evaluations", default=None),
+            f"SELECT COUNT(*) AS n FROM assessment_evaluations{w}",
+            tuple(args), default=None),
         "runs": engine.scalar(
-            "SELECT COUNT(DISTINCT run_id) AS n FROM assessment_evaluations",
-            default=None),
+            f"SELECT COUNT(DISTINCT run_id) AS n FROM assessment_evaluations{w}",
+            tuple(args), default=None),
         "by_maturity": by_maturity,
         "mature": by_maturity.get(c.MATURE, 0),
         "assessments": engine.scalar(

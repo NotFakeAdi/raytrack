@@ -133,7 +133,8 @@ export default function Alerts() {
 
       <div className="stats">
         <Stat label="Total" big value={<Metric value={sm?.total} />}
-              hint={chain || kind ? "for this chain and type" : "every wallet alert"} />
+              hint={chain || kind ? "for this chain and type"
+                : "every wallet alert · deployment and autonomous alerts have their own pages"} />
         <Stat label="Today" big value={<Metric value={sm?.today} />}
               to={`/admin/alerts?${keep({ range: "24h" })}`} hint="last 24 hours" />
         <Stat label="Measured" big value={<Metric value={sm?.measured} />}

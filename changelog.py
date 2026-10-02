@@ -16,6 +16,34 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.315",
+        "headline": "Wallet Alerts counted alerts it says live on other pages",
+        "fixed": [
+            "<b>The Wallet Alerts page listed and counted deployment and "
+            "autonomous alerts too</b>, under a note saying every row was "
+            "a wallet alert — and a subtitle saying those two live "
+            "elsewhere. They still have their own pages, and asking for "
+            "one by type still works.",
+            "<b>Two stored scans forty seconds apart read as “too "
+            "close together” on the day and as comparable the next "
+            "morning.</b> The gap was measured from NOW rather than "
+            "between the two scans, so the same pair of rows got a "
+            "different verdict depending on when you looked.",
+            "<b>The Assessment Outcomes tiles pooled every version, on a "
+            "page whose own tile says versions are never pooled.</b> They "
+            "now count the version and horizon the page is about.",
+            "<b>“over 0 scans” when the scan count is "
+            "unknown.</b> Unknown is not zero, which is the whole subject "
+            "of that page.",
+        ],
+        "changed": [
+            "<b>Four indexes that every query was scanning without.</b> "
+            "The positions table had nothing covering a token lookup or "
+            "the ranking windows, and the users table had no index at all "
+            "while the Users page orders the whole of it.",
+        ],
+    },
+    {
         "version": "2026.09.25.314",
         "headline": "The Learning page denied having a status its own button creates",
         "fixed": [

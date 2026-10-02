@@ -165,7 +165,12 @@ export default function AssessmentOutcomes() {
                   <Stat label="Evaluations"
                         value={<Metric value={d.health?.evaluations ?? null}
                                        missing="unavailable" />}
-                        hint={`over ${num(d.health?.runs ?? 0)} scans`} />
+                        // "over 0 scans" is a claim; an unknown count is
+                        // not zero, and this page's whole subject is the
+                        // difference between the two.
+                        hint={d.health?.runs == null
+                          ? "the scan count is not available"
+                          : `over ${num(d.health.runs)} scans`} />
                 </div>
                 {d.metric_definition?.formula && (
                   <p className="col-note">

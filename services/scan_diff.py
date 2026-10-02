@@ -224,7 +224,8 @@ def _moved(now_usd, then_usd) -> tuple[bool, float | None]:
 
 
 @_safe(lambda: {"available": False, "reason": "diff unavailable", "changes": []})
-def compare(result: dict, prev: dict | None) -> dict:
+def compare(result: dict, prev: dict | None,
+            *, at: int | None = None) -> dict:
     """What is different between this scan and the previous one.
 
     Returns categories rather than a flat list, because the reader's question
@@ -236,12 +237,23 @@ def compare(result: dict, prev: dict | None) -> dict:
                           "so there is nothing to compare it against",
                 "changes": [], "counts": {}}
 
-    gap = int(time.time()) - int(prev.get("ts") or 0)
+    # THE GAP BETWEEN THE TWO SCANS, not between the older one and NOW.
+    #
+    # `now - prev.ts` is right for a live scan, because the scan being
+    # compared IS happening now. It is wrong for two STORED scans, which is
+    # what `query_service.scan_detail` compares: the gap grows every second
+    # the page is not opened, so a pair taken forty seconds apart was "too
+    # close together" on the day and a valid comparison the next morning --
+    # the same two rows, two verdicts, depending on when somebody looked.
+    #
+    # `at` is the current scan's own time where the caller knows it. The
+    # live path passes none and `now` is correct there.
+    gap = int(at or time.time()) - int(prev.get("ts") or 0)
     if gap < THRESHOLDS["min_seconds"]:
         # Two scans a few seconds apart are one scan. Everything that moved is
         # the market moving, not anybody deciding anything.
         return {"available": False,
-                "reason": f"the previous scan was {gap}s ago — too close "
+                "reason": f"the two scans are {gap}s apart — too close "
                           f"together to tell a change from noise",
                 "changes": [], "counts": {}, "since": prev.get("ts")}
 

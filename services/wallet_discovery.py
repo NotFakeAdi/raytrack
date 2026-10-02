@@ -1234,6 +1234,26 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     read, what category put them there, and what RayTrack has since learned
     of their trades. Sorted over the whole set, not the page.
     """
+    # BUILT ONCE PER WINDOW, PAGED FROM THE RESULT.
+    #
+    # The sort keys come out of `token_metrics`, which is JSON, so a global
+    # order cannot be expressed in SQL -- the whole set has to be read,
+    # decoded and sorted to answer "page 3 of worth". That is correct and
+    # it is also what made this the most expensive read on the Wallets
+    # page: four queries over every top wallet plus a JSON decode each,
+    # repeated on every poll AND on every page turn, to change a slice.
+    #
+    # Thirty seconds, keyed on what changes the ORDER (chain and sort) and
+    # not on what changes the slice. A new scan's wallets appear a few
+    # seconds late; the alternative was rebuilding the same list for a
+    # pager click.
+    ck = (chain or "", order or "recent")
+    hit = _DISCOVERED_CACHE.get(ck)
+    if hit and time.time() - hit[0] < _DISCOVERED_TTL:
+        ordered = hit[1]
+        return {"rows": ordered[offset:offset + limit], "total": len(ordered),
+                "orders": list(DISCOVERED_ORDERS)}
+
     where = ["d.excluded=0", "r.notable IS NOT NULL"]
     args: list = []
     if chain:
@@ -1306,8 +1326,20 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     unknown = [x for x in out if key(x) is None]
     known.sort(key=key, reverse=True)
     ordered = known + unknown
+    _DISCOVERED_CACHE[ck] = (time.time(), ordered)
+    # Bounded: five chains times five orders is the whole key space, but it
+    # is reachable from a query string and a cache nobody bounds is a leak.
+    if len(_DISCOVERED_CACHE) > 40:
+        for old in sorted(_DISCOVERED_CACHE,
+                          key=lambda k: _DISCOVERED_CACHE[k][0])[:20]:
+            _DISCOVERED_CACHE.pop(old, None)
     return {"rows": ordered[offset:offset + limit], "total": len(ordered),
             "orders": list(DISCOVERED_ORDERS)}
+
+
+# The ordered list, per (chain, order). See `discovered_wallets`.
+_DISCOVERED_CACHE: dict = {}
+_DISCOVERED_TTL = 30.0
 
 
 @safe({"rows": [], "total": 0})

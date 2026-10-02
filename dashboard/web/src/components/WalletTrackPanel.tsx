@@ -11,7 +11,7 @@
 // and nowhere else; somebody who configures it believing otherwise will read
 // the silence as a broken bot.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiError } from "../lib/api";
 import { setTracking, type Tracking } from "../lib/intel";
 import { useLive } from "../lib/refresh";
@@ -61,6 +61,34 @@ export function WalletTrackPanel({
 
   const v = vocab.data;
   const on = state?.tracking === true;
+
+  // RE-SEED WHEN THE SUBSCRIPTION ARRIVES, while the form is closed.
+  //
+  // Every field above is `useState(state?...)`, which reads `state` ONCE,
+  // at mount -- and `state` comes from a live poll, so on the first render
+  // it is null. Open the Lifecycle tab before that first response lands
+  // (or refresh while it is open) and the form showed empty intervals, no
+  // events and no thresholds for a wallet that HAD a subscription. Press
+  // Save and it overwrote the live one with defaults.
+  //
+  // Only while `open` is false: once somebody is typing, a poll must not
+  // move the form under them. The signature is the subscription's own
+  // fields, so an unchanged poll does nothing.
+  const sig = JSON.stringify([state?.chat_id ?? null,
+                              state?.expires_at ?? null,
+                              state?.intervals ?? null,
+                              state?.events ?? null,
+                              state?.thresholds ?? null]);
+  useEffect(() => {
+    if (open) return;
+    setChat(state?.chat_id ? String(state.chat_id) : "");
+    setDuration(state?.expires_at ? "" : "7d");
+    setIntervals(state?.intervals ?? []);
+    setEvents(state?.events ?? []);
+    setThresholds(state?.thresholds ?? {});
+    // `sig` is the dependency; `state` is read through it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, open]);
 
   // Seed from the service's own defaults the first time the form opens, so an
   // untouched form saves the same subscription the service would have made.

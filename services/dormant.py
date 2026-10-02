@@ -131,8 +131,16 @@ def _where(f: dict) -> tuple[str, list]:
         where.append("COALESCE(o.buy_usd,0) >= ?")
         args.append(float(f["min_buy_usd"]))
     if f.get("classification"):
-        where.append("i.dormancy_class = ?")
-        args.append(f["classification"])
+        # "unknown" IS NULL, and `= 'unknown'` can never match it. The
+        # summary groups unclassified rows under that word (`by_class`
+        # keys come from `r["kind"] or "unknown"`), so the dropdown offered
+        # an option that returned nothing every time -- a filter whose own
+        # count said there were rows behind it.
+        if f["classification"] == "unknown":
+            where.append("i.dormancy_class IS NULL")
+        else:
+            where.append("i.dormancy_class = ?")
+            args.append(f["classification"])
     if f.get("since_ts"):
         where.append("o.observed_at >= ?")
         args.append(int(f["since_ts"]))
@@ -263,7 +271,19 @@ def summary(**filters) -> dict:
     by_class = engine.query(
         f"SELECT i.dormancy_class AS kind, COUNT(*) AS n "
         f"{_JOINS}WHERE {clause} GROUP BY i.dormancy_class", tuple(args)) or []
+    # THE DROPDOWN'S OPTIONS, from the window and NOT from the current
+    # filter. `by_class` is the breakdown of what is being shown, which is
+    # the right number to print -- and it was also feeding the Class
+    # dropdown, so picking a class left that class as the only option and
+    # the only way back to "any" was the Clear button. A filter must not
+    # erase the other values of itself.
+    vocab_clause, vocab_args = _where({**f, "classification": None})
+    classes = [r["kind"] or "unknown" for r in (engine.query(
+        f"SELECT i.dormancy_class AS kind, COUNT(*) AS n {_JOINS}"
+        f"WHERE {vocab_clause} GROUP BY i.dormancy_class ORDER BY n DESC",
+        tuple(vocab_args)) or [])]
     return {
+        "classes": classes,
         "sightings": agg.get("sightings") or 0,
         "wallets": agg.get("wallets") or 0,
         "tokens": agg.get("tokens") or 0,

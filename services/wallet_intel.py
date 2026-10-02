@@ -868,6 +868,43 @@ def candidates(limit: int = 50, include_recommended_only: bool = True,
     return out
 
 
+
+def _merged_scores(chain: str, addr: str) -> dict:
+    """Every behaviour score for one wallet, profile first, table second.
+
+    See the note at the call site: the two stores held half the answer
+    each, and whichever one a surface happened to read decided whether it
+    showed a number or a dash.
+    """
+    out: dict = {}
+    try:
+        from intel import profile as _prof
+        doc = _prof.load(chain, addr, max_age=86400) or {}
+    except Exception:                                        # noqa: BLE001
+        doc = {}
+    for kind, v in (doc.get("scores") or {}).items():
+        if not isinstance(v, dict):
+            continue
+        out[kind] = {"score": v.get("score"),
+                     "detail": {k: v[k] for k in
+                                ("confidence", "evidence", "samples", "why")
+                                if k in v} or None,
+                     "computed_at": doc.get("computed_at"),
+                     "basis": "profile"}
+    # The table second, and only where the profile said nothing. A stored
+    # score is not better than a computed one, but it is better than a dash.
+    for r in engine.query(
+            "SELECT kind, score, detail, computed_at "
+            "FROM wallet_scores WHERE chain=? AND wallet=?",
+            (chain, addr)) or []:
+        if out.get(r["kind"], {}).get("score") is None:
+            out[r["kind"]] = {"score": r["score"],
+                              "detail": engine.decode(r.get("detail")),
+                              "computed_at": r.get("computed_at"),
+                              "basis": "wallet_scores"}
+    return out
+
+
 @safe({})
 def dossier(chain: str, wallet: str) -> dict:
     """Everything known about one wallet.
@@ -919,18 +956,24 @@ def dossier(chain: str, wallet: str) -> dict:
                       "stats": stats},
         "trust": tr.as_dict(),
         "trust_stats": tstats,
-        # The STORED scores, from the same table the leaderboard reads. The
-        # dossier used to take these from the profile document instead, so a
-        # wallet could show 77 for smart money in the list and "not judged" on
-        # its own page -- two sources for one number, which is the drift
-        # `services/` exists to prevent, arriving one layer further in.
-        "scores": {r["kind"]: {"score": r["score"],
-                               "detail": engine.decode(r.get("detail")),
-                               "computed_at": r.get("computed_at")}
-                   for r in engine.query(
-                       "SELECT kind, score, detail, computed_at "
-                       "FROM wallet_scores WHERE chain=? AND wallet=?",
-                       (chain, addr)) or []},
+        # ONE SOURCE, AND IT HAS TO BE THE ONE WITH THE DATA IN IT.
+        #
+        # This read the profile document, then was changed to read
+        # `wallet_scores` because a wallet could show 77 in the list and
+        # "not judged" on its own page. Right diagnosis, wrong direction:
+        # `wallet_scores` has exactly ONE writer (`refresh_trust`, kind
+        # 'trust') and `repo.put_score`, which would write the other
+        # eleven, has no callers at all. So unifying on that table unified
+        # both surfaces on a blank -- twelve permanently dashed meters on
+        # a page whose numbers were sitting in `wallet_profiles` the whole
+        # time, which is where the Telegram card reads them.
+        #
+        # The profile leads, `wallet_scores` fills what it lacks (which in
+        # practice means 'trust'), and `scores_basis` says per kind which
+        # store answered -- so a reader can never be shown one as the
+        # other, and the day a scorer starts writing `wallet_scores` the
+        # page picks it up without a change here.
+        "scores": _merged_scores(chain, addr),
         "style": styles,
         "origin": wallet_perf.origin(chain, addr),
         "windows": wallet_perf.windows(chain, addr),

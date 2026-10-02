@@ -87,6 +87,9 @@ interface Summary {
   avg_confidence: number | null;
   bought_usd: number | null;
   by_class: Record<string, number>;
+  /** Every class in the window, computed WITHOUT the class filter, so
+   *  choosing one does not erase the others. */
+  classes?: string[];
   verified_from: number;
 }
 
@@ -164,8 +167,14 @@ export default function Dormant() {
   // Part 89: the sightings list, or a cohort of dormant WALLETS built from
   // their graded re-entries. The sightings list stops polling while a cohort
   // is open -- one clock per thing on screen.
+  // `view` is in KEEPS_PAGE for pages where it restyles the same rows.
+  // Here it swaps the sightings list for a cohort list -- a different row
+  // set entirely -- so it names the pager it invalidates. The
+  // `setOffset(0)` on the tab handler was a second same-tick write from
+  // the stale URL and never survived.
   const [view, setView] = useUrlState<string>(
-    "view", "sightings", ["sightings", "best", "good", "bad", "all"]);
+    "view", "sightings", ["sightings", "best", "good", "bad", "all"],
+    ["offset"]);
   const query = { ...f, limit: PAGE, offset };
   const live = useLive<Payload>(`/intel/dormant?${filterParams(query)}`, {
     skip: view !== "sightings",
@@ -370,7 +379,7 @@ export default function Dormant() {
       </div>
 
       <div className="filters wrap">
-        <Tabs value={view} onChange={(v) => { setOffset(0); setView(v); }}
+        <Tabs value={view} onChange={setView}
               options={[["sightings", "Sightings"], ["best", "Best"], ["good", "Good"],
                         ["bad", "Bad"], ["all", "All wallets"]]} />
         {view !== "sightings" && (
@@ -444,10 +453,15 @@ export default function Dormant() {
           ))}
         </select>
         <label>Class</label>
+        {/* `classes`, NOT `by_class`. The breakdown describes what is
+            currently SHOWN, so feeding the dropdown from it meant picking
+            a class erased every other option and the only way back was
+            Clear. `classes` is the same list computed without the class
+            filter applied. */}
         <select value={f.classification}
                 onChange={(e) => set("classification", e.target.value)}>
           <option value="">any</option>
-          {Object.keys(s?.by_class ?? {}).map((k) => (
+          {(s?.classes ?? Object.keys(s?.by_class ?? {})).map((k) => (
             <option key={k} value={k}>{k.replace(/_/g, " ")}</option>
           ))}
         </select>

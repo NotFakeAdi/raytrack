@@ -431,7 +431,15 @@ RANKINGS: dict[str, dict] = {
         "min": 6, "unit": "graded outcomes"},
     "early": {
         "title": "Best early buyers",
-        "note": "Highest median peak AFTER we saw them enter.",
+        # AVERAGE, which is what the SQL computes (`AVG(a.peak_roi_pct)`).
+        # It said "median" on three surfaces and has never been one: a true
+        # median needs the rows, which is affordable on one wallet's page
+        # (`performance()` does compute it) and is a per-row query on a
+        # leaderboard. The same distinction `dossier` already spells out --
+        # the number is fine, the word was not.
+        "note": "Highest AVERAGE peak AFTER we saw them enter. A median "
+                "would need every graded row per wallet; the wallet's own "
+                "page carries one.",
         "min": 5, "unit": "graded outcomes"},
     "x2": {"title": "Best 2x hit rate", "note": "Peak reached +100% or better.",
            "min": 5, "unit": "graded outcomes"},
@@ -448,9 +456,18 @@ RANKINGS: dict[str, dict] = {
     "fresh": {"title": "Best fresh wallets",
               "note": "Wallets first seen as freshies that kept appearing.",
               "min": 2, "unit": "fresh signals"},
+    # NOTHING WRITES THIS SCORE. `wallet_scores` has one writer
+    # (`refresh_trust`, kind 'trust') and `repo.put_score`, which would
+    # write the rest, has no callers -- so this list has been empty in
+    # every deployment since it shipped, under an empty state reading "no
+    # wallet has enough graded history", which is a claim about the
+    # wallets and was really a fact about the store. `ranking()` fills
+    # `meta.unavailable` for it rather than letting the generic sentence
+    # stand.
     "smart_money": {"title": "Best smart money",
                     "note": "From the independent smart-money score, not from PnL alone.",
-                    "min": 1, "unit": "scored wallets"},
+                    "min": 1, "unit": "scored wallets",
+                    "needs_score": "smart_money"},
     "discovery": {"title": "Highest discovery value",
                   "note": "How much the wallet has been worth to us, not how good a trader it is.",
                   "min": 3, "unit": "sightings"},
@@ -545,8 +562,25 @@ def _done(rows: list, spec: dict, kind: str, window: str,
     tomorrow gets the wallet facts without being told.
     """
     _attach_wallet_facts(rows)
-    return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots,
-                                        floor)}
+    meta = _meta(spec, kind, window, exclude_bots, floor)
+    # A RANKING OVER A COLUMN NOTHING WRITES IS NOT A QUIET WEEK.
+    #
+    # The generic empty state blames the wallets ("no wallet has enough
+    # graded history"). For a ranking that reads a score with no writer
+    # that sentence is false in the one way this project minds most: a
+    # failed lookup presented as a finding. Checked rather than hardcoded,
+    # so the day a scorer lands the note disappears by itself.
+    need = spec.get("needs_score")
+    if need and not rows:
+        from data import engine as _e
+        n = _e.scalar("SELECT COUNT(*) AS n FROM wallet_scores WHERE kind=?",
+                      (need,), default=0) or 0
+        if not n:
+            meta["unavailable"] = (
+                f"Nothing writes a {need.replace('_', ' ')} score yet, so "
+                f"this list cannot be built. It is not that no wallet "
+                f"qualifies.")
+    return {"rows": rows, "meta": meta}
 
 
 @safe({"rows": [], "meta": {}})
@@ -940,18 +974,35 @@ def compare(wallets: list, windows_wanted=("30d", "90d", "1y", "all")) -> dict:
         # four scores in one read instead of one. It returns None with a
         # reason for a wallet it cannot judge, which is what the column
         # showed anyway for a wallet with no smart-money score.
+        # THE PROFILE DOCUMENT FIRST, `wallet_scores` as the fallback.
+        #
+        # `wallet_scores` has exactly one writer -- `refresh_trust`, kind
+        # 'trust' -- and `repo.put_score`, which would write the rest, has
+        # no callers. So every `kind='smart_money'` read in this file asks
+        # a table that is empty in every row, in every deployment, always.
+        # The numbers DO exist: the profiler writes them into
+        # `wallet_profiles`, which is what the Telegram card has been
+        # reading all along. That is the whole of the two-stores split --
+        # one surface read the store with the data in it and the other
+        # read the empty one.
+        from intel import profile as _prof
         from intel import signal as _sig
-        kinds = engine.query(
-            "SELECT kind, score FROM wallet_scores WHERE chain=? AND wallet=? "
-            "AND kind IN ('smart_money','trader','bot','machine')",
-            (chain, addr)) or []
-        q = _sig.quality_from_scores(
-            {r["kind"]: {"score": r["score"]} for r in kinds},
-            {"win_rate": (None if not (stats.get("graded") or 0)
-                          else round(100.0 * (stats.get("wins") or 0)
-                                     / stats["graded"], 1)),
-             "graded_positions": stats.get("graded")})
+        doc = _prof.load(chain, addr, max_age=86400) or {}
+        scores = doc.get("scores") or {}
+        if not scores:
+            scores = {r["kind"]: {"score": r["score"]} for r in (engine.query(
+                "SELECT kind, score FROM wallet_scores WHERE chain=? "
+                "AND wallet=? AND kind IN "
+                "('smart_money','trader','bot','machine')",
+                (chain, addr)) or [])}
+        trading = doc.get("trading") or {
+            "win_rate": (None if not (stats.get("graded") or 0)
+                         else round(100.0 * (stats.get("wins") or 0)
+                                    / stats["graded"], 1)),
+            "graded_positions": stats.get("graded")}
+        q = _sig.quality_from_scores(scores, trading)
         row["wallet_quality"] = q.get("score")
+        row["wallet_quality_basis"] = "profile" if doc else "scores"
         # WHY it is absent, where it is absent. A blank column with no
         # reason is the thing that gets "fixed" by defaulting it to zero.
         row["wallet_quality_confidence"] = q.get("confidence")

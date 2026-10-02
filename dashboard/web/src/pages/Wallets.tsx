@@ -154,15 +154,21 @@ export default function Wallets() {
   // of every suggestion list -- both easy to do to forty wallets by accident.
   const [arming, setArming] = useState<string | null>(null);
   const [density, setDensity] = useState<Density>(loadDensity);
+  // .172: the default view is the top wallets Discovery kept; the full
+  // inventory -- every wallet ever glimpsed, mostly one sighting and
+  // dashes -- is one click away and stops polling while it is not shown.
+  const [view, setView] = useUrlState<string>("view", "discovered", ["discovered", "all"]);
+
+  // SKIPPED ON THE DEFAULT VIEW, where nothing renders it. The six Stats
+  // these numbers fill live inside `view === "all"`, and this polled every
+  // two minutes regardless -- a clock running for a panel that is not on
+  // screen, on the view the page opens with. The same rule the list below
+  // already follows.
   const counts = useLive<{ wallets: number; scored: number; watchers: number;
                            bots: number; discovered_24h: number;
                            status: Record<string, number> }>(
-    "/intel/counts", { interval: 120 });
+    "/intel/counts", { interval: 120, skip: view !== "all" });
 
-  // .172: the default view is the top wallets Discovery kept; the full
-  // inventory -- every wallet ever glimpsed, mostly one sighting and dashes --
-  // is one click away and stops polling while it is not shown.
-  const [view, setView] = useUrlState<string>("view", "discovered", ["discovered", "all"]);
   const query = { ...f, limit: PAGE, offset };
   const live = useLive<Leaderboard>(`/intel/wallets?${filterParams(query)}`, {
     skip: view !== "all",
@@ -448,7 +454,7 @@ export default function Wallets() {
                    note="Worth to us, not trading skill."
                    format={(v) => <ScoreChip value={v} />} />
         <RankStrip title="Best early buyers" kind="early"
-                   note="Median peak AFTER we saw them enter."
+                   note="Average peak AFTER we saw them enter. The wallet's own page carries a median."
                    format={(v) => (v == null ? <span className="muted">—</span>
                      : <b className="ok">{pct(v)}</b>)} />
         <RankStrip title="Dormant re-entry" kind="dormant"

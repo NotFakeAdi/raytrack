@@ -46,7 +46,13 @@ const TONE: Record<string, "ok" | "warn" | "bad" | "info"> = {
 
 export default function DormantCohorts({ cohort, chain }: { cohort: string; chain: string }) {
   const [, peek] = usePeek();
-  const [horizon, setHorizon] = useUrlState<string>("horizon", "24h", ["1h", "6h", "24h"]);
+  // `horizon` is in KEEPS_PAGE -- for the wallet page, where it changes
+  // what is shown about the SAME rows. Here it changes which cohorts come
+  // back at all, so the page offset is invalidated and has to be named:
+  // the `setOffset(0)` that used to precede `setHorizon` was a second
+  // same-tick write computed from the stale URL and was simply lost.
+  const [horizon, setHorizon] = useUrlState<string>(
+    "horizon", "24h", ["1h", "6h", "24h"], ["offset"]);
   const [offset, setOffset] = useUrlNumber("offset", 0);
   const q = new URLSearchParams({ cohort, horizon, limit: String(PAGE), offset: String(offset) });
   if (chain) q.set("chain", chain);
@@ -94,7 +100,7 @@ export default function DormantCohorts({ cohort, chain }: { cohort: string; chai
       note={live.data?.note}
       actions={
         <span className="row">
-          <Tabs value={horizon} onChange={(v) => { setOffset(0); setHorizon(v); }}
+          <Tabs value={horizon} onChange={setHorizon}
                 options={[["1h", "1h"], ["6h", "6h"], ["24h", "24h"]]} />
           <Pager offset={offset} limit={PAGE} total={live.data?.total ?? null} onOffset={setOffset} />
         </span>

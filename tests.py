@@ -25136,9 +25136,20 @@ def test_no_changelog_section_is_silently_dropped():
 
     # The card still fits Telegram, which is why this was worth checking
     # rather than assuming -- adding a section makes every card longer.
+    #
+    # AND FITS WITHOUT BEING TRIMMED. `len(c) <= 4096` was true of a card
+    # `card()` had already cut at a bullet boundary -- which is the graceful
+    # half of the guard doing its job, and is NOT a passing release note.
+    # One entry was edited across four pushes until it overflowed, and this
+    # check went on passing while the whole FIXED section was being
+    # replaced by "trimmed to fit one message". A release note nobody reads
+    # is the same failure as a release note nobody wrote; the answer is a
+    # new entry per release, not a longer one.
     for entry in changelog.RELEASES:
         c = changelog.card(entry)
         check(f"{entry['version']} fits Telegram", len(c) <= 4096, True)
+        check(f"{entry['version']} fits without being trimmed",
+              "trimmed to fit" in c, False)
 
 
 def test_the_tracking_routes_answer_in_one_shape():
@@ -51006,8 +51017,17 @@ def test_wallet_quality_means_the_same_thing_on_both_surfaces():
           "_sig.quality_from_scores(" in wp, True)
     check("and no longer reads one score and calls it quality",
           "kind='smart_money'\", (chain, addr)) or {}" in wp, False)
-    check("it reads all four inputs in one query",
-          "kind IN ('smart_money','trader','bot','machine')" in wp, True)
+    # AND FROM THE STORE THAT HAS THEM. Unifying the two readers was only
+    # half the fix: `wallet_scores` has one writer (`refresh_trust`, kind
+    # 'trust') and `repo.put_score`, which would write the other eleven,
+    # has no callers -- so the dashboard was reading an empty table while
+    # the card read `wallet_profiles`, where the numbers actually are.
+    # Profile first, table as the fallback, and the row says which.
+    check("the profile document leads", "_prof.load(chain, addr" in wp, True)
+    check("with the table behind it",
+          "('smart_money','trader','bot','machine')" in wp, True)
+    check("and the row says which answered",
+          "wallet_quality_basis" in wp, True)
 
     # AND IT SAYS WHY IT IS BLANK, rather than leaving a column somebody
     # will later "fix" by defaulting it to zero.
@@ -51465,6 +51485,136 @@ def test_the_alpha_feed_sorts_before_it_truncates():
                        since_ts=now - 86400 * 400), [])
 
     check("the page disables them", "excluded[k]" in page, True)
+
+def test_a_filter_does_not_erase_its_own_options_or_the_page_it_invalidates():
+    """Five wallet-area findings from the audit, all about a control that
+    quietly contradicts itself.
+
+    1. Changing a sort or a horizon left you on the old page offset. The
+       components wrote `setOffset(0); setOrder(by)` -- TWO same-tick URL
+       writes, and `setSearchParams` computes each from the params of the
+       last render, so the reset was dropped. The documented trap, third
+       occurrence. `useUrlState` clears `offset`/`page` by name; these
+       pagers are `doff`, or the key is in KEEPS_PAGE on purpose, so the
+       write has to NAME what it invalidates.
+    2. Dormant's Class dropdown was built from the summary of the rows
+       currently shown, so choosing a class left that class as the only
+       option and Clear was the only way back.
+    3. Its "unknown" option could never match: the summary groups
+       unclassified rows under that word, and the filter asked
+       `dormancy_class = 'unknown'` where the column is NULL.
+    4. The "early buyers" ranking said "median peak" on three surfaces and
+       computes an average.
+    5. The "Smart money" ranking reads a score with no writer, and its
+       empty state blamed the wallets.
+    """
+    # 1. ONE WRITE, NAMING WHAT IT CLEARS.
+    url = open("dashboard/web/src/lib/urlstate.ts", encoding="utf-8").read()
+    check("useUrlState can clear a pager with its own key",
+          "clears?: readonly string[]" in url, True)
+    check("and really deletes them", "for (const k of clears ?? [])" in url,
+          True)
+    for path, key in (("dashboard/web/src/components/DiscoveredWallets.tsx",
+                       '["doff"]'),
+                      ("dashboard/web/src/components/DormantCohorts.tsx",
+                       '["offset"]'),
+                      ("dashboard/web/src/pages/Dormant.tsx", '["offset"]')):
+        src = open(path, encoding="utf-8").read()
+        check(f"{path.split('/')[-1]} names its pager", key in src, True)
+        # Past the comments, which quote the old pattern on purpose: the
+        # handler itself must be a single setter, not a pair.
+        body = "\n".join(ln for ln in src.splitlines()
+                         if not ln.strip().startswith(("//", "*", "/*")))
+        check(f"{path.split('/')[-1]} no longer writes twice",
+              "setOffset(0); set" in body, False)
+
+    # AND THERE IS A WAY BACK TO THE DEFAULT SORT. Clicking a column
+    # cycled the four value sorts only; "newest first" was reachable
+    # solely by editing the URL.
+    dw = open("dashboard/web/src/components/DiscoveredWallets.tsx",
+              encoding="utf-8").read()
+    check("the default sort is one of the sort keys",
+          '"recent", "worth"' in dw, True)
+
+    # 2 and 3. THE CLASS FILTER.
+    _fresh_store()
+    from data import engine, record
+    from services import dormant
+
+    now = int(time.time())
+    # Two sightings with a class, one with none -- seeded through the alert
+    # writer so the rows are the shape the bot really produces.
+    for i, (cls, conf) in enumerate(((("deep_sleeper"), 80.0),
+                                     (("deep_sleeper"), 75.0),
+                                     (None, 60.0))):
+        aid = engine.returning_id(
+            "INSERT INTO alerts (chain, token, symbol, alert_type, "
+            "triggered_at, chat_id) VALUES (?,?,?,?,?,?)",
+            ("solana", "D" + "d" * 43, "DRM", "dormant_buy", now - i, -100))
+        engine.execute(
+            "INSERT INTO alert_intel (alert_id, chain, token, wallet, "
+            "dormancy_confidence, dormancy_class, gap_sec, computed_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (aid, "solana", "D" + "d" * 43, "W%d" % i + "w" * 42, conf, cls,
+             86400 * 40, now))
+        engine.execute(
+            "INSERT INTO wallet_observations (chain, wallet, token, "
+            "observed_at, source, alert_type, alert_id, is_fresh) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("solana", "W%d" % i + "w" * 42, "D" + "d" * 43, now - i,
+             "TEST", "dormant_buy", aid, 0))
+
+    s_all = dormant.summary()
+    check("the window has both classes", sorted(s_all["classes"]),
+          ["deep_sleeper", "unknown"])
+
+    # Picking one does NOT erase the other.
+    s_one = dormant.summary(classification="deep_sleeper")
+    check("the breakdown narrows", sorted(s_one["by_class"]), ["deep_sleeper"])
+    check("but the options do not", sorted(s_one["classes"]),
+          ["deep_sleeper", "unknown"])
+
+    # "unknown" means NULL, and really matches.
+    got = dormant.listing(classification="unknown")
+    check("unknown finds the unclassified row", got["total"], 1)
+    check("and it is the right one",
+          (got["rows"] or [{}])[0]["wallet"].startswith("W2"), True)
+    check("a named class still finds its own",
+          dormant.listing(classification="deep_sleeper")["total"], 2)
+
+    page = open("dashboard/web/src/pages/Dormant.tsx", encoding="utf-8").read()
+    check("the dropdown reads the unfiltered list",
+          "s?.classes ?? Object.keys" in page, True)
+
+    # 4. THE WORD MATCHES THE ARITHMETIC.
+    from services import wallet_perf as wp
+    check("the ranking says average",
+          "AVERAGE peak" in wp.RANKINGS["early"]["note"], True)
+    check("because that is what it computes",
+          "AVG(a.peak_roi_pct)" in open("services/wallet_perf.py",
+                                        encoding="utf-8").read(), True)
+    check("and the page agrees",
+          "Average peak AFTER" in open("dashboard/web/src/pages/Wallets.tsx",
+                                       encoding="utf-8").read(), True)
+
+    # 5. AN EMPTY LIST SAYS WHICH KIND OF EMPTY IT IS.
+    meta = wp.ranking("smart_money")["meta"]
+    check("it says the score has no writer",
+          "Nothing writes a smart money score" in (meta.get("unavailable") or ""),
+          True)
+    # And says so out loud rather than leaving a reader to infer it: a
+    # failed lookup presented as a finding is the fault this whole note
+    # exists to prevent.
+    check("and says explicitly that it is not about the wallets",
+          "It is not that" in (meta.get("unavailable") or ""), True)
+    check("a ranking that CAN be built says nothing of the sort",
+          wp.ranking("early")["meta"].get("unavailable"), None)
+
+    # The day a scorer lands, the note has to go by itself.
+    from data import repo
+    repo.put_score("solana", "W0" + "w" * 42, "smart_money", 80.0)
+    check("a written score removes the note",
+          wp.ranking("smart_money")["meta"].get("unavailable"), None)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

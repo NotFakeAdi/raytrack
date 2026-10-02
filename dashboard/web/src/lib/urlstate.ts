@@ -20,6 +20,21 @@ export function useUrlState<T extends string>(
   key: string,
   fallback: T,
   allowed?: readonly T[],
+  /** Extra keys this write also clears -- a pager that is NOT spelled
+   *  `offset` or `page`.
+   *
+   *  Several lists share one URL, so their pagers need distinct keys
+   *  (`doff`, `coff`, `toff`), and the automatic clearing below only knows
+   *  the two canonical spellings. The components worked around that with
+   *  `set: (by) => { setOffset(0); setOrder(by); }` -- TWO same-tick writes,
+   *  and the second computes from the params of the last render, so the
+   *  offset reset was dropped every time. Changing the sort left you on
+   *  page 4 of a different ordering.
+   *
+   *  One write, naming what it invalidates, is the fix the project already
+   *  reached for twice; this is the version that works for a pager with its
+   *  own key. */
+  clears?: readonly string[],
 ): [T, (v: T) => void] {
   const [params, setParams] = useSearchParams();
   const raw = params.get(key);
@@ -43,13 +58,16 @@ export function useUrlState<T extends string>(
           if (!KEEPS_PAGE.has(key)) {
             next.delete("page");
             next.delete("offset");
+            for (const k of clears ?? []) next.delete(k);
           }
           return next;
         },
         { replace: true },
       );
     },
-    [key, fallback, setParams],
+    // `clears` is spread so a fresh array literal at the call site does not
+    // rebuild the callback on every render.
+    [key, fallback, setParams, ...(clears ?? [])],
   );
 
   return [value, set];

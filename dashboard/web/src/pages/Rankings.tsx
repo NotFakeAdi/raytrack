@@ -83,6 +83,10 @@ interface Meta {
   excludes_bots: boolean;
   floor_note: string;
   bot_note: string;
+  /** Present when this ranking reads a score nothing writes yet, so the
+   *  generic "no wallet clears the floor" would be a claim about the
+   *  wallets where the truth is a fact about the store. */
+  unavailable?: string;
 }
 
 const KINDS: [string, string][] = [
@@ -506,7 +510,8 @@ export default function Rankings() {
         )}
         <Body
           live={live}
-          empty="No wallet clears this ranking's floor yet. That is a statement about how much history exists, not about the wallets."
+          empty={meta?.unavailable
+            ?? "No wallet clears this ranking's floor yet. That is a statement about how much history exists, not about the wallets."}
         >
           {(d) => (
             <>

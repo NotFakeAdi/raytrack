@@ -200,7 +200,13 @@ export function WalletActions({
       <button
         className="tiny"
         title="Configure tracking on the wallet's own page"
-        onClick={() => nav(`/admin/wallets/${chain}/${address}#track`)}
+        // `?more=lifecycle`, NOT `#track`. There is no element with
+        // id="track" anywhere in the app, so this landed on the wallet
+        // page with the tracking form still collapsed and nothing to
+        // say why -- the button looked broken rather than absent. The
+        // form lives in the lifecycle section, which the page opens from
+        // the `more` key in the URL.
+        onClick={() => nav(`/admin/wallets/${chain}/${address}?more=lifecycle`)}
       >
         track
       </button>

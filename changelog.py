@@ -16,91 +16,52 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.25.304",
-        "headline": "Four pages read dead tables; nine reads could not use an index",
-        "fixed": [
-            "<b>Your own page said you had run zero scans.</b> Every "
-            "surface that counted scans — your user page, the stats "
-            "panel, the Live Activity feed — read a table that has "
-            "had no writer since September. The scan ledger was "
-            "right beside it the whole time. The dead table and its "
-            "dead writer are gone, so nothing can read them again.",
-            "<b>Pattern Candidates could not reach its own last "
-            "page.</b> It fetched 50 rows for each of three statuses "
-            "and sliced the merged list, so anything past row 150 was "
-            "a blank table under a pager that said there were "
-            "hundreds — and before that, the order was wrong.",
-            "<b>Discord offered three commands that did nothing.</b> "
-            "/audit, /tier and /id were accepted, autocompleted, and "
-            "silently ignored; /add’s dropdown offered two tier "
-            "values the bot refuses. A test now checks every Discord "
-            "command against the router.",
-            "<b>“Interesting wallets” could never say more "
-            "than 5.</b> The tile counted a list the server caps at five, "
-            "so the number on the home screen was a page size.",
-            "<b>The risk badge said “nothing flagged” on rows "
-            "that had flags.</b> The home page never passed them, and "
-            "“not fetched” was being read as “none "
-            "found”.",
-            "<b>“Stale readings” on the Watchboard counted "
-            "three different states.</b> It now says how many are old, "
-            "how many are current but incomplete, and how many were "
-            "never read.",
-            "<b>/scan was the last thing still asking one price "
-            "index.</b> A DexScreener refusal meant a scan card with "
-            "no market section at all, while two other indexes could "
-            "have answered.",
-        ],
-        "added": [
-            "<b>Eleven commands Discord was missing.</b> "
-            "<code>/price</code>, <code>/holders</code>, "
-            "<code>/bundle</code>, <code>/cluster</code>, "
-            "<code>/walletalpha</code>, <code>/trackedwallets</code>, "
-            "<code>/dailyreport</code>, <code>/dexradar</code>, and "
-            "<code>/flag</code> · <code>/unflag</code> · "
-            "<code>/flaglist</code> — a Discord room could read "
-            "labels it had no way to set.",
-        ],
+        "version": "2026.09.25.305",
+        "headline": "Twelve scores read from the empty half of two stores",
         "changed": [
-            "<b>Filters that cannot agree now say so.</b> On Activity, "
-            "picking a provider or “problems only” silently "
-            "killed event types that were still offered — the list "
-            "came back empty and read as a quiet day. Those options are "
-            "disabled now, with the reason on them. Same on Alpha: a "
-            "signal or wealth floor rules out three of the six types.",
-            "<b>“Biggest buy” sorted the newest eighty rows, "
-            "not the biggest.</b> Every query behind the feed ends in a "
-            "limit, so sorting in the browser reordered rows the server "
-            "had already cut. The sort goes to the database now.",
-            "<b>The Provider problems panel ignored every filter above "
-            "it.</b> A fixed global day, every provider, under a chip "
-            "saying 1H and a chip naming one provider.",
-            "<b>A wallet’s quality score meant two different things.</b> "
-            "The Telegram card and the dashboard column shared a heading "
-            "and not a definition — the card weighed smart money, "
-            "trader, a measured win rate and automation; the page printed "
-            "the smart-money score alone. One function now, and the page "
-            "says why it is blank when it is.",
-            "<b>Dormant, the records table and the Suggested tab stopped "
-            "doing the same work three times.</b> One request for the "
-            "dormant list ran the same nine-table join four times; a "
-            "records page rebuilt a ledger per wallet for up to 500 "
-            "wallets; showing five suggestions read every scored wallet in "
-            "the store. All three are measured, not guessed.",
-            "<b>History reads are budgeted at the priority they were asked "
-            "at.</b> An investigation you started was charged as a "
-            "background crawl — so it was refused once a daily quota "
-            "neared the reserve kept for exactly that — while the "
-            "background crawl spent the reserve on Zerion.",
-            "<b>The Command Centre stopped counting what it does not "
-            "show.</b> Every refresh ran a count per field — "
-            "including every row in the trades table — for numbers "
-            "no widget renders, and fetched the watch counts twice.",
-            "<b>Six radar reads now use their indexes.</b> They asked "
-            "by token alone while every index on those tables leads "
-            "with the chain, so each one scanned a whole table — "
-            "including the largest the bot has — to answer a "
-            "question about two hundred tokens.",
+            '<b>A wallet’s twelve behaviour scores were being read from the empty half of two stores.</b> Nothing has ever written them to <code>wallet_scores</code> — the profiler writes them to the profile document, which is where the Telegram card has been reading them all along. The wallet page and the comparison both read the profile now, with the table behind it, and each score says which answered.',
+            '<b>Changing a sort or a horizon no longer leaves you on the old page.</b> Three lists reset the page and the sort in the same tick, and the second write started from the stale URL, so the reset was dropped every time.',
+            '<b>The dormant Class filter stopped erasing its own options.</b> It was built from the rows currently shown, so picking a class left that class as the only choice. And “unknown” now matches the unclassified rows it was counting — it could never match one before.',
+            '<b>“Best early buyers” said median and computed an average.</b> Said on three surfaces. The number was right; the word was not.',
+            '<b>“Best smart money” says why it is empty.</b> Nothing writes that score yet, and the page was blaming the wallets for it.',
+        ],
+    },
+    {
+        "version": "2026.09.25.304",
+        "headline": "Filters that cannot agree, and numbers that were not about their label",
+        "changed": [
+            '<b>Filters that cannot agree now say so.</b> On Activity, picking a provider or “problems only” silently killed event types that were still offered — the list came back empty and read as a quiet day. Those options are disabled now, with the reason on them. Same on Alpha: a signal or wealth floor rules out three of the six types.',
+            '<b>“Biggest buy” sorted the newest eighty rows, not the biggest.</b> Every query behind the feed ends in a limit, so sorting in the browser reordered rows the server had already cut. The sort goes to the database now.',
+            '<b>The Provider problems panel ignored every filter above it.</b> A fixed global day, every provider, under a chip saying 1H and a chip naming one provider.',
+            '<b>The Command Centre stopped counting what it does not show.</b> Every refresh ran a count per field — including every row in the trades table — for numbers no widget renders, and fetched the watch counts twice.',
+        ],
+        "fixed": [
+            '<b>“Interesting wallets” could never say more than 5.</b> The tile counted a list the server caps at five, so the number on the home screen was a page size.',
+            '<b>The risk badge said “nothing flagged” on rows that had flags.</b> The home page never passed them, and “not fetched” was being read as “none found”.',
+            '<b>“Stale readings” on the Watchboard counted three different states.</b> It now says how many are old, how many are current but incomplete, and how many were never read.',
+        ],
+    },
+    {
+        "version": "2026.09.25.303",
+        "headline": "Nine reads that could not use an index",
+        "changed": [
+            '<b>A wallet’s quality score meant two different things.</b> The Telegram card and the dashboard column shared a heading and not a definition — the card weighed smart money, trader, a measured win rate and automation; the page printed the smart-money score alone. One function now, and the page says why it is blank when it is.',
+            '<b>Dormant, the records table and the Suggested tab stopped doing the same work three times.</b> One request for the dormant list ran the same nine-table join four times; a records page rebuilt a ledger per wallet for up to 500 wallets; showing five suggestions read every scored wallet in the store. All three are measured, not guessed.',
+            '<b>History reads are budgeted at the priority they were asked at.</b> An investigation you started was charged as a background crawl — so it was refused once a daily quota neared the reserve kept for exactly that — while the background crawl spent the reserve on Zerion.',
+            '<b>Six radar reads now use their indexes.</b> They asked by token alone while every index on those tables leads with the chain, so each one scanned a whole table — including the largest the bot has — to answer a question about two hundred tokens.',
+        ],
+    },
+    {
+        "version": "2026.09.25.302",
+        "headline": "Four pages were reading tables nothing writes",
+        "added": [
+            '<b>Eleven commands Discord was missing.</b> <code>/price</code>, <code>/holders</code>, <code>/bundle</code>, <code>/cluster</code>, <code>/walletalpha</code>, <code>/trackedwallets</code>, <code>/dailyreport</code>, <code>/dexradar</code>, and <code>/flag</code> · <code>/unflag</code> · <code>/flaglist</code> — a Discord room could read labels it had no way to set.',
+        ],
+        "fixed": [
+            '<b>Your own page said you had run zero scans.</b> Every surface that counted scans — your user page, the stats panel, the Live Activity feed — read a table that has had no writer since September. The scan ledger was right beside it the whole time. The dead table and its dead writer are gone, so nothing can read them again.',
+            '<b>Pattern Candidates could not reach its own last page.</b> It fetched 50 rows for each of three statuses and sliced the merged list, so anything past row 150 was a blank table under a pager that said there were hundreds — and before that, the order was wrong.',
+            '<b>Discord offered three commands that did nothing.</b> /audit, /tier and /id were accepted, autocompleted, and silently ignored; /add’s dropdown offered two tier values the bot refuses. A test now checks every Discord command against the router.',
+            '<b>/scan was the last thing still asking one price index.</b> A DexScreener refusal meant a scan card with no market section at all, while two other indexes could have answered.',
         ],
     },
     {

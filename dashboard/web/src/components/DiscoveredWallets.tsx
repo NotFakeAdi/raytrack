@@ -33,8 +33,15 @@ const HISTORY: Record<string, [string, "ok" | "warn" | "muted" | "info" | "bad"]
 
 export default function DiscoveredWallets({ chain }: { chain: string }) {
   const [, peek] = usePeek();
+  // `clears: ["doff"]` because this list's pager is not spelled `offset`
+  // (two lists share this URL), so the automatic reset could not see it.
+  // The old `set: (by) => { setOffset(0); setOrder(by); }` was two
+  // same-tick URL writes and the second computed from the params of the
+  // last render, so the reset was dropped and changing the sort left you
+  // on page 4 of a different ordering.
   const [order, setOrder] = useUrlState<string>(
-    "dorder", "recent", ["recent", "worth", "position", "trades", "realised"]);
+    "dorder", "recent", ["recent", "worth", "position", "trades", "realised"],
+    ["doff"]);
   const [offset, setOffset] = useUrlNumber("doff", 0);
   const q = new URLSearchParams({ order, limit: String(PAGE), offset: String(offset) });
   if (chain) q.set("chain", chain);
@@ -93,8 +100,14 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
             rows={d.rows} columns={columns} dense
             rowKey={(r) => `${r.chain}:${r.wallet}`}
             onRow={(r) => peek("wallet", r.chain, r.wallet)}
-            serverSort={{ by: order, dir: "desc", keys: ["worth", "position", "trades", "realised"],
-                          set: (by) => { setOffset(0); setOrder(by); } }}
+            serverSort={{ by: order, dir: "desc",
+                          // "recent" included, so there IS a way back to
+                          // the default. Clicking a sorted column used to
+                          // cycle between the four value sorts only, and
+                          // "newest first" was reachable solely by editing
+                          // the URL or reloading the page.
+                          keys: ["recent", "worth", "position", "trades", "realised"],
+                          set: setOrder }}
             note="Sorted over every top wallet, not just this page. Newest first by default."
           />
         )}

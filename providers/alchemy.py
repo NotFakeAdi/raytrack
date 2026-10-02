@@ -19,7 +19,7 @@ from __future__ import annotations
 import time
 from datetime import datetime
 
-from .core import Provider, Result, Unsupported
+from .core import OK, PARTIAL, Provider, Result, Unsupported
 
 PROVIDER = Provider("alchemy", ("ALCHEMY_API_KEY",), rps=5.0, concurrency=2,
                     tries=3)
@@ -35,11 +35,28 @@ def _data(path: str) -> str:
     return f"https://api.g.alchemy.com/{path.format(key=PROVIDER.key())}"
 
 
+# At most this many pages for one wallet's holdings. Alchemy serves 100
+# tokens a page, so 2,000 tokens is the ceiling, and a wallet past it is
+# reported as a floor exactly as before. Bounded because an unbounded
+# follow-the-cursor loop on a provider that charges per call is how a
+# dusted wallet with 40,000 airdrops spends a day's quota on one job.
+HOLDINGS_MAX_PAGES = 20
+
+
 async def holdings(chain: str, wallet: str, *, priority: int = 5) -> Result:
     """Every token the wallet holds on one network, with Alchemy's price.
 
-    One page of 100; a wallet holding more than that is summarised as a
-    floor by the caller (`complete: False`), never as a total.
+    IT FOLLOWS ITS OWN CURSOR NOW. This read one page, saw `pageKey` in the
+    reply, and reported `more: True` -- which the backfill stores as
+    `complete: False`, and `complete` is the flag that lets the ledger
+    reconcile: the "sold or sent in history RayTrack has not read" rows are
+    only emitted for a COMPLETE balance read. So a wallet with 101 tokens
+    had its reconciliation switched off permanently by a cursor nobody
+    followed, while the page said "its largest holdings" and looked
+    deliberate.
+
+    `more` is still true past `HOLDINGS_MAX_PAGES`, so the floor is still a
+    floor when there really is more than this will read.
     """
     net = NETWORKS.get(chain)
     if not net:
@@ -78,15 +95,49 @@ async def holdings(chain: str, wallet: str, *, priority: int = 5) -> Result:
                              SYMBOLS.get(chain) if addr is None else None),
                          "qty": qty, "price_usd": price,
                          "usd": (qty * price) if price is not None else None})
-        return {"rows": rows, "more": bool(d.get("pageKey"))}
+        return {"rows": rows, "next": d.get("pageKey") or None}
 
-    return await PROVIDER.request(
-        "POST", _data("data/v1/{key}/assets/tokens/by-address"),
-        json={"addresses": [{"address": wallet, "networks": [net]}],
-              "withMetadata": True, "withPrices": True,
-              "includeNativeTokens": True},
-        feature="holdings", chain=chain, entity=wallet, priority=priority,
-        parse=parse)
+    rows: list = []
+    seen: set = set()
+    page_key = None
+    pages = 0
+    last = None
+    while pages < HOLDINGS_MAX_PAGES:
+        body = {"addresses": [{"address": wallet, "networks": [net]}],
+                "withMetadata": True, "withPrices": True,
+                "includeNativeTokens": True}
+        if page_key:
+            body["pageKey"] = page_key
+        last = await PROVIDER.request(
+            "POST", _data("data/v1/{key}/assets/tokens/by-address"),
+            json=body, feature="holdings", chain=chain, entity=wallet,
+            priority=priority, parse=parse)
+        if not last.ok:
+            # A refusal on page four is not a reason to discard pages one
+            # to three -- but it IS a reason not to call the result
+            # complete, which `more` is what says.
+            if rows:
+                return Result(PARTIAL, {"rows": rows, "more": True},
+                              provider="alchemy",
+                              why=last.why or "a later page was refused",
+                              status=last.status)
+            return last
+        pages += 1
+        for x in (last.data or {}).get("rows") or []:
+            # A cursor that repeats a token is a cursor that did not move.
+            # Deduped on identity rather than trusted, because the same
+            # token twice would double the wallet's worth.
+            k = (x.get("token") or "", bool(x.get("native")))
+            if k in seen:
+                continue
+            seen.add(k)
+            rows.append(x)
+        page_key = (last.data or {}).get("next")
+        if not page_key:
+            return Result(OK, {"rows": rows, "more": False},
+                          provider="alchemy", cached=last.cached)
+    return Result(OK, {"rows": rows, "more": True}, provider="alchemy",
+                  cached=False)
 
 
 async def price_history(symbol: str, start: int, end: int, *,

@@ -33,6 +33,65 @@ def _fail(e: Exception) -> Result:
     return Result(state, provider="helius", why=msg[:200])
 
 
+# One `getSignaturesForAddress` call serves up to MAX_SIGNATURES; the
+# enhanced parser takes 100 at a time. Asking for 100 signatures per page
+# therefore paid a full RPC call for every 100 transactions, when the same
+# call could have covered five pages. This is the block size the history
+# reader asks for, and it is what makes the second call the only per-page
+# cost. Not MAX_SIGNATURES: a block is held in memory and a resume point
+# inside it has to be exact, and 500 is already a 40% cut in calls.
+SIGNATURE_BLOCK = 500
+
+#: Transactions parsed per page. The enhanced endpoint's own chunk, so a
+#: page is exactly one parse call -- and every page budget in
+#: `wallet_backfill` keeps the meaning it was measured with.
+PARSE_CHUNK = 100
+
+
+async def signature_block(wallet: str, *, before: str | None = None,
+                          limit: int = SIGNATURE_BLOCK) -> Result:
+    """ONE signatures call: {"sigs": [{signature, err}], "more": bool}.
+
+    Split out of `history_page` so a reader can pay for signatures once and
+    then parse them a page at a time. `more` is "the block came back full",
+    which is the only thing the RPC tells us.
+    """
+    if not _key():
+        return Result(UNAVAILABLE, provider="helius",
+                      why="HELIUS_API_KEY is not set")
+    from audit.helius import Helius
+    want = max(1, min(limit, MAX_SIGNATURES))
+    try:
+        async with Helius(_key(), rps=4) as h:
+            sigs = await h.get_signatures(wallet, limit=want, before=before)
+    except Exception as e:                                   # noqa: BLE001
+        return _fail(e)
+    sigs = [s for s in (sigs or []) if s.get("signature")]
+    return Result(OK, {"sigs": sigs, "more": len(sigs) >= want},
+                  provider="helius")
+
+
+async def parse_page(signatures: list) -> Result:
+    """The enhanced parse of up to PARSE_CHUNK signatures: {"txs": [...]}.
+
+    The client chunks at 100 internally, so handing it more than that is
+    more than one call -- the caller decides, rather than discovering it.
+    """
+    if not _key():
+        return Result(UNAVAILABLE, provider="helius",
+                      why="HELIUS_API_KEY is not set")
+    live = [s for s in (signatures or []) if s]
+    if not live:
+        return Result(OK, {"txs": []}, provider="helius")
+    from audit.helius import Helius
+    try:
+        async with Helius(_key(), rps=4) as h:
+            txs = await h.parse_transactions(live)
+    except Exception as e:                                   # noqa: BLE001
+        return _fail(e)
+    return Result(OK, {"txs": txs}, provider="helius")
+
+
 async def history_page(wallet: str, *, before: str | None = None,
                        limit: int = 100) -> Result:
     """{"txs": parsed, newest first, "next": cursor for the next older page}."""

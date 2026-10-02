@@ -1401,9 +1401,18 @@ def canonical_holdings(book: dict, balances: list, meta: dict, *,
                             "— sold or sent in history RayTrack has not read")}
         rows.append(row)
 
-    if meta.get("complete"):
+    # A COMPLETE LIST AND A COMPLETE SET ARE DIFFERENT THINGS, and this
+    # needed the second. `complete` means the stored positions are the
+    # whole portfolio -- which the 200-row display cap makes false for any
+    # wallet holding more, so a wallet with 300 tokens could never have a
+    # bag reconciled however completely its balances were read.
+    # `heldTokens` is every address the read saw, in both spellings, so
+    # "the ledger counts this and the wallet does not hold it" can be said
+    # about a wallet whose list was trimmed.
+    held_ids = {t for t in (meta.get("heldTokens") or []) if t}
+    if meta.get("complete") or (meta.get("heldComplete") and held_ids):
         for tok, b in books.items():
-            if not b.get("open") or tok in seen:
+            if not b.get("open") or tok in seen or tok in held_ids:
                 continue
             rows.append({
                 "token": tok, "symbol": b.get("symbol"), "native": False,

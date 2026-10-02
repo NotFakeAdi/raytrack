@@ -38098,8 +38098,51 @@ def _patch_backfill(pages, holdings_rows=None, fail=None):
     import providers.prices as pp
     import providers.solana_history as sh
     from providers.core import Result
-    saved = (sh.history_page, sh.holdings, sh.symbols, sh.assets, pp.native_prices)
+    saved = (sh.history_page, sh.signature_block, sh.parse_page, sh.holdings,
+             sh.symbols, sh.assets, pp.native_prices, sh.PARSE_CHUNK)
     calls = []
+
+    # THE PROVIDER SPLIT IN TWO; THE FIXTURE DID NOT HAVE TO. Reading a
+    # wallet's Solana history used to be one call per page -- signatures
+    # and their parse together -- and is now one signatures call feeding
+    # several parses, because the RPC serves a thousand signatures and the
+    # parser takes a hundred. Tests are still written as
+    # {cursor: (txs, next)}, which is the shape every caller of this
+    # helper reads; it is flattened here into the one list the RPC
+    # actually answers with.
+    order, cur, guard = [], None, 0
+    while cur in pages and guard < 50:
+        guard += 1
+        txs, nxt = pages[cur]
+        order.extend(txs)
+        if nxt is None:
+            break
+        cur = nxt
+    by_sig = {t["signature"]: t for t in order}
+
+    # One transaction per page, so a budget written in pages still means
+    # what it meant when a page was one provider call. The real chunk is
+    # 100 and a test would need a hundred fixtures per page to reach it.
+    sh.PARSE_CHUNK = 1
+
+    async def signature_block(wallet, before=None, limit=None):
+        calls.append(before)
+        if fail:
+            return Result(fail, provider="helius", why="stubbed " + fail)
+        sigs = [{"signature": t["signature"]} for t in order]
+        if before:
+            at = next((i for i, x in enumerate(sigs)
+                       if x["signature"] == before), None)
+            sigs = sigs[at + 1:] if at is not None else []
+        # `more` is "the block came back full", and a fixture never fills
+        # one -- which is the truth here: these ARE all the signatures.
+        return Result("ok", {"sigs": sigs, "more": False}, provider="helius")
+
+    async def parse_page(signatures):
+        if fail:
+            return Result(fail, provider="helius", why="stubbed " + fail)
+        return Result("ok", {"txs": [by_sig[x] for x in signatures
+                                     if x in by_sig]}, provider="helius")
 
     async def history_page(wallet, before=None, limit=100):
         calls.append(before)
@@ -38131,11 +38174,13 @@ def _patch_backfill(pages, holdings_rows=None, fail=None):
         return {int(t): 100.0 for t in timestamps}
 
     sh.history_page, sh.holdings, sh.symbols = history_page, holdings, symbols
+    sh.signature_block, sh.parse_page = signature_block, parse_page
     sh.assets = assets
     pp.native_prices = native_prices
 
     def restore():
-        sh.history_page, sh.holdings, sh.symbols, sh.assets, pp.native_prices = saved
+        (sh.history_page, sh.signature_block, sh.parse_page, sh.holdings,
+         sh.symbols, sh.assets, pp.native_prices, sh.PARSE_CHUNK) = saved
     return calls, restore
 
 
@@ -53123,6 +53168,126 @@ def test_a_page_does_not_open_four_clocks_for_one_question():
           True)
     check("and the button says why it cannot be opened",
           "Could not read the tracking options" in tp, True)
+
+def test_a_batch_endpoint_called_one_at_a_time_is_a_batch_endpoint_wasted():
+    """The provider findings, and four of the five are the same mistake:
+    an endpoint built to answer several questions at once, asked one.
+
+    * Etherscan's `getcontractcreation` takes five contracts and this
+      passed five -- then cached the reply under the JOINED address list,
+      so the entry was reusable only by a caller asking for exactly that
+      set. Nothing asks twice for the same five, and the one caller passes
+      one token, so the batch was real and unreachable.
+    * Helius serves a thousand signatures in one call and parses a hundred
+      per call. The history reader asked for a hundred signatures and then
+      parsed them, paying two calls per page where one signature call
+      covers five pages -- on the key the wallet webhooks run on.
+    * GMGN's `wallet_profits` takes a list of addresses, and the repair
+      sweep called it inside its loop with a list of one.
+    * Alchemy and Zerion both report a NEXT PAGE and neither followed it.
+      That one is not only waste: `more` becomes `complete: False`, and
+      `complete` is the flag that lets the ledger say a bag the wallet no
+      longer holds was sold. A cursor nobody followed switched the
+      reconciliation off and the page called it "its largest holdings".
+    """
+    import inspect
+
+    from providers import alchemy, etherscan, solana_history, zerion
+    from services import wallet_backfill
+
+    # 1. EVERY CONTRACT IS CACHED UNDER ITS OWN ADDRESS.
+    src = inspect.getsource(etherscan.contract_creation)
+    check("the batch is no longer cached as a batch",
+          'cache=(chain, "deployer"' in src, False)
+    check("each contract is looked up on its own",
+          '_cache.get(chain, "etherscan", "deployer", a)' in src, True)
+    check("and stored on its own",
+          '_cache.put(chain, "etherscan", "deployer", a, row)' in src, True)
+    check("only the ones missing are asked for",
+          '",".join(miss)' in src, True)
+
+    # It really answers from the cache, with no key and no network.
+    from data import cache as _cache
+    import asyncio
+    _fresh_store()
+    _cache.put("ethereum", "etherscan", "deployer",
+               "0xaaaa", {"creator": "0xdead", "tx_hash": None,
+                          "block": None, "ts": None})
+    r = asyncio.run(etherscan.contract_creation("ethereum", ["0xAAAA"]))
+    check("a cached contract answers without a call", r.ok, True)
+    check("it is reported as cached", r.cached, True)
+    check("and the address is matched case-insensitively",
+          (r.data or {}).get("0xaaaa", {}).get("creator"), "0xdead")
+
+    # 2. THE SIGNATURES CALL IS PAID ONCE FOR FIVE PAGES.
+    check("the client is asked for a block of signatures",
+          solana_history.SIGNATURE_BLOCK, 500)
+    check("and parsed in the chunk the parser actually uses",
+          solana_history.PARSE_CHUNK, 100)
+    pages = inspect.getsource(wallet_backfill._solana_pages)
+    check("the reader no longer pays a signatures call per page",
+          "history_page(" in pages, False)
+    check("it buffers a block", "signature_block(" in pages, True)
+    check("and parses a chunk at a time", "parse_page(" in pages, True)
+    check("resuming from the chunk it read, not the block it fetched",
+          'chunk[-1].get("signature")' in pages, True)
+    # A page is still 100 transactions: every budget in the module was
+    # measured in pages of that size.
+    check("a page is still the parse chunk",
+          "buf[:solana_history.PARSE_CHUNK]" in pages, True)
+
+    # 3. THE REPAIR SWEEP SENDS ONE BATCH.
+    app_src = open("app.py", encoding="utf-8").read()
+    code = " ".join(ln for ln in app_src.splitlines()
+                    if not ln.strip().startswith("#"))
+    check("no per-wallet GMGN call in the sweep",
+          "gmgn_records(client, [row[" in code, False)
+    check("every missing record is asked for together",
+          "gmgn_records(client, need_record)" in code, True)
+
+    # 4. A NEXT PAGE IS FOLLOWED, AND BOUNDED.
+    ah = inspect.getsource(alchemy.holdings)
+    check("Alchemy follows its cursor", 'body["pageKey"] = page_key' in ah, True)
+    check("within a stated bound", "pages < HOLDINGS_MAX_PAGES" in ah, True)
+    check("and still says `more` when it stops short",
+          '{"rows": rows, "more": True}' in ah, True)
+    zp = inspect.getsource(zerion.positions)
+    check("Zerion reads its own next link",
+          '(b.get("links") or {}).get("next")' in zp, True)
+    check("bounded tighter, because Zerion is 300 calls a day",
+          zerion.POSITION_MAX_PAGES, 3)
+    bf = inspect.getsource(wallet_backfill._holdings_snapshot
+                           if hasattr(wallet_backfill, "_holdings_snapshot")
+                           else wallet_backfill._persist_snapshot)
+    check("the caller stopped guessing `more` from the page size",
+          "len(r.data) >= zerion.PAGE" in
+          inspect.getsource(wallet_backfill), False)
+
+    # 5. AND THE RECONCILIATION THE CURSOR WAS DISABLING CAN RUN.
+    ps = inspect.getsource(wallet_backfill._persist_snapshot)
+    check("the identity set is stored", '"heldTokens"' in ps, True)
+    check("with its own completeness, separate from the 200-row list",
+          '"heldComplete": not more' in ps, True)
+    mixed = "0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B"
+    both = wallet_backfill._token_keys("ethereum", mixed)
+    check("an EVM address is carried in both spellings",
+          sorted(both), sorted({mixed, mixed.lower()}))
+    check("and the native coin contributes none",
+          wallet_backfill._token_keys("solana", None), ())
+    # Solana's case is MEANING, so there is one spelling and it is the
+    # one the provider sent. Folding it would be the corruption
+    # `norm_address` exists to prevent.
+    sol = "So11111111111111111111111111111111111111112"
+    check("a Solana mint is carried once, unfolded",
+          wallet_backfill._token_keys("solana", sol), (sol,))
+    from services import wallet_ledger
+    led = inspect.getsource(wallet_ledger)
+    check("the ledger reconciles on the identity set too",
+          'meta.get("heldComplete") and held_ids' in led, True)
+    check("and never calls a held token sold",
+          "tok in seen or tok in held_ids" in led, True)
+    check("while the page's own wording still reads the list flag",
+          'balance_complete": bool(meta.get("complete"))' in led, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

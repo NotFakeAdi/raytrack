@@ -26,7 +26,7 @@ from __future__ import annotations
 import base64
 from datetime import datetime
 
-from .core import EXPLICIT, Provider, Result
+from .core import EXPLICIT, OK, PARTIAL, Provider, Result
 
 PROVIDER = Provider("zerion", ("ZERION_API_KEY",), rps=1.0, concurrency=1,
                     day_budget=300, reserve=40, tries=3,
@@ -59,20 +59,68 @@ def supports(chain: str) -> bool:
     return chain in CHAIN_IDS
 
 
+# Zerion is 300 calls a DAY on this plan, so holdings get three of them at
+# most -- 300 positions, sorted by value, which is every position that can
+# move a wallet's worth. The bound is low on purpose: Zerion's budget is
+# the scarcest thing this process spends, and page four of a dusted
+# wallet is not worth an investigation somebody is waiting on.
+POSITION_MAX_PAGES = 3
+
+
 async def positions(chain: str, wallet: str, *, priority: int = EXPLICIT) -> Result:
-    """What the wallet holds on ONE chain, priced by Zerion. One call."""
+    """What the wallet holds on ONE chain, priced by Zerion.
+
+    IT READS THE `next` LINK INSTEAD OF GUESSING FROM THE PAGE SIZE. The
+    caller used to infer "there is more" from `len(rows) >= PAGE`, which is
+    wrong in both directions: a wallet holding exactly 100 tokens was
+    reported as incomplete when it was not, and `complete` is the flag that
+    turns the ledger's reconciliation on -- the "sold or sent in history
+    RayTrack has not read" rows are only emitted for a complete read. So
+    one wallet in a hundred lost its reconciliation to arithmetic, and the
+    rest lost it to a cursor nobody followed.
+    """
     if chain not in CHAIN_IDS:
         return Result("unsupported", provider="zerion",
                       why=f"Zerion does not cover {chain}")
+
+    def parse(b):
+        return {"rows": [_position(chain, p) for p in (b.get("data") or [])],
+                "next": (b.get("links") or {}).get("next")}
+
     url = f"{BASE}/wallets/{wallet}/positions/"
     params = {"filter[positions]": "only_simple", "currency": "usd",
               "filter[chain_ids]": CHAIN_IDS[chain],
               "filter[trash]": "only_non_trash", "sort": "value",
               "page[size]": str(PAGE)}
-    return await PROVIDER.request(
-        "GET", url, params=params, headers=_headers(), feature="holdings",
-        chain=chain, entity=wallet, priority=priority,
-        parse=lambda b: [_position(chain, p) for p in (b.get("data") or [])])
+    rows: list = []
+    seen: set = set()
+    pages = 0
+    while pages < POSITION_MAX_PAGES:
+        r = await PROVIDER.request(
+            "GET", url, params=params, headers=_headers(), feature="holdings",
+            chain=chain, entity=wallet, priority=priority, parse=parse)
+        if not r.ok:
+            if rows:
+                # Pages already read are still true; the set is not complete.
+                return Result(PARTIAL, {"rows": rows, "more": True},
+                              provider="zerion",
+                              why=r.why or "a later page was refused",
+                              status=r.status)
+            return r
+        pages += 1
+        for x in (r.data or {}).get("rows") or []:
+            k = (x.get("token") or "", bool(x.get("native")),
+                 x.get("symbol") or "")
+            if k in seen:
+                continue
+            seen.add(k)
+            rows.append(x)
+        nxt = (r.data or {}).get("next")
+        if not nxt:
+            return Result(OK, {"rows": rows, "more": False},
+                          provider="zerion", cached=r.cached)
+        url, params = nxt, None
+    return Result(OK, {"rows": rows, "more": True}, provider="zerion")
 
 
 def _impl(fi: dict, chain: str) -> str | None:

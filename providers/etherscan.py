@@ -16,7 +16,7 @@ Measured 2026-09-18 with the key supplied as BSCSCAN_API_KEY:
 """
 from __future__ import annotations
 
-from .core import Provider, Refused, Result, Unsupported
+from .core import OK, PARTIAL, Provider, Refused, Result, Unsupported
 
 PROVIDER = Provider("etherscan", ("ETHERSCAN_API_KEY", "BSCSCAN_API_KEY"),
                     rps=4.0, concurrency=2, day_budget=90_000, tries=3)
@@ -71,14 +71,59 @@ async def account(chain: str, action: str, wallet: str, *,
 
 
 async def contract_creation(chain: str, addresses: list) -> Result:
-    """{contract: {creator, tx_hash, block, ts}} for up to five contracts."""
+    """{contract: {creator, tx_hash, block, ts}} for up to five contracts.
+
+    ONE CALL, FIVE ANSWERS, AND FIVE CACHE ENTRIES. The endpoint takes five
+    contracts per request and this already passed five -- but it cached the
+    reply under the JOINED, SORTED address list, so the entry was only ever
+    reusable by a caller asking for exactly that same set. Nothing asks
+    twice for the same five. The batch capability was therefore real and
+    completely unreachable: the one caller passes a single token, and the
+    same token asked for again a minute later paid for another call.
+
+    Every contract is cached under its OWN address now. A batch of five
+    fills five entries that a later single lookup hits, a batch whose
+    members are all known makes no call at all, and a batch of three known
+    and two unknown asks only for the two. A creator never changes, which
+    is what makes keeping the answer safe.
+    """
     cid = CHAIN_IDS.get(chain)
     if cid is None or PROVIDER.is_unsupported(chain):
         return Result("unsupported", provider="etherscan",
                       why=f"Etherscan V2 does not serve {chain} on this plan")
+
+    # Deduplicated, because five slots asking the same thing twice is four
+    # answers, and lower-cased, because that is how the parse keys them.
+    want: list = []
+    for a in addresses:
+        k = (a or "").lower()
+        if k and k not in want:
+            want.append(k)
+    want = want[:5]
+    if not want:
+        return Result(OK, {}, provider="etherscan", cached=True)
+
+    from data import cache as _cache
+    have: dict = {}
+    miss: list = []
+    for a in want:
+        try:
+            hit = _cache.get(chain, "etherscan", "deployer", a)
+        except Exception:                                    # noqa: BLE001
+            hit = None
+        if hit is None:
+            miss.append(a)
+        else:
+            have[a] = hit
+            # Counted like any other hit, so the usage panel keeps showing
+            # what the cache saved rather than silently under-reporting it.
+            PROVIDER._record("deployer", chain=chain, entity=a, cache_hit=True)
+    if not miss:
+        return Result(OK, have, provider="etherscan", cached=True)
+
     params = {"chainid": str(cid), "module": "contract",
               "action": "getcontractcreation",
-              "contractaddresses": ",".join(addresses[:5]),
+              "contractaddresses": ",".join(miss),
               "apikey": PROVIDER.key() or ""}
 
     def parse(b):
@@ -90,11 +135,35 @@ async def contract_creation(chain: str, addresses: list) -> Result:
             "ts": int(r["timestamp"]) if r.get("timestamp") else None}
             for r in rows if isinstance(r, dict)}
 
-    return await PROVIDER.request(
+    r = await PROVIDER.request(
         "GET", URL, params=params, feature="deployer", chain=chain,
-        entity=",".join(addresses[:5]), parse=parse,
-        cache=(chain, "deployer", ",".join(sorted(a.lower()
-                                                   for a in addresses[:5]))))
+        entity=",".join(miss), parse=parse)
+    if not r.ok:
+        # What the cache already knew is still true. Throwing it away with
+        # the refusal would report "could not read" about contracts this
+        # function is holding the answer for -- and PARTIAL is the word for
+        # exactly that, rather than OK over an incomplete set.
+        if have:
+            return Result(PARTIAL, have, provider="etherscan",
+                          why=r.why or f"{len(miss)} of {len(want)} unread",
+                          status=r.status)
+        return r
+    fresh = r.data or {}
+    for a, row in fresh.items():
+        try:
+            _cache.put(chain, "etherscan", "deployer", a, row)
+        except Exception:                                    # noqa: BLE001
+            pass
+    out = {**have, **fresh}
+    # A contract the endpoint had no record of is NOT cached as absent: the
+    # absence may be the indexer lagging a launch by a minute, and a day of
+    # remembering "no creator" would outlive the reason for it.
+    unread = [a for a in want if a not in out]
+    if unread:
+        return Result(PARTIAL, out, provider="etherscan",
+                      why=f"Etherscan returned no creation record for "
+                          f"{len(unread)} of {len(want)}")
+    return Result(OK, out, provider="etherscan")
 
 
 def as_moves(chain: str, wallet: str, txlist: list, tokentx: list,

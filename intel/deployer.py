@@ -468,7 +468,12 @@ async def _etherscan_creator(ch, token: str) -> str | None:
                 or not etherscan.supports(key):
             return None
         r = await etherscan.contract_creation(key, [token])
-        if not r.ok:
+        # PARTIAL carries the contracts it DID read. Asking for one, that
+        # means the endpoint had no creation record for it -- so there is
+        # nothing in the map and this returns None through the same line.
+        # Asking for several, a refusal over a half-filled batch must not
+        # discard the half that answered.
+        if not (r.ok or r.state == "partial"):
             return None
         return ((r.data or {}).get(token.lower()) or {}).get("creator") or None
     except Exception:                                        # noqa: BLE001

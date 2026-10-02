@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.320",
+        "headline": "Four batch endpoints were being asked one question at a time",
+        "fixed": [
+            "<b>Wallets with more than a hundred holdings could never "
+            "have a sold bag reconciled.</b> The balance read stopped at "
+            "the first page and reported itself incomplete, which is the "
+            "flag that lets the ledger say a position was closed. It "
+            "follows the page now, and knows every token the wallet "
+            "holds even when it shows only the largest.",
+            "<b>Reading a wallet’s Solana history costs 40% fewer "
+            "calls.</b> One signatures request now feeds five pages "
+            "instead of one — on the same key the alert webhooks run on, "
+            "which is the budget worth protecting.",
+            "<b>A contract’s creator is remembered per contract.</b> It "
+            "was cached under the batch it arrived in, so the answer was "
+            "re-bought every time the same token came round.",
+            "<b>The repair sweep sent one request per wallet to an "
+            "endpoint that takes a list.</b> Twenty retries were twenty "
+            "calls against the tier that rate-limited them in the first "
+            "place.",
+        ],
+    },
+    {
         "version": "2026.09.25.319",
         "headline": "Six clocks were running for things nobody was looking at",
         "fixed": [

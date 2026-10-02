@@ -585,12 +585,20 @@ async def snapshot_holdings(chain: str, wallet: str, *, priority: int = 1,
         elif p["provider"] == "alchemy":
             r = await alchemy.holdings(chain, wallet, priority=priority)
         else:
+            # `more` used to be guessed here as "the page came back full",
+            # which said a wallet holding exactly 100 tokens had more and
+            # a wallet whose cursor was never followed did not. The
+            # provider reads its own `next` link and follows it now, so
+            # the flag is the provider's answer rather than this line's
+            # arithmetic over it.
             r = await zerion.positions(chain, wallet, priority=priority)
-            if r.ok:
-                r.data = {"rows": r.data, "more": len(r.data) >= zerion.PAGE}
         tried.append({"provider": p["provider"], "state": r.state,
                       "why": r.why or None})
-        if not r.ok:
+        # PARTIAL is pages read before a refusal: real rows, and honestly
+        # not the whole set -- which is what `more` carries into
+        # `complete`. Dropping it would throw away a priced portfolio and
+        # move on to the next provider for an answer already in hand.
+        if not (r.ok or r.state == "partial"):
             continue
         rows = [x for x in (r.data or {}).get("rows") or [] if x.get("qty")]
         got = _persist_snapshot(chain, wallet, rows, r.provider,
@@ -640,6 +648,24 @@ def _reuse_walletcheck_read(chain: str, wallet: str) -> dict | None:
                                      f"{e.get('age')}s ago"}]}
 
 
+def _token_keys(chain: str, token) -> tuple:
+    """Both spellings of one token address, or nothing for the native coin.
+
+    `norm_address` lower-cases on EVM and leaves Solana's case alone
+    (`data-store.md`), and a provider answers in whatever case it likes.
+    The reconciliation this feeds declares a bag SOLD when it is absent,
+    so a case mismatch would be a claim the data does not support --
+    carrying both costs a string and removes the question.
+    """
+    if not token:
+        return ()
+    raw = str(token)
+    try:
+        return tuple({raw, norm_address(chain, raw)})
+    except Exception:                                        # noqa: BLE001
+        return (raw,)
+
+
 def _persist_snapshot(chain: str, wallet: str, rows: list, provider: str, *,
                       more: bool, reused: bool = False) -> dict:
     """Store one holdings read where every feature reads it: the portfolio the
@@ -665,6 +691,20 @@ def _persist_snapshot(chain: str, wallet: str, rows: list, provider: str, *,
         "positionCount": len(rows), "unpricedCount": len(rows) - len(priced),
         "pricedAt": now, "source": provider, "reused": reused,
         "complete": (not more and len(rows) <= 200),
+        # THE IDENTITY SET, WHICH IS A DIFFERENT QUESTION FROM THE LIST.
+        # `complete` means "the 200 positions above are everything", and
+        # the page's "(its largest holdings)" note depends on it. The
+        # ledger's reconciliation needs something narrower: whether we
+        # know every token the wallet holds, so that a bag the ledger
+        # still counts and the wallet does not hold can be called sold.
+        # Addresses only, so a 2,000-token wallet costs a list of strings
+        # rather than a second copy of the portfolio. Both spellings are
+        # kept because `books` is keyed the store's way and the provider
+        # answers its own -- and a mismatch here would print "sold or
+        # sent" about a bag the wallet is still holding.
+        "heldComplete": not more,
+        "heldTokens": sorted({t for x in rows[:2000]
+                              for t in _token_keys(chain, x.get("token"))}),
     }
     _cache.put(chain, "backfill", "portfolio", cache_key(chain, wallet),
                payload)
@@ -720,7 +760,28 @@ def _persist_snapshot(chain: str, wallet: str, rows: list, provider: str, *,
 
 async def _solana_pages(row: dict, budget: int, prices_for,
                         priority: int = 5):
-    """Yield (read, oldest_ts, cursor, done) per page from Helius."""
+    """Yield (read, oldest_ts, cursor, done) per page from Helius.
+
+    ONE SIGNATURES CALL FEEDS FIVE PAGES. This asked Helius for 100
+    signatures and then parsed those 100, so every page cost two calls --
+    and `getSignaturesForAddress` serves up to a thousand in one. The
+    signatures for five pages are fetched together now and handed out a
+    parse-chunk at a time, which takes the Solana history path from 2
+    calls per 100 transactions to 1.2. That matters more here than
+    anywhere else in the process: this is the key the wallet webhooks run
+    on, and the hourly allowance above was sized against its 429 count.
+
+    A PAGE IS STILL 100 TRANSACTIONS, deliberately. Every budget in this
+    module -- the hourly room, the Discovery per-pass pages, the total
+    ceiling -- was measured in pages of 100, and making a page bigger
+    would change all of them silently. This changes what a page COSTS,
+    not what it is.
+
+    The cursor yielded is the oldest signature of the chunk just read,
+    never the end of the fetched block: a pass that stops with signatures
+    still buffered must resume where the reading stopped, or the rest of
+    the block is history nobody ever comes back for.
+    """
     from providers import solana_history
     wallet = row["wallet"]
     newest_ref = row.get("newest_ref")
@@ -730,13 +791,30 @@ async def _solana_pages(row: dict, budget: int, prices_for,
     if not newest_ref and row.get("cursor"):
         before = row["cursor"]
     pages = 0
+    buf: list = []          # signatures fetched and not yet parsed, newest first
+    exhausted = False       # the last block came back short: there is no more
     while pages < budget:
-        r = await solana_history.history_page(wallet, before=before, limit=100)
+        if not buf:
+            if exhausted:
+                return
+            br = await solana_history.signature_block(wallet, before=before)
+            if not br.ok:
+                yield {"error": br}
+                return
+            buf = (br.data or {}).get("sigs") or []
+            exhausted = not (br.data or {}).get("more")
+            if not buf:
+                return
+            before = buf[-1].get("signature")
+        chunk, buf = (buf[:solana_history.PARSE_CHUNK],
+                      buf[solana_history.PARSE_CHUNK:])
+        live = [x["signature"] for x in chunk if not x.get("err")]
+        pr = await solana_history.parse_page(live)
         pages += 1
-        if not r.ok:
-            yield {"error": r}
+        if not pr.ok:
+            yield {"error": pr}
             return
-        txs = r.data.get("txs") or []
+        txs = (pr.data or {}).get("txs") or []
         read = {"legs": [], "transfers": [], "funding": []}
         seen_ref = False
         for tx in txs:
@@ -747,20 +825,23 @@ async def _solana_pages(row: dict, budget: int, prices_for,
             for k in read:
                 read[k].extend(got[k])
         ts = [int(t.get("timestamp") or 0) for t in txs if t.get("timestamp")]
+        # None means "there is nothing older", which is only true with the
+        # buffer drained AND the block short.
+        nxt = (chunk[-1].get("signature") if (buf or not exhausted) else None)
         yield {"read": read, "oldest": min(ts) if ts else None,
                "newest": max(ts) if ts else None,
                "newest_sig": txs[0].get("signature") if txs else None,
-               "cursor": r.data.get("next"), "phase": phase,
-               "seen": r.data.get("seen", 0)}
-        if phase == "new" and (seen_ref or not r.data.get("next")):
+               "cursor": nxt, "phase": phase, "seen": len(chunk)}
+        if phase == "new" and (seen_ref or not nxt):
             # Caught up with what was already read: continue OLDER from the
             # stored cursor, unless the start was already reached.
             if row.get("reached_start") or not row.get("cursor"):
                 return
+            # A new point in history, so the buffer belongs to the old one.
             phase, before = "old", row["cursor"]
+            buf, exhausted = [], False
             continue
-        before = r.data.get("next")
-        if not before:
+        if not nxt:
             return
 
 

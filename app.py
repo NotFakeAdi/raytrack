@@ -1893,6 +1893,23 @@ async def followup_worker() -> None:
             if any("portfolio" in r["missing"] for r in due):
                 hh = Helius(os.getenv("HELIUS_API_KEY", ""))
                 await hh.__aenter__()
+            # ONE BATCH CALL FOR EVERY MISSING RECORD, not one per wallet.
+            # `wallet_records` sends every address it is given in a single
+            # `wallet_profits` POST -- that is the whole reason it takes a
+            # list -- and this called it inside the loop with a list of
+            # one, so a sweep of twenty wallets sent twenty POSTs to the
+            # endpoint built to answer them together. On a tier that bans
+            # on overuse, and in the retry path for failures that rate
+            # limiting caused in the first place.
+            need_record = [r["wallet"] for r in due if "record" in r["missing"]]
+            records: dict = {}
+            if need_record:
+                try:
+                    records, _rec_err = await gmgn_records(client, need_record)
+                except Exception as e:                       # noqa: BLE001
+                    # A failed batch is not a reason to skip the portfolio
+                    # half of the same sweep.
+                    print("[repair] gmgn batch", type(e).__name__, str(e)[:120])
             try:
                 for row in due:
                     fixed = []
@@ -1905,8 +1922,7 @@ async def followup_worker() -> None:
                                 audit_store.put_wallet(w)
                                 fixed.append("portfolio")
                         if "record" in row["missing"]:
-                            got, _err = await gmgn_records(client, [row["wallet"]])
-                            rec = got.get(row["wallet"])
+                            rec = records.get(row["wallet"])
                             if rec:
                                 audit_store.put_gmgn(row["wallet"], rec)
                                 fixed.append("record")

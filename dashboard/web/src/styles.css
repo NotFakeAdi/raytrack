@@ -357,10 +357,23 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 
 .table-wrap { overflow-x: auto; min-width: 0; margin: 0 -16px; padding: 0 16px; }
 table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+/* NOT STICKY, BECAUSE IT CANNOT BE. `position: sticky; top: 0` was set
+   here and could never fire: an element sticks inside its nearest
+   SCROLLPORT, and `.table-wrap` above sets `overflow-x: auto`, which
+   computes `overflow-y` to `auto` and makes the wrap itself that
+   scrollport. The wrap has no height limit, so it never scrolls
+   vertically and the header never has anything to stick to -- while the
+   page scrolls past it freely. Three declarations doing nothing, and
+   `z-index: 1` on every table header besides.
+
+   Making it work means giving `.table-wrap` a max-height and an inner
+   vertical scrollbar on every table in the app, which is a layout
+   decision and not a bug fix. The background stays: it is what keeps
+   the header legible against a striped body. */
 th { text-align: left; color: var(--muted); font-weight: 650; font-size: 10.5px;
   text-transform: uppercase; letter-spacing: 0.8px; padding: 9px 14px 9px 0;
-  border-bottom: 1px solid var(--line); white-space: nowrap; position: sticky;
-  top: 0; background: var(--panel); z-index: 1; }
+  border-bottom: 1px solid var(--line); white-space: nowrap;
+  background: var(--panel); }
 td { padding: 10px 14px 10px 0; border-bottom: 1px solid var(--line-soft);
   white-space: nowrap; font-variant-numeric: tabular-nums; vertical-align: middle; }
 tbody tr:last-child td { border-bottom: 0; }
@@ -764,6 +777,24 @@ td .row-actions button, td .row-actions a { flex: none; }
 .status-control { display: inline-flex; gap: 4px; align-items: center;
   flex-wrap: nowrap; white-space: nowrap; }
 .row-actions .status-control { flex-wrap: nowrap; }
+/* A TEXT BOX INSIDE A ROW OF ACTIONS. Every input rule in this file is
+ * scoped to a container (`.search`, `.filters`, `.gate`, `.threshold`),
+ * and `.row-actions` was not one of them -- so Model Detail's Operator
+ * and Note fields rendered as the browser's default white boxes in a
+ * dark panel, which reads as a half-finished page rather than a form.
+ * Same tokens as `.filters`, because they are the same control; the
+ * checkbox exemption is carried over for the same reason it exists
+ * there (a width rule on `input` hits checkboxes too). */
+.row-actions input:not([type="checkbox"]),
+.row-actions select {
+  background: var(--bg); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 0 10px; height: 30px; font-size: 12.5px;
+  font-family: inherit; min-width: 0; }
+.row-actions input:focus, .row-actions select:focus {
+  outline: none; border-color: var(--brand); }
+.row-actions label { display: inline-flex; gap: 6px; align-items: center;
+  font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.8px;
+  color: var(--muted); }
 .panel > .status-control { flex-wrap: wrap; }
 /* The same exemption the line above makes for `.status-control`, and for
  * the same reason. `nowrap` is right inside a TABLE CELL, where the table

@@ -253,23 +253,46 @@ export function RadarFilters({
     // is "minHours:maxHours", either side optional, so it writes the
     // same two bounds a typed range would.
     if (c.kind === "picks") {
-      const cur = `${c.min ? cond[c.min] ?? "" : ""}:${c.max ? cond[c.max] ?? "" : ""}`;
+      // NOTHING SELECTED USED TO BE THE NORMAL STATE OF THIS ROW, and
+      // the row is the only thing on screen saying what age band is in
+      // force. Two faults, both silent:
+      //
+      //   * `cur` was always "lo:hi", so with no bound set it read ":"
+      //     and the "Any" chip, whose value is "", never lit either.
+      //   * the shipped preset is min 0 / max 48h -- "0:48" -- which is
+      //     not one of the offered picks, so the row showed no selection
+      //     at all beside a filter that was excluding most of the feed.
+      //
+      // Empty now normalises to "", and a bound that matches no pick is
+      // SHOWN rather than left blank: a filter the form cannot display
+      // is the "never print a claim the data does not support" rule
+      // inverted -- the form claiming no condition while one applies.
+      const lo = c.min ? cond[c.min] ?? "" : "";
+      const hi = c.max ? cond[c.max] ?? "" : "";
+      const cur = lo || hi ? `${lo}:${hi}` : "";
+      const opts = (c.options ?? []).map((o) =>
+        (Array.isArray(o) ? o : [String(o), String(o)]) as [string, string]);
+      const known = opts.some(([v]) => v === cur);
       return row(c.label, undefined, (
         <span className="ctl-chips">
-          {(c.options ?? []).map((o) => {
-            const [v, label] = Array.isArray(o) ? o : [String(o), String(o)];
-            return (
-              <button key={v || "any"} type="button"
-                      className={`chip${cur === v ? " on" : ""}`}
-                      onClick={() => {
-                        const [lo, hi] = v.split(":");
-                        if (c.min) set(c.min, lo ?? "");
-                        if (c.max) set(c.max, hi ?? "");
-                      }}>
-                {label}
-              </button>
-            );
-          })}
+          {opts.map(([v, label]) => (
+            <button key={v || "any"} type="button"
+                    className={`chip${cur === v ? " on" : ""}`}
+                    onClick={() => {
+                      const [a, b] = v.split(":");
+                      if (c.min) set(c.min, a ?? "");
+                      if (c.max) set(c.max, b ?? "");
+                    }}>
+              {label}
+            </button>
+          ))}
+          {!known && (
+            <span className="chip on" title={
+              `This range is not one of the picks above, so none of them `
+              + `is highlighted — it is what the saved filter holds.`}>
+              {lo || "0"}–{hi || "∞"}{c.unit === "hours" ? "h" : ""}
+            </span>
+          )}
         </span>
       ));
     }

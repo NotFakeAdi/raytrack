@@ -358,6 +358,45 @@ export default function Notifications() {
                   access code. Press <i>Re-read rooms</i> after one joins.
                 </p>
               )}
+              {/* THE ONE BLOCK BUILT TO WORK WITH THE DATABASE DOWN, and
+                  nothing rendered it. `destinations.discovered()` reads
+                  the configuration and the access file -- no store, no
+                  network -- and its docstring says why: "alert
+                  destinations are not configured" and "the database is
+                  unreachable" are different problems, and this screen
+                  has to be able to tell them apart. With the store
+                  unreadable the list above is empty and the message
+                  above blames the configuration, which may be perfectly
+                  fine. This says what the process can see without it. */}
+              {(d.discovered?.length ?? 0) > 0 && (
+                <details className="pipeline-detail">
+                  <summary>
+                    Rooms this process can see without the database
+                    ({d.discovered.length})
+                    {d.destinations.length === 0
+                      ? " — the list above is empty, so the store is the "
+                        + "thing that is not answering, not your setup"
+                      : ""}
+                  </summary>
+                  <Table
+                    head={["Kind", "Address", "Name", "Known from"]}
+                    empty="Nothing is configured."
+                    rows={d.discovered.map((r) => [
+                      <Badge tone="muted">{words(r.kind)}</Badge>,
+                      <code>{r.address}</code>,
+                      r.name ?? <span className="muted">—</span>,
+                      <span className="muted small">{r.provenance}</span>,
+                    ])}
+                  />
+                  <p className="col-note">
+                    Read from the environment and the access file, never
+                    from the store — so this answers "where could we send"
+                    even on a deploy whose database is down. A room here
+                    that is not a destination above has not been
+                    authorised yet; press <i>Re-read rooms</i>.
+                  </p>
+                </details>
+              )}
             </>
           )}
         </Body>

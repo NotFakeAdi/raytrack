@@ -55,7 +55,17 @@ const RANGES: [string, number | null][] = [
 
 export default function Alerts() {
   const [, peek] = usePeek();
-  const [horizon, setHorizon] = useUrlState<H>("horizon", "24h", HORIZONS);
+  // HORIZON IS IN `KEEPS_PAGE`, AND ON THIS PAGE IT IS A FILTER. Keeping
+  // the page is right where the horizon only changes what each row
+  // SHOWS -- which is what that set was written for. Here the query
+  // above sends it with `outcome`, so changing it changes the row SET,
+  // and holding `offset` asked the new set for row 101 of a list that
+  // may have twelve. `clears` is the escape hatch `useUrlState` already
+  // has for a pager it cannot recognise; `offset` is this page's, so it
+  // is named explicitly rather than taken off `KEEPS_PAGE` for every
+  // other page that legitimately keeps it.
+  const [horizon, setHorizon] = useUrlState<H>("horizon", "24h", HORIZONS,
+                                               ["offset"]);
   const [chain] = useUrlState<string>("chain", "");
   const [kind, setKind] = useUrlState<string>("type", "");
   const [outcome, setOutcome] = useUrlState<string>("outcome", "");

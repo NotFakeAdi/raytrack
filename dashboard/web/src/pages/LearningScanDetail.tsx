@@ -17,14 +17,17 @@
 //
 // ONE read: `/learning/scan?run_id=`.
 
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
   Badge, Body, Copy, Freshly, Metric, Panel, Stat, Table, ago, num, stamp,
+  usd,
 } from "../lib/ui";
 import { words } from "./AutonomousCommon";
 
 const API = "/learning";
+//: Where this page is reached FROM, for the "no scan chosen" state.
+const PAGES = "/admin/learning";
 
 type Tone = "ok" | "warn" | "bad" | "info" | "muted";
 
@@ -106,6 +109,23 @@ export default function LearningScanDetail() {
   // no subject is not a read of anything.
   const live = useLive<Doc>(`${API}/scan?run_id=${runId}`,
                             { interval: REFRESH.steady, skip: !runId });
+
+  // A SKIPPED READ IS NOT A LOADING ONE. `useLive` with `skip` leaves
+  // both data and error null, which `Body` renders as the loading
+  // skeleton -- so reaching this page without a run_id showed a
+  // spinner that could never resolve, with nothing saying why or where
+  // to go. "Unavailable is not PASS" wearing a different hat.
+  if (!runId)
+    return (
+      <>
+        <div className="page-head"><h1>Scan</h1></div>
+        <p className="empty">
+          No scan chosen. This page shows one run, and the URL carries
+          which: open a row from{" "}
+          <Link to={`${PAGES}/scans`}>Scan Intelligence</Link>.
+        </p>
+      </>
+    );
 
   return (
     <>
@@ -265,7 +285,7 @@ export default function LearningScanDetail() {
               >
                 <Table
                   dense
-                  head={["Wallet", "Rank", "Quality", "Early entry", "Bot",
+                  head={["Wallet", "Rank", "Quality", "Entry", "Bot",
                          "Sample", "Excluded"]}
                   rows={(d.wallets ?? []).slice(0, 60).map((w) => [
                     <span key="w" title={String(w.wallet)}>
@@ -275,8 +295,38 @@ export default function LearningScanDetail() {
                     <span key="r">{String(w.rank ?? "—")}</span>,
                     <span key="q">{w.wallet_quality != null
                       ? Number(w.wallet_quality).toFixed(0) : "—"}</span>,
-                    <span key="e">{w.early_entry != null
-                      ? Number(w.early_entry).toFixed(0) : "—"}</span>,
+                    /* THE CONTEMPORANEOUS ENTRY, which is what this
+                       scan actually read. `early_entry` is a
+                       WALLET-level score needing three priced entries
+                       across tokens, and `learning/scan.py` says in a
+                       comment on the very query feeding this page that
+                       it "is NULL for almost every holder" -- so this
+                       column was a wall of dashes while the entry
+                       timestamp and market cap sat in the same row. The
+                       assessment itself was changed in .212 to prefer
+                       the per-holder evidence; the page never followed.
+                       The score is still shown when there is one, and
+                       labelled as the wallet-level figure it is. */
+                    (() => {
+                      const e = (w.entry ?? {}) as {
+                        entry_ts?: number | null; entry_mcap?: number | null };
+                      if (e.entry_ts)
+                        return (
+                          <span key="e" title={e.entry_mcap != null
+                            ? `entered at ${usd(e.entry_mcap)} market cap`
+                            : "entry market cap not read"}>
+                            {ago(e.entry_ts)}
+                          </span>
+                        );
+                      if (w.early_entry != null)
+                        return (
+                          <span key="e" className="muted"
+                                title="the wallet-level early-entry score, not this token's entry">
+                            {Number(w.early_entry).toFixed(0)}
+                          </span>
+                        );
+                      return <span key="e" className="muted">—</span>;
+                    })(),
                     <span key="b">{w.bot_score != null
                       ? Number(w.bot_score).toFixed(0) : "—"}</span>,
                     <span key="s" className="muted">

@@ -16,6 +16,40 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.324",
+        "headline": "Controls that could not work, and blocks nobody drew",
+        "fixed": [
+            "<b>“Not configured” in a delivery dropdown always failed.</b> "
+            "It is not a mode — it means no rule, so the family above it "
+            "applies — and the function that clears one had never been "
+            "called from anywhere.",
+            "<b>The Wallets page’s opening view had no chain picker</b>, "
+            "while its chain filter was being sent to the server. The "
+            "only way to set it was to edit the URL.",
+            "<b>A pause button in a group turned the room’s alerts off "
+            "silently</b> — no redraw, no confirmation, nothing. It says "
+            "what it did now.",
+            "<b>The radar’s token-age row showed nothing selected while "
+            "an age filter was in force</b>, including the one it ships "
+            "with. An active range that is not one of the presets is "
+            "shown rather than hidden.",
+            "<b>Four more dead ends:</b> CaseLab’s Open reloaded the page "
+            "you were on, an anomaly link could never appear because "
+            "nothing writes what it points at, the sticky table header "
+            "could never stick, and two form fields were unstyled white "
+            "boxes in a dark panel.",
+            "<b>A failed count rendered as a row of zeros</b> on the "
+            "engine pages — exactly the “unknown is not zero” mistake.",
+            "<b>A scan opened without a run showed a spinner forever.</b> "
+            "Now it says no scan is chosen, and links back.",
+            "<b>Three things the server was already computing are now on "
+            "screen</b>: a scan’s actual entry evidence instead of a "
+            "column of dashes, a user’s recorded activity beside their "
+            "commands, and the room list that still answers when the "
+            "database does not.",
+        ],
+    },
+    {
         "version": "2026.09.25.323",
         "headline": "Two screens were answering one question differently",
         "fixed": [

@@ -3,6 +3,7 @@ import { REFRESH, useLive } from "../lib/refresh";
 import {
   Body, Chain, Freshly, Panel, Stat, Table, TokenLink, ago, num, stamp,
 } from "../lib/ui";
+import { words } from "./AutonomousCommon";
 
 interface D {
   ok: boolean; reason?: string;
@@ -93,7 +94,16 @@ export default function UserDetail() {
               </Panel>
             </div>
 
-            <Panel title="Activity timeline">
+            {/* TWO LEDGERS, BOTH SHOWN, AND NAMED APART. This panel was
+                called "Activity timeline" and rendered `recent` -- the
+                COMMAND log -- while `activity`, the `user_activity`
+                rows the route reads and this file already declares, was
+                fetched on every poll and thrown away. They are
+                different records: one is what they typed, the other is
+                what the system noticed them doing. Merging them into
+                one list would invent an ordering between two tables
+                with different meanings, so they are two panels. */}
+            <Panel title="Commands they ran">
               <ul className="timeline">
                 {(d.recent ?? []).slice(0, 50).map((r, i) => (
                   <li key={i}>
@@ -105,6 +115,26 @@ export default function UserDetail() {
                 ))}
                 {!(d.recent ?? []).length && (
                   <li className="empty">Nothing recorded.</li>
+                )}
+              </ul>
+            </Panel>
+
+            <Panel title="Activity timeline"
+                   note="What the system recorded them doing, which is not the same list as the commands above">
+              <ul className="timeline">
+                {(d.activity ?? []).slice(0, 60).map((r, i) => (
+                  <li key={i}>
+                    <span className="t-when">{stamp(r.ts)}</span>
+                    <span>{words(r.kind)}</span>
+                    <span className="muted small">{r.detail ?? ""}</span>
+                  </li>
+                ))}
+                {!(d.activity ?? []).length && (
+                  <li className="empty">
+                    Nothing recorded in <code>user_activity</code> for this
+                    person — which is different from them having done
+                    nothing: the commands above are their own record.
+                  </li>
                 )}
               </ul>
             </Panel>

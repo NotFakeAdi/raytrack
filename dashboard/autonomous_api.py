@@ -203,16 +203,22 @@ def _page(rows: list | None, total: int | None, limit: int, offset: int,
     return doc
 
 
-def _counts(rows: list | None, field: str, vocabulary) -> dict:
-    """A GROUP BY turned into a full vocabulary, zero-filled.
+def _counts(rows: list | None, field: str, vocabulary) -> dict | None:
+    """A GROUP BY turned into a full vocabulary, zero-filled, or None.
 
     Zero-filling is honest here and only here: the rows came from a table that
-    answered, so a word with no rows really does have none. An unreadable read
-    returns `{}` -- no keys at all -- because the frontend treats a MISSING key
-    as "not counted" and a present 0 as "counted, and none".
+    answered, so a word with no rows really does have none.
+
+    AN UNREADABLE READ RETURNS None, not `{}`. It used to return the empty
+    dict, on the reasoning that "the frontend treats a MISSING key as not
+    counted" -- and the frontend does not: every page tests the MAP
+    (`counts ? counts.X ?? 0 : null`), and `{}` is truthy in JavaScript, so
+    a failed group-by rendered as a row of zeros on the control room.
+    "Unknown is not zero" is the rule, and there was never any per-key
+    nuance to preserve: this returns either every word or none of them.
     """
     if rows is None:
-        return {}
+        return None
     out = {word: 0 for word in vocabulary}
     for r in rows:
         key = str(r.get(field) or "").strip() or contract.UNKNOWN

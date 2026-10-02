@@ -289,6 +289,23 @@ def set_route(authorization: str | None = Header(default=None),
     mode = (body.get("mode") or "").strip().upper()
     if dest is None:
         raise HTTPException(400, "which destination?")
+    # "NOT CONFIGURED" IS A CHOICE THE PAGE OFFERS AND NOTHING SERVED.
+    # The select's first option posts an empty mode, `set_route` refuses
+    # anything outside `c.MODES`, and so picking it always came back 400
+    # -- a control that could only ever fail. It is not a mode: it is the
+    # ABSENCE of a rule, which `ops.md` describes as "neither on nor off,
+    # the family rule applies instead". `routing.clear_route` was written
+    # for exactly this and had no caller at all.
+    if not mode:
+        if not R.clear_route(int(dest), family, who,
+                             category=(body.get("category") or None)):
+            # Already absent is the state being asked for, not an error.
+            # Only a refusal to even try -- no operator -- is.
+            if not who:
+                raise HTTPException(400, "refused: no operator named")
+        return _doc("route cleared — this family falls back to the rule "
+                    "above it, or to nothing",
+                    by=who, routes=R.routes_for(int(dest)))
     ok = R.set_route(int(dest), family, mode, who,
                      category=(body.get("category") or None),
                      min_priority=(body.get("min_priority") or None),

@@ -384,16 +384,18 @@ export default function PatternAnomalies() {
                           writer, not a reason
                         </span>
                       )}
-                      {r.investigation_id ? (
-                        <>
-                          {" "}
-                          <Link className="entity"
-                                to={`/admin/autonomous/investigations/${r.investigation_id}`}
-                                title="the investigation recorded against this anomaly">
-                            #{r.investigation_id}
-                          </Link>
-                        </>
-                      ) : null}
+                      {/* NO LINK HERE, AND THAT IS THE ACCURATE STATE.
+                          `entity_anomalies.investigation_id` is a column
+                          with no writer: `anomalies._store` is the only
+                          INSERT and it does not set one, and nothing
+                          anywhere stamps an anomaly with an
+                          investigation afterwards. So this branch could
+                          never render -- a link that looks like a
+                          missing value when the truth is that anomalies
+                          are not handed to the engine at all. A control
+                          that cannot fire must not exist
+                          (`services.md`); when a writer appears, so can
+                          the link. */}
                     </span>,
                   ])}
                 />

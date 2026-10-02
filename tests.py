@@ -53874,6 +53874,167 @@ def test_two_surfaces_never_answer_one_question_differently():
     check("with the contract's own three names",
           "(c.TRAIN, train_rows), (c.VALIDATION, val_rows)" in tr, True)
 
+@_restores_admin_env
+def test_a_control_that_cannot_fire_and_a_block_nobody_renders():
+    """The `dead-control` and `empty-data` batches. Two mirrored faults:
+    a control the server refuses or that goes nowhere, and a block the
+    server builds that no page draws.
+
+      * Notifications' "not configured" option posted an empty mode,
+        which `routing.set_route` refuses -- so the first entry of every
+        delivery dropdown could only ever return a 400. It is not a
+        mode, it is the ABSENCE of a rule, and `routing.clear_route` was
+        written for exactly that and had no caller anywhere.
+      * The Wallets page's default view takes a chain and forwards it to
+        its query, and the only chain control sat inside the OTHER view.
+      * CaseLab's "Open" pointed at the page you were already on with a
+        parameter nothing reads.
+      * `entity_anomalies.investigation_id` has no writer, so the link
+        behind it could never render.
+      * `th { position: sticky }` cannot stick: `.table-wrap` sets
+        `overflow-x: auto`, which makes the wrap the scrollport, and it
+        has no height to scroll.
+      * The radar's age chips highlighted nothing while an age bound was
+        in force -- including the shipped 0-48h preset, which is not one
+        of the offered picks.
+      * A legacy pause button wrote the room's alert setting and then
+        returned with no redraw and no acknowledgement.
+      * `_counts` returned `{}` for an unreadable table on the reasoning
+        that the frontend tests for a missing KEY. It tests the MAP, and
+        `{}` is truthy, so a failed group-by rendered as a row of zeros.
+      * Scan detail with no run_id skipped its read, which `Body` draws
+        as a loading skeleton -- forever.
+      * Its "Early entry" column read a wallet-level score the module's
+        own comment calls NULL for almost every holder, while the
+        contemporaneous entry sat in the same row.
+      * UserDetail queried `user_activity` on every poll and rendered
+        the command log instead.
+      * Notifications never drew `discovered`, the one block built to
+        answer when the database is down.
+    """
+    import inspect
+
+    from ops import routing
+    from dashboard import ops_api
+    from dashboard import autonomous_api as A
+
+    # 1. "NOT CONFIGURED" CLEARS THE RULE INSTEAD OF 400-ING.
+    route = inspect.getsource(ops_api.set_route)
+    check("an empty mode is handled", "if not mode:" in route, True)
+    check("by the function written for it",
+          "R.clear_route(int(dest), family, who" in route, True)
+    check("clear_route finally has one",
+          "clear_route" in inspect.getsource(ops_api), True)
+
+    # 2. THE CHAIN CONTROL IS ON THE VIEW THAT USES IT.
+    w = open("dashboard/web/src/pages/Wallets.tsx", encoding="utf-8").read()
+    check("the discovered view offers a chain control",
+          'view === "discovered" && (' in w
+          and w.count("<ChainTabs") == 2, True)
+
+    # 3. A LINK THAT GOES SOMEWHERE.
+    cl = open("dashboard/web/src/pages/CaseLab.tsx", encoding="utf-8").read()
+    # Comments stripped: the replacement NAMES the dead link to say why
+    # it went, and a substring search finds the explanation.
+    cl_code = " ".join(ln for ln in cl.splitlines()
+                       if not ln.strip().startswith(("//", "*", "/*")))
+    check("Open no longer points at this page",
+          "cases?case_id=" in cl_code, False)
+    check("it opens the token the case is about",
+          "/admin/tokens/${r.chain}/${r.token}" in cl, True)
+
+    # 4. A LINK WITH NO WRITER IS NOT OFFERED.
+    an = open("dashboard/web/src/pages/PatternAnomalies.tsx",
+              encoding="utf-8").read()
+    code = " ".join(ln for ln in an.splitlines()
+                    if not ln.strip().startswith(("//", "*", "{/*")))
+    check("the anomaly investigation link is gone",
+          "r.investigation_id ?" in code, False)
+    from autonomous.patterns import anomalies
+    check("because nothing writes the column",
+          "investigation_id" in inspect.getsource(anomalies), False)
+
+    # 5. A DECLARATION THAT CANNOT FIRE IS NOT SHIPPED.
+    css = open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    th = css.split("th { text-align: left;")[1].split("}")[0]
+    check("the table header is not sticky to a scrollport that never scrolls",
+          "position: sticky" in th, False)
+    check("but it keeps the background that makes it legible",
+          "background: var(--panel)" in th, True)
+    # And the reason is recorded where somebody would put it back.
+    check("with the reason beside it",
+          "NOT STICKY, BECAUSE IT CANNOT BE" in css, True)
+    check("row-action inputs are styled like every other input",
+          ".row-actions input:not([type=\"checkbox\"])" in css, True)
+
+    # 6. AN ACTIVE BOUND IS VISIBLE ON THE CHIP ROW.
+    rf = open("dashboard/web/src/components/RadarFilters.tsx",
+              encoding="utf-8").read()
+    check("empty normalises so the Any chip can light",
+          "const cur = lo || hi ? `${lo}:${hi}` : \"\";" in rf, True)
+    check("and a bound matching no pick is shown rather than hidden",
+          "{!known && (" in rf, True)
+    # The shipped preset really is outside the offered picks, which is
+    # what made this invisible rather than rare.
+    from services import radar
+    hours = {f"{(radar.STARTING_FILTER.get('min_age_sec') or 0) // 3600}:"
+             f"{(radar.STARTING_FILTER.get('max_age_sec') or 0) // 3600}"}
+    picks = set()
+    for tab in radar.CONTROL_TABS:
+        for c in tab.get("controls", ()):
+            if c.get("kind") == "picks":
+                picks |= {o[0] if isinstance(o, (list, tuple)) else o
+                          for o in c.get("options") or ()}
+    check("the age picks are offered at all", bool(picks), True)
+    check("the shipped age bound is not one of the picks",
+          bool(hours & picks), False)
+
+    # 7. A BUTTON THAT WRITES SAYS WHAT IT DID.
+    cmd = open("commands.py", encoding="utf-8").read()
+    # Comments stripped before the split, for the same reason: the block
+    # quotes the guard it now sits above.
+    cmd_code = chr(10).join(ln for ln in cmd.splitlines()
+                            if not ln.strip().startswith("#"))
+    wa = cmd_code.split('if data.startswith("wa|"):')[1][:1400]
+    check("the pause button answers the tap BEFORE the group guard",
+          "answerCallbackQuery" in wa.split("if chat_id != uid")[0], True)
+    check("naming what changed", "Alerts paused here" in wa, True)
+    check("and resuming says so too", "Alerts resumed here." in wa, True)
+
+    # 8. AN UNREADABLE COUNT IS NOT AN EMPTY MAP.
+    check("a failed group-by is None", A._counts(None, "x", ("A", "B")), None)
+    check("and a real one is still zero-filled",
+          A._counts([{"x": "A", "n": 3}], "x", ("A", "B")), {"A": 3, "B": 0})
+    check("the helper tolerates it",
+          A._unknown_words(None, ("A",)), [])
+
+    # 9. A SKIPPED READ IS NOT A LOADING ONE.
+    sd = open("dashboard/web/src/pages/LearningScanDetail.tsx",
+              encoding="utf-8").read()
+    check("no run_id gets a sentence, not a spinner",
+          "No scan chosen" in sd, True)
+    check("and a way back", "Scan Intelligence</Link>" in sd, True)
+    check("the entry column reads the evidence the scan holds",
+          "e.entry_ts" in sd, True)
+    check("falling back to the wallet-level score, labelled as one",
+          "the wallet-level early-entry score" in sd, True)
+    from learning import scan as ls
+    check("which the backend has preferred since the version bump",
+          'row["entry"] = (metrics.get("scan") or {})'
+          in inspect.getsource(ls), True)
+
+    # 10. WHAT IS QUERIED IS RENDERED.
+    ud = open("dashboard/web/src/pages/UserDetail.tsx", encoding="utf-8").read()
+    check("the activity rows are drawn", "(d.activity ?? []).slice" in ud, True)
+    check("and the command log is named for what it is",
+          'title="Commands they ran"' in ud, True)
+    nt = open("dashboard/web/src/pages/Notifications.tsx",
+              encoding="utf-8").read()
+    check("the store-free destination list is on the page",
+          "d.discovered.map(" in nt, True)
+    check("saying what it proves when the list above is empty",
+          "the store is the " in nt, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

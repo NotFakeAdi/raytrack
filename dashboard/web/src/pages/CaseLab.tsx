@@ -29,7 +29,6 @@ import {
 import { words, type Counts } from "./AutonomousCommon";
 
 const API = "/learning";
-const PAGES = "/admin/learning";
 
 type Tone = "ok" | "warn" | "bad" | "info" | "muted";
 
@@ -257,7 +256,18 @@ export default function CaseLab() {
                   <span key="f" className="muted">
                     {r.first_observed ? ago(r.first_observed) : "never"}
                   </span>,
-                  <Link key="op" to={`${PAGES}/cases?case_id=${r.id}`}>
+                  /* A LINK TO THE TOKEN, which is what a case is ABOUT.
+                     This pointed back at the cases list with a
+                     case id in the query -- this same page, and a
+                     parameter nothing in the app reads -- so
+                     "Open" reloaded the list you were already looking
+                     at. There is no per-case view to send anybody to;
+                     the token's page is where the evidence behind a case
+                     actually is. §33: an important table is not a dead
+                     end. */
+                  <Link key="op"
+                        to={`/admin/tokens/${r.chain}/${r.token}`}
+                        title="The token this case is about">
                     Open
                   </Link>,
                 ])}

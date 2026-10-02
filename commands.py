@@ -796,10 +796,24 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     if data.startswith("wa|"):
         parts = data.split("|")
         if parts[1] == "p":
-            alertprefs.pause(chat_id, int(parts[2]))
+            secs = int(parts[2])
+            alertprefs.pause(chat_id, secs)
+            said = (f"Alerts paused here for {secs // 3600}h."
+                    if secs else "Alerts paused here until you resume them.")
         else:
             alertprefs.resume(chat_id)
+            said = "Alerts resumed here."
         uid = ((cq.get("from") or {}).get("id"))
+        # IT SAYS WHAT IT DID, in the room where it did it. This wrote the
+        # group's alert setting and then hit `if chat_id != uid: return`
+        # -- the guard sits BELOW the write for a good reason, since the
+        # setting belongs to the room and anyone in it may change it, but
+        # the return left a tap with no redraw, no confirmation and no
+        # acknowledgement at all. In a group that is a button that
+        # silently turns the room's alerts off, which is the one thing a
+        # button must never do.
+        await tg(client, "answerCallbackQuery", callback_query_id=cq.get("id"),
+                 text=said, show_alert=False)
         if chat_id != uid:
             return
         text, kb = tracked.panel(chat_id, uid)

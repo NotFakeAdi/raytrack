@@ -472,6 +472,15 @@ export default function Wallets() {
       <div className="filters wrap">
         <Tabs value={view} onChange={(v) => setView(v)}
               options={[["discovered", "Top wallets from Discovery"], ["all", "All observed"]]} />
+        {/* THE CHAIN CONTROL BELONGS TO BOTH VIEWS. `DiscoveredWallets`
+            takes a `chain` and forwards it to its own query, and the
+            only ChainTabs on this page sat inside the `all` branch -- so
+            on the view the page OPENS with, the filter existed, was sent
+            to the server, and could only ever be set by hand-editing the
+            URL. A control the page depends on and does not offer. */}
+        {view === "discovered" && (
+          <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
+        )}
       </div>
       {view === "discovered" ? <DiscoveredWallets chain={String(f.chain || "")} /> : (
       <>

@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.312",
+        "headline": "The Command Centre's numbers were being rendered at half size",
+        "fixed": [
+            "<b>The six headline numbers rendered at 15px, not 32.</b> "
+            "Four class names are each defined twice in the stylesheet "
+            "— once for the Command Centre and again, further down, "
+            "for a compact strip on another page — and the later one "
+            "wins everywhere. Measured in a browser, not read.",
+            "<b>Every chain and status pill looked clickable.</b> The same "
+            "duplicate-class fault: a button style landed on the labels.",
+            "<b>Choosing a radar filter chip showed nothing selected.</b> "
+            "The filter changed and the page did not say which option you "
+            "had picked.",
+            "<b>The market-cap band buttons were squeezed to one "
+            "line’s height</b> while holding two.",
+            "<b>Three class names were used eleven times and defined "
+            "nowhere.</b> A wallet over its chain pill rendered side by "
+            "side, a toolbar had no spacing, and the Case Lab import box "
+            "was a white serif box in a dark panel.",
+            "<b>The phone layout rules for the hero were being overridden "
+            "too</b>, by the same duplicates.",
+        ],
+    },
+    {
         "version": "2026.09.25.311",
         "headline": "A button that did the opposite, and four guards that could never fire",
         "fixed": [

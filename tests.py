@@ -52406,6 +52406,86 @@ def test_a_control_that_does_the_opposite_of_its_label_and_a_guard_that_never_fi
     check("the server counts confirmed-with-no-alert",
           'not_handed = sum(' in api, True)
 
+def test_no_class_is_defined_twice_and_none_is_used_undefined():
+    """The stylesheet findings, all measured in a browser rather than read.
+
+    `.kpi`, `.kpi-label` and `.kpi-value` were each defined TWICE -- once
+    for the Command Centre hero and again, two hundred lines further down,
+    for the wallet page's compact strip. The later won everywhere:
+    measured on the hero, the value rendered at 15px where its own rule
+    asks for 32, with the strip's 7px padding. Two definitions of one class
+    is the stylesheet form of two places deciding one fact, and it also
+    killed the 520px phone overrides, which sit between the two.
+
+    `.chip` was defined twice the same way: `lib/ui.tsx`'s chain and status
+    PILLS use that class on a <span>, and the later button rule gave every
+    one of them `cursor: pointer` -- a label that says click me.
+
+    `.band` is a <button> with a number stacked over a label and never
+    reset the global `button { height: 32px }`.
+
+    The radar's range and chips controls render `chip on` and only
+    `.chip.preset.on` was styled, so choosing an option changed the filter
+    and nothing on screen said which one.
+
+    And `.stack`, `.row` and `.case-input` were used eleven times between
+    them and matched no rule at all -- the fault `dashboard.md` records,
+    where `.kpis` cost a 499px-tall panel showing four numbers.
+    """
+    import re
+
+    css = open("dashboard/web/src/styles.css", encoding="utf-8").read()
+
+    # 1. NOTHING IS DEFINED TWICE. Checked as a rule, not for these five:
+    # the next duplicate costs the same silent debugging round.
+    selectors = re.findall(r"^(\.[a-z][\w-]*)\s*\{", css, re.M)
+    dupes = sorted({s for s in selectors if selectors.count(s) > 1})
+    check("no bare class is defined twice", dupes, [])
+
+    # 2. THE STRIP RULES ARE SCOPED to the strip that wanted them.
+    for rule in (".kpi-strip .kpi {", ".kpi-strip .kpi-label {",
+                 ".kpi-strip .kpi-value {"):
+        check(f"{rule.strip(' {')} is scoped", rule in css, True)
+    # And the hero's own rules are still there, above the phone overrides.
+    # The hero's own rule comes before the PHONE block that overrides it --
+    # the last 520px query in the file, not the first: there are two, and
+    # `.index` finds the earlier one, which is about something else.
+    check("the hero keeps its own size",
+          css.index(".kpi-value { font-size: 32px") <
+          css.rindex("@media (max-width: 520px)"), True)
+
+    # 3. THE BUTTON CHIP IS SCOPED, so the chain pill is a label again.
+    check("the button chip names its container",
+          ".preset-chips .chip," in css, True)
+    check("and the pill rule is not overridden by it",
+          re.search(r"^\.chip \{", css, re.M) is not None, True)
+    check("a selected radar chip is visible",
+          ".ctl-chips .chip.on {" in css, True)
+
+    # 4. A TWO-LINE BUTTON IS NOT ONE LINE TALL.
+    band = css[css.index(".band {"):css.index(".band-n {")]
+    check("the band resets the global button height",
+          "height: auto" in band, True)
+
+    # 5. EVERY CLASS THE APP USES EXISTS. Only the ones these pages name
+    # by hand -- a generated or conditional name is not checkable here.
+    import os
+    used = set()
+    for root, _d, files in os.walk("dashboard/web/src"):
+        for f in files:
+            if not f.endswith((".tsx", ".ts")):
+                continue
+            body = open(os.path.join(root, f), encoding="utf-8").read()
+            for m in re.findall(r'className="([a-z][\w \-]*)"', body):
+                used.update(w for w in m.split() if w)
+    defined = set(re.findall(r"\.([a-z][\w-]*)", css))
+    missing = sorted(w for w in used if w not in defined)
+    check("every hand-written class matches a rule", missing, [])
+
+    # 6. AND A TEXTAREA IS NOT A WHITE BOX IN A DARK PANEL.
+    check("there is a textarea rule at all", "textarea," in css, True)
+    check("and it is themed", "textarea:focus" in css, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

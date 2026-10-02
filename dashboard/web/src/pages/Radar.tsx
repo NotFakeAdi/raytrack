@@ -308,10 +308,29 @@ export default function Radar() {
   // it rather than a second copy that could disagree with it.
   const current: Cond = condOf(bounds as Record<string, unknown>, tabs);
 
+  // A FAILED SAVE HAS TO SAY SO, and a save that cannot be made has to
+  // say that too.
+  //
+  // This swallowed both. `onSavePreset` did not await it, so the dropdown
+  // selected the new preset the instant the button was pressed and a 500
+  // left somebody with a preset that looks saved and is not. And Apply
+  // read `d.active.id` and did nothing at all when there was none --
+  // closing the modal on a filter that had not been applied, which is
+  // indistinguishable from having applied it.
+  const [saveErr, setSaveErr] = useState<string | null>(null);
   const save = async (patch: Record<string, unknown>) => {
     setBusy(true);
-    try { await api.post("/product/radar/preset", patch); live.reload(); }
-    finally { setBusy(false); }
+    setSaveErr(null);
+    try {
+      await api.post("/product/radar/preset", patch);
+      live.reload();
+      return true;
+    } catch (err) {
+      setSaveErr(err instanceof Error ? err.message : "could not save");
+      return false;
+    } finally {
+      setBusy(false);
+    }
   };
 
   const why = Object.entries(d?.why ?? {})
@@ -576,10 +595,15 @@ export default function Radar() {
         open={open} tabs={tabs} presets={presets} initial={current}
         busy={busy} socials={d?.socials ?? null}
         onClose={() => setOpen(false)}
+        saveError={saveErr}
         onApply={async (c) => {
           const id = d?.active?.id;
-          if (id) await save({ id, ...bodyOf(c, tabs) });
-          setOpen(false);
+          if (!id) {
+            setSaveErr("There is no active filter to apply to yet — save "
+                       + "this as a preset instead.");
+            return;
+          }
+          if (await save({ id, ...bodyOf(c, tabs) })) setOpen(false);
         }}
         onSavePreset={(name, c) => save({ name, ...bodyOf(c, tabs) })} />
 

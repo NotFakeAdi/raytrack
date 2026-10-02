@@ -51616,6 +51616,138 @@ def test_a_filter_does_not_erase_its_own_options_or_the_page_it_invalidates():
     check("a written score removes the note",
           wp.ranking("smart_money")["meta"].get("unavailable"), None)
 
+def test_a_saved_preset_can_have_a_bound_cleared_and_a_failed_save_says_so():
+    """Reported originally as "a refresh button to see if presets are being
+    held" and confirmed by the audit: a bound the operator EMPTIED came
+    straight back on the next save.
+
+    `put_preset` used `COALESCE(excluded.x, radar_presets.x)` on every
+    column, which is right for a field the call did not mention -- an
+    update that omits a bound must not silently remove it -- and wrong for
+    one the operator cleared, because both arrive as NULL. The only way to
+    get rid of a minimum was to type a number you did not want.
+
+    `c in f` is the whole difference: present-and-None means clear it,
+    absent means leave it.
+    """
+    _fresh_store()
+    from services import radar
+
+    radar.put_preset("audit", min_mc=50_000.0, min_liquidity=5_000.0,
+                     min_holders=100)
+    got = {p["name"]: p for p in radar.presets()}["audit"]
+    check("the preset saved its bounds", got["min_mc"], 50_000.0)
+    check("all of them", got["min_holders"], 100)
+
+    # CLEARED, and it stays cleared.
+    radar.put_preset("audit", min_mc=None)
+    got = {p["name"]: p for p in radar.presets()}["audit"]
+    check("an emptied bound is emptied", got["min_mc"], None)
+    check("and the ones not mentioned are untouched",
+          (got["min_liquidity"], got["min_holders"]), (5_000.0, 100))
+
+    # AND AN UNRELATED SAVE DOES NOT RESURRECT IT -- the half the COALESCE
+    # was there to protect, which must still hold.
+    radar.put_preset("audit", enabled=True)
+    got = {p["name"]: p for p in radar.presets()}["audit"]
+    check("a later save does not bring it back", got["min_mc"], None)
+    check("nor lose the others", got["min_liquidity"], 5_000.0)
+
+    # THE SAVE BUTTONS REPORT FAILURE. Both were silent: Apply did nothing
+    # at all when there was no active filter and closed the modal anyway,
+    # and Save preset selected the new name before the request resolved.
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    check("a failed save is caught", "setSaveErr(" in page, True)
+    check("and surfaced to the modal", "saveError={saveErr}" in page, True)
+    check("Apply says when there is nothing to apply to",
+          "no active filter to apply to" in page, True)
+    check("and only closes on success",
+          "if (await save({ id, ...bodyOf(c, tabs) })) setOpen(false);" in page,
+          True)
+    rf = open("dashboard/web/src/components/RadarFilters.tsx",
+              encoding="utf-8").read()
+    check("Save preset waits for the answer",
+          "if (!(await onSavePreset(n, cond))) return;" in rf, True)
+    check("and the error has somewhere to render",
+          "{saveError}" in rf, True)
+
+
+def test_a_truncated_list_is_not_printed_as_a_total():
+    """Three audit findings with one shape: a page-size constant rendered
+    as a count of the thing.
+
+    The token page's Alerts tab printed the real `alert_count` on its label
+    and listed sixty rows under a note reading "Every alert on this
+    contract". Its Trades tab had the mirror image: the label printed
+    `trades.length`, the CUT row count, as the token's trade count. And the
+    holder table claimed to be "sorted by worth" while reading
+    `worth_usd` -- a key `scan_diff.capture` has never written, so the term
+    was always 0 and the order silently fell back to share of supply, which
+    is the ordering the docstring says was wrong.
+    """
+    _fresh_store()
+    from data import engine
+    from services import query_service as qs
+
+    # 1. THE HOLDER SORT READS THE KEY THE WRITER WRITES.
+    now = int(time.time())
+    holders = [
+        {"wallet": "A" + "a" * 43, "pct": 9.0, "worth": 1_000.0,
+         "labels": ["whale"]},
+        {"wallet": "B" + "b" * 43, "pct": 1.0, "worth": 900_000.0,
+         "labels": ["whale"]},
+    ]
+    engine.execute(
+        "INSERT INTO scan_snapshots (chat_id, chain, token, ts, holders, "
+        "holder_count, scanned, notable) VALUES (?,?,?,?,?,?,?,?)",
+        ("-100", "solana", "H" + "h" * 43, now, engine.encode(holders),
+         2, 2, 2))
+    view = qs._holders_view("solana", "H" + "h" * 43)
+    check("the richest holder is first",
+          (view["rows"] or [{}])[0]["wallet"][:1], "B")
+    check("not the one with the bigger share",
+          (view["rows"] or [{}])[0]["pct"], 1.0)
+
+    src = open("services/query_service.py", encoding="utf-8").read()
+    check("the sort reads the stored key", 'h.get("worth")' in src, True)
+
+    # 2 AND 3. THE TOKEN PAGE'S COUNTS.
+    check("the detail carries a real trade count",
+          '"trade_count": engine.scalar(' in src, True)
+    check("and says when the alert list was cut",
+          '"alerts_truncated"' in src, True)
+    page = open("dashboard/web/src/pages/TokenDetail.tsx", encoding="utf-8").read()
+    check("the tab label uses the count, not the page size",
+          "num(d.trade_count ?? d.trades?.length ?? 0)" in page, True)
+    check("and the alert panel stops claiming it shows every one",
+          "d.alerts_truncated" in page, True)
+
+    # 4. AND THE RADAR SIGHTING IS LABELLED FOR WHAT IT IS. A sweep row
+    # copies `deployments.fdv_usd`; the tile said "MC when radar saw it"
+    # over it, beside a tile labelling the same figure FDV.
+    check("a sweep sighting is marked FDV",
+          'measure=("market_cap"' in src, True)
+    check("and a hand-picked one is not",
+          '== "MANUAL"' in src, True)
+
+    # 5. A NON-ALERTED DEPLOYER IS NOT "NOT SCORED". The score is on the
+    # deployment; the column read the alert join alone.
+    ds = open("data/deploy_store.py", encoding="utf-8").read()
+    check("best signal falls back to the deployment's own score",
+          "MAX(COALESCE(a.score, d.score)) AS best_score" in ds, True)
+
+    # 6. The deployment detail fills its ticker the way the list does.
+    dd = open("services/deploy_diag.py", encoding="utf-8").read()
+    check("the detail page gets a symbol", "_qs.fill_symbols([item])" in dd,
+          True)
+
+    # 7. And the Tokens tiles keep the chain they counted on.
+    tok = open("dashboard/web/src/pages/Tokens.tsx", encoding="utf-8").read()
+    check("the drill-downs carry the chain",
+          "${chain ? `&chain=${chain}` : \"\"}" in tok, True)
+    check("and Watching goes somewhere that can show a watch",
+          "/admin/live" in tok, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

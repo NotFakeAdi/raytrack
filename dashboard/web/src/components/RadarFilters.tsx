@@ -112,7 +112,7 @@ export interface Socials {
 
 export function RadarFilters({
   tabs, presets, initial, open, onClose, onApply, onSavePreset, busy,
-  socials,
+  socials, saveError,
 }: {
   tabs: Tab[];
   presets: PresetRow[];
@@ -120,9 +120,14 @@ export function RadarFilters({
   socials?: Socials | null;
   open: boolean;
   onClose: () => void;
-  onApply: (c: Cond) => void;
-  onSavePreset: (name: string, c: Cond) => void;
+  onApply: (c: Cond) => void | Promise<void>;
+  /** Resolves false when the save was refused, so the dropdown does not
+   *  select a preset that does not exist. */
+  onSavePreset: (name: string, c: Cond) => Promise<boolean>;
   busy?: boolean;
+  /** What went wrong with the last save, shown beside the buttons. §35:
+   *  every failure is visible and every error gets a retry. */
+  saveError?: string | null;
 }) {
   const [tab, setTab] = useState(tabs[0]?.key ?? "metrics");
   // HOW FAR THESE THREE CONTROLS REACH, on the tab that owns them. The
@@ -346,9 +351,14 @@ export function RadarFilters({
                    aria-label="preset name"
                    onChange={(e) => setName(e.target.value)} />
             <button type="button" disabled={!name.trim() || busy}
-                    onClick={() => {
+                    onClick={async () => {
                       const n = name.trim();
-                      onSavePreset(n, cond);
+                      // AWAITED, and only on success. This fired and
+                      // forgot: the dropdown selected the new preset the
+                      // instant the button was pressed, so a refused save
+                      // left somebody looking at a preset that does not
+                      // exist, with nothing on screen saying so.
+                      if (!(await onSavePreset(n, cond))) return;
                       // SELECT IT. Saving and leaving the box reading
                       // "Custom" gives no sign it worked, which is how
                       // somebody comes back expecting it and finds the
@@ -400,6 +410,9 @@ export function RadarFilters({
             {from && !dirty ? ` · ${from}` : from ? " · Custom" : ""}
           </span>
           <span className="spacer" />
+          {saveError && (
+            <span className="bad small" role="alert">{saveError}</span>
+          )}
           <button type="button" className="ghost tiny" onClick={onClose}>
             Cancel
           </button>

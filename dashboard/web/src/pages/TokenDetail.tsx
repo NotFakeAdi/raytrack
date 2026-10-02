@@ -204,6 +204,12 @@ interface Detail {
             intel: { signal_score: number | null; buy_significance: number | null;
                      signal_band: string | null } | null }[];
   alert_count: number;
+  /** Whether the alert list below is the newest N of `alert_count`, so the
+   *  panel's note can stop saying "every alert on this contract". */
+  alerts_truncated?: boolean;
+  /** Every trade recorded for this token, as against the capped `trades`
+   *  list the tab label used to print as the count. */
+  trade_count?: number;
   signal_quality: Record<string, Record<string, {
     samples: number; meaningful: boolean; median_roi?: number;
     positive_rate?: number; x2_rate?: number; x5_rate?: number;
@@ -644,8 +650,11 @@ export default function TokenDetail() {
             <div className="filters" style={{ padding: "6px 8px" }}>
               <Segmented value={tab} onChange={setTab}
                          options={TABS.map(([k, label]) => [k,
+                           // `trade_count`, NOT `trades.length`. The list is
+                           // capped at 40 rows, so the tab was printing a
+                           // page size as the token's trade count.
                            k === "alerts" ? `${label} · ${num(d.alert_count)}`
-                             : k === "trades" ? `${label} · ${num(d.trades?.length ?? 0)}`
+                             : k === "trades" ? `${label} · ${num(d.trade_count ?? d.trades?.length ?? 0)}`
                              : k === "deployment" && !d.deployment ? `${label} · none` : label])} />
             </div>
 
@@ -906,7 +915,9 @@ export default function TokenDetail() {
             {tab === "alerts" && (
               <>
                 <Panel title="Alert timeline"
-                       note="Every alert on this contract, newest first. Click one for a quick view with its full reasoning.">
+                       note={d.alerts_truncated
+                         ? `The ${num(d.alerts?.length ?? 0)} newest of ${num(d.alert_count)} alerts on this contract. Click one for a quick view with its full reasoning.`
+                         : "Every alert on this contract, newest first. Click one for a quick view with its full reasoning."}>
                   <Table
                     head={["When", "Type", "Signal", "Buy sig", "D/F/W", "Entry MC",
                            ...HORIZONS, "Peak"]}

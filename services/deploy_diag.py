@@ -349,6 +349,17 @@ def explain_one(chain: str, token: str) -> dict:
         "disposition_why", "funnel_stage", "funnel_detail", "excluded",
         "exclude_detail", "attempts", "last_error", "name")}
     evidence["risk_flags"] = engine.decode(row.get("risk_flags")) or []
+    # THE TICKER, the same way the list that links here gets one. The launch
+    # feed often has no symbol at the moment it detects a pool, so
+    # `deployments.symbol` is NULL on most rows -- the LIST fills it from
+    # `tokens` through `fill_symbols`, and this page did not, so clicking
+    # "$SOME" opened a header reading "Deployment". A row that already
+    # carries one keeps it.
+    try:
+        from services import query_service as _qs
+        _qs.fill_symbols([item])
+    except Exception:                                        # noqa: BLE001
+        pass
     return {"ok": True, **item, "assessed": assessed, "evidence": evidence,
             "pipeline": trail, "first_stop": first,
             # Delivered or refused, never the Telegram message id itself.

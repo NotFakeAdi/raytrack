@@ -1878,7 +1878,14 @@ def top_deployers(*, since: int | None = None, limit: int = 50,
         f"MIN(d.deployed_at) AS first_deploy, "
         f"MAX(d.deployed_at) AS latest_deploy, "
         f"MAX(d.detected_at) AS last_seen, "
-        f"MAX(a.score) AS best_score, "
+        # THE SCORE IS ON THE DEPLOYMENT, not only on the alert. This read
+        # `a.score` alone -- the alert join -- so a deployer the feed had
+        # scored but never alerted on came back NULL and the column said
+        # "not scored", which is a claim about the pipeline that is false:
+        # it scored, and decided not to send. Exactly the fault this
+        # function's own docstring describes one level up, left behind in
+        # one column when the rest of the query moved off the alert table.
+        f"MAX(COALESCE(a.score, d.score)) AS best_score, "
         f"MAX(COALESCE(a.deployer_worth, d.deployer_worth)) AS worth, "
         f"MAX(d.dormancy_days) AS dormancy_days, "
         f"MAX(d.resolution) AS resolution, "

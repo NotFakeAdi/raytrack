@@ -220,9 +220,16 @@ def universal() -> dict | None:
 def put_preset(name: str, **f) -> None:
     """Create or update a preset. Idempotent by name.
 
-    `COALESCE(excluded.x, radar_presets.x)` on every bound: an update that
-    omits a field must not silently remove the bound somebody set, which
-    would widen the filter rather than leave it alone.
+    `COALESCE(excluded.x, radar_presets.x)` on a bound this call did not
+    MENTION: an update that omits a field must not silently remove the
+    bound somebody set, which would widen the filter rather than leave it
+    alone.
+
+    But a bound the operator CLEARED is mentioned, with the value None --
+    and COALESCE on every column could not tell those two apart, so
+    emptying a box and pressing Save put the old number straight back. The
+    only way out was to type a value you did not want. `c in f` is the
+    difference: present-and-None means clear it, absent means leave it.
     """
     cols = ("chain", "min_age_sec", "max_age_sec", "min_mc", "max_mc",
             "min_liquidity", "max_liquidity", "min_holders", "max_holders",
@@ -234,8 +241,10 @@ def put_preset(name: str, **f) -> None:
             "max_unique_buyers", "min_tracked_buyers", "max_dev_pct",
             "dex", "token_type")
     now = _now()
-    sets = ", ".join(f"{c}=COALESCE(excluded.{c}, radar_presets.{c})"
-                     for c in cols)
+    sets = ", ".join(
+        (f"{c}=excluded.{c}" if c in f
+         else f"{c}=COALESCE(excluded.{c}, radar_presets.{c})")
+        for c in cols)
     engine.execute(
         f"INSERT INTO radar_presets(name,{','.join(cols)},enabled,"
         f"created_at,updated_at) VALUES(?,{','.join('?' for _ in cols)},?,?,?) "

@@ -1254,10 +1254,20 @@ def _token_market(snapshots: list, alerts: list, live: dict,
         # detection: the launch feed sees a pool appear, the radar sees
         # it meet conditions, and those are hours apart on a token that
         # had to grow into them.
+        # FDV FOR A SWEEP ROW, a market cap for a hand-picked one. The
+        # radar stores both under `mc` because that is the BOUND's name:
+        # a sweep row copies `deployments.fdv_usd`, while a token typed
+        # into the box carries the watch's own `latest_mc`. The tile said
+        # "MC when radar saw it" over both, and sat next to a tile
+        # labelled "Detection MC (FDV)" showing the SAME figure under a
+        # different word. `source` is what tells them apart.
         "at_radar": entry((sighting or {}).get("mc"),
                           (sighting or {}).get("liquidity"),
                           (sighting or {}).get("seen_at"),
-                          "the radar, when it first met your conditions")
+                          "the radar, when it first met your conditions",
+                          measure=("market_cap"
+                                   if (sighting or {}).get("source") == "MANUAL"
+                                   else "fdv"))
         if sighting else None,
         "at_detection": entry((deployment or {}).get("fdv_usd"),
                               (deployment or {}).get("liq_usd"),
@@ -1363,8 +1373,21 @@ def _notable_first(holders: list) -> list:
         kinds = [k for k in NOTABLE_KINDS
                  if any(k in lb for lb in labels)]
         out.append({**h, "kinds": kinds, "notable": bool(kinds)})
+    # `worth`, which is the key `scan_diff.capture` actually writes.
+    # This read `worth_usd` -- a name nothing in the snapshot has -- so the
+    # term was always 0 and the sort silently fell through to `pct`: the
+    # exact ordering the docstring above says was WRONG, under a note
+    # claiming it had been fixed. The page renders `h.worth`, which is how
+    # the mismatch stayed invisible: the column had numbers in it.
+    #
+    # `worth_usd` is kept as a fallback for any snapshot written under the
+    # other spelling rather than assumed absent.
+    def _worth(h):
+        v = h.get("worth")
+        return v if v is not None else h.get("worth_usd")
+
     return sorted(out, key=lambda h: (not h["notable"],
-                                      -(h.get("worth_usd") or 0),
+                                      -(_worth(h) or 0),
                                       -(h.get("pct") or 0)))[:120]
 
 
@@ -1526,6 +1549,21 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         "alerts": alerts_rows,
         "alert_count": engine.scalar(
             "SELECT COUNT(*) AS n FROM alerts WHERE chain=? AND token=?",
+            (chain, addr), default=0),
+        # TRUNCATED, AND SAYING SO -- the same pair `snapshots_total` and
+        # `snapshots_truncated` already carry two lines below.
+        #
+        # The Alerts tab printed `alert_count` on its label and listed
+        # `alert_limit` (60) rows under a note reading "Every alert on
+        # this contract". The Trades tab had the opposite half of the
+        # fault: its label printed `trades.length`, the CUT row count,
+        # presented as the token's trade count. One of them overstated
+        # what the list held and the other understated what the token had.
+        "alerts_truncated": engine.scalar(
+            "SELECT COUNT(*) AS n FROM alerts WHERE chain=? AND token=?",
+            (chain, addr), default=0) > len(alerts_rows or []),
+        "trade_count": engine.scalar(
+            "SELECT COUNT(*) AS n FROM trades WHERE chain=? AND token=?",
             (chain, addr), default=0),
         "signal_quality": signal_quality,
         "wallets": wallets_rows,

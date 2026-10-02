@@ -235,14 +235,27 @@ export default function Tokens() {
         <SavedViews page="tokens" />
       </div>
 
+      {/* EVERY LINK CARRIES THE CHAIN THE NUMBER WAS COUNTED ON. They did
+          not, so clicking "Active · 24h" while SOLANA was selected opened
+          an every-chain list with a bigger count than the tile -- the one
+          thing a drill-down must never do.
+
+          And "Watching" goes to the Watchboard, not to this list: this
+          page is built FROM `alerts`, so a token being watched that has
+          never alerted cannot appear in it at all. The tile counted live
+          watches and linked somewhere structurally unable to show them. */}
       <div className="stats">
         <Stat label="Total tokens" big value={<Metric value={sm?.total} />}
               hint={chain ? `on ${chain}` : "every chain"} />
-        <Stat label="Active · 24h" big to="/admin/tokens?activity=active"
+        <Stat label="Active · 24h" big
+              to={`/admin/tokens?activity=active${chain ? `&chain=${chain}` : ""}`}
               value={<Metric value={sm?.active_24h} />} hint="alerted in the last day" />
-        <Stat label="Watching" big to="/admin/tokens?watch=watching"
-              value={<Metric value={sm?.watching} />} hint="live watches right now" />
-        <Stat label="Alerts · 24h" big to="/admin/alerts?range=24h"
+        <Stat label="Watching" big
+              to={`/admin/live${chain ? `?chain=${chain}` : ""}`}
+              value={<Metric value={sm?.watching} />}
+              hint="live watches right now · opens the Watchboard" />
+        <Stat label="Alerts · 24h" big
+              to={`/admin/alerts?range=24h${chain ? `&chain=${chain}` : ""}`}
               value={<Metric value={sm?.alerts_24h} />} hint="fired on these tokens" />
       </div>
 

@@ -16,6 +16,44 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.306",
+        "headline": "A bound you cleared came back, and a save that failed said nothing",
+        "fixed": [
+            "<b>Emptying a filter box and saving put the old number "
+            "back.</b> Every bound was saved with “keep whatever is "
+            "there if this one is blank”, which is right for a field "
+            "the save never mentions and wrong for one you just cleared "
+            "— the two look identical. The only way to drop a "
+            "minimum was to type one you did not want.",
+            "<b>Apply did nothing, silently, when there was no active "
+            "filter</b> — and closed the modal anyway, which looks "
+            "exactly like having applied it. <b>Save preset</b> selected "
+            "the new name before the request came back, so a refused save "
+            "left a preset that does not exist looking saved.",
+            "<b>The holder table was not sorted by worth.</b> It read a "
+            "key the scan writer has never stored, so the number was "
+            "always zero and the order quietly fell back to share of "
+            "supply — the ordering the code says is wrong.",
+            "<b>The Trades tab printed a page size as the token’s "
+            "trade count</b>, and the Alerts tab said “every alert "
+            "on this contract” over the newest sixty.",
+            "<b>“MC when radar saw it” was an FDV</b> on every "
+            "swept token — sitting beside a tile labelling the same "
+            "figure FDV.",
+            "<b>Every deployer that was scored but never alerted on read "
+            "“not scored”.</b> The column asked the alert "
+            "join; the score is on the deployment.",
+            "<b>The deployment detail page had no ticker.</b> Clicking "
+            "$SOME in the list opened a header reading "
+            "“Deployment”.",
+            "<b>The Tokens tiles dropped the chain they counted on.</b> "
+            "Clicking a number taken on Solana opened an every-chain list "
+            "with a bigger one. And “Watching” linked to a "
+            "list built from alerts, which cannot contain a watched token "
+            "that has never alerted.",
+        ],
+    },
+    {
         "version": "2026.09.25.305",
         "headline": "Twelve scores read from the empty half of two stores",
         "changed": [

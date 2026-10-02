@@ -114,9 +114,16 @@ async def _evaluate_one(w: dict, market_for, t: int, out: dict) -> None:
 
     moved = {}
     if reading.get("mcap") is not None:
+        # `holders` IS NOT PASSED, and that is the honest version of
+        # what was already happening: `audit/market` carries no holder
+        # count -- no index this bot reads reports one -- so
+        # `reading.get("holders")` has always been None, and this line
+        # looked like the sweep kept holder counts fresh while writing
+        # nothing. A holder list costs a read per token, which is the
+        # spray the funnel exists to prevent; it comes from a SCAN, and
+        # the dashboard offers one where the column is empty.
         moved = U.update_market(
             wid, mc=reading.get("mcap"), liquidity=reading.get("liquidity"),
-            holders=reading.get("holders"),
             volume_24h=reading.get("volume24h")) or {}
         if moved.get("new_milestone"):
             out["milestones"] += 1

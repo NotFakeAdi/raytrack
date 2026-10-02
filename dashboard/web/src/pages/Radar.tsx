@@ -245,12 +245,38 @@ export default function Radar() {
   // doing its job, and the per-cell dash already carries its reason.
   const blankCols = rows.length === 0 ? [] : [
     rows.every((r) => r.holders == null)
-      && ["Holders", "no holder audit has been run on these yet — a scan writes it"],
+      && ["Holders", "nothing has read the holder list for these — a scan does it"],
     rows.every((r) => r.dev_sold == null)
       && ["Dev", "we have seen no trade by these deployers; absent is not “still holding”"],
-    rows.every((r) => !r.state)
-      && ["Status", "none of these is watched or on the radar’s candidate list yet"],
+    // "Status" went with the merge -- the column is "Watching" now, and
+    // naming a column the table does not have was the note describing a
+    // page that no longer exists.
   ].filter(Boolean) as [string, string][];
+
+  // A BLANK THAT CAN BE FILLED SHOULD OFFER TO FILL ITSELF. Holders
+  // genuinely needs a holder read -- `audit/market` carries no such
+  // field, so no sweep can ever supply it -- which made the column a
+  // permanent dash and the note a permanent apology. The scan queue
+  // already exists for exactly this and drains one token at a time, so
+  // the note can offer it rather than leaving somebody to find it.
+  const needScan = rows.filter((r) => r.holders == null && r.token);
+  const [queued, setQueued] = useState<string | null>(null);
+  const queueScans = async () => {
+    try {
+      const out = await api.post("/discovery/queue", {
+        items: needScan.slice(0, 200).map((r) => ({
+          chain: r.chain, token: r.token, symbol: r.symbol,
+        })),
+      }) as { added?: number; eta_seconds?: number };
+      // SAY WHAT IT WILL COST IN TIME. The queue runs one scan every
+      // twenty seconds on purpose; a count with no wait attached is
+      // what sends somebody back to refresh.
+      const mins = Math.max(1, Math.round((out?.eta_seconds ?? 0) / 60));
+      setQueued(`${num(out?.added ?? 0)} queued — about ${mins} min, one at a time`);
+    } catch (err) {
+      setQueued(err instanceof Error ? err.message : "could not queue");
+    }
+  };
 
   // AND TAKE THEM TO IT. The WATCHING panel sits between the band
   // strip and the token table, so pressing a band changed a list that
@@ -679,6 +705,16 @@ export default function Radar() {
                 {i ? " · " : ""}<b>{name}</b> — {why}
               </span>
             ))}
+            {needScan.length > 0 && !queued && (
+              <>
+                {" "}
+                <button type="button" className="ghost tiny"
+                        onClick={queueScans}>
+                  scan {num(needScan.length)} for holders
+                </button>
+              </>
+            )}
+            {queued && <> <b>{queued}</b></>}
           </p>
         )}
       </Panel>

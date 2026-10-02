@@ -11234,10 +11234,11 @@ def test_a_column_empty_on_every_row_says_why_once():
           "const blankCols" in page, True)
     check("and says so under the table",
           "Empty for every row here:" in page, True)
-    for col, why in (("Holders", "holder audit"),
-                     ("Dev", "no trade by these deployers"),
-                     ("Status", "candidate list")):
+    for col, why in (("Holders", "nothing has read the holder list"),
+                     ("Dev", "no trade by these deployers")):
         check(f"{col} carries a reason", why in page, True)
+    check("and no column the table lost is named",
+          '["Status",' in page, False)
 
     # ONLY WHEN EVERY ROW IS EMPTY. A column filled for some rows is
     # doing its job, and the per-cell dash already carries its own
@@ -11900,6 +11901,75 @@ def test_the_merged_list_numbers_and_blanks_tell_the_truth():
           "Nothing is being watched right now" in page, True)
     check("and only the filter blames the filter",
           "Tick <b>show what failed</b>" in page, True)
+
+def test_a_blank_that_can_be_filled_offers_to_fill_itself():
+    """Reported after the other columns were fixed: "hlders and dev
+    still empty".
+
+    Checked properly this time rather than assumed. HOLDERS really is
+    unobtainable from any sweep: `audit/market` returns no holder
+    count -- no index this bot reads reports one -- so
+    `watch_evaluator` passing `holders=reading.get("holders")` into
+    `update_market` had ALWAYS written None, while reading like the
+    sweep kept holder counts fresh. A holder list costs a read per
+    token, which is the spray the funnel exists to prevent, so it
+    comes from a SCAN and from nowhere else.
+
+    Which makes the column a permanent dash and the note a permanent
+    apology -- unless the note can start the scan. The queue already
+    exists and drains one token at a time with a gap, so it does.
+    """
+    import inspect
+    from audit import market
+
+    # 1. NO SWEEP CAN SUPPLY IT. If this ever stops being true the
+    # scan button below is the wrong answer and should go.
+    src = inspect.getsource(market)
+    check("no market read reports a holder count",
+          '"holders":' in src, False)
+
+    # 2. AND THE SWEEP NO LONGER PRETENDS TO. Passing a key that is
+    # never present looked like upkeep and did nothing.
+    from services import watch_evaluator
+    src = inspect.getsource(watch_evaluator)
+    check("the watch sweep does not claim to write holders",
+          'holders=reading.get("holders")' in src, False)
+    check("and says why it cannot", "comes from a SCAN" in src, True)
+
+    # 3. THE NOTE OFFERS THE SCAN rather than apologising forever.
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    check("the blank column offers a scan", "for holders" in page, True)
+    check("through the queue that already exists",
+          '"/discovery/queue"' in page, True)
+    check("only for the rows that need one",
+          "r.holders == null && r.token" in page, True)
+    # A COUNT WITH NO WAIT ATTACHED is what sends somebody back to
+    # refresh: the queue runs one scan every twenty seconds on purpose.
+    check("and says how long it will take",
+          "one at a time" in page, True)
+
+    # 4. IT IS BOUNDED. Forty-one holder reads fired together is the
+    # spike the queue exists to prevent; so is four hundred.
+    check("the queue request is capped", "slice(0, 200)" in page, True)
+
+    # 5. The queue really does space them out.
+    from services import discovery_queue
+    check("one at a time, with a gap", discovery_queue.GAP_SECONDS >= 10, True)
+    _fresh_store()
+    out = discovery_queue.enqueue([
+        {"chain": "solana", "token": "Q" + "q" * 43, "symbol": "Q1"},
+        {"chain": "solana", "token": "R" + "r" * 43, "symbol": "R1"},
+    ], requested_by="test")
+    check("queueing works", out["added"], 2)
+    st = discovery_queue.status()
+    check("and the wait is reported, not left to be guessed",
+          st["eta_seconds"], 2 * discovery_queue.GAP_SECONDS)
+
+    # 6. THE NOTE NO LONGER NAMES A COLUMN THE TABLE LOST. "Status"
+    # became "Watching" in the merge, and a note describing a column
+    # that is not there is a note describing a different page.
+    check("it does not name a column the table does not have",
+          '["Status",' in page, False)
 
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold

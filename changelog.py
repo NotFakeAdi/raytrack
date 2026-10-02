@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.300",
+        "headline": "Holders can be filled now, not just apologised for",
+        "fixed": [
+            "<b>Holders cannot come from any sweep</b> — no price "
+            "index this bot reads reports one, so the watch sweep had "
+            "been passing a field that is never there and writing "
+            "nothing, while looking like it kept holder counts fresh. "
+            "A holder list costs one read per token, which is exactly "
+            "the spray the funnel avoids.",
+            "<b>So the empty column now offers the scan that fills "
+            "it.</b> One button queues the rows that need one, through "
+            "the queue that already runs them one at a time — and "
+            "it says how long that will take rather than leaving you "
+            "to refresh.",
+            "<b>The blank-column note stopped naming a column the "
+            "table no longer has.</b>",
+        ],
+        "known": [
+            "<b>Dev</b> stays blank until the bot has seen a deployer "
+            "trade. It is not a reading that can be fetched — it is "
+            "something that either happened or did not.",
+        ],
+    },
+    {
         "version": "2026.09.25.299",
         "headline": "The watched rows were never empty — nobody read them",
         "fixed": [

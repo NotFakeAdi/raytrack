@@ -287,8 +287,91 @@ def _trade_market(trade: dict, market: dict) -> dict:
             "kind": "derived"}
 
 
+
+# How many wallets one batched ledger covers. A run's table lists up to 500
+# and the whole point is to answer all of them in a handful of reads.
+MAX_BATCH_WALLETS = 500
+
+
 @safe({})
-def ledger(chain: str, wallet: str, *, held: dict | None = None) -> dict:
+def ledgers(chain: str, wallets: list, *, held: dict | None = None) -> dict:
+    """A ledger for each of many wallets, in a handful of reads rather than
+    five per wallet.
+
+    `run_records` asks for up to 500 wallets' records at once, and called
+    `ledger` in a loop -- so one page was 500 trade reads, 1500 market reads
+    and 500 symbol reads, about 2,500 queries to fill one table. Measured on
+    a seeded store the loop was the whole cost of the route; the accounting
+    itself is pure CPU.
+
+    The arithmetic is NOT duplicated here. This makes the three reads for
+    every wallet at once and hands them to `ledger`, which is still the one
+    place trades become money (`wallet-ledger.md`). A second implementation
+    that agreed today would disagree within a month, and the disagreement
+    would be somebody's P&L.
+    """
+    addrs = list(dict.fromkeys(
+        norm_address(chain, w) for w in (wallets or []) if w))[
+            :MAX_BATCH_WALLETS]
+    if not addrs:
+        return {}
+
+    # ONE trade read for every wallet. Ordered oldest-first per wallet
+    # because average-cost accounting replays from the beginning, which is
+    # the same reason `load` orders that way.
+    by_wallet: dict = {a: [] for a in addrs}
+    truncated: dict = {a: False for a in addrs}
+    for chunk in _wallet_chunks(addrs):
+        marks = ",".join("?" for _ in chunk)
+        for r in engine.query(
+                f"SELECT wallet, id, tx_hash, token, side, qty, usd, "
+                f"price_usd, quote_symbol, ts, venue, source, mcap_usd, "
+                f"liq_usd, market_ts, market_basis, slot, usd_basis "
+                f"FROM trades WHERE chain=? AND wallet IN ({marks}) "
+                f"ORDER BY wallet ASC, ts ASC, id ASC",
+                (chain, *chunk)) or []:
+            rows = by_wallet.get(r["wallet"])
+            if rows is None:
+                continue
+            # THE SAME CAP PER WALLET as `load`, and the same meaning: it
+            # is the NEWEST trades that are dropped, so a replay never runs
+            # against a cost basis that never existed.
+            if len(rows) >= MAX_TRADES:
+                truncated[r["wallet"]] = True
+                continue
+            rows.append(r)
+
+    tokens = list(dict.fromkeys(
+        t["token"] for rows in by_wallet.values() for t in rows))
+
+    # CHUNKED BY `MAX_TOKENS`, and this is not a detail. That cap bounds ONE
+    # market read; five hundred wallets touch far more than 400 tokens
+    # between them, so passing the whole union would have silently kept the
+    # first 400 and left every other token looking unpriceable -- which
+    # reads as "this wallet has no unrealised profit" rather than as a
+    # missing row. An absent price is not a zero price (`wallet-ledger.md`),
+    # and a cap that turns one into the other is worse than the loop it
+    # replaced.
+    market: dict = {}
+    syms: dict = {}
+    for i in range(0, len(tokens), MAX_TOKENS):
+        part = tokens[i:i + MAX_TOKENS]
+        market.update(market_map(chain, part) or {})
+        syms.update(symbols(chain, part) or {})
+
+    pre = {"trades": by_wallet, "truncated": truncated,
+           "market": market, "symbols": syms}
+    return {a: ledger(chain, a, held=held, prefetch=pre) for a in addrs}
+
+
+def _wallet_chunks(addrs: list, size: int = 100):
+    for i in range(0, len(addrs), size):
+        yield addrs[i:i + size]
+
+
+@safe({})
+def ledger(chain: str, wallet: str, *, held: dict | None = None,
+           prefetch: dict | None = None) -> dict:
     """The whole accounting picture for one wallet, from its trades.
 
     One pass. Everything downstream -- positions, holdings, horizons, wins,
@@ -303,14 +386,30 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None) -> dict:
     does not have. With a snapshot, an open position is valued on the
     quantity actually held (`held_state`: held / partly_held / not_held), and
     cost is scaled to match. Without one, nothing changes.
+
+    `prefetch` is the SAME three reads this function would make, already
+    made for a whole batch of wallets -- see `ledgers`. It changes nothing
+    about the arithmetic: a caller asking about five hundred wallets was
+    paying five reads each, and the accounting below must stay the one
+    implementation or the batch and the single call would drift.
     """
     addr = norm_address(chain, wallet)
-    got = load(chain, addr)
-    trades = got["trades"]
+    pre = prefetch or {}
+    if "trades" in pre:
+        trades = pre["trades"].get(addr) or []
+        got = {"trades": trades, "truncated": bool(
+            pre.get("truncated", {}).get(addr))}
+    else:
+        got = load(chain, addr)
+        trades = got["trades"]
     now = _now()
     tokens = list(dict.fromkeys(t["token"] for t in trades))
-    market = market_map(chain, tokens)
-    syms = symbols(chain, tokens)
+    if "market" in pre:
+        market = {t: pre["market"][t] for t in tokens if t in pre["market"]}
+        syms = {t: pre["symbols"].get(t) for t in tokens}
+    else:
+        market = market_map(chain, tokens)
+        syms = symbols(chain, tokens)
 
     by_token: dict = {}
     for t in trades:

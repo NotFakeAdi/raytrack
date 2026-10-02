@@ -16,8 +16,8 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.25.302",
-        "headline": "Four pages were reading tables nothing writes",
+        "version": "2026.09.25.303",
+        "headline": "Four pages read dead tables; nine reads could not use an index",
         "fixed": [
             "<b>Your own page said you had run zero scans.</b> Every "
             "surface that counted scans — your user page, the stats "
@@ -51,6 +51,23 @@ RELEASES = [
             "labels it had no way to set.",
         ],
         "changed": [
+            "<b>A wallet’s quality score meant two different things.</b> "
+            "The Telegram card and the dashboard column shared a heading "
+            "and not a definition — the card weighed smart money, "
+            "trader, a measured win rate and automation; the page printed "
+            "the smart-money score alone. One function now, and the page "
+            "says why it is blank when it is.",
+            "<b>Dormant, the records table and the Suggested tab stopped "
+            "doing the same work three times.</b> One request for the "
+            "dormant list ran the same nine-table join four times; a "
+            "records page rebuilt a ledger per wallet for up to 500 "
+            "wallets; showing five suggestions read every scored wallet in "
+            "the store. All three are measured, not guessed.",
+            "<b>History reads are budgeted at the priority they were asked "
+            "at.</b> An investigation you started was charged as a "
+            "background crawl — so it was refused once a daily quota "
+            "neared the reserve kept for exactly that — while the "
+            "background crawl spent the reserve on Zerion.",
             "<b>Six radar reads now use their indexes.</b> They asked "
             "by token alone while every index on those tables leads "
             "with the chain, so each one scanned a whole table — "

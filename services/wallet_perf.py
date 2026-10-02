@@ -680,8 +680,13 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
             f"COUNT(DISTINCT o.token) AS tokens, MAX(o.observed_at) AS last_seen "
             f"FROM wallet_observations o JOIN alerts a ON a.id = o.alert_id "
             f"{bot_join}"
-            f"WHERE {w} AND (o.alert_type LIKE '%fresh%' "
-            f"OR o.labels LIKE '%fresh%'){bot_where}"
+            # `is_fresh`, NOT two leading-wildcard LIKEs -- one of them
+            # over a JSON blob, which is the one predicate shape no index
+            # can answer, on the table that grows fastest here. The flag
+            # is written with the row (`data/registry._is_fresh`, the same
+            # substring test) and backfilled once for older rows, so this
+            # lists exactly the sightings it used to.
+            f"WHERE {w} AND o.is_fresh = 1{bot_where}"
             f"GROUP BY o.chain, o.wallet HAVING COUNT(*) >= ? "
             f"ORDER BY COUNT(*) DESC, AVG(o.signal_score) DESC LIMIT ?",
             tuple(args) + (floor, limit)) or []
@@ -915,9 +920,35 @@ def compare(wallets: list, windows_wanted=("30d", "90d", "1y", "all")) -> dict:
         # Part 29 asks for quality, entry, exits and consistency beside the
         # three axes. Each is read from where it is already measured; none is
         # computed here, and an unmeasured one stays None.
-        q = engine.one("SELECT score FROM wallet_scores WHERE chain=? AND "
-                       "wallet=? AND kind='smart_money'", (chain, addr)) or {}
+        # THE SAME COMPOSITE THE CARD PRINTS, not one of its four inputs.
+        #
+        # This read `wallet_scores WHERE kind='smart_money'` and labelled it
+        # "Wallet Quality", which is the heading the Telegram card uses for
+        # `intel.signal.wallet_quality` -- smart money AND trader, lifted by
+        # a measured win rate, pulled down by automation. So the same wallet
+        # could read 74 here and 61 on its card, with nothing on either
+        # surface to say why.
+        #
+        # One function now (`intel.signal.quality_from_scores`), fed the
+        # four scores in one read instead of one. It returns None with a
+        # reason for a wallet it cannot judge, which is what the column
+        # showed anyway for a wallet with no smart-money score.
+        from intel import signal as _sig
+        kinds = engine.query(
+            "SELECT kind, score FROM wallet_scores WHERE chain=? AND wallet=? "
+            "AND kind IN ('smart_money','trader','bot','machine')",
+            (chain, addr)) or []
+        q = _sig.quality_from_scores(
+            {r["kind"]: {"score": r["score"]} for r in kinds},
+            {"win_rate": (None if not (stats.get("graded") or 0)
+                          else round(100.0 * (stats.get("wins") or 0)
+                                     / stats["graded"], 1)),
+             "graded_positions": stats.get("graded")})
         row["wallet_quality"] = q.get("score")
+        # WHY it is absent, where it is absent. A blank column with no
+        # reason is the thing that gets "fixed" by defaulting it to zero.
+        row["wallet_quality_confidence"] = q.get("confidence")
+        row["wallet_quality_reason"] = q.get("reason")
         early = engine.one(
             "SELECT early_entry FROM discovery_wallets WHERE chain=? AND "
             "wallet=? AND early_entry IS NOT NULL ORDER BY run_id DESC LIMIT 1",

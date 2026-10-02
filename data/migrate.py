@@ -119,6 +119,11 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # number as a proven one, which is the opposite of what the count is read
     # for. `usable` and `needs_evidence` split it; `qualified` is kept so old
     # rows still mean what they meant when they were written.
+    # A leading-wildcard LIKE over a JSON blob cannot use an index, and the
+    # `fresh` ranking was the only predicate in the whole codebase shaped
+    # that way. Computed at write time by `data/registry.observe` and
+    # backfilled once (DATA_BACKFILLS) for rows written before it.
+    ("wallet_observations", "ADD COLUMN is_fresh BOOL_"),
     ("discovery_runs", "ADD COLUMN usable INT_"),
     ("discovery_runs", "ADD COLUMN needs_evidence INT_"),
     # v26: ONE scan/discovery ledger for both front ends. A Telegram /scan
@@ -224,6 +229,11 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("wallets", "ADD COLUMN avg_signal REAL_"),
     ("wallets", "ADD COLUMN discovery_value REAL_"),
     ("wallets", "ADD COLUMN discovery_detail JSON_"),
+    # The recommendation, out of the JSON blob beside it. The Suggested tab
+    # and its count both tested `discovery_detail.recommend.recommended`,
+    # which SQL cannot read -- so showing five wallets meant selecting every
+    # scored wallet in the store, with its blob, and decoding all of them.
+    ("wallets", "ADD COLUMN recommended BOOL_"),
     ("wallets", "ADD COLUMN discovery_computed_at INT_"),
     ("wallets", "ADD COLUMN observed_capital REAL_"),
     ("wallets", "ADD COLUMN data_quality TEXT_"),
@@ -350,6 +360,63 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
 ]
 
 
+
+# ---------------------------------------------------------------------------
+# ONE-TIME BACKFILLS, for the half of a column migration that nobody had a
+# place to put.
+#
+# A hundred-odd entries in COLUMN_MIGRATIONS above each added a NULL column,
+# and every reader of one then had to decide what NULL means. Usually "we
+# never measured it", which is right. But sometimes the value IS derivable
+# from rows already stored, and then NULL is not a fact -- it is work nobody
+# had anywhere to do, so the reader kept a slow fallback forever and the
+# column never paid for itself.
+#
+# Each entry is (key, SQL). The key is stamped in `schema_meta` when the
+# statement succeeds, so it runs ONCE per store and a restart is free. Keep
+# them ADDITIVE in the same sense as everything else here: an UPDATE that
+# fills a column from columns in the same row is fine; one that could
+# overwrite a measurement is not, which is why every one of these carries
+# `WHERE <col> IS NULL`.
+DATA_BACKFILLS: list[tuple[str, str]] = [
+    # `is_fresh` on wallet_observations. The `fresh` ranking tested
+    # `alert_type LIKE '%fresh%' OR labels LIKE '%fresh%'` -- a
+    # leading-wildcard over a JSON blob, which no index can answer, on a
+    # table that only grows. The flag is computed at write time now
+    # (`data/registry.observe`); this fills the rows written before it.
+    # `recommended` on wallets. Lifted out of `discovery_detail`, which is
+    # JSON and so could only ever be tested in Python -- see the column
+    # migration.
+    #
+    # CAST(... AS TEXT) IS NOT DECORATION. A `JSON_` column is TEXT on
+    # SQLite and JSONB on Postgres, and `jsonb LIKE '...'` is not a slow
+    # query there, it is `operator does not exist: jsonb ~~ unknown`. Caught
+    # before this shipped by checking the type token rather than by running
+    # it on SQLite and assuming. The cast is valid on both.
+    #
+    # LIKE rather than a JSON extraction because the two backends spell
+    # extraction differently and this file has to produce one statement.
+    # Two spacings because SQLite stores what `engine.encode` wrote
+    # (`"recommended":true`) and Postgres stores jsonb's canonical form
+    # (`"recommended": true`). A row matching neither keeps its NULL and is
+    # rescored by the worker, which is the honest outcome.
+    ("backfill_wallets_recommended",
+     "UPDATE wallets SET recommended = CASE WHEN "
+     "CAST(discovery_detail AS TEXT) LIKE '%\"recommended\": true%' "
+     "OR CAST(discovery_detail AS TEXT) LIKE '%\"recommended\":true%' "
+     "THEN 1 ELSE 0 END "
+     "WHERE recommended IS NULL AND discovery_detail IS NOT NULL"),
+    #
+    # `labels` is cast for the same reason: JSONB on Postgres, and
+    # COALESCE(jsonb, '') does not typecheck there either.
+    ("backfill_obs_is_fresh",
+     "UPDATE wallet_observations SET is_fresh = CASE WHEN "
+     "LOWER(COALESCE(alert_type,'')) LIKE '%fresh%' "
+     "OR LOWER(COALESCE(CAST(labels AS TEXT),'')) LIKE '%fresh%' "
+     "THEN 1 ELSE 0 END WHERE is_fresh IS NULL"),
+]
+
+
 def migrate(verbose: bool = False) -> dict:
     """Create everything missing. Returns what it did, for /health and tests."""
     done = {"backend": engine.backend(), "tables": 0, "indexes": 0,
@@ -387,9 +454,32 @@ def migrate(verbose: bool = False) -> dict:
         except Exception as e:
             done["errors"].append(f"index: {type(e).__name__}: {redact(e)[:120]}")
 
+    # AFTER the indexes, because a backfill scans the table it fills and
+    # the index it will be read through should exist before that scan does.
+    done["backfills"] = 0
+    for key, sql in DATA_BACKFILLS:
+        if _stamped(key):
+            continue
+        try:
+            engine.execute(sql, write=True)
+            _stamp(key, str(engine.now()))
+            done["backfills"] += 1
+        except Exception as e:
+            # NOT stamped on failure, so the next boot tries again. A
+            # backfill that silently gave up once would leave the column
+            # half-filled and the reader with no way to tell.
+            done["errors"].append(
+                f"backfill {key}: {type(e).__name__}: {redact(e)[:120]}")
+
     _stamp("schema_version", str(schema.SCHEMA_VERSION))
     _stamp("last_migration", str(engine.now()))
     return done
+
+
+def _stamped(key: str) -> bool:
+    """Whether this one-time step has already run on this store."""
+    row = engine.one("SELECT value FROM schema_meta WHERE key=?", (key,))
+    return bool(row and row.get("value"))
 
 
 def _stamp(key: str, value: str) -> None:

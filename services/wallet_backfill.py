@@ -718,7 +718,8 @@ def _persist_snapshot(chain: str, wallet: str, rows: list, provider: str, *,
 
 # ----------------------------------------------------------------- history --
 
-async def _solana_pages(row: dict, budget: int, prices_for):
+async def _solana_pages(row: dict, budget: int, prices_for,
+                        priority: int = 5):
     """Yield (read, oldest_ts, cursor, done) per page from Helius."""
     from providers import solana_history
     wallet = row["wallet"]
@@ -763,7 +764,8 @@ async def _solana_pages(row: dict, budget: int, prices_for):
             return
 
 
-async def _zerion_pages(chain: str, row: dict, budget: int):
+async def _zerion_pages(chain: str, row: dict, budget: int,
+                        priority: int = 5):
     from providers import zerion
     wallet = row["wallet"]
     cursor = row.get("cursor") if not row.get("newest_ref") else None
@@ -771,7 +773,8 @@ async def _zerion_pages(chain: str, row: dict, budget: int):
     phase = "new" if row.get("newest_ref") else "old"
     pages = 0
     while pages < budget:
-        r = await zerion.transactions(chain, wallet, cursor=cursor)
+        r = await zerion.transactions(chain, wallet, cursor=cursor,
+                                      priority=priority)
         pages += 1
         if not r.ok:
             yield {"error": r}
@@ -804,7 +807,8 @@ async def _zerion_pages(chain: str, row: dict, budget: int):
             return
 
 
-async def _etherscan_pages(chain: str, row: dict, budget: int):
+async def _etherscan_pages(chain: str, row: dict, budget: int,
+                           priority: int = 5):
     """Pages by BLOCK: each page is the newest 1,000 of each list below `end`.
 
     Three lists (normal, token, internal) do not page in step, so a page only
@@ -856,7 +860,7 @@ async def _etherscan_pages(chain: str, row: dict, budget: int):
         end = floor - 1
 
 
-async def _solscan_pages(row: dict, budget: int):
+async def _solscan_pages(row: dict, budget: int, priority: int = 5):
     """Pages by TIME: swaps and transfers below `before`, aligned like Etherscan.
 
     Two lists that page independently are trusted only over the window both
@@ -875,11 +879,13 @@ async def _solscan_pages(row: dict, budget: int):
             before = None
     pages = 0
     while pages < budget:
-        a = await solscan.defi_activities(wallet, before_ts=before)
+        a = await solscan.defi_activities(wallet, before_ts=before,
+                                          priority=priority)
         if not a.ok:
             yield {"error": a}
             return
-        t = await solscan.transfers(wallet, before_ts=before)
+        t = await solscan.transfers(wallet, before_ts=before,
+                                    priority=priority)
         if not t.ok:
             yield {"error": t}
             return
@@ -918,14 +924,16 @@ async def _solscan_pages(row: dict, budget: int):
         before = floor - 1
 
 
-async def _alchemy_pages(chain: str, row: dict, budget: int):
+async def _alchemy_pages(chain: str, row: dict, budget: int,
+                         priority: int = 5):
     """One page each way. Alchemy is a fallback; it does not continue."""
     from providers import alchemy, evm_pairing
     wallet = row["wallet"]
     items = []
     more = False
     for direction in ("from", "to"):
-        r = await alchemy.transfers(chain, wallet, direction=direction)
+        r = await alchemy.transfers(chain, wallet, direction=direction,
+                                    priority=priority)
         if not r.ok:
             yield {"error": r}
             return
@@ -939,16 +947,31 @@ async def _alchemy_pages(chain: str, row: dict, budget: int):
            "phase": "old", "seen": len(moves)}
 
 
-def _pages_for(provider: str, chain: str, row: dict, budget: int, prices_for):
+def _pages_for(provider: str, chain: str, row: dict, budget: int, prices_for,
+               priority: int = 5):
+    """The right page generator, carrying THE JOB'S priority.
+
+    It did not carry one, and the two halves of that were wrong in opposite
+    directions. A /walletcheck investigation runs at priority 1 and is the
+    one thing `Provider.reserve` exists to let through -- but Solscan,
+    Etherscan and Alchemy saw the default 5, so an operator's own
+    investigation was refused as soon as a daily quota neared its reserve.
+    Zerion had the mirror image: `transactions` defaulted to EXPLICIT, so
+    every background discovery crawl spent the reserve that was being kept
+    for investigations.
+
+    The priority is on the job row (`wallet_backfills.priority`) and always
+    was; nothing read it past `run`.
+    """
     if provider == "helius":
-        return _solana_pages(row, budget, prices_for)
+        return _solana_pages(row, budget, prices_for, priority)
     if provider == "solscan":
-        return _solscan_pages(row, budget)
+        return _solscan_pages(row, budget, priority)
     if provider == "zerion":
-        return _zerion_pages(chain, row, budget)
+        return _zerion_pages(chain, row, budget, priority)
     if provider == "etherscan":
-        return _etherscan_pages(chain, row, budget)
-    return _alchemy_pages(chain, row, budget)
+        return _etherscan_pages(chain, row, budget, priority)
+    return _alchemy_pages(chain, row, budget, priority)
 
 
 # -------------------------------------------------------------------- run --
@@ -1046,7 +1069,7 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
         failed = None
         new_cursor = job["cursor"]
         async for page in _pages_for(prov, chain, job, budget - pages,
-                                     None):
+                                     None, priority):
             if "error" in page:
                 failed = page["error"]
                 break

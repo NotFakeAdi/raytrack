@@ -1700,6 +1700,15 @@ RECENT_ORDERS = {"detected_at": "detected_at", "deployed_at": "deployed_at",
                  "fdv": "fdv_usd", "liq": "liq_usd", "score": "score",
                  "worth": "deployer_worth"}
 
+# Which of those can actually be NULL. Only a nullable column needs the
+# nulls-last CASE in the ORDER BY, and the CASE is not free: wrapping the
+# sort column in an expression stops either backend using an index on it,
+# so `ORDER BY CASE WHEN detected_at IS NULL ...` made the DEFAULT sort of
+# the page -- on a NOT NULL column, with `ix_deploy_detected` sitting right
+# there -- sort the whole filtered set every time. The CASE was always 0.
+NULLABLE_ORDERS = {"deployed_at", "fdv_usd", "liq_usd", "score",
+                   "deployer_worth"}
+
 
 @safe([])
 def recent(*, since: int | None = None, chain: str | None = None,
@@ -1712,11 +1721,16 @@ def recent(*, since: int | None = None, chain: str | None = None,
     col = RECENT_ORDERS.get(order, "detected_at")
     way = "ASC" if str(direction).lower() == "asc" else "DESC"
     # Absent values sink whichever way the column is ordered: an unscored
-    # launch is not the lowest-scored one, and must not top an ascending sort.
+    # launch is not the lowest-scored one, and must not top an ascending
+    # sort. Only for a column that CAN be absent, though -- see
+    # NULLABLE_ORDERS. `detected_at` is NOT NULL, so its CASE evaluated to
+    # 0 for every row and bought nothing but the loss of its index.
+    nulls = (f"CASE WHEN {col} IS NULL THEN 1 ELSE 0 END, "
+             if col in NULLABLE_ORDERS else "")
     params += [int(limit), max(0, int(offset))]
     return engine.query(
         f"SELECT * FROM deployments WHERE {where} "
-        f"ORDER BY CASE WHEN {col} IS NULL THEN 1 ELSE 0 END, {col} {way}, id DESC "
+        f"ORDER BY {nulls}{col} {way}, id DESC "
         f"LIMIT ? OFFSET ?", tuple(params))
 
 

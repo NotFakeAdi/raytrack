@@ -175,9 +175,38 @@ def wallet_quality(chain: str, wallet: str, *, profile_doc: dict | None = None,
                 "last_seen": activity.get("last_seen"),
                 "source": activity.get("source")},
         "data_quality": quality,
-        "quality": _composite(named, trading, graded),
+        # Through the public entry point, so the card and the dashboard are
+        # provably calling the same thing rather than two callers of one
+        # helper that could drift apart at either call site.
+        "quality": quality_from_scores(
+            named, {"win_rate": trading.get("win_rate"),
+                    "graded_positions": graded}),
         "reason": None,
     }
+
+
+def quality_from_scores(scores: dict | None,
+                        trading: dict | None = None) -> dict:
+    """THE definition of "wallet quality", for any caller that has the parts.
+
+    It existed twice. The Telegram card printed "Wallet quality N/100" from
+    the composite below -- smart money and trader together, lifted by a
+    measured win rate, pulled down by automation. The dashboard printed a
+    column with the same heading straight out of
+    `wallet_scores WHERE kind='smart_money'`, which is ONE of the four
+    numbers that go into it. Two places deciding one fact, so the same
+    wallet could read 61 on a card and 74 on the page beside it.
+
+    `scores` is {kind: {"score": ...}} as the profile document and
+    `wallet_scores` both shape it; `trading` carries `win_rate` and
+    `graded_positions` where they are known. Everything is optional, and a
+    wallet with neither smart money nor trader comes back None WITH A
+    REASON -- an unjudgeable wallet is not a bad one, and a zero there would
+    be a claim nothing supports.
+    """
+    named = {k: (v or {}) for k, v in (scores or {}).items()}
+    t = trading or {}
+    return _composite(named, t, t.get("graded_positions"))
 
 
 def _composite(named: dict, trading: dict, graded: int | None) -> dict:

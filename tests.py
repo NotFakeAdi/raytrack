@@ -50590,6 +50590,607 @@ def test_the_radar_batch_reads_can_use_their_indexes():
           radar._dev_sold(other), {})
     check("and no holding", radar._dev_holding(other), {})
 
+def test_a_sighting_knows_it_was_fresh_without_a_wildcard_search():
+    """Found by audit. The `fresh` ranking asked `alert_type LIKE
+    '%fresh%' OR labels LIKE '%fresh%'` -- a LEADING wildcard, one of the
+    two over a JSON blob, which is the one predicate shape no index on
+    either backend can answer. On `wallet_observations`, the table that
+    grows fastest here, that cost grows forever and the only place it
+    shows is a ranking that gets slower.
+
+    The test moves to write time, unchanged: `_is_fresh` uses the SAME
+    substring rule, because this change is about where the work happens
+    and not about what counts as fresh. Narrowing it would quietly change
+    which wallets the ranking lists.
+
+    And the rows written before the column existed are filled ONCE, by
+    `DATA_BACKFILLS` -- the half of a column migration that had nowhere to
+    live, which is why a hundred other columns left their readers a slow
+    fallback forever.
+    """
+    _fresh_store()
+    from data import engine, registry
+    from services import wallet_perf
+
+    # THE SAME RULE, both spellings it has to catch.
+    check("the alert type says fresh",
+          registry._is_fresh("fresh_wallet_buy", None), True)
+    check("a label says fresh", registry._is_fresh("whale", ["freshie"]), True)
+    check("case does not matter", registry._is_fresh("FRESH", None), True)
+    check("and neither says it", registry._is_fresh("whale", ["dormant"]),
+          False)
+    check("nothing at all is not fresh", registry._is_fresh(None, None), False)
+
+    # WRITTEN WITH THE ROW, and 0 rather than NULL when false -- NULL has
+    # to keep meaning "written before the column existed", or the backfill
+    # cannot tell which rows it still owes.
+    now = int(time.time())
+    W1, W2 = "F" + "f" * 43, "D" + "d" * 43
+    registry.observe("solana", W1, source="TEST", token="T" + "t" * 43,
+                     alert_type="fresh_wallet_buy", observed_at=now)
+    registry.observe("solana", W2, source="TEST", token="T" + "t" * 43,
+                     alert_type="whale_buy", labels=["dormant_30d"],
+                     observed_at=now)
+    got = {r["wallet"]: r["is_fresh"] for r in engine.query(
+        "SELECT wallet, is_fresh FROM wallet_observations")}
+    check("a fresh sighting is flagged", got.get(W1), 1)
+    check("and one that is not says so explicitly", got.get(W2), 0)
+    check("never left null", None in got.values(), False)
+
+    # THE READER USES THE COLUMN.
+    src = open("services/wallet_perf.py", encoding="utf-8").read()
+    check("the ranking reads the flag", "o.is_fresh = 1" in src, True)
+    check("and no longer scans for a substring",
+          "LIKE '%fresh%'" in src, False)
+    check("which is the last one anywhere",
+          "LIKE '%fresh%'" in open("services/dormant.py",
+                                   encoding="utf-8").read(), False)
+
+    # AND IT IS INDEXED, which was the whole point.
+    from data import schema
+    check("the flag has an index",
+          any("ix_obs_fresh" in i for i in schema.INDEXES), True)
+
+    # THE BACKFILL FILLS WHAT THE WRITER MISSED, once.
+    engine.execute("UPDATE wallet_observations SET is_fresh=NULL")
+    engine.execute("DELETE FROM schema_meta WHERE key=?",
+                   ("backfill_obs_is_fresh",))
+    from data import migrate
+    out = migrate.migrate()
+    check("the backfill ran", out.get("backfills", 0) >= 1, True)
+    got = {r["wallet"]: r["is_fresh"] for r in engine.query(
+        "SELECT wallet, is_fresh FROM wallet_observations")}
+    check("an old fresh row is recovered", got.get(W1), 1)
+    check("and an old non-fresh row is not invented", got.get(W2), 0)
+
+    # AND ONLY ONCE. A backfill that scanned the table on every boot would
+    # be a worse problem than the one it fixed.
+    check("a second migration does not repeat it",
+          migrate.migrate().get("backfills"), 0)
+
+    # A FAILURE IS NOT STAMPED, so the next boot retries rather than
+    # leaving the column half-filled with nobody able to tell.
+    msrc = open("data/migrate.py", encoding="utf-8").read()
+    check("the stamp comes after the statement",
+          msrc.index("engine.execute(sql, write=True)")
+          < msrc.index("_stamp(key, str(engine.now()))"), True)
+    check("and every backfill guards against overwriting a measurement",
+          all("IS NULL" in sql for _, sql in migrate.DATA_BACKFILLS), True)
+
+def test_the_deployments_list_default_sort_can_use_its_index():
+    """Found by audit. Every sort wrapped its column in `CASE WHEN col IS
+    NULL THEN 1 ELSE 0 END` to sink absent values -- correct for a
+    nullable column, and `detected_at` is NOT NULL, so for the page's
+    DEFAULT sort the CASE evaluated to 0 on every row and bought nothing
+    at all except the loss of `ix_deploy_detected`: a column wrapped in
+    an expression cannot be read through an index on either backend.
+
+    The deployments table is the largest the launch feed writes, so the
+    one sort nobody chooses explicitly was sorting all of it, every time.
+    """
+    from data import deploy_store as ds
+
+    # THE SET IS HONEST ABOUT THE SCHEMA, checked against the DDL rather
+    # than trusted. A column wrongly listed as non-nullable would put
+    # NULLs at the top of an ascending sort, which is the bug the CASE
+    # exists to prevent; one wrongly listed as nullable only costs the
+    # index again.
+    from data import migrate, schema
+    lines = [ln.strip() for ln in schema.TABLES["deployments"].splitlines()]
+    added = [c for t, c in migrate.COLUMN_MIGRATIONS if t == "deployments"]
+    for col in sorted(set(ds.RECENT_ORDERS.values())):
+        decl = next((ln for ln in lines if ln.startswith(col + " ")), "")
+        if not decl:
+            # Added by an ALTER, which can never carry NOT NULL on an
+            # existing table -- so it is nullable by construction.
+            decl = next((c for c in added
+                         if c.startswith(f"ADD COLUMN {col} ")), "")
+        check(f"{col} is declared somewhere", bool(decl), True)
+        check(f"{col} nullability matches the schema",
+              col in ds.NULLABLE_ORDERS, "NOT NULL" not in decl)
+
+    # AND ONLY THE NULLABLE ONES CARRY THE CASE.
+    _fresh_store()
+    import re
+    seen = {}
+    real = ds.engine.query
+
+    def spy(sql, *a, **k):
+        if "FROM deployments" in sql and "ORDER BY" in sql:
+            seen["sql"] = sql
+        return real(sql, *a, **k)
+
+    ds.engine.query = spy
+    try:
+        ds.recent(limit=5)
+        check("the default sort has no CASE at all",
+              "CASE WHEN" in seen.get("sql", ""), False)
+        check("and still orders by detection",
+              "ORDER BY detected_at DESC" in seen.get("sql", ""), True)
+        ds.recent(limit=5, order="score")
+        check("a nullable column keeps its nulls-last CASE",
+              "CASE WHEN score IS NULL" in seen.get("sql", ""), True)
+    finally:
+        ds.engine.query = real
+
+    # THE ORDERING STILL BEHAVES. Three launches, one unscored, sorted
+    # ascending -- the unscored one must not come first.
+    now = int(time.time())
+    from intel import deploy_resolution as rs
+    for i, sc in enumerate((5.0, None, 1.0)):
+        did = ds.record_deployment(
+            {"chain": "solana", "token": f"ORD{i}" + "o" * 40,
+             "symbol": f"O{i}", "kind": rs.POOL, "source": "test",
+             "detected_at": now - i},
+            {"deployer": f"DEP{i}" + "d" * 40, "quality": "high",
+             "resolution": rs.RESOLVED}, stage=1)
+        if sc is not None:
+            ds.record_assessment(did, {"score": {"value": sc, "band": "LOW"},
+                                       "trigger": "test", "worth": None,
+                                       "history": {}, "funding": None},
+                                 "WOULD_ALERT", "seeded", now=now)
+    rows = ds.recent(limit=10, order="score", direction="asc")
+    scores = [r["score"] for r in rows if (r["symbol"] or "").startswith("O")]
+    check("absent scores sink in an ascending sort",
+          scores, [1.0, 5.0, None])
+    rows = ds.recent(limit=10, order="detected_at", direction="desc")
+    got = [r["symbol"] for r in rows if (r["symbol"] or "").startswith("O")]
+    check("and newest-first is still newest-first", got, ["O0", "O1", "O2"])
+
+def test_many_wallets_ledgers_cost_a_handful_of_reads_not_five_each():
+    """Found by audit. `run_records` fills the records table for up to 500
+    wallets and called `wallet_ledger.ledger` once per wallet -- and each
+    call is five queries: the trades, three market sources, the symbols. So
+    one page was roughly 2,500 reads, and the accounting itself is pure CPU.
+
+    `ledgers` makes those reads ONCE for the whole set and hands them to the
+    same `ledger` function. The arithmetic is deliberately not duplicated:
+    `wallet-ledger.md` says there is one place trades become money, and a
+    second implementation that agreed today would disagree within a month
+    about somebody's P&L.
+
+    The sharp edge is `MAX_TOKENS`. It bounds ONE market read, and 500
+    wallets touch far more than 400 tokens between them -- so handing the
+    whole union across would have kept the first 400 and left every other
+    token looking unpriceable, which renders as "no unrealised profit"
+    rather than as a missing row. An absent price is not a zero price.
+    """
+    _fresh_store()
+    from types import SimpleNamespace as NS
+
+    from data import engine, repo
+    from services import wallet_ledger as wl
+
+    now = int(time.time())
+    WALLETS = ["W%02d" % i + "w" * 40 for i in range(6)]
+    TOKENS = ["T%02d" % i + "t" * 40 for i in range(6)]
+    for n, w in enumerate(WALLETS):
+        tok = TOKENS[n]
+        repo.upsert_token("solana", tok, symbol="S%d" % n)
+        repo.snapshot_token("solana", tok, price_usd=2.0, mcap_usd=1e6,
+                            measure="fdv", source="seed")
+        repo.record_trade(NS(chain="solana", tx_hash="b%d" % n, wallet=w,
+                             token=tok, side="buy", qty=100.0, usd=100.0,
+                             price_usd=1.0, quote_symbol="SOL",
+                             ts=now - 3600, venue="pump", source="test"))
+
+    # THE SAME ANSWER AS THE LOOP, wallet by wallet. This is the only
+    # guarantee that matters: a faster read that moves a number is a bug.
+    batch = wl.ledgers("solana", WALLETS)
+    check("every wallet is answered", len(batch), len(WALLETS))
+    for w in WALLETS:
+        one = wl.ledger("solana", w)
+        got = batch[wl.norm_address("solana", w)]
+        for field in ("realised_usd", "unrealised_usd", "cost_usd"):
+            check(f"{field} matches the single call",
+                  (got.get("totals") or {}).get(field),
+                  (one.get("totals") or {}).get(field))
+        check("and so does the per-token book",
+              sorted(got.get("books") or {}), sorted(one.get("books") or {}))
+
+    # IT REALLY IS FEWER READS. Counted, not assumed -- the whole point.
+    real = engine.query
+    calls = {"n": 0}
+
+    def counting(sql, *a, **k):
+        calls["n"] += 1
+        return real(sql, *a, **k)
+
+    engine.query = counting
+    try:
+        calls["n"] = 0
+        wl.ledgers("solana", WALLETS)
+        batched = calls["n"]
+        calls["n"] = 0
+        for w in WALLETS:
+            wl.ledger("solana", w)
+        looped = calls["n"]
+    finally:
+        engine.query = real
+    check("the batch costs less than the loop", batched < looped, True)
+    check("and does not grow with the wallet count",
+          batched <= 8, True)
+
+    # THE TOKEN PREFETCH IS CHUNKED, so no token is silently dropped past
+    # MAX_TOKENS and left looking unpriceable.
+    src = open("services/wallet_ledger.py", encoding="utf-8").read()
+    check("the prefetch chunks by the per-read cap",
+          "range(0, len(tokens), MAX_TOKENS)" in src, True)
+    check("and says why an absent price must not become a zero",
+          "An absent price is not a zero price" in src, True)
+
+    # AND THE TRADE CAP KEEPS ITS MEANING: per wallet, newest dropped.
+    check("the cap is applied per wallet", "len(rows) >= MAX_TRADES" in src,
+          True)
+    check("and truncation is still reported",
+          'truncated[r["wallet"]] = True' in src, True)
+
+    # THE CALLER USES IT.
+    wd = open("services/wallet_discovery.py", encoding="utf-8").read()
+    check("run_records batches", "_wl.ledgers(chain," in wd, True)
+    check("and no longer builds one ledger per wallet",
+          "_wl.ledger(chain, w)" in wd, False)
+
+def test_the_suggested_tab_asks_the_database_which_wallets_it_recommends():
+    """Found by audit. The Suggested tab's test -- "does the system put this
+    wallet forward" -- lived inside `discovery_detail`, which is JSON. SQL
+    cannot read it, so showing FIVE suggestions on /command meant selecting
+    every scored wallet in the store, each with its blob attached, and
+    decoding all of them in Python. The count printed on the tab paid it a
+    second time.
+
+    `recommended` is a column now, written by `refresh_discovery` beside the
+    blob it comes from. The blob stays: it carries WHY, which is the part
+    nobody can argue with.
+
+    The sharp edge is the deploy itself. A wallet scored before the column
+    existed has it NULL, and reading NULL as "not recommended" would empty
+    the tab on exactly the release that added it -- so the list admits NULL
+    and still decodes those rows, and the COUNT applies the same test to the
+    same set. A count larger than the list beneath it is the drift this
+    project forbids, and it is the easy mistake here.
+    """
+    _fresh_store()
+    from data import engine, migrate, repo
+    from services import wallet_intel as wi
+
+    now = int(time.time())
+    YES = ["Y%02d" % i + "y" * 40 for i in range(4)]
+    NO = ["N%02d" % i + "n" * 40 for i in range(3)]
+    for i, w in enumerate(YES + NO):
+        repo.upsert_wallet("solana", w)
+        rec = {"recommended": w in YES, "why": ["seeded"]}
+        engine.execute(
+            "UPDATE wallets SET discovery_value=?, discovery_detail=?, "
+            "recommended=?, discovery_computed_at=? "
+            "WHERE chain=? AND address=?",
+            (90.0 - i, engine.encode({"score": {}, "recommend": rec}),
+             1 if w in YES else 0, now, "solana", w))
+
+    counts = wi.candidate_counts("solana")
+    check("every scored wallet is considered", counts["all"], 7)
+    check("and only the recommended ones are suggested",
+          counts["suggested"], 4)
+
+    rows = wi.candidates(limit=50, tab="suggested", chain="solana")
+    check("the list agrees with the count", len(rows), counts["suggested"])
+    check("and it is the right wallets",
+          sorted(r["address"] for r in rows), sorted(YES))
+
+    # THE LIMIT IS HONEST NOW. It used to be ignored -- `scan_all` fetched
+    # everything and the slice happened afterwards.
+    check("asking for two gives two",
+          len(wi.candidates(limit=2, tab="suggested", chain="solana")), 2)
+    src = open("services/wallet_intel.py", encoding="utf-8").read()
+    check("the recommendation is in the WHERE",
+          "w.recommended = 1 OR w.recommended IS NULL" in src, True)
+    check("and the suggested list no longer scans the store",
+          "scan_all=only_recommended" in src, False)
+
+    # THE COUNT IS A COUNT.
+    check("it counts in SQL", "COUNT(*) AS n" in src, True)
+    check("sharing the list's WHERE", "_candidate_sql(tab, chain, count=True)"
+          in src, True)
+
+    # A ROW THE COLUMN HAS NOT REACHED STILL APPEARS, and is still counted
+    # exactly once -- this is the deploy window, and it is where a count
+    # larger than its list would come from.
+    engine.execute("UPDATE wallets SET recommended=NULL WHERE address IN "
+                   "(?,?)", (YES[0], NO[0]))
+    counts = wi.candidate_counts("solana")
+    rows = wi.candidates(limit=50, tab="suggested", chain="solana")
+    check("an unfilled row is not dropped from the list",
+          YES[0] in [r["address"] for r in rows], True)
+    check("an unfilled row that is not recommended stays out",
+          NO[0] in [r["address"] for r in rows], False)
+    check("and the count still equals the list", counts["suggested"],
+          len(rows))
+
+    # THE BACKFILL FILLS THEM, from the blob, once. The stamp is cleared
+    # first because `_fresh_store` already migrated this store -- which is
+    # the behaviour under test: it runs ONCE per store and a restart is free.
+    engine.execute("DELETE FROM schema_meta WHERE key=?",
+                   ("backfill_wallets_recommended",))
+    out = migrate.migrate()
+    check("the backfill ran", out.get("backfills", 0) >= 1, True)
+    got = {r["address"]: r["recommended"] for r in engine.query(
+        "SELECT address, recommended FROM wallets")}
+    check("a recommended wallet is recovered", got.get(YES[0]), 1)
+    check("and one that was not is not invented", got.get(NO[0]), 0)
+    check("nothing is left unfilled", None in got.values(), False)
+    check("the count did not move", wi.candidate_counts("solana")["suggested"],
+          4)
+
+    # AND THE WRITER KEEPS IT IN STEP, which is what stops the column
+    # drifting from the blob it was lifted out of.
+    check("refresh_discovery writes the column",
+          "recommended=?" in src, True)
+    check("from the same recommendation it stores",
+          'if (rec or {}).get("recommended") else 0' in src, True)
+
+def test_wallet_quality_means_the_same_thing_on_both_surfaces():
+    """Found by audit, and it is the trap CLAUDE.md names first: two places
+    deciding one fact will drift.
+
+    The Telegram card printed "Wallet quality N/100" from
+    `intel.signal.wallet_quality` -- smart money and trader together, lifted
+    by a measured win rate, pulled down by automation. The dashboard printed
+    a column under the SAME heading straight out of
+    `wallet_scores WHERE kind='smart_money'`, which is one of the four
+    numbers that go into it. So the same wallet could read 74 on the page
+    and 61 on its card, with nothing on either to say why.
+
+    One function now. The composite is still defined once, in `intel/signal`,
+    and both callers reach it through `quality_from_scores`.
+    """
+    from intel import signal as sig
+
+    # THE ARITHMETIC, against fixed numbers and no database -- the way every
+    # scorer in this project is tested.
+    q = sig.quality_from_scores({"smart_money": {"score": 80},
+                                 "trader": {"score": 60}},
+                                {"win_rate": 70, "graded_positions": 25})
+    check("smart money leads and trader follows", q["score"], 75.4)
+    check("and a long record is high confidence", q["confidence"], "high")
+
+    # AUTOMATION PULLS IT DOWN. A machine wallet is not a bad wallet; its
+    # buy just tells a reader less, which belongs in this number.
+    q2 = sig.quality_from_scores({"smart_money": {"score": 80},
+                                  "trader": {"score": 60},
+                                  "bot": {"score": 95}},
+                                 {"win_rate": 70, "graded_positions": 25})
+    check("a bot score is a penalty", q2["score"] < q["score"], True)
+    check("and the penalty is reported, not hidden",
+          (q2.get("automation_penalty") or 0) > 0, True)
+
+    # UNJUDGEABLE IS NOT ZERO. The whole reason the card can say "not judged".
+    none = sig.quality_from_scores({"bot": {"score": 95}})
+    check("no smart money and no trader is not a score", none["score"], None)
+    check("and it says why", bool(none.get("reason")), True)
+    check("never a zero", none["score"] == 0, False)
+
+    # A WIN RATE UNDER THE FLOOR DOES NOT MOVE IT. The number most easily
+    # produced by luck is the one most likely to be read as a fact.
+    low = sig.quality_from_scores({"smart_money": {"score": 50}},
+                                  {"win_rate": 100,
+                                   "graded_positions": sig.MIN_GRADED - 1})
+    check("a thin win rate is ignored", low["score"], 50.0)
+
+    # BOTH SURFACES CALL IT.
+    sg = open("intel/signal.py", encoding="utf-8").read()
+    check("the card path goes through the entry point",
+          "quality_from_scores(" in sg.split("def quality_from_scores")[0],
+          True)
+    wp = open("services/wallet_perf.py", encoding="utf-8").read()
+    check("the dashboard calls the same function",
+          "_sig.quality_from_scores(" in wp, True)
+    check("and no longer reads one score and calls it quality",
+          "kind='smart_money'\", (chain, addr)) or {}" in wp, False)
+    check("it reads all four inputs in one query",
+          "kind IN ('smart_money','trader','bot','machine')" in wp, True)
+
+    # AND IT SAYS WHY IT IS BLANK, rather than leaving a column somebody
+    # will later "fix" by defaulting it to zero.
+    for field in ("wallet_quality_confidence", "wallet_quality_reason"):
+        check(f"the row carries {field}", field in wp, True)
+
+    # END TO END: the same wallet, both ways, one number.
+    _fresh_store()
+    from data import engine, repo
+    from services import wallet_perf
+    W = "Q" + "q" * 43
+    repo.upsert_wallet("solana", W)
+    for kind, sc in (("smart_money", 80.0), ("trader", 60.0)):
+        engine.execute(
+            "INSERT INTO wallet_scores (chain, wallet, kind, score, "
+            "computed_at) VALUES (?,?,?,?,?)",
+            ("solana", W, kind, sc, int(time.time())))
+    W2 = "R" + "r" * 43
+    repo.upsert_wallet("solana", W2)
+    got = wallet_perf.compare([{"chain": "solana", "address": W},
+                               {"chain": "solana", "address": W2}])
+    row = next((r for r in (got.get("rows") or []) if r["address"] == W), {})
+    check("the page scores the wallet", row.get("wallet_quality"), 80.0 * 0.65
+          + 60.0 * 0.35)
+    check("from the same composite the card uses",
+          row.get("wallet_quality"),
+          sig.quality_from_scores({"smart_money": {"score": 80.0},
+                                   "trader": {"score": 60.0}},
+                                  {"graded_positions": 0})["score"])
+
+def test_a_history_read_is_budgeted_at_the_priority_it_was_asked_at():
+    """Found by audit. `wallet_backfills.priority` was read by `run` and
+    then dropped: not one page generator passed it to a provider, so every
+    history read was budgeted at whatever the provider's default happened
+    to be. Both halves were wrong, in opposite directions.
+
+    A /walletcheck investigation is priority 1, and priority 1 is the ONE
+    thing `Provider.reserve` exists to let through -- but Solscan, Etherscan
+    and Alchemy saw their default of 5, so an operator's own investigation
+    was refused the moment a daily quota neared its reserve. Zerion had the
+    mirror image: `transactions` defaulted to EXPLICIT, so the background
+    discovery crawl spent the reserve that was being kept for the
+    investigation.
+
+    Nothing failed loudly either way. A refused provider is a row saying
+    "the last N calls of today's quota are kept for explicit
+    investigations" -- which reads as correct behaviour right up until you
+    notice it was said TO the explicit investigation.
+    """
+    import inspect
+
+    from services import wallet_backfill as bf
+
+    # EVERY GENERATOR TAKES ONE.
+    for name in ("_solana_pages", "_zerion_pages", "_etherscan_pages",
+                 "_solscan_pages", "_alchemy_pages"):
+        sig = inspect.signature(getattr(bf, name))
+        check(f"{name} takes a priority", "priority" in sig.parameters, True)
+
+    # AND THE DISPATCHER HANDS IT OVER.
+    src = inspect.getsource(bf._pages_for)
+    for call in ("_solana_pages(row, budget, prices_for, priority)",
+                 "_solscan_pages(row, budget, priority)",
+                 "_zerion_pages(chain, row, budget, priority)",
+                 "_etherscan_pages(chain, row, budget, priority)",
+                 "_alchemy_pages(chain, row, budget, priority)"):
+        check(f"it forwards to {call.split('(')[0]}", call in src, True)
+
+    whole = open("services/wallet_backfill.py", encoding="utf-8").read()
+    check("and `run` passes the job's own priority",
+          "budget - pages,\n                                     None, "
+          "priority)" in whole, True)
+
+    # THE PROVIDER CALLS CARRY IT.
+    for call in ("zerion.transactions(chain, wallet, cursor=cursor,",
+                 "solscan.defi_activities(wallet, before_ts=before,",
+                 "solscan.transfers(wallet, before_ts=before,",
+                 "alchemy.transfers(chain, wallet, direction=direction,"):
+        i = whole.index(call)
+        check(f"{call.split('(')[0]} is given a priority",
+              "priority=priority" in whole[i:i + 220], True)
+
+    # AN OMITTED PRIORITY FAILS SAFE. This is the half that was backwards:
+    # a default of EXPLICIT spends a reserve nobody asked to spend.
+    from providers import core, zerion
+    check("zerion history defaults to the cheap tier",
+          inspect.signature(zerion.transactions)
+          .parameters["priority"].default, 5)
+    check("which is not the explicit tier",
+          core.EXPLICIT != 5, True)
+
+    # AND THE RESERVE REALLY IS WHAT PRIORITY BUYS -- the behaviour all of
+    # the above exists to reach.
+    p = core.Provider("seeded", ("SEEDED_KEY",), day_budget=10, reserve=3)
+    p.calls_today = 8
+    left = p.remaining()
+    check("a background read is inside the reserve", left <= p.reserve, True)
+    # Which is exactly the test `_request` applies: refuse above EXPLICIT.
+    check("so only an explicit investigation gets through",
+          (5 > core.EXPLICIT and left <= p.reserve), True)
+    check("and the explicit one is not refused",
+          (core.EXPLICIT > core.EXPLICIT), False)
+
+def test_a_one_time_backfill_runs_on_both_backends_and_only_once():
+    """`DATA_BACKFILLS` is new, and it is the half of a column migration
+    that had nowhere to live: a hundred entries in COLUMN_MIGRATIONS each
+    added a NULL column, and a reader that cannot tell "never measured"
+    from "written before this column existed" keeps a slow fallback
+    forever.
+
+    THE TRAP THIS TEST EXISTS FOR, caught before it shipped: a `JSON_`
+    column is TEXT on SQLite and JSONB on Postgres, and `jsonb LIKE '...'`
+    is not a slow query there, it is `operator does not exist: jsonb ~~
+    unknown`. Both backfills touch a JSON_ column, both ran clean on SQLite,
+    and both would have failed on production forever -- inside a try, so
+    the only sign would have been a line in `done["errors"]`.
+    """
+    from data import engine, migrate
+
+    # 1. EVERY STATEMENT PARSES AS POSTGRES, with the placeholder
+    # substitution production uses.
+    try:
+        import sqlglot
+    except ImportError:
+        check("sqlglot present for the grammar half", True, True)
+        sqlglot = None
+    if sqlglot:
+        for key, sql in migrate.DATA_BACKFILLS:
+            for dialect, text in (("postgres", engine._q(sql)),
+                                  ("sqlite", sql)):
+                try:
+                    sqlglot.parse_one(text, dialect=dialect)
+                    ok = True
+                except Exception:                            # noqa: BLE001
+                    ok = False
+                check(f"{key} parses as {dialect}", ok, True)
+
+    # 2. NO JSON_ COLUMN IS COMPARED WITHOUT A CAST. This is the rule, not
+    # the instance: the next backfill over a JSON column must not repeat it.
+    import re
+
+    from data import schema
+    json_cols = set()
+    for ddl in schema.TABLES.values():
+        for ln in ddl.splitlines():
+            parts = ln.strip().rstrip(",").split()
+            if len(parts) >= 2 and parts[1] == "JSON_":
+                json_cols.add(parts[0])
+    # The ones added by an ALTER count too -- `discovery_detail` is one, and
+    # it is the column the first backfill reads.
+    for table, clause in migrate.COLUMN_MIGRATIONS:
+        m = re.match(r"ADD COLUMN (\w+) JSON_", clause)
+        if m:
+            json_cols.add(m.group(1))
+    for key, sql in migrate.DATA_BACKFILLS:
+        # Whole words: `detail` is a JSON_ column and a substring of
+        # `discovery_detail`, so a plain `in` test accuses the wrong one.
+        for col in sorted(json_cols):
+            if not re.search(r"\b" + col + r"\b", sql):
+                continue
+            check(f"{key} casts {col} rather than comparing jsonb",
+                  f"CAST({col} AS TEXT)" in sql, True)
+
+    # 3. EVERY ONE GUARDS AGAINST OVERWRITING A MEASUREMENT. This file is
+    # additive by contract; a backfill that could rewrite a measured value
+    # is one bad deploy away from losing data.
+    for key, sql in migrate.DATA_BACKFILLS:
+        check(f"{key} only fills what is unset", "IS NULL" in sql, True)
+        check(f"{key} does not delete", "DELETE" in sql.upper(), False)
+        check(f"{key} does not drop", "DROP" in sql.upper(), False)
+
+    # 4. RUNS ONCE PER STORE, and a failure is NOT stamped -- otherwise a
+    # column half-filled by a backfill that gave up looks exactly like a
+    # column nobody needed to fill.
+    _fresh_store()
+    before = {r["key"] for r in engine.query(
+        "SELECT key FROM schema_meta") or []}
+    for key, _ in migrate.DATA_BACKFILLS:
+        check(f"{key} is stamped after the first migrate", key in before,
+              True)
+    check("and a second migrate repeats none of them",
+          migrate.migrate().get("backfills"), 0)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

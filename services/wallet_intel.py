@@ -406,10 +406,18 @@ def refresh_discovery(chain: str, wallet: str) -> dict | None:
     stats = discovery_stats(chain, wallet)
     d = discovery.score(stats)
     rec = discovery.recommend(stats, d)
+    # `recommended` AS A COLUMN as well as inside the detail. The Suggested
+    # tab is "which wallets does the system put forward", and that test
+    # lived only inside a JSON blob -- so listing five of them meant
+    # selecting every scored wallet in the store with its blob attached and
+    # decoding all of them in Python, and the count beside the tab did it a
+    # second time. The blob stays: it carries WHY, which is the part nobody
+    # can argue with. This is the same fact, in a form SQL can filter on.
     engine.execute(
         "UPDATE wallets SET discovery_value=?, discovery_detail=?, "
-        "discovery_computed_at=? WHERE chain=? AND address=?",
+        "recommended=?, discovery_computed_at=? WHERE chain=? AND address=?",
         (d.value, engine.encode({"score": d.as_dict(), "recommend": rec}),
+         1 if (rec or {}).get("recommended") else 0,
          _now(), chain, norm_address(chain, wallet)), write=True)
     return {"score": d.as_dict(), "recommend": rec, "stats": stats}
 
@@ -703,6 +711,21 @@ def _candidate_rows(limit: int, tab: str, chain: str | None,
                     scan_all: bool = False) -> list:
     if tab == "tracked":
         return _tracked_rows(0 if scan_all else limit, chain)
+    sql, args = _candidate_sql(tab, chain)
+    if scan_all:
+        return engine.query(sql, tuple(args)) or []
+    return engine.query(sql + " LIMIT ?", (*args, limit)) or []
+
+
+def _candidate_sql(tab: str, chain: str | None, *, count: bool = False,
+                   pending: bool = False) -> tuple[str, list]:
+    """The one query behind every lifecycle tab, and behind its count.
+
+    `count` swaps the select list for a COUNT and drops the ORDER BY -- the
+    WHERE is identical, which is the whole point of building both here.
+    `pending` narrows it to the rows whose `recommended` column has not been
+    filled yet, which is the only set either side still has to decode.
+    """
     status = CANDIDATE_TABS.get(tab)
     where, args = [], []
     if status:
@@ -716,37 +739,79 @@ def _candidate_rows(limit: int, tab: str, chain: str | None,
         where.append("COALESCE(s.status,'OBSERVED') IN "
                      + ("('OBSERVED','INTERESTING')" if tab == "suggested"
                         else "('OBSERVED','INTERESTING','CANDIDATE')"))
+        if tab == "suggested" and pending:
+            where.append("w.recommended IS NULL")
+        elif tab == "suggested" and count:
+            where.append("w.recommended = 1")
+        elif tab == "suggested":
+            # THE RECOMMENDATION, IN SQL. This test lived only inside
+            # `discovery_detail`, which is JSON -- so showing five
+            # suggestions meant selecting EVERY scored wallet in the store
+            # with its blob attached and decoding all of them in Python,
+            # and the count beside the tab paid it a second time.
+            #
+            # NULL is not excluded: it means "scored before this column
+            # existed", and the one-time backfill fills those. Reading it
+            # as "not recommended" would empty the tab on the deploy that
+            # introduced the column.
+            where.append("(w.recommended = 1 OR w.recommended IS NULL)")
     if chain:
         where.append("w.chain = ?")
         args.append(chain)
-    sql = ("SELECT w.chain, w.address, w.discovery_value, w.discovery_detail, "
-           "w.discovery_count, w.unique_tokens, w.best_signal, w.avg_signal, "
-           "w.worth_usd, w.last_observed_ts, "
-           "COALESCE(s.status,'OBSERVED') AS status "
-           "FROM wallets w "
+    cols = ("COUNT(*) AS n" if count else
+            "w.discovery_detail" if pending else
+            "w.chain, w.address, w.discovery_value, w.discovery_detail, "
+            "w.discovery_count, w.unique_tokens, w.best_signal, w.avg_signal, "
+            "w.worth_usd, w.last_observed_ts, "
+            "COALESCE(s.status,'OBSERVED') AS status")
+    sql = (f"SELECT {cols} FROM wallets w "
            "LEFT JOIN wallet_status s ON s.chain=w.chain AND s.wallet=w.address "
-           f"WHERE {' AND '.join(where)} "
-           "ORDER BY CASE WHEN w.discovery_value IS NULL THEN 1 ELSE 0 END, "
-           "w.discovery_value DESC")
-    if scan_all:
-        return engine.query(sql, tuple(args)) or []
-    return engine.query(sql + " LIMIT ?", (*args, limit)) or []
+           f"WHERE {' AND '.join(where)}")
+    if not count:
+        sql += (" ORDER BY CASE WHEN w.discovery_value IS NULL THEN 1 ELSE 0 "
+                "END, w.discovery_value DESC")
+    return sql, args
+
+
+
+def _candidate_count(chain: str | None, tab: str) -> int:
+    """How many rows a tab lists, from the SAME WHERE the list uses.
+
+    Built from `_candidate_sql` rather than from a clause written out again:
+    a count and a list that do not share a WHERE cannot agree, and this pair
+    has to agree -- the number is printed ON the tab the list opens behind.
+
+    The one row that needs care is a wallet scored before the `recommended`
+    column existed. The list admits those (`recommended IS NULL`) and tests
+    them in Python, because reading an unfilled column as "not recommended"
+    would empty the tab on the deploy that added it. So the count does the
+    same: the filled rows in SQL, and the unfilled ones -- normally none,
+    since the one-time backfill runs at boot -- decoded exactly as the list
+    decodes them. Counting them as recommended instead would print a number
+    larger than the list beneath it.
+    """
+    sql, args = _candidate_sql(tab, chain, count=True)
+    n = int(engine.scalar(sql, tuple(args), default=0) or 0)
+    if tab != "suggested":
+        return n
+    pend, pargs = _candidate_sql(tab, chain, pending=True)
+    for r in engine.query(pend, tuple(pargs)) or []:
+        if (((engine.decode(r.get("discovery_detail")) or {})
+                .get("recommend") or {}).get("recommended")):
+            n += 1
+    return n
 
 
 @safe({})
 def candidate_counts(chain: str | None = None) -> dict:
     """How many wallets each lifecycle tab lists, by the tab's own rule."""
     out: dict = {}
-    # Suggested needs the stored recommendation, which lives in JSON: decoded
-    # here, over only the scored wallets nobody has triaged -- the same rows
-    # and the same test the Suggested list applies.
-    considered = _candidate_rows(0, "all", chain, scan_all=True)
-    out["all"] = len(considered)
-    out["suggested"] = sum(
-        1 for r in considered
-        if r.get("status") in ("OBSERVED", "INTERESTING")
-        and ((engine.decode(r.get("discovery_detail")) or {})
-             .get("recommend") or {}).get("recommended"))
+    # COUNTED IN SQL, both of them. This selected every scored wallet in the
+    # store -- rows, JSON blobs and all -- and counted them in Python, to
+    # print two numbers above a list of five. `recommended` is a column now
+    # (`refresh_discovery` writes it), so the database can answer.
+    out["all"] = _candidate_count(chain, "all")
+    out["suggested"] = _candidate_count(chain, "suggested")
     where, args = "", ()
     if chain:
         where, args = " WHERE chain = ?", (chain,)
@@ -775,13 +840,23 @@ def candidates(limit: int = 50, include_recommended_only: bool = True,
     tab = tab if tab in CANDIDATE_TABS else (
         "suggested" if include_recommended_only else "all")
     only_recommended = tab == "suggested"
-    rows = _candidate_rows(limit * 3 if only_recommended else limit, tab, chain,
-                           scan_all=only_recommended)
+    # NO `scan_all` ANY MORE. The recommendation is in the WHERE, so the
+    # LIMIT is honest: this asked for every scored wallet in the store and
+    # decoded each blob until it had five. A little headroom is kept because
+    # rows scored before the `recommended` column existed come back with it
+    # NULL and are still tested in Python below -- the backfill empties that
+    # set on the first boot after the deploy.
+    rows = _candidate_rows(limit * 3 if only_recommended else limit, tab,
+                           chain)
 
     out = []
     for r in rows:
         detail = engine.decode(r.get("discovery_detail")) or {}
         rec = detail.get("recommend") or {}
+        # Still checked here, for the rows the column has not reached yet.
+        # The WHERE admits `recommended IS NULL` on purpose -- reading an
+        # unfilled column as "no" would empty the tab on the deploy that
+        # added it -- so this is what keeps the list exact meanwhile.
         if only_recommended and not rec.get("recommended"):
             continue
         r["recommend"] = rec

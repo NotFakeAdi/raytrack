@@ -151,7 +151,7 @@ def _where(f: dict) -> tuple[str, list]:
 @safe({"rows": [], "total": 0})
 def listing(*, limit: int = 100, offset: int = 0,
             order_by: str = DEFAULT_ORDER, order_dir: str = "desc",
-            **filters) -> dict:
+            total: int | None = None, **filters) -> dict:
     """Dormant sightings, ranked, with the evidence on every row.
 
     One row per SIGHTING rather than per wallet: the same wallet waking on
@@ -162,6 +162,18 @@ def listing(*, limit: int = 100, offset: int = 0,
     clause, args = _where(f)
     order = ordering.clause(ORDERS, order_by, DEFAULT_ORDER, order_dir)
 
+    # `total=` LETS THE CALLER SKIP THE SECOND JOIN.
+    #
+    # One request for this page ran the same nine-table join FOUR times:
+    # the page of rows, a COUNT(*) for the pager, the summary aggregate
+    # and the per-class breakdown. The summary's `sightings` IS this
+    # COUNT under the identical WHERE -- `_where` is shared, which is
+    # the whole reason it exists -- so the route hands it across and one
+    # of the four disappears.
+    #
+    # Still computed when nobody passes it, because the export calls
+    # `listing` on its own and a pager without a total is a pager that
+    # cannot say how far it goes.
     rows = engine.query(
         f"SELECT o.chain, o.wallet, o.token, "
         f"COALESCE(o.symbol, tk.symbol) AS symbol, o.observed_at, "
@@ -182,8 +194,9 @@ def listing(*, limit: int = 100, offset: int = 0,
         f"{_JOINS}WHERE {clause} ORDER BY {order} LIMIT ? OFFSET ?",
         tuple(args) + (limit, offset)) or []
 
-    total = (engine.one(f"SELECT COUNT(*) AS n {_JOINS}WHERE {clause}",
-                        tuple(args)) or {}).get("n", 0)
+    total = (int(total) if total is not None
+             else (engine.one(f"SELECT COUNT(*) AS n {_JOINS}WHERE {clause}",
+                              tuple(args)) or {}).get("n", 0))
 
     for r in rows:
         r["gap_days"] = (None if not r.get("gap_sec")

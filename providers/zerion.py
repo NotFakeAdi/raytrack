@@ -95,10 +95,19 @@ def _position(chain: str, p: dict) -> dict:
 
 
 async def transactions(chain: str, wallet: str, *, cursor: str | None = None,
-                       priority: int = EXPLICIT) -> Result:
+                       priority: int = 5) -> Result:
     """One page (newest first) of the wallet's history on one chain.
 
     `cursor` is the `next` link Zerion returned for the previous page.
+
+    The default is 5 and NOT `EXPLICIT`, which is what it was. Zerion is 300
+    calls a day and `Provider.reserve` keeps the last of them for an
+    operator's own investigation -- so a default of EXPLICIT meant every
+    caller that did not think about it, the background history crawl
+    included, spent the reserve the investigation was waiting on. An
+    omitted priority has to fail toward the cheap tier. `positions` keeps
+    EXPLICIT because its one caller is `snapshot_holdings`, which passes a
+    priority anyway and is only reached from an investigation.
     """
     if chain not in CHAIN_IDS:
         return Result("unsupported", provider="zerion",

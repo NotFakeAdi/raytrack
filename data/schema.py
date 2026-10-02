@@ -1043,7 +1043,12 @@ CREATE TABLE IF NOT EXISTS wallet_observations (
   position_state TEXT_,
   token_context JSON_,
   evidence      JSON_,
-  data_quality  TEXT_
+  data_quality  TEXT_,
+  -- Whether this sighting was a FRESH wallet, decided when the row was
+  -- written. It used to be asked as `alert_type LIKE '%fresh%' OR labels
+  -- LIKE '%fresh%'` -- a leading wildcard over a JSON blob, the one shape
+  -- no index can answer, on a table that only grows.
+  is_fresh      BOOL_
 )"""
 
 # Where a wallet stands with us, and who put it there.
@@ -3189,6 +3194,11 @@ INDEXES = [
     # discovery-value idea rests on.
     "CREATE INDEX IF NOT EXISTS ix_obs_source ON wallet_observations(source, observed_at)",
     "CREATE INDEX IF NOT EXISTS ix_obs_alert ON wallet_observations(alert_id)",
+    # The `fresh` ranking's predicate. It was two leading-wildcard LIKEs,
+    # one of them over a JSON blob, which is the one shape no index can
+    # answer; `is_fresh` is written with the row and this is how it is read.
+    "CREATE INDEX IF NOT EXISTS ix_obs_fresh "
+    "ON wallet_observations(is_fresh, observed_at)",
     # The candidate queue and the watcher list, both filtered by status first.
     "CREATE INDEX IF NOT EXISTS ix_wstatus_status ON wallet_status(status, changed_at)",
     "CREATE INDEX IF NOT EXISTS ix_wstatus_events ON wallet_status_events(chain, wallet, changed_at)",

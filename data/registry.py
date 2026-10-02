@@ -51,6 +51,26 @@ def _now() -> int:
 
 # ---------------------------------------------------------------- observing
 
+def _is_fresh(alert_type, labels) -> bool:
+    """Whether this sighting is a FRESH-wallet one, decided on the way in.
+
+    The `fresh` ranking used to ask this of every stored row with
+    `alert_type LIKE '%fresh%' OR labels LIKE '%fresh%'` -- a leading
+    wildcard, one of them over a JSON blob, so no index could answer it
+    and the cost grew with the table forever. The same test, once, here.
+
+    Deliberately the SAME substring test and not a tighter one: a
+    narrower rule would silently change which wallets the ranking lists,
+    and this change is about where the work happens, not about what
+    counts as fresh. `0` is written when it is false rather than NULL,
+    because NULL has to mean "written before this column existed" for the
+    one-time backfill to know what to fill.
+    """
+    if "fresh" in str(alert_type or "").lower():
+        return True
+    return any("fresh" in str(x).lower() for x in (labels or []))
+
+
 @safe(None)
 def observe(chain: str, wallet: str, *, source: str, token: str | None = None,
             symbol: str | None = None, alert_type: str | None = None,
@@ -80,13 +100,14 @@ def observe(chain: str, wallet: str, *, source: str, token: str | None = None,
         "INSERT INTO wallet_observations(chain,wallet,token,symbol,observed_at,"
         "source,alert_type,event_type,alert_id,labels,signal_score,"
         "wallet_quality,significance,confidence,buy_usd,worth_usd,worth_kind,"
-        "position_state,token_context,evidence,data_quality) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "position_state,token_context,evidence,data_quality,is_fresh) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (chain, addr, tok, symbol, ts, source, alert_type, event_type, alert_id,
          engine.encode(list(labels) if labels else None), signal_score,
          wallet_quality, significance, confidence, buy_usd, worth_usd,
          worth_kind, position_state, engine.encode(token_context),
-         engine.encode(evidence), data_quality))
+         engine.encode(evidence), data_quality,
+         1 if _is_fresh(alert_type, labels) else 0))
 
     _touch_registry(chain, addr, ts)
     refresh_rollups(chain, addr)

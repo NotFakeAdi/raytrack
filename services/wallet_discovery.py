@@ -1120,6 +1120,13 @@ def run_records(run_id: int, days: int = 30) -> dict:
             f"AND wallet IN ({marks})", (chain, *wallets)) or [])}
     from services import wallet_ledger as _wl
     since = int(_time.time()) - days * 86400
+    # ONE BATCH, not one ledger per wallet. This loop called
+    # `wallet_ledger.ledger` for each of up to 500 wallets, and each call is
+    # five queries -- the trades, three market sources and the symbols -- so
+    # filling one table was about 2,500 reads. `ledgers` makes the same reads
+    # once for the whole set and hands them to the SAME accounting function,
+    # so the numbers are the ones this page has always shown.
+    books = _wl.ledgers(chain, [r["wallet"] for r in kept]) or {}
     rows: dict = {}
     entries, exits = [], []
     rp = up = 0.0
@@ -1131,10 +1138,7 @@ def run_records(run_id: int, days: int = 30) -> dict:
         tm = r.get("token_metrics")
         tm = (engine.decode(tm) if isinstance(tm, str) else tm) or {}
         sc = tm.get("scan") or {}
-        try:
-            book = _wl.ledger(chain, w)
-        except Exception:                                    # noqa: BLE001
-            book = {}
+        book = books.get(_wl.norm_address(chain, w)) or {}
         win = _wl.window(book, since) if book else {}
         b = (book.get("books") or {}).get(token) or {}
         entry = (b.get("entry_market") or {}).get("mcap_usd")

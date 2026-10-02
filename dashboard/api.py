@@ -2325,9 +2325,16 @@ def intel_dormant(limit: int = Query(100, le=500), offset: int = 0,
                          max_gap_days, min_signal, min_quality, min_buy_usd,
                          classification, verified_only, exclude_bots,
                          since_ts, until_ts)
+    # THE SUMMARY FIRST, so its `sightings` can serve as the pager's
+    # total. Both come from `dormant._where`, so they are the same count
+    # under the same filters -- and running the nine-table join a fourth
+    # time to get a number already in hand is the kind of cost that only
+    # shows up as a page that feels slow.
+    summary = dormant.summary(**f)
     out = dormant.listing(limit=limit, offset=offset, order_by=order_by,
-                          order_dir=ordering.direction(order_dir), **f)
-    out["summary"] = dormant.summary(**f)
+                          order_dir=ordering.direction(order_dir),
+                          total=summary.get("sightings"), **f)
+    out["summary"] = summary
     out["sortable"] = ordering.keys(dormant.ORDERS)
     out["order_by"] = order_by
     out["order_dir"] = ordering.direction(order_dir)

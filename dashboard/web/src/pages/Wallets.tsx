@@ -31,7 +31,7 @@ import {
   filterParams,
 } from "../lib/intel";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
-import { useLive } from "../lib/refresh";
+import { REFRESH, type Live, useLive } from "../lib/refresh";
 import { Link } from "react-router-dom";
 import {
   Badge, Body, Chain, Freshly, Panel, Stat, Table, Tabs, WalletLink, Worth,
@@ -79,32 +79,56 @@ function loadDensity(): Density {
   return "normal";
 }
 
+interface RankRow {
+  chain: string; wallet: string; metric: number | null; sample: number | null;
+}
+interface RankBatch {
+  rankings: Record<string, { rows: RankRow[]; meta?: { error?: string } }>;
+}
+
+/** The four strips above the table, in ONE request. §3 and the dashboard
+ *  rule "a new poll on a page is a new clock": each strip used to own a
+ *  `useLive` on the per-kind ranking route, so this page opened with four
+ *  reads of one table under four cache keys the store cannot fold. The
+ *  batch route below runs the same four queries server-side.
+ *
+ *  Written without a quoted path on purpose: the test that checks every
+ *  route the app calls exists scans these files for one, and it cannot
+ *  tell a sentence about a path from a call to it. */
+const STRIP_KINDS = ["discovery", "early", "dormant", "profit_takers"];
+
 /** The ranking strips above the table (§3). Each links to its full page. */
 function RankStrip({
   title,
   kind,
   note,
   format,
+  live,
 }: {
   title: string;
   kind: string;
   note: string;
   format: (v: number | null) => React.ReactNode;
+  live: Live<RankBatch>;
 }) {
-  const live = useLive<{ rows: { chain: string; wallet: string;
-                                 metric: number | null; sample: number | null }[] }>(
-    `/intel/rankings/${kind}?limit=5`,
-    { interval: 180, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
-  );
+  // The batch answers for every kind at once, so the empty state is this
+  // strip's own: a sibling having rows does not mean this one does.
+  const slot = live.data?.rankings?.[kind];
+  const rows = slot?.rows ?? [];
+  const strip: Live<RankBatch> = {
+    ...live,
+    state: live.state === "live" && !rows.length ? "empty" : live.state,
+  };
   return (
     <Panel title={title} note={note}
            actions={<Link to="/admin/rankings">all →</Link>}>
-      <Body live={live} empty="Nothing clears this ranking's floor yet.">
-        {(d) => (
+      <Body live={strip} empty={slot?.meta?.error
+        ?? "Nothing clears this ranking's floor yet."}>
+        {() => (
           <Table
             dense
             head={["Wallet", "", "n"]}
-            rows={d.rows.map((r) => [
+            rows={rows.map((r) => [
               <WalletLink chain={r.chain} address={r.wallet} />,
               format(r.metric),
               <span className="sample">{num(r.sample)}</span>,
@@ -168,6 +192,15 @@ export default function Wallets() {
                            bots: number; discovered_24h: number;
                            status: Record<string, number> }>(
     "/intel/counts", { interval: 120, skip: view !== "all" });
+
+  // ONE read for the four Highlights strips, on the one view that renders
+  // them. Four `useLive` calls inside `RankStrip` meant four requests,
+  // four authentications and four cache entries for four queries over the
+  // same table -- and the shared store folds readers of one PATH, so
+  // there was nothing for it to fold.
+  const strips = useLive<RankBatch>(
+    `/intel/rankings/top?kinds=${STRIP_KINDS.join(",")}&limit=5`,
+    { interval: REFRESH.slow, skip: view !== "all" });
 
   // The search box's own state, written to the URL after a pause. See the
   // input below; `Tokens.tsx` does the same thing for the same reason.
@@ -463,17 +496,17 @@ export default function Wallets() {
       <div className="section-head"><h2>Highlights</h2><span className="spacer" />
         <Link to="/admin/rankings">all rankings →</Link></div>
       <div className="grid four">
-        <RankStrip title="Top discovery" kind="discovery"
+        <RankStrip title="Top discovery" kind="discovery" live={strips}
                    note="Worth to us, not trading skill."
                    format={(v) => <ScoreChip value={v} />} />
-        <RankStrip title="Best early buyers" kind="early"
+        <RankStrip title="Best early buyers" kind="early" live={strips}
                    note="Average peak AFTER we saw them enter. The wallet's own page carries a median."
                    format={(v) => (v == null ? <span className="muted">—</span>
                      : <b className="ok">{pct(v)}</b>)} />
-        <RankStrip title="Dormant re-entry" kind="dormant"
+        <RankStrip title="Dormant re-entry" kind="dormant" live={strips}
                    note="The bot's own confidence at the time."
                    format={(v) => <ScoreChip value={v} />} />
-        <RankStrip title="Profit takers" kind="profit_takers"
+        <RankStrip title="Profit takers" kind="profit_takers" live={strips}
                    note="Realised only, over positions that closed."
                    format={(v) => (
                      <b className={(v ?? 0) >= 0 ? "ok" : "bad"}>{usd(v)}</b>

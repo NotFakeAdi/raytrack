@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useNavigate } from "react-router-dom";
 import { ApiError, api } from "../lib/api";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
-import { useLive, useRefresh } from "../lib/refresh";
+import { REFRESH, useLive, useRefresh } from "../lib/refresh";
 import { useSearchParams } from "react-router-dom";
 import { Segmented } from "../components/Segmented";
 import { WalletActions, WalletRowActions } from "../components/WalletActions";
@@ -533,7 +533,19 @@ export default function Discovery() {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [queueBusy, setQueueBusy] = useState(false);
   const key = (r: { chain: string; token: string }) => `${r.chain}:${r.token}`;
-  const queue = useLive<QueueState>("/discovery/queue", { interval: 15 });
+  // A FIFTEEN-SECOND CLOCK FOR A QUEUE THAT IS USUALLY EMPTY. The queue
+  // is empty almost all the time -- it fills only when somebody presses
+  // one of the two buttons below -- and this polled it four times a
+  // minute for the life of every visit, to re-read "nothing is running".
+  // It watches fast while there IS something to watch, and drops to the
+  // steady tier when there is not. Enqueueing calls `queue.reload()`, so
+  // the fast clock is back before the first scan reports.
+  const [qWaiting, setQWaiting] = useState(false);
+  const queue = useLive<QueueState>("/discovery/queue", {
+    interval: qWaiting ? 15 : REFRESH.steady,
+  });
+  const qBusy = !!(queue.data?.waiting || queue.data?.running);
+  useEffect(() => { setQWaiting(qBusy); }, [qBusy]);
 
   const toggle = (k: string) =>
     setPicked((p) => {

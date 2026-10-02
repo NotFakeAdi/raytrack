@@ -6,7 +6,7 @@
 // each with a count and a first/latest, and the raw rows stay in `api_usage`
 // for anyone who wants them.
 
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import ActivityFeed from "../components/ActivityFeed";
 import ChainTabs from "../components/ChainTabs";
 import ClearFilters from "../components/ClearFilters";
@@ -41,7 +41,12 @@ interface Failure {
 // second request -- `?limit=1` every minute -- for a block the feed's own
 // response already carries.
 const FEED_LIMIT = 120;
-const FEED_EVERY = 6;
+// §20 NAMES THE CLOCKS SO A PAGE CANNOT QUIETLY OWN THE FASTEST ONE. This
+// was a bare `6` -- below `REFRESH.live`, the tier whose own comment says
+// "a trading screen", with nothing saying why a log of things that already
+// happened deserved to outrun it. Six seconds costs ten requests a minute
+// for rows that are already written; ten answers the same question.
+const FEED_EVERY = REFRESH.live;
 
 export default function Activity() {
   // Part 25: every filter narrows the server's read. The feed and this page

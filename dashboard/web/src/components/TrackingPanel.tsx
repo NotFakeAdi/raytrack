@@ -73,7 +73,21 @@ export function TrackingPanel({
   rooms: { id: number; state: TrackingState }[];
   onChanged?: () => void;
 }) {
-  const [vocab, setVocab] = useState<Vocabulary | null>(null);
+  // A CONSTANT, FETCHED AGAIN EVERY TIME THE ROOM CHANGED. This was a bare
+  // `api.get` in an effect keyed on `[chatId]` -- so picking a different
+  // room from the select re-downloaded the intervals, events and
+  // thresholds, none of which depend on the room. It was also outside the
+  // shared store, so every token page paid for its own copy and
+  // `WatchButton` beside it could not reuse it. Through `useLive` it is
+  // one request the whole session: `REFRESH.fixed` fetches once and only
+  // revalidates for a reader arriving at cold-cache age.
+  //
+  // Seeding the form from the selected room's RUNNING subscription is the
+  // part that really does depend on `chatId`, and it is its own effect
+  // below.
+  const vocabLive = useLive<Vocabulary>("/tracking/vocabulary",
+                                        { interval: REFRESH.fixed });
+  const vocab = vocabLive.data;
   // THE ROOMS THIS TOKEN HAS SEEN, PLUS EVERY ROOM THERE IS. `rooms`
   // is the union of the token's subscriptions and its watch seats, so
   // for an UNWATCHED, UNTRACKED token it is empty -- and the select
@@ -114,27 +128,23 @@ export function TrackingPanel({
 
   const current = rooms.find((r) => String(r.id) === chatId)?.state ?? null;
 
+  // Seeded from what is RUNNING when there is a subscription, and from the
+  // offered defaults otherwise. A form that silently reset somebody's
+  // choices is worse than no form. This is what `chatId` actually changes.
   useEffect(() => {
-    api
-      .get<Vocabulary>("/tracking/vocabulary")
-      .then((v) => {
-        setVocab(v);
-        // Seeded from what is RUNNING when there is a subscription, and from
-        // the offered defaults otherwise. A form that silently reset somebody's
-        // choices is worse than no form.
-        setDuration(v.defaults.duration);
-        setIntervals(current?.intervals ?? v.defaults.intervals);
-        setEvents(current?.events ?? v.defaults.events);
-        setThresholds(
-          current?.thresholds ??
-            Object.fromEntries(
-              Object.entries(v.thresholds).map(([k, s]) => [k, s.default]),
-            ),
-        );
-      })
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+    const v = vocabLive.data;
+    if (!v) return;
+    setDuration(v.defaults.duration);
+    setIntervals(current?.intervals ?? v.defaults.intervals);
+    setEvents(current?.events ?? v.defaults.events);
+    setThresholds(
+      current?.thresholds ??
+        Object.fromEntries(
+          Object.entries(v.thresholds).map(([k, s]) => [k, s.default]),
+        ),
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatId]);
+  }, [chatId, vocabLive.data]);
 
   const all = vocab
     ? [...vocab.events.wallet, ...vocab.events.token, ...vocab.events.position]
@@ -203,7 +213,16 @@ export function TrackingPanel({
               ))}
             </select>
           )}
-          <button onClick={() => setOpen(!open)} disabled={!vocab}>
+          {/* The form is BUILT from the vocabulary, so without it there is
+              nothing to open -- and a button that does nothing when
+              pressed must say why rather than look broken. The read used
+              to set the page's error line; through the shared store the
+              reason is on the control itself. */}
+          <button onClick={() => setOpen(!open)} disabled={!vocab}
+                  title={vocab ? undefined
+                    : vocabLive.error
+                      ? `Could not read the tracking options: ${vocabLive.error}`
+                      : "Reading the tracking options…"}>
             {open ? "Close" : current?.tracking ? "Edit alerts" : "Enable tracking"}
           </button>
         </>

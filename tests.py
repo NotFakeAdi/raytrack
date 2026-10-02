@@ -53007,6 +53007,123 @@ def test_a_panel_renders_what_the_route_sends_and_offers_nothing_refused():
     check("the route refuses on that flag",
           "OPS_QA_ENABLED is not 1" in inspect.getsource(ops_api), True)
 
+@_restores_admin_env
+def test_a_page_does_not_open_four_clocks_for_one_question():
+    """The `load` findings, and they share a shape: a clock that runs for
+    something nobody is looking at, or four requests where the data is one.
+
+    The wallets page drew four five-row strips above its table and each
+    one owned a `useLive`, so opening it opened four connections and four
+    authentications for four queries over one table -- which the shared
+    store cannot fold, because folding happens per PATH.
+    `/intel/rankings/top?kinds=...` runs them together.
+
+    That route is DECLARED BEFORE `/intel/rankings/{kind}` and has to be:
+    Starlette matches in declaration order, so registered after it, every
+    request arrives at the other function as `kind="top"` and 404s.
+
+    Then four clocks that should not have been running:
+      * Activity owned the fastest poll in the app -- a bare `6`, under
+        `REFRESH.live`, for rows that are already written.
+      * The Watchboard and the Watches page read the same rows under two
+        spellings of one path, so walking between them refetched a list
+        the app was holding.
+      * Discovery polled its scan queue four times a minute to re-read
+        "nothing is running", which is its state almost always.
+      * Deployments polled a POLICY document every three minutes, on the
+        tab that reads nothing from it included.
+      * TrackingPanel fetched a constant vocabulary with a bare `api.get`
+        keyed on `[chatId]` -- so picking a different room from the
+        select re-downloaded the intervals, events and thresholds.
+    """
+    from dashboard import api as dapi
+
+    # 1. THE BATCH ROUTE IS REACHABLE, which is a statement about ORDER.
+    paths = [r.path for r in dapi.router.routes]
+    check("the batch route is registered",
+          "/admin/api/intel/rankings/top" in paths, True)
+    check("BEFORE the one that would swallow it",
+          paths.index("/admin/api/intel/rankings/top")
+          < paths.index("/admin/api/intel/rankings/{kind}"), True)
+
+    client, auth = _admin_client("rank-batch.db")
+    r = client.get("/admin/api/intel/rankings/top?kinds=discovery,early&limit=5",
+                   headers=auth)
+    check("and it answers", r.status_code, 200)
+    got = r.json()["rankings"]
+    check("with a slot per kind asked for", sorted(got), ["discovery", "early"])
+    for kind in ("discovery", "early"):
+        check(f"{kind} carries rows", isinstance(got[kind].get("rows"), list),
+              True)
+
+    # 2. ONE BAD NAME DOES NOT BLANK THE OTHERS.
+    r = client.get("/admin/api/intel/rankings/top?kinds=discovery,nonesuch",
+                   headers=auth)
+    check("a batch with an unknown kind still answers", r.status_code, 200)
+    bad = r.json()["rankings"]
+    check("the good one is still there", "discovery" in bad, True)
+    check("and the bad one has its own slot", "nonesuch" in bad, True)
+    check("saying why, rather than reading as no rows",
+          "no ranking" in (bad["nonesuch"]["meta"].get("error") or ""), True)
+
+    # It answers the same thing the per-kind route does.
+    one = client.get("/admin/api/intel/rankings/discovery?limit=5",
+                     headers=auth).json()
+    check("the batch is not a second implementation",
+          bad["discovery"]["rows"], one["rows"])
+
+    # 3. THE PAGE MAKES ONE READ, NOT FOUR.
+    src = open("dashboard/web/src/pages/Wallets.tsx", encoding="utf-8").read()
+    check("the strips no longer poll for themselves",
+          "/intel/rankings/${kind}" in src, False)
+    check("they are handed one batch", "/intel/rankings/top?kinds=" in src, True)
+    check("skipped on the view that does not render them",
+          "skip: view !== \"all\" });" in src, True)
+
+    # 4. NO PAGE OWNS A CLOCK FASTER THAN THE FASTEST NAMED TIER.
+    act = open("dashboard/web/src/pages/Activity.tsx", encoding="utf-8").read()
+    check("Activity's feed runs on a named tier",
+          "const FEED_EVERY = REFRESH.live;" in act, True)
+
+    # 5. ONE QUESTION, ONE CACHE KEY.
+    for page in ("Live", "Watches"):
+        p = open(f"dashboard/web/src/pages/{page}.tsx", encoding="utf-8").read()
+        check(f"{page} reads the watches list by its scope",
+              "/watches?scope=active" in p.replace(
+                  '`/watches?scope=${scope === "tracking" ? "active" : scope}`',
+                  "/watches?scope=active"), True)
+        check(f"and names its interval ({page})",
+              "interval: 10" in p or "interval: 15" in p, False)
+
+    # 6. A QUEUE THAT IS EMPTY IS NOT WATCHED FOUR TIMES A MINUTE.
+    disc = open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the queue poll backs off when nothing is queued",
+          "interval: qWaiting ? 15 : REFRESH.steady" in disc, True)
+    check("and speeds up from the queue's own answer",
+          "queue.data?.waiting || queue.data?.running" in disc, True)
+
+    # 7. A POLICY DOCUMENT IS NOT LIVE DATA.
+    dep = open("dashboard/web/src/pages/Deployments.tsx", encoding="utf-8").read()
+    rules = dep.split('useLive<Rules>("/deployments/rules"')[1][:200]
+    check("the rules read is on the historical tier",
+          "REFRESH.historical" in rules, True)
+    check("and skipped on the tab that reads nothing from it",
+          'skip: tab === "deployers"' in rules, True)
+
+    # 8. A CONSTANT IS FETCHED ONCE, THROUGH THE STORE EVERY OTHER READER USES.
+    tp = open("dashboard/web/src/components/TrackingPanel.tsx",
+              encoding="utf-8").read()
+    code = " ".join(ln for ln in tp.splitlines()
+                    if not ln.strip().startswith(("//", "*", "/*")))
+    check("the vocabulary is not fetched by hand",
+          'api.get<Vocabulary>("/tracking/vocabulary")' in code, False)
+    check("it comes from the shared store",
+          'useLive<Vocabulary>("/tracking/vocabulary"' in code, True)
+    check("fetched once, not on a clock", "interval: REFRESH.fixed }" in code,
+          True)
+    check("and the button says why it cannot be opened",
+          "Could not read the tracking options" in tp, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

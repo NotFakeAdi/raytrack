@@ -1,7 +1,7 @@
 import { useNavigate } from "react-router-dom";
 
 import { useUrlState } from "../lib/urlstate";
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import {
   Action, Body, Chain, Countdown, Freshly, Missing, Panel, Table, TokenLink,
   Tabs, ago, num, stamp, usd,
@@ -46,10 +46,14 @@ export default function Watches() {
   // subscription poll for a table on the third. The rule the Command
   // Centre already follows -- a poll for a panel that is not on screen is
   // a clock running for nobody.
+  // The active scope is the SAME path and the SAME clock the Watchboard
+  // reads, so arriving here from there shows the list it already has
+  // instead of asking for it again. History is watches that ended; it
+  // cannot change faster than the slow tier.
   const live = useLive<{ watches: W[] & Hist[] }>(
     `/watches?scope=${scope === "tracking" ? "active" : scope}`, {
       skip: scope === "tracking",
-      interval: scope === "active" ? 15 : 120,
+      interval: scope === "active" ? REFRESH.live : REFRESH.slow,
       isEmpty: (d) => !(d as { watches: unknown[] }).watches?.length,
     });
   const subs = useLive<{ tracking: Sub[] }>("/tracking", {

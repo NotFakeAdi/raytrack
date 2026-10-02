@@ -16,6 +16,33 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.319",
+        "headline": "Six clocks were running for things nobody was looking at",
+        "fixed": [
+            "<b>The wallets page opened four connections to draw "
+            "four short lists.</b> Each strip above the table fetched "
+            "its own ranking; they are one request now, and the page "
+            "that does not show them asks for nothing.",
+            "<b>Discovery watched an empty queue four times a "
+            "minute.</b> It polls fast while something is actually "
+            "scanning and slowly when nothing is — and pressing "
+            "either queue button puts it straight back on the fast "
+            "clock.",
+            "<b>The Watchboard and the Watches page fetched the same "
+            "list twice.</b> They spelled one path two ways, so walking "
+            "between them re-downloaded rows the page was already "
+            "holding.",
+            "<b>Picking a different room on a token page "
+            "re-downloaded the whole tracking form.</b> The intervals, "
+            "events and thresholds do not depend on the room; they are "
+            "read once now.",
+            "<b>Two more polls slowed to what they measure</b> — the "
+            "activity log no longer owns the fastest clock in the app, "
+            "and the deployment rules panel stopped re-reading an "
+            "unchanged policy document every three minutes.",
+        ],
+    },
+    {
         "version": "2026.09.25.318",
         "headline": "The one card that answers Engine Health's question was missing",
         "fixed": [

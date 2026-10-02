@@ -355,8 +355,15 @@ export default function Deployments() {
   const vocabLive = useLive<Vocab>("/deployments/vocabulary", {
     interval: REFRESH.fixed,
   });
+  // POLICY, NOT OBSERVATION -- so it does not need a three-minute clock.
+  // The route derives this from `deploy_settings` and the trigger table;
+  // nothing in it counts anything that happened, and no control on this
+  // page writes it. Polling it every 180s re-read an unchanged document
+  // twenty times an hour on four of the five tabs. The deployers tab
+  // reads nothing from it at all, so it does not ask.
   const rulesLive = useLive<Rules>("/deployments/rules", {
-    interval: REFRESH.slow,
+    interval: REFRESH.historical,
+    skip: tab === "deployers",
   });
   // ONLY WHILE THE PANEL IS OPEN, and narrowed by the page's own chain.
   //

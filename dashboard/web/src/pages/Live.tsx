@@ -6,7 +6,7 @@
 
 import { useNavigate } from "react-router-dom";
 import ActivityFeed from "../components/ActivityFeed";
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import { MarketBadge, type MarketState } from "./Tokens";
 import {
   Action,
@@ -68,8 +68,15 @@ function span(started: number | null, until: number): string {
 
 export default function Live() {
   const nav = useNavigate();
-  const live = useLive<{ watches: W[] }>("/watches", {
-    interval: 10,
+  // THE SAME ROWS AS THE WATCHES PAGE, SO THE SAME CACHE KEY. The route
+  // defaults to `scope=active`, so this asked for exactly what
+  // `Watches.tsx` asks for -- and spelled the path differently, which is
+  // a different entry in the shared store. Walking Watchboard → Watches
+  // refetched a list the app was already holding. The interval is named
+  // for the same reason the path is shared: a bare 10 here and a bare 15
+  // there is two people guessing at one answer.
+  const live = useLive<{ watches: W[] }>("/watches?scope=active", {
+    interval: REFRESH.live,
     isEmpty: (d) => !(d as { watches: W[] }).watches?.length,
   });
 

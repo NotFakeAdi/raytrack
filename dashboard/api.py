@@ -2062,6 +2062,59 @@ def intel_rankings_index(authorization: str | None = Header(default=None)):
             "windows": list(wallet_perf.WINDOWS)}
 
 
+# DECLARED BEFORE `/{kind}`, AND IT HAS TO BE. Starlette matches routes in
+# declaration order, so a literal path that looks like a path parameter is
+# only reachable if it is registered first -- registered after, every
+# request for it arrives at `intel_ranking` as `kind="top"` and comes back
+# 404 "no ranking 'top'". Moving this below the next function is a working
+# route that silently stops existing.
+@router.get("/intel/rankings/top")
+def intel_rankings_top(kinds: str, chain: str | None = None,
+                       limit: int = Query(5, ge=1, le=25),
+                       window: str = "all", include_bots: int = 0,
+                       min_sample: int | None = Query(None, ge=1, le=1000),
+                       authorization: str | None = Header(default=None)):
+    """Several short rankings in ONE request.
+
+    The wallets page shows four five-row strips above its table. Each one
+    had its own poll, so opening that page opened four connections and
+    four authentications for four reads of the same table -- and the
+    shared store could not fold them, because four paths are four entries.
+
+    This answers nothing `/intel/rankings/{kind}` does not: it calls the
+    same `wallet_perf.ranking` with the same arguments, once per kind, and
+    returns them under their keys. An unknown kind is reported in its own
+    slot rather than failing the batch, because one bad name in a list of
+    four must not blank the other three.
+    """
+    _auth(authorization)
+    if window not in wallet_perf.WINDOWS:
+        raise HTTPException(400, f"window must be one of "
+                                 f"{list(wallet_perf.WINDOWS)}")
+    want = [k for k in (kinds or "").split(",") if k.strip()]
+    if not want:
+        raise HTTPException(400, "kinds must name at least one ranking")
+    if len(want) > 8:
+        raise HTTPException(400, "at most 8 rankings in one call")
+    out: dict = {}
+    for kind in want:
+        k = kind.strip()
+        if k in out:
+            continue
+        if k not in wallet_perf.RANKINGS:
+            # Its own slot, with the reason. A missing key reads as "no
+            # rows" on the page, which is a different and wrong sentence.
+            out[k] = {"rows": [],
+                      "meta": {"error": f"no ranking {k!r}",
+                               "available": sorted(wallet_perf.RANKINGS)}}
+            continue
+        out[k] = wallet_perf.ranking(k, chain=chain, limit=limit,
+                                     window=window,
+                                     exclude_bots=not include_bots,
+                                     min_sample=min_sample)
+    return {"rankings": out, "window": window}
+
+
 @router.get("/intel/rankings/{kind}")
 def intel_ranking(kind: str, chain: str | None = None,
                   limit: int = Query(25, le=200), window: str = "all",

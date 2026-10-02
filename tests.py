@@ -52157,6 +52157,130 @@ def test_the_provider_numbers_describe_what_was_actually_asked():
           'title="Endpoints in use"' in page, False)
     check("and shows which are wired", "v.wired" in page, True)
 
+def test_a_store_that_refused_is_not_reported_as_an_empty_one():
+    """The patterns-area findings, and they are all one sentence: a page
+    turning its own failure to read into a finding about the data.
+
+    Every service answers a read it could not make with
+    `{"ok": false, "reason": ...}` and an HTTP 200 -- "no durable store",
+    "wallet intelligence is unavailable". `Body` saw a successful response
+    with no rows, so a store that was DOWN rendered as "no wallet is
+    smart", "nothing recorded yet", "this table is empty". The oldest rule
+    in this codebase, broken by the component every page renders through.
+
+    `coverage.system()` had the backend half: `engine.one` returns None
+    when the store refuses and `.get("n")` on `{}` gave None, which the
+    state read as NONE -- so a refused store claimed every table was
+    empty, on the one page whose job is to say which tables are empty.
+
+    And two more facts that were being derived from the wrong column: the
+    pattern list's chain filter hid chain-agnostic patterns that DO apply
+    to that chain (`live()` has always known this and `page`/`count` did
+    not), and the scored-wallet lists took their chain from a LEFT-joined
+    `wallets` row, so a scored wallet with no registry row came back with
+    no chain and rendered unclickable.
+    """
+    # 1. THE COMPONENT EVERY PAGE RENDERS THROUGH.
+    ui = open("dashboard/web/src/lib/ui.tsx", encoding="utf-8").read()
+    check("Body treats ok:false as a refusal",
+          "refused.ok === false" in ui, True)
+    check("and shows the server's own reason", "refused.reason" in ui, True)
+    check("with a retry, like any other error",
+          ui.index("refused.ok === false") < ui.index('live.state === "empty"'),
+          True)
+
+    # 2. COVERAGE: a failed COUNT is UNREAD, not NONE.
+    from data import engine
+    from services import coverage
+
+    _fresh_store()
+    ok = coverage.system()
+    rows = ok.get("tables") or []
+    check("a working store counts its tables", len(rows) > 5, True)
+    check("and calls an empty one empty",
+          {r["state"] for r in rows}, {coverage.NONE})
+
+    real_query, real_one = engine.query, engine.one
+    engine.query = lambda *a, **k: None
+    engine.one = lambda *a, **k: None
+    try:
+        refused = coverage.system()
+    finally:
+        engine.query, engine.one = real_query, real_one
+    rrows = refused.get("tables") or []
+    check("a refused store still lists the tables", len(rrows), len(rows))
+    check("but says UNREAD, not NONE",
+          {r["state"] for r in rrows}, {coverage.UNREAD})
+    check("and the count is absent rather than zero",
+          {r["rows"] for r in rrows}, {None})
+    check("UNREAD is not one of the coverage bands",
+          coverage.UNREAD in (coverage.VERIFIED, coverage.HIGH,
+                              coverage.PARTIAL, coverage.LOW, coverage.NONE),
+          False)
+
+    # AND IT IS ONE QUERY, not one per table -- the N+1 the Database page
+    # already removed.
+    seen = []
+
+    def counting(sql, *a, **k):
+        seen.append(sql)
+        return real_query(sql, *a, **k)
+
+    engine.query = counting
+    try:
+        coverage.system()
+    finally:
+        engine.query = real_query
+    # ONE read for all thirteen tables, as a UNION. The other reads on this
+    # function are three fixed questions (sells, closed positions, bot
+    # scores) and not per-table, so the guarantee asserted is the one that
+    # matters: the count does not grow with the table list.
+    per_table = [q for q in seen if "AS t, COUNT(*)" in q]
+    check("the table counts are one read, not one each", len(per_table), 1)
+    check("covering every table in the list",
+          per_table[0].count("UNION ALL") + 1, len(coverage.SOURCES))
+    check("and nothing else scales with the table list",
+          len(seen) <= 4, True)
+
+    # 3. A CHAIN-AGNOSTIC PATTERN APPLIES TO EVERY CHAIN, in all three
+    # readers. `live()` knew; the list and its count did not, so the list
+    # a person reviews disagreed with the list the engine acts on.
+    from autonomous.patterns import contract as pc
+    from autonomous.patterns import ledger
+
+    now = int(time.time())
+    anywhere = ledger.declare(family=pc.FAMILIES[0], entity_type=pc.ENTITIES[0],
+                              chain=None, predicates=["any"],
+                              name="everywhere", now=now)
+    only = ledger.declare(family=pc.FAMILIES[0], entity_type=pc.ENTITIES[0],
+                          chain="solana", predicates=["sol"],
+                          name="solana only", now=now)
+    check("both were declared", bool(anywhere and only), True)
+    keys = {p["pattern_key"] for p in ledger.page(chain="solana")}
+    check("a solana filter shows the solana pattern",
+          only["pattern_key"] in keys, True)
+    check("AND the chain-agnostic one", anywhere["pattern_key"] in keys, True)
+    check("the count agrees with the list",
+          ledger.count(chain="solana"), len(keys))
+    check("another chain sees only the agnostic one",
+          {p["pattern_key"] for p in ledger.page(chain="base")},
+          {anywhere["pattern_key"]})
+    check("one rule, three readers", "_chain_sql(chain)" in
+          open("autonomous/patterns/ledger.py", encoding="utf-8").read(), True)
+
+    # 4. A SCORED WALLET CARRIES ITS OWN CHAIN.
+    src = open("services/query_service.py", encoding="utf-8").read()
+    check("the chain comes from the score row",
+          "s.kind, s.wallet, s.score, s.computed_at, s.chain" in src, True)
+    check("not from the LEFT-joined registry row",
+          "s.computed_at, w.chain" in src, False)
+
+    # 5. AND COVERAGE NAMES BOTH WRITERS of the relationships table, which
+    # is what somebody asking "why is Connections empty" needs.
+    cov = open("services/coverage.py", encoding="utf-8").read()
+    for writer in ("derive_cotrading", "derive_funding_relationships"):
+        check(f"coverage names {writer}", writer in cov, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

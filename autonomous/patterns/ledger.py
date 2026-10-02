@@ -94,6 +94,24 @@ def versions(pattern_key: str, limit: int = 50) -> list:
         "LIMIT ?", (str(pattern_key or ""), max(1, int(limit)))) or []]
 
 
+def _chain_sql(chain) -> tuple[str, list]:
+    """What "on this chain" means for a pattern. ONE answer, three readers.
+
+    A pattern with `chain IS NULL` is chain-AGNOSTIC: it applies
+    everywhere, which is why `live()` -- the only function anything that
+    decides may read -- asks `(chain=? OR chain IS NULL)`. `page` and
+    `count` asked `chain=?`, so the dashboard's chain filter HID every
+    chain-agnostic pattern from a chain they apply to, and the list a
+    person reviews disagreed with the list the engine acts on.
+
+    Two places deciding one fact, which is the first trap named in this
+    project's own notes. Now there is one.
+    """
+    if not chain:
+        return "", []
+    return "(chain=? OR chain IS NULL)", [chain]
+
+
 def _status_sql(status, statuses) -> tuple[str, list]:
     """One WHERE fragment for a single status or a set of them.
 
@@ -125,7 +143,11 @@ def page(*, status=None, family=None, chain=None, entity_type=None,
     if st_sql:
         where.append(st_sql)
         args.extend(st_args)
-    for col, val in (("family", family), ("chain", chain),
+    ch_sql, ch_args = _chain_sql(chain)
+    if ch_sql:
+        where.append(ch_sql)
+        args.extend(ch_args)
+    for col, val in (("family", family),
                      ("entity_type", entity_type), ("quality", quality)):
         if val:
             where.append(f"{col}=?")
@@ -156,7 +178,11 @@ def count(*, status=None, family=None, chain=None, entity_type=None,
     if st_sql:
         where.append(st_sql)
         args.extend(st_args)
-    for col, val in (("family", family), ("chain", chain),
+    ch_sql, ch_args = _chain_sql(chain)
+    if ch_sql:
+        where.append(ch_sql)
+        args.extend(ch_args)
+    for col, val in (("family", family),
                      ("entity_type", entity_type), ("quality", quality)):
         if val:
             where.append(f"{col}=?")
@@ -191,9 +217,10 @@ def live(chain: str | None = None, entity_type: str | None = None) -> list:
     rather than in each caller.
     """
     where, args = ["valid_to IS NULL", "status=?"], [c.ACTIVE]
-    if chain:
-        where.append("(chain=? OR chain IS NULL)")
-        args.append(chain)
+    ch_sql, ch_args = _chain_sql(chain)
+    if ch_sql:
+        where.append(ch_sql)
+        args.extend(ch_args)
     if entity_type:
         where.append("entity_type=?")
         args.append(entity_type)

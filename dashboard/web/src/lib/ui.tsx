@@ -518,6 +518,29 @@ export function Body<T>({
         ))}
       </div>
     );
+  // A 200 THAT SAYS `ok: false` IS A REFUSAL, not an empty result.
+  //
+  // Every service in `services/` answers a read it could not make with
+  // `{"ok": false, "reason": ...}` and an HTTP 200 -- "no durable store",
+  // "wallet intelligence is unavailable", "no such user". `Body` saw a
+  // successful response with no rows in it, so a store that was DOWN
+  // rendered as "no wallet is smart", "nothing recorded yet", "this table
+  // is empty": the page inventing a finding out of its own failure to
+  // read, which is the oldest rule in this codebase.
+  //
+  // Shown with the server's own reason and a retry, like any other error.
+  const refused = live.data as unknown as
+    { ok?: boolean; reason?: string } | null;
+  if (refused && refused.ok === false)
+    return (
+      <div className="load-error">
+        <p>Could not read this panel.</p>
+        <p className="muted small">{refused.reason ?? "the server refused"}</p>
+        {live.reload && (
+          <button className="ghost tiny" onClick={live.reload}>Retry</button>
+        )}
+      </div>
+    );
   if (live.state === "empty")
     return <p className="empty">{empty ?? "Nothing recorded yet."}</p>;
   return <>{children(live.data)}</>;

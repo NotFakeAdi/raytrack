@@ -120,9 +120,36 @@ def plan(chain: str, kind: str) -> list[dict]:
 
 def status() -> dict:
     """Provider state for /health and the coverage page. Env NAMES only."""
-    rows = [{"provider": "helius", "configured": helius_configured(),
-             "env": ["HELIUS_API_KEY"], "state": "ok" if helius_configured()
-             else "unavailable"}]
+    # HELIUS REPORTS WHAT IT HAS SPENT, like every other row here.
+    #
+    # It is not a `core.Provider` -- it predates that class and has its own
+    # client -- so its row was three static keys and no numbers at all, on
+    # the page whose columns are calls, quota and remaining. The one
+    # provider this bot genuinely meters was the one with nothing in those
+    # columns, while `usage.py` has been counting its credits all along.
+    helius = {"provider": "helius", "configured": helius_configured(),
+              "env": ["HELIUS_API_KEY"],
+              "state": "ok" if helius_configured() else "unavailable"}
+    try:
+        import usage as _usage
+        m = _usage.month()
+        helius.update({
+            "calls": m.get("calls"),
+            "credits": m.get("credits"),
+            "day_budget": _usage.PLAN or None,
+            # The SAME word the quota'd providers use, so the column means
+            # one thing down the page.
+            "remaining": (max(0, _usage.PLAN - int(m.get("credits") or 0))
+                          if _usage.PLAN else None),
+            "share_pct": round(_usage.share(), 1) if _usage.PLAN else None,
+            # And what the number IS. It is a tally this process kept, not
+            # a reading from Helius's dashboard, and the two are known to
+            # differ -- `usage.calibration()` exists because of it.
+            "counted_by": "this bot's own tally, not Helius's dashboard",
+        })
+    except Exception:                                        # noqa: BLE001
+        pass
+    rows = [helius]
     rows += [p.status() for p in PROVIDERS.values()]
     # The keyless indexes, which are most of what this bot actually asks
     # for. No key means no quota object, so there is nothing to report but

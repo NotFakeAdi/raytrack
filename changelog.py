@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.310",
+        "headline": "A store that was down read as a store with nothing in it",
+        "fixed": [
+            "<b>Every page turned a refused read into a finding.</b> The "
+            "services answer a read they could not make with a reason and "
+            "a 200, and the panel that renders them saw a successful "
+            "response with no rows — so a store that was DOWN "
+            "rendered as “no wallet is smart”, "
+            "“nothing recorded yet”, “this table is "
+            "empty”. It says what went wrong, with a retry.",
+            "<b>The Coverage page claimed every table was empty when it "
+            "could not read them.</b> On the one page whose job is to say "
+            "which tables are empty.",
+            "<b>The pattern list’s chain filter hid patterns that "
+            "apply to that chain.</b> A pattern with no chain applies "
+            "everywhere — the engine has always known that and the "
+            "list did not, so what a person reviewed disagreed with what "
+            "the engine acts on.",
+            "<b>A scored wallet with no registry row had no chain</b>, so "
+            "it rendered unclickable beside the score it was listed for.",
+            "<b>Helius reported no calls and no quota</b> on the page "
+            "whose columns are calls and quota — the one provider "
+            "this bot actually meters.",
+            "<b>Coverage named one writer for wallet relationships</b> "
+            "and there are two; the missing one is the half that runs on "
+            "EVM.",
+        ],
+    },
+    {
         "version": "2026.09.25.309",
         "headline": "The API usage page was counting the wrong calls",
         "fixed": [

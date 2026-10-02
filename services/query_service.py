@@ -2282,7 +2282,14 @@ def intelligence(limit: int = 15) -> dict:
     # on every row, so the page cannot present one as the other.
     _scored: dict = {}
     for r in engine.query(
-            "SELECT s.kind, s.wallet, s.score, s.computed_at, w.chain, "
+            # `s.chain`, NOT `w.chain`. The join is a LEFT one, so a
+            # scored wallet with no `wallets` row came back with chain
+            # NULL -- and the page builds its links from the chain, so
+            # those rows rendered unclickable with a blank chain column
+            # while the score they were listed for sat beside them.
+            # `wallet_scores` carries the chain itself; the join is only
+            # for the worth columns.
+            "SELECT s.kind, s.wallet, s.score, s.computed_at, s.chain, "
             "w.worth_usd, w.worth_kind, w.tx_count FROM wallet_scores s "
             "LEFT JOIN wallets w ON w.chain=s.chain AND w.address=s.wallet "
             "WHERE s.kind IN (?,?,?,?,?) AND s.score IS NOT NULL "

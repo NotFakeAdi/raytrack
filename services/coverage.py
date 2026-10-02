@@ -57,6 +57,12 @@ WEIGHTS = {"history": 25, "trades": 25, "positions": 20, "funding": 10,
 VERIFIED, HIGH, PARTIAL, LOW, NONE = ("VERIFIED", "HIGH", "PARTIAL", "LOW",
                                       "NONE")
 
+# A SIXTH, and it is not a coverage band: it is what to say when the COUNT
+# itself failed. NONE means "this table is empty", which is a finding; a
+# refused store is not one, and rendering it as NONE put the page that
+# exists to name gaps in the position of inventing them.
+UNREAD = "UNREAD"
+
 
 def _band(fraction: float | None) -> str:
     if fraction is None:
@@ -223,7 +229,15 @@ SOURCES = {
                       "history backfill for investigated ones: native and "
                       "stablecoin movement that was not a trade",
                       "funding links, first non-CEX funder, freshie evidence"),
-    "wallet_relationships": ("the co-trading pass over observations",
+    # BOTH passes, because both write it. Naming one sent anybody asking
+    # "why is Connections empty" to look at half the machinery -- and the
+    # funding pass is the half that runs on EVM, where the co-trading pass
+    # has the least to work with.
+    "wallet_relationships": ("the co-trading pass "
+                             "(`wallet_intel.derive_cotrading`) and the "
+                             "funding pass "
+                             "(`wallet_intel.derive_funding_relationships`), "
+                             "both through `intel.relations.record`",
                              "the Connections panel"),
     "wallet_clusters": ("the funding-cluster pass "
                         "(`wallet_intel.derive_clusters`, .198), over the "
@@ -239,9 +253,37 @@ def system() -> dict:
     One COUNT per table. Shown on the System page so the answer to "why is
     every bot score a dash" is one click away rather than a code read.
     """
+    # ONE QUERY, not one per table. Fourteen COUNTs on a page poll is the
+    # N+1 the Database page already removed; a UNION ALL of counts is one
+    # round trip and one plan.
+    #
+    # And a COUNT THAT FAILED IS NOT A ZERO. `engine.one` returns None when
+    # the store refuses, and `.get("n")` on `{}` gave None, which the state
+    # below read as NONE -- so a refused store rendered as "this table is
+    # empty" on the one page whose whole job is to say which tables are
+    # empty. `rows=None` with its own state keeps the two apart.
+    counts: dict = {}
+    tables = list(SOURCES)
+    try:
+        union = " UNION ALL ".join(
+            f"SELECT '{t}' AS t, COUNT(*) AS n FROM {t}" for t in tables)
+        for r in engine.query(union) or []:
+            counts[r["t"]] = r["n"]
+    except Exception:                                        # noqa: BLE001
+        # One table missing on an older store must not lose the other
+        # thirteen, so fall back to asking individually.
+        for t in tables:
+            got = engine.one(f"SELECT COUNT(*) AS n FROM {t}")
+            if got is not None:
+                counts[t] = got.get("n")
+
     rows = []
     for table, (writer, affects) in SOURCES.items():
-        n = (engine.one(f"SELECT COUNT(*) AS n FROM {table}") or {}).get("n")
+        if table not in counts:
+            rows.append({"table": table, "rows": None, "written_by": writer,
+                         "affects": affects, "state": UNREAD})
+            continue
+        n = counts[table]
         rows.append({"table": table, "rows": n, "written_by": writer,
                      "affects": affects,
                      "state": HIGH if (n or 0) > 0 else NONE})

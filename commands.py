@@ -1059,6 +1059,32 @@ def _dexradar_card() -> str:
         esc_rows = R.candidates(R.ESCALATED, limit=50)
         state["escalated"] = len(esc_rows)
         state["recent"] = esc_rows[:5]
+        # THE WARNING THE CARD HAS ALWAYS BEEN ABLE TO PRINT, and never
+        # has. `audit_render.dexradar` renders "Filters that cannot match"
+        # from `state["unfireable"]`, and this caller -- the only one --
+        # never put the key there, so a radar silenced by a condition the
+        # feed cannot answer reported 0 escalated and said nothing about
+        # why. That is precisely the failure the owner hit with $www.
+        #
+        # Read the same way the Radar page reads it: the bounds set on the
+        # active filter that NO row in the universe carries a value for.
+        # Stored rows only -- `from_deployments` reads the launch feed, not
+        # a provider -- so /dexradar still costs nothing.
+        try:
+            live = R.active_filter()
+            bounds = R.filter_bounds(live) if live else {}
+            if bounds:
+                rows = R.from_deployments(limit=200)
+                dead = R.unanswerable_bounds(bounds, rows)
+                labels = R.bound_labels()
+                state["unfireable"] = [
+                    {"preset": labels.get(k, k),
+                     "why": f"no launch in the feed carries {field}"}
+                    for k, field in sorted(dead.items())]
+        except Exception:                                    # noqa: BLE001
+            # A card that could not work this out says nothing, rather
+            # than claiming every filter is fine.
+            pass
         return audit_render.dexradar(state)
     except Exception as e:                                   # noqa: BLE001
         # A card that cannot be built says so. "No filters are on" would be
@@ -1678,13 +1704,41 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                     markup=helpmenu.keyboard("home", is_admin=uid in ADMIN_IDS))
 
     elif cmd in ("status", "stats"):
+        # TWO CARDS, TWO ANSWERS, ONE QUESTION. This printed
+        # `config.MIN_BUY_SOL` -- the global default -- while /settings
+        # printed `trackprefs.setting(chat_id, ...)`, this room's own
+        # value. A room that had tuned its minimum saw one number on one
+        # card and a different one on the other, with nothing on either
+        # saying which governed its alerts. The chat's value is the one
+        # that decides, so it is the one shown, and the global is named as
+        # the default it falls back to.
+        #
+        # And "Tracking N" counted `store` -- the legacy SYSTEM registry,
+        # which nobody in a room chose -- rather than the room's own list.
+        # Both are printed now, each labelled, because they are different
+        # facts and the room's is the one it can act on.
         a, b = store.counts()
         s = db.stats(24)
-        lines = [f"<b>Tracking {a + b}</b> — {a} A-tier · {b} B-tier", "",
-                 f"last 24h: {s['events']} swaps seen · {s['alerts']} alerts sent",
-                 f"min buy: {config.MIN_BUY_SOL} SOL · "
-                 f"cluster: {config.CLUSTER_MIN_WALLETS}+ in {config.CLUSTER_WINDOW_MIN}m",
-                 f"routing to {len(CHAT_IDS)} chat(s)"]
+        try:
+            import personal as _personal
+            mine = len(_personal.tracked_addresses("solana") or [])
+        except Exception:                                    # noqa: BLE001
+            mine = None
+        try:
+            min_buy = trackprefs.setting(chat_id, "min_buy_sol")
+        except Exception:                                    # noqa: BLE001
+            min_buy = config.MIN_BUY_SOL
+        own = (f"<b>{min_buy} SOL</b>"
+               if float(min_buy) != float(config.MIN_BUY_SOL)
+               else f"<b>{min_buy} SOL</b> <i>(the default)</i>")
+        lines = []
+        if mine is not None:
+            lines.append(f"<b>Your list: {mine}</b> wallet(s) tracked here")
+        lines += [f"<b>System registry: {a + b}</b> — {a} A-tier · {b} B-tier", "",
+                  f"last 24h: {s['events']} swaps seen · {s['alerts']} alerts sent",
+                  f"min buy here: {own} · "
+                  f"cluster: {config.CLUSTER_MIN_WALLETS}+ in {config.CLUSTER_WINDOW_MIN}m",
+                  f"routing to {len(CHAT_IDS)} chat(s)"]
         if not ADMIN_IDS:
             lines += ["", "⚠️ TELEGRAM_ADMIN_IDS unset — anyone here can edit the list"]
         # Ephemeral storage is why "0 swaps seen" can follow a day of real
@@ -2286,6 +2340,12 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             text, kb = audit_cmd.coordination_view(sid, result, which)
             await reply(client, chat_id, text, mid, markup=kb)
             return
+        # ASK BEFORE PAYING. `run()` refuses a second concurrent scan, and
+        # this spent one of the day's twenty first -- so asking twice in a
+        # row cost an allowance and returned a refusal.
+        if await audit_cmd.refuse_if_busy(client, chat_id, args[0], reply, tg,
+                                          reply_to=mid):
+            return
         allowed, left = quota.spend(chat_id, "scan")
         if not allowed:
             await reply(client, chat_id, quota.denied("scan"), mid)
@@ -2327,6 +2387,9 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         if not args or not CA.match(args[0]):
             await reply(client, chat_id,
                         "usage: <code>/scan &lt;contract address&gt;</code>", mid)
+            return
+        if await audit_cmd.refuse_if_busy(client, chat_id, args[0], reply, tg,
+                                          reply_to=mid):
             return
         allowed, left = quota.spend(chat_id, "scan")
         if not allowed:

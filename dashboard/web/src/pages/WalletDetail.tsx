@@ -105,9 +105,9 @@ export default function WalletDetail() {
   const [detail, setDetail] = useUrlState<string>("more", "");
   const [outcomeOrder, setOutcomeOrder] = useUrlState<string>("res", "pnl");
 
-  const d = useLive<Intel>(intelPath(chain, address, from,
-                                     { outcome_order: outcomeOrder }),
-                           { interval: 90 });
+  const intelUrl = intelPath(chain, address, from,
+                             { outcome_order: outcomeOrder });
+  const d = useLive<Intel>(intelUrl, { interval: 90 });
   // The lifecycle half of the page: scores, style, trust, status history and
   // the promotion recommendation. A second route because it is a different
   // record — the permanent one — and because it changes on a different clock.
@@ -127,11 +127,19 @@ export default function WalletDetail() {
   // 20s, which on a busy wallet or a queue was too early, and the page then
   // sat at NOT MEASURED with nothing saying a read was still going.
   const reading = bfState === "QUEUED" || bfState === "RUNNING";
-  useEffect(() => {
-    if (!reading) return;
-    const t = window.setInterval(() => d.reload(), 10000);
-    return () => window.clearInterval(t);
-  }, [reading, d]);
+  // A RAW `setInterval` IS A SECOND CLOCK. It ignored Pause, the speed
+  // control, the hidden-tab slowdown and the failure backoff that every
+  // other read on this dashboard obeys -- so a wallet page left open in a
+  // background tab kept hitting the intel route every ten seconds while
+  // the app believed it was paused, and a failing route was retried at
+  // full speed for ever. The shared store already has a mechanism for
+  // "poll faster while something is in flight": ask it for a shorter
+  // interval, and stop asking when the read is done.
+  //
+  // `useLive` takes the FASTEST interval any reader of a path asked for,
+  // so this second subscription speeds up the page's own read rather than
+  // making a separate one.
+  useLive<unknown>(intelUrl, { interval: 10, skip: !reading });
   const [asked, setAsked] = useState("");
   useEffect(() => {
     const key = `${chain}:${address}`;

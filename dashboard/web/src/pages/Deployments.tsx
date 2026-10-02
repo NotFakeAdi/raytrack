@@ -358,12 +358,23 @@ export default function Deployments() {
   const rulesLive = useLive<Rules>("/deployments/rules", {
     interval: REFRESH.slow,
   });
-  const funnelLive = useLive<Funnel>(`/deployments/funnel?window=${window_}`, {
-    interval: REFRESH.active,
-  });
+  // ONLY WHILE THE PANEL IS OPEN, and narrowed by the page's own chain.
+  //
+  // This polled every thirty seconds on all five tabs for two panels
+  // folded inside a collapsed `<details>` -- a clock running for something
+  // nobody has looked at. And it ignored the chain filter the rest of the
+  // page applies, so the one panel whose job is to explain why the table
+  // is short was describing every chain while the table showed one.
+  const [pipelineOpen, setPipelineOpen] = useState(false);
+  const funnelLive = useLive<Funnel>(
+    `/deployments/funnel?window=${window_}${chain ? `&chain=${chain}` : ""}`, {
+      interval: REFRESH.active,
+      skip: !pipelineOpen,
+    });
   const stagesLive = useLive<Stages>(`/deployments/stages?window=${window_}`, {
     interval: REFRESH.active,
-    skip: tab !== "alerts",
+    // Inside the same folded panel, so it waits for it too.
+    skip: tab !== "alerts" || !pipelineOpen,
   });
 
   const [maxAge, setMaxAge] = useUrlState<string>("max_age", "");
@@ -1477,7 +1488,9 @@ export default function Deployments() {
       {/* Simple first, detail second. These two panels rendered under
           EVERY tab, so the Launchpads view ended in a stage funnel and a
           chain table nobody opened it for. Folded, one click away. */}
-      <details className="pipeline-detail">
+      <details className="pipeline-detail"
+               onToggle={(e) => setPipelineOpen(
+                 (e.currentTarget as HTMLDetailsElement).open)}>
         <summary>
           Pipeline detail — where the window went, and what detection sees
         </summary>

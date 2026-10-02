@@ -26,11 +26,21 @@ def _now() -> int:
     return int(time.time())
 
 
-def _n(sql: str, params: tuple = ()) -> int:
+def _n(sql: str, params: tuple = ()) -> int | None:
+    """A count, or None when the store could not answer.
+
+    This returned 0 on an exception, which contradicts the promise written
+    into `summary` three lines below: "a section the store could not answer
+    comes back as None rather than 0, because 'no winners today' and 'we
+    could not read the winners' are different sentences and only one of
+    them is good news." A failed read was being rendered as a quiet day on
+    the one card that exists to say whether anything is happening.
+    """
     try:
-        return int(engine.scalar(sql, params, default=0) or 0)
+        v = engine.scalar(sql, params, default=None)
     except Exception:                                        # noqa: BLE001
-        return 0
+        return None
+    return None if v is None else int(v)
 
 
 def summary(hours: int = 24) -> dict:
@@ -122,11 +132,17 @@ def render(s: dict) -> str:
     from audit import render as R
     L = ["<b>WALLET ALPHA</b>", ""]
     by = s.get("by_status") or {}
-    L.append(f"<b>{s['tracked']}</b> tracked  ·  "
+    # A COUNT THE STORE COULD NOT ANSWER IS NOT A ZERO. `_n` returns None
+    # for a failed read now, and "0 tracked" is the one sentence on this
+    # card that would send somebody looking for a bug in the tracking.
+    def _c(v):
+        return "not read" if v is None else f"<b>{v}</b>"
+
+    L.append(f"{_c(s.get('tracked'))} tracked  ·  "
              + "  ".join(f"{by.get(st, 0)} {st.lower()}"
                          for st in (U.PROMOTED, U.TRACKING, U.PROBATION)
                          if by.get(st)))
-    L.append(f"<b>{s['live_watches']}</b> live token watches"
+    L.append(f"{_c(s.get('live_watches'))} live token watches"
              + (f"  ·  {s['new_watches']} new in {s['hours']}h"
                 if s.get("new_watches") else ""))
     L.append("")

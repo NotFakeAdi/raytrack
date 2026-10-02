@@ -40,12 +40,20 @@ export default function Watches() {
   // the app cannot send anyone to.
   const [scope, setScope] = useUrlState<"active" | "history" | "tracking">(
     "scope", "active", ["active", "history", "tracking"]);
+  // EACH TAB POLLS WHAT IT RENDERS, and nothing else. Both of these ran
+  // on all three tabs: the Tracking tab kept a fifteen-second watch list
+  // nothing on screen showed, and the two watch-list tabs kept a
+  // subscription poll for a table on the third. The rule the Command
+  // Centre already follows -- a poll for a panel that is not on screen is
+  // a clock running for nobody.
   const live = useLive<{ watches: W[] & Hist[] }>(
     `/watches?scope=${scope === "tracking" ? "active" : scope}`, {
+      skip: scope === "tracking",
       interval: scope === "active" ? 15 : 120,
       isEmpty: (d) => !(d as { watches: unknown[] }).watches?.length,
     });
   const subs = useLive<{ tracking: Sub[] }>("/tracking", {
+    skip: scope !== "tracking",
     interval: 60,
     isEmpty: (d) => !(d as { tracking: unknown[] }).tracking?.length,
   });

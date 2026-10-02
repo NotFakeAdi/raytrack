@@ -1905,7 +1905,7 @@ def top_deployers(*, since: int | None = None, limit: int = 50,
 
 
 @safe({})
-def funnel(*, since: int | None = None) -> dict:
+def funnel(*, since: int | None = None, chain: str | None = None) -> dict:
     """§B14: why a quiet period was quiet, as counts rather than an inference.
 
     "deployers = 0" was being read off "alerts = 0", which conflates a
@@ -1917,6 +1917,13 @@ def funnel(*, since: int | None = None) -> dict:
     if since:
         where.append("detected_at >= ?")
         params.append(int(since))
+    # `chain`, because the page this feeds has a chain filter that reached
+    # every other panel on it. A funnel over every chain, under a table
+    # narrowed to one, answers a question nobody asked -- and the funnel is
+    # the panel whose whole job is to explain why the table is short.
+    if chain:
+        where.append("chain = ?")
+        params.append(chain)
     w = " AND ".join(where)
     one = lambda sql: engine.scalar(  # noqa: E731
         f"SELECT COUNT(*) AS n FROM deployments WHERE {w} AND {sql}",

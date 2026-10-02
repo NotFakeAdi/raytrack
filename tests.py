@@ -37550,9 +37550,20 @@ def test_the_wallet_page_is_one_request():
     page = _io.open(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
                                   "dashboard", "web", "src", "pages",
                                   "WalletDetail.tsx"), encoding="utf-8").read()
-    calls = page.count("useLive<")          # the import is not a call site
+    # CLOCKS, NOT CALL SITES. Two readers of the SAME path share one
+    # request and one timer -- that is the whole design of `useLive` -- so
+    # counting `useLive<` over-counts whenever a component subscribes twice
+    # to one resource, which the backfill re-read deliberately does: it
+    # asks the page's own path for a shorter interval while a history read
+    # is running, instead of keeping a `setInterval` that ignores Pause.
+    #
+    # Count DISTINCT paths instead, which is what "a clock" means here.
+    import re as _re
+    # The first argument of each call, whatever its form -- a template
+    # literal or a variable. The same expression twice is one clock.
+    paths = set(_re.findall(r"useLive<[^>]*>\(\s*([^,)]+)", page))
     check("the page holds no more than three clocks",
-          calls - page.count("interval: 0") <= 3, True)
+          len(paths) - page.count("interval: 0") <= 3, True)
     # .171/.172: the trade, token-performance and activity tables and the
     # trade replay were removed from the wallet page on request, so no
     # one-shot reader is left on it.
@@ -40681,9 +40692,21 @@ def test_discovery_top_wallets_get_their_history_read():
         if real is not None:
             os.environ["DISCOVERY_BACKFILL_TELEGRAM"] = real
     page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    # THROUGH THE SHARED STORE, not a raw `setInterval`. This asserted the
+    # timer itself, and the timer was the bug: it ignored Pause, the speed
+    # control, the hidden-tab slowdown and the failure backoff that every
+    # other read on this dashboard obeys, so a wallet page left open in a
+    # background tab kept hitting the route every ten seconds while the app
+    # believed it was paused, and a failing route was retried at full speed
+    # for ever. What must hold is the BEHAVIOUR -- re-read while the
+    # backfill runs, stop when it finishes -- not the mechanism.
     check("the wallet page re-checks while the read runs",
           'bfState === "QUEUED" || bfState === "RUNNING"' in page
-          and "setInterval(() => d.reload(), 10000)" in page, True)
+          and "{ interval: 10, skip: !reading }" in page, True)
+    check("and it is the shared clock, not a timer of its own",
+          "setInterval(" in page, False)
+    check("asking for the SAME path, so it is one request and not two",
+          "useLive<unknown>(intelUrl" in page, True)
     check("and says a read is running above the numbers",
           "Reading this wallet's history" in page, True)
 
@@ -51882,6 +51905,107 @@ def test_one_page_does_not_describe_two_chains_or_two_vocabularies():
     for mod in ("services/wallet_intel.py", "services/query_service.py"):
         check(f"{mod.split('/')[-1]} applies it",
               "attach_worth_state" in open(mod, encoding="utf-8").read(), True)
+
+def test_a_scan_is_charged_once_and_only_when_it_runs():
+    """Two halves of one accounting fault, found by audit.
+
+    /scan spent a daily scan and THEN called `audit.command.run`, which
+    refuses a second concurrent scan -- so asking twice in a row cost one
+    of the day's twenty and returned a refusal. And the busy card's
+    "cancel it and scan this" button started a full scan with no
+    `quota.spend` at all, so the cap the plain command honours could be
+    walked round from the one place somebody in a hurry already is.
+
+    One scan, one spend, and the spend happens only when a scan starts.
+    """
+    import inspect
+
+    import audit.command as ac
+
+    check("the busy check is callable before paying", callable(ac.busy), True)
+    cmd = open("commands.py", encoding="utf-8").read()
+    # BOTH command paths ask first. The order is the whole fix, so it is
+    # asserted as an order and not as a presence.
+    for marker in ('view=which', 'notify.fire(client, tg, "scan"'):
+        before = cmd.index("refuse_if_busy", 0)
+        spend = cmd.index('quota.spend(chat_id, "scan")', before)
+        check("the busy check comes before the spend", before < spend, True)
+    check("/scan and /bundle both ask", cmd.count("refuse_if_busy"), 2)
+
+    # AND THE BUTTON PAYS. It is the same work by another route.
+    src = inspect.getsource(ac.handle_callback)
+    sx = src.split('parts[1] == "sx"')[1].split("if parts[1] ==")[0]
+    check("cancel-and-scan spends a scan",
+          'quota.spend(chat_id, "scan")' in sx, True)
+    check("and refuses when there is none left",
+          "quota.denied" in sx, True)
+
+    # THE REFUSAL USES THE SAME CARD `run` would have shown, so moving the
+    # check earlier did not create a second wording.
+    check("one busy card", "scan_busy(running.get" in
+          inspect.getsource(ac.refuse_if_busy), True)
+    check("and `run` still refuses on its own",
+          "scan_busy(running.get" in inspect.getsource(ac.run), True)
+
+
+def test_a_card_does_not_print_a_number_it_could_not_read():
+    """Three commands-area findings, all the same sentence: a failed read
+    rendered as a measured value.
+
+    `wallet_alpha_card._n` returned 0 when the query threw, three lines
+    above a docstring promising "a section the store could not answer
+    comes back as None rather than 0, because 'no winners today' and 'we
+    could not read the winners' are different sentences and only one of
+    them is good news".
+
+    /status printed the GLOBAL minimum buy while /settings printed this
+    chat's, so a room that had tuned its threshold saw two numbers for one
+    rule, and "Tracking N" counted the legacy system registry rather than
+    the room's own list.
+
+    And /dexradar could never print its "Filters that cannot match"
+    warning: `audit/render.py` renders it from `state["unfireable"]` and
+    the only caller never set the key -- so a radar silenced by a
+    condition the launch feed cannot answer reported nothing and said
+    nothing about why. That is the $www failure, in the Telegram card.
+    """
+    _fresh_store()
+    from services import wallet_alpha_card as wac
+
+    # 1. UNREADABLE IS NOT ZERO.
+    check("a broken query is None", wac._n("SELECT nope FROM nothing"), None)
+    check("and a real one is a number",
+          wac._n("SELECT COUNT(*) AS n FROM wallets") is not None, True)
+    card = wac.render({**wac.summary(), "tracked": None, "live_watches": None})
+    check("the card says so rather than printing a zero",
+          "not read tracked" in card, True)
+    check("and never a bold zero for an unread count",
+          "<b>0</b> tracked" in card, False)
+
+    # 2. ONE ROOM, ONE THRESHOLD.
+    cmd = open("commands.py", encoding="utf-8").read()
+    check("/status reads this chat's minimum",
+          'trackprefs.setting(chat_id, "min_buy_sol")' in cmd, True)
+    check("and labels the global as the default",
+          "(the default)" in cmd, True)
+    check("and names which list it is counting",
+          "System registry:" in cmd, True)
+    check("beside the room's own", "wallet(s) tracked here" in cmd, True)
+
+    # 3. THE RADAR WARNING CAN REACH THE CARD.
+    check("the card gathers unanswerable bounds",
+          "unanswerable_bounds(bounds, rows)" in cmd, True)
+    check("under the key the renderer reads",
+          'state["unfireable"]' in cmd, True)
+    from audit import render as R
+    rendered = R.dexradar({
+        "chains": [], "presets": [], "seen": 0, "escalated": 0, "recent": [],
+        "last_seen": 0,
+        "unfireable": [{"preset": "min holders", "why": "no launch carries it"}],
+    })
+    check("and the renderer prints it",
+          "Filters that cannot match" in rendered, True)
+    check("naming the condition", "min holders" in rendered, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

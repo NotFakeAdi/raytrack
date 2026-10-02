@@ -3031,6 +3031,7 @@ def _deploy_vocabulary() -> dict:
 
 @router.get("/deployments/funnel")
 def deployments_funnel(window: str = Query("24h"),
+                       chain: str | None = None,
                        authorization: str | None = Header(default=None)):
     """§B14. Why a quiet period was quiet, as counts rather than an inference.
 
@@ -3039,7 +3040,7 @@ def deployments_funnel(window: str = Query("24h"),
     """
     _auth(authorization)
     from intel import deploy_resolution as _rs
-    out = deploy_store.funnel(since=_deploy_since(window))
+    out = deploy_store.funnel(since=_deploy_since(window), chain=chain)
     # The vocabulary travels WITH the counts, so the page never keeps its own
     # copy of what each state means or which ones are coverage gaps.
     out["states"] = {code: {"label": _rs.label(code),

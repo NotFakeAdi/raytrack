@@ -13,7 +13,7 @@
 // **Bots are hidden, not deleted.** Default on, one toggle away, and a wallet
 // with no automation score is shown — unscored is not the same as clean.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Column, DataTable, ScoreChip } from "../components/DataTable";
 import { SavedViews } from "../components/Workspace";
@@ -168,6 +168,19 @@ export default function Wallets() {
                            bots: number; discovered_24h: number;
                            status: Record<string, number> }>(
     "/intel/counts", { interval: 120, skip: view !== "all" });
+
+  // The search box's own state, written to the URL after a pause. See the
+  // input below; `Tokens.tsx` does the same thing for the same reason.
+  const [typedSearch, setTypedSearch] = useState(String(f.search ?? ""));
+  useEffect(() => setTypedSearch(String(f.search ?? "")), [f.search]);
+  useEffect(() => {
+    if (typedSearch === String(f.search ?? "")) return;
+    const t = window.setTimeout(() => set("search", typedSearch), 350);
+    return () => window.clearTimeout(t);
+    // `set` is stable for a given key; listing it would re-arm on every
+    // render and defeat the debounce.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [typedSearch, f.search]);
 
   const query = { ...f, limit: PAGE, offset };
   const live = useLive<Leaderboard>(`/intel/wallets?${filterParams(query)}`, {
@@ -471,11 +484,17 @@ export default function Wallets() {
       <div className="filters">
         <div className="filter-row">
           <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
+          {/* DEBOUNCED, like the Tokens search. This wrote the URL on
+              every keystroke, and the URL is what `useLive` keys on -- so
+              typing a 44-character Solana address was 44 requests to
+              `/intel/wallets`, each one a leading-wildcard LIKE over the
+              wallet table, and the first 43 were thrown away. The typed
+              value stays local until the typing stops. */}
           <input
             placeholder="Address contains…"
             aria-label="Search wallets"
-            value={f.search}
-            onChange={(e) => set("search", e.target.value)}
+            value={typedSearch}
+            onChange={(e) => setTypedSearch(e.target.value)}
             style={{ minWidth: 220 }}
           />
           <span className="spacer" />

@@ -491,6 +491,35 @@ async def _record(result, *, mint, chat_id, user_id, who, began, ok=True,
         print("[scan ledger]", type(e).__name__, str(e)[:100])
 
 
+def busy(chat_id: int) -> dict | None:
+    """The scan already running in this chat, or None.
+
+    Exposed so a caller can ASK BEFORE IT PAYS. `run()` refuses a second
+    scan, and the Telegram path spent a daily scan before calling it -- so
+    typing /scan while one was running cost one of the day's twenty and
+    returned a refusal. The allowance is for scans that happen.
+    """
+    return _active.get(chat_id)
+
+
+async def refuse_if_busy(client, chat_id: int, mint: str, reply, tg,
+                         reply_to=None, top_n: int = 50) -> bool:
+    """Show the busy card if a scan is running here. True if it refused.
+
+    The same card `run()` shows, from the same place, so the two cannot
+    drift -- the caller is only moving the check earlier, not making a
+    second one.
+    """
+    running = busy(chat_id)
+    if not running:
+        return False
+    await reply(client, chat_id,
+                scan_busy(running.get("mint"), mint,
+                          int(time.time() - (running.get("at") or 0))),
+                reply_to, scan_busy_keyboard(mint, top_n))
+    return True
+
+
 async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
               reply_to=None, top_n: int = 50, user_id=None,
               who: dict | None = None, view: str = "summary"):
@@ -972,6 +1001,17 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
                          scan_cancelled(stopped.get("mint"),
                                         "stopped to start the next one"),
                          markup={"inline_keyboard": []})
+        # A SCAN IS A SCAN, however it was started. This path ran a full
+        # one with no `quota.spend`, so "cancel it and scan this" was a
+        # way round the daily cap that the plain /scan honours -- and the
+        # button sits on the card you get for asking too fast, which is
+        # exactly where somebody in a hurry is.
+        import quota
+        allowed, _ = quota.spend(chat_id, "scan")
+        if not allowed:
+            await tg(client, "sendMessage", chat_id=chat_id,
+                     text=quota.denied("scan"), parse_mode="HTML")
+            return True
         # Detached, exactly as the command path starts one: this callback is
         # answered inside the webhook request and a scan takes minutes.
         asyncio.create_task(

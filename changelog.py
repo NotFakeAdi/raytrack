@@ -16,6 +16,43 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.308",
+        "headline": "A scan you were refused still cost you one",
+        "fixed": [
+            "<b>/scan charged a daily scan before finding out one was "
+            "already running.</b> Asking twice in a row cost one of the "
+            "day’s twenty and returned a refusal — and the "
+            "“cancel it and scan this” button on that refusal "
+            "ran a full scan with no charge at all.",
+            "<b>/dexradar could never show its “Filters that cannot "
+            "match” warning.</b> The card can print it and the "
+            "command never gathered it — so a radar silenced by a "
+            "condition the launch feed cannot answer reported nothing and "
+            "said nothing about why. That is the play that was missed, in "
+            "the Telegram card.",
+            "<b>/status and /settings printed different minimums for the "
+            "same room.</b> /status showed the global default while "
+            "/settings showed what this chat had set. And its "
+            "“Tracking N” counted the old system registry, not "
+            "your own list — both are shown now, each named.",
+            "<b>The Wallet Alpha card turned an unreadable count into "
+            "0.</b> Three lines under a promise that it would not.",
+        ],
+        "changed": [
+            "<b>Four clocks that were running for panels nobody was "
+            "looking at.</b> The Watches page polled both of its lists on "
+            "all three tabs; the deployment funnel polled every thirty "
+            "seconds on five tabs for a panel folded shut; the wallet "
+            "page kept a timer that ignored Pause, the speed control and "
+            "the hidden-tab slowdown; and the wallet search box sent a "
+            "query per keystroke — 44 of them for one Solana "
+            "address.",
+            "<b>The deployment funnel now reads the chain filter.</b> The "
+            "one panel whose job is to explain why the table is short was "
+            "describing every chain.",
+        ],
+    },
+    {
         "version": "2026.09.25.307",
         "headline": "One page was describing two chains, and four tabs could never fill",
         "fixed": [

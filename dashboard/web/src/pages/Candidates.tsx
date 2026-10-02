@@ -116,7 +116,13 @@ export default function Candidates() {
   const nav = useNavigate();
   const counts = live.data?.counts;
   const all = tab === "all";
-  const th = live.data?.rows?.[0]?.recommend?.thresholds;
+  // READ OFF ANY ROW THAT HAS THEM, and the page says what the bar is
+  // when there is none -- rather than off `rows[0]`, which means the bar
+  // explaining what it takes to be recommended vanished at exactly the
+  // moment somebody is asking why nothing is: an empty queue.
+  const th = (live.data?.rows ?? [])
+    .map((r) => r.recommend?.thresholds)
+    .find(Boolean);
 
   return (
     <>

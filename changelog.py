@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.313",
+        "headline": "The Excluded tab showed the previous tab's numbers",
+        "fixed": [
+            "<b>Switching a scan’s scope kept the last scope’s "
+            "figures.</b> The category tiles and the “Top "
+            "wallets” count only come back on one scope, and the "
+            "page held the old ones rather than clearing them — so "
+            "Excluded showed qualified’s numbers over a table of "
+            "excluded rows.",
+            "<b>Six of the seven ways to sort a scan were unreachable.</b> "
+            "All of them work; the page pinned one and offered no control, "
+            "so the rest needed a hand-edited URL.",
+            "<b>The Excluded tab printed raw codes.</b> The server sends "
+            "“Centralised exchange or custodian” and the page "
+            "fetched it and rendered CEX, with one underscore replaced "
+            "— so NO_PRICED_HOLDING read as “no_priced "
+            "holding”.",
+            "<b>Export on Deployment Intel downloaded the wrong list</b> "
+            "from two of its five tabs.",
+            "<b>The Candidates threshold bar vanished when the queue was "
+            "empty</b> — exactly when somebody is asking what it "
+            "takes to be recommended.",
+        ],
+    },
+    {
         "version": "2026.09.25.312",
         "headline": "The Command Centre's numbers were being rendered at half size",
         "fixed": [

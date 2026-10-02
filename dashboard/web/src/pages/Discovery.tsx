@@ -315,6 +315,17 @@ function PnlHere({ w }: { w: DWallet }) {
 
 /** The run's rows as the screen shows them, as CSV. Built from what the page
  *  already holds -- no new request, nothing the table did not display. */
+/** An exclusion code as the server words it, or the code made readable.
+ *
+ *  Falling back to the code rather than to "unknown": a code the
+ *  vocabulary has not got is still a fact about the row, and hiding it
+ *  behind a word is how a renamed code becomes invisible. */
+function exclusionLabel(vocab: Vocab | null, code: string | null): string {
+  if (!code) return "unknown";
+  const hit = (vocab?.exclusions ?? []).find((e) => e.code === code);
+  return hit?.label ?? code.replace(/_/g, " ").toLowerCase();
+}
+
 function exportRun(id: number, rows: DWallet[]) {
   const cols = ["rank", "chain", "wallet", "label", "discovery_score", "alpha_quality",
                 "early_entry", "trust_score", "bot_score", "sample_size",
@@ -348,6 +359,15 @@ interface QueueState {
   eta_seconds: number; gap_seconds: number;
   counts: Record<string, number>;
 }
+
+/** What each result sort means, in the words the columns use. The KEYS come
+ *  from the server -- it is what implements them -- and these are only the
+ *  display names, so a key the server adds still renders rather than
+ *  disappearing from the control. */
+const ORDER_LABEL: Record<string, string> = {
+  rank: "Rank", alpha: "Alpha", discovery: "Discovery", trust: "Trust",
+  early: "Early entry", sample: "Sample", bot: "Least automated",
+};
 
 export default function Discovery() {
   const nav = useNavigate();
@@ -390,7 +410,12 @@ export default function Discovery() {
   const [runParam, setRunParam] = useUrlNumber("run", 0);
   const [scope, setScope] = useUrlState<"qualified" | "excluded" | "not_notable">(
     "scope", "qualified", ["qualified", "excluded", "not_notable"]);
-  const [order] = useUrlState<string>("sort", "rank");
+  // SORTABLE. All seven keys are implemented in SQL and the page pinned
+  // "rank" with no control, so six of them existed only for somebody
+  // editing the URL by hand. The list comes from the server because the
+  // server is what implements them.
+  const [order, setOrder] = useUrlState<string>("sort", "rank");
+  const [orders, setOrders] = useState<string[] | null>(null);
   const [cat] = useUrlState<Cat>("cat", "all", CAT_KEYS);
   const [catCounts, setCatCounts] = useState<Record<string, number> | null>(null);
   const [notableCount, setNotableCount] = useState<number | null>(null);
@@ -449,13 +474,22 @@ export default function Discovery() {
       try {
         const d = await api.get<{ rows: DWallet[]; total: number; legacy?: boolean;
                                   hidden?: number; rule?: string;
-                                  group_counts?: Record<string, number>; notable?: number }>(
+                                  group_counts?: Record<string, number>; notable?: number;
+                                  /** Which sorts the server implements. */
+                                  orders?: string[] }>(
           `/discovery/runs/${runId}/wallets?${q}`,
         );
         setRows(d.rows);
         setTotal(d.total);
-        if (d.group_counts) setCatCounts(d.group_counts);
-        if (d.notable != null) setNotableCount(d.notable);
+        // CLEARED WHEN ABSENT, not kept. These two only come back on the
+        // qualified scope, and `if (x)` left the PREVIOUS scope's numbers
+        // on screen -- so switching to Excluded showed the category tiles
+        // and the "Top wallets" figure from the qualified view, beside a
+        // table of excluded rows. A stale number is worse than no number,
+        // because nothing says it is stale.
+        setCatCounts(d.group_counts ?? null);
+        setNotableCount(d.notable ?? null);
+        setOrders(d.orders ?? null);
         setLegacy(d.legacy ? { hidden: d.hidden ?? 0, rule: d.rule ?? "" } : null);
       } catch (e) {
         setError(e instanceof ApiError ? e.message : String(e));
@@ -929,6 +963,14 @@ export default function Discovery() {
                            onChange={(v) => setScope(v as "qualified" | "excluded" | "not_notable")}
                            options={[["qualified", "Notable"], ["excluded", "Excluded"],
                                      ["not_notable", "Not notable"]]} />
+                {/* The seven sorts the server implements. It pinned "rank"
+                    with no control at all, so six of them were reachable
+                    only by editing the URL. */}
+                {(orders ?? []).length > 1 && (
+                  <Segmented label="Sort" value={order} onChange={setOrder}
+                             options={(orders ?? []).map((k) =>
+                               [k, ORDER_LABEL[k] ?? k] as [string, string])} />
+                )}
                 <button onClick={() => exportRun(run.id, rows)} disabled={!rows.length}
                         title="The rows on screen, as CSV">
                   Export {num(rows.length)}
@@ -996,10 +1038,18 @@ export default function Discovery() {
             ) : (
               <Table
                 head={["Wallet", scope === "excluded" ? "Why excluded" : "State", "Reason", "Position"]}
+                /* THE SERVER'S OWN WORDS for an exclusion code.
+                   `/discovery/vocabulary` sends {code, label} for every one,
+                   and its docstring says this tab is built from it because a
+                   TypeScript copy stops matching the day a code is renamed.
+                   The page fetched it and rendered the CODE instead, with a
+                   single underscore replaced -- so NO_PRICED_HOLDING read as
+                   "no_priced holding". */
                 rows={rows.map((w) => [
                   <WalletLink key="w" chain={w.chain} address={w.wallet} />,
-                  <Badge key="b" tone={scope === "excluded" ? "bad" : "muted"}>
-                    {(w.exclusion_code ?? "").replace("_", " ").toLowerCase() || "unknown"}</Badge>,
+                  <Badge key="b" tone={scope === "excluded" ? "bad" : "muted"}
+                         title={w.exclusion_code ?? undefined}>
+                    {exclusionLabel(vocab, w.exclusion_code)}</Badge>,
                   <span key="r" className="small">{w.exclusion_reason ?? "no reason recorded"}</span>,
                   usd((w.token_metrics?.usd as number) ?? null),
                 ])}

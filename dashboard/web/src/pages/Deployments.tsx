@@ -547,6 +547,15 @@ export default function Deployments() {
           {/* The export matches the filter. A download that quietly returned
               everything while the page showed a filtered view is a file that
               does not say what the reader thinks it says. */}
+          {/* ONLY ON THE TABS IT EXPORTS. `/deployments/export` is the
+              deployment ALERT list, and the menu rendered on all five
+              tabs -- so pressing Export while looking at Launchpads or
+              Deployers downloaded a file of something else entirely,
+              under a button beside the table it does not contain. A
+              download that does not say what the reader thinks it says
+              is the fault the comment above this already names, in the
+              other direction. */}
+          {tab !== "launchpads" && tab !== "deployers" && (
           <span className="export-menu">
             <span className="export-label">Export</span>
             {(["txt", "csv", "json"] as const).map((f) => (
@@ -572,6 +581,7 @@ export default function Deployments() {
               </button>
             ))}
           </span>
+          )}
         </div>
         {(tab === "alerts" || tab === "feed" || tab === "unresolved") && (
           <div className="filter-row">

@@ -1221,6 +1221,16 @@ def run_records(run_id: int, days: int = 30) -> dict:
 
 DISCOVERED_ORDERS = ("recent", "worth", "position", "trades", "realised")
 
+#: How one run's wallets may be sorted. Lifted out of `results()` so the
+#: ROUTE can publish the list and the page can offer it -- all seven were
+#: implemented and the page hard-coded "rank" with no control, so six of
+#: them existed only for somebody editing the URL by hand.
+RESULT_ORDERS = {"rank": "rank ASC", "alpha": "alpha_quality DESC",
+                 "discovery": "discovery_score DESC",
+                 "trust": "trust_score DESC",
+                 "early": "early_entry DESC", "sample": "sample_size DESC",
+                 "bot": "bot_score ASC"}
+
 
 @safe({"rows": [], "total": 0})
 def discovered_wallets(*, chain: str | None = None, order: str = "recent",
@@ -1434,11 +1444,7 @@ def results(run_id: int, *, scope: str = "qualified", limit: int = 100,
         where.append("label = ?")
         args.append(f["label"])
 
-    orders = {"rank": "rank ASC", "alpha": "alpha_quality DESC",
-              "discovery": "discovery_score DESC", "trust": "trust_score DESC",
-              "early": "early_entry DESC", "sample": "sample_size DESC",
-              "bot": "bot_score ASC"}
-    order_sql = orders.get(order, "rank ASC")
+    order_sql = RESULT_ORDERS.get(order, "rank ASC")
 
     # Qualified and not-notable are the one rule (`category_of`) applied to
     # what every stored row can prove, on every read -- so a run recorded
@@ -1478,6 +1484,7 @@ def results(run_id: int, *, scope: str = "qualified", limit: int = 100,
         rows = keep if scope == "qualified" else rest
         return {"rows": rows[offset:offset + limit], "total": len(rows),
                 "scope": scope, "order": order, "counts": counts,
+                "orders": list(RESULT_ORDERS),
                 "group_counts": group_counts,
                 "notable": len(keep), "not_notable": len(rest),
                 "rule": "whales $100K+, rich $20K-$100K (wallet, stables or any "
@@ -1494,7 +1501,11 @@ def results(run_id: int, *, scope: str = "qualified", limit: int = 100,
     for r in rows:
         for k in ("token_metrics", "performance", "early", "evidence"):
             r[k] = engine.decode(r.get(k))
-    return {"rows": rows, "total": total, "scope": scope, "order": order}
+    # `group_counts` and `notable` are deliberately ABSENT on this branch,
+    # and the page must clear what it holds rather than keep the last
+    # scope's numbers -- see the note at its call site.
+    return {"rows": rows, "total": total, "scope": scope, "order": order,
+            "orders": list(RESULT_ORDERS)}
 
 
 @safe([])

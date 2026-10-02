@@ -52486,6 +52486,92 @@ def test_no_class_is_defined_twice_and_none_is_used_undefined():
     check("there is a textarea rule at all", "textarea," in css, True)
     check("and it is themed", "textarea:focus" in css, True)
 
+def test_a_page_shows_this_scopes_numbers_and_the_servers_own_words():
+    """The deployments-area findings. Each is a page keeping or inventing
+    something the server already told it.
+
+    Discovery's category tiles and its "Top wallets" figure are only sent
+    on the qualified scope, and the page wrote `if (d.group_counts)` -- so
+    switching to Excluded left the PREVIOUS scope's numbers on screen,
+    above a table of excluded rows, with nothing saying they were stale.
+
+    Its sort was `const [order] = useUrlState("sort", "rank")` -- no
+    setter. All seven keys are implemented in SQL and six of them were
+    reachable only by editing the URL.
+
+    Its Excluded tab rendered `code.replace("_", " ")` -- ONE underscore,
+    so `NO_PRICED_HOLDING` read as "no_priced holding" -- while
+    `/discovery/vocabulary` was already being fetched and carries
+    "Centralised exchange or custodian" for CEX. That route's own
+    docstring says the tab is built from it, because a TypeScript copy
+    stops matching the day a code is renamed.
+
+    The Deployment Intel export menu rendered on all five tabs and always
+    downloaded the deployment ALERT list, so pressing it on Launchpads or
+    Deployers gave a file of something else.
+
+    And Candidates read its threshold bar off `rows[0]`, so the bar
+    explaining what it takes to be recommended vanished at exactly the
+    moment somebody asks why nothing is: an empty queue.
+    """
+    from services import wallet_discovery as wd
+
+    # 1. THE SORT KEYS ARE PUBLISHED, from the one place that implements
+    # them -- not copied into the page.
+    check("the orders are a named table",
+          sorted(wd.RESULT_ORDERS), sorted(
+              ["alpha", "bot", "discovery", "early", "rank", "sample",
+               "trust"]))
+    src = open("services/wallet_discovery.py", encoding="utf-8").read()
+    check("and `results` reads that table",
+          "RESULT_ORDERS.get(order," in src, True)
+    check("and both branches send it",
+          src.count('"orders": list(RESULT_ORDERS)'), 2)
+
+    page = open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the page can change the sort", "const [order, setOrder]" in page,
+          True)
+    check("and offers what the server sent", "(orders ?? []).map" in page,
+          True)
+
+    # 2. THE COUNTS ARE CLEARED when the scope does not carry them.
+    check("the tiles clear rather than keep",
+          "setCatCounts(d.group_counts ?? null)" in page, True)
+    check("and so does the headline figure",
+          "setNotableCount(d.notable ?? null)" in page, True)
+    check("no conditional keeps the old ones",
+          "if (d.group_counts) setCatCounts" in page, False)
+
+    # 3. THE SERVER'S WORD FOR AN EXCLUSION, with the code as the fallback
+    # -- a code the vocabulary has not got is still a fact about the row.
+    check("the page has a label helper",
+          "function exclusionLabel(" in page, True)
+    check("which reads the fetched vocabulary",
+          "(vocab?.exclusions ?? []).find" in page, True)
+    check("and falls back to the code, not to a word",
+          'hit?.label ?? code.replace(/_/g, " ").toLowerCase()' in page, True)
+    check("the badge uses it", "exclusionLabel(vocab, w.exclusion_code)"
+          in page, True)
+    # AND THE SERVER REALLY SENDS THEM, which is the half that makes the
+    # page's old rendering a loss rather than a wash.
+    from services import wallet_discovery as _wd
+    labels = _wd.EXCLUSION_LABELS
+    check("the labels are sentences, not codes",
+          all(l != k for k, l in labels.items()), True)
+    check("and there are some", len(labels) > 3, True)
+
+    # 4. THE EXPORT IS ONLY ON THE TABS IT EXPORTS.
+    dep = open("dashboard/web/src/pages/Deployments.tsx", encoding="utf-8").read()
+    check("the export menu is conditional",
+          'tab !== "launchpads" && tab !== "deployers" && (' in dep, True)
+
+    # 5. THE THRESHOLD BAR SURVIVES AN EMPTY QUEUE.
+    cand = open("dashboard/web/src/pages/Candidates.tsx", encoding="utf-8").read()
+    check("the bar is not read off the first row",
+          "live.data?.rows?.[0]?.recommend?.thresholds" in cand, False)
+    check("but off any row that carries them",
+          ".map((r) => r.recommend?.thresholds)" in cand, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

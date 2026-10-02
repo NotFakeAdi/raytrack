@@ -120,7 +120,13 @@ const VIEWS: { key: ViewKey; label: string; note: string;
 export function TokenWallets({ chain, token }: { chain: string; token: string }) {
   const nav = useNavigate();
   const [view, setView] = useState<ViewKey>("all");
-  const live = useLive<{ rows: Row[] }>(
+  // THE ROUTE SENDS THE SIZE OF THE SET. The note below used to read
+  // "N of M observed wallets", with M the length of this page -- so the
+  // 300 asked for here was the largest number any token could show, and
+  // a token with 900 observed wallets read 300 forever. A page-size
+  // constant doing duty as a metric.
+  const live = useLive<{ rows: Row[]; total?: number | null;
+                         truncated?: boolean }>(
     `/intel/tokens/${chain}/${token}/wallets?limit=300`,
     { interval: 90, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
   );
@@ -326,7 +332,14 @@ export function TokenWallets({ chain, token }: { chain: string; token: string })
               rowKey={(r) => r.wallet}
               onRow={(r) => nav(`/admin/wallets/${chain}/${r.wallet}`
                                 + `?from=token:${token}`)}
-              note={`${rows.length} of ${live.data?.rows?.length ?? 0} observed wallets match this view.`}
+              note={`${rows.length} of ${live.data?.rows?.length ?? 0} `
+                    + `loaded wallets match this view`
+                    + (live.data?.truncated
+                       ? `, and this token has ${live.data.total} observed `
+                         + `in all — the newest 300 by signal are read here.`
+                       : live.data?.total != null
+                         ? `, which is every wallet observed on it.`
+                         : `.`)}
             />
           ) : (
             <p className="empty">

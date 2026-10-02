@@ -18,7 +18,7 @@
 import { useUrlState } from "../lib/urlstate";
 import { useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Countdown, Freshly, Panel, Stat, Table, TokenLink,
+  Badge, Body, Chain, Countdown, Freshly, Metric, Panel, Stat, Table, TokenLink,
   ago, num, usd,
 } from "../lib/ui";
 
@@ -78,14 +78,19 @@ function Multiple({ value }: { value: number | null }) {
 export default function WalletAlphaWatches() {
   const [tab, setTab] = useUrlState<string>("tab", "open");
   const t = TABS.find((x) => x.key === tab) ?? TABS[0];
-  const live = useLive<{ ok: boolean; rows: Watch[] }>(
+  // THE FOUR FIGURES COME FROM THE SERVER NOW, over the whole filtered
+  // set. They were reduced here from a 200-row page of a route that sent
+  // no total, so "Watching" could never exceed 200 and "Tracked capital"
+  // was the sum of the first two hundred rows printed as the sum of all
+  // of them. A page-size constant doing duty as four metrics.
+  const live = useLive<{ ok: boolean; rows: Watch[]; total?: number | null;
+                         crowd?: number | null; capital?: number | null;
+                         milestones?: number | null }>(
     `/product/watchlist?status=${t.status ?? "open"}` +
       (t.reason ? `&reason=${t.reason}` : "") + "&limit=200",
     { interval: 60, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
   );
   const rows = live.data?.rows ?? [];
-  const crowd = rows.filter((r) => (r.tracked_wallets ?? 0) >= 2);
-  const capital = rows.reduce((n, r) => n + (r.tracked_capital_usd ?? 0), 0);
 
   return (
     <>
@@ -99,12 +104,18 @@ export default function WalletAlphaWatches() {
       </p>
 
       <section className="kpis">
-        <Stat label="Watching" value={num(rows.length)} />
-        <Stat label="Several wallets in" value={num(crowd.length)}
+        <Stat label="Watching" value={<Metric value={live.data?.total ?? null} />}
+              hint={live.data?.total != null && live.data.total > rows.length
+                ? `the newest ${rows.length} are listed below`
+                : "every one is listed below"} />
+        <Stat label="Several wallets in"
+              value={<Metric value={live.data?.crowd ?? null} />}
               hint="two or more tracked wallets" />
-        <Stat label="Tracked capital" value={usd(capital)} />
+        <Stat label="Tracked capital"
+              value={<Metric value={live.data?.capital ?? null} format={usd}
+                             missing="not_measured" />} />
         <Stat label="Milestones"
-              value={num(rows.filter((r) => r.milestone).length)} />
+              value={<Metric value={live.data?.milestones ?? null} />} />
       </section>
 
       <nav className="chips" aria-label="Filter">

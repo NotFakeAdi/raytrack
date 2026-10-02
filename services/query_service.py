@@ -905,8 +905,21 @@ def database_stats() -> dict:
                                   "newest": row["newest"]}
             except Exception:
                 growth[name] = None
+    # WHICH TABLES THE GROWTH FIGURE COVERS. The page summed `growth_24h`
+    # and labelled it "Written today", over a map of fourteen names out of
+    # the schema's forty-odd -- so a figure that describes a seventh of
+    # the database read as the whole of it, while the TABLE below
+    # correctly showed the rest as a dash. The number is right; it just
+    # never said what it was counting.
+    readable = sum(1 for v in growth.values() if v is not None)
     return {"ok": True, "backend": engine.backend(), "tables": counts,
             "growth_24h": growth, "span": span,
+            "growth_tables": readable,
+            "growth_tables_total": len(schema.TABLES),
+            "growth_note": (f"counted over the {readable} tables that carry a "
+                            f"timestamp, of {len(schema.TABLES)} in the "
+                            f"schema. The rest cannot report growth and show "
+                            f"a dash rather than a zero"),
             "total_rows": sum(v for v in counts.values() if v is not None),
             "schema_version": schema.current_version()}
 
@@ -1505,6 +1518,14 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         "FROM alert_wallets aw JOIN alerts a ON a.id=aw.alert_id "
         "WHERE aw.chain=? AND a.token=? ORDER BY a.triggered_at DESC LIMIT 100",
         (chain, addr))
+    # DISTINCT WALLETS, counted -- the page showed `wallets.length`, which
+    # is a hundred rows of alert APPEARANCES, so one wallet named on four
+    # alerts counted four times and any token past a hundred read exactly
+    # 100. The same `_total`/`_truncated` pair the snapshots below use.
+    wallets_total = engine.scalar(
+        "SELECT COUNT(*) AS n FROM (SELECT aw.wallet FROM alert_wallets aw "
+        "JOIN alerts a ON a.id=aw.alert_id WHERE aw.chain=? AND a.token=? "
+        "GROUP BY aw.wallet) x", (chain, addr), default=None)
     for w in wallets_rows:
         w["labels"] = engine.decode(w.get("labels")) or []
 
@@ -1628,6 +1649,9 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
             (chain, addr), default=0),
         "signal_quality": signal_quality,
         "wallets": wallets_rows,
+        "wallets_total": wallets_total,
+        "wallets_truncated": (wallets_total is not None
+                              and len(wallets_rows or []) >= 100),
         "trades": trades_rows,
         "snapshots": snapshots,
         # How many there really are, and whether the chart is all of

@@ -53497,6 +53497,158 @@ def test_a_route_computes_what_the_page_reads_and_no_more():
     check("which is the same key the tab writes",
           '_cached(("launchpads-view", secs), 20' in tab, True)
 
+@_restores_admin_env
+def test_a_page_size_is_never_printed_as_a_total():
+    """Five places read the length of the page they were handed and
+    printed it as the size of the set. It is the same fault the user
+    page's scan and watch KPIs had -- a page-size constant doing duty as
+    a metric -- and it is silent, because the number it produces is the
+    one the reader expects to be large.
+
+      * The token panel said "N of 300 observed wallets" for every token
+        with more than 300, because 300 is what it asked for.
+      * The token page's "Observed wallets" counted a hundred rows of
+        alert APPEARANCES, so one wallet named on four alerts counted
+        four times -- and the panel below it, counting a different set
+        under a name that sounds the same, disagreed on the same tab.
+      * Live Tokens reduced four KPIs out of a 200-row page of a route
+        that sends no total, so "Watching" could never exceed 200 and
+        "Tracked capital" was the sum of the first two hundred.
+      * A pattern's Discovery and Holdout counts -- the whole
+        anti-overfitting story -- were "of the newest 200 observations",
+        and only the prose beside them said so.
+      * The Database page summed the growth of fourteen tables and
+        labelled it "Written today" over a schema of forty-odd.
+    """
+    import inspect
+    import time
+
+    from data import registry as _reg
+    from data import universe as U
+    from dashboard import patterns_api, product_api
+    from services import query_service
+
+    _fresh_store()
+    from data import engine
+    now = int(time.time())
+
+    # 1. THE TOKEN'S WALLETS ARE COUNTED, NOT MEASURED.
+    for i in range(5):
+        engine.execute(
+            "INSERT INTO wallet_observations(chain,wallet,token,observed_at,"
+            "source) VALUES(?,?,?,?,?)",
+            ("solana", f"W{i}", "Tok", now, "test"), write=True)
+        # A second sighting of the same wallet is not a second wallet.
+        engine.execute(
+            "INSERT INTO wallet_observations(chain,wallet,token,observed_at,"
+            "source) VALUES(?,?,?,?,?)",
+            ("solana", f"W{i}", "Tok", now - 60, "test"), write=True)
+    check("the registry counts DISTINCT wallets, not sightings",
+          _reg.count_wallets_for_token("solana", "Tok"), 5)
+
+    client, auth = _admin_client("caps.db")
+    for i in range(5):
+        engine.execute(
+            "INSERT INTO wallet_observations(chain,wallet,token,observed_at,"
+            "source) VALUES(?,?,?,?,?)",
+            ("solana", f"W{i}", "Tok", now, "test"), write=True)
+    body = client.get("/admin/api/intel/tokens/solana/Tok/wallets?limit=2",
+                      headers=auth).json()
+    check("the route pages the rows", len(body["rows"]), 2)
+    check("and sends the size of the set beside them", body["total"], 5)
+    check("saying the page is not all of it", body["truncated"], True)
+    full = client.get("/admin/api/intel/tokens/solana/Tok/wallets?limit=50",
+                      headers=auth).json()
+    check("and not saying so when it is", full["truncated"], False)
+
+    panel = open("dashboard/web/src/components/TokenWallets.tsx",
+                 encoding="utf-8").read()
+    check("the panel no longer calls its page the total",
+          "observed wallets match this view.`}" in panel, False)
+    check("it names the loaded set", "loaded wallets match this view" in panel,
+          True)
+    check("and the real one when they differ",
+          "observed `" in panel, True)
+
+    # 2. ONE TAB, TWO SETS, AND BOTH SAY WHICH.
+    td = inspect.getsource(query_service.token_detail)
+    check("the detail counts distinct wallets on its alerts",
+          '"wallets_total": wallets_total' in td, True)
+    page = open("dashboard/web/src/pages/TokenDetail.tsx",
+                encoding="utf-8").read()
+    check("the stat reads the count, not the list's length",
+          "value={num(d.wallets?.length)}" in page, False)
+    check("and is named for the set it counts",
+          'label="Wallets on its alerts"' in page, True)
+
+    # 3. THE LIVE TOKENS FIGURES ARE OVER THE WHOLE FILTERED SET.
+    _fresh_store()
+    for i in range(7):
+        engine.execute(
+            "INSERT INTO token_watches(chain,token,reason,status,started_at,"
+            "tracked_wallets,tracked_capital_usd,milestone,created_at,"
+            "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", f"T{i}", "MANUAL_WATCH", "WATCHING", now,
+             3 if i < 4 else 1, 100.0, "2x" if i < 2 else None, now, now),
+            write=True)
+    tot = U.watch_totals(status="open")
+    check("every watch is counted, not the page", tot["total"], 7)
+    check("the crowd count is over all of them", tot["crowd"], 4)
+    check("so is the capital", tot["capital"], 700.0)
+    check("and the milestones", tot["milestones"], 2)
+    # The page's own list is capped and the figures are not.
+    rows = U.watches(status="open", limit=2)
+    check("while the list is still a page", len(rows), 2)
+    check("the totals are not derived from it", tot["total"] != len(rows), True)
+    # The filter is ONE clause, shared, so a KPI cannot count a different
+    # set from the list under it.
+    src = inspect.getsource(U)
+    check("one filter, two readers", src.count("def _watch_filter"), 1)
+    check("the list reads it", "where, args = _watch_filter(status, reason)"
+          in inspect.getsource(U.watches), True)
+    check("and so do the totals",
+          "_watch_filter(status, reason)" in inspect.getsource(U.watch_totals),
+          True)
+    route = inspect.getsource(product_api.watchlist)
+    check("the route sends them", "U.watch_totals(" in route, True)
+    wa = open("dashboard/web/src/pages/WalletAlphaWatches.tsx",
+              encoding="utf-8").read()
+    check("and the page stopped reducing its page",
+          "rows.reduce((n, r) => n + (r.tracked_capital_usd ?? 0), 0)" in wa,
+          False)
+    check("reading the server's figure instead",
+          "live.data?.capital ?? null" in wa, True)
+
+    # 4. A PATTERN'S SPLITS ARE OVER ITS WHOLE LEDGER.
+    from autonomous.patterns import ledger as _pl
+    det = inspect.getsource(patterns_api.detail)
+    check("the splits are not counted off the fetched page",
+          'o.get("split") == "DISCOVERY"' in det, False)
+    check("they come from a grouped count",
+          "ledger.observation_counts(pattern_key)" in det, True)
+    check("and the examples say they are a page",
+          "examples_read=len(obs)" in det, True)
+    pd = open("dashboard/web/src/pages/PatternDetail.tsx",
+              encoding="utf-8").read()
+    check("the page no longer calls the counts a floor",
+          "so they are a floor" in pd, False)
+    check("it says they cover the ledger",
+          "over the\n                  whole ledger for this pattern" in pd,
+          True)
+    check("and what IS a page is described as one",
+          "most recent of" in pd, True)
+    check("the counter exists on the ledger",
+          callable(getattr(_pl, "observation_counts", None)), True)
+
+    # 5. "WRITTEN TODAY" SAYS WHAT IT COUNTED.
+    db = inspect.getsource(query_service.database_stats
+                           if hasattr(query_service, "database_stats")
+                           else query_service)
+    check("the route sends its coverage", '"growth_tables": readable' in db,
+          True)
+    dbp = open("dashboard/web/src/pages/Database.tsx", encoding="utf-8").read()
+    check("and the stat prints it", "d.growth_note" in dbp, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

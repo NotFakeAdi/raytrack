@@ -302,12 +302,15 @@ export default function PatternDetail() {
           const row = doc.pattern;
           const note = shadowOf(doc);
           const bar = row.positive_at;
-          // The API composes its counts from the most recent observations it
-          // read, not from the whole ledger. When the pattern's own count is
-          // larger, what follows is a FLOOR, and says so rather than letting
-          // a truncated read pass for a total.
-          const truncated = row.observations != null
-            && doc.observations < row.observations;
+          // THE COUNTS ARE COUNTS NOW. They used to be derived from the
+          // most recent 200 observations the route had fetched -- so the
+          // discovery and holdout figures a reader judges the
+          // anti-overfitting story by were really "of the newest 200",
+          // and only the prose said so. The route counts the whole
+          // ledger in SQL; what is still a page is the EXAMPLE list, and
+          // that is what this now describes.
+          const shown = doc.examples?.length ?? 0;
+          const more = Math.max(0, (doc.observations ?? 0) - shown);
           const versions = [...doc.versions].sort((a, b) => b.version - a.version);
 
           return (
@@ -528,18 +531,12 @@ export default function PatternDetail() {
                 ) : null}
 
                 <p className="col-note">
-                  {num(doc.graded)} of {truncated ? "at least " : ""}
-                  {num(doc.observations)} observations have a measured outcome;{" "}
-                  {num(doc.ungraded)} do not yet — ungraded is not failed, and
-                  is left out of every rate above rather than counted as a
-                  miss.
-                  {truncated ? (
-                    <>
-                      {" "}The ledger records {num(row.observations)} in all;
-                      the counts here are read from the most recent{" "}
-                      {num(doc.observations)}, so they are a floor.
-                    </>
-                  ) : null}
+                  {num(doc.graded)} of {num(doc.observations)} observations
+                  have a measured outcome; {num(doc.ungraded)} do not yet —
+                  ungraded is not failed, and is left out of every rate above
+                  rather than counted as a miss. Every figure here is over the
+                  whole ledger for this pattern, not over the cases listed
+                  below.
                 </p>
               </Panel>
 
@@ -605,10 +602,11 @@ export default function PatternDetail() {
                   })}
                 />
                 <p className="col-note">
-                  Showing {num(doc.examples.length)} of{" "}
-                  {truncated ? "at least " : ""}{num(doc.observations)}{" "}
-                  observations. An outcome is measured once, at the horizon —
-                  a case with no outcome is waiting, not negative.
+                  Showing the {num(shown)} most recent of{" "}
+                  {num(doc.observations)} observations
+                  {more ? ` — ${num(more)} older ones are not listed` : ""}.
+                  An outcome is measured once, at the horizon — a case with
+                  no outcome is waiting, not negative.
                 </p>
               </Panel>
 

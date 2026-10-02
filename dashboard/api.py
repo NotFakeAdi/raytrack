@@ -1835,8 +1835,15 @@ def intel_token_wallets(chain: str, token: str, limit: int = Query(200, le=500),
     token is unwatched, which is the product rule the whole layer exists for.
     """
     _auth(authorization)
-    return {"rows": wallet_intel.token_wallets(chain, token, limit=limit,
-                                               offset=offset)}
+    from data import registry as _reg
+    rows = wallet_intel.token_wallets(chain, token, limit=limit,
+                                      offset=offset)
+    # THE SIZE OF THE SET, not the size of the page. The panel printed
+    # `rows.length` as "observed wallets", so the 300 it asked for was
+    # the largest number any token could ever have.
+    total = _reg.count_wallets_for_token(chain, token)
+    return {"rows": rows, "total": total, "limit": limit, "offset": offset,
+            "truncated": total is not None and total > offset + len(rows)}
 
 
 @router.get("/intel/tokens/{chain}/{token}/export")

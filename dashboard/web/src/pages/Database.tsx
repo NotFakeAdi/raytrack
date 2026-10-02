@@ -6,6 +6,12 @@ interface D {
   total_rows: number;
   tables: Record<string, number | null>;
   growth_24h: Record<string, number | null>;
+  /** Which tables the figure above covers. Only a table with a named
+   *  timestamp column can report growth, and the sum of those is not a
+   *  statement about the database until it says how many that is. */
+  growth_tables?: number;
+  growth_tables_total?: number;
+  growth_note?: string;
   span: Record<string, { oldest: number; newest: number }>;
   reason?: string;
 }
@@ -37,9 +43,19 @@ export default function Database() {
                 <Stat label="Schema" value={num(d.schema_version)} />
                 <Stat label="Tables" value={num(rows.length)} />
                 <Stat label="Total rows" value={num(d.total_rows)} big />
+                {/* SAYS WHAT IT COUNTS. Only tables with a named
+                    timestamp column can report growth -- fourteen of the
+                    schema's forty-odd -- and this summed those and called
+                    it "Written today", while the table below correctly
+                    showed every other table as a dash. */}
                 <Stat label="Written today"
                       value={num(Object.values(d.growth_24h ?? {})
-                        .reduce<number>((a, v) => a + (v ?? 0), 0))} />
+                        .reduce<number>((a, v) => a + (v ?? 0), 0))}
+                      hint={d.growth_note
+                        ?? (d.growth_tables != null
+                            ? `across ${d.growth_tables} of `
+                              + `${d.growth_tables_total} tables`
+                            : undefined)} />
               </div>
 
               <Panel title="Tables"

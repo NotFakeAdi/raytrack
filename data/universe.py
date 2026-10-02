@@ -548,8 +548,22 @@ def get_watch(chain: str, token: str) -> dict | None:
 @safe(list)
 def watches(status: str | None = None, reason: str | None = None,
             limit: int = 100, offset: int = 0) -> list[dict]:
-    sql = "SELECT * FROM token_watches WHERE 1=1"
-    args: list = []
+    where, args = _watch_filter(status, reason)
+    sql = ("SELECT * FROM token_watches " + where
+           + " ORDER BY COALESCE(last_activity_ts, started_at) DESC "
+             "LIMIT ? OFFSET ?")
+    args += [max(1, min(int(limit), 500)), max(0, int(offset))]
+    return engine.query(sql, tuple(args)) or []
+
+
+def _watch_filter(status: str | None, reason: str | None) -> tuple:
+    """The WHERE `watches` pages through, shared with the totals below.
+
+    One clause both read, because a KPI counted over a different filter
+    from the list under it is two answers to one question -- the drift
+    CLAUDE.md records twice.
+    """
+    sql, args = "WHERE 1=1", []
     if status == "open":
         sql += " AND status IN (" + ",".join(
             "?" for _ in OPEN_WATCH_STATES) + ")"
@@ -560,10 +574,38 @@ def watches(status: str | None = None, reason: str | None = None,
     if reason:
         sql += " AND reason=?"
         args.append(reason)
-    sql += (" ORDER BY COALESCE(last_activity_ts, started_at) DESC "
-            "LIMIT ? OFFSET ?")
-    args += [max(1, min(int(limit), 500)), max(0, int(offset))]
-    return engine.query(sql, tuple(args)) or []
+    return sql, args
+
+
+@safe(dict)
+def watch_totals(status: str = "open", reason: str | None = None) -> dict:
+    """The four Live Tokens figures, over the WHOLE filtered set.
+
+    They were computed in the browser from a 200-row page of a route
+    that sends no total -- so a 201st open watch simply did not exist,
+    "Watching" could never exceed 200, and "Tracked capital" was the sum
+    of the first two hundred rows presented as the sum of all of them.
+    A page-size constant doing duty as four metrics.
+
+    None rather than 0 on an unreadable count: no watches and no answer
+    are different sentences, and the tiles render the state.
+    """
+    where, args = _watch_filter(status, reason)
+    row = engine.one(
+        f"SELECT COUNT(*) AS total, "
+        f"SUM(CASE WHEN tracked_wallets >= 2 THEN 1 ELSE 0 END) AS crowd, "
+        f"SUM(COALESCE(tracked_capital_usd, 0)) AS capital, "
+        f"SUM(CASE WHEN milestone IS NOT NULL AND milestone <> '' "
+        f"         THEN 1 ELSE 0 END) AS milestones "
+        f"FROM token_watches {where}", tuple(args)) or {}
+    if not row:
+        return {"total": None, "crowd": None, "capital": None,
+                "milestones": None}
+    return {"total": row.get("total"), "crowd": row.get("crowd") or 0,
+            # A sum over no rows is not zero dollars of tracked capital;
+            # it is no rows. The count beside it says which.
+            "capital": (row.get("capital") if row.get("total") else None),
+            "milestones": row.get("milestones") or 0}
 
 
 @safe(list)

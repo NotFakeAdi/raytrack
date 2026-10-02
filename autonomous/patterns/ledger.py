@@ -474,6 +474,36 @@ def observations(pattern_key: str, *, split: str | None = None,
         (*args, max(1, min(int(limit), 2000)))) or []
 
 
+@safe(dict)
+def observation_counts(pattern_key: str) -> dict:
+    """{total, graded, discovery, holdout} over EVERY observation.
+
+    The detail route derived these by counting the 200 rows it had
+    fetched, so a pattern with 900 observations reported a discovery and
+    a holdout count that were both really "how many of the newest 200
+    fell on each side" -- and the page printed them as the split. The
+    page already knew the read could be truncated; it applied that only
+    to the prose.
+
+    One grouped query, so the numbers are over the set and the examples
+    below them stay a page.
+    """
+    out = {"total": 0, "graded": 0, "discovery": 0, "holdout": 0}
+    for r in engine.query(
+            "SELECT split, COUNT(*) AS n, "
+            "SUM(CASE WHEN outcome_state=? THEN 1 ELSE 0 END) AS graded "
+            "FROM pattern_observations WHERE pattern_key=? GROUP BY split",
+            (c.COMPUTED, str(pattern_key or ""))) or []:
+        n = int(r.get("n") or 0)
+        out["total"] += n
+        out["graded"] += int(r.get("graded") or 0)
+        key = str(r.get("split") or "").upper()
+        if key in ("DISCOVERY", "HOLDOUT"):
+            out[key.lower()] += n
+    out["ungraded"] = out["total"] - out["graded"]
+    return out
+
+
 @safe([])
 def unmeasured(limit: int = 200, before: int | None = None) -> list:
     """Observations old enough to have an outcome, that have not been joined.

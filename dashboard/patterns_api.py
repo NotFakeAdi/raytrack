@@ -267,18 +267,24 @@ def detail(pattern_key: str = Query(...),
     obs = ledger.observations(pattern_key, limit=200) or []
     for o in obs:
         o["features"] = engine.decode(o.get("features")) or {}
-    graded = [o for o in obs if o.get("outcome_state") == pc.COMPUTED]
+    # COUNTED OVER THE SET, not over the page. These were derived from
+    # the 200 rows above, so the discovery and holdout figures a reader
+    # judges the anti-overfitting story by were really "of the newest
+    # 200" -- and a pattern's whole claim rests on how many observations
+    # it held up over. The examples stay a page of 25; the counts do not.
+    counts = ledger.observation_counts(pattern_key) or {}
     return _doc(
         "everything this pattern is built from",
         pattern=_shape(row),
         versions=[_shape(v) for v in (ledger.versions(pattern_key) or [])],
         examples=sorted(obs, key=lambda o: -(o.get("as_of") or 0))[:25],
-        observations=len(obs),
-        graded=len(graded),
-        ungraded=len(obs) - len(graded),
+        observations=counts.get("total", 0),
+        graded=counts.get("graded", 0),
+        ungraded=counts.get("ungraded", 0),
+        examples_read=len(obs),
         splits={
-            "discovery": sum(1 for o in obs if o.get("split") == "DISCOVERY"),
-            "holdout": sum(1 for o in obs if o.get("split") == "HOLDOUT"),
+            "discovery": counts.get("discovery", 0),
+            "holdout": counts.get("holdout", 0),
         },
         split_note=("the holdout is split by ENTITY, so every observation of "
                     "one wallet is on one side of the wall -- a pattern has "

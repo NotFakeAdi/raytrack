@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.322",
+        "headline": "Five numbers were the size of a page, not the size of the set",
+        "fixed": [
+            "<b>A token with more than 300 observed wallets said 300, "
+            "forever.</b> That is what the panel asked the server for, and "
+            "it printed the answer’s length as the token’s wallet count.",
+            "<b>“Observed wallets” on a token counted the same wallet "
+            "once per alert</b> — and disagreed with the panel directly "
+            "below it, which counts a different set. Both now say which "
+            "set they mean.",
+            "<b>Live Tokens could never show more than 200 watches</b>, "
+            "and its Tracked capital was the sum of the first 200 rows "
+            "presented as the sum of all of them. All four figures come "
+            "from the server now.",
+            "<b>A pattern’s Discovery and Holdout counts were “of the "
+            "newest 200 observations”</b> — the numbers its whole "
+            "anti-overfitting claim rests on. They cover the full ledger "
+            "now, and the case list says it is a list.",
+            "<b>“Written today” on the Database page covers 14 of the "
+            "schema’s tables</b>, and now says so instead of reading as "
+            "the whole database.",
+        ],
+    },
+    {
         "version": "2026.09.25.321",
         "headline": "Pages were paying for work nobody could see",
         "fixed": [

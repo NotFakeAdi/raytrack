@@ -107,7 +107,11 @@ def watchlist(status: str = "open", reason: str | None = None,
             "peak_multiple": (peak / base) if (base and peak and base > 0)
             else None,
         })
-    return {"ok": True, "rows": out}
+    # The figures over the WHOLE filtered set, not over this page. The
+    # browser was reducing `rows` for them, so every one of them stopped
+    # at the 200 it asked for.
+    return {"ok": True, "rows": out, "limit": limit, "offset": offset,
+            **(U.watch_totals(status=status, reason=reason) or {})}
 
 
 @router.get("/tokens/{chain}/{token}")

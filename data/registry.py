@@ -281,6 +281,24 @@ def wallets_for_token(chain: str, token: str, limit: int = 500,
         (chain, norm_address(chain, token), limit, offset)) or []
 
 
+@safe(None)
+def count_wallets_for_token(chain: str, token: str) -> int | None:
+    """How many DISTINCT wallets this token has taught us about.
+
+    The paged read above answers "the first N"; this answers "how many
+    there are". The panel printed the length of the page it had been
+    given as the token's wallet count, so a token with 900 observed
+    wallets read "300 of 300" forever -- a page-size constant doing duty
+    as a metric, which is the same fault the user page's scan and watch
+    KPIs had. None, never 0, when the read fails: no wallets and no
+    answer are different sentences.
+    """
+    return engine.scalar(
+        "SELECT COUNT(*) AS n FROM (SELECT wallet FROM wallet_observations "
+        "WHERE chain=? AND token=? GROUP BY wallet) x",
+        (chain, norm_address(chain, token)), default=None)
+
+
 @safe([])
 def recent(limit: int = 50, since_ts: int | None = None,
            source: str | None = None) -> list:

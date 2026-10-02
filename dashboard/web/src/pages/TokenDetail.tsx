@@ -217,6 +217,11 @@ interface Detail {
   wallets: { wallet: string; labels: string[]; buy_usd: number | null;
              worth_usd: number | null; alert_type: string;
              triggered_at: number; alert_id: number }[];
+  /** DISTINCT wallets named on this token's alerts, counted by the
+   *  server. `wallets` above is a hundred alert APPEARANCES, so its
+   *  length is neither a wallet count nor a total. */
+  wallets_total?: number | null;
+  wallets_truncated?: boolean;
   trades: { tx_hash: string; wallet: string; side: string; usd: number | null;
             price_usd: number | null; ts: number; venue: string | null }[];
   snapshots: { ts: number; price_usd: number | null; mcap_usd: number | null;
@@ -687,7 +692,12 @@ export default function TokenDetail() {
                           ? <Badge tone="ok">{(d.tracking ?? []).filter((t) => t.live).length} room(s)</Badge>
                           : <span className="muted">none</span>}
                         hint="recurring checks on this token" />
-                  <Stat label="Wallets seen" value={num(d.wallets?.length)} />
+                  {/* The same correction as the holders tab: `wallets`
+                      is a hundred alert appearances, so its length was
+                      neither distinct wallets nor a total. */}
+                  <Stat label="Wallets on its alerts"
+                        value={<Metric value={d.wallets_total ?? null} />}
+                        hint="distinct, over every alert this token has had" />
                 </div>
                 <div className="grid side">
                   <Panel title={d.snapshots_truncated
@@ -800,7 +810,17 @@ export default function TokenDetail() {
                               hint="needs five holder shares read" />
                         <Stat label="Top 10" value={d.holders.top10_pct != null ? `${d.holders.top10_pct.toFixed(1)}%` : "—"}
                               hint="needs ten holder shares read" />
-                        <Stat label="Observed wallets" value={num(d.wallets?.length)} hint="named on this token's alerts" />
+                        {/* THE SET, NOT THE PAGE. `wallets` is a hundred
+                            rows of alert APPEARANCES, so this counted one
+                            wallet four times if four alerts named it, and
+                            said exactly 100 for any token past that. It is
+                            also a different set from the "observed wallets"
+                            panel below -- that one reads every sighting,
+                            this one only wallets an alert named -- so both
+                            labels now say which. */}
+                        <Stat label="Wallets on its alerts"
+                              value={<Metric value={d.wallets_total ?? null} />}
+                              hint="distinct wallets named on this token's alerts" />
                         <Stat label="Whales" value={num(d.holders.whales)} hint="by the scan's labels" />
                         <Stat label="Fresh" value={num(d.holders.fresh)} />
                         <Stat label="Dormant" value={num(d.holders.dormant)} />

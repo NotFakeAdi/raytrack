@@ -863,6 +863,12 @@ def candidates(limit: int = 50, include_recommended_only: bool = True,
         r["score_detail"] = detail.get("score")
         r.pop("discovery_detail", None)
         out.append(r)
+        # A CHAIN THAT CANNOT ANSWER IS NOT A MISSING READING. The rule
+        # lived inside the rankings' own enricher, so a BNB or Robinhood
+        # wallet's blank worth read as an unfilled gap on every other
+        # surface -- including this queue, which is where somebody decides
+        # whether a wallet is worth following.
+        wallet_perf.attach_worth_state([r])
         if len(out) >= limit:
             break
     return out

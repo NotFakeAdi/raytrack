@@ -44,7 +44,12 @@ export function Tradeable({ state }: { state?: string | null }) {
     k === "BUYABLE_SELLABLE_VERIFIED" ? "verified"
       : k === "BUYABLE_ONLY" ? "buy only"
       : k === "NO_ACTIONABLE_ROUTE" ? "no route"
-      : k === "UNSUPPORTED" ? "n/a here"
+      // UNSUPPORTED, the §18 word. "n/a here" was a sixth private
+      // spelling of a state the vocabulary already names, and "n/a" is
+      // the one abbreviation that reads as "not applicable" -- which is a
+      // DIFFERENT state: the question does not apply, rather than this
+      // chain can never answer it.
+      : k === "UNSUPPORTED" ? "unsupported"
       : k === "NOT_CHECKED" ? "not checked"
       : k.toLowerCase().replace(/_/g, " ");
   return (

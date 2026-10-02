@@ -16,6 +16,40 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.307",
+        "headline": "One page was describing two chains, and four tabs could never fill",
+        "fixed": [
+            "<b>The chain tab did not reach every panel.</b> On Alerts it "
+            "narrowed the table and the tiles and left “Alerts per "
+            "day” and “Signal performance” showing every "
+            "chain; on Performance it narrowed the alert list and left the "
+            "matrix above it unfiltered.",
+            "<b>Four of the six outcome horizons are never sampled.</b> "
+            "Only 1h and 24h are scheduled — a cut made when every "
+            "alert cost six market reads — so four tabs and every "
+            "outcome filter under them returned nothing, and an "
+            "alert’s own page printed four bare dashes for them. The "
+            "unscheduled ones are disabled now, with the reason.",
+            "<b>The “Smart money” filter hid itself when it had "
+            "rows.</b> It filters on a per-alert counter and the option "
+            "was shown only if an alert type was literally named smart "
+            "money.",
+            "<b>A deployment’s own page described its four verdicts "
+            "in different words from every list.</b> Grey prose where the "
+            "list showed a red badge — on the page somebody opens to "
+            "settle the question. Both quick views had the same fault.",
+            "<b>A chain that cannot answer was being shown as a gap.</b> "
+            "BNB and Robinhood have no portfolio source, so a blank worth "
+            "there is a limit, not something to go and fill. Only the "
+            "rankings knew that; now every surface does.",
+            "<b>Two more private words for “no value”.</b> A "
+            "score meter invented “not judged” beside a dash "
+            "for the same number, and UNSUPPORTED rendered as "
+            "“n/a here”, which reads as a different state "
+            "entirely.",
+        ],
+    },
+    {
         "version": "2026.09.25.306",
         "headline": "A bound you cleared came back, and a save that failed said nothing",
         "fixed": [

@@ -549,9 +549,10 @@ def alert_types(authorization: str | None = Header(default=None)):
 
 @router.get("/alerts/series")
 def alerts_series(days: int = Query(14, ge=1, le=365),
+                  chain: str | None = None,
                   authorization: str | None = Header(default=None)):
     _auth(authorization)
-    return query_service.alerts_over_time(days=days)
+    return query_service.alerts_over_time(days=days, chain=chain)
 
 
 @router.get("/alerts/{alert_id}")
@@ -562,18 +563,22 @@ def alert_detail(alert_id: int, authorization: str | None = Header(default=None)
 
 
 @router.get("/signals")
-def signals(horizon: str = Query("24h"),
+def signals(horizon: str = Query("24h"), chain: str | None = None,
             authorization: str | None = Header(default=None)):
+    """`chain` because the pages that show this have a chain tab, and two
+    panels on one page describing different chains is the drift every other
+    filter here is careful about."""
     _auth(authorization)
-    return query_service.signal_performance(horizon=horizon)
+    return query_service.signal_performance(horizon=horizon, chain=chain)
 
 
 @router.get("/performance")
 def performance(days: int = Query(90, ge=1, le=3650),
+                chain: str | None = None,
                 authorization: str | None = Header(default=None)):
     """Every signal at every horizon, in one query rather than six."""
     _auth(authorization)
-    return query_service.performance_matrix(days=days)
+    return query_service.performance_matrix(days=days, chain=chain)
 
 
 @router.get("/performance/score")

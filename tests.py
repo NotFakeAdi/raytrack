@@ -51748,6 +51748,141 @@ def test_a_truncated_list_is_not_printed_as_a_total():
     check("and Watching goes somewhere that can show a watch",
           "/admin/live" in tok, True)
 
+def test_one_page_does_not_describe_two_chains_or_two_vocabularies():
+    """The crosscheck half of the audit: surfaces that disagree with each
+    other about the same fact.
+
+    THE CHAIN TAB DID NOT REACH EVERYTHING. On Alerts it narrowed the
+    table and the KPIs and left "Alerts per day" and "Signal performance"
+    describing every chain; on Performance it narrowed the alert list and
+    left the matrix above it unfiltered. Two panels on one page describing
+    different chains, under headings that say nothing about it.
+
+    A HORIZON NOTHING SAMPLES IS NOT AN UNREAD ONE. Six horizons are
+    offered and `repo.perf_horizons()` schedules two -- a budget cut made
+    when every alert cost six passive market reads -- so four tabs and
+    every outcome filter under them could only ever return nothing, and
+    the alert page printed four bare dashes for them on every alert.
+
+    A FILTER GATED ON ONE FIELD AND READING ANOTHER. "Smart money" filters
+    on `smart_money_count > 0` and the option appeared only if an
+    alert_type was literally NAMED smart_money -- so it hid itself on
+    exactly the store where it had rows to show.
+
+    AND THE WORDS. `charts.Meter` invented "not judged", which
+    `lib/ui.tsx` names explicitly as one of the private spellings §18
+    replaced; `verdicts` rendered UNSUPPORTED as "n/a here", which reads
+    as NOT APPLICABLE, a different state. The deployment's own detail page
+    and both quick views rendered the four verdicts as grey prose while
+    every list rendered them as toned badges.
+    """
+    _fresh_store()
+    from data import engine, repo
+    from services import query_service as qs
+
+    now = int(time.time())
+    for i, ch in enumerate(("solana", "solana", "base")):
+        engine.execute(
+            "INSERT INTO alerts (chain, token, symbol, alert_type, "
+            "triggered_at, chat_id, dormant_count, freshie_count, "
+            "whale_count, smart_money_count) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (ch, "T%d" % i + "t" * 42, "S%d" % i, "dormant_buy",
+             now - i * 60, -100, 1, 1, 0, 1))
+
+    # 1. THE CHAIN REACHES BOTH PANELS.
+    everywhere = qs.alerts_over_time(days=7)
+    one = qs.alerts_over_time(days=7, chain="solana")
+    check("the series counts every chain by default",
+          sum(r["n"] for r in everywhere["series"]), 3)
+    check("and one chain when asked",
+          sum(r["n"] for r in one["series"]), 2)
+    check("saying which", one["chain"], "solana")
+    check("the matrix takes one too",
+          qs.performance_matrix(chain="base").get("ok"), True)
+    check("and so does signal performance",
+          qs.signal_performance(chain="base").get("chain"), "base")
+
+    for path, frag in (("dashboard/web/src/pages/Alerts.tsx",
+                        "`/alerts/series?days=21${chain"),
+                       ("dashboard/web/src/pages/Alerts.tsx",
+                        "`/signals?horizon=${horizon}${chain"),
+                       ("dashboard/web/src/pages/Performance.tsx",
+                        "`/performance?days=90${chain")):
+        check(f"{path.split('/')[-1]} sends the chain",
+              frag in open(path, encoding="utf-8").read(), True)
+
+    # 2. THE SCHEDULED HORIZONS ARE REPORTED, not assumed.
+    got = qs.alerts(limit=1)
+    check("the route says which horizons exist",
+          got.get("horizons"), list(qs.HORIZONS))
+    check("and which are actually sampled",
+          got.get("scheduled_horizons"), [h for h, _ in repo.perf_horizons()])
+    check("which is fewer than it offers",
+          len(got["scheduled_horizons"]) < len(got["horizons"]), True)
+    page = open("dashboard/web/src/pages/Alerts.tsx", encoding="utf-8").read()
+    check("the page disables the rest",
+          "nothing is measured at this horizon" in page, True)
+    det = open("dashboard/web/src/pages/AlertDetail.tsx", encoding="utf-8").read()
+    check("and the alert page stops printing a bare dash for them",
+          'note="this horizon is not scheduled' in det, True)
+
+    # 3. THE CATEGORY FILTER IS GATED ON WHAT IT READS.
+    kinds = qs.alert_types().get("kinds") or {}
+    check("the category counts are reported", kinds.get("smart_money"), 3)
+    check("including the combinations", kinds.get("dormant_fresh"), 3)
+    check("and the filter really matches them",
+          qs.alerts(limit=10, kind="smart_money")["total"], 3)
+    check("the page gates on the count", "kinds?.smart_money" in page, True)
+
+    # 4. ONE VOCABULARY.
+    # Past the comments, which quote the old wording on purpose -- a test
+    # that passes on a comment is not a test.
+    def _code(path):
+        return " ".join(
+            ln for ln in open(path, encoding="utf-8").read().splitlines()
+            if not ln.strip().startswith(("//", "*", "/*")))
+
+    charts = _code("dashboard/web/src/lib/charts.tsx")
+    check("the meter uses a §18 state", "<DataState state={missing}" in charts,
+          True)
+    check("and no longer invents a word", "not judged" in charts, False)
+    verd = _code("dashboard/web/src/lib/verdicts.tsx")
+    check("UNSUPPORTED is called unsupported", '"n/a here"' in verd, False)
+    check("it uses the §18 word instead", '"unsupported"' in verd, True)
+
+    # 5. ONE RENDERER for the four verdicts.
+    for path in ("dashboard/web/src/pages/DeploymentDetail.tsx",
+                 "dashboard/web/src/components/QuickView.tsx"):
+        src = open(path, encoding="utf-8").read()
+        name = path.split("/")[-1]
+        check(f"{name} renders Tradeability as a badge",
+              "<Tradeable state=" in src, True)
+        check(f"{name} renders Risk as a badge", "<RiskCell level=" in src,
+              True)
+        check(f"{name} renders Actionability as a badge",
+              "<Actionable mode=" in src, True)
+
+    # 6. AND A CHAIN THAT CANNOT ANSWER IS NOT A GAP, on every surface.
+    from services import wallet_perf as wp
+    check("the rule comes from the chain registry",
+          sorted(wp.NO_PORTFOLIO), ["bnb", "robinhood"])
+    check("a portfolio-less chain is UNSUPPORTED",
+          wp.worth_state("bnb", None), "unsupported")
+    check("a chain that could have answered is NOT MEASURED",
+          wp.worth_state("solana", None), "not_measured")
+    check("and a wallet with a worth is neither",
+          wp.worth_state("bnb", 1.0), None)
+    rows = [{"chain": "bnb", "worth_usd": None},
+            {"chain": "solana", "worth_usd": None},
+            {"chain": "bnb", "worth_usd": 5.0}]
+    wp.attach_worth_state(rows)
+    check("stamped in place",
+          [r.get("worth_state") for r in rows],
+          ["unsupported", "not_measured", None])
+    for mod in ("services/wallet_intel.py", "services/query_service.py"):
+        check(f"{mod.split('/')[-1]} applies it",
+              "attach_worth_state" in open(mod, encoding="utf-8").read(), True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

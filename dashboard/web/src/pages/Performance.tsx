@@ -78,7 +78,12 @@ export default function Performance() {
                              { interval: REFRESH.historical });
   // By signal type, always shown (hardening brief, Part 24): "which signals
   // work" is the question, and it sat behind a toggle under the score bands.
-  const m = useLive<Matrix>("/performance?days=90", { interval: REFRESH.historical });
+  // THE CHAIN TAB REACHES THE MATRIX TOO. It narrowed the alert list
+  // below and not this table, so one page showed a matrix over every chain
+  // above a list from one.
+  const m = useLive<Matrix>(
+    `/performance?days=90${chain ? `&chain=${chain}` : ""}`,
+    { interval: REFRESH.historical });
   // The signals behind the numbers: the same chain and type, newest first,
   // each with its outcome at the chosen horizon. The alert list's own route.
   const dq = new URLSearchParams({ days: "90", limit: String(DRILL), offset: String(drillOff) });

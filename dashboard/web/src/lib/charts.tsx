@@ -1,3 +1,4 @@
+import { DataState, type State } from "./ui";
 // Charts, drawn by hand in SVG.
 //
 // No charting library. Every one of them is 40-150KB to draw six bars, they
@@ -245,23 +246,30 @@ export function HBars({
   );
 }
 
-/** A 0-100 meter, used for scores. Null renders as "not judged", not as 0. */
+/** A 0-100 meter, used for scores. Null renders as its §18 state, never 0.
+ *
+ *  It used to render the words "not judged", which `lib/ui.tsx` names
+ *  explicitly as one of the five private spellings the §18 vocabulary was
+ *  written to replace -- and the same null rendered as a ScoreChip dash two
+ *  columns away on the same page. `missing` lets a caller say WHICH kind of
+ *  absence it is; the default, INSUFFICIENT DATA, is what "not judged"
+ *  was reaching for. */
 export function Meter({
   value,
   label,
   hint,
+  missing = "insufficient",
 }: {
   value: number | null | undefined;
   label: string;
   hint?: string;
+  missing?: State;
 }) {
   if (value === null || value === undefined)
     return (
       <div className="meter">
         <span className="meter-label">{label}</span>
-        <span className="meter-none" title="not enough evidence to judge">
-          not judged
-        </span>
+        <span className="meter-none"><DataState state={missing} /></span>
       </div>
     );
   const tone = value >= 70 ? "high" : value >= 40 ? "mid" : "low";

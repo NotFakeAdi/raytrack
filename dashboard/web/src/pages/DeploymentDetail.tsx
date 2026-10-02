@@ -10,6 +10,7 @@
 import { Link, useParams } from "react-router-dom";
 import { useCrumbName } from "../components/Breadcrumbs";
 import { REFRESH, useLive } from "../lib/refresh";
+import { Actionable, RiskCell, Tradeable } from "../lib/verdicts";
 import { PinButton } from "../components/Workspace";
 import { STAGE_TONE, usePeek, type Stage } from "../components/QuickView";
 import { useVisit } from "../lib/workspace";
@@ -41,6 +42,9 @@ interface Detail {
 const w = (v: unknown, fallback = "not recorded") =>
   v === null || v === undefined || v === "" ? fallback
     : String(v).replace(/_/g, " ").toLowerCase();
+
+const str = (v: unknown): string | null =>
+  typeof v === "string" ? v : null;
 
 export default function DeploymentDetail() {
   const { chain = "", token = "" } = useParams();
@@ -109,6 +113,10 @@ export default function DeploymentDetail() {
               </ol>
             </Panel>
 
+            {/* `evidence` is a loose record, so TypeScript widens every
+                value to string | number | null. The verdict components take
+                a verdict code; `str` narrows without pretending a number
+                could be one. */}
             <div className="grid two">
               <Panel title="Detection">
                 <Field label="Detected" value={x.evidence.detected_at
@@ -147,12 +155,24 @@ export default function DeploymentDetail() {
                 <Field label="Signal" value={x.score != null
                   ? `${x.score.toFixed(0)}${x.evidence.score_band ? ` · ${w(x.evidence.score_band)}` : ""}` : "not scored"} />
                 <Field label="Trigger" value={w(x.trigger, "none matched")} />
-                <Field label="Tradeability" value={w(x.evidence.tradeability, "not checked")} />
-                <Field label="Risk" value={w(x.evidence.risk_level, "not checked")} />
+                {/* THE SHARED COMPONENTS, not prose. Every LIST in the
+                    app renders these four as toned badges through
+                    `lib/verdicts`; this page -- the one somebody opens to
+                    SETTLE the question -- rendered them as grey sentences
+                    in its own words, so BLOCKED looked the same as
+                    "not checked" and neither looked like the red badge
+                    the list had just shown. One renderer, or the detail
+                    page contradicts the list it was opened from. */}
+                <Field label="Tradeability"
+                       value={<Tradeable state={str(x.evidence.tradeability)} />} />
+                <Field label="Risk"
+                       value={<RiskCell level={str(x.evidence.risk_level)}
+                                        flags={x.evidence.risk_flags} />} />
                 {x.evidence.risk_flags?.length > 0 && (
                   <Field label="Risk flags" value={x.evidence.risk_flags.join(", ")} />
                 )}
-                <Field label="Actionability" value={w(x.evidence.actionability, "not decided")} />
+                <Field label="Actionability"
+                       value={<Actionable mode={str(x.evidence.actionability)} />} />
                 {x.evidence.actionability_why && (
                   <Field label="Why" value={String(x.evidence.actionability_why)} />
                 )}

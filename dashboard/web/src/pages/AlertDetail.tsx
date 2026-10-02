@@ -24,6 +24,7 @@ import {
   num,
   pct,
   short,
+  DataState,
   stamp,
   usd,
 } from "../lib/ui";
@@ -107,7 +108,9 @@ function ratio(v: number | null | undefined): string {
 
 export default function AlertDetail() {
   const { id } = useParams();
-  const live = useLive<{ ok: boolean; alert: Alert }>(`/alerts/${id}`, {
+  const live = useLive<{ ok: boolean; alert: Alert;
+                         /** Which of the six are actually sampled. */
+                         scheduled_horizons?: string[] }>(`/alerts/${id}`, {
     interval: REFRESH.fixed,
   });
   const out = useLive<Outcome>(`/alerts/${id}/outcome`, { interval: REFRESH.slow });
@@ -116,6 +119,7 @@ export default function AlertDetail() {
     <Body live={live}>
       {(d) => {
         const a = d.alert;
+        const scheduled = d.scheduled_horizons;
         if (!a) return <p className="empty">No such alert.</p>;
         const i = a.intel;
         return (
@@ -337,26 +341,42 @@ export default function AlertDetail() {
 
             {/* Market and wallet outcome, deliberately apart. */}
             <div className="grid two">
+              {/* A HORIZON NOTHING SAMPLES IS NOT AN UNREAD ONE. Only two
+                  of the six are scheduled -- a budget cut made when every
+                  alert cost six passive market reads -- and the other four
+                  printed a bare dash, which means "we have no row" and
+                  reads as "we looked and found nothing". Four rows of it,
+                  on every alert, for ever. The server says which are
+                  scheduled, because the set is a budget decision that can
+                  change and a copy here would drift. */}
               <Panel title="Market outcome"
-                     note="Extremes of the six sampled horizons, not continuous highs.">
+                     note={scheduled
+                       ? `Extremes at the sampled horizons. Only ${scheduled.join(" and ")} are scheduled; the rest are listed so the gap is visible, not hidden.`
+                       : "Extremes of the six sampled horizons, not continuous highs."}>
                 <Table
                   dense
                   head={["Horizon", "Move", "Measured"]}
                   rows={HORIZONS.map((h) => {
                     const row = (a.performance ?? []).find((p) => p.horizon === h);
                     const ok = row?.status === "ok" && row.pct_change != null;
+                    const off = !!scheduled && !scheduled.includes(h);
                     return [
                       h,
                       ok ? (
                         <span className={row!.pct_change! >= 0 ? "ok" : "bad"}>
                           {pct(row!.pct_change)}
                         </span>
+                      ) : off && !row ? (
+                        <DataState state="not_measured"
+                                   note="this horizon is not scheduled, so nothing has ever sampled it" />
                       ) : (
                         <span className="muted">
                           {row ? (row.status === "pending" ? "pending" : "unreadable") : "—"}
                         </span>
                       ),
-                      row?.measured_at ? clock(row.measured_at) : "—",
+                      row?.measured_at ? clock(row.measured_at)
+                        : off ? <span className="muted small">not scheduled</span>
+                        : "—",
                     ];
                   })}
                 />

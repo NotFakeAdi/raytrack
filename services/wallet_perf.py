@@ -541,15 +541,57 @@ def _attach_wallet_facts(rows: list) -> None:
         # Robinhood are watch-and-price only -- no portfolio source --
         # so a blank there is a limit, not a gap, and the page has a
         # different word for each.
-        if r.get("worth_usd") is None:
-            r["worth_state"] = ("unsupported"
-                                if r.get("chain") in NO_PORTFOLIO
-                                else "not_measured")
+        st = worth_state(r.get("chain"), r.get("worth_usd"))
+        if st:
+            r["worth_state"] = st
 
 
 #: Chains with no free portfolio source, so "worth" can never be read
 #: there. `evm-chains.md`: BNB and Robinhood are watch-and-price only.
-NO_PORTFOLIO = ("bnb", "robinhood")
+#:
+#: DERIVED FROM THE CHAIN REGISTRY, not typed out. `audit/chains.py` already
+#: records which chains can answer PORTFOLIO, and a second hand-written list
+#: is a sixth chain away from disagreeing with it.
+def _no_portfolio() -> tuple:
+    try:
+        from audit import chains as _ch
+        return tuple(c.key for c in _ch.ALL
+                     if _ch.PORTFOLIO not in c.capabilities)
+    except Exception:                                        # noqa: BLE001
+        return ("bnb", "robinhood")
+
+
+NO_PORTFOLIO = _no_portfolio()
+
+
+def worth_state(chain: str | None, worth_usd) -> str | None:
+    """Which kind of absence a blank `worth_usd` is, or None if it is not one.
+
+    A CHAIN THAT CANNOT ANSWER IS NOT A MISSING READING. BNB and Robinhood
+    are watch-and-price only -- no portfolio source -- so a blank there is
+    a limit the page has a different word for (UNSUPPORTED), not a gap
+    somebody could go and fill (NOT MEASURED).
+
+    This lived inside `_attach_wallet_facts`, which only the rankings call,
+    so every other surface that prints wallet worth -- the candidates
+    queue, the wallets list, discovery, the quick views -- showed a BNB
+    wallet's blank as an unfilled gap. The distinction is a fact about the
+    chain, not about which page is asking.
+    """
+    if worth_usd is not None:
+        return None
+    return "unsupported" if (chain or "") in NO_PORTFOLIO else "not_measured"
+
+
+def attach_worth_state(rows, *, chain_key: str = "chain",
+                       worth_key: str = "worth_usd"):
+    """Stamp `worth_state` on every row that has no worth. In place."""
+    for r in rows or []:
+        if isinstance(r, dict) and r.get(worth_key) is None:
+            st = worth_state(r.get(chain_key), r.get(worth_key))
+            if st:
+                r["worth_state"] = st
+    return rows
 
 
 def _done(rows: list, spec: dict, kind: str, window: str,

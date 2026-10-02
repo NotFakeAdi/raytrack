@@ -201,6 +201,7 @@ def alerts(limit: int = 50, chain: str | None = None,
     total = engine.scalar(
         f"SELECT COUNT(*) AS n FROM alerts WHERE {' AND '.join(where)}",
         tuple(args), default=None)
+    from data import repo as _repo
     ids = [r["id"] for r in rows]
     perf = _performance_map(ids)
     # The alert-time scores. The Alerts page has always read `intel`, and this
@@ -214,7 +215,17 @@ def alerts(limit: int = 50, chain: str | None = None,
         r["intel"] = intel_map.get(r["id"])
         r["lead_wallet"] = lead.get(r["id"])
     return {"ok": True, "alerts": rows, "total": total, "limit": limit,
-            "offset": offset, "summary": summary}
+            "offset": offset, "summary": summary,
+            # WHICH HORIZONS ARE REALLY MEASURED. The page offers six and
+            # `repo.perf_horizons()` schedules two -- a deliberate cut made
+            # when every alert was costing six passive market reads -- so
+            # four of the six tabs, and every outcome filter under them,
+            # could only ever return nothing. `services.md`: a checkbox
+            # that cannot fire must not exist. Reported rather than
+            # removed, because the set is a budget decision that can
+            # change and a hard-coded copy here would drift from it.
+            "horizons": list(HORIZONS),
+            "scheduled_horizons": [h for h, _ in _repo.perf_horizons()]}
 
 
 ALERT_KIND_COUNT = {"dormant": "dormant_count", "fresh": "freshie_count",
@@ -278,8 +289,28 @@ def alert_types() -> dict:
     table holds and says so.
     """
     if not _ready():
-        return {"ok": False, "types": []}
-    return {"ok": True, "types": engine.query(
+        return {"ok": False, "types": [], "kinds": {}}
+    # THE CATEGORY COUNTS TOO, because that is what the category filters
+    # actually test. `kind=smart_money` filters on `smart_money_count > 0`
+    # -- a per-category counter `record_alert` derives from the labels --
+    # while the page gated the option on an alert_type literally NAMED
+    # "smart_money". Those are different questions: a dormant-whale alert
+    # can carry a smart-money wallet without being typed as one, so the
+    # option hid itself on exactly the store where it had rows to show.
+    kinds = {}
+    for key, col in ALERT_KIND_COUNT.items():
+        kinds[key] = engine.scalar(
+            f"SELECT COUNT(*) AS n FROM alerts WHERE {col} > 0",
+            default=0) or 0
+    # The two-label combinations the page offers, counted the same way the
+    # filter reads them rather than by their type name.
+    kinds["dormant_fresh"] = engine.scalar(
+        "SELECT COUNT(*) AS n FROM alerts WHERE dormant_count > 0 "
+        "AND freshie_count > 0", default=0) or 0
+    kinds["dormant_whale"] = engine.scalar(
+        "SELECT COUNT(*) AS n FROM alerts WHERE dormant_count > 0 "
+        "AND whale_count > 0", default=0) or 0
+    return {"ok": True, "kinds": kinds, "types": engine.query(
         "SELECT alert_type AS type, COUNT(*) AS n FROM alerts "
         "GROUP BY alert_type ORDER BY n DESC") or []}
 
@@ -344,7 +375,8 @@ def alert_detail(alert_id: int) -> dict:
 # -------------------------------------------------- signal performance ----
 
 @_safe({"ok": False, "signals": []})
-def signal_performance(horizon: str = "24h") -> dict:
+def signal_performance(horizon: str = "24h",
+                       chain: str | None = None) -> dict:
     """How each signal type has actually done, with the sample size attached.
 
     The rates the brief asks for -- positive, 2x, 5x, 10x -- are computed from
@@ -356,11 +388,16 @@ def signal_performance(horizon: str = "24h") -> dict:
     from data import repo
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
+    # `chain` for the same reason the series above takes one: the page has
+    # a chain tab, and two panels on one page describing different chains
+    # is the drift every other filter on this dashboard is careful about.
+    ch_sql, ch_args = (" AND a.chain=?", (chain,)) if chain else ("", ())
     rows = engine.query(
         "SELECT a.alert_type AS kind, p.pct_change AS pct "
         "FROM alert_performance p JOIN alerts a ON a.id=p.alert_id "
-        "WHERE p.horizon=? AND " + repo.measured_sql("p") + " AND p.pct_change IS NOT NULL",
-        (horizon,))
+        "WHERE p.horizon=? AND " + repo.measured_sql("p")
+        + " AND p.pct_change IS NOT NULL" + ch_sql,
+        (horizon, *ch_args))
     groups: dict[str, list] = {}
     for r in rows:
         groups.setdefault(r["kind"], []).append(float(r["pct"]))
@@ -369,7 +406,7 @@ def signal_performance(horizon: str = "24h") -> dict:
     # three screens cannot disagree about what a 2x is over the same alerts.
     out = [{"signal": kind, **_rates(pcts)}
            for kind, pcts in sorted(groups.items())]
-    return {"ok": True, "horizon": horizon, "signals": out,
+    return {"ok": True, "horizon": horizon, "chain": chain, "signals": out,
             "meaningful_sample": MEANINGFUL_SAMPLE,
             "note": "rates are over MEASURED alerts only; unreadable horizons "
                     "are excluded rather than counted as flat"}
@@ -1819,7 +1856,15 @@ def alert_context(alert_id: int) -> dict:
     # only, never a cause the data does not show.
     from . import signal_review
     a["postmortem"] = signal_review.postmortem(alert_id)
-    return {"ok": True, "alert": a}
+    # WHICH HORIZONS ARE SCHEDULED. The Market outcome table walks all six
+    # and printed a bare dash for the four nothing ever measures -- a dash
+    # meaning "we have no row", which reads as "we looked and found
+    # nothing" and is wrong in a way §18 exists to prevent. Four rows of
+    # it, on every alert, for ever.
+    from data import repo as _repo
+    return {"ok": True, "alert": a,
+            "horizons": list(HORIZONS),
+            "scheduled_horizons": [h for h, _ in _repo.perf_horizons()]}
 
 
 def _scores_for(chain: str, wallets: list[str]) -> dict[str, dict]:
@@ -2124,7 +2169,7 @@ def live_activity(limit: int = 40, since: int | None = None,
 # ----------------------------------------------------------- performance ----
 
 @_safe({"ok": False, "matrix": {}})
-def performance_matrix(days: int = 90) -> dict:
+def performance_matrix(days: int = 90, chain: str | None = None) -> dict:
     """Every signal at every horizon, in one query.
 
     The Performance page needs 6 horizons x N signals. Six calls to
@@ -2135,11 +2180,16 @@ def performance_matrix(days: int = 90) -> dict:
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     cutoff = int(time.time()) - days * 86400
+    # `chain`, because the page has a chain tab that reached its alert list
+    # and not this matrix -- so the table and the list beneath it described
+    # different chains under one heading.
+    ch_sql, ch_args = (" AND a.chain=?", (chain,)) if chain else ("", ())
     rows = engine.query(
         "SELECT a.alert_type AS kind, p.horizon AS horizon, "
         "p.pct_change AS pct FROM alert_performance p "
         "JOIN alerts a ON a.id=p.alert_id WHERE a.triggered_at>=? AND "
-        + repo.measured_sql("p") + " AND p.pct_change IS NOT NULL", (cutoff,))
+        + repo.measured_sql("p") + " AND p.pct_change IS NOT NULL" + ch_sql,
+        (cutoff, *ch_args))
     grouped: dict[str, dict[str, list]] = {}
     for r in rows:
         grouped.setdefault(r["kind"], {}).setdefault(r["horizon"], []).append(
@@ -2171,16 +2221,24 @@ def performance_matrix(days: int = 90) -> dict:
 
 
 @_safe({"ok": False, "series": []})
-def alerts_over_time(days: int = 14) -> dict:
-    """Alerts per day per type, for the chart on the Alerts page."""
+def alerts_over_time(days: int = 14, chain: str | None = None) -> dict:
+    """Alerts per day per type, for the chart on the Alerts page.
+
+    `chain` because the page has a chain tab and this panel did not read
+    it: picking SOLANA narrowed the table and the KPIs above it and left
+    the chart describing every chain, under one heading, on one page.
+    """
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     cutoff = int(time.time()) - days * 86400
-    return {"ok": True, "series": engine.query(
-        "SELECT (triggered_at/86400)*86400 AS day, alert_type AS kind, "
-        "COUNT(*) AS n FROM alerts WHERE triggered_at>=? "
-        "GROUP BY (triggered_at/86400)*86400, alert_type ORDER BY day",
-        (cutoff,))}
+    extra, args = ("", ())
+    if chain:
+        extra, args = " AND chain=?", (chain,)
+    return {"ok": True, "chain": chain, "series": engine.query(
+        f"SELECT (triggered_at/86400)*86400 AS day, alert_type AS kind, "
+        f"COUNT(*) AS n FROM alerts WHERE triggered_at>=?{extra} "
+        f"GROUP BY (triggered_at/86400)*86400, alert_type ORDER BY day",
+        (cutoff, *args))}
 
 
 # ---------------------------------------------------------- intelligence ----
@@ -2273,12 +2331,16 @@ def intelligence(limit: int = 15) -> dict:
 
     def top(kind: str) -> list[dict]:
         """One axis: a real score if any exists, else the sightings."""
+        from services import wallet_perf as _wp
         if _scored.get(kind):
-            return _scored[kind][:limit]
+            return _wp.attach_worth_state(_scored[kind][:limit])
         rows = list((_bylabel.get(kind) or {}).values())
         rows.sort(key=lambda r: (-(r["sightings"] or 0),
                                  -(r["computed_at"] or 0)))
-        return rows[:limit]
+        # A BNB or Robinhood wallet has no portfolio source, so its blank
+        # worth is a limit and not a gap. The rule lived in the rankings'
+        # own enricher and nothing else applied it.
+        return _wp.attach_worth_state(rows[:limit])
 
     profitable = engine.query(
         "SELECT chain, wallet, SUM(realised_usd) AS realised, "

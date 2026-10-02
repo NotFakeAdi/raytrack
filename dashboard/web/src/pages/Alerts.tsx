@@ -79,18 +79,33 @@ export default function Alerts() {
   if (tokenQ.trim()) q.set("token", tokenQ.trim());
   if (offset) q.set("offset", String(offset));
 
-  const types = useLive<{ types: { type: string; n: number }[] }>(
+  const types = useLive<{ types: { type: string; n: number }[];
+                          /** How many alerts each CATEGORY filter would
+                           *  match, counted the way the filter reads it. */
+                          kinds?: Record<string, number> }>(
     "/alerts/types", { interval: 600 });
   const alerts = useLive<{ alerts: Alert[]; total: number | null;
+                           /** Which horizons are actually measured. Four of
+                            *  the six this page offers are not scheduled --
+                            *  a budget cut made when every alert cost six
+                            *  passive market reads -- so their tabs, and
+                            *  every outcome filter under them, could only
+                            *  ever return nothing. */
+                           scheduled_horizons?: string[];
                            summary?: { total: number | null; today: number; measured: number;
                                        positive: number; unmeasured: number | null } | null }>(`/alerts?${q}`, {
     interval: 20,
     isEmpty: (d) => !(d as { alerts: Alert[] }).alerts?.length,
   });
+  // BOTH CARRY THE CHAIN. The tab narrowed the table and the KPIs and
+  // left these two panels describing every chain, on the same page, under
+  // headings that say nothing about it.
   const signals = useLive<{ signals: Sig[]; note: string }>(
-    `/signals?horizon=${horizon}`, { interval: 120 });
+    `/signals?horizon=${horizon}${chain ? `&chain=${chain}` : ""}`,
+    { interval: 120 });
   const series = useLive<{ series: { day: number; kind: string; n: number }[] }>(
-    "/alerts/series?days=21", { interval: 300 });
+    `/alerts/series?days=21${chain ? `&chain=${chain}` : ""}`,
+    { interval: 300 });
 
   const sm = alerts.data?.summary;
   // A KPI link keeps the chain and type in view and changes one thing.
@@ -146,9 +161,18 @@ export default function Alerts() {
           <Segmented label="Type" value={kind} onChange={setKind}
                      options={[["", "All"], ["dormant", "Dormant"], ["fresh", "Fresh"],
                                ["whale", "Whale"], ["dormant_whale", "Dormant + Whale"],
-                               ...(types.data?.types ?? []).some((t) => t.type === "dormant_fresh")
+                               // GATED ON WHAT THE FILTER ACTUALLY READS.
+                               // These two filter on a per-category counter
+                               // (`dormant_count > 0 AND freshie_count > 0`,
+                               // `smart_money_count > 0`) and were gated on
+                               // an alert_type with that NAME -- so they hid
+                               // themselves on a store full of rows they
+                               // would have matched.
+                               ...((types.data?.kinds?.dormant_fresh ?? 0) > 0
+                                   || (types.data?.types ?? []).some((t) => t.type === "dormant_fresh"))
                                  ? [["dormant_fresh", "Dormant + Fresh"] as [string, string]] : [],
-                               ...(types.data?.types ?? []).some((t) => t.type === "smart_money")
+                               ...((types.data?.kinds?.smart_money ?? 0) > 0
+                                   || (types.data?.types ?? []).some((t) => t.type === "smart_money"))
                                  ? [["smart_money", "Smart money"] as [string, string]] : [],
                                ["dca", "DCA", NOT_WRITTEN], ["buy", "Buy", NOT_WRITTEN],
                                ["sell", "Sell", NOT_WRITTEN], ["cluster", "Cluster", NOT_WRITTEN]]} />
@@ -167,9 +191,21 @@ export default function Alerts() {
              note="Click a row for a quick view; Open in it for the full reasoning and outcome."
              live={alerts}
              actions={<>
+               {/* The unscheduled horizons are DISABLED, with the reason
+                   on them, rather than offered and empty. The set comes
+                   from the server because it is a budget decision that can
+                   change, and a copy here would drift from it. */}
                <Segmented label="Outcome at" value={horizon}
                           onChange={(v) => setHorizon(v as H)}
-                          options={HORIZONS.map((h) => [h, h] as [string, string])} />
+                          options={HORIZONS.map((h) => [
+                            h, h,
+                            (alerts.data?.scheduled_horizons
+                             && !alerts.data.scheduled_horizons.includes(h))
+                              ? "nothing is measured at this horizon \u2014 only "
+                                + alerts.data.scheduled_horizons.join(" and ")
+                                + " are scheduled"
+                              : undefined,
+                          ] as [string, string, string | undefined])} />
                <Pager offset={offset} limit={PAGE}
                       total={alerts.data?.total ?? null} onOffset={setOffset} />
              </>}>

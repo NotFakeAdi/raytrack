@@ -16,6 +16,7 @@
 import { useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { REFRESH, useLive } from "../lib/refresh";
+import { Actionable, RiskCell, Tradeable } from "../lib/verdicts";
 import { useUrlState } from "../lib/urlstate";
 import { exportToken, exportWallet, type Status } from "../lib/intel";
 import { intelPath, walletHref, type QuickIntel } from "../lib/walletintel";
@@ -96,6 +97,9 @@ interface TokenPeek {
     detected_at: number; protocol: string | null; protocol_confidence: string | null;
     deployer: string | null; resolution: string | null; score: number | null;
     tradeability: string | null; risk_level: string | null;
+    /** Optional on purpose: `RiskCell` tells an absent list from an empty
+     *  one, and only an empty one may say "nothing flagged". */
+    risk_flags?: string[] | null;
     actionability: string | null; actionability_why: string | null;
   } | null;
 }
@@ -139,11 +143,16 @@ function TokenBody({ chain, token }: { chain: string; token: string }) {
             ? <WalletLink chain={chain} address={dep.deployer} />
             : words(dep.resolution, "not resolved")} />
           <Field label="Signal" value={dep.score != null ? dep.score.toFixed(0) : "not scored"} />
-          <Field label="Tradeability" value={words(dep.tradeability, "not checked")} />
-          <Field label="Risk" value={words(dep.risk_level, "not checked")} />
-          <Field label="Actionability" value={dep.actionability
-            ? <span title={dep.actionability_why ?? undefined}>{words(dep.actionability, "")}</span>
-            : "not decided"} />
+          {/* `lib/verdicts`, the same renderer every list uses. A drawer
+              that describes a row in different words from the row it was
+              opened from is the drift §18 exists to stop. */}
+          <Field label="Tradeability" value={<Tradeable state={dep.tradeability} />} />
+          <Field label="Risk" value={<RiskCell level={dep.risk_level}
+                                               flags={dep.risk_flags} />} />
+          <Field label="Actionability" value={
+            <span title={dep.actionability_why ?? undefined}>
+              <Actionable mode={dep.actionability} />
+            </span>} />
         </>
       ) : (
         <p className="muted small">Detection has no deployment record for this token.</p>

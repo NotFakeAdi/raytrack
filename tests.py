@@ -9245,7 +9245,9 @@ def test_the_universe_has_a_floor_a_wider_window_and_a_distribution():
     # AND THE CONTROL SAYS THE FLOOR, because a box that silently
     # ignores what is typed into it is worse than one that is absent.
     mc_ctl = next(c for t in R.CONTROL_TABS for c in t["controls"]
-                  if c["label"] == "Market cap")
+                  if c.get("min") == "min_mc")
+    check("the market-cap bound says it filters FDV",
+          "FDV" in mc_ctl["label"], True)
     check("the market cap control states the floor",
           "100,000" in (mc_ctl.get("why") or ""), True)
 
@@ -11329,9 +11331,20 @@ def test_a_condition_the_feed_cannot_answer_is_not_a_dead_end():
           inspect.getsource(R.passes), True)
 
     page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
-    check("the page offers it", "Judge without" in page, True)
-    check("and can put it back", "put them back" in page, True)
-    check("saying it changed nothing saved", "saved changes" in page, True)
+    check("the page says what it set aside", "Set aside:" in page, True)
+    check("and offers to apply them anyway",
+          "apply {d!.unanswerable.length === 1" in page, True)
+    check("saying it changed nothing saved",
+          "nothing you saved has changed" in page, True)
+    # SET ASIDE BY DEFAULT. The route applies what it can and states
+    # what it could not, because a condition the data cannot answer is
+    # not a filter, it is a mute.
+    api = open("dashboard/product_api.py", encoding="utf-8").read()
+    i = api.index("def radar_scan(")
+    check("blind conditions are set aside by default",
+          "skip_unanswerable: int = 1" in api[i:i + 800], True)
+    check("and the page asks to put them back, not to drop them",
+          'q.set("skip_unanswerable", "0")' in page, True)
     # IN HUMAN WORDS. It was printing `max_dev_pct, min_dev_pct,
     # min_holders` -- database column names -- at somebody who wanted
     # to see plays.
@@ -11350,12 +11363,14 @@ def test_a_condition_the_feed_cannot_answer_is_not_a_dead_end():
     # along with the only way to put them back. A filter quietly
     # running with less than you set is what this control exists not
     # to be.
-    i = page.index("{skipDead && (d?.unanswerable")
+    i = page.index("{(d?.unanswerable?.length ?? 0) > 0 && (")
     j = page.index("{(d?.bands?.length", i)
     check("the notice stands on its own, not inside the empty case",
-          "put them back" in page[i:j], True)
+          "Set aside:" in page[i:j], True)
+    check("and offers the deliberate opposite",
+          "apply" in page[i:j], True)
     check("the view survives a refresh",
-          'useUrlState<string>("ignore_blind"' in page, True)
+          'useUrlState<string>("apply_blind"' in page, True)
 
     # AND THE CHIP READS AS A RATIO, not three stacked lines. `.band`
     # is a flex COLUMN, so the count, the total and the label became

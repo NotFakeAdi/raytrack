@@ -121,13 +121,17 @@ export default function Radar() {
   // Set aside the conditions this universe cannot answer. In the URL
   // like the band, so the view somebody is looking at survives a
   // refresh and can be sent to someone else.
-  const [skipDead, setSkipDead] = useUrlState<string>("ignore_blind", "");
+  const [applyBlind, setApplyBlind] = useUrlState<string>("apply_blind", "");
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const q = new URLSearchParams({ limit: "200" });
   if (chain) q.set("chain", chain);
-  if (skipDead) q.set("skip_unanswerable", "1");
+  // INVERTED: the server now sets blind conditions aside by default,
+  // because leaving them in silently muted the whole radar. This flag
+  // puts them back for somebody who wants the filter applied to the
+  // letter.
+  if (applyBlind) q.set("skip_unanswerable", "0");
   const live = useLive<Scan>(`/product/radar/scan?${q}`, { interval: 90 });
 
   const d = live.data;
@@ -428,19 +432,6 @@ export default function Radar() {
               </span>
             ))}
           </div>
-          {(d?.unanswerable?.length ?? 0) > 0 && !skipDead && (
-            <div className="gap-act">
-              <button type="button" className="primary tiny"
-                      onClick={() => setSkipDead("1")}>
-                Judge without{" "}
-                {d!.unanswerable.map((k) => d!.labels?.[k] ?? k).join(", ")}
-              </button>{" "}
-              <span className="muted small">
-                The launch feed has no holder or trade counts, so those
-                conditions reject every pool. Nothing you saved changes.
-              </span>
-            </div>
-          )}
         </div>
       )}
 
@@ -451,18 +442,43 @@ export default function Radar() {
           along with the only way to put them back. A filter quietly
           running with less than you set is the thing this whole
           control exists not to be. */}
-      {skipDead && (d?.unanswerable?.length ?? 0) > 0 && (
-        <div className="gap-note">
-          <span className="muted">
-            Ignoring{" "}
-            <b>{d!.unanswerable.map((k) => d!.labels?.[k] ?? k).join(", ")}</b>
-            {" "}— the launch feed cannot answer them. Every other
-            condition still applies.
-          </span>{" "}
-          <button type="button" className="ghost tiny"
-                  onClick={() => setSkipDead("")}>
-            put them back
-          </button>
+      {/* SET ASIDE BY DEFAULT, AND SAID OUT LOUD. The page used to
+          apply these and offer a button to drop them; nobody presses a
+          button they have not read, and a holder floor the launch feed
+          cannot answer silently rejected EVERY launch while a $4.76M
+          token went past unnoticed. A condition the data cannot answer
+          is not a filter, it is a mute. So the radar applies what it
+          can, states what it could not, and leaves putting them back
+          as the deliberate choice it ought to be. */}
+      {(d?.unanswerable?.length ?? 0) > 0 && (
+        <div className="gap-note warn">
+          {applyBlind ? (
+            <>
+              <b>Applying{" "}
+                {d!.unanswerable.map((k) => d!.labels?.[k] ?? k).join(", ")}</b>
+              {" "}— the launch feed cannot answer{" "}
+              {d!.unanswerable.length === 1 ? "it" : "them"}, so every
+              launch is being rejected on{" "}
+              {d!.unanswerable.length === 1 ? "it" : "them"} alone.{" "}
+              <button type="button" className="ghost tiny"
+                      onClick={() => setApplyBlind("")}>
+                set {d!.unanswerable.length === 1 ? "it" : "them"} aside
+              </button>
+            </>
+          ) : (
+            <>
+              <b>Set aside:{" "}
+                {d!.unanswerable.map((k) => d!.labels?.[k] ?? k).join(", ")}</b>
+              {" "}— the launch feed carries no holder or trade counts,
+              so {d!.unanswerable.length === 1 ? "that condition" : "those conditions"}{" "}
+              would reject every launch. Everything else you set still
+              applies, and nothing you saved has changed.{" "}
+              <button type="button" className="ghost tiny"
+                      onClick={() => setApplyBlind("1")}>
+                apply {d!.unanswerable.length === 1 ? "it" : "them"} anyway
+              </button>
+            </>
+          )}
         </div>
       )}
 

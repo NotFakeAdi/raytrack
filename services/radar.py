@@ -830,7 +830,8 @@ def drop_stale(now: int | None = None) -> int:
 
 def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
                      limit: int = PER_PASS,
-                     chain: str | None = None) -> list[dict]:
+                     chain: str | None = None,
+                     include_watched: bool = False) -> list[dict]:
     """The DEX universe, FREE.
 
     The deployment watcher already sees new tokens chain-wide and writes
@@ -915,6 +916,53 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
             "telegram": r.get("telegram"),
             "socials_at": r.get("socials_at"),
         })
+    # AND EVERY TOKEN BEING WATCHED, judged like any other. Asked for
+    # directly: "the meaning of this refresh button is to see all ca's
+    # being watched in radar, if they are still valid and under the
+    # presets."
+    #
+    # They were not judged at all before: a watch outlives the window
+    # and most of them sit outside it, so they never entered the
+    # universe and the page could only say "not judged". They carry
+    # their own market cap, liquidity, holders and age -- the sweep has
+    # been writing those all along -- which is enough for `passes` to
+    # give a real verdict.
+    #
+    # NOT hand-picked: these get judged, not waved through. "Is it
+    # still under the presets" is the question, and a token that
+    # answers "no" is the useful answer.
+    # OFF FOR THE SWEEP, ON FOR THE PAGE. `run_once` opens candidates
+    # from whatever this returns, and a watched token appearing in its
+    # universe would have it discovering tokens it is already watching
+    # -- a second reason on a token that has a better one, which is the
+    # thing `sweep` already guards against one layer up. The dashboard
+    # asked the opposite question ("are the watched ones still under
+    # the presets"), so it asks for them explicitly.
+    try:
+        from services import watch_service as _ws
+        for w in ((_ws.everything(chain=chain) or {}).get("watches") or []
+                  if include_watched else []):
+            ch = (w.get("chain") or "").lower()
+            tok = w.get("mint") or w.get("token")
+            if not tok or (chain and ch != chain):
+                continue
+            if any(r["chain"] == ch and r["token"] == tok for r in out):
+                continue
+            out.append({
+                "chain": ch, "token": tok, "symbol": w.get("symbol"),
+                "mc": w.get("latest_mc"), "liquidity": w.get("liquidity"),
+                "volume_24h": None, "holders": w.get("holders"),
+                "age_sec": w.get("token_age_sec"),
+                "dex": None, "risk_level": None,
+                "dev_sold": None, "dev_pct": None, "change_24h": None,
+                "website": None, "twitter": None, "telegram": None,
+                "socials_at": None,
+                "watched": True, "watch_source": w.get("source"),
+            })
+    except Exception as e:                                   # noqa: BLE001
+        print("[radar] watched rows unavailable",
+              type(e).__name__, str(e)[:90])
+
     # TOKENS SOMEBODY TYPED IN, on the end of the universe. They bypass
     # the $100k floor and the window deliberately: those exist to keep
     # the SWEEP cheap and honest, and neither is a reason to hide a
@@ -1397,6 +1445,7 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
     RayTrack flag this" answerable, and "why did it not" equally so.
     """
     rows = from_deployments(since_hours=since_hours, limit=int(limit),
+                            include_watched=True,
                             chain=chain)
     sets = []
     if against:
@@ -1420,14 +1469,21 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
     #
     # Never automatic. Dropping a condition somebody set, silently, is
     # the kind of help that makes a filter impossible to trust.
+    # JUDGED OVER THE SWEPT UNIVERSE ONLY. "This condition can never
+    # match" is a statement about what the LAUNCH FEED carries, and a
+    # watched token dragged in from outside the window -- which may
+    # have no reading at all -- says nothing about that. Including them
+    # made a perfectly good filter report itself broken.
+    swept = [r for r in rows if not r.get("watched")] or rows
     dead: dict = {}
     for _name, _q in sets:
-        dead.update(unanswerable_bounds(_q, rows))
+        dead.update(unanswerable_bounds(_q, swept))
     if skip_unanswerable and dead:
         sets = [(n, {k: v for k, v in q.items() if k not in dead})
                 for n, q in sets]
     unfiltered = not against and not (bounds or {})
 
+    swept_why: set = set()
     out: dict = {"considered": 0, "qualified": 0, "rejected": 0,
                  "why": {}, "rows": [], "filters": [n for n, _ in sets if n],
                  "floor_mc": MIN_MC_USD,
@@ -1502,6 +1558,8 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
             # a panel of twenty launches reported hundreds of failures.
             for key in {why.split(": ", 1)[-1] for why in reasons}:
                 out["why"][key] = out["why"].get(key, 0) + 1
+                if not r.get("watched"):
+                    swept_why.add(key)
         key = (r.get("chain"), r.get("token"))
         state = None
         if key in watched:
@@ -1602,8 +1660,11 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
                          "passed": passed_in["unpriced"],
                          "lo": None, "hi": None})
 
+    # Same reasoning: a reason only the watched extras produced is not
+    # evidence that the filter cannot fire over the feed.
     out["unfireable"] = sorted(
-        {w for w in out["why"] if "in the listing" in w},
+        {w for w in out["why"] if "in the listing" in w
+         and w in swept_why},
         key=lambda w: -out["why"][w])
     return out
 
@@ -1659,10 +1720,19 @@ CONTROL_TABS = (
         # ignores what is typed into it is worse than one that is not
         # there, so the minimum says where it starts and the scanner
         # drops everything under it before judging.
-        {"kind": "range", "label": "Market cap", "unit": "usd",
+        # LABELLED FOR WHAT IT ACTUALLY FILTERS. The launch feed
+        # carries FDV, not market cap, and this bound reads
+        # `fdv_usd` -- `from_deployments` has said so in a comment
+        # for a long time while the control said "Market cap". For a
+        # token with most of its supply locked those are different
+        # numbers, and a ceiling set against one was being applied to
+        # the other: a $4.76M detection FDV cleared a $500k ceiling
+        # by nine times and the launch was never looked at.
+        {"kind": "range", "label": "FDV at detection", "unit": "usd",
          "min": "min_mc", "max": "max_mc",
          "floor": MIN_MC_USD,
-         "why": f"nothing under ${int(MIN_MC_USD):,} is read"},
+         "why": f"the launch feed reports FDV, not market cap — "
+                f"nothing under ${int(MIN_MC_USD):,} is read"},
         {"kind": "range", "label": "Liquidity", "unit": "usd",
          "min": "min_liquidity", "max": "max_liquidity"},
         {"kind": "range", "label": "Volume 24h", "unit": "usd",

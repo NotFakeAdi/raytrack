@@ -171,7 +171,7 @@ def _preset_bound_names() -> tuple:
 @router.get("/radar/scan")
 def radar_scan(chain: str | None = None, preset_id: int | None = None,
                limit: int = 200, since_hours: int | None = None,
-               unfiltered: int = 0, skip_unanswerable: int = 0,
+               unfiltered: int = 0, skip_unanswerable: int = 1,
                min_mc: float | None = None, max_mc: float | None = None,
                min_liquidity: float | None = None,
                max_liquidity: float | None = None,
@@ -237,6 +237,18 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
                               since_hours=int(
                                   since_hours if since_hours is not None
                                   else R.UNIVERSE_DAYS * 24),
+                              # DEFAULT ON. A condition the launch feed
+                              # cannot answer rejects every launch, so
+                              # one of them mutes the radar completely
+                              # -- and a holder floor did exactly that
+                              # while a $4.76M launch went past. The
+                              # page warned and offered a button;
+                              # nobody presses a button they have not
+                              # read, and the cost of not pressing it
+                              # is a missed play. Applying what CAN be
+                              # applied and saying loudly what was set
+                              # aside is the safer default; `0` puts
+                              # them back.
                               skip_unanswerable=bool(skip_unanswerable))
     return {"ok": True, "chain": chain, "bounds": bounds,
             "groups": R.FILTER_GROUPS, "tabs": R.CONTROL_TABS,

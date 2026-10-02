@@ -894,7 +894,7 @@ _EXTRA_KNOWN = (
     # Routed and NOT in the "/" menu. Checked against the previous
     # hand-written list rather than assumed: deriving the set is only
     # safe if nothing it used to contain quietly drops out.
-    "dexradar", "flags", "walletalerts",
+    "dexradar", "flags", "walletalerts", "testalert",
 )
 
 
@@ -1717,6 +1717,49 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             await reply(client, chat_id, "nothing tracked", mid); return
         text, kb = _paged(cmd, tier, page)
         await reply(client, chat_id, text, mid, markup=kb)
+
+    elif cmd == "testalert":
+        # WHAT A REAL ALERT LOOKS LIKE, on demand, in the room you want
+        # to judge it in. Asked for as "send a dummy alert to the home
+        # group so that I can see if its good enough" -- and there was
+        # no way to do it: every card this bot sends is produced by a
+        # real event, so the only way to see one was to wait for one.
+        #
+        # It goes through `audit_render.watch_alert`, the SAME renderer
+        # the watcher uses. A second "preview" renderer would drift and
+        # then the preview would be the one thing that never shows the
+        # bug.
+        #
+        # Admin-only, and the card says SAMPLE on its first line --
+        # anything in a room that looks like a signal and is not one is
+        # worse than no preview at all.
+        if not access.is_admin(uid):
+            await reply(client, chat_id, "🔒 Admins only.", mid)
+            return
+        import time as _t
+        now = int(_t.time())
+        hit = {
+            "chain": "solana",
+            "mint": "So11111111111111111111111111111111111111112",
+            "owner": "7Ljp3RtYxnsBvS1xk9Yk7mqQPsK4jWPKk2w8rLqM9vTd",
+            "symbol": "SAMPLE",
+            "labels": ["dormant_41d", "whale"],
+            "buyUsd": 18400.0,
+            "mcap": 2_340_000.0,
+            "usdKnown": True,
+            "usdTotal": 612_000.0,
+            "sig": "0" * 64,
+            "kind": "major",
+            "reasons": ["silent for 41 days before this",
+                        "holds $612K across 23 tokens",
+                        "bought 2 of our last 5 winners"],
+            "mcapAtWatch": 1_980_000.0,
+        }
+        card = audit_render.watch_alert(hit)
+        await reply(client, chat_id,
+                    "🧪 <b>SAMPLE ALERT</b> — not a real signal. Nothing "
+                    "was bought; this is the card format, rendered by the "
+                    "same code a real alert uses." + NL2 + card, mid)
 
     elif cmd == "wallet":
         if not args:

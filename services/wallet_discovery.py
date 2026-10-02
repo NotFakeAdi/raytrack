@@ -1537,6 +1537,26 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
                **{k: v for k, v in summary.items() if v is not None}}
     set_token(run_id, symbol=sym, token_context=context)
 
+    # THE HOLDER COUNT, ONTO THE TOKEN ROW. The scan has just read the
+    # holder list -- the one expensive thing it does -- and was keeping
+    # the count only on the run. Everything else reads
+    # `tokens.holder_count`: the radar's holder bound, its Holders
+    # column, the Telegram cards. So a token could be scanned and still
+    # show "no holder audit has been run on these yet", and the button
+    # offering to scan it could not fill the column it promised.
+    #
+    # `stats.uniqueOwners`, never `len(holders)`: the list is the TOP
+    # holders and its length is a page size, which is the "a floor is
+    # not a total" rule one table over.
+    try:
+        from data import repo as _repo
+        if summary.get("holders") is not None:
+            _repo.upsert_token(ch.key, token, symbol=sym,
+                               holder_count=summary.get("holders"))
+    except Exception as e:                                   # noqa: BLE001
+        print("[discovery] holder count not stored",
+              type(e).__name__, str(e)[:90])
+
     out = analyse(ch.key, token, holders, run_id=run_id, symbol=sym,
                   token_context=context)
     set_cost(run_id, duration_ms=(_time.time() - started) * 1000,

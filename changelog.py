@@ -16,6 +16,39 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.301",
+        "headline": "A condition the feed cannot answer no longer mutes the radar",
+        "fixed": [
+            "<b>A holder floor was rejecting every single launch.</b> "
+            "The launch feed carries no holder counts, so "
+            "<b>min holders 100</b> refused all 202 pools on its own — "
+            "and <b>dev holds</b> did the same. The radar has been "
+            "structurally blind for as long as those were set. They "
+            "are now <b>set aside by default</b>, said out loud at the "
+            "top of the page, with a button to apply them anyway. "
+            "Warning and offering was not enough: a button nobody "
+            "reads costs plays.",
+            "<b>The market cap filter was filtering FDV.</b> The "
+            "launch feed reports fully-diluted value, not market cap, "
+            "and the control said “Market cap” — so a "
+            "ceiling set against one was applied to the other. It is "
+            "labelled <b>FDV at detection</b> now.",
+            "<b>A scan now stores the holder count it just read.</b> "
+            "It was keeping it only on the run, so a scanned token "
+            "still showed “no holder audit has been run” and "
+            "the scan button could not fill the column it promised.",
+        ],
+        "added": [
+            "<b>Watched tokens are judged against your presets.</b> "
+            "They sit outside the scan window, so the page could only "
+            "say “not judged”; Refresh now tells you which of "
+            "them still qualify.",
+            "<b><code>/testalert</code></b> sends a sample alert card "
+            "to the chat you type it in — the real renderer, marked "
+            "SAMPLE, admins only.",
+        ],
+    },
+    {
         "version": "2026.09.25.300",
         "headline": "Holders can be filled now, not just apologised for",
         "fixed": [

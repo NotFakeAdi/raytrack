@@ -64,19 +64,32 @@ def _safe(default):
 
 
 @_safe({"ok": False})
-def overview(hours: int = 24) -> dict:
-    """The dashboard's front page."""
+def overview(hours: int = 24, fields=None) -> dict:
+    """The dashboard's front page.
+
+    `fields` is passed through to `repo.overview` and also decides whether
+    the three reads below are made at all. The Command Centre polls this
+    every thirty seconds and renders five of the dozen numbers in it; the
+    rest included a full COUNT over `trades`, the largest table in the
+    store, three times a minute for a figure nothing displayed.
+
+    Naming nothing still returns everything, so /overview is unchanged.
+    """
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     from data import repo
-    base = repo.overview(hours=hours)
-    from . import watch_service
-    base["watches"] = watch_service.counts()
-    base["api"] = usage.summary(hours=hours)["sources"]
-    base["alerts_by_type"] = engine.query(
-        "SELECT alert_type, COUNT(*) AS n FROM alerts WHERE triggered_at>=? "
-        "GROUP BY alert_type ORDER BY n DESC",
-        (int(time.time()) - hours * 3600,))
+    base = repo.overview(hours=hours, fields=fields)
+    want = None if fields is None else set(fields)
+    if want is None or "watches" in want:
+        from . import watch_service
+        base["watches"] = watch_service.counts()
+    if want is None or "api" in want:
+        base["api"] = usage.summary(hours=hours)["sources"]
+    if want is None or "alerts_by_type" in want:
+        base["alerts_by_type"] = engine.query(
+            "SELECT alert_type, COUNT(*) AS n FROM alerts WHERE triggered_at>=? "
+            "GROUP BY alert_type ORDER BY n DESC",
+            (int(time.time()) - hours * 3600,))
     return {"ok": True, **base}
 
 
@@ -1871,6 +1884,14 @@ def user_detail(telegram_id: int, days: int = 90) -> dict:
 
 # ------------------------------------------------------------ live activity --
 
+# The kinds whose tables record no failure of their own, so "problems only"
+# can never list one. Named here rather than inferred from the `and not
+# problems` guards below, because the page has to be able to DISABLE those
+# options with a reason -- a control that silently does nothing is the thing
+# `services.md` forbids, and three of these were offered.
+PROBLEM_FREE_KINDS = frozenset({"alert", "signal", "watch_started",
+                                "watch_stopped", "trade"})
+
 # What each event kind links to. Kept in one table so a new event type cannot
 # be added that nothing can click through to -- §33 says a table must not be a
 # dead end, and a map is easier to keep honest than a switch in the browser.
@@ -1910,9 +1931,40 @@ def live_activity(limit: int = 40, since: int | None = None,
     wanted = ({k.strip() for k in kinds.split(",") if k.strip()}
               if kinds else set(ACTIVITY_KINDS))
     problems = (severity or "").lower() == "problems"
+    asked = set(wanted)
+
+    # A COMBINATION THAT CANNOT MATCH IS SAID OUT LOUD.
+    #
+    # Two filters on this page silently void a third. Picking a Provider
+    # narrows the feed to provider errors, so a Provider plus an Event of
+    # "alert" left `wanted` EMPTY -- a valid-looking pair of chips over a
+    # list that could never have a row in it. And "problems only" skips the
+    # alert, signal and watch reads entirely (those tables record no
+    # failure), so that pair is empty by construction too.
+    #
+    # Neither failed. Both rendered "Nothing recorded yet.", which is a
+    # claim about the data and was really a statement about the filters --
+    # the §18 distinction between a failed lookup and a finding, in the one
+    # place a reader has no way to tell them apart.
+    voided: list[str] = []
     if provider:
         # A provider filter is a question about providers.
+        lost = sorted(wanted - {"provider_error"})
+        if lost and wanted != {"provider_error"}:
+            voided.append("a provider was chosen, so only provider errors "
+                          "are listed")
         wanted &= {"provider_error"}
+    # Only when the kind was ASKED FOR. "Problems only" with Event set to
+    # Everything is a perfectly ordinary pair -- it means "of everything,
+    # show me the failures" -- and warning about it would put a notice on
+    # the normal case, which is worse than the silence it replaced.
+    if problems and kinds:
+        quiet = sorted(wanted & PROBLEM_FREE_KINDS)
+        if quiet:
+            voided.append(
+                "problems only, and " + ", ".join(quiet)
+                + (" record" if len(quiet) == 1 else " records")
+                + " no failure of their own")
     ch_sql, ch_args = ("", ())
     if chain:
         ch_sql, ch_args = " AND chain=?", (chain,)
@@ -2021,6 +2073,13 @@ def live_activity(limit: int = 40, since: int | None = None,
     out.sort(key=lambda e: -(e.get("ts") or 0))
     return {"ok": True, "events": out[:limit], "links": ACTIVITY_LINKS,
             "kinds": list(ACTIVITY_KINDS),
+            # What was asked for, what is actually being read, and why the
+            # difference -- so an empty list can say which filter emptied
+            # it instead of implying the period was quiet.
+            "asked_kinds": sorted(asked),
+            "reading_kinds": sorted(wanted),
+            "voided": voided,
+            "problem_free_kinds": sorted(PROBLEM_FREE_KINDS),
             "server_time": int(time.time())}
 
 

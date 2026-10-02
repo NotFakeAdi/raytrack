@@ -16,7 +16,7 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.25.303",
+        "version": "2026.09.25.304",
         "headline": "Four pages read dead tables; nine reads could not use an index",
         "fixed": [
             "<b>Your own page said you had run zero scans.</b> Every "
@@ -35,6 +35,17 @@ RELEASES = [
             "silently ignored; /add’s dropdown offered two tier "
             "values the bot refuses. A test now checks every Discord "
             "command against the router.",
+            "<b>“Interesting wallets” could never say more "
+            "than 5.</b> The tile counted a list the server caps at five, "
+            "so the number on the home screen was a page size.",
+            "<b>The risk badge said “nothing flagged” on rows "
+            "that had flags.</b> The home page never passed them, and "
+            "“not fetched” was being read as “none "
+            "found”.",
+            "<b>“Stale readings” on the Watchboard counted "
+            "three different states.</b> It now says how many are old, "
+            "how many are current but incomplete, and how many were "
+            "never read.",
             "<b>/scan was the last thing still asking one price "
             "index.</b> A DexScreener refusal meant a scan card with "
             "no market section at all, while two other indexes could "
@@ -51,6 +62,19 @@ RELEASES = [
             "labels it had no way to set.",
         ],
         "changed": [
+            "<b>Filters that cannot agree now say so.</b> On Activity, "
+            "picking a provider or “problems only” silently "
+            "killed event types that were still offered — the list "
+            "came back empty and read as a quiet day. Those options are "
+            "disabled now, with the reason on them. Same on Alpha: a "
+            "signal or wealth floor rules out three of the six types.",
+            "<b>“Biggest buy” sorted the newest eighty rows, "
+            "not the biggest.</b> Every query behind the feed ends in a "
+            "limit, so sorting in the browser reordered rows the server "
+            "had already cut. The sort goes to the database now.",
+            "<b>The Provider problems panel ignored every filter above "
+            "it.</b> A fixed global day, every provider, under a chip "
+            "saying 1H and a chip naming one provider.",
             "<b>A wallet’s quality score meant two different things.</b> "
             "The Telegram card and the dashboard column shared a heading "
             "and not a definition — the card weighed smart money, "
@@ -68,6 +92,10 @@ RELEASES = [
             "background crawl — so it was refused once a daily quota "
             "neared the reserve kept for exactly that — while the "
             "background crawl spent the reserve on Zerion.",
+            "<b>The Command Centre stopped counting what it does not "
+            "show.</b> Every refresh ran a count per field — "
+            "including every row in the trades table — for numbers "
+            "no widget renders, and fetched the watch counts twice.",
             "<b>Six radar reads now use their indexes.</b> They asked "
             "by token alone while every index on those tables leads "
             "with the chain, so each one scanned a whole table — "

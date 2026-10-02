@@ -94,10 +94,28 @@ export default function Live() {
               value={num(rows.reduce((a, w) => a + (w.alerts ?? 0), 0))} />
         <Stat label="Rooms"
               value={num(rows.reduce((a, w) => a + (w.rooms ?? 0), 0))} />
-        <Stat label="Stale readings"
+        {/* NOT ONE THING. `freshness !== "LIVE"` is three different
+            states -- STALE (older than the window), PARTIAL (young, but a
+            core field is missing) and NOT_MEASURED (never read) -- and the
+            label called all three "stale readings" under a hint reading
+            "older than ten minutes, or none yet", which describes two of
+            them and misdescribes the third. §18 keeps these words apart
+            precisely because they mean different work. */}
+        <Stat label="Not current"
               value={num(rows.filter((w) => w.freshness !== "LIVE").length)}
               tone={rows.some((w) => w.freshness === "STALE") ? "warn" : undefined}
-              hint="market data older than ten minutes, or none yet" />
+              hint={(() => {
+                const n = (k: string) =>
+                  rows.filter((w) => w.freshness === k).length;
+                const parts = [
+                  [n("STALE"), "older than ten minutes"],
+                  [n("PARTIAL"), "current but missing a field"],
+                  [n("NOT_MEASURED"), "never read"],
+                ].filter(([c]) => (c as number) > 0)
+                 .map(([c, w]) => `${c} ${w}`);
+                return parts.length ? parts.join(" · ")
+                                    : "every reading is current";
+              })()} />
         {Object.entries(byChain).map(([c, n]) => (
           <Stat key={c} label={c} value={num(n)} />
         ))}

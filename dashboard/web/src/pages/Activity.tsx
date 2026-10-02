@@ -58,11 +58,47 @@ export default function Activity() {
   if (severity) p.set("severity", severity);
   if (hours !== "24") p.set("hours", hours);
   const query = p.toString() ? `&${p}` : "";
-  const live = useLive<{ provider_failures?: Failure[] }>(
+  const live = useLive<{
+    provider_failures?: Failure[];
+    voided?: string[];
+    problem_free_kinds?: string[];
+  }>(
     `/activity?limit=${FEED_LIMIT}${query}`,
     { interval: FEED_EVERY },
   );
   const failures = live.data?.provider_failures ?? [];
+
+  // WHICH OPTIONS CANNOT MATCH, given the other filters already set.
+  //
+  // Two of these controls silently void a third. A Provider narrows the
+  // feed to provider errors, so Provider + Event "alert" is a valid-looking
+  // pair over a list that can never have a row. "Problems only" skips the
+  // alert, signal, watch and trade reads entirely, because those tables
+  // record no failure of their own -- so those four are empty by
+  // construction too.
+  //
+  // Both rendered "Nothing recorded yet.", which reads as "the period was
+  // quiet" and was really "these filters cannot agree". The server names
+  // the dead combinations (`problem_free_kinds`); here they are DISABLED
+  // with the reason on them, which is the rule a checkbox that cannot fire
+  // must not exist.
+  const quiet = new Set(live.data?.problem_free_kinds ?? []);
+  // SPLIT ON THE COMMA. One option ("watches") sends two kinds as a single
+  // comma list, which is how `kinds` reaches the server -- so testing the
+  // whole string against the kind set never matched it and that option
+  // stayed enabled while the two it stands for were both dead.
+  const kindWhy = (k: string): string | undefined => {
+    if (!k) return undefined;
+    const parts = k.split(",");
+    if (provider && parts.some((x) => x !== "provider_error"))
+      return "a provider is selected, so only provider errors are listed";
+    if (severity === "problems" && parts.every((x) => quiet.has(x)))
+      return `${parts.map((x) => x.replace(/_/g, " ")).join(" and ")} record${
+        parts.length > 1 ? "" : "s"} no failure of ${
+        parts.length > 1 ? "their" : "its"} own`;
+    return undefined;
+  };
+  const voided = live.data?.voided ?? [];
 
   return (
     <>
@@ -85,7 +121,9 @@ export default function Activity() {
        </div>
        <div className="filter-row">
         <Segmented label="Event" value={kinds} onChange={setKinds}
-                   options={[["", "Everything"], ...KINDS.map(([k, l]) => [k, l] as [string, string])]} />
+                   options={[["", "Everything"],
+                             ...KINDS.map(([k, l]) =>
+                               [k, l, kindWhy(k)] as [string, string, string | undefined])]} />
        </div>
        <div className="filter-row">
         <Segmented label="Provider" value={provider} onChange={setProvider}
@@ -94,10 +132,21 @@ export default function Activity() {
        </div>
       </div>
 
+      {/* And if a combination was already in the URL when the page opened,
+          say so rather than showing an empty feed that reads as a quiet
+          period. */}
+      {voided.length > 0 && (
+        <p className="empty">
+          These filters cannot both be satisfied: {voided.join("; ")}.
+        </p>
+      )}
+
       {failures.length > 0 && (
         <Panel
           title="Provider problems"
-          note="Repeated refusals from one provider, grouped. The individual calls are still recorded."
+          note={`Repeated refusals, grouped, over the same ${
+            Number(hours) >= 24 ? `${Number(hours) / 24}D` : `${hours}H`
+          } window and provider as the feed below. The individual calls are still recorded.`}
         >
           <Table
             dense

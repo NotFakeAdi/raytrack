@@ -252,7 +252,17 @@ def _command_centre(hours: int):
     from services import deploy_worker
 
     since = int(time.time()) - hours * 3600
-    out = query_service.overview(hours=hours)
+    # ONLY WHAT THIS PAGE RENDERS. `overview()` runs a COUNT per field and
+    # the Command Centre read five of them -- so every thirty seconds this
+    # route counted every row in `trades`, every token, every user and
+    # every command in the window, for numbers no widget displays. The
+    # page's own shape (`Cmd` in Overview.tsx) is the list.
+    #
+    # `watches` is deliberately absent here: it was fetched by `overview`
+    # and then fetched AGAIN on the next line, so the one figure the page
+    # does use was the one costing two reads.
+    out = query_service.overview(
+        hours=hours, fields=("alerts_total", "alerts_window"))
     out["counts"] = wallet_intel.counts()
     out["watches"] = watch_service.counts()
     out["alpha"] = wallet_intel.alpha(limit=8)
@@ -601,23 +611,40 @@ def activity(limit: int = Query(40, ge=1, le=150),
     # rate-limited hour does not bury everything an operator needs to see
     # under forty identical rows.
     #
-    # Held for 30 seconds. The feed polls every few seconds so new events
-    # arrive promptly, and the digest is a GROUP BY over a day of api_usage --
-    # a day's refusals grouped again every six seconds, per open tab, changes
-    # nothing an operator can see.
+    # THE PAGE'S OWN WINDOW AND PROVIDER, not a fixed global day. This was
+    # `failure_digest(hours=24)` whatever the filters said -- so Time 1H
+    # showed a day, and picking a Provider left a table of every provider's
+    # refusals sitting under a chip naming one. A panel that ignores the
+    # filters above it is a panel that answers a question nobody asked.
+    #
+    # Held for 30 seconds PER FILTER SET. The feed polls every few seconds
+    # so new events arrive promptly, and the digest is a GROUP BY over
+    # api_usage -- regrouping the same window every six seconds, per open
+    # tab, changes nothing an operator can see.
+    digest_hours = int(hours or 24)
+    key = (digest_hours, provider or "")
     now = time.time()
-    if now - _FAILURE_DIGEST["at"] > 30:
+    hit = _FAILURE_DIGEST.get(key)
+    if not hit or now - hit[0] > 30:
         try:
             from data import usage as _usage
-            _FAILURE_DIGEST["value"] = _usage.failure_digest(hours=24)
-        except Exception:
-            _FAILURE_DIGEST["value"] = []
-        _FAILURE_DIGEST["at"] = now
-    out["provider_failures"] = _FAILURE_DIGEST["value"]
+            value = _usage.failure_digest(hours=digest_hours,
+                                          source=provider or None)
+        except Exception:                                    # noqa: BLE001
+            value = []
+        _FAILURE_DIGEST[key] = (now, value)
+        # Bounded: the key set is small (a handful of windows times a
+        # handful of providers) but it is reachable from a query string.
+        if len(_FAILURE_DIGEST) > 64:
+            for old in sorted(_FAILURE_DIGEST,
+                              key=lambda k: _FAILURE_DIGEST[k][0])[:32]:
+                _FAILURE_DIGEST.pop(old, None)
+    out["provider_failures"] = _FAILURE_DIGEST[key][1]
+    out["provider_failures_hours"] = digest_hours
     return out
 
 
-_FAILURE_DIGEST: dict = {"at": 0.0, "value": []}
+_FAILURE_DIGEST: dict = {}
 
 
 @router.get("/search")
@@ -2167,6 +2194,7 @@ def intel_alpha(limit: int = Query(40, le=200), chain: str | None = None,
                 since_ts: int | None = None, kind: str | None = None,
                 min_signal: float | None = Query(None, ge=0, le=100),
                 min_worth: float | None = Query(None, ge=0),
+                order: str = Query("recent"),
                 authorization: str | None = Header(default=None)):
     """The high-value feed. Thresholds, not a recency sort -- §33.
 
@@ -2176,8 +2204,13 @@ def intel_alpha(limit: int = Query(40, le=200), chain: str | None = None,
     return {"rows": query_service.fill_symbols(
                 wallet_intel.alpha(limit=limit, chain=chain, since_ts=since_ts,
                                    kind=kind, min_signal=min_signal,
-                                   min_worth=min_worth)),
+                                   min_worth=min_worth, order=order)),
             "kinds": list(wallet_intel.ALPHA_KINDS),
+            # Which Type options the floors above have ruled out, so the
+            # page can disable them with the reason rather than offering a
+            # pair of chips that can never match.
+            "excluded_kinds": wallet_intel.alpha_excluded(
+                min_signal=min_signal, min_worth=min_worth),
             "thresholds": {"min_signal": wallet_intel.ALPHA_MIN_SIGNAL,
                            "min_buy_usd": wallet_intel.ALPHA_MIN_BUY_USD,
                            "min_worth_usd": wallet_intel.ALPHA_MIN_WORTH_USD}}

@@ -1191,12 +1191,45 @@ ALPHA_MIN_WORTH_USD = 100_000.0
 ALPHA_KINDS = ("HIGH_SCORE_SIGNAL", "LARGE_POSITION", "WHALE_EVENT",
                "NEW_CANDIDATE", "PROMOTION", "RELATIONSHIP")
 
+# WHICH KINDS A FLOOR RULES OUT, and why -- declared beside the kinds rather
+# than left implicit in the `no_signal_kinds` guards below.
+#
+# A signal floor excludes the last three, because they carry no alert-time
+# signal and letting them through unscored would be the floor doing nothing.
+# A worth floor excludes the last two for the same reason. That is correct,
+# and it was also INVISIBLE: the Type filter still offered all six, so
+# "signal >= 70" plus Type "promotion" was a pair of chips over a list that
+# could never have a row -- rendering as an empty feed, which reads as a
+# quiet week.
+NO_SIGNAL_KINDS = ("NEW_CANDIDATE", "PROMOTION", "RELATIONSHIP")
+NO_WORTH_KINDS = ("PROMOTION", "RELATIONSHIP")
+
+
+def alpha_excluded(min_signal=None, min_worth=None) -> dict:
+    """{kind: why} for every kind the given floors rule out entirely.
+
+    The page disables those options with the reason on them, so a filter
+    that cannot match is never offered -- `services.md`: a checkbox that
+    cannot fire must not exist.
+    """
+    out: dict = {}
+    if min_signal:
+        for k in NO_SIGNAL_KINDS:
+            out[k] = ("this event carries no alert-time signal, so a "
+                      "signal floor excludes it")
+    if min_worth:
+        for k in NO_WORTH_KINDS:
+            out.setdefault(k, "this event carries no wallet worth, so a "
+                              "worth floor excludes it")
+    return out
+
 
 @safe([])
 def alpha(limit: int = 40, since_ts: int | None = None,
           chain: str | None = None, kind: str | None = None,
           min_signal: float | None = None,
-          min_worth: float | None = None) -> list:
+          min_worth: float | None = None,
+          order: str = "recent") -> list:
     """The high-value events, and only those.
 
     One query per event kind, each with its own bar, merged and sorted. A
@@ -1210,7 +1243,30 @@ def alpha(limit: int = 40, since_ts: int | None = None,
     queries entirely, and the two floors can only RAISE a bar. A floor on a
     value an event does not carry excludes the event rather than treating the
     missing value as zero.
+
+    AND SO DOES THE SORT. Every query here ends `ORDER BY ... DESC LIMIT ?`,
+    so the LIMIT decides which rows exist at all. The page offered "Biggest
+    buy" and "Strongest" and applied them in the browser, to the eighty
+    most RECENT rows the server had already cut -- so the biggest buy of
+    the week was listed only if it also happened to be recent, and the
+    sort silently meant "biggest of the newest eighty". The order has to
+    be in the SQL for the LIMIT to keep the right rows.
+
+    `order` is "recent" (the default), "signal" or "buy". The three
+    observation kinds carry those columns; the other three do not and keep
+    recency, which is the honest answer rather than a zero.
     """
+    order = order if order in ("recent", "signal", "buy") else "recent"
+    # NULLS LAST, spelled portably. An unread score is not a low score, and
+    # on SQLite a NULL sorts first under DESC unless it is asked not to --
+    # the same rule `pattern_ledger.page` and the rankings already keep.
+    obs_order = {
+        "recent": "o.observed_at DESC",
+        "signal": ("CASE WHEN o.signal_score IS NULL THEN 1 ELSE 0 END, "
+                   "o.signal_score DESC, o.observed_at DESC"),
+        "buy": ("CASE WHEN o.buy_usd IS NULL THEN 1 ELSE 0 END, "
+                "o.buy_usd DESC, o.observed_at DESC"),
+    }[order]
     cut = since_ts or (_now() - 7 * 86400)
     want = (lambda k: kind in (None, "", k))
     sig_floor = max(ALPHA_MIN_SIGNAL, float(min_signal)) if min_signal else None
@@ -1234,7 +1290,7 @@ def alpha(limit: int = 40, since_ts: int | None = None,
     if want("HIGH_SCORE_SIGNAL"):
         for r in engine.query(
                 obs_cols + f"WHERE o.observed_at >= ?{obs_extra} "
-                f"AND o.signal_score >= ? ORDER BY o.observed_at DESC LIMIT ?",
+                f"AND o.signal_score >= ? ORDER BY {obs_order} LIMIT ?",
                 (cut, *obs_args, sig_floor or ALPHA_MIN_SIGNAL, limit)) or []:
             out.append({**r, "kind": "HIGH_SCORE_SIGNAL", "ts": r["observed_at"],
                         "why": f"signal {r['signal_score']:.0f} on "
@@ -1244,7 +1300,7 @@ def alpha(limit: int = 40, since_ts: int | None = None,
     if want("LARGE_POSITION"):
         for r in engine.query(
                 obs_cols + f"WHERE o.observed_at >= ?{obs_extra} "
-                f"AND o.buy_usd >= ? ORDER BY o.observed_at DESC LIMIT ?",
+                f"AND o.buy_usd >= ? ORDER BY {obs_order} LIMIT ?",
                 (cut, *obs_args, ALPHA_MIN_BUY_USD, limit)) or []:
             out.append({**r, "kind": "LARGE_POSITION", "ts": r["observed_at"],
                         "why": f"bought ${r['buy_usd']:,.0f}"})
@@ -1253,14 +1309,16 @@ def alpha(limit: int = 40, since_ts: int | None = None,
     if want("WHALE_EVENT"):
         for r in engine.query(
                 obs_cols + f"WHERE o.observed_at >= ?{obs_extra} "
-                f"AND o.worth_usd >= ? ORDER BY o.observed_at DESC LIMIT ?",
+                f"AND o.worth_usd >= ? ORDER BY {obs_order} LIMIT ?",
                 (cut, *obs_args,
                  max(ALPHA_MIN_WORTH_USD, float(min_worth or 0)), limit)) or []:
             out.append({**r, "kind": "WHALE_EVENT", "ts": r["observed_at"],
                         "why": f"wallet holding {r['worth_usd']:,.0f} entered"})
 
     # Kinds 4-6 carry no alert-time signal. A signal floor therefore excludes
-    # them rather than letting them through unscored.
+    # them rather than letting them through unscored -- `NO_SIGNAL_KINDS`
+    # and `NO_WORTH_KINDS` above say the same thing where the page can read
+    # it, so the Type filter can stop offering what a floor has ruled out.
     no_signal_kinds = not min_signal
 
     # 4. A wallet the system newly suggests. The queue moving IS news.
@@ -1337,7 +1395,22 @@ def alpha(limit: int = 40, since_ts: int | None = None,
                 also.append(e["why"])
         else:
             merged[key] = dict(e)
-    rows = sorted(merged.values(), key=lambda e: e.get("ts") or 0, reverse=True)
+    # THE MERGE IS ORDERED THE SAME WAY THE QUERIES WERE, and then cut.
+    #
+    # Six queries each kept their own best `limit` rows; merging them and
+    # cutting by RECENCY would throw away exactly the rows the order was
+    # asked for -- so "biggest buy" could return a row from the
+    # high-signal query that happens to be newer than the biggest buy.
+    # Absent sinks, as everywhere here: an unread figure is not a small one.
+    key = {"signal": "signal_score", "buy": "buy_usd"}.get(order)
+    if key:
+        rows = sorted(merged.values(),
+                      key=lambda e: (e.get(key) is None,
+                                     -(e.get(key) or 0),
+                                     -(e.get("ts") or 0)))
+    else:
+        rows = sorted(merged.values(), key=lambda e: e.get("ts") or 0,
+                      reverse=True)
     return rows[:limit]
 
 
@@ -1356,6 +1429,13 @@ def counts() -> dict:
             ("bots", "SELECT COUNT(*) AS n FROM wallet_scores "
                      "WHERE kind='bot' AND score >= 60")):
         out[key] = (engine.one(sql) or {}).get("n", 0)
+    # HOW MANY ARE SUGGESTED, as a count. The Command Centre's "Interesting
+    # wallets" tile read `candidates.length` off a list the route caps at
+    # FIVE, so the number on an operator's home screen could never say more
+    # than 5 however many wallets the system had put forward. A page-size
+    # constant doing duty as a metric -- the same fault the user page's scan
+    # and watch KPIs had.
+    out["suggested"] = _candidate_count(None, "suggested")
     day = _now() - 86400
     out["discovered_24h"] = (engine.one(
         "SELECT COUNT(*) AS n FROM wallets WHERE first_observed_ts >= ?",

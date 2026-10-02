@@ -1,5 +1,6 @@
-import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+
+import { useUrlState } from "../lib/urlstate";
 import { useLive } from "../lib/refresh";
 import {
   Action, Body, Chain, Countdown, Freshly, Missing, Panel, Table, TokenLink,
@@ -32,7 +33,13 @@ interface Sub {
 // exists so nobody has to guess which work the bot is actually doing.
 export default function Watches() {
   const nav = useNavigate();
-  const [scope, setScope] = useState<"active" | "history" | "tracking">("active");
+  // IN THE URL, not in component state. The Command Centre's "Tracking"
+  // tile links here, and with the scope held in `useState` it always
+  // opened on Active -- a tile whose number was about tracking, landing
+  // on a list that was not. A tab nobody can link to is a tab the rest of
+  // the app cannot send anyone to.
+  const [scope, setScope] = useUrlState<"active" | "history" | "tracking">(
+    "scope", "active", ["active", "history", "tracking"]);
   const live = useLive<{ watches: W[] & Hist[] }>(
     `/watches?scope=${scope === "tracking" ? "active" : scope}`, {
       interval: scope === "active" ? 15 : 120,

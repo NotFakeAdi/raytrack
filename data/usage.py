@@ -239,7 +239,8 @@ def prune(days: int = RAW_RETENTION_DAYS) -> int:
     return int(n)
 
 
-def failure_digest(hours: int = 24, limit: int = 12) -> list[dict]:
+def failure_digest(hours: int = 24, limit: int = 12,
+                   source: str | None = None) -> list[dict]:
     """Repeated provider failures, collapsed into one line each (§18).
 
     The activity feed printed one row per refusal, so a rate-limited hour
@@ -259,14 +260,20 @@ def failure_digest(hours: int = 24, limit: int = 12) -> list[dict]:
     # policy and the one a fresh store may not have yet, and a diagnostics
     # panel is the last thing that should take a dashboard down.
     try:
+        # `source` narrows it to one provider, because the panel sits on a
+        # page with a Provider filter and used to ignore it: picking
+        # `helius` left a table listing every provider's refusals, under
+        # a chip saying helius.
+        src_sql = " AND source=?" if source else ""
         rows = engine.query(
             "SELECT source, category, "
             "SUM(CASE WHEN rate_limited=1 THEN 1 ELSE 0 END) AS limited, "
             "COUNT(*) AS n, MIN(ts) AS first_ts, MAX(ts) AS last_ts, "
             "MAX(status) AS status "
-            "FROM api_usage WHERE ts>=? AND ok=0 "
+            f"FROM api_usage WHERE ts>=? AND ok=0{src_sql} "
             "GROUP BY source, category ORDER BY n DESC LIMIT ?",
-            (cutoff, int(limit))) or []
+            ((cutoff, source, int(limit)) if source
+             else (cutoff, int(limit)))) or []
     except Exception:
         return []
     out: list[dict] = []

@@ -61,11 +61,19 @@ export const RISK_TONE: Record<string, "ok" | "warn" | "bad" | "muted"> = {
 
 export function RiskCell({ level, flags }: { level?: string | null; flags?: string[] | null }) {
   const k = level ?? "NOT_CHECKED";
-  const hint = (flags ?? []).length
-    ? (flags ?? []).join(", ")
+  // "NOTHING FLAGGED" IS A CLAIM, and three callers were making it without
+  // the flags. `flags` undefined means this surface did not fetch them; an
+  // empty array means the validator really found none. Collapsing those two
+  // with `?? []` told a reader "nothing flagged" about a row whose API
+  // response listed three -- the §18 rule (a failed lookup is not a
+  // finding) applied to a tooltip.
+  const hint = flags?.length
+    ? flags.join(", ")
     : k === "UNKNOWN"
       ? "checks could not be completed — this is a coverage gap, not a verdict"
-      : "nothing flagged";
+      : flags === undefined
+        ? "open the row for what was flagged"
+        : "nothing flagged";
   return (
     <Badge tone={RISK_TONE[k] ?? "muted"} title={hint}>
       {k.toLowerCase()}

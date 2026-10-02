@@ -984,28 +984,56 @@ def record_activity(telegram_id: int, kind: str, *, chat_id=None,
 # ------------------------------------------------------------- reading ----
 
 @safe({})
-def overview(hours: int = 24) -> dict:
-    """The numbers a dashboard opens with. One query each, all indexed."""
+def overview(hours: int = 24, fields=None) -> dict:
+    """The numbers a dashboard opens with. One query each, all indexed.
+
+    `fields` names which of them to actually run; the rest come back None,
+    which is what they mean -- not asked for, as distinct from zero. The
+    keys are always present so no caller has to learn a new shape.
+    """
     cutoff = _now() - hours * 3600
     q = engine.scalar
+    # `fields` IS NOT AN OPTIMISATION FOR ITS OWN SAKE. Every entry below is
+    # a COUNT, one of them over `trades`, and this dict is built on the
+    # Command Centre's thirty-second poll -- which reads five of them. The
+    # rest were a full count of the largest table in the store, three times
+    # a minute, for a number nothing rendered.
+    #
+    # The default is still EVERYTHING, so /overview and anything else that
+    # asked for the whole picture keeps getting it; only a caller that
+    # names what it reads pays less.
+    want = None if fields is None else set(fields)
+
+    def pick(key, value):
+        return value() if (want is None or key in want) else None
+
     return {
         "hours": hours,
-        "wallets": q("SELECT COUNT(*) AS n FROM wallets", default=0),
-        "tokens": q("SELECT COUNT(*) AS n FROM tokens", default=0),
-        "trades": q("SELECT COUNT(*) AS n FROM trades", default=0),
-        "alerts_total": q("SELECT COUNT(*) AS n FROM alerts", default=0),
-        "alerts_window": q("SELECT COUNT(*) AS n FROM alerts WHERE triggered_at>=?",
-                           (cutoff,), default=0),
-        "watches_active": q("SELECT COUNT(*) AS n FROM watch_targets WHERE active=1",
-                            default=0),
-        "commands_window": q("SELECT COUNT(*) AS n FROM commands WHERE ts>=?",
-                             (cutoff,), default=0),
-        "users": q("SELECT COUNT(*) AS n FROM users", default=0),
+        "wallets": pick("wallets", lambda: q(
+            "SELECT COUNT(*) AS n FROM wallets", default=0)),
+        "tokens": pick("tokens", lambda: q(
+            "SELECT COUNT(*) AS n FROM tokens", default=0)),
+        "trades": pick("trades", lambda: q(
+            "SELECT COUNT(*) AS n FROM trades", default=0)),
+        "alerts_total": pick("alerts_total", lambda: q(
+            "SELECT COUNT(*) AS n FROM alerts", default=0)),
+        "alerts_window": pick("alerts_window", lambda: q(
+            "SELECT COUNT(*) AS n FROM alerts WHERE triggered_at>=?",
+            (cutoff,), default=0)),
+        "watches_active": pick("watches_active", lambda: q(
+            "SELECT COUNT(*) AS n FROM watch_targets WHERE active=1",
+            default=0)),
+        "commands_window": pick("commands_window", lambda: q(
+            "SELECT COUNT(*) AS n FROM commands WHERE ts>=?",
+            (cutoff,), default=0)),
+        "users": pick("users", lambda: q(
+            "SELECT COUNT(*) AS n FROM users", default=0)),
         # THE ONE LEDGER. `scans` has had no writer since .165, so this
         # number was 0 in every stats panel that read it while the bot
         # was running scans all day. `services.md`: never read it again.
-        "scans_window": q("SELECT COUNT(*) AS n FROM discovery_runs "
-                          "WHERE started_at>=?", (cutoff,), default=0),
+        "scans_window": pick("scans_window", lambda: q(
+            "SELECT COUNT(*) AS n FROM discovery_runs WHERE started_at>=?",
+            (cutoff,), default=0)),
     }
 
 

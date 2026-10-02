@@ -19,7 +19,7 @@
 // clock, launchpad activity included; the only other read is the alert list,
 // and hiding that section stops its request.
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import Kpi, { type Trend } from "../components/Kpi";
 import { Icon, type IconName } from "../lib/icons";
@@ -57,6 +57,10 @@ interface DeployAlert {
   trigger: string; score: number | null; deployer: string | null;
   deployer_worth: number | null; sent_at: number;
   tradeability_state?: string | null; risk_level?: string | null;
+  // Optional, and the optionality is the point: `RiskCell` tells an absent
+  // list ("this surface did not fetch them") from an empty one ("the
+  // validator found none"), and only the second may say "nothing flagged".
+  risk_flags?: string[] | null;
   actionability?: string | null;
 }
 interface Cand {
@@ -70,7 +74,8 @@ interface Cmd {
   alerts_window: number; alerts_total: number; uptime_seconds: number;
   watches: { active: number; by_chain: Record<string, number> };
   counts: { wallets: number; scored: number; watchers: number;
-            discovered_24h: number; status: Record<string, number> };
+            discovered_24h: number; suggested: number;
+            status: Record<string, number> };
   alpha: { chain?: string; wallet?: string; token?: string | null;
            symbol?: string | null; alert_type?: string | null; ts: number;
            why: string }[];
@@ -212,9 +217,21 @@ export default function Overview() {
   // A callback ref, not an effect: the grid element is replaced whenever
   // the widget list changes identity, and an effect keyed on [] would keep
   // observing the detached one.
+  //
+  // THE TEARDOWN IS CALLED BY HAND. `packGrid` returns a cleanup and this
+  // returned it -- which React 18 IGNORES: a cleanup returned from a
+  // callback ref is only honoured from React 19, and returning one there
+  // is otherwise a type error waiting to be a leak. So every re-render
+  // that replaced the grid left its MutationObserver, its ResizeObserver
+  // and a pending timer attached to a detached node, for the life of the
+  // tab. React calls the ref with null on detach; that is where the
+  // cleanup belongs until the whole app is on 19.
+  const teardown = useRef<null | (() => void)>(null);
   const packed = useCallback((el: HTMLDivElement | null) => {
+    teardown.current?.();
+    teardown.current = null;
     if (!el) return;
-    return packGrid(el);
+    teardown.current = packGrid(el);
   }, []);
 
   const live = useLive<Cmd>(`/command?hours=${COMMAND_HOURS}`,
@@ -228,6 +245,13 @@ export default function Overview() {
     `/alerts?limit=8&hours=${COMMAND_HOURS}`, {
     interval: REFRESH.active,
     skip: hidden("alerts"),
+    // WITHOUT `isEmpty` THE PANEL'S OWN EMPTY STATE NEVER RENDERS.
+    // `Body` shows it for `state === "empty"` and nothing else sets that
+    // state, so a quiet 24 hours rendered an empty <Table> and the table's
+    // generic "Nothing recorded yet." -- in place of the sentence written
+    // here precisely because a quiet market is not a failure and the
+    // generic line reads like one.
+    isEmpty: (x) => !((x as { alerts?: unknown[] })?.alerts?.length),
   });
   const d = live.data;
   const dep = d?.deployments;
@@ -301,7 +325,7 @@ export default function Overview() {
                   <span className="small">{r.trigger?.replace(/_/g, " ")}</span>,
                   <Metric value={r.score} format={(v) => v.toFixed(0)} />,
                   <Tradeable state={r.tradeability_state} />,
-                  <RiskCell level={r.risk_level} />,
+                  <RiskCell level={r.risk_level} flags={r.risk_flags} />,
                   r.deployer
                     ? <WalletLink chain={r.chain} address={r.deployer} />
                     : <DataState state="unknown" />,
@@ -631,11 +655,17 @@ export default function Overview() {
                trend={t?.deployments} trendLabel="previous window"
                series={t?.deployments?.series}
                hint={d ? `${num(dep?.deployers?.alerted)} alerted · ${num(dep?.deployers?.unique_deployers)} deployers` : undefined} />
+          {/* `counts.suggested`, NOT `candidates.length`. The list beside
+              this tile is capped at five by the route, so reading its
+              length meant the number could never say more than 5 -- a
+              page-size constant printed as a metric. */}
           <Kpi icon="sparkles" label="Interesting wallets" to="/admin/candidates" live={live}
-               value={<Metric value={d?.candidates?.length} />}
+               value={<Metric value={d?.counts?.suggested} />}
                hint={d ? `suggested · ${num(t?.wallets_seen?.current ?? d.counts?.discovered_24h)} wallets seen${
                  t?.wallets_seen?.previous != null ? ` (${num(t.wallets_seen.previous)} before)` : ""}` : undefined} />
-          <Kpi icon="target" label="Tracking" to="/admin/watches" live={live}
+          {/* …?scope=tracking, because the number is about tracking and
+              the page opens on Active. The scope lives in the URL now. */}
+          <Kpi icon="target" label="Tracking" to="/admin/watches?scope=tracking" live={live}
                value={<Metric value={d?.tracking?.active} />}
                hint={d ? `${num(d.tracking?.due_now)} due now · ${num(d.tracking?.checks)} checks` : undefined} />
           <Kpi icon="heart" label="System health" to="/admin/health" live={live}

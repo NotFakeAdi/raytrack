@@ -110,11 +110,30 @@ export default function Alpha() {
   if (kind) p.set("kind", kind);
   if (minSignal) p.set("min_signal", minSignal);
   if (minWorth) p.set("min_worth", minWorth);
-  const live = useLive<{ rows: Event[]; thresholds: Record<string, number> }>(
+  // THE SORT GOES TO THE SERVER. Every alpha query ends in a LIMIT, so the
+  // order decides which rows exist at all -- sorting here reordered the
+  // eighty most RECENT rows and called the top one the biggest buy of the
+  // week. The client sort below stays, because the six kinds are merged
+  // from six queries and the merge still has to be ordered.
+  if (sort !== "recent") p.set("order", sort);
+  const live = useLive<{
+    rows: Event[];
+    thresholds: Record<string, number>;
+    excluded_kinds?: Record<string, string>;
+  }>(
     `/intel/alpha?${p}`,
     { interval: 45, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
   );
   const th = live.data?.thresholds;
+  // WHICH TYPES THE FLOORS HAVE RULED OUT. Three of the six events carry
+  // no alert-time signal and two carry no wallet worth, so a floor on
+  // either excludes them -- correctly, and until now invisibly: the Type
+  // filter kept offering all six, so "signal 80+" plus Type "promotion"
+  // was two chips over a list that could never have a row, rendering as a
+  // quiet week. The server names them; here they are disabled with the
+  // reason, which is the rule that a control which cannot fire must not
+  // be offered.
+  const excluded = live.data?.excluded_kinds ?? {};
 
   return (
     <>
@@ -147,7 +166,8 @@ export default function Alpha() {
        <div className="filter-row">
         <Segmented label="Type" value={kind} onChange={setKind}
                    options={[["", "All"], ...Object.entries(LABEL)
-                     .map(([k, l]) => [k, l] as [string, string])]} />
+                     .map(([k, l]) =>
+                       [k, l, excluded[k]] as [string, string, string | undefined])]} />
        </div>
        <div className="filter-row">
         <Segmented label="Min signal" value={minSignal} onChange={setMinSignal}

@@ -899,6 +899,7 @@ def compare(wallets: list, windows_wanted=("30d", "90d", "1y", "all")) -> dict:
         chain, addr = w["chain"], norm_address(w["chain"], w["address"])
         stats = wallet_intel.discovery_stats(chain, addr)
         tstats = wallet_intel.trust_stats(chain, addr)
+        w_all = windows(chain, addr) or {}
         row = {
             "chain": chain, "address": addr,
             "discovery_value": stats.get("discovery_value"),
@@ -907,8 +908,14 @@ def compare(wallets: list, windows_wanted=("30d", "90d", "1y", "all")) -> dict:
             "unique_tokens": stats.get("unique_tokens"),
             "trust": trust.score(tstats).as_dict(),
             "status": (wallet_intel.registry.status_of(chain, addr) or {}).get("status"),
-            "windows": {win: performance(chain, addr, win)
-                        for win in windows_wanted},
+            # ONE READ, SLICED, not one read per window. `windows()`
+            # exists for exactly this and the wallet page already uses
+            # it: `performance()` per window is four reads each, so five
+            # wallets at four windows was eighty queries to fill a
+            # comparison table -- and five separate reads can straddle a
+            # write, so the columns could describe different moments.
+            "windows": {win: w_all[win] for win in windows_wanted
+                        if win in w_all},
         }
         reg = engine.one("SELECT worth_usd, worth_kind, discovery_value, "
                          "data_quality FROM wallets WHERE chain=? AND address=?",

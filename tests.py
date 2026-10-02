@@ -51191,6 +51191,281 @@ def test_a_one_time_backfill_runs_on_both_backends_and_only_once():
     check("and a second migrate repeats none of them",
           migrate.migrate().get("backfills"), 0)
 
+def test_the_command_centre_shows_real_numbers_and_asks_for_what_it_shows():
+    """Four findings from the audit of the home page, all of the same
+    shape: a number or a sentence that was not about the thing beside it.
+
+    1. "Interesting wallets" read `candidates.length`, and the route caps
+       that list at FIVE. So the tile on an operator's home screen could
+       never say more than 5, however many wallets the system had put
+       forward -- a page-size constant printed as a metric, which is the
+       third time this exact fault has shipped here.
+    2. The route built the whole `overview()` dict every thirty seconds:
+       a COUNT per field, including one over `trades`, for numbers the
+       page does not render. And it fetched the watch counts TWICE -- once
+       inside `overview`, once on the next line -- so the one figure it
+       does use was the one costing two reads.
+    3. The alerts widget's empty sentence ("a quiet market or a quiet
+       watchlist, not a failure") could never render: `Body` shows it only
+       for `state === "empty"`, which nothing set, so a quiet day got the
+       table's generic "Nothing recorded yet." instead.
+    4. The risk badge said "nothing flagged" on rows whose API response
+       listed flags, because the Command Centre never passed them and
+       `?? []` collapsed "not fetched" into "none found".
+    """
+    import inspect
+
+    from dashboard import api
+    from services import query_service as qs
+
+    # 2. WHAT IT ASKS FOR IS WHAT IT RENDERS.
+    src = inspect.getsource(api._command_centre)
+    check("the route names the fields it reads",
+          'fields=("alerts_total", "alerts_window")' in src, True)
+    check("and no longer takes the whole overview",
+          "query_service.overview(hours=hours)" in src, False)
+    # The watch counts are fetched once, by the line that uses them.
+    check("watches are read once", src.count("watch_service.counts()"), 1)
+
+    # AND A FIELD NOBODY NAMES IS NOT COUNTED. The expensive one by name.
+    from data import repo
+    _fresh_store()
+    lean = qs.overview(hours=24, fields=("alerts_total", "alerts_window"))
+    check("the counts asked for are present", lean.get("alerts_total"), 0)
+    check("a count nobody asked for is None, not 0", lean["trades"], None)
+    check("nor is the window of commands run", lean["commands_window"], None)
+    # None means "not asked", which is a different statement from zero --
+    # the rule this whole project is built on.
+    full = qs.overview(hours=24)
+    check("asking for nothing still gets everything", full["trades"], 0)
+    check("including the watch counts", "watches" in full, True)
+    check("and the per-type breakdown", "alerts_by_type" in full, True)
+
+    # 1. THE TILE READS A COUNT.
+    page = open("dashboard/web/src/pages/Overview.tsx", encoding="utf-8").read()
+    check("the tile reads the suggested count",
+          "value={<Metric value={d?.counts?.suggested} />}" in page, True)
+    check("and not the length of a capped list",
+          "value={<Metric value={d?.candidates?.length} />}" in page, False)
+    check("which the server supplies", "suggested" in
+          inspect.getsource(__import__("services.wallet_intel",
+                                       fromlist=["x"]).counts), True)
+    # IT IS NOT THE CAP. Seeded past five, so a regression to `.length`
+    # fails here rather than looking plausible.
+    from data import engine
+    from services import wallet_intel as wi
+    now = int(time.time())
+    for i in range(9):
+        w = "H%02d" % i + "h" * 40
+        repo.upsert_wallet("solana", w)
+        engine.execute(
+            "UPDATE wallets SET discovery_value=?, discovery_detail=?, "
+            "recommended=1, discovery_computed_at=? WHERE chain=? AND address=?",
+            (50.0 + i, engine.encode(
+                {"score": {}, "recommend": {"recommended": True}}),
+             now, "solana", w))
+    check("nine suggested wallets are counted as nine",
+          wi.counts().get("suggested"), 9)
+    check("while the list beside the tile is still five",
+          len(wi.candidates(limit=5, include_recommended_only=True)), 5)
+
+    # 3. THE EMPTY SENTENCE CAN RENDER.
+    check("the alerts read declares what empty means",
+          "isEmpty: (x) =>" in page, True)
+    check("and the sentence it was written for is still there",
+          "not a failure." in page, True)
+
+    # 4. THE RISK BADGE DOES NOT CLAIM WHAT IT WAS NOT GIVEN.
+    check("the home page passes the flags",
+          "<RiskCell level={r.risk_level} flags={r.risk_flags} />" in page,
+          True)
+    verd = open("dashboard/web/src/lib/verdicts.tsx", encoding="utf-8").read()
+    check("an absent list is told from an empty one",
+          "flags === undefined" in verd, True)
+    # The undefined branch comes BEFORE the fallback, so "nothing flagged"
+    # is only reached by a list that really was fetched and really was
+    # empty. `rindex`, because the comment above the code says the phrase
+    # too -- and a test that passes on a comment is not a test.
+    check("and only an empty one says nothing was flagged",
+          verd.index("flags === undefined") < verd.rindex('"nothing flagged"'),
+          True)
+    check("an unfetched list points at the row instead",
+          "open the row for what was flagged" in verd, True)
+
+    # AND THE PACKER IS TORN DOWN. A cleanup returned from a callback ref is
+    # ignored before React 19, so every re-render that replaced the grid
+    # left two observers and a timer on a detached node.
+    check("the teardown is held and called", "teardown.current?.()" in page,
+          True)
+    check("rather than returned from the ref",
+          "return packGrid(el);" in page, False)
+
+def test_activity_says_when_two_filters_cannot_both_be_satisfied():
+    """Found by audit. Two controls on Activity silently void a third.
+
+    Picking a Provider narrows the feed to provider errors, so Provider
+    plus Event "alert" left the wanted set EMPTY -- two valid-looking
+    chips over a list that could never have a row in it. And "problems
+    only" skips the alert, signal, watch and trade reads entirely, because
+    those tables record no failure of their own, so that pair is empty by
+    construction too.
+
+    Neither failed. Both rendered "Nothing recorded yet.", which is a claim
+    about the data and was really a statement about the filters -- the §18
+    distinction between a failed lookup and a finding, in the one place a
+    reader has no way to tell them apart.
+
+    And the Provider problems panel above the feed ignored every filter on
+    the page: a fixed global 24 hours, every provider, under a Time chip
+    saying 1H and a Provider chip naming one.
+    """
+    _fresh_store()
+    from services import query_service as qs
+
+    # 1. A DEAD COMBINATION IS NAMED.
+    got = qs.live_activity(kinds="alert", provider="helius")
+    check("it says the provider narrowed it", len(got.get("voided") or []), 1)
+    check("and that nothing is being read",
+          got.get("reading_kinds"), [])
+    check("while still reporting what was asked for",
+          got.get("asked_kinds"), ["alert"])
+
+    got = qs.live_activity(kinds="alert,provider_error", severity="problems")
+    check("problems-only names the kinds that cannot fail",
+          any("records no failure" in v or "record no failure" in v
+              for v in (got.get("voided") or [])), True)
+    check("but still reads the one that can",
+          "provider_error" in (got.get("reading_kinds") or []), True)
+
+    # 2. A WORKABLE COMBINATION SAYS NOTHING. A warning on a normal filter
+    # set would be worse than the silence it replaced.
+    for kw in ({}, {"kinds": "alert"}, {"provider": "helius",
+                                        "kinds": "provider_error"},
+               {"severity": "problems"}):
+        check(f"nothing is voided for {kw or 'no filters'}",
+              qs.live_activity(**kw).get("voided"), [])
+
+    # 3. THE PAGE DISABLES THEM RATHER THAN OFFERING THEM.
+    page = open("dashboard/web/src/pages/Activity.tsx", encoding="utf-8").read()
+    check("the Event options carry a reason when dead",
+          "kindWhy(k)" in page, True)
+    check("built from what the server says cannot fail",
+          "problem_free_kinds" in page, True)
+    check("and a pre-set URL still explains itself",
+          "These filters cannot both be satisfied" in page, True)
+
+    # 4. THE PROVIDER PANEL FOLLOWS THE PAGE.
+    from dashboard import api
+    import inspect
+    src = inspect.getsource(api.activity)
+    check("the digest uses the page's window",
+          "hours=digest_hours" in src, True)
+    check("and the page's provider", "source=provider or None" in src, True)
+    check("no longer a fixed day",
+          "_usage.failure_digest(hours=24)" in src, False)
+    check("cached per filter set", "key = (digest_hours, provider" in src,
+          True)
+    check("and the cache is bounded, because the key comes from a URL",
+          "len(_FAILURE_DIGEST) > 64" in src, True)
+
+    # The digest really does narrow.
+    from data import engine, usage
+    now = int(time.time())
+    for src_name in ("helius", "zerion"):
+        engine.execute(
+            "INSERT INTO api_usage (source, category, ok, rate_limited, "
+            "status, ts) VALUES (?,?,?,?,?,?)",
+            (src_name, "history", 0, 1, "429", now - 60))
+    all_rows = usage.failure_digest(hours=1)
+    one = usage.failure_digest(hours=1, source="helius")
+    check("both providers are in the unfiltered digest", len(all_rows), 2)
+    check("and only one when a provider is named", len(one), 1)
+    check("the right one", one[0]["source"], "helius")
+
+def test_the_alpha_feed_sorts_before_it_truncates():
+    """Found by audit. Every query behind the alpha feed ends
+    `ORDER BY observed_at DESC LIMIT ?`, so the LIMIT decides which rows
+    exist at all -- and the page offered "Biggest buy" and "Strongest" and
+    applied them IN THE BROWSER, to the eighty most recent rows the server
+    had already cut. So "the biggest buy" meant "the biggest of the newest
+    eighty", and the genuinely biggest buy of the week was listed only if
+    it also happened to be recent. A sort that reorders a truncated page is
+    a sort that answers a different question from the one its label asks.
+
+    The second half of the same audit: three of the six event kinds carry
+    no alert-time signal and two carry no wallet worth, so a floor on
+    either excludes them -- correctly, and invisibly. The Type filter kept
+    offering all six, so "signal 80+" plus Type "promotion" was two chips
+    over a list that could never have a row, rendering as a quiet week.
+    """
+    _fresh_store()
+    from types import SimpleNamespace as NS
+
+    from data import registry
+    from services import wallet_intel as wi
+
+    now = int(time.time())
+    # Twelve sightings. The BIGGEST buy is the OLDEST, which is the case the
+    # browser-side sort got wrong and the only one worth seeding.
+    for i in range(12):
+        registry.observe("solana", "A%02d" % i + "a" * 40, source="TEST",
+                         token="T" + "t" * 43, alert_type="whale_buy",
+                         signal_score=float(50 + i),
+                         buy_usd=float(500_000 - i * 10_000),
+                         observed_at=now - (12 - i) * 3600)
+
+    newest = wi.alpha(limit=3, since_ts=now - 86400 * 2)
+    check("the default is still newest first",
+          [r["wallet"][:3] for r in newest], ["A11", "A10", "A09"])
+
+    biggest = wi.alpha(limit=3, since_ts=now - 86400 * 2, order="buy")
+    check("asking for the biggest buy gets the biggest buy",
+          biggest[0]["buy_usd"], 500_000.0)
+    check("which the recency cut would have missed entirely",
+          biggest[0]["wallet"] in [r["wallet"] for r in newest], False)
+
+    strongest = wi.alpha(limit=3, since_ts=now - 86400 * 2, order="signal")
+    check("and the strongest signal is the strongest",
+          strongest[0]["signal_score"], 61.0)
+
+    # AN UNREAD VALUE SINKS, it is not a low one -- on SQLite a NULL sorts
+    # first under DESC unless it is asked not to, which would have put every
+    # unpriced sighting at the top of "Biggest buy".
+    registry.observe("solana", "Z" + "z" * 43, source="TEST",
+                     token="T" + "t" * 43, alert_type="whale_buy",
+                     signal_score=99.0, buy_usd=None, observed_at=now - 60)
+    top = wi.alpha(limit=20, since_ts=now - 86400 * 2, order="buy")
+    with_null = [r for r in top if r["wallet"].startswith("Z")]
+    check("a sighting with no buy figure is last, not first",
+          not with_null or top[0]["wallet"][0] != "Z", True)
+
+    # THE SORT REACHES SQL, not a slice afterwards.
+    import inspect
+    src = inspect.getsource(wi.alpha)
+    check("the order is in the query", "ORDER BY {obs_order}" in src, True)
+    page = open("dashboard/web/src/pages/Alpha.tsx", encoding="utf-8").read()
+    check("and the page sends it", 'p.set("order", sort)' in page, True)
+
+    # THE FLOORS NAME WHAT THEY RULE OUT.
+    check("a signal floor excludes the unscored kinds",
+          sorted(wi.alpha_excluded(min_signal=80)),
+          sorted(wi.NO_SIGNAL_KINDS))
+    check("a worth floor excludes the ones with no worth",
+          sorted(wi.alpha_excluded(min_worth=1e6)),
+          sorted(wi.NO_WORTH_KINDS))
+    check("and no floor excludes nothing", wi.alpha_excluded(), {})
+    for why in wi.alpha_excluded(min_signal=80).values():
+        check("each exclusion says why", "signal floor" in why, True)
+
+    # WHICH IS WHAT THE GUARDS ACTUALLY DO -- asserted against the behaviour,
+    # not just the table, so the two cannot drift.
+    for kind in wi.NO_SIGNAL_KINDS:
+        check(f"{kind} really is empty under a signal floor",
+              wi.alpha(limit=5, kind=kind, min_signal=80,
+                       since_ts=now - 86400 * 400), [])
+
+    check("the page disables them", "excluded[k]" in page, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -882,20 +882,6 @@
   "verifier": null
  },
  {
-  "title": "The dashboard keeps a second explorer table that has no Robinhood row and disagrees with the backend on three chains",
-  "file": "dashboard/web/src/lib/ui.tsx",
-  "line": 122,
-  "category": "dead-control",
-  "severity": "medium",
-  "evidence": "ui.tsx:122-148 hardcodes EXPLORERS for solana, ethereum, base and bnb \u2014 robinhood is absent, so `explorer(\"robinhood\", ...)` at ui.tsx:151-158 returns null. audit/chains.py is the backend's single source and has all five (chains.py:325-326 `tx_url=\"https://robinscan.io/tx/{}\"`, `address_url=\"https://robinscan.io/address/{}\"`); audit/render.py:3547 builds every card link from it. The two also disagree where both have a row: ethereum chains.py:211-212 etherscan.io vs ui.tsx eth.blockscout.com; base chains.py:237-238 basescan.org vs ui.tsx base.blockscout.com; solana address chains.py:196 gmgn.ai/sol/address vs ui.tsx solscan.io/account. styles.css:397 defines `.chip.chain-robinhood`, so the UI knows the chain exists.",
-  "failure": "Every `explorer()` call site guards on null (WalletDetail.tsx:217, TokenDetail.tsx:563/835/888, DeploymentDetail.tsx:83, AlertDetail.tsx:140, WalletActions.tsx:194, WalletIntel.tsx:190/833/1069, QuickView.tsx:75, AutonomousEvents.tsx:224, AutonomousInvestigation.tsx:199/289), so on a Robinhood wallet, token, tx or deployment the \"Explorer \u2197\" button and every tx link silently vanish with no explanation \u2014 while the Telegram card for the same address links to robinscan.io.",
-  "fix": "Serve the explorer URLs from audit/chains.py (they are already on /overview's and /health's `chains` block, which the SPA fetches) and have ui.tsx:151 read them, deleting the hardcoded map.",
-  "area": "crosscheck",
-  "verdict": "CONFIRMED",
-  "corrected": null,
-  "verifier": null
- },
- {
   "title": "The wallet quick view claims it cannot disagree with the wallet page, then renders the same fields in different words",
   "file": "dashboard/web/src/components/QuickView.tsx",
   "line": 224,

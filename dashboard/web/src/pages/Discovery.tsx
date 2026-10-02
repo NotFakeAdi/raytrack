@@ -27,15 +27,7 @@ import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
 import { Kpi, dur } from "../components/WalletIntel";
 import {
-  Badge,
-  Chain,
-  Copy,
-  Panel,
-  Table,
-  WalletLink,
-  num,
-  stamp,
-  usd,
+  Badge, Chain, Copy, DataState, Panel, Table, WalletLink, num, stamp, usd,
 } from "../lib/ui";
 
 interface ChainOpt {
@@ -921,7 +913,9 @@ export default function Discovery() {
               </div>
               <div className="kpi-strip">
                 <Kpi label="Avg entry MC · this token"
-                     value={records.summary.avg_entry_mcap != null ? usd(records.summary.avg_entry_mcap) : "not read"}
+                     value={records.summary.avg_entry_mcap != null
+                       ? usd(records.summary.avg_entry_mcap)
+                       : <DataState state="not_measured" />}
                      hint={`over ${records.summary.entries} of ${records.summary.wallets} wallets (the ledger's entry, else the scan's first buy)`} />
                 <Kpi label="Avg exit MC · this token"
                      value={records.summary.avg_exit_mcap != null ? usd(records.summary.avg_exit_mcap) : "no exits"}

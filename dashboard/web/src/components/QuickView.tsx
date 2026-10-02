@@ -23,7 +23,8 @@ import { intelPath, walletHref, type QuickIntel } from "../lib/walletintel";
 import { ExportMenu, StatusControl } from "./WalletActions";
 import { PinButton } from "./Workspace";
 import {
-  Badge, Chain, Copy, Field, WalletLink, ago, explorer, num, short, usd,
+  Badge, Chain, Copy, DataState, Field, WalletLink, ago, explorer, num,
+  short, usd,
 } from "../lib/ui";
 
 export type PeekKind = "token" | "wallet" | "alert" | "deployment" | "launchpad";
@@ -125,12 +126,13 @@ function TokenBody({ chain, token }: { chain: string; token: string }) {
         ? <>{usd(now.mcap)} <span className="muted small">
             {now.at ? `${ago(now.at)} ago` : ""}{now.freshness === "STALE" ? " · stale" : ""}
           </span></>
-        : "not measured"} />
-      <Field label="Liquidity" value={now?.liquidity != null ? usd(now.liquidity) : "not measured"} />
+        : <DataState state="not_measured" />} />
+      <Field label="Liquidity" value={now?.liquidity != null ? usd(now.liquidity)
+        : <DataState state="not_measured" />} />
       <Field label="MC at first alert" value={d.market?.at_first_alert?.mcap != null
         ? usd(d.market.at_first_alert.mcap) : "no alert recorded"} />
       <Field label="Holders" value={d.identity.holder_count != null
-        ? num(d.identity.holder_count) : "not read"} />
+        ? num(d.identity.holder_count) : <DataState state="not_measured" />} />
       <Field label="Wallet alerts" value={num(d.alert_count)} />
       <Field label="Watch" value={d.watch ? <Badge tone="ok">watching</Badge> : "not watched"} />
       {dep ? (
@@ -142,7 +144,8 @@ function TokenBody({ chain, token }: { chain: string; token: string }) {
           <Field label="Deployer" value={dep.deployer
             ? <WalletLink chain={chain} address={dep.deployer} />
             : words(dep.resolution, "not resolved")} />
-          <Field label="Signal" value={dep.score != null ? dep.score.toFixed(0) : "not scored"} />
+          <Field label="Signal" value={dep.score != null ? dep.score.toFixed(0)
+            : <DataState state="not_measured" />} />
           {/* `lib/verdicts`, the same renderer every list uses. A drawer
               that describes a row in different words from the row it was
               opened from is the drift §18 exists to stop. */}
@@ -231,14 +234,14 @@ function WalletBody({ chain, address }: { chain: string; address: string }) {
       <Field label="Tracked by the bot"
              value={p.tracked ? `yes · ${p.tracked.tier ?? "?"}-tier` : "no"} />
       <Field label="Portfolio (last read)" value={p.portfolio_usd != null
-        ? usd(p.portfolio_usd) : "not measured"} />
+        ? usd(p.portfolio_usd) : <DataState state="not_measured" />} />
       <Field label="Ledger value" value={f.value_usd != null ? usd(f.value_usd)
         : "no open position could be valued"} />
       <Field label="Realised PnL" value={f.realised_usd != null
         ? usd(f.realised_usd) : "no sell recorded"} />
       <Field label="Unrealised PnL" value={f.unrealised_usd != null
         ? `${usd(f.unrealised_usd)}${f.holding_verified ? "" : " (if still held)"}`
-        : "not measured"} />
+        : <DataState state="not_measured" />} />
       <Field label="30D PnL" value={<Horizon row={w.pnl_30d} />} />
       <Field label="60D PnL" value={<Horizon row={w.pnl_60d} />} />
       <Field label="Positions" value={`${num(f.open_positions)} open · ${num(f.trades)} trades`} />
@@ -354,7 +357,7 @@ function AlertBody({ id }: { id: string }) {
       <Field label="When" value={`${ago(a.triggered_at)} ago`} />
       <Field label="Signal" value={a.intel?.signal_score != null
         ? `${a.intel.signal_score.toFixed(0)}${a.intel.signal_band ? ` · ${a.intel.signal_band.toLowerCase()}` : ""}`
-        : "not scored"} />
+        : <DataState state="not_measured" />} />
       <Field label="MC at alert" value={a.trigger_mcap != null ? usd(a.trigger_mcap) : "not recorded"} />
       <Field label="Liquidity at alert" value={a.trigger_liquidity != null ? usd(a.trigger_liquidity) : "not recorded"} />
       <Field label="Peak sampled" value={a.peak_roi_pct != null ? `${a.peak_roi_pct.toFixed(0)}%` : "not measured yet"} />
@@ -413,9 +416,11 @@ function DeploymentBody({ chain, token }: { chain: string; token: string }) {
         : "not attributed"} />
       <Field label="Deployer" value={d.deployer
         ? <WalletLink chain={d.chain} address={d.deployer} /> : "not resolved"} />
-      <Field label="Deployer wealth" value={e.deployer_worth != null ? usd(e.deployer_worth) : "not measured"} />
+      <Field label="Deployer wealth" value={e.deployer_worth != null
+        ? usd(e.deployer_worth) : <DataState state="not_measured" />} />
       <Field label="FDV · liquidity" value={`${usd(e.fdv_usd)} · ${usd(e.liq_usd)}`} />
-      <Field label="Signal" value={d.score != null ? d.score.toFixed(0) : "not scored"} />
+      <Field label="Signal" value={d.score != null ? d.score.toFixed(0)
+        : <DataState state="not_measured" />} />
       <Field label="Tradeability" value={words(e.tradeability, "not checked")} />
       <Field label="Risk" value={words(e.risk_level, "not checked")} />
       <Field label="Actionability" value={words(e.actionability, "not decided")} />

@@ -52843,6 +52843,72 @@ def test_the_dashboard_links_to_the_explorers_the_bot_links_to():
     check("only ui.tsx holds explorer hosts, and only as a fallback",
           others, [])
 
+def test_no_page_invents_its_own_word_for_a_missing_number():
+    """The crosscheck findings, as a rule rather than as five instances.
+
+    `lib/ui.tsx` names the problem in its own comment: pages were each
+    choosing their own wording -- "none", "n/a", "not judged", "\u2014",
+    "0" -- so an operator could not learn what any of them meant, and two
+    pages describing one fact differently is how "dismissed" came to cover
+    four unrelated states.
+
+    The §18 vocabulary replaced those, and then five more crept back:
+    `charts.Meter` with "not judged", `verdicts` with "n/a here",
+    TopWallets with "none" and "not measured" chosen from a state the
+    server already names, and the QuickView drawers -- which carry a
+    comment promising they cannot disagree with the page they were opened
+    from -- with six of their own.
+
+    Asserted as a BAN LIST over every page, because the sixth one costs
+    the same confusion as the first.
+    """
+    import os
+    import re
+
+    # The spellings §18 exists to replace, as they appear in JSX: a bare
+    # string in a value position. `title=` and `note=` are prose and are
+    # allowed to use ordinary English.
+    BANNED = ("not measured", "not scored", "not read", "not judged",
+              "n/a here", "no data")
+
+    offenders = []
+    for root, _dirs, files in os.walk("dashboard/web/src"):
+        for f in sorted(files):
+            if not f.endswith(".tsx"):
+                continue
+            path = os.path.join(root, f).replace(os.sep, "/")
+            if path.endswith("lib/ui.tsx"):
+                continue          # where the vocabulary is DEFINED
+            for i, line in enumerate(
+                    open(path, encoding="utf-8").read().splitlines(), 1):
+                stripped = line.strip()
+                if stripped.startswith(("//", "*", "/*")):
+                    continue
+                for word in BANNED:
+                    # `: "word"` or `? "word"` -- a value, not a title or a
+                    # note, both of which are prose.
+                    if re.search(r'[:?]\s*"' + word + r'"', line) and not re.search(
+                            r'(title|note|hint|placeholder|why|aria-label)=', line):
+                        offenders.append(f"{path}:{i}  {stripped[:70]}")
+    check("no page renders its own word for a missing number",
+          offenders, [])
+
+    # AND THE TWO THAT WERE FIXED USE THE SHARED COMPONENT.
+    tw = open("dashboard/web/src/pages/TopWallets.tsx", encoding="utf-8").read()
+    check("TopWallets renders a state", "<DataState state=" in tw, True)
+    qv = open("dashboard/web/src/components/QuickView.tsx",
+              encoding="utf-8").read()
+    check("and so does the quick view",
+          qv.count('<DataState state="not_measured" />') >= 6, True)
+
+    # THE VOCABULARY ITSELF IS ONE TABLE, so a sixth state cannot be added
+    # by a page.
+    ui = open("dashboard/web/src/lib/ui.tsx", encoding="utf-8").read()
+    words = re.findall(r"^\s+(\w+): \"([A-Z][A-Z ]+)\",", ui, re.M)
+    check("every state has exactly one word",
+          len(words), len({k for k, _v in words}))
+    check("and there are the ten §18 names", len(words) >= 10, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

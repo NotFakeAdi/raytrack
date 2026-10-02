@@ -15,8 +15,7 @@ import { PinButton } from "../components/Workspace";
 import { STAGE_TONE, usePeek, type Stage } from "../components/QuickView";
 import { useVisit } from "../lib/workspace";
 import {
-  Badge, Body, Chain, Copy, Field, Freshly, Panel, Table, WalletLink, ago,
-  explorer, num, short, stamp, usd,
+  Badge, Body, Chain, Copy, DataState, Field, Freshly, Panel, Table, WalletLink, ago, explorer, num, short, stamp, usd,
 } from "../lib/ui";
 
 interface Detail {
@@ -144,16 +143,21 @@ export default function DeploymentDetail() {
                   <Field label="Detail" value={String(x.evidence.resolution_detail)} />
                 )}
                 <Field label="Role" value={w(x.deployer_role, "not classified")} />
-                <Field label="Wealth" value={x.worth != null ? usd(x.worth) : "not measured"} />
-                <Field label="Funding" value={x.funding_usd != null ? usd(x.funding_usd) : "not measured"} />
-                <Field label="Dormant before" value={x.dormancy_days != null ? `${num(x.dormancy_days)} days` : "not measured"} />
+                <Field label="Wealth" value={x.worth != null ? usd(x.worth)
+                  : <DataState state="not_measured" />} />
+                <Field label="Funding" value={x.funding_usd != null
+                  ? usd(x.funding_usd) : <DataState state="not_measured" />} />
+                <Field label="Dormant before" value={x.dormancy_days != null
+                  ? `${num(x.dormancy_days)} days`
+                  : <DataState state="not_measured" />} />
               </Panel>
             </div>
 
             <div className="grid two">
               <Panel title="Verdicts" note="Four separate answers. A high signal is not a safe token, and a tradeable one is not a guaranteed fill.">
                 <Field label="Signal" value={x.score != null
-                  ? `${x.score.toFixed(0)}${x.evidence.score_band ? ` · ${w(x.evidence.score_band)}` : ""}` : "not scored"} />
+                  ? `${x.score.toFixed(0)}${x.evidence.score_band ? ` · ${w(x.evidence.score_band)}` : ""}`
+                  : <DataState state="not_measured" />} />
                 <Field label="Trigger" value={w(x.trigger, "none matched")} />
                 {/* THE SHARED COMPONENTS, not prose. Every LIST in the
                     app renders these four as toned badges through
@@ -182,7 +186,8 @@ export default function DeploymentDetail() {
                 <Field label="Status" value={w(x.status, "raw")} />
                 <Field label="Attempts" value={num(x.attempts)} />
                 <Field label="Priority" value={x.priority != null
-                  ? `${x.priority.toFixed(0)} (now ${x.effective_priority?.toFixed(0) ?? "?"})` : "not scored"} />
+                  ? `${x.priority.toFixed(0)} (now ${x.effective_priority?.toFixed(0) ?? "?"})`
+                  : <DataState state="not_measured" />} />
                 <Field label="Age" value={x.age_seconds != null ? `${ago(Math.floor(Date.now() / 1000) - x.age_seconds)} old` : "—"} />
                 {x.evidence.last_error && <Field label="Last error" value={String(x.evidence.last_error)} />}
                 {x.evidence.excluded && (

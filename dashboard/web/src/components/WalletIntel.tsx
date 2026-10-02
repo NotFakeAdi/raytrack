@@ -15,8 +15,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import {
-  Badge, Copy, DataState, Panel, type State, Stat, Table, TokenLink,
-  WalletLink, ago, explorer, num, pct, short, stamp, usd,
+  Badge, Copy, DataState, Panel, STATE_WORD, Stat, Table, TokenLink, WalletLink, ago, explorer, num, pct, short, stamp, type State, usd,
 } from "../lib/ui";
 import { LineChart } from "../lib/charts";
 import {
@@ -49,8 +48,10 @@ export function Measured({ state, why }: { state: string; why?: string }) {
     : s === "partial" ? "warn"
     : s === "stale" ? "warn"
     : s === "insufficient" ? "warn" : "muted";
-  const word = s === "insufficient" ? "insufficient data"
-    : s === "not_measured" ? "not measured" : s;
+  // The shared table, not two cases of it. `STATE_WORD` is where §18's
+  // words live and this was re-spelling two of them by hand, which is how
+  // a sixth spelling gets added without anybody noticing.
+  const word = STATE_WORD[s as State] ?? s;
   return <Badge tone={tone} title={why}>{word}</Badge>;
 }
 
@@ -865,7 +866,9 @@ export function FreshieEvidence({ chain, f }: { chain: string; f: Intel["freshie
         rows={[
           ["First observed by RayTrack", g.first_observed ? stamp(g.first_observed) : "—", "the first sighting"],
           ["First transaction", g.first_transaction ? stamp(g.first_transaction) : "—",
-           g.first_transaction_basis ?? "not read"],
+           // A basis nobody recorded is UNKNOWN, not "not read" -- the
+           // page has no idea whether anybody tried.
+           g.first_transaction_basis ?? STATE_WORD.unknown],
           ["First funding", g.first_funding?.ts ? stamp(g.first_funding.ts) : "—",
            g.first_funding ? (
              <span>

@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.317",
+        "headline": "Fourteen places had their own word for a missing number",
+        "fixed": [
+            "<b>Pages were each choosing their own wording for an absent "
+            "value again</b> — “none”, “not "
+            "read”, “not scored”, “not "
+            "judged” — so one surface said one thing and the "
+            "next said another about the same blank. They all use the "
+            "shared vocabulary now, and a test bans the old spellings "
+            "across every page so the next one fails before it ships.",
+            "<b>The quick-view drawers carried six of them</b>, on the "
+            "one component whose own note promises it cannot disagree "
+            "with the page it was opened from.",
+        ],
+    },
+    {
         "version": "2026.09.25.316",
         "headline": "The dashboard linked to different explorers from the bot",
         "fixed": [

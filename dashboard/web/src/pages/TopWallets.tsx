@@ -14,7 +14,7 @@ import { ExportMenu, WalletRowActions } from "../components/WalletActions";
 import { filterParams } from "../lib/intel";
 import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Chain, Freshly, Panel, Stat, Tabs, WalletLink, ago, num, pct, usd } from "../lib/ui";
+import { Badge, Body, Chain, DataState, Freshly, Metric, Panel, Stat, Tabs, WalletLink, ago, num, pct, type State, usd } from "../lib/ui";
 import { useUrlFilters, useUrlNumber } from "../lib/urlstate";
 
 const PAGE = 50;
@@ -72,13 +72,13 @@ const empty = {
 
 /** A money cell that says WHY it is blank instead of printing a dash. */
 function Money({ v, state }: { v: number | null; state?: string | null }) {
+  // THE §18 WORDS, not two more of this page's own. "none" and "not
+  // measured" were being chosen here from a state the server already
+  // names, and `lib/ui.tsx` lists both spellings among the ones the
+  // vocabulary replaced -- so one page said "none" where the next said
+  // NOT MEASURED about the same null.
   if (v == null)
-    return (
-      <span className="muted" title={state === "not_measured"
-        ? "Nothing to measure in this period" : "Not measured"}>
-        {state === "not_measured" ? "none" : "not measured"}
-      </span>
-    );
+    return <DataState state={(state as State) ?? "not_measured"} />;
   return (
     <span className={v >= 0 ? "ok" : "bad"}>
       {usd(v)}
@@ -181,7 +181,8 @@ export default function TopWallets() {
           <Stat label="In profit" value={num(live.data.summary.in_profit)} tone="ok" />
           <Stat label="In loss" value={num(live.data.summary.in_loss)} tone="bad" />
           <Stat label="Combined P&L"
-                value={live.data.summary.total_pnl_usd != null ? usd(live.data.summary.total_pnl_usd) : "not measured"}
+                value={<Metric value={live.data.summary.total_pnl_usd}
+                               missing="not_measured" format={(v) => usd(v)} />}
                 hint="realised plus unrealised, over every listed wallet with a measured P&L" />
           <Stat label="Capital deployed"
                 value={live.data.summary.capital_usd != null ? usd(live.data.summary.capital_usd) : "no priced buys"}

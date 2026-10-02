@@ -240,7 +240,8 @@ export default function AlertDetail() {
                 />
                 <div style={{ marginTop: 10 }}>
                   <Field label="First entry"
-                         value={i?.first_entry == null ? "not read"
+                         value={i?.first_entry == null
+                           ? <DataState state="not_measured" />
                            : i.first_entry ? "yes" : "no — a top-up"} />
                   <Field label="Wallet worth"
                          value={`${usd(i?.wallet_worth_usd ?? null)}${

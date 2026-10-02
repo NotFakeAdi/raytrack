@@ -16,6 +16,49 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.302",
+        "headline": "Four pages were reading tables nothing writes",
+        "fixed": [
+            "<b>Your own page said you had run zero scans.</b> Every "
+            "surface that counted scans — your user page, the stats "
+            "panel, the Live Activity feed — read a table that has "
+            "had no writer since September. The scan ledger was "
+            "right beside it the whole time. The dead table and its "
+            "dead writer are gone, so nothing can read them again.",
+            "<b>Pattern Candidates could not reach its own last "
+            "page.</b> It fetched 50 rows for each of three statuses "
+            "and sliced the merged list, so anything past row 150 was "
+            "a blank table under a pager that said there were "
+            "hundreds — and before that, the order was wrong.",
+            "<b>Discord offered three commands that did nothing.</b> "
+            "/audit, /tier and /id were accepted, autocompleted, and "
+            "silently ignored; /add’s dropdown offered two tier "
+            "values the bot refuses. A test now checks every Discord "
+            "command against the router.",
+            "<b>/scan was the last thing still asking one price "
+            "index.</b> A DexScreener refusal meant a scan card with "
+            "no market section at all, while two other indexes could "
+            "have answered.",
+        ],
+        "added": [
+            "<b>Eleven commands Discord was missing.</b> "
+            "<code>/price</code>, <code>/holders</code>, "
+            "<code>/bundle</code>, <code>/cluster</code>, "
+            "<code>/walletalpha</code>, <code>/trackedwallets</code>, "
+            "<code>/dailyreport</code>, <code>/dexradar</code>, and "
+            "<code>/flag</code> · <code>/unflag</code> · "
+            "<code>/flaglist</code> — a Discord room could read "
+            "labels it had no way to set.",
+        ],
+        "changed": [
+            "<b>Six radar reads now use their indexes.</b> They asked "
+            "by token alone while every index on those tables leads "
+            "with the chain, so each one scanned a whole table — "
+            "including the largest the bot has — to answer a "
+            "question about two hundred tokens.",
+        ],
+    },
+    {
         "version": "2026.09.25.301",
         "headline": "A condition the feed cannot answer no longer mutes the radar",
         "fixed": [

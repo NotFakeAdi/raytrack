@@ -1104,6 +1104,34 @@ def socials_coverage(rows: list[dict]) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# WHY THESE READS NAME `chain` EVEN WHEN THEY DO NOT NEED TO FILTER ON IT
+#
+# Every index on `trades`, and the primary key of `positions`, and the
+# unique key of `tokens`, all LEAD WITH `chain`. Neither SQLite nor
+# Postgres can use an index whose leading column the WHERE never
+# mentions, so `WHERE token IN (...)` scans the entire table -- on this
+# volume the most expensive reads the radar made, each one to answer a
+# question about at most a couple of hundred tokens.
+#
+# `_pairs` and `_triples` build the OR-of-tuples that lets each branch
+# seek. Chunked, because a sweep can carry 200 rows and 600 bound
+# parameters is over SQLite's default ceiling of 999 before anything
+# else shares the statement.
+_SQL_CHUNK = 100
+
+
+def _chunks(items: list, size: int = _SQL_CHUNK):
+    for i in range(0, len(items), size):
+        yield items[i:i + size]
+
+
+def _pairs(cols: tuple[str, str], rows: list) -> tuple[str, tuple]:
+    """`(a=? AND b=?) OR (...)` for a list of two-tuples."""
+    clause = " OR ".join(f"({cols[0]}=? AND {cols[1]}=?)" for _ in rows)
+    return clause, tuple(x for r in rows for x in r)
+
+
 def _activity(rows: list[dict]) -> dict:
     """Trading activity per token, for the whole batch, from OUR trades.
 
@@ -1120,11 +1148,23 @@ def _activity(rows: list[dict]) -> dict:
     many wallets WE follow bought this. It is the strongest thing the
     product can say about a token, so it is a bound and not a footnote.
     """
-    toks = [r.get("token") for r in rows if r.get("token")]
+    # (chain, token) PAIRS, not a bare token list. `ix_trades_token` is
+    # (chain, token, ts) and an index whose leading column the WHERE does
+    # not name cannot be used -- so this aggregated the whole `trades`
+    # table on every radar tick. See `_pairs` below for the shape.
+    toks = [(r.get("chain"), r.get("token")) for r in rows
+            if r.get("chain") and r.get("token")]
     if not toks:
         return {}
-    marks = ",".join("?" for _ in toks)
     live = ",".join("?" for _ in U.LIVE_STATES)
+    out = {}
+    for batch in _chunks(toks):
+        out.update(_flow_batch(batch, live))
+    return out
+
+
+def _flow_batch(batch: list, live: str) -> dict:
+    tok_sql, tok_args = _pairs(("t.chain", "t.token"), batch)
     got = engine.query(
         f"SELECT t.chain AS chain, t.token AS token, "
         f"COUNT(*) AS tx, "
@@ -1137,8 +1177,8 @@ def _activity(rows: list[dict]) -> dict:
         f"FROM trades t LEFT JOIN wallet_universe w "
         f"ON w.chain=t.chain AND w.address=t.wallet "
         f"AND w.status IN ({live}) "
-        f"WHERE t.token IN ({marks}) GROUP BY t.chain, t.token",
-        (*U.LIVE_STATES, *toks)) or []
+        f"WHERE ({tok_sql}) GROUP BY t.chain, t.token",
+        (*U.LIVE_STATES, *tok_args)) or []
     out = {}
     for g in got:
         buys = int(g["buys"] or 0)
@@ -1170,17 +1210,24 @@ def _dev_holding(rows: list[dict]) -> dict:
             if r.get("chain") and r.get("token") and r.get("deployer")]
     if not devs:
         return {}
-    marks = ",".join("?" for _ in devs)
-    held = {(x["chain"], x["wallet"], x["token"]): float(x["qty"] or 0)
-            for x in (engine.query(
+    held: dict = {}
+    supply: dict = {}
+    for batch in _chunks(devs):
+        # The position is the DEPLOYER's, so all three key columns are
+        # known and `positions`' primary key can be seeked directly.
+        clause = " OR ".join("(chain=? AND wallet=? AND token=?)"
+                             for _ in batch)
+        for x in engine.query(
                 f"SELECT chain, wallet, token, qty FROM positions "
-                f"WHERE token IN ({marks})",
-                tuple(t for _, t, _ in devs)) or [])}
-    supply = {(x["chain"], x["address"]): x["supply"]
-              for x in (engine.query(
-                  f"SELECT chain, address, supply FROM tokens "
-                  f"WHERE supply IS NOT NULL AND address IN ({marks})",
-                  tuple(t for _, t, _ in devs)) or [])}
+                f"WHERE {clause}",
+                tuple(v for c, t, d in batch for v in (c, d, t))) or []:
+            held[(x["chain"], x["wallet"], x["token"])] = float(x["qty"] or 0)
+        clause, args = _pairs(("chain", "address"),
+                              [(c, t) for c, t, _ in batch])
+        for x in engine.query(
+                f"SELECT chain, address, supply FROM tokens "
+                f"WHERE supply IS NOT NULL AND ({clause})", args) or []:
+            supply[(x["chain"], x["address"])] = x["supply"]
     out = {}
     for c, t, d in devs:
         qty = held.get((c, d, t))
@@ -1213,14 +1260,19 @@ def _holder_counts(rows: list[dict]) -> dict:
              if r.get("chain") and r.get("token")]
     if not pairs:
         return {}
-    marks = ",".join("?" for _ in pairs)
-    got = engine.query(
-        f"SELECT chain, address, holder_count FROM tokens "
-        f"WHERE holder_count IS NOT NULL AND address IN ({marks})",
-        tuple(t for _, t in pairs)) or []
-    want = set(pairs)
-    return {(g["chain"], g["address"]): g["holder_count"] for g in got
-            if (g["chain"], g["address"]) in want}
+    # (chain, address), because that is the unique key. `address IN (...)`
+    # alone could not use it and scanned `tokens`, then the caller threw
+    # away the wrong-chain rows in Python -- so the read cost the whole
+    # table AND the matching had to be done twice.
+    out = {}
+    for batch in _chunks(pairs):
+        clause, args = _pairs(("chain", "address"), batch)
+        for g in engine.query(
+                f"SELECT chain, address, holder_count FROM tokens "
+                f"WHERE holder_count IS NOT NULL AND ({clause})",
+                args) or []:
+            out[(g["chain"], g["address"])] = g["holder_count"]
+    return out
 
 
 def _dev_sold(rows: list[dict]) -> dict:
@@ -1243,21 +1295,39 @@ def _dev_sold(rows: list[dict]) -> dict:
             if r.get("chain") and r.get("token") and r.get("deployer")]
     if not devs:
         return {}
-    marks = ",".join("?" for _ in devs)
     # BOTH QUESTIONS IN ONE READ: has this deployer traded the token at
     # all, and was any of it a sell. Asking only the second turns "we have
     # never seen this wallet trade" into "it has not sold" -- which is the
     # answer a preset called "dev still in" would act on, about a deployer
     # nobody has any record of. Caught by its own test, which is the only
     # reason this is not still returning False.
-    seen = engine.query(
-        f"SELECT chain, wallet, token, "
-        f"MAX(CASE WHEN side='sell' THEN 1 ELSE 0 END) AS sold "
-        f"FROM trades WHERE token IN ({marks}) "
-        f"GROUP BY chain, wallet, token",
-        tuple(t for _, t, _ in devs)) or []
-    known = {(x["chain"], x["wallet"], x["token"]): bool(x["sold"])
-             for x in seen}
+    #
+    # ASKED BY (chain, wallet, token), not `token IN (...)`.
+    #
+    # Every index on `trades` leads with `chain` -- `ix_trades_token` is
+    # (chain, token, ts) and `ix_trades_wallet_token` is (chain, wallet,
+    # token, ts) -- and neither backend can use an index whose leading
+    # column the WHERE does not mention. So the old shape scanned the
+    # whole `trades` table on every radar tick, which on this volume is
+    # the single most expensive read the radar made, to answer a question
+    # about at most two hundred wallets. Naming all three columns lets
+    # each OR branch seek `ix_trades_wallet_token` directly.
+    #
+    # Chunked because a preset sweep can carry 200 rows and that is 600
+    # bound parameters -- over SQLite's default ceiling of 999 once two
+    # sweeps share a statement cache, and a limit worth never meeting.
+    known: dict = {}
+    for i in range(0, len(devs), 100):
+        batch = devs[i:i + 100]
+        clause = " OR ".join("(chain=? AND wallet=? AND token=?)"
+                             for _ in batch)
+        args = tuple(x for c, t, d in batch for x in (c, d, t))
+        for x in engine.query(
+                f"SELECT chain, wallet, token, "
+                f"MAX(CASE WHEN side='sell' THEN 1 ELSE 0 END) AS sold "
+                f"FROM trades WHERE {clause} "
+                f"GROUP BY chain, wallet, token", args) or []:
+            known[(x["chain"], x["wallet"], x["token"])] = bool(x["sold"])
     out = {}
     for c, t, d in devs:
         if (c, d, t) in known:
@@ -1354,27 +1424,37 @@ def evaluate_candidates(limit: int = 200, now: int | None = None) -> dict:
     if not rows:
         return out
     out["looked"] = len(rows)
-    tokens = [r["token"] for r in rows]
-    marks = ",".join("?" for _ in tokens)
+    # (chain, token) PAIRS. `ix_trades_token` and `ix_deploy_token` both
+    # lead with `chain`, so a bare `token IN (...)` scanned both tables on
+    # every escalation pass.
+    pairs = [(r["chain"], r["token"]) for r in rows if r.get("chain")]
+    if not pairs:
+        return out
 
     # 1. A WALLET WE TRACK BOUGHT IT. The strongest thing this product can
     #    say about a token, and the whole reason the wallet-first engine
     #    exists -- so it outranks every market signal below.
     live = ",".join("?" for _ in U.LIVE_STATES)
-    bought = engine.query(
-        f"SELECT t.chain AS chain, t.token AS token, COUNT(DISTINCT t.wallet) "
-        f"AS n FROM trades t JOIN wallet_universe w "
-        f"ON w.chain=t.chain AND w.address=t.wallet "
-        f"WHERE t.side='buy' AND t.token IN ({marks}) "
-        f"AND w.status IN ({live}) GROUP BY t.chain, t.token",
-        (*tokens, *U.LIVE_STATES)) or []
-    by_wallet = {(b["chain"], b["token"]): int(b["n"] or 0) for b in bought}
+    by_wallet: dict = {}
+    now_liq: dict = {}
+    for batch in _chunks(pairs):
+        tok_sql, tok_args = _pairs(("t.chain", "t.token"), batch)
+        for b in engine.query(
+                f"SELECT t.chain AS chain, t.token AS token, "
+                f"COUNT(DISTINCT t.wallet) "
+                f"AS n FROM trades t JOIN wallet_universe w "
+                f"ON w.chain=t.chain AND w.address=t.wallet "
+                f"WHERE t.side='buy' AND ({tok_sql}) "
+                f"AND w.status IN ({live}) GROUP BY t.chain, t.token",
+                (*tok_args, *U.LIVE_STATES)) or []:
+            by_wallet[(b["chain"], b["token"])] = int(b["n"] or 0)
 
-    # 2. THE MARKET MOVED, from the feed we already re-read every pass.
-    fresh = engine.query(
-        f"SELECT chain, token, liq_usd, fdv_usd FROM deployments "
-        f"WHERE token IN ({marks})", tuple(tokens)) or []
-    now_liq = {(f["chain"], f["token"]): f for f in fresh}
+        # 2. THE MARKET MOVED, from the feed we already re-read every pass.
+        clause, args = _pairs(("chain", "token"), batch)
+        for f in engine.query(
+                f"SELECT chain, token, liq_usd, fdv_usd FROM deployments "
+                f"WHERE {clause}", args) or []:
+            now_liq[(f["chain"], f["token"])] = f
 
     for r in rows:
         key = (r["chain"], r["token"])

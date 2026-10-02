@@ -28,7 +28,7 @@ from .funding import deployer_hops
 from .gmgn import configured as gmgn_configured
 from .gmgn import wallet_records
 from .helius import Helius
-from .market import get_creation, get_market
+from .market import get_creation, market_for
 from .prices import entry_prices
 from .rating import closed_trades, rate_holder
 from .solana import SolanaAdapter
@@ -79,7 +79,16 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
         launch, page, market = await asyncio.gather(
             sol.get_launch(mint),
             sol.get_holders(mint, top_n=int(params["topN"])),
-            get_market(web, mint),
+            # `market_for`, NOT `get_market`. `get_market` is
+            # DexScreener alone; `market_for` is the full chain --
+            # DexScreener, then Jupiter for Solana, then
+            # GeckoTerminal. `market-data.md` says anything
+            # user-visible uses the full chain, and /scan is about as
+            # user-visible as this bot gets: a DexScreener blip meant
+            # a scan card with no market at all, while two other
+            # indexes could have answered. `scan_evm` has used the
+            # full chain all along.
+            market_for(web, mint),
             return_exceptions=True)
         if isinstance(page, BaseException) or not getattr(page, "holders", None):
             raise ValueError("No holders found. Check the mint address.")
@@ -94,7 +103,7 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
 
         circulating = max(1, token["supply"] - page.excluded_amount)
 
-        # Creation needs market for its fallback, so it runs after get_market.
+        # Creation needs market for its fallback, so it runs after market_for.
         progress(stage="Resolving the mint date")
         token.update(await get_creation(web, mint, market))
 

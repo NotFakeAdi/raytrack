@@ -97,7 +97,10 @@ CONTRACTS: dict = {
                "primary": ["main table, main .empty"]},
     "wallets": {"purpose": "every wallet in the record",
                 "primary": ["main table, main .empty"]},
-    "scans": {"purpose": "every /scan that has been run, and by whom",
+    # The page, not the dead table behind the old name: Scan History
+    # reads `discovery_runs`, which is the only ledger with a writer.
+    "scans": {"purpose": "every scan that has been run, and by whom "
+                         "(the discovery_runs ledger)",
               "primary": ["main table, main .empty"]},
     "deployments": {"purpose": "the five-stage deployment pipeline",
                     "primary": ["main table, main .panel, main .empty"]},

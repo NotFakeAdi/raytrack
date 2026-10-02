@@ -21,6 +21,7 @@ from discord import app_commands
 import access
 import commands as router
 import config
+import flags
 import helpmenu
 import store
 
@@ -42,6 +43,13 @@ _PREFIXED = re.compile(r"^" + re.escape(PREFIX) + r"([A-Za-z])")
 
 TIER_CHOICES = [app_commands.Choice(name="A-tier", value="A"),
                 app_commands.Choice(name="B-tier", value="B")]
+
+# Built from the kinds themselves rather than written out, for the same
+# reason `commands._flag_usage` is: a hand-written dropdown describes a
+# different set from the one the router accepts within a release. Discord
+# allows 25 choices and there are sixteen, so the whole set fits.
+FLAG_CHOICES = [app_commands.Choice(name=f"{k} - {v['help']}"[:100], value=k)
+                for k, v in list(flags.KINDS.items())[:25]]
 
 
 class Phooka(discord.Client):
@@ -250,14 +258,32 @@ def register(tree: app_commands.CommandTree) -> None:
     async def _scan(i: discord.Interaction, mint: str):
         await _run(i, f"/scan {mint.strip()}")
 
+    @tree.command(name="price", description="price, liquidity and holders")
+    @app_commands.describe(mint="the token's mint address")
+    async def _price(i: discord.Interaction, mint: str):
+        await _run(i, f"/price {mint.strip()}")
+
+    @tree.command(name="holders", description="holder count and trend")
+    @app_commands.describe(mint="the token's mint address",
+                           window="how far back - 14h, 3d. Default 24h.")
+    async def _holders(i: discord.Interaction, mint: str, window: str | None = None):
+        await _run(i, f"/holders {mint.strip()}"
+                   + (f" {window.strip()}" if window else ""))
+
+    @tree.command(name="bundle", description="bundle-like groups from the last scan")
+    @app_commands.describe(mint="the token's mint address")
+    async def _bundle(i: discord.Interaction, mint: str):
+        await _run(i, f"/bundle {mint.strip()}")
+
+    @tree.command(name="cluster", description="funding clusters from the last scan")
+    @app_commands.describe(mint="the token's mint address")
+    async def _cluster(i: discord.Interaction, mint: str):
+        await _run(i, f"/cluster {mint.strip()}")
+
     @tree.command(name="walletcheck", description="everything about one wallet")
     @app_commands.describe(address="the wallet address")
     async def _walletcheck(i: discord.Interaction, address: str):
         await _run(i, f"/walletcheck {address.strip()}")
-
-    @tree.command(name="audit", description="what a scan measures, and how to read one")
-    async def _audit(i: discord.Interaction):
-        await _run(i, "/audit")
 
     @tree.command(name="watch",
                   description="watch a token for whale, dormant and fresh buys")
@@ -274,6 +300,25 @@ def register(tree: app_commands.CommandTree) -> None:
     @tree.command(name="watchlist", description="tokens on watch here, and how long each has left")
     async def _watchlist(i: discord.Interaction):
         await _run(i, "/watchlist")
+
+    @tree.command(name="walletalpha",
+                  description="tracked wallets, live tokens and candidates")
+    async def _walletalpha(i: discord.Interaction):
+        await _run(i, "/walletalpha")
+
+    @tree.command(name="trackedwallets",
+                  description="your own tracked wallets: tracking, alerts")
+    async def _trackedwallets(i: discord.Interaction):
+        await _run(i, "/trackedwallets")
+
+    @tree.command(name="dailyreport",
+                  description="the last 24h across the tokens this room tracks")
+    async def _dailyreport(i: discord.Interaction):
+        await _run(i, "/dailyreport")
+
+    @tree.command(name="dexradar", description="new launches that match your filters")
+    async def _dexradar(i: discord.Interaction):
+        await _run(i, "/dexradar")
 
     @tree.command(name="status", description="what's tracked, and the last 24 hours")
     async def _status(i: discord.Interaction):
@@ -309,23 +354,37 @@ def register(tree: app_commands.CommandTree) -> None:
     async def _settings(i: discord.Interaction):
         await _run(i, "/settings")
 
-    @tree.command(name="add", description="track a wallet (admins)")
-    @app_commands.describe(address="the wallet address", tier="A alerts alone, B only in a cluster")
-    @app_commands.choices(tier=TIER_CHOICES)
-    async def _add(i: discord.Interaction, address: str,
-                   tier: app_commands.Choice[str] | None = None):
-        await _run(i, f"/add {address.strip()}" + (f" {tier.value}" if tier else ""))
+    @tree.command(name="add", description="save a named wallet to your own list")
+    @app_commands.describe(address="the wallet address",
+                           name="what to call it, e.g. UncleWhale")
+    async def _add(i: discord.Interaction, address: str, name: str | None = None):
+        # A NAME, not a tier. This offered an A/B dropdown and the router
+        # refused both values -- tiers stopped being set by /add when the
+        # shared registry became a personal list, and a name is not a rating.
+        await _run(i, f"/add {address.strip()}" + (f" {name.strip()}" if name else ""))
 
     @tree.command(name="remove", description="stop tracking a wallet (admins)")
     @app_commands.describe(address="the wallet address")
     async def _remove(i: discord.Interaction, address: str):
         await _run(i, f"/remove {address.strip()}")
 
-    @tree.command(name="tier", description="change a tracked wallet's tier (admins)")
-    @app_commands.describe(address="the wallet address", tier="A or B")
-    @app_commands.choices(tier=TIER_CHOICES)
-    async def _tier(i: discord.Interaction, address: str, tier: app_commands.Choice[str]):
-        await _run(i, f"/tier {address.strip()} {tier.value}")
+    @tree.command(name="flag", description="label a wallet")
+    @app_commands.describe(address="the wallet address", what="what it is",
+                           note="an optional note")
+    @app_commands.choices(what=FLAG_CHOICES)
+    async def _flag(i: discord.Interaction, address: str,
+                    what: app_commands.Choice[str], note: str | None = None):
+        await _run(i, f"/flag {address.strip()} {what.value}"
+                   + (f" {note.strip()}" if note else ""))
+
+    @tree.command(name="unflag", description="remove a label")
+    @app_commands.describe(address="the wallet address")
+    async def _unflag(i: discord.Interaction, address: str):
+        await _run(i, f"/unflag {address.strip()}")
+
+    @tree.command(name="flaglist", description="every flagged wallet")
+    async def _flaglist(i: discord.Interaction):
+        await _run(i, "/flaglist")
 
     @tree.command(name="set", description="tune an alert threshold (admins)")
     @app_commands.describe(key="which threshold", value="the new value")
@@ -342,10 +401,6 @@ def register(tree: app_commands.CommandTree) -> None:
     @app_commands.describe(code="the code you were given")
     async def _redeem(i: discord.Interaction, code: str):
         await _run(i, f"/redeem {code.strip()}")
-
-    @tree.command(name="id", description="show this channel's id and yours")
-    async def _id(i: discord.Interaction):
-        await _run(i, "/id")
 
     @tree.command(name="newcode", description="mint an unlock code (owner)")
     @app_commands.describe(note="what this code is for")

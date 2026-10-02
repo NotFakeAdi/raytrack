@@ -94,9 +94,25 @@ def versions(pattern_key: str, limit: int = 50) -> list:
         "LIMIT ?", (str(pattern_key or ""), max(1, int(limit)))) or []]
 
 
+def _status_sql(status, statuses) -> tuple[str, list]:
+    """One WHERE fragment for a single status or a set of them.
+
+    `page` and `count` MUST build this the same way or the pager lies -- the
+    bug this exists to prevent was a count over three statuses beside a list
+    that could only ever hold `limit` rows per status, so every page past
+    the third was empty under a total that said there were hundreds.
+    """
+    picked = [x for x in (list(statuses) if statuses else []) if x]
+    if picked:
+        return "status IN (" + ",".join("?" for _ in picked) + ")", picked
+    if status:
+        return "status=?", [status]
+    return "", []
+
+
 @safe([])
 def page(*, status=None, family=None, chain=None, entity_type=None,
-         quality=None, limit: int = 50, offset: int = 0,
+         quality=None, statuses=None, limit: int = 50, offset: int = 0,
          order: str = "lift") -> list:
     """Current versions only, filtered. Never a mix of versions.
 
@@ -105,7 +121,11 @@ def page(*, status=None, family=None, chain=None, entity_type=None,
     under DESC unless it is asked not to.
     """
     where, args = ["valid_to IS NULL"], []
-    for col, val in (("status", status), ("family", family), ("chain", chain),
+    st_sql, st_args = _status_sql(status, statuses)
+    if st_sql:
+        where.append(st_sql)
+        args.extend(st_args)
+    for col, val in (("family", family), ("chain", chain),
                      ("entity_type", entity_type), ("quality", quality)):
         if val:
             where.append(f"{col}=?")
@@ -123,7 +143,7 @@ def page(*, status=None, family=None, chain=None, entity_type=None,
 
 @safe(0)
 def count(*, status=None, family=None, chain=None, entity_type=None,
-          quality=None) -> int:
+          quality=None, statuses=None) -> int:
     """The same filters as `page`, or the pager lies.
 
     `quality` was missing here while `page` accepted it, so a page filtered to
@@ -132,7 +152,11 @@ def count(*, status=None, family=None, chain=None, entity_type=None,
     is the same rule the autonomous router already follows.
     """
     where, args = ["valid_to IS NULL"], []
-    for col, val in (("status", status), ("family", family), ("chain", chain),
+    st_sql, st_args = _status_sql(status, statuses)
+    if st_sql:
+        where.append(st_sql)
+        args.extend(st_args)
+    for col, val in (("family", family), ("chain", chain),
                      ("entity_type", entity_type), ("quality", quality)):
         if val:
             where.append(f"{col}=?")

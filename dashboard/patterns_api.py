@@ -232,14 +232,23 @@ def candidates(limit: int = Query(50, ge=1, le=200),
     most likely to be misread as a finding, and it gets a page that says so.
     """
     _auth(authorization)
-    rows = []
-    for state in (pc.DISCOVERED, pc.CANDIDATE, pc.VALIDATING):
-        rows.extend(ledger.page(status=state, limit=limit, order="sample")
-                    or [])
-    rows.sort(key=lambda r: (r.get("sample") or 0), reverse=True)
-    total = sum(ledger.count(status=s) for s in
-                (pc.DISCOVERED, pc.CANDIDATE, pc.VALIDATING))
-    return _page([_shape(r) for r in rows[offset:offset + limit]], total,
+    # ONE QUERY OVER THE THREE STATUSES, paged in SQL.
+    #
+    # This ran `page` once per status at `limit` rows each, merged them,
+    # sorted in Python and sliced `[offset:offset + limit]`. Two faults
+    # from one shortcut: past offset 150 the slice was empty while the
+    # pager said there were hundreds (three states x 50 rows is all that
+    # was ever fetched), and before that the ordering was wrong -- the
+    # merged pool held each status's own top rows, not the global ones,
+    # so page 2 could show a pattern that belonged on page 1.
+    #
+    # `statuses=` puts the set in the WHERE, so the ORDER BY and the
+    # OFFSET apply to the whole set and `count` shares the same filter.
+    states = (pc.DISCOVERED, pc.CANDIDATE, pc.VALIDATING)
+    rows = ledger.page(statuses=states, limit=limit, offset=offset,
+                       order="sample") or []
+    total = ledger.count(statuses=states)
+    return _page([_shape(r) for r in rows], total,
                  limit, offset,
                  "found, not yet proven: none of these may influence anything "
                  "until it has held up on observations it was not discovered "

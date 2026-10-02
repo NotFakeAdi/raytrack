@@ -974,17 +974,11 @@ def record_activity(telegram_id: int, kind: str, *, chat_id=None,
          (detail or "")[:200] or None, _now()), write=True)
 
 
-@safe()
-def record_scan(chain, token, *, telegram_id=None, chat_id=None,
-                holders_read=None, notable=None, duration_ms=None,
-                ok=True, error=None, params=None) -> None:
-    engine.execute(
-        "INSERT INTO scans(chain,token,telegram_id,chat_id,holders_read,"
-        "notable,duration_ms,ok,error,params,ts) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        (chain, norm_address(chain, token), telegram_id,
-         str(chat_id) if chat_id is not None else None, holders_read, notable,
-         duration_ms, 1 if ok else 0, (error or None),
-         engine.encode(params), _now()), write=True)
+# `record_scan` WAS REMOVED HERE. It was the only writer of the `scans`
+# table, nothing called it (its one caller, `data.record.scan`, was itself
+# never called), and four surfaces read that table and reported zero.
+# `services.wallet_discovery.record_scan` writes the `discovery_runs`
+# ledger, which is the one every surface now reads.
 
 
 # ------------------------------------------------------------- reading ----
@@ -1007,8 +1001,11 @@ def overview(hours: int = 24) -> dict:
         "commands_window": q("SELECT COUNT(*) AS n FROM commands WHERE ts>=?",
                              (cutoff,), default=0),
         "users": q("SELECT COUNT(*) AS n FROM users", default=0),
-        "scans_window": q("SELECT COUNT(*) AS n FROM scans WHERE ts>=?",
-                          (cutoff,), default=0),
+        # THE ONE LEDGER. `scans` has had no writer since .165, so this
+        # number was 0 in every stats panel that read it while the bot
+        # was running scans all day. `services.md`: never read it again.
+        "scans_window": q("SELECT COUNT(*) AS n FROM discovery_runs "
+                          "WHERE started_at>=?", (cutoff,), default=0),
     }
 
 

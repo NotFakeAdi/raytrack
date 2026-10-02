@@ -1821,10 +1821,19 @@ def user_detail(telegram_id: int, days: int = 90) -> dict:
             "SELECT command, chain, entity, ok, error, duration_ms, ts FROM "
             "commands WHERE telegram_id=? AND ts>=? ORDER BY ts DESC LIMIT 80",
             (telegram_id, cutoff)),
+        # THE ONE LEDGER (`discovery_runs`), never the legacy `scans`
+        # table -- it has had no writer since .165, so this list was
+        # empty and `scans_total` was 0 for every user who had ever run
+        # a scan. `services.md` says never read it again; this was the
+        # last place that did, along with the live feed below.
+        #
+        # Shaped to the columns the page already renders: `ok` from the
+        # status, `ts` from `started_at`.
         "scans": engine.query(
-            "SELECT chain, token, holders_read, notable, duration_ms, ok, "
-            "error, ts FROM scans WHERE telegram_id=? ORDER BY ts DESC "
-            "LIMIT 40", (telegram_id,)),
+            "SELECT chain, token, holders_read, notable, duration_ms, "
+            "CASE WHEN status='done' THEN 1 ELSE 0 END AS ok, error, "
+            "started_at AS ts FROM discovery_runs WHERE telegram_id=? "
+            "ORDER BY started_at DESC LIMIT 40", (telegram_id,)),
         "watches": engine.query(
             "SELECT chain, token, symbol, chat_id, started_ts, ends_ts, "
             "ended_ts, active FROM watch_targets WHERE user_id=? "
@@ -1840,8 +1849,8 @@ def user_detail(telegram_id: int, days: int = 90) -> dict:
         # apply it, so even the capped figures were counting a
         # different period from everything beside them.
         "scans_total": engine.scalar(
-            "SELECT COUNT(*) AS n FROM scans WHERE telegram_id=? AND ts>=?",
-            (telegram_id, cutoff), default=0),
+            "SELECT COUNT(*) AS n FROM discovery_runs WHERE telegram_id=? "
+            "AND started_at>=?", (telegram_id, cutoff), default=0),
         "watches_total": engine.scalar(
             "SELECT COUNT(*) AS n FROM watch_targets WHERE user_id=? "
             "AND started_ts>=?", (telegram_id, cutoff), default=0),
@@ -1958,10 +1967,16 @@ def live_activity(limit: int = 40, since: int | None = None,
         # BOOL_ is an integer on both backends (SMALLINT on Postgres since
         # .149), so the integer spelling is the portable one. `NOT ok` on a
         # smallint is a Postgres type error.
-        extra = " AND ok=0" if problems else ""
+        # A FAILED SCAN IS A STATUS, not a BOOL_ -- the ledger records
+        # `running` / `done` / `failed`, so "only problems" has to ask
+        # for the status rather than for `ok=0`, which is a column this
+        # table does not have.
+        extra = " AND status<>'done'" if problems else ""
         for s_ in engine.query(
-                "SELECT chain, token, telegram_id, holders_read, ok, error, ts "
-                f"FROM scans WHERE ts>=?{ch_sql}{extra} ORDER BY ts DESC LIMIT ?",
+                "SELECT chain, token, telegram_id, holders_read, "
+                "CASE WHEN status='done' THEN 1 ELSE 0 END AS ok, error, "
+                f"started_at AS ts FROM discovery_runs WHERE started_at>=?{ch_sql}"
+                f"{extra} ORDER BY started_at DESC LIMIT ?",
                 (cutoff, *ch_args, per)):
             out.append({"kind": "scan", "ts": s_["ts"], "chain": s_["chain"],
                         "title": s_["token"][:10], "label": "scan",

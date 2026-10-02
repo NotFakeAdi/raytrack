@@ -745,6 +745,12 @@ CREATE TABLE IF NOT EXISTS commands (
   ts          INT_ NOT NULL
 )"""
 
+# DEAD SINCE .165, kept only so an old volume still migrates. The ONE scan
+# ledger is `discovery_runs`: a Telegram /scan writes it through the
+# `record_scan` hook, a dashboard run through the POST route. Nothing writes
+# this table and NOTHING MAY READ IT -- four surfaces did, and each one
+# reported zero scans while the bot was running them all day. If you are
+# reaching for a scan here, you want `discovery_runs`.
 TABLES["scans"] = """
 CREATE TABLE IF NOT EXISTS scans (
   id           PK_,

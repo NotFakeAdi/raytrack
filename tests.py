@@ -3472,6 +3472,21 @@ def test_a_watch_survives_one_index_refusing():
     from audit import quote as q
     check("and so does the quote itself",
           "market_for" in inspect.getsource(q.quote), True)
+    # /scan was the last one left on DexScreener alone -- found by audit,
+    # not by a report, which is the only reason it is cheap. A refusal on
+    # that one index meant a scan card with no market section at all while
+    # two other indexes could have answered it, and `scan_evm` had been on
+    # the full chain since it was written.
+    from audit import scan as sc
+    src = open("audit/scan.py", encoding="utf-8").read()
+    check("the scan card asks the chain of indexes",
+          "market_for(web, mint)" in src, True)
+    check("and no longer DexScreener alone", "get_market(" in src, False)
+    check("it imports the chain, not the leaf",
+          "from .market import get_creation, market_for" in src, True)
+    # THE EVM SCAN IS THE PRECEDENT, so it must not regress either.
+    ev = open("audit/scan_evm.py", encoding="utf-8").read()
+    check("the EVM scan is still on it", "market_for" in ev, True)
 
 def test_a_failed_watch_says_which_index_refused():
     """After /watch failed repeatedly: the message said "the price index is not
@@ -17103,8 +17118,12 @@ def test_the_store_never_takes_the_bot_down_with_it():
     from data import engine, record, repo
 
     # Every public writer is wrapped.
+    # `record_scan` is NOT in this list any more: it was deleted. It was
+    # the only writer of the `scans` table, nothing called it, and every
+    # surface reading that table showed zero. The ledger is
+    # `discovery_runs`.
     for name in ("upsert_wallet", "record_trade", "record_alert",
-                 "record_command", "record_scan", "ingest_trade"):
+                 "record_command", "ingest_trade"):
         fn = getattr(repo, name)
         check(f"repo.{name} is guarded",
               getattr(fn, "__wrapped__", None) is not None, True)
@@ -50268,6 +50287,308 @@ def test_the_dashboard_says_where_a_slow_click_actually_went():
     for bad in ("fetch(", "navigator.sendBeacon", "XMLHttpRequest"):
         check(f"and nothing is sent anywhere ({bad})", bad in perf, False)
 
+
+def test_every_discord_slash_command_is_one_the_router_answers():
+    """Found auditing the command surface: Discord registered /audit,
+    /tier and /id, and the router answers none of the three. A slash
+    command Discord autocompletes and then silently does nothing is
+    worse than an absent one -- the ack is deleted either way, so the
+    user sees their command accepted and no reply ever arrives.
+
+    /audit was renamed before the Discord gateway existed, /tier stopped
+    being a command when the shared registry became a personal list, and
+    /id never routed at all.
+
+    And /add's dropdown offered A-tier and B-tier, both of which the
+    router refuses with "a name is not a rating" -- the one parameter
+    the command takes is a NAME.
+
+    Asserted against KNOWN rather than a hand-written list, so the next
+    command removed from the router fails here instead of in a channel.
+    """
+    import re
+    import commands as router
+
+    src = open("dcord/bot.py", encoding="utf-8").read()
+    names = re.findall(r'@tree\.command\(name="([a-z]+)"', src)
+    check("the gateway registers commands at all", len(names) > 10, True)
+    for name in names:
+        check(f"/{name} is a command the router answers",
+              name in router.KNOWN, True)
+
+    # THE THREE THAT WERE DEAD, named so a revert fails loudly.
+    for gone in ("audit", "tier", "id"):
+        check(f"/{gone} is not offered", gone in names, False)
+
+    # /add TAKES A NAME. The tier dropdown is gone from it; /list and
+    # /top still filter by tier and still should.
+    add = src.split('name="add"')[1].split("@tree.command")[0]
+    check("/add asks for a name", 'name="what to call it' in add, True)
+    check("and no longer offers a tier", "TIER_CHOICES" in add, False)
+    check("/list keeps its tier filter",
+          "TIER_CHOICES" in src.split('name="list"')[1].split("@tree.command")[0],
+          True)
+
+    # THE GAP THE AUDIT ALSO FOUND. A Discord room could watch a token
+    # but not price it, count its holders or see its clusters, and could
+    # read flags it had no way to set.
+    for missing in ("price", "holders", "bundle", "cluster", "walletalpha",
+                    "trackedwallets", "dailyreport", "dexradar",
+                    "flag", "unflag", "flaglist"):
+        check(f"/{missing} is reachable from Discord", missing in names, True)
+
+    # THE FLAG DROPDOWN IS DERIVED, not typed out -- the same guarantee
+    # `commands._flag_usage` keeps, for the same reason.
+    import flags
+    check("the flag choices come from the kinds themselves",
+          "flags.KINDS.items()" in src, True)
+    check("and Discord's 25-choice ceiling holds", len(flags.KINDS) <= 25, True)
+
+def test_nothing_reads_the_scan_table_that_has_no_writer():
+    """services.md has said since .165: "The legacy `scans` table has no
+    writer -- never read it again." Four places still did.
+
+    `user_detail` listed a user's scans from it and counted them from it,
+    so the page built to answer "what has this person done" showed an
+    empty list and a 0 beside it for every user who had ever scanned.
+    Live Activity's `scan` chip read it too -- a filter that could only
+    ever return nothing. And `repo.stats()["scans_window"]` was 0 in
+    every panel that showed it.
+
+    None of them FAILED. An empty read looks exactly like a quiet
+    period, which is why this survived nine months and a dozen audits:
+    the only way to catch it is to assert on the table name.
+    """
+    import re
+
+    for path in ("services/query_service.py", "data/repo.py",
+                 "dashboard/api.py", "learning/validate.py",
+                 "learning/cases.py", "ops/coverage.py"):
+        src = open(path, encoding="utf-8").read()
+        # The TABLE, not the word: "scans" is a legitimate dict key and a
+        # legitimate page name all over these files.
+        hits = re.findall(r"(?:FROM|JOIN|INTO|UPDATE)\s+scans\b", src)
+        check(f"{path} does not touch the dead table", hits, [])
+
+    # AND THE WRITER IS GONE. A writer nothing calls, feeding a table
+    # nothing may read, is a pair that looks like it works.
+    from data import record as _rec
+    from data import repo as _repo
+    check("repo has no scans writer", hasattr(_repo, "record_scan"), False)
+    check("nor does data.record", hasattr(_rec, "scan"), False)
+
+    # AND THE ONE LEDGER ANSWERS INSTEAD. Seeded as a real scan would be,
+    # then read back through both surfaces.
+    _fresh_store()
+    from data import engine
+    from services import query_service as qs
+    now = int(time.time())
+    engine.execute(
+        "INSERT INTO discovery_runs (chain, token, symbol, started_at, "
+        "finished_at, status, source, telegram_id, holders_read, notable, "
+        "duration_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        ("solana", "S" + "s" * 43, "SEED", now - 60, now - 30, "done",
+         "TELEGRAM", 4242, 50, 7, 29000))
+    engine.execute(
+        "INSERT INTO users (telegram_id, username, first_seen, last_seen, "
+        "command_count) VALUES (?,?,?,?,?)",
+        (4242, "seeded", now - 600, now, 3))
+
+    d = qs.user_detail(4242, days=30)
+    check("the user page finds the scan", len(d.get("scans") or []), 1)
+    check("and counts it", d.get("scans_total"), 1)
+    check("with the status read as success", (d["scans"] or [{}])[0].get("ok"), 1)
+    check("and the holder count it recorded",
+          (d["scans"] or [{}])[0].get("holders_read"), 50)
+
+    # A FAILED RUN IS STILL A SCAN. It was `ok=0` on the old table and is
+    # a status on this one, so "only problems" had to change shape too.
+    engine.execute(
+        "INSERT INTO discovery_runs (chain, token, started_at, status, "
+        "telegram_id, error) VALUES (?,?,?,?,?,?)",
+        ("solana", "F" + "f" * 43, now - 10, "failed", 4242, "timed out"))
+    d = qs.user_detail(4242, days=30)
+    check("a failed run is listed too", d.get("scans_total"), 2)
+
+    feed = qs.live_activity(kinds="scan")
+    kinds = [r["kind"] for r in (feed.get("rows") or feed.get("events") or [])]
+    check("the live feed can see a scan at last", "scan" in kinds, True)
+
+    # `AND ok=0` against a status column is a Postgres type error waiting
+    # to happen, so the problems filter must ask for the status.
+    src = open("services/query_service.py", encoding="utf-8").read()
+    check("problems-only asks the status, not a boolean",
+          "status<>'done'" in src, True)
+
+    # AND THE SCHEMA SAYS SO, so the next person does not reach for it.
+    sch = open("data/schema.py", encoding="utf-8").read()
+    check("the dead table is labelled dead", "DEAD SINCE .165" in sch, True)
+    check("and names what to use instead",
+          "you want `discovery_runs`" in sch, True)
+
+def test_the_pattern_candidates_pager_can_reach_its_last_page():
+    """Found by audit: the Candidates route fetched `limit` rows for each
+    of three statuses, merged them in Python, and sliced
+    `[offset:offset + limit]`.
+
+    Two faults from one shortcut. Past offset 150 the slice was empty
+    while the pager said hundreds -- three statuses at 50 rows is every
+    row that was ever fetched -- and before that the order was wrong,
+    because the merged pool held each status's own top rows rather than
+    the global ones, so a pattern that belonged on page 1 could appear
+    on page 2.
+
+    Fixed in the ledger, not the route: `statuses=` puts the set in the
+    WHERE, so ORDER BY and OFFSET apply to all of it and `count` shares
+    the filter. A count and a list that do not share a WHERE cannot
+    agree -- the same rule `count` already carried for `quality`.
+    """
+    _fresh_store()
+    from autonomous.patterns import contract as pc
+    from autonomous.patterns import ledger
+    from data import engine
+
+    states = (pc.DISCOVERED, pc.CANDIDATE, pc.VALIDATING)
+    now = int(time.time())
+    # Seeded through `declare` -- the real writer -- so the row this reads
+    # is the shape mining actually produces. 70 per status: more than one
+    # page each, so a short list cannot hide the bug.
+    for i in range(70):
+        for n, st in enumerate(states):
+            row = ledger.declare(family=pc.FAMILIES[0],
+                                 entity_type=pc.ENTITIES[0], chain="solana",
+                                 predicates=[f"p{st}{i}"],
+                                 name=f"seeded {st} {i}", now=now)
+            check(f"declared {st} {i}", bool(row), True) if i == 0 else None
+            engine.execute("UPDATE patterns SET status=?, sample=?, lift=?, "
+                           "observations=? WHERE pattern_key=?",
+                           (st, 1000 - (i * 3 + n), 1.5, 10,
+                            row["pattern_key"]))
+
+    total = ledger.count(statuses=states)
+    check("the count sees every one of them", total, 210)
+
+    # EVERY PAGE REACHABLE. The old code returned nothing from here on.
+    got, seen = 0, []
+    for off in range(0, 210, 50):
+        rows = ledger.page(statuses=states, limit=50, offset=off,
+                           order="sample")
+        got += len(rows)
+        seen.extend(r["sample"] for r in rows)
+    check("every page has rows", got, 210)
+    check("the last page is not empty",
+          len(ledger.page(statuses=states, limit=50, offset=200,
+                          order="sample")), 10)
+
+    # AND THE ORDER IS GLOBAL, not per status merged afterwards.
+    check("sorted across the whole set, descending",
+          seen == sorted(seen, reverse=True), True)
+    check("with no row served twice", len(set(seen)), 210)
+
+    # A SINGLE STATUS STILL WORKS, and `statuses` wins when both are given
+    # -- the route passes one or the other, never both, and a silent
+    # AND of the two would return nothing.
+    check("one status still filters",
+          ledger.count(status=pc.DISCOVERED), 70)
+    check("and the set overrides a single",
+          ledger.count(status=pc.DISCOVERED, statuses=states), 210)
+
+    # THE ROUTE USES IT, rather than slicing a merged list again.
+    src = open("dashboard/patterns_api.py", encoding="utf-8").read()
+    cand = src.split('@router.get("/candidates")')[1].split("@router.get")[0]
+    check("the route pages in SQL", "offset=offset" in cand, True)
+    check("and no longer slices a merged list",
+          "rows[offset:offset + limit]" in cand, False)
+    check("its count shares the same filter",
+          "ledger.count(statuses=states)" in cand, True)
+
+def test_the_radar_batch_reads_can_use_their_indexes():
+    """Found by audit, not by a report, because it never showed as a bug
+    -- only as a radar tick that took longer every week.
+
+    Six reads asked `WHERE token IN (...)`. Every index that could have
+    answered them LEADS WITH `chain`: ix_trades_token is (chain, token,
+    ts), ix_trades_wallet_token is (chain, wallet, token, ts),
+    `positions`' primary key is (chain, wallet, token), `tokens`' unique
+    key is (chain, address) and ix_deploy_token is (chain, token).
+    Neither SQLite nor Postgres can use an index whose leading column the
+    WHERE never names, so each of those reads scanned or aggregated its
+    whole table to answer a question about at most two hundred tokens --
+    `trades` being the largest table the bot has.
+
+    `_holder_counts` had the tell: it read by address alone and then
+    filtered the wrong-chain rows out in Python, which is the scan and
+    the matching both done twice.
+    """
+    src = open("services/radar.py", encoding="utf-8").read()
+
+    # NOT ONE OF THEM LEFT. Named as a literal because that is the shape
+    # that cannot use the index.
+    for bad in ("token IN ({marks})", "address IN ({marks})",
+                "t.token IN ({marks})"):
+        check(f"no read asks by {bad}", bad in src, False)
+
+    # AND THE REPLACEMENT NAMES THE LEADING COLUMN.
+    from services import radar
+    clause, args = radar._pairs(("chain", "token"), [("solana", "A"),
+                                                     ("base", "0xb")])
+    check("the pair clause names both columns",
+          clause, "(chain=? AND token=?) OR (chain=? AND token=?)")
+    check("and binds them in order", args, ("solana", "A", "base", "0xb"))
+
+    # CHUNKED, because 200 rows x 3 columns is 600 bound parameters and
+    # SQLite's default ceiling is 999.
+    check("the chunk is small enough to stay under any ceiling",
+          radar._SQL_CHUNK <= 100, True)
+    check("and chunking really splits",
+          [len(c) for c in radar._chunks(list(range(250)))], [100, 100, 50])
+
+    # THE ANSWERS DID NOT CHANGE. Seeded so each read has something to
+    # find, and a wrong-chain row that must NOT be matched -- the bug the
+    # Python-side filter was papering over.
+    _fresh_store()
+    from types import SimpleNamespace as NS
+
+    from data import engine, repo
+    now = int(time.time())
+    TOK = "T" + "t" * 43
+    DEV = "D" + "d" * 43
+    repo.upsert_token("solana", TOK, symbol="IDX", holder_count=412,
+                      supply=1_000_000.0)
+    # The SAME address on another chain, with a different count. A read by
+    # address alone finds both.
+    repo.upsert_token("base", TOK.lower(), symbol="IDX", holder_count=7)
+    engine.execute(
+        "INSERT INTO positions (chain, wallet, token, qty, cost_usd) "
+        "VALUES (?,?,?,?,?)", ("solana", DEV, TOK, 250_000.0, 100.0))
+    # Through `repo.record_trade`, the real writer -- a hand-rolled INSERT
+    # would be a shape the bot never produces.
+    for n, side in enumerate(("buy", "buy", "sell")):
+        repo.record_trade(NS(chain="solana", tx_hash=f"h{n}" + "0" * 60,
+                             wallet=DEV, token=TOK, side=side, qty=10.0,
+                             usd=50.0, price_usd=5.0, quote_symbol="SOL",
+                             ts=now - 60 - n, venue="pump", source="test"))
+
+    rows = [{"chain": "solana", "token": TOK, "deployer": DEV}]
+    check("holders come back for the right chain",
+          radar._holder_counts(rows).get(("solana", TOK)), 412)
+    check("and the other chain's row is not matched into it",
+          ("base", TOK) in radar._holder_counts(rows), False)
+    check("the deployer's hold is a percent of supply",
+          round(radar._dev_holding(rows).get(("solana", TOK)) or 0, 1), 25.0)
+    check("and a sell is seen", radar._dev_sold(rows).get(("solana", TOK)),
+          True)
+    flow = radar._activity(rows).get(("solana", TOK)) or {}
+    check("the activity read counts every trade", flow.get("tx"), 3)
+    check("buys and sells apart", (flow.get("buys"), flow.get("sells")),
+          (2, 1))
+
+    # A DEPLOYER WITH NO RECORD IS ABSENT, not clean -- the honesty rule
+    # these reads already carried, which the rewrite must not lose.
+    other = [{"chain": "solana", "token": TOK, "deployer": "Z" + "z" * 43}]
+    check("an unseen deployer has no sold verdict",
+          radar._dev_sold(other), {})
+    check("and no holding", radar._dev_holding(other), {})
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

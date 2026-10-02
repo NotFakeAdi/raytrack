@@ -269,7 +269,8 @@ export default function AutonomousInvestigation() {
                   </p>
                   <Field label="Subject"
                          value={<Subject kind={i.entity_type} id={i.entity_id}
-                                         chain={i.chain} />} />
+                                         chain={i.chain}
+                                         symbol={i.symbol} />} />
                   <Field label="Kind" value={words(i.entity_type)} />
                   <Field label="Chain" value={<Chain chain={i.chain} />} />
                   <Field label="Priority" value={<Metric value={i.priority} />} />

@@ -610,6 +610,13 @@ export interface InvestigationRow {
   decided_at: number | null;
   alert_id: number | null;
   error: string | null;
+  /** The subject's ticker, attached by `_name_tokens` on every route that
+   *  returns these rows. It was being fetched on every poll and dropped:
+   *  `Subject` has rendered `$SYM` for releases and the two investigation
+   *  surfaces never passed it, so they paid for the lookup and printed
+   *  the address -- which `Signals`, reading the same route helper, does
+   *  not. "A page never shows a bare address it could name." */
+  symbol?: string | null;
   /** Detail route only. Whatever the worker recorded; shape is the worker's. */
   evidence?: unknown;
 }

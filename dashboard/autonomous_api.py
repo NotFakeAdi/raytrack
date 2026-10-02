@@ -1504,13 +1504,17 @@ def signals(chain: str | None = None, reason: str | None = None,
 
     rows, total = _signal_rows(chain=chain, reason=reason, decision=decision,
                                since=since, limit=limit, offset=offset)
-    summary, by_reason, horizon = _signal_summary(chain=chain, reason=reason,
-                                                  decision=decision,
-                                                  since=since)
+    summary, horizon = _signal_summary(chain=chain, reason=reason,
+                                       decision=decision, since=since)
+    # `by_reason` is gone. It was a per-reason breakdown of the same rows,
+    # built on every poll and rendered by nothing -- and the page already
+    # answers that question better, with a reason FILTER that re-asks the
+    # whole screen rather than a second table beside it. The summary stays
+    # because it is on screen; see `_signal_summary`.
     return _page(rows, total, limit, offset,
                  "outcomes come from alert_performance, which this subsystem "
                  "reads and never writes",
-                 window_hours=hours, summary=summary, by_reason=by_reason,
+                 window_hours=hours, summary=summary,
                  horizon=horizon, reasons=list(contract.REASONS),
                  decisions=list(contract.DECISIONS))
 
@@ -1622,6 +1626,13 @@ def _attach_signal_outcomes(rows: list) -> None:
 def _signal_summary(*, chain, reason, decision, since):
     """Counts and a median over the filtered set, bounded and honest.
 
+    EVERY FIGURE HERE IS ON THE PAGE. It used to compute a per-reason
+    breakdown as well, and the measured/positive/median numbers were
+    rendered by nothing -- three queries a minute for one count. The
+    breakdown is gone and the rest is now on the KPI strip, which is the
+    other way of fixing "computed and invisible" and the better one when
+    the number is worth seeing.
+
     Read over at most `SUMMARY_CAP` signals: a median over every signal ever
     recorded is an unbounded scan behind a thirty-second poll. Below
     `MIN_MEANINGFUL` measured outcomes, `meaningful` is false and the figure is
@@ -1638,7 +1649,7 @@ def _signal_summary(*, chain, reason, decision, since):
         return ({"confirmed": None, "alerted": None, "measured": None,
                  "unmeasured": None, "positive": None,
                  "not_handed_over": None,
-                 "median_peak_pct": None, "meaningful": False}, [],
+                 "median_peak_pct": None, "meaningful": False},
                 None)
     _attach_signal_outcomes(rows)
 
@@ -1672,25 +1683,10 @@ def _signal_summary(*, chain, reason, decision, since):
         "meaningful": len(graded) >= MIN_MEANINGFUL,
     }
 
-    by_reason = []
-    for code in sorted({str(r.get("reason") or "") for r in rows if r.get("reason")}):
-        mine = [r for r in rows if r.get("reason") == code]
-        mgraded = [r for r in mine if r.get("outcome_state") == contract.CURRENT]
-        mpeaks = [r.get("peak_roi_pct") for r in mgraded
-                  if r.get("peak_roi_pct") is not None]
-        by_reason.append({
-            "reason": code, "signals": len(mine), "measured": len(mgraded),
-            "median_peak_pct": _median(mpeaks),
-            "positive": (sum(1 for r in mgraded if (r.get("roi_pct") or 0) > 0)
-                         if mgraded else None),
-            "meaningful": len(mgraded) >= MIN_MEANINGFUL,
-        })
-    by_reason.sort(key=lambda r: -r["signals"])
-
     # One horizon in the set, or none named: a median mixing a 1h move with a
     # 24h move is a number about nothing.
     horizon = horizons.pop() if len(horizons) == 1 else None
-    return summary, by_reason, horizon
+    return summary, horizon
 
 
 # ----------------------------------------------------------------- outcomes --

@@ -341,13 +341,12 @@ function exportRun(id: number, rows: DWallet[]) {
 // the pager walks all of them -- this is how many are on screen at once.
 const HISTORY_PAGE = 20;
 
-interface QueueRow {
-  id: number; chain: string; token: string; symbol: string | null;
-  state: string; requested_at: number; started_at: number | null;
-  finished_at: number | null; run_id: number | null; error: string | null;
-}
 interface QueueState {
-  rows: QueueRow[]; waiting: number; running: number;
+  // No `rows`. The route used to send sixty whole queue rows on every
+  // poll and this page has never rendered one: the counts and the ETA
+  // below are the whole of what it shows. `/discovery/queue` only reads
+  // them when asked now.
+  waiting: number; running: number;
   eta_seconds: number; gap_seconds: number;
   counts: Record<string, number>;
 }

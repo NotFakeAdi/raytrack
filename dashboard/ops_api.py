@@ -96,15 +96,28 @@ def overview(authorization: str | None = Header(default=None)):
     """
     _auth(authorization)
     sup = SUP.health()
-    cov = COV.report()
-    conf = R.configured()
     needs = I.open_incidents(limit=20, needs_human=True)
+    # SIX BLOCKS WERE BUILT HERE THAT NO PAGE READS, every 180 seconds.
+    # This document was written for a consolidated home screen that was
+    # then removed on request (`ops.md`: "/admin/ops owns all of it"), and
+    # the keys outlived the panels. Each one still has a route and a page
+    # that renders it properly, so this is not a capability removed -- it
+    # is a second computation of one:
+    #
+    #   coverage      -> /ops/coverage
+    #   producers     -> /ops/notifications (producer_health)
+    #   routing       -> /ops/notifications (configured)
+    #   delivery      -> /ops/notifications (health)
+    #   destinations  -> /ops/notifications (destinations)
+    #   qa            -> /ops/qa, which the Dashboard QA page reads
+    #
+    # `needs_you` stays. It is §27's own list, it is one indexed read with
+    # a LIMIT, and the Ops page renders it -- which is what the others
+    # were not doing.
     return _doc(
-        "the operator's one-screen answer: healthy, covered, routed, "
+        "the operator's one-screen answer: healthy, where alpha stops, "
         "repaired, and whether anything needs a person",
         supervisor=sup,
-        coverage=cov,
-        producers=PROD.health(),
         # WHERE ALPHA STOPS, on the screen the operator actually opens.
         # `pipeline_health` has answered this for releases and was served
         # by nothing: reachable only through `ops.worker.health()`, which
@@ -112,10 +125,6 @@ def overview(authorization: str | None = Header(default=None)):
         # why has nothing arrived -- had a computed answer nobody could
         # see, which is the same as not having one.
         alpha=PROD.pipeline_health(),
-        routing=conf,
-        delivery=DEL.health(),
-        destinations=D.health(),
-        qa=QA.health(),
         needs_you=needs,
         # §27's rule, applied here rather than in the page: the list is
         # what cannot be resolved automatically, not every informational

@@ -2192,6 +2192,13 @@ def live_activity(limit: int = 40, since: int | None = None,
 
 # ----------------------------------------------------------- performance ----
 
+# Measured rows the matrix reads at once. Far above anything this
+# deployment holds, so in practice nothing is cut; it exists so that the
+# page's cost stops growing with the whole history, and so that the day it
+# does bite the response says which rows it described.
+MATRIX_CAP = 50_000
+
+
 @_safe({"ok": False, "matrix": {}})
 def performance_matrix(days: int = 90, chain: str | None = None) -> dict:
     """Every signal at every horizon, in one query.
@@ -2208,12 +2215,28 @@ def performance_matrix(days: int = 90, chain: str | None = None) -> dict:
     # and not this matrix -- so the table and the list beneath it described
     # different chains under one heading.
     ch_sql, ch_args = (" AND a.chain=?", (chain,)) if chain else ("", ())
+    # BOUNDED, AND IT SAYS SO WHEN THE BOUND BITES. This pulled every
+    # measured row into Python with no LIMIT, over a window the route
+    # accepts up to 3,650 days of -- so the cost of the Performance page
+    # grew with the whole history and nothing stopped it. The grouping
+    # and the percentiles stay in Python on purpose: `_rates` is the ONE
+    # place the "is 100% a 2x" arithmetic lives, and a second copy in SQL
+    # is the two-places-deciding-one-fact drift CLAUDE.md records twice.
+    #
+    # Newest first, so a capped matrix describes the most recent
+    # MATRIX_CAP measurements rather than an arbitrary slice -- and
+    # `capped` travels with it, because a number computed over part of
+    # the set must not be printed as if it were over all of it.
     rows = engine.query(
         "SELECT a.alert_type AS kind, p.horizon AS horizon, "
         "p.pct_change AS pct FROM alert_performance p "
         "JOIN alerts a ON a.id=p.alert_id WHERE a.triggered_at>=? AND "
-        + repo.measured_sql("p") + " AND p.pct_change IS NOT NULL" + ch_sql,
-        (cutoff, *ch_args))
+        + repo.measured_sql("p") + " AND p.pct_change IS NOT NULL" + ch_sql
+        + " ORDER BY a.triggered_at DESC LIMIT ?",
+        (cutoff, *ch_args, MATRIX_CAP + 1)) or []
+    capped = len(rows) > MATRIX_CAP
+    if capped:
+        rows = rows[:MATRIX_CAP]
     grouped: dict[str, dict[str, list]] = {}
     for r in rows:
         grouped.setdefault(r["kind"], {}).setdefault(r["horizon"], []).append(
@@ -2233,6 +2256,10 @@ def performance_matrix(days: int = 90, chain: str | None = None) -> dict:
         cov.setdefault(c["kind"], {})[c["status"]] = c["n"]
 
     return {"ok": True, "days": days, "horizons": list(HORIZONS),
+            "capped": capped, "cap": MATRIX_CAP,
+            "capped_why": (f"the most recent {MATRIX_CAP:,} measurements in "
+                           f"this window, not all of them"
+                           if capped else None),
             "matrix": matrix, "coverage": cov,
             "meaningful_sample": MEANINGFUL_SAMPLE,
             "totals": engine.query(

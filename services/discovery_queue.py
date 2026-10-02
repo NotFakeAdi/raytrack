@@ -107,20 +107,27 @@ def finish(queue_id: int, *, run_id: int | None = None,
 
 
 @safe(dict)
-def status(limit: int = 60) -> dict:
-    """What is waiting, what is running, and what the last ones did."""
-    rows = engine.query(
-        "SELECT * FROM discovery_queue ORDER BY "
-        "CASE state WHEN 'RUNNING' THEN 0 WHEN 'QUEUED' THEN 1 ELSE 2 END, "
-        "requested_at, id LIMIT ?", (int(limit),)) or []
+def status(limit: int = 60, *, rows: bool = False) -> dict:
+    """What is waiting, what is running, and what the last ones did.
+
+    `rows` IS OFF BY DEFAULT. This read sixty whole queue rows on every
+    poll and shipped them to a page that renders none of them -- the only
+    things on screen are the counts and the ETA below. A SELECT * for a
+    list nobody shows is the same waste as a panel reading a key no route
+    sends, with the arrow pointing the other way.
+
+    The parameter stays rather than the query being deleted, because the
+    rows are a real answer to "which tokens are queued" and the cost is
+    one SELECT whenever something asks.
+    """
     counts: dict = {}
     for r in engine.query(
             "SELECT state, COUNT(*) AS n FROM discovery_queue "
             "GROUP BY state") or []:
         counts[str(r["state"])] = int(r["n"])
     waiting = counts.get(QUEUED, 0)
-    return {
-        "rows": rows, "counts": counts,
+    out = {
+        "counts": counts,
         "waiting": waiting,
         "running": counts.get(RUNNING, 0),
         # HONEST ABOUT THE WAIT. A queue that shows a count and not a
@@ -128,6 +135,12 @@ def status(limit: int = 60) -> dict:
         "eta_seconds": waiting * GAP_SECONDS if waiting else 0,
         "gap_seconds": GAP_SECONDS,
     }
+    if rows:
+        out["rows"] = engine.query(
+            "SELECT * FROM discovery_queue ORDER BY "
+            "CASE state WHEN 'RUNNING' THEN 0 WHEN 'QUEUED' THEN 1 ELSE 2 END, "
+            "requested_at, id LIMIT ?", (int(limit),)) or []
+    return out
 
 
 @safe(int)

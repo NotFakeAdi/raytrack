@@ -9129,7 +9129,10 @@ def test_rescanning_many_contracts_is_a_queue_not_a_burst():
     # somebody to the logs.
     Q.finish(int(a["id"]), run_id=77)
     Q.finish(int(b["id"]), error="could not read holders: TimeoutError")
-    rows = {r["token"]: r for r in Q.status()["rows"]}
+    # `rows` is opt-in now: the polled page renders only the counts, so
+    # a SELECT * of sixty queue rows on every poll was payload nobody
+    # read. Anything that wants the rows asks, and this does.
+    rows = {r["token"]: r for r in Q.status(rows=True)["rows"]}
     check("a finished one records its run", rows[a["token"]]["run_id"], 77)
     check("and a failed one says why",
           "TimeoutError" in (rows[b["token"]]["error"] or ""), True)
@@ -9139,7 +9142,7 @@ def test_rescanning_many_contracts_is_a_queue_not_a_burst():
     # can read.
     running = Q.claim_next()
     Q.clear("QUEUED")
-    left = {r["state"] for r in Q.status()["rows"]}
+    left = {r["state"] for r in Q.status(rows=True)["rows"]}
     check("stopping it leaves nothing queued", "QUEUED" in left, False)
     check("but the one in flight survives",
           e.scalar("SELECT COUNT(*) AS n FROM discovery_queue WHERE id=?",
@@ -49251,9 +49254,25 @@ def test_the_operations_api_is_admin_only_and_offers_no_dangerous_route():
     r = client.get("/admin/api/ops/overview", headers=head)
     check("and answers an authenticated one", r.status_code, 200)
     doc = r.json()
-    for k in ("supervisor", "coverage", "routing", "needs_you", "playbooks",
+    # `coverage`, `routing`, `delivery`, `destinations`, `producers` and
+    # `qa` were on this document and the Ops page rendered NONE of them:
+    # it was composed for a consolidated home screen that was then
+    # removed on request (`ops.md`: "/admin/ops owns all of it"), and the
+    # keys outlived the panels. Each still has its own route and its own
+    # page, so what went is a second computation, not a capability --
+    # which is what the loop below now asserts.
+    for k in ("supervisor", "alpha", "needs_you", "repairs", "playbooks",
               "human_boundary"):
         check(f"the overview carries {k}", k in doc, True)
+    for k, owner in (("coverage", "/ops/coverage"),
+                     ("routing", "/ops/notifications"),
+                     ("delivery", "/ops/notifications"),
+                     ("destinations", "/ops/notifications"),
+                     ("producers", "/ops/notifications"),
+                     ("qa", "/ops/qa")):
+        check(f"and no longer rebuilds {k}", k in doc, False)
+        check(f"because {owner} serves it",
+              any(r.path.endswith(owner) for r in ops_api.router.routes), True)
     check("the boundary is on the wire, not only in the source",
           "never" in doc["human_boundary"], True)
 
@@ -53288,6 +53307,195 @@ def test_a_batch_endpoint_called_one_at_a_time_is_a_batch_endpoint_wasted():
           "tok in seen or tok in held_ids" in led, True)
     check("while the page's own wording still reads the list flag",
           'balance_complete": bool(meta.get("complete"))' in led, True)
+
+@_restores_admin_env
+def test_a_route_computes_what_the_page_reads_and_no_more():
+    """The `performance` findings, and they come in two shapes.
+
+    WORK NOBODY SEES. `/ops/overview` built seven subsystem health blocks
+    for a page that renders two -- it was written for a consolidated home
+    screen that was then removed on request, and the keys outlived the
+    panels. `/signals` computed a per-reason breakdown nothing rendered.
+    `/discovery/queue` SELECT *'d sixty queue rows on every poll for a
+    page that shows only the counts. `/learning/overview` composed the
+    worker's whole health -- about sixteen queries -- and the page
+    declared the field and rendered nothing. The investigations list
+    fetched every subject's ticker and printed the address anyway.
+
+    Two of those are fixed the other way round, by RENDERING what was
+    already being computed: an operator on the Learning page could not
+    tell a layer that has built all it can from one whose worker stopped
+    a week ago, and `needs_you` is §27's own list.
+
+    WORK THAT GROWS WITHOUT A BOUND. `wallet_intel.counts()` ran five
+    COUNT(*) passes on the Command Centre's path, three of which no index
+    could serve. `population()` issued an example query per archetype.
+    The wallets export bound ten thousand parameters into one statement.
+    `performance_matrix` pulled every measured row into Python over a
+    window the route accepts 3,650 days of.
+    """
+    import inspect
+
+    from autonomous.patterns import archetypes
+    from dashboard import learning_api, ops_api
+    from dashboard import autonomous_api as A
+    from services import discovery_queue, query_service, wallet_export
+    from services import wallet_intel
+
+    # 1. SEVEN BLOCKS BECAME THE ONES THE PAGE SHOWS.
+    ov = inspect.getsource(ops_api.overview)
+    page = open("dashboard/web/src/pages/Ops.tsx", encoding="utf-8").read()
+    for key, owner in (("coverage=", "/ops/coverage"),
+                       ("routing=", "/ops/notifications"),
+                       ("delivery=", "/ops/notifications"),
+                       ("destinations=", "/ops/notifications"),
+                       ("qa=", "/ops/qa")):
+        check(f"the overview no longer rebuilds {key.strip('=')} "
+              f"({owner} owns it)", key in ov, False)
+    check("needs_you stays, because it is §27's list", "needs_you=" in ov, True)
+    check("and the page renders it now", 'title="Needs you"' in page, True)
+    check("reading the rows it is sent", "d.needs_you.map(" in page, True)
+
+    # 2. A BREAKDOWN NOTHING READ IS NOT BUILT.
+    sig = inspect.getsource(A.signals)
+    check("no per-reason breakdown on the wire", "by_reason=" in sig, False)
+    sp = inspect.getsource(A._signal_summary)
+    check("and the summary it still builds is a pair, not a triple",
+          "return summary, horizon" in sp, True)
+    sigs = open("dashboard/web/src/pages/AutonomousSignals.tsx",
+                encoding="utf-8").read()
+    for field in ("measured", "positive", "median_peak_pct"):
+        check(f"the page renders summary.{field}",
+              f"d?.summary?.{field}" in sigs, True)
+
+    # 3. SIXTY ROWS NOBODY RENDERS ARE NOT READ.
+    st = inspect.getsource(discovery_queue.status)
+    check("the rows are off by default", "rows: bool = False" in st, True)
+    check("and cost a query only when asked", "if rows:" in st, True)
+    _fresh_store()
+    got = discovery_queue.status()
+    check("a default status carries no rows", "rows" in got, False)
+    check("but still carries what the page shows",
+          sorted(k for k in got if k != "counts"),
+          ["eta_seconds", "gap_seconds", "running", "waiting"])
+    check("and asking gets them", "rows" in discovery_queue.status(rows=True),
+          True)
+
+    # 4. WHAT IS FETCHED IS SHOWN.
+    inv = open("dashboard/web/src/pages/AutonomousInvestigations.tsx",
+               encoding="utf-8").read()
+    check("the investigations list passes the ticker it paid for",
+          "symbol={r.symbol}" in inv, True)
+    one = open("dashboard/web/src/pages/AutonomousInvestigation.tsx",
+               encoding="utf-8").read()
+    check("and so does the detail page", "symbol={i.symbol}" in one, True)
+    common = open("dashboard/web/src/pages/AutonomousCommon.tsx",
+                  encoding="utf-8").read()
+    check("the row type carries it", "symbol?: string | null;" in common, True)
+    check("the route really attaches it",
+          "_name_tokens(rows or [], \"chain\", \"entity_id\")"
+          in inspect.getsource(A.investigations), True)
+
+    lrn = open("dashboard/web/src/pages/Learning.tsx", encoding="utf-8").read()
+    check("the learning worker's state is on its page",
+          "Learning worker" in lrn, True)
+    check("saying so when it has never passed",
+          "not reporting a pass" in lrn, True)
+    check("and the route still composes it",
+          "worker=worker.health()" in inspect.getsource(learning_api.overview),
+          True)
+
+    # 5. THE HOME PAGE'S COUNTS ARE ONE ROUND TRIP AND EVERY ONE IS
+    #    SARGABLE.
+    cs = inspect.getsource(wallet_intel.counts)
+    # Comments stripped: the block above the query NAMES the old spelling
+    # to say why it went, and a substring search finds the explanation and
+    # calls it the violation.
+    cs_code = " ".join(ln for ln in cs.splitlines()
+                       if not ln.strip().startswith("#"))
+    check("no COALESCE wrapping the filtered column",
+          "COALESCE(discovery_count,0) > 0" in cs_code, False)
+    check("the plain comparison, which means the same thing",
+          "WHERE discovery_count > 0" in cs, True)
+    check("seven counts in one statement", cs.count("engine.one("), 1)
+    from data import schema
+    idx = " ".join(schema.INDEXES)
+    for want in ("wallet_scores(kind, score)",
+                 "wallets(first_observed_ts)",
+                 "wallets(discovery_count)"):
+        check(f"and an index covers {want}", want in idx, True)
+    # NULL > 0 is not true, so dropping the COALESCE cannot change the
+    # answer -- asserted against the database rather than reasoned about.
+    _fresh_store()
+    from data import engine
+    import time as _t
+    now = int(_t.time())
+    for n, val in enumerate((None, 0, 3)):
+        engine.execute("INSERT INTO wallets(chain,address,discovery_count,"
+                       "first_seen,last_seen) VALUES(?,?,?,?,?)",
+                       ("solana", f"W{n}", val, now, now), write=True)
+    check("a NULL discovery_count is not counted, same as before",
+          engine.scalar("SELECT COUNT(*) AS n FROM wallets "
+                        "WHERE discovery_count > 0", default=None), 1)
+    check("and the two spellings agree",
+          engine.scalar("SELECT COUNT(*) AS n FROM wallets WHERE "
+                        "COALESCE(discovery_count,0) > 0", default=None), 1)
+
+    # 6. ONE QUERY FOR EVERY ARCHETYPE'S EXAMPLES.
+    pop = inspect.getsource(archetypes.population)
+    check("no example query inside the loop",
+          "WHERE entity_type=? AND archetype=? ORDER BY sample" in pop, False)
+    check("one windowed query instead", "ROW_NUMBER() OVER (" in pop, True)
+    _fresh_store()
+    import time as _t
+    now = int(_t.time())
+    for i in range(8):
+        engine.execute(
+            "INSERT INTO entity_archetypes(entity_type,chain,entity_id,"
+            "archetype,score,sample,first_seen,last_seen) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            ("wallet", "solana", f"w{i}", "A" if i < 5 else "B",
+             50 + i, i, now, now), write=True)
+    got = {r["archetype"]: r for r in archetypes.population("wallet")}
+    check("both archetypes are listed", sorted(got), ["A", "B"])
+    check("A carries its three largest samples",
+          [e["entity_id"] for e in got["A"]["examples"]], ["w4", "w3", "w2"])
+    check("and B its own, not A's",
+          [e["entity_id"] for e in got["B"]["examples"]], ["w7", "w6", "w5"])
+    check("the size is still the group's", got["A"]["size"], 5)
+
+    # 7. TEN THOUSAND BIND PARAMETERS BECAME FOUR HUNDRED.
+    ex = inspect.getsource(wallet_export)
+    check("the export chunks its IN lists", "_in_chunks(addrs)" in ex, True)
+    check("and halves the chunk for the read that names the list twice",
+          "_in_chunks(addrs, IN_CHUNK // 2)" in ex, True)
+    check("an edge returned by two chunks is recorded once",
+          "if edge in seen_link:" in ex, True)
+    chunks = list(wallet_export._in_chunks(["a"] * 1000))
+    check("a thousand addresses are three statements, not one", len(chunks), 3)
+    check("and none binds more than the chunk",
+          max(len(c) for c, _ in chunks), wallet_export.IN_CHUNK)
+
+    # 8. THE MATRIX IS BOUNDED AND SAYS SO.
+    pm = inspect.getsource(query_service.performance_matrix)
+    check("the matrix read has a limit", "LIMIT ?" in pm, True)
+    check("newest first, so a cut set is the recent one",
+          "ORDER BY a.triggered_at DESC" in pm, True)
+    check("and the response carries whether it bit", '"capped": capped' in pm,
+          True)
+    perf = open("dashboard/web/src/pages/Performance.tsx",
+                encoding="utf-8").read()
+    check("the page says so rather than printing a partial rate as a total",
+          "These rates are over part of the window" in perf, True)
+
+    # 9. AND THE LAUNCHPAD VIEW IS BUILT ONCE FOR THREE READERS.
+    from dashboard import api as dapi
+    lp = inspect.getsource(dapi.deployments_launchpad)
+    check("the detail page shares the tab's build",
+          '_cached(("launchpads-view", secs), 20' in lp, True)
+    tab = inspect.getsource(dapi.deployments_launchpads)
+    check("which is the same key the tab writes",
+          '_cached(("launchpads-view", secs), 20' in tab, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

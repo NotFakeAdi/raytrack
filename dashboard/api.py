@@ -3007,7 +3007,14 @@ def deployments_launchpads(window: str = Query("24h"),
     _auth(authorization)
     from services import deploy_status
     secs = _DEPLOY_WINDOWS.get((window or "24h").lower(), 86400) or 2592000
-    got = deploy_status.launchpads_view(window=secs) or {}
+    # Part 42, and this one needed it more than most: `launchpads_view`
+    # runs three GROUP BY passes over `deployments` -- 820k rows -- and
+    # three surfaces ask for it. The tab polls on the active tier, the
+    # detail page asks for TWO windows on every open, and `/deployerstatus`
+    # reads the same thing again. Twenty seconds is under every one of
+    # those clocks, so nothing on screen is older than its own poll.
+    got = _cached(("launchpads-view", secs), 20,
+                  lambda: deploy_status.launchpads_view(window=secs)) or {}
     return {"window": window, "window_seconds": secs,
             "now": got.get("now") or int(time.time()),
             "protocols": got.get("protocols") or [],
@@ -3032,7 +3039,15 @@ def deployments_launchpad(key: str,
         return {"ok": False, "reason": "not an active launchpad"}
     views = {}
     for label, secs in (("24h", 86400), ("7d", 604800)):
-        got = deploy_status.launchpads_view(window=secs) or {}
+        # Shared with the Launchpads tab, which has usually just built the
+        # 24h one. Narrowing the SQL to this protocol instead would be
+        # cheaper still and is deliberately not done: `_protocols` reads
+        # the per-chain detection lag to tell "this launchpad is quiet"
+        # from "the feed that would have seen it is down", and that answer
+        # needs every chain's rows. Part 28 says those two must never be
+        # printed as the same thing.
+        got = _cached(("launchpads-view", secs), 20,
+                      lambda s=secs: deploy_status.launchpads_view(window=s)) or {}
         views[label] = next((r for r in got.get("protocols") or []
                              if r.get("key") == key), None)
     rows = deploy_store.recent(since=int(time.time()) - 604800,

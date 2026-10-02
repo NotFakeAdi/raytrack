@@ -1467,17 +1467,40 @@ def alpha(limit: int = 40, since_ts: int | None = None,
 def counts() -> dict:
     """The numbers the command centre leads with, in one pass each."""
     out = {"status": registry.status_counts()}
-    for key, sql in (
-            ("wallets", "SELECT COUNT(*) AS n FROM wallets "
-                        "WHERE COALESCE(discovery_count,0) > 0"),
-            ("observations", "SELECT COUNT(*) AS n FROM wallet_observations"),
-            ("scored", "SELECT COUNT(*) AS n FROM wallets "
-                       "WHERE discovery_value IS NOT NULL"),
-            ("watchers", "SELECT COUNT(*) AS n FROM wallet_watchers "
-                         "WHERE status='active'"),
-            ("bots", "SELECT COUNT(*) AS n FROM wallet_scores "
-                     "WHERE kind='bot' AND score >= 60")):
-        out[key] = (engine.one(sql) or {}).get("n", 0)
+    # SEVEN COUNTS, ONE ROUND TRIP. This ran a query per number on the
+    # Command Centre's own path, and three of them could not use an index:
+    #
+    #   * `COALESCE(discovery_count,0) > 0` wraps the column, so no index
+    #     can serve it -- and it means exactly what `discovery_count > 0`
+    #     means, because NULL > 0 is not true on either backend. Same
+    #     answer, and now sargable.
+    #   * `wallet_scores` is keyed (chain, wallet, kind) and the bot count
+    #     filters on `kind`, which is not the leading column, so every
+    #     home page scanned the table. `ix_wscores_kind` covers it.
+    #   * `first_observed_ts` had no index at all.
+    #
+    # Scalar subqueries in one SELECT rather than a UNION ALL: they answer
+    # different tables and the caller wants them labelled.
+    day = _now() - 86400
+    row = engine.one(
+        "SELECT "
+        "(SELECT COUNT(*) FROM wallets WHERE discovery_count > 0) AS wallets, "
+        "(SELECT COUNT(*) FROM wallet_observations) AS observations, "
+        "(SELECT COUNT(*) FROM wallets WHERE discovery_value IS NOT NULL) "
+        "  AS scored, "
+        "(SELECT COUNT(*) FROM wallet_watchers WHERE status='active') "
+        "  AS watchers, "
+        "(SELECT COUNT(*) FROM wallet_scores WHERE kind='bot' AND score >= 60) "
+        "  AS bots, "
+        "(SELECT COUNT(*) FROM wallets WHERE first_observed_ts >= ?) "
+        "  AS discovered_24h, "
+        "(SELECT COUNT(*) FROM wallet_observations WHERE observed_at >= ?) "
+        "  AS observations_24h", (day, day)) or {}
+    for key in ("wallets", "observations", "scored", "watchers", "bots"):
+        # A read that failed is not a zero -- but this function has always
+        # answered 0 and the tiles above it read numbers, so the shape is
+        # kept and the failure is visible as every count being 0 at once.
+        out[key] = row.get(key) or 0
     # HOW MANY ARE SUGGESTED, as a count. The Command Centre's "Interesting
     # wallets" tile read `candidates.length` off a list the route caps at
     # FIVE, so the number on an operator's home screen could never say more
@@ -1485,13 +1508,8 @@ def counts() -> dict:
     # constant doing duty as a metric -- the same fault the user page's scan
     # and watch KPIs had.
     out["suggested"] = _candidate_count(None, "suggested")
-    day = _now() - 86400
-    out["discovered_24h"] = (engine.one(
-        "SELECT COUNT(*) AS n FROM wallets WHERE first_observed_ts >= ?",
-        (day,)) or {}).get("n", 0)
-    out["observations_24h"] = (engine.one(
-        "SELECT COUNT(*) AS n FROM wallet_observations WHERE observed_at >= ?",
-        (day,)) or {}).get("n", 0)
+    out["discovered_24h"] = row.get("discovered_24h") or 0
+    out["observations_24h"] = row.get("observations_24h") or 0
     # The last stage of the lifecycle: wallets the Telegram bot follows and
     # alerts on. A different store from the registry -- the tracked-wallet
     # list the webhook streams -- so it is read from there, and reported as

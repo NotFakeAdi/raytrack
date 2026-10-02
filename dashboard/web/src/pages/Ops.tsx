@@ -43,9 +43,21 @@ interface Alpha {
   delivered_24h: number | null;
 }
 
+interface Incident {
+  id: number; kind: string; severity: string; subsystem: string | null;
+  summary: string; state: string; detected_at: number;
+  last_seen_at: number; occurrences: number;
+}
+
 interface Overview {
   enabled: boolean;
   alpha: Alpha;
+  /** §27's list: only what the system cannot safely resolve itself. The
+   *  route has sent this for releases and nothing rendered it, which is
+   *  the same shape of bug as a panel reading a key no route sends --
+   *  the operator's own list, computed every three minutes, invisible. */
+  needs_you: Incident[];
+  needs_you_note: string;
   why_off: string | null;
   switches: Record<string, boolean | number>;
   supervisor: {
@@ -114,6 +126,29 @@ export default function Ops() {
               )}
             </>
           )}
+        </Body>
+      </Panel>
+
+      <Panel title="Needs you"
+             note="Only what the system cannot safely resolve itself. An empty list is the desired state">
+        <Body live={live} empty="Nothing needs a person.">
+          {(d) => (!d.needs_you?.length
+            ? <p className="empty">
+                Nothing needs a person. {d.needs_you_note}.
+              </p>
+            : <Table
+                head={["Severity", "Subsystem", "What", "Seen", "Since",
+                       "State"]}
+                empty="Nothing needs a person."
+                rows={d.needs_you.map((i) => [
+                  <State value={i.severity} />,
+                  i.subsystem ?? <span className="muted">—</span>,
+                  <span title={i.kind}>{i.summary}</span>,
+                  `${i.occurrences}x`,
+                  ago(i.detected_at),
+                  <State value={i.state} />,
+                ])}
+              />)}
         </Body>
       </Panel>
 

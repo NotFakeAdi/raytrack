@@ -35,6 +35,13 @@ interface Rates {
 }
 interface Matrix {
   ok: boolean; days: number; horizons: string[];
+  /** True when the window held more measurements than one read takes, so
+   *  every rate below is over the most recent `cap` of them. A number
+   *  computed over part of a set must not be printed as if it covered
+   *  all of it. */
+  capped?: boolean;
+  cap?: number;
+  capped_why?: string | null;
   matrix: Record<string, Record<string, Rates>>;
   coverage: Record<string, Record<string, number>>;
   totals: { kind: string; alerts: number; first_alert: number;
@@ -194,6 +201,13 @@ export default function Performance() {
           const rows = Object.entries(d.matrix ?? {}).filter(([, hz]) => hz[horizon]);
           return (
             <>
+              {d.capped && (
+                <div className="gap-note">
+                  <b>These rates are over part of the window.</b>{" "}
+                  {d.capped_why ?? "the matrix is read in bounded pages"}.
+                  Narrow the window to describe all of it.
+                </div>
+              )}
               <div className="stats" style={{ margin: "12px 0" }}>
                 {(d.totals ?? []).map((t) => (
                   <Stat key={t.kind} label={t.kind.replace(/_/g, " ")}

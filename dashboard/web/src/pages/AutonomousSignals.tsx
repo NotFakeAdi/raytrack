@@ -84,6 +84,9 @@ interface OutcomeRow {
 
 interface SignalDoc extends Page<SignalRow> {
   reasons: string[];
+  /** The one horizon every measured signal shares, or null. A median
+   *  mixing a 1h move with a 24h move is a number about nothing. */
+  horizon?: string | null;
   summary?: {
     confirmed: number | null; alerted: number | null;
     measured: number | null; unmeasured: number | null;
@@ -153,6 +156,29 @@ export default function AutonomousSignals() {
         <Stat label="Not handed over"
               value={<Metric value={d?.summary?.not_handed_over ?? null} />}
               hint="confirmed, but no alert was written. Not a refusal." />
+        {/* THE OUTCOME NUMBERS THE ROUTE HAS ALWAYS SENT. Three queries
+            a minute computed `measured`, `positive` and the median peak
+            and nothing rendered any of them -- the mirror of a panel
+            reading a key no route sends, and just as invisible.
+            `meaningful` is the server saying the sample is too small to
+            read a median from; the number is still shown, with the
+            reason, rather than hidden. */}
+        <Stat label="Measured"
+              value={<Metric value={d?.summary?.measured ?? null} />}
+              hint={d?.summary?.unmeasured != null
+                ? `${num(d.summary.unmeasured)} not graded yet`
+                : "outcomes come from alert_performance"} />
+        <Stat label="Positive"
+              value={<Metric value={d?.summary?.positive ?? null} />}
+              hint="of the measured ones, those that moved up" />
+        <Stat label="Median peak"
+              value={d?.summary?.meaningful
+                ? <Metric value={d?.summary?.median_peak_pct ?? null}
+                          format={pct} />
+                : <span className="muted small">too few measured</span>}
+              hint={d?.horizon
+                ? `at ${d.horizon}`
+                : "only shown when every measured signal shares one horizon"} />
         <Stat label="Open investigations"
               value={<span className="muted small">see the list</span>}
               to={`${AUTO}/investigations?open=1`}

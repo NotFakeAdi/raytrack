@@ -3291,6 +3291,23 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_alertintel_dormancy ON alert_intel(dormancy_confidence)",
     # `deployment_alerts` is read by window on every Command Centre build.
     "CREATE INDEX IF NOT EXISTS ix_deployalert_deployer ON deployment_alerts(chain, deployer)",
+
+    # ------------------------------------------------- the home page's counts --
+    # `wallet_intel.counts()` is on the Command Centre's path and ran five
+    # COUNT(*) passes, three of which no index could serve.
+    #
+    #   * `wallet_scores` has a primary key of (chain, wallet, kind), and
+    #     the bot count filters on `kind` alone -- the leading-column rule
+    #     again, so every home page scanned the whole table to count bots.
+    #   * `wallets.first_observed_ts` is the "discovered in 24h" filter and
+    #     nothing covered it.
+    #   * `wallets.discovery_count` is the "observed" filter. It was written
+    #     `COALESCE(discovery_count,0) > 0`, which no index can serve and
+    #     which means exactly what `discovery_count > 0` means -- NULL > 0
+    #     is not true on either backend.
+    "CREATE INDEX IF NOT EXISTS ix_wscores_kind ON wallet_scores(kind, score)",
+    "CREATE INDEX IF NOT EXISTS ix_wallets_first_seen ON wallets(first_observed_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_wallets_disc_count ON wallets(discovery_count)",
 ]
 
 

@@ -178,7 +178,7 @@ export default function AutonomousInvestigations() {
                   ]}
                   rows={rows.map((r) => [
                     <Subject key="s" kind={r.entity_type} id={r.entity_id}
-                             chain={r.chain} />,
+                             chain={r.chain} symbol={r.symbol} />,
                     <Chain key="c" chain={r.chain} />,
                     <span key="r" className="small">{words(r.reason)}</span>,
                     <span key="st">

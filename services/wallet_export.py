@@ -44,6 +44,23 @@ LF = chr(10)
 # million rows into memory to serve one browser.
 MAX_ROWS = 5000
 
+# ADDRESSES BOUND PER QUERY. `MAX_ROWS` of them can arrive, and an
+# `IN (...)` built from all 5,000 is 5,000 bind parameters -- 10,001 for
+# the relationships read, which names the list twice. SQLite's own limit
+# is 999 on a build this project may well meet, and a query that long is
+# re-planned from scratch every time because the parameter count is part
+# of the statement. Four hundred is the size the sightings read has used
+# since §25; the rest of this module just never adopted it.
+IN_CHUNK = 400
+
+
+def _in_chunks(addrs, size: int = IN_CHUNK):
+    """(chunk, "?,?,?") per bounded slice of an address list."""
+    seq = list(addrs)
+    for i in range(0, len(seq), max(1, size)):
+        chunk = seq[i:i + max(1, size)]
+        yield chunk, ",".join("?" for _ in chunk)
+
 
 def _stamp(ts) -> str:
     if not ts:
@@ -696,57 +713,78 @@ def gather_dormant(*, limit: int = MAX_ROWS, **filters) -> dict:
 
     for ch, addrs in by_chain.items():
         addrs = sorted(addrs)
-        marks = ",".join("?" for _ in addrs)
+        # Membership is tested below against `links`; a set of 5,000 is the
+        # difference between a lookup and a scan per row.
+        want = set(addrs)
 
         scores: dict = {}
-        for x in engine.query(
-                f"SELECT wallet, kind, score FROM wallet_scores "
-                f"WHERE chain=? AND wallet IN ({marks})", (ch, *addrs)) or []:
-            scores.setdefault(x["wallet"], {})[x["kind"]] = x["score"]
-
         positions: dict = {}
-        for x in engine.query(
-                f"SELECT wallet, COUNT(*) AS n, "
-                f"SUM(CASE WHEN closed_ts IS NOT NULL THEN 1 ELSE 0 END) AS closed, "
-                f"SUM(cost_usd) AS cost_usd, SUM(realised_usd) AS realised_usd, "
-                f"SUM(buys) AS buys, SUM(sells) AS sells FROM positions "
-                f"WHERE chain=? AND wallet IN ({marks}) GROUP BY wallet",
-                (ch, *addrs)) or []:
-            positions[x["wallet"]] = x
-
         trades: dict = {}
-        for x in engine.query(
-                f"SELECT wallet, COUNT(*) AS n, MIN(ts) AS first_ts, "
-                f"MAX(ts) AS last_ts FROM trades WHERE chain=? "
-                f"AND wallet IN ({marks}) GROUP BY wallet",
-                (ch, *addrs)) or []:
-            trades[x["wallet"]] = x
-
         # The first contract we ever saw each wallet on. Not "first ever" --
         # the earliest thing WE hold, which the export labels as such.
         first_ca: dict = {}
-        for x in engine.query(
-                f"SELECT wallet, token, symbol, MIN(observed_at) AS ts "
-                f"FROM wallet_observations WHERE chain=? AND wallet IN ({marks}) "
-                f"GROUP BY wallet", (ch, *addrs)) or []:
-            first_ca[x["wallet"]] = x
-
         links: dict = {}
-        for x in engine.query(
-                f"SELECT wallet_a, wallet_b, kind, confidence "
-                f"FROM wallet_relationships WHERE chain=? "
-                f"AND (wallet_a IN ({marks}) OR wallet_b IN ({marks}))",
-                (ch, *addrs, *addrs)) or []:
-            for side in ("wallet_a", "wallet_b"):
-                if x[side] in addrs:
-                    links.setdefault(x[side], []).append(x)
-
         sources: dict = {}
-        for x in engine.query(
-                f"SELECT wallet, source, COUNT(*) AS n FROM wallet_observations "
-                f"WHERE chain=? AND wallet IN ({marks}) GROUP BY wallet, source",
-                (ch, *addrs)) or []:
-            sources.setdefault(x["wallet"], []).append(x["source"])
+        for chunk, marks in _in_chunks(addrs):
+            for x in engine.query(
+                    f"SELECT wallet, kind, score FROM wallet_scores "
+                    f"WHERE chain=? AND wallet IN ({marks})",
+                    (ch, *chunk)) or []:
+                scores.setdefault(x["wallet"], {})[x["kind"]] = x["score"]
+
+            for x in engine.query(
+                    f"SELECT wallet, COUNT(*) AS n, "
+                    f"SUM(CASE WHEN closed_ts IS NOT NULL THEN 1 ELSE 0 END) "
+                    f"  AS closed, "
+                    f"SUM(cost_usd) AS cost_usd, "
+                    f"SUM(realised_usd) AS realised_usd, "
+                    f"SUM(buys) AS buys, SUM(sells) AS sells FROM positions "
+                    f"WHERE chain=? AND wallet IN ({marks}) GROUP BY wallet",
+                    (ch, *chunk)) or []:
+                positions[x["wallet"]] = x
+
+            for x in engine.query(
+                    f"SELECT wallet, COUNT(*) AS n, MIN(ts) AS first_ts, "
+                    f"MAX(ts) AS last_ts FROM trades WHERE chain=? "
+                    f"AND wallet IN ({marks}) GROUP BY wallet",
+                    (ch, *chunk)) or []:
+                trades[x["wallet"]] = x
+
+            for x in engine.query(
+                    f"SELECT wallet, token, symbol, MIN(observed_at) AS ts "
+                    f"FROM wallet_observations WHERE chain=? "
+                    f"AND wallet IN ({marks}) GROUP BY wallet",
+                    (ch, *chunk)) or []:
+                first_ca[x["wallet"]] = x
+
+            for x in engine.query(
+                    f"SELECT wallet, source, COUNT(*) AS n "
+                    f"FROM wallet_observations "
+                    f"WHERE chain=? AND wallet IN ({marks}) "
+                    f"GROUP BY wallet, source", (ch, *chunk)) or []:
+                sources.setdefault(x["wallet"], []).append(x["source"])
+
+        # Half the chunk, because this one names the list TWICE. And an
+        # edge BETWEEN two exported wallets is now returned by two
+        # different chunks -- one matching each end -- so it is recorded
+        # once rather than appearing twice on both wallets' connections.
+        seen_link: set = set()
+        for chunk, marks in _in_chunks(addrs, IN_CHUNK // 2):
+            for x in engine.query(
+                    f"SELECT wallet_a, wallet_b, kind, confidence "
+                    f"FROM wallet_relationships WHERE chain=? "
+                    f"AND (wallet_a IN ({marks}) OR wallet_b IN ({marks}))",
+                    (ch, *chunk, *chunk)) or []:
+                edge = (x["wallet_a"], x["wallet_b"], x["kind"])
+                if edge in seen_link:
+                    continue
+                seen_link.add(edge)
+                for side in ("wallet_a", "wallet_b"):
+                    # Tested against the WHOLE set, not this chunk: a
+                    # relationship between two exported wallets must be
+                    # recorded on both, and they need not land in one slice.
+                    if x[side] in want:
+                        links.setdefault(x[side], []).append(x)
 
         for r in rows:
             if r["chain"] != ch:

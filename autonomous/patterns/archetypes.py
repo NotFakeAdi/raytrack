@@ -406,11 +406,34 @@ def population(entity_type: str | None = None, limit: int = 100) -> list:
         f"FROM entity_archetypes{clause} GROUP BY entity_type, archetype "
         f"ORDER BY COUNT(*) DESC LIMIT ?",
         (*args, max(1, int(limit)))) or []
+    # ONE QUERY FOR EVERY EXAMPLE, not one per archetype. This issued a
+    # `LIMIT 3` read inside the loop, so a hundred archetypes was a
+    # hundred and one queries -- the N+1 §25 names, wearing the same
+    # disguise it always wears: a one-line call inside a `for`.
+    #
+    # The window function does the per-archetype ordering in SQL (SQLite
+    # 3.25+ and Postgres both have it), and the outer WHERE takes the top
+    # three of each group. Scoped to the archetypes actually listed above,
+    # so the rank is computed over the rows that will be read and not over
+    # the whole table.
+    want = [(r["entity_type"], r["archetype"]) for r in rows]
+    examples: dict = {}
+    if want:
+        pairs = " OR ".join("(entity_type=? AND archetype=?)" for _ in want)
+        flat: list = []
+        for et, at in want:
+            flat += [et, at]
+        for x in engine.query(
+                f"SELECT entity_type, archetype, chain, entity_id, score, "
+                f"sample FROM (SELECT entity_type, archetype, chain, "
+                f"entity_id, score, sample, ROW_NUMBER() OVER ("
+                f"PARTITION BY entity_type, archetype ORDER BY sample DESC"
+                f") AS rn FROM entity_archetypes WHERE {pairs}) t "
+                f"WHERE rn <= 3", flat) or []:
+            examples.setdefault((x["entity_type"], x["archetype"]), []).append(
+                {"chain": x["chain"], "entity_id": x["entity_id"],
+                 "score": x["score"], "sample": x["sample"]})
     for r in rows:
-        ex = engine.query(
-            "SELECT chain, entity_id, score, sample FROM entity_archetypes "
-            "WHERE entity_type=? AND archetype=? ORDER BY sample DESC LIMIT 3",
-            (r["entity_type"], r["archetype"])) or []
-        r["examples"] = ex
+        r["examples"] = examples.get((r["entity_type"], r["archetype"])) or []
         r["avg_sample"] = round(float(r.get("avg_sample") or 0), 1)
     return rows

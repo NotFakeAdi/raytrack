@@ -17,7 +17,7 @@
 import { Link } from "react-router-dom";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Badge, Body, Freshly, Metric, Panel, Stat, Table, num,
+  Badge, Body, Freshly, Metric, Panel, Stat, Table, ago, num,
 } from "../lib/ui";
 import { DataFlag, words, type Counts } from "./AutonomousCommon";
 
@@ -120,7 +120,18 @@ interface Doc {
   dataset: Dataset | null;
   maturity: Maturity | null;
   models: Models | null;
-  worker: { passes?: number; last_pass_ms?: number; errors?: number } | null;
+  /** THE WORKER THAT BUILDS EVERYTHING ELSE ON THIS PAGE. The route has
+   *  composed this -- about sixteen queries a poll -- and the page
+   *  declared the field and rendered nothing, so an operator looking at
+   *  "what the learning layer has built" could not tell a layer that has
+   *  built all it can from one whose worker stopped a week ago. Both
+   *  look like a page of unchanging counts. */
+  worker: {
+    enabled?: boolean;
+    passes?: number; last_pass_ts?: number | null;
+    last_pass_ms?: number | null; errors?: number;
+    last_error?: string | null;
+  } | null;
   feature_coverage: { families: Record<string, FamilyCoverage>; why: string }
     | null;
   data_state_meaning: Record<string, string> | null;
@@ -216,6 +227,39 @@ export default function Learning() {
                 are counts of records: moments the bot observed, what it could
                 reconstruct about each one, and what happened afterwards.{" "}
                 {d.models?.no_active_state}
+              </div>
+
+              {/* One line, not a panel: this page is about what was
+                  built, and the builder's state is context for all of it
+                  rather than another section. UNKNOWN rather than
+                  inferred -- a worker that has never passed and one that
+                  cannot be read are different sentences. */}
+              <div className="ops-row">
+                <b>Learning worker</b>
+                <span className="spacer" />
+                {d.worker?.enabled === false ? (
+                  <span className="muted">
+                    off — nothing on this page is being added to
+                  </span>
+                ) : d.worker?.last_pass_ts ? (
+                  <span>
+                    last pass {ago(d.worker.last_pass_ts)}
+                    {d.worker.last_pass_ms != null
+                      ? `, ${num(d.worker.last_pass_ms)}ms` : ""}
+                    {d.worker.passes != null
+                      ? ` · ${num(d.worker.passes)} passes` : ""}
+                    {d.worker.errors
+                      ? <em className="bad"> · {num(d.worker.errors)} errors
+                          {d.worker.last_error
+                            ? `: ${d.worker.last_error}` : ""}</em>
+                      : null}
+                  </span>
+                ) : (
+                  <span className="muted">
+                    not reporting a pass — so these counts are as old as the
+                    last one that ran
+                  </span>
+                )}
               </div>
 
               <Panel

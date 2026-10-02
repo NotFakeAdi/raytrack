@@ -16,6 +16,32 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.321",
+        "headline": "Pages were paying for work nobody could see",
+        "fixed": [
+            "<b>Operations rebuilt six health blocks it does not "
+            "show</b>, every three minutes — each one already has its "
+            "own page. What it was quietly holding back instead is now "
+            "on screen: the list of things the system cannot fix by "
+            "itself.",
+            "<b>The Learning page can tell you whether its worker is "
+            "running.</b> The server has been computing that all along; "
+            "without it, a layer that has built all it can and one whose "
+            "worker stopped a week ago look identical.",
+            "<b>Investigations fetched every token’s ticker and printed "
+            "the address.</b> It shows the ticker now, at no extra cost.",
+            "<b>The home page’s wallet counts are one query instead of "
+            "five</b>, and three of them can finally use an index — the "
+            "bot count was reading the whole score table every time.",
+            "<b>Four more pages stopped doing avoidable work</b>: the "
+            "Discovery queue no longer ships sixty rows nothing renders, "
+            "archetypes fetch their examples in one query rather than "
+            "one each, the wallet export stopped binding ten thousand "
+            "parameters into one statement, and the Performance matrix "
+            "is bounded — and says so if the bound ever bites.",
+        ],
+    },
+    {
         "version": "2026.09.25.320",
         "headline": "Four batch endpoints were being asked one question at a time",
         "fixed": [

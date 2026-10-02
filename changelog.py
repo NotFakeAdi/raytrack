@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.299",
+        "headline": "The watched rows were never empty — nobody read them",
+        "fixed": [
+            "<b>Thirteen of fifteen watched tokens showed a row of "
+            "dashes.</b> Market cap, liquidity, age and holders, blank "
+            "for tokens the bot has been measuring for days — "
+            "because the merged row was built with every field empty. "
+            "“Don’t invent data” taken so far it threw away "
+            "data already written. Every figure comes from the watch "
+            "itself now, or the newest stored reading, and stays blank "
+            "only where nothing was ever measured.",
+            "<b>A band could say 1 and open a list of 16.</b> A "
+            "watched token with no size reading was being treated as "
+            "“unpriced” — but “nothing could price "
+            "it” and “this scan never looked at it” are "
+            "different facts. Those sit outside every band now, and "
+            "the page says how many rather than letting them vanish.",
+            "<b>The band note described a different list from the "
+            "rows beneath it</b> — “1 shown of 40 considered, 30 "
+            "did not match” — and its <b>show why</b> button "
+            "could do nothing. Every number comes from the same pass "
+            "that builds the table.",
+            "<b>An empty table blamed your filter whatever had "
+            "emptied it</b>, pointing at a checkbox that could not "
+            "help. It names the band, or the view, or the filter — "
+            "whichever it actually was.",
+        ],
+    },
+    {
         "version": "2026.09.25.298",
         "headline": "One list on the radar, not two that overlap",
         "changed": [

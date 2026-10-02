@@ -89,7 +89,12 @@ interface Scan {
   watching: {
     rows: { chain: string; token: string; symbol: string | null;
             reason: string | null; source: string;
-            started_at: number | null; until: number | null }[];
+            started_at: number | null; until: number | null;
+            // Figures the watch already holds, or the newest stored
+            // reading. Null stays null: a watch nobody has measured
+            // has no market cap, and zero would be a different claim.
+            latest_mc: number | null; liquidity: number | null;
+            holders: number | null; token_age_sec: number | null }[];
     total: number; watchlist: number; radar: number;
   };
 }
@@ -127,8 +132,17 @@ export default function Radar() {
 
   const d = live.data;
   const picked = (d?.bands ?? []).find((b) => b.label === band);
+  const notJudged = (r: Row) =>
+    !!(r as unknown as { not_judged?: boolean }).not_judged;
   const inBand = (r: Row) => {
     if (!picked) return true;
+    // A WATCHED TOKEN THE SWEEP NEVER JUDGED IS IN NO BAND. The server
+    // counts the bands over the judged universe only, so admitting
+    // these into "unpriced" made the table show more rows than the
+    // chip said it had considered -- and "unpriced" means a pool
+    // nothing could price, which is a different fact from a token
+    // this scan never looked at.
+    if (notJudged(r)) return false;
     if (picked.label === "unpriced") return r.mc == null;
     if (r.mc == null) return false;
     // `lo` of null means "no lower bound" -- the band for hand-picked
@@ -174,27 +188,51 @@ export default function Radar() {
       .filter((w) => !judged.has(`${w.chain}:${w.token}`))
       .map((w) => ({
         chain: w.chain, token: w.token, symbol: w.symbol,
-        mc: null, liquidity: null, age_sec: null, holders: null,
+        // WHAT THE WATCH ALREADY KNOWS. These rendered as a line of
+        // dashes because the row was synthesised with every field
+        // null -- "do not invent data" taken so far that it threw
+        // away data the bot had been writing for days. Still null
+        // where nothing was measured: unknown is not zero.
+        mc: w.latest_mc ?? null,
+        liquidity: w.liquidity ?? null,
+        age_sec: w.token_age_sec ?? null,
+        holders: w.holders ?? null,
         dev_sold: null, state: "watching", passed: false,
         matched: [], why: "", not_judged: true,
       } as unknown as Row));
   }, [d?.rows, d?.watching?.rows]);
 
   const isWatched = (r: Row) => watchOf.has(`${r.chain}:${r.token}`);
-  const rows = [...(d?.rows ?? []), ...watchedOnly]
-    // A WATCHED TOKEN IS NEVER HIDDEN BY "show what failed". It is in
-    // the list because somebody is watching it, not because it cleared
-    // a bar, and dropping it would put the old two-panel confusion
-    // back with the panels invisible.
-    .filter((r) => showRejected || r.passed || isWatched(r))
-    .filter((r) => (view === "watching" ? isWatched(r)
+  // ONE PIPELINE, so every number on this page describes the list it
+  // sits above. `bandSeen` and `bandHidden` used to be read off the
+  // raw universe while the table read the merged, view-filtered list,
+  // so the note could say "1 shown of 40 considered, 30 did not match"
+  // -- three numbers over three different sets -- and "show why" moved
+  // nothing, because the VIEW, not the checkbox, was removing them.
+  const inView = (r: Row) =>
+    view === "watching" ? isWatched(r)
       : view === "matched" ? r.passed
-      : true))
+      : true;
+  const universe = [...(d?.rows ?? []), ...watchedOnly]
+    .filter(inView)
     .filter(inBand);
-  const bandSeen = picked
-    ? (d?.rows ?? []).filter(inBand).length : 0;
-  const bandHidden = picked && !showRejected
-    ? (d?.rows ?? []).filter((r) => !r.passed && inBand(r)).length : 0;
+  // A WATCHED TOKEN IS NEVER HIDDEN BY "show what failed". It is in
+  // the list because somebody is watching it, not because it cleared
+  // a bar, and dropping it would put the old two-panel confusion back
+  // with the panels invisible.
+  const rows = universe.filter((r) => showRejected || r.passed
+    || isWatched(r));
+  // Both from the same pipeline the table ran, so the sentence cannot
+  // describe a set the rows do not come from.
+  const bandSeen = picked ? universe.length : 0;
+  const bandHidden = picked ? universe.length - rows.length : 0;
+  // How many watched tokens a band is setting aside, because they have
+  // no size reading to place them with. Saying nothing would just make
+  // them vanish.
+  const bandMuted = picked
+    ? [...(d?.rows ?? []), ...watchedOnly].filter(inView)
+        .filter((r) => notJudged(r) && isWatched(r)).length
+    : 0;
 
   // A COLUMN THAT IS EMPTY ON EVERY ROW SHOULD SAY SO ONCE, not render
   // a dash per row in silence. Holders and Dev come from work this bot
@@ -450,6 +488,20 @@ export default function Radar() {
         <div className="gap-note">
           <b>{picked.label}</b>: {num(rows.length)} shown of{" "}
           {num(bandSeen)} considered.{" "}
+          {bandMuted > 0 && (
+            <>
+              {/* NAMED, NOT VANISHED. A band is a statement about
+                  market cap, and these have no reading to place them
+                  with -- so picking one sets them aside. Silence there
+                  would look like the watch list had shrunk. */}
+              <b>{num(bandMuted)}</b> watched{" "}
+              {bandMuted === 1 ? "token has" : "tokens have"} no size
+              reading, so no band holds{" "}
+              {bandMuted === 1 ? "it" : "them"}.{" "}
+              <button type="button" className="ghost tiny"
+                      onClick={() => setBand("")}>show them</button>{" "}
+            </>
+          )}
           {bandHidden > 0 ? (
             <>
               {/* NAMED, NOT HIDDEN. A band holding only rejects would
@@ -508,12 +560,35 @@ export default function Radar() {
       >
         <Body live={live} empty="No launches in the window.">
           {() => rows.length === 0 ? (
+            // NAME WHAT EMPTIED IT, not the filter every time. This
+            // said "none of the 202 met your conditions, tick show
+            // what failed" whatever was responsible -- so a list
+            // emptied by the VIEW or the BAND blamed the filter and
+            // pointed at a checkbox that could not change it.
             <p className="empty">
-              {d && d.considered > 0
-                ? <>None of the {num(d.considered)} launches judged met your
-                    conditions. Tick <b>show what failed</b> to see which
-                    one stopped them.</>
-                : "No launches in the window."}
+              {band ? (
+                <>No token in <b>{band}</b>{view !== "all" && <> under{" "}
+                  <b>{view === "watching" ? "Watching" : "Matches filter"}</b></>}.{" "}
+                  <button type="button" className="ghost tiny"
+                          onClick={() => setBand("")}>show every band</button>
+                </>
+              ) : view === "watching" ? (
+                <>Nothing is being watched right now. A watch starts from{" "}
+                  <b>Setup</b>, from a token page, or when the radar escalates
+                  one.</>
+              ) : view === "matched" ? (
+                <>Nothing matched your conditions.{" "}
+                  <button type="button" className="ghost tiny"
+                          onClick={() => setView("all")}>show everything</button>
+                </>
+              ) : d && d.considered > 0 && !showRejected ? (
+                <>None of the {num(d.considered)} launches judged met your
+                  conditions. Tick <b>show what failed</b> to see which one
+                  stopped them.</>
+              ) : d && d.considered > 0 ? (
+                <>None of the {num(d.considered)} launches judged met your
+                  conditions.</>
+              ) : "No launches in the window."}
             </p>
           ) : (
             <Table

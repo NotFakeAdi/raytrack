@@ -11122,7 +11122,14 @@ def test_a_band_you_press_shows_the_tokens_it_counted():
     check("the list never contradicts the filter",
           "(picked ? true : showRejected || r.passed)" in page, False)
     check("it filters the same way with or without a band",
-          "showRejected || r.passed || isWatched(r)" in page, True)
+          "showRejected || r.passed" in page, True)
+    # ONE PIPELINE for the table and every number above it. They were
+    # read off different sets, so a band note could say "1 shown of 40
+    # considered, 30 did not match" -- three numbers over three lists.
+    check("the counts come from the list they label",
+          "const universe = [" in page, True)
+    check("and the band note derives from it",
+          "bandSeen = picked ? universe.length" in page, True)
     # THE ONE EXEMPTION, and it is deliberate: a watched token is in
     # the list because somebody is watching it, not because it cleared
     # a bar. Hiding it would put back the two-panel confusion with the
@@ -11145,7 +11152,7 @@ def test_a_band_you_press_shows_the_tokens_it_counted():
     # the row the table shows and the row the note counts cannot differ.
     check("one band-membership test", page.count("const inBand ="), 1)
     check("the count of qualifiers uses it too",
-          "r.passed && inBand(r)" in page, True)
+          "bandHidden = picked ? universe.length - rows.length" in page, True)
 
     # AND IT SAYS WHAT THE NUMBER IS MADE OF, because the band total
     # and the qualifying count are different facts and both are real.
@@ -11755,15 +11762,24 @@ def test_the_radar_is_one_list_not_two_overlapping_ones():
     # the list because somebody is watching it, not because it cleared
     # a bar -- hiding it would put the old confusion back invisibly.
     check("a watch survives the rejected filter",
-          "showRejected || r.passed || isWatched(r)" in page, True)
+          "|| isWatched(r)" in page, True)
 
     # A WATCHED TOKEN THE SWEEP NEVER JUDGED STILL APPEARS, with every
     # unknown left null -- inventing a market cap to fill a column is
     # the one thing that would make the merge a lie.
     check("tokens outside the universe join the same list",
           "const watchedOnly" in page, True)
-    check("with nothing invented for them",
-          "mc: null, liquidity: null" in page, True)
+    check("carrying what the watch already recorded",
+          "mc: w.latest_mc ?? null" in page, True)
+    for field in ("liquidity: w.liquidity ?? null",
+                  "age_sec: w.token_age_sec ?? null",
+                  "holders: w.holders ?? null"):
+        check(f"and {field.split(':')[0]}", field in page, True)
+    # UNKNOWN STAYS UNKNOWN. `?? null` and never `?? 0` -- a watch
+    # nobody has measured has no market cap, and zero is a different
+    # claim entirely.
+    check("nothing is defaulted to zero",
+          "?? 0," in page.split("const watchedOnly")[1].split("}, [")[0], False)
     check("and no verdict claimed for them", "not_judged" in page, True)
 
     # THE VIEWS replace what the second panel was for.
@@ -11783,6 +11799,107 @@ def test_the_radar_is_one_list_not_two_overlapping_ones():
 
     # AND EVERY ROW CAN BE REMOVED, which is the other half of the ask.
     check("remove is on the one list", "/product/radar/remove" in page, True)
+
+def test_the_merged_list_numbers_and_blanks_tell_the_truth():
+    """Found by an adversarial review of the merge, before the owner
+    hit them -- and by the owner, for the blanks: "empty spaces. I
+    told you to fix it if you see".
+
+    FOUR FAULTS, all from treating a watched token the sweep never
+    judged as if it were an ordinary judged row.
+
+    1. It was synthesised with every field null, so thirteen of
+       fifteen rows rendered as a line of dashes -- market cap,
+       liquidity, age and holders blank for a token the bot has been
+       measuring for days. "Do not invent data" taken so far that it
+       threw away data the sweep had already written.
+    2. With `mc` null it fell into the "unpriced" band, which the
+       server counts over the judged universe only -- so that chip
+       could say 1 and open a list of 16.
+    3. `bandSeen` and `bandHidden` were read off the raw universe
+       while the table read the merged, view-filtered list, so the
+       note described a different set than the rows beneath it.
+    4. The empty-table message blamed the filter whatever had
+       actually emptied the list, and pointed at a checkbox that
+       could not change it.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from data import universe as U
+    from data import repo
+    from services import watch_service as W
+    importlib.reload(W)
+
+    # A watch outside any scan window, carrying what the sweep records.
+    OLD = "OLDW" + "o" * 40
+    U.open_watch("solana", OLD, reason=U.MANUAL_WATCH, symbol="OLDW",
+                 chat_id=-100, mc=640_000.0, liquidity=71_000.0,
+                 holders=310, token_age_sec=86_400 * 9)
+    # And one with nothing on the watch, only a stored reading.
+    SNAP = "SNAP" + "o" * 40
+    U.open_watch("solana", SNAP, reason=U.MANUAL_WATCH, symbol="SNAP",
+                 chat_id=-100)
+    repo.snapshot_token("solana", SNAP, price_usd=0.004, mcap_usd=215_000.0,
+                        measure="fdv", liquidity_usd=33_000.0, source="seed")
+    # And one nobody has measured at all.
+    BARE = "BARE" + "o" * 40
+    U.open_watch("solana", BARE, reason=U.MANUAL_WATCH, symbol="BARE",
+                 chat_id=-100)
+
+    rows = {r["mint"]: r for r in (W.everything() or {}).get("watches") or []}
+    check("the watch carries its own figures", rows[OLD]["latest_mc"], 640_000.0)
+    check("its liquidity too", rows[OLD]["liquidity"], 71_000.0)
+    check("its holders", rows[OLD]["holders"], 310)
+    check("and the token age", rows[OLD]["token_age_sec"], 86_400 * 9)
+
+    # A WATCH WITH NO FIGURES FALLS BACK TO THE STORED READING -- rows
+    # the bot already wrote, never a provider call.
+    check("a stored reading fills the gap", rows[SNAP]["latest_mc"], 215_000.0)
+    check("including its liquidity", rows[SNAP]["liquidity"], 33_000.0)
+
+    # AND UNKNOWN STAYS UNKNOWN. Nothing measured, nothing claimed --
+    # a zero here would be a different statement entirely.
+    check("nothing measured means nothing shown",
+          rows[BARE]["latest_mc"], None)
+    check("not a zero", rows[BARE]["liquidity"], None)
+    check("nor an invented holder count", rows[BARE]["holders"], None)
+
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+
+    # 2. A ROW WITH NO SIZE READING IS IN NO BAND. "unpriced" means a
+    # pool nothing could price, which is a different fact from a token
+    # this scan never looked at -- and the server counts the bands over
+    # the judged universe, so admitting these showed more rows than the
+    # chip said it had considered.
+    check("an unjudged row is in no band",
+          "if (notJudged(r)) return false;" in page, True)
+    check("and the ones a band sets aside are named",
+          "{bandMuted > 0 && (" in page, True)
+    check("saying what they are missing", "no size" in page, True)
+    check("with a way back to them", "show them" in page, True)
+
+    # 3. ONE PIPELINE for the table and every number above it.
+    check("the band note counts the list it labels",
+          "bandSeen = picked ? universe.length" in page, True)
+    check("and what it hides is the difference",
+          "universe.length - rows.length" in page, True)
+
+    # 4. THE EMPTY MESSAGE NAMES WHAT EMPTIED THE LIST.
+    check("a band says it was the band", "No token in <b>{band}</b>" in page, True)
+    check("the watching view says what a watch is",
+          "Nothing is being watched right now" in page, True)
+    check("and only the filter blames the filter",
+          "Tick <b>show what failed</b>" in page, True)
 
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold

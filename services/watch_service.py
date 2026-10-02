@@ -319,9 +319,64 @@ def everything(chain: str | None = None, limit: int = 500) -> dict:
             rows[key]["holders"] = w.get("holders")
             rows[key]["peak_mc"] = w.get("peak_mc")
             rows[key]["latest_mc"] = w.get("latest_mc")
+            # EVERY FIGURE THE WATCH ALREADY HOLDS. These were on the
+            # row all along and were not carried, so a watched token
+            # outside the scanner's window rendered as a line of
+            # dashes -- market cap, liquidity, age and holders all
+            # blank for a token the bot has been measuring for days.
+            # Reported as "empty spaces. I told you to fix it if you
+            # see". Nothing here is a read; it is what the sweep wrote.
+            rows[key]["liquidity"] = w.get("current_liquidity")
+            rows[key]["first_mc"] = w.get("first_mc")
+            rows[key]["token_age_sec"] = w.get("token_age_sec")
     except Exception as e:                                   # noqa: BLE001
         print("[watch_service] engine watches unavailable",
               type(e).__name__, str(e)[:90])
+
+    # AND FOR THE REGISTRY-ONLY ONES, the newest reading the bot has
+    # already stored. A watch opened by `/watch` has no engine row, so
+    # every figure above is absent for it -- which rendered as a line
+    # of dashes for a token somebody is actively watching. Read from
+    # `token_performance_snapshots` and `tokens`, both of which this
+    # bot writes: no provider call, the rule every dashboard path here
+    # follows.
+    need = [r for r in rows.values()
+            if r.get("latest_mc") is None or r.get("liquidity") is None
+            or r.get("holders") is None]
+    if need:
+        try:
+            from data import engine as _e
+            marks = ",".join("(?,?)" for _ in need)
+            flat: list = []
+            for r in need:
+                flat += [r.get("chain"), r.get("mint")]
+            snap: dict = {}
+            for m in (_e.query(
+                    f"SELECT chain, token, mcap_usd, liquidity_usd, ts "
+                    f"FROM token_performance_snapshots "
+                    f"WHERE (chain, token) IN ({marks}) ORDER BY ts ASC",
+                    tuple(flat)) or []):
+                snap[(m["chain"], m["token"])] = m
+            held: dict = {}
+            for t in (_e.query(
+                    f"SELECT chain, address, holder_count FROM tokens "
+                    f"WHERE (chain, address) IN ({marks})",
+                    tuple(flat)) or []):
+                held[(t["chain"], t["address"])] = t.get("holder_count")
+            for r in need:
+                key = (r.get("chain"), r.get("mint"))
+                m = snap.get(key) or {}
+                if r.get("latest_mc") is None:
+                    r["latest_mc"] = m.get("mcap_usd")
+                if r.get("liquidity") is None:
+                    r["liquidity"] = m.get("liquidity_usd")
+                if r.get("holders") is None:
+                    r["holders"] = held.get(key)
+        except Exception as e:                               # noqa: BLE001
+            # A reading that cannot be fetched leaves the figure absent,
+            # which is what it was. Never a zero.
+            print("[watch_service] stored readings unavailable",
+                  type(e).__name__, str(e)[:90])
 
     out = sorted(rows.values(), key=lambda r: -(r.get("started") or 0))
     return {

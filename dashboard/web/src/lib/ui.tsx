@@ -637,12 +637,18 @@ export function Action({
   onDone,
   confirm,
   danger,
+  disabledWhy,
 }: {
   label: string;
   path: string;
   body: unknown;
   onDone?: () => void;
   confirm?: string;
+  /** Why this cannot be pressed. A control that the server would refuse
+   *  must not be offered -- `services.md`: a checkbox that cannot fire
+   *  must not exist -- and the reason belongs ON it, not in a sentence
+   *  somewhere else on the page claiming it still works. */
+  disabledWhy?: string;
   danger?: boolean;
 }) {
   const [state, setState] = useState<"idle" | "busy" | "ok" | "fail">("idle");
@@ -682,7 +688,9 @@ export function Action({
   if (confirm)
     return <Confirm label={label} onConfirm={run} warning={confirm} />;
   return (
-    <button className={danger ? "danger" : ""} onClick={(e) => {
+    <button className={danger ? "danger" : ""}
+            disabled={!!disabledWhy} title={disabledWhy}
+            onClick={(e) => {
       e.stopPropagation();
       run();
     }}>

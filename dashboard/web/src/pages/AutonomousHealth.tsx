@@ -48,6 +48,14 @@ interface Provider {
 
 interface Doc {
   engine: { enabled: boolean; env: string; state: string; why: string | null };
+  /** The worker's own heartbeat. UNKNOWN rather than inferred from the
+   *  rows, because a quiet chain and a stopped pass look identical there --
+   *  which is this page's entire subject. */
+  worker?: {
+    status: string; last_pass_at: number | null; last_pass_ms: number | null;
+    passes_window: number | null; last_error: string | null;
+    why: string | null;
+  } | null;
   store: { readable: boolean; backend: string; data_state: string };
   queue: {
     open: number | null;
@@ -140,6 +148,29 @@ export default function AutonomousHealth() {
                   why={x.store.readable
                     ? `Answering on ${x.store.backend}.`
                     : "Not answering. Nothing below can be relied on."}
+                />
+                {/* THE WORKER'S OWN HEARTBEAT. The route computes it --
+                    `_worker()` asks the already-imported engine module for
+                    its state and says UNKNOWN rather than guessing from
+                    the rows -- and this page, whose whole thesis is "a
+                    quiet chain and a stopped worker look identical from
+                    the store", never rendered it. The one card that
+                    answers the question was the one left out. */}
+                <Svc
+                  name="Worker"
+                  status={x.worker?.status === "OK" ? "HEALTHY"
+                    : x.worker?.last_error ? "DEGRADED"
+                    : "NOT_MEASURED"}
+                  why={x.worker?.last_pass_at
+                    ? `Last pass ${age(Math.floor(Date.now() / 1000)
+                        - x.worker.last_pass_at)} ago`
+                      + (x.worker.last_pass_ms != null
+                          ? `, ${num(x.worker.last_pass_ms)}ms`
+                          : "")
+                      + (x.worker.last_error
+                          ? ` — last error: ${x.worker.last_error}` : "")
+                    : (x.worker?.why
+                       ?? "The worker is not reporting a heartbeat here.")}
                 />
                 <Svc
                   name="Events"

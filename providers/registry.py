@@ -173,5 +173,13 @@ def status() -> dict:
               "state": "unavailable", "integrated": False,
               "would_add": v["would_add"]} for k, v in OPTIONAL.items()]
     return {"providers": rows,
+            # The page renders this under the table and it was never sent,
+            # so the footnote on the one panel that needs a caveat --
+            # quotas counted in this process, not read back from the
+            # provider -- rendered empty.
+            "note": ("Configured and quota are read in THIS process: the "
+                     "counts are what this bot has spent since it started, "
+                     "not a reading from each provider's own dashboard. "
+                     "Nothing here calls a provider."),
             "plan": {f"{c}:{k}": [f"{r}:{n}" for n, r in v]
                      for (c, k), v in PLAN.items()}}

@@ -249,7 +249,10 @@ export default function AutonomousEngine() {
                         value={<Cost spent={d.cost.spent} budget={d.cost.budget} />}
                         hint="an investigation that spends its budget stops calling" />
                 </div>
-                <p className="col-note">{d.signals.note}</p>
+                {/* `cost.note`, not `signals.note` -- which no route
+                    sends, so this footnote rendered empty under the one
+                    panel whose numbers need a sentence. */}
+                <p className="col-note">{d.cost.note}</p>
               </Panel>
             </div>
 

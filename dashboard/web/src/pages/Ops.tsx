@@ -11,7 +11,7 @@
 // and the repair ledger.
 
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Panel, Stat, Table, ago } from "../lib/ui";
+import { Badge, Body, Metric, Panel, Stat, Table, ago, num } from "../lib/ui";
 import { API, Row, State, words } from "./OpsCommon";
 
 interface Worker {
@@ -130,23 +130,36 @@ export default function Ops() {
               <div className="kpis">
                 <Stat label="Pipeline" big
                       value={<State value={d.alpha?.state ?? "UNKNOWN"} />} />
+                {/* `?? 0` TURNED AN UNREAD COUNT INTO A MEASURED ZERO,
+                    and the tone below turned it into a RED VERDICT. "We
+                    could not read how many were sent" and "none were
+                    sent" are different sentences and only one of them is
+                    an incident -- on the page somebody opens to find out
+                    whether the pipeline is broken. `Metric` renders the
+                    state instead, and the tone only judges a number that
+                    exists. */}
                 <Stat label="Detected 24h"
-                      value={(d.alpha?.detected_24h ?? 0)
-                             + (d.alpha?.engine_detected_24h ?? 0)}
-                      hint={`${d.alpha?.engine_detected_24h ?? 0} from the `
-                            + `wallet engine · ${d.alpha?.detected_24h ?? 0} `
+                      value={<Metric value={
+                        d.alpha?.detected_24h == null
+                        && d.alpha?.engine_detected_24h == null
+                          ? null
+                          : (d.alpha?.detected_24h ?? 0)
+                            + (d.alpha?.engine_detected_24h ?? 0)} />}
+                      hint={`${num(d.alpha?.engine_detected_24h ?? null)} from the `
+                            + `wallet engine · ${num(d.alpha?.detected_24h ?? null)} `
                             + `from token watches`} />
                 <Stat label="Became an alert"
-                      value={d.alpha?.persisted_24h ?? 0}
+                      value={<Metric value={d.alpha?.persisted_24h ?? null} />}
                       hint={d.alpha?.persisted_at
                         ? `last ${ago(d.alpha.persisted_at)}` : "none yet"} />
                 <Stat label="Routed"
-                      value={d.alpha?.dispatched_24h ?? 0}
+                      value={<Metric value={d.alpha?.dispatched_24h ?? null} />}
                       hint={d.alpha?.dispatched_at
                         ? `last ${ago(d.alpha.dispatched_at)}` : "none yet"} />
                 <Stat label="Actually sent"
-                      value={d.alpha?.delivered_24h ?? 0}
-                      tone={d.alpha?.delivered_24h ? "ok" : "bad"}
+                      value={<Metric value={d.alpha?.delivered_24h ?? null} />}
+                      tone={d.alpha?.delivered_24h == null ? undefined
+                        : d.alpha.delivered_24h ? "ok" : "bad"}
                       hint={d.alpha?.delivered_at
                         ? `last ${ago(d.alpha.delivered_at)}` : "none yet"} />
               </div>

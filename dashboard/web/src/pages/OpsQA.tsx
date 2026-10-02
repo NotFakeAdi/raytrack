@@ -69,10 +69,19 @@ export default function OpsQA() {
         live={live}
         actions={
           <>
+            {/* `/qa/run` refuses with a 409 when OPS_QA_ENABLED is not
+                1, so these were buttons that could only ever return an
+                error -- beside a sentence saying they still worked. */}
             <Action label="Run semantic" path={`${API}/qa/run`}
-                    body={{}} onDone={live.reload} />
+                    body={{}} onDone={live.reload}
+                    disabledWhy={live.data?.enabled === false
+                      ? "OPS_QA_ENABLED is not 1, so this is refused"
+                      : undefined} />
             <Action label="Queue browser audit" path={`${API}/qa/run`}
-                    body={{ browser: true }} onDone={live.reload} />
+                    body={{ browser: true }} onDone={live.reload}
+                    disabledWhy={live.data?.enabled === false
+                      ? "OPS_QA_ENABLED is not 1, so this is refused"
+                      : undefined} />
           </>
         }
       >
@@ -107,10 +116,17 @@ export default function OpsQA() {
                   Playwright, with <code>OPS_QA_URL</code> pointing here.
                 </p>
               )}
+              {/* "The buttons above still work" was FALSE. `/qa/run`
+                  refuses with a 409 when `OPS_QA_ENABLED` is not 1 -- the
+                  same flag -- so the sentence sent somebody to press a
+                  button that could only ever return an error, which is
+                  worse than saying nothing. */}
               {!d.enabled && (
                 <p className="empty">
                   <code>OPS_QA_ENABLED</code> is not 1, so nothing is audited
-                  on a schedule. The buttons above still work.
+                  on a schedule — and the buttons above are refused too:
+                  they run the same audit behind the same flag. Set it to 1
+                  to use either.
                 </p>
               )}
             </>

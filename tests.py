@@ -52909,6 +52909,104 @@ def test_no_page_invents_its_own_word_for_a_missing_number():
           len(words), len({k for k, _v in words}))
     check("and there are the ten §18 names", len(words) >= 10, True)
 
+def test_a_panel_renders_what_the_route_sends_and_offers_nothing_refused():
+    """More autonomous-ops findings, and they share a shape: a panel
+    reading a key no route sends, or offering a control the server refuses.
+
+    The control room's Investigations panel printed "of N ever opened" and
+    the route sent no total. Its Cost panel rendered `cost.unit` under
+    "Spent" -- the one figure whose unit is not obvious, because it is not
+    money -- and `signals.note` as the footnote; neither key existed.
+    Engine Health's Providers footnote read `note` and the registry had
+    none.
+
+    Engine Health also DROPPED the worker heartbeat the route computes.
+    That page's entire thesis is that a quiet chain and a stopped worker
+    look identical from the store -- and `_worker()` is the function that
+    tells them apart, asking the engine module for its own state and
+    saying UNKNOWN rather than guessing. The one card that answers the
+    question was the one left out.
+
+    The Ops alpha pipeline defaulted every unknown count to 0 and then
+    painted "Actually sent" RED for it, so a failed read rendered as an
+    incident on the page somebody opens to find out whether there is one.
+
+    And the QA page said "the buttons above still work" when
+    OPS_QA_ENABLED is not 1, while `/qa/run` refuses with a 409 behind
+    that same flag.
+    """
+    from dashboard import autonomous_api as A
+    from providers import registry
+
+    _fresh_store()
+    full = A._engine(24)
+
+    # 1. EVERY KEY A PANEL READS IS SENT.
+    check("investigations carries a total",
+          "total" in full["investigations"], True)
+    check("and it is the sum of the breakdown, not a second count",
+          full["investigations"]["total"],
+          sum((full["investigations"]["by_status"] or {}).values()))
+    check("cost says what its number is", full["cost"].get("unit"),
+          "provider calls")
+    check("and carries the footnote the page renders",
+          bool(full["cost"].get("note")), True)
+    check("the provider registry carries its note",
+          bool((registry.status() or {}).get("note")), True)
+
+    page = open("dashboard/web/src/pages/AutonomousEngine.tsx",
+                encoding="utf-8").read()
+    check("the footnote reads the key that exists",
+          "{d.cost.note}" in page, True)
+    check("and no longer one that does not",
+          "{d.signals.note}" in page, False)
+
+    # 2. THE HEARTBEAT IS ON THE PAGE.
+    beat = A._worker()
+    for key in ("status", "last_pass_at", "last_pass_ms", "why"):
+        check(f"the route computes {key}", key in beat, True)
+    health = open("dashboard/web/src/pages/AutonomousHealth.tsx",
+                  encoding="utf-8").read()
+    check("the page renders a Worker card", 'name="Worker"' in health, True)
+    check("reading the heartbeat it was given",
+          "x.worker?.last_pass_at" in health, True)
+    check("and saying so when there is none",
+          "not reporting a heartbeat" in health, True)
+
+    # 3. AN UNREAD COUNT IS NOT A ZERO, AND NOT AN INCIDENT.
+    ops = open("dashboard/web/src/pages/Ops.tsx", encoding="utf-8").read()
+    code = " ".join(ln for ln in ops.splitlines()
+                    if not ln.strip().startswith("//"))
+    check("the counts are not defaulted to zero",
+          "d.alpha?.delivered_24h ?? 0" in code, False)
+    check("they render their state instead",
+          "<Metric value={d.alpha?.delivered_24h ?? null} />" in code, True)
+    check("and the red verdict waits for a number",
+          "d.alpha?.delivered_24h == null ? undefined" in code, True)
+
+    # 4. A CONTROL THE SERVER REFUSES IS NOT OFFERED.
+    ui = open("dashboard/web/src/lib/ui.tsx", encoding="utf-8").read()
+    check("Action can carry a reason it is disabled",
+          "disabledWhy?: string;" in ui, True)
+    check("and really disables the button",
+          "disabled={!!disabledWhy} title={disabledWhy}" in ui, True)
+    qa = open("dashboard/web/src/pages/OpsQA.tsx", encoding="utf-8").read()
+    check("the QA buttons are disabled behind their own flag",
+          qa.count("OPS_QA_ENABLED is not 1, so this is refused"), 2)
+    # Past the comment, which quotes the old sentence on purpose.
+    qa_code = " ".join(ln for ln in qa.splitlines()
+                       if not ln.strip().startswith(("//", "{/*", "*")))
+    check("and the sentence no longer says they work",
+          "The buttons above still work" in qa_code, False)
+    check("it says they are refused too",
+          "the buttons above are refused too" in qa_code, True)
+    # Which is the same flag the route checks.
+    import inspect
+
+    from dashboard import ops_api
+    check("the route refuses on that flag",
+          "OPS_QA_ENABLED is not 1" in inspect.getsource(ops_api), True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -524,7 +524,10 @@ export interface Overview {
     handed_to_the_alert_gate: number | null;
     note: string;
   };
-  cost: { spent: number | null; budget: number | null; unit: string };
+  cost: { spent: number | null; budget: number | null; unit: string;
+          /** The sentence under the panel. It used to be read off
+           *  `signals.note`, which no route sends. */
+          note?: string };
   data_state: string;
   why: string | null;
 }

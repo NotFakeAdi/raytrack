@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.318",
+        "headline": "The one card that answers Engine Health's question was missing",
+        "fixed": [
+            "<b>Engine Health never showed the worker’s "
+            "heartbeat</b> — the thing that separates a quiet chain "
+            "from a stopped worker, which is that page’s whole "
+            "subject. The server has been computing it all along.",
+            "<b>Four panels read fields no route sends.</b> "
+            "“of N ever opened” with no N, the Spent figure "
+            "with no unit (it is provider calls, not money), and two "
+            "footnotes that rendered as nothing.",
+            "<b>The Ops pipeline painted “Actually sent” red "
+            "for a count it could not read.</b> On the page you open to "
+            "find out whether something is broken, a failed read looked "
+            "exactly like a failure.",
+            "<b>The QA page said its buttons still work when they are "
+            "refused.</b> They run the same audit behind the same flag, "
+            "so they are disabled now, with the reason on them.",
+        ],
+    },
+    {
         "version": "2026.09.25.317",
         "headline": "Fourteen places had their own word for a missing number",
         "fixed": [

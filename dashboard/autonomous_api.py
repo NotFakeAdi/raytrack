@@ -448,6 +448,12 @@ def _engine(hours: int) -> dict:
         },
         investigations={
             "open": inv_open,
+            # `total` because the page prints "of N ever opened" beside the
+            # open count, and the route never sent one -- so that line read
+            # "of — ever opened" on a panel whose whole job is to put the
+            # open figure in proportion. Derived from the breakdown that is
+            # already here rather than counted again.
+            "total": (sum(inv_states.values()) if inv_states else None),
             "by_status": inv_states,
             "unknown_statuses": _unknown_words(
                 inv_states, contract.INVESTIGATION_STATES),
@@ -482,6 +488,11 @@ def _engine(hours: int) -> dict:
         cost={
             "spent": cost.get("spent"),
             "budget": cost.get("budget"),
+            # WHAT THE NUMBER IS. The page renders this under "Spent" and
+            # it was never sent, so the one figure on the panel whose unit
+            # is not obvious -- it is not dollars -- had nothing under it.
+            # Said once, here, beside the thing that counts it.
+            "unit": "provider calls",
             # `api_usage` is the whole bot's provider ledger and nothing in it
             # says which call an investigation made. Splitting it by provider
             # here would attribute the bot's spending to the engine.
@@ -489,6 +500,11 @@ def _engine(hours: int) -> dict:
             "why": ("spend is counted in provider calls per investigation; "
                     "per-provider attribution is not recorded, so this is "
                     "empty rather than estimated"),
+            # The page's footnote read `signals.note`, which no route sends.
+            # The sentence it wanted is this one, and it belongs to cost.
+            "note": ("spend is counted in provider calls per investigation. "
+                     "An investigation that reaches its budget stops calling "
+                     "rather than being cut off mid-answer"),
         },
     )
     # `ok` is about the READ, not about the engine. A store that did not answer

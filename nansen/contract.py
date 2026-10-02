@@ -181,6 +181,27 @@ V1BETA1 = "/api/v1beta1"        # the historical family, NOT a version alias
 # speculative columns, and the same argument applies to endpoints: every one
 # listed here is one somebody has to keep verified, and one more way to
 # spend credits by accident.
+#: The endpoints something in this codebase actually CALLS.
+#:
+#: The page listed all thirteen under "Endpoints in use", and seven of them
+#: are wrapped, TTL'd and budgeted with no invocation anywhere -- only a
+#: cache rule in `gate.py`, which is a policy, not a caller. "In use" is a
+#: claim about behaviour, and on a paid provider it is the claim that
+#: decides whether somebody believes a credit was spent on their behalf.
+#:
+#: Registered and wired are different facts and the page says both now. A
+#: test greps for the call site, so adding a wrapper without a caller shows
+#: up here rather than as a row on a dashboard.
+WIRED = frozenset({
+    "labels_wallet",            # nansen/enrich.py, nansen/facts.py
+    "counterparties",           # services/wallet_terminal.py
+    "token_holders",            # nansen/caselab.py, nansen/enrich.py
+    "token_flow",               # flows.py, nansen/enrich.py
+    "smart_money_netflow",      # nansen/enrich.py
+    "historical_top_holders",   # nansen/enrich.py
+})
+
+
 ENDPOINTS: dict[str, Endpoint] = {
     # --- wallet -----------------------------------------------------------
     "labels_wallet": Endpoint.make(

@@ -1174,17 +1174,18 @@ async def run_tracking(client, market_for, send, limit: int = 25) -> dict:
     prices: dict = {}
     for chain, token in need:
         try:
+            # NOT RECORDED HERE. `market_for` records the call itself,
+            # against whichever index actually answered -- DexScreener,
+            # Jupiter or GeckoTerminal. Recording it again as
+            # "dexscreener" counted every market read TWICE and attributed
+            # the second one to the index that may well have refused, so
+            # API Usage overstated DexScreener and understated the two
+            # that were carrying it.
             prices[(chain, token)] = await market_for(client, token) or {}
             out["calls"] += 1
-            datastore.usage.record("dexscreener", "tracking", chain=chain,
-                                   entity=token,
-                                   ok=bool(prices[(chain, token)]))
-        except Exception as e:
+        except Exception:                                    # noqa: BLE001
             prices[(chain, token)] = {}
             out["calls"] += 1
-            datastore.usage.record("dexscreener", "tracking", chain=chain,
-                                   entity=token, ok=False,
-                                   status=type(e).__name__)
 
     for sub in subs:
         key = (sub["chain"], sub["token"])

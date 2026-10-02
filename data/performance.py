@@ -60,14 +60,13 @@ async def measure_due(client, market_for, limit: int = BATCH) -> dict:
     prices: dict = {}
     for chain, token in tokens:
         try:
+            # `market_for` records the call against whichever index
+            # answered. Recording it again here as "dexscreener" counted
+            # every read twice and credited the wrong provider.
             m = await market_for(client, token) or {}
             prices[(chain, token)] = m
-            usage.record("dexscreener", "alert_performance", chain=chain,
-                         entity=token, ok=bool(m))
-        except Exception as e:
+        except Exception:                                    # noqa: BLE001
             prices[(chain, token)] = {}
-            usage.record("dexscreener", "alert_performance", chain=chain,
-                         entity=token, ok=False, status=type(e).__name__)
 
     out = {"due": len(due), "measured": 0, "unreadable": 0}
     for row in due:

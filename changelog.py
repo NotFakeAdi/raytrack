@@ -16,6 +16,34 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.309",
+        "headline": "The API usage page was counting the wrong calls",
+        "fixed": [
+            "<b>Every market read was counted twice, and credited to the "
+            "wrong index.</b> Two callers recorded a read as "
+            "“dexscreener” on top of the record the read "
+            "already makes against whichever index actually answered.",
+            "<b>Three functions asked Jupiter the same question.</b> A "
+            "scan made three identical requests for one mint and recorded "
+            "one of them, so the page showed a third of Jupiter’s "
+            "real traffic. One request now, shared and recorded.",
+            "<b>The Providers page listed the wrong eight.</b> It showed "
+            "the providers that need a key — five of them with no "
+            "traffic at all — and omitted every free index the bot "
+            "actually spends its calls on.",
+            "<b>A rate limit was always a thirty-second wait</b>, even "
+            "when the provider asked for five. On a free tier that is "
+            "twenty-five seconds of budget spent waiting for permission "
+            "already granted.",
+            "<b>DexScreener only backed off on a polite refusal.</b> A "
+            "403 or a 5xx — the two shapes an outage actually takes "
+            "— were retried at full speed by every caller.",
+            "<b>Seven Nansen endpoints were listed as “in "
+            "use” with nothing calling them.</b> Registered and "
+            "called are different facts, and the page says both now.",
+        ],
+    },
+    {
         "version": "2026.09.25.308",
         "headline": "A scan you were refused still cost you one",
         "fixed": [

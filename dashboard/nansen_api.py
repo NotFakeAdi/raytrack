@@ -75,9 +75,14 @@ def health(authorization: str | None = Header(default=None)):
         "the enrichment layer's own state, with no key and no key prefix",
         **worker.health(),
         states=nc.STATE_MEANING,
-        endpoints={k: {kk: v[kk] for kk in
-                       ("path", "point_in_time", "subject", "gives",
-                        "timeframes")}
+        # `wired` per endpoint: registered is not the same as called, and
+        # seven of these have no caller at all. On a paid provider that
+        # distinction is what decides whether somebody believes a credit
+        # was spent on their behalf.
+        endpoints={k: {**{kk: v[kk] for kk in
+                          ("path", "point_in_time", "subject", "gives",
+                           "timeframes")},
+                       "wired": k in nc.WIRED}
                    for k, v in nc.ENDPOINTS.items()},
         point_in_time_meaning=nc.PIT_MEANING,
         day_granularity=nc.PIT_DAY_GRANULARITY_NOTE,

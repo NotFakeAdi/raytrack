@@ -355,13 +355,24 @@ class Provider:
                 except Exception:                            # noqa: BLE001
                     hmeta = {}
                 if r.status_code == 429:
-                    wait = _retry_after(r)
+                    asked = _retry_after(r)
+                    wait = 2.0 if asked is None else asked
                     if attempt + 1 < self.tries and wait <= 4:
                         attempt += 1
                         await asyncio.sleep(max(wait, 1.0) + random.random())
                         continue
                     # Not hammered. Everybody waits, and says why.
-                    self.cooldown_until = time.time() + max(wait, 30.0)
+                    #
+                    # THE PROVIDER'S OWN NUMBER when it sent one, floored at
+                    # MIN_COOLDOWN so a header of 0 cannot become a hammer,
+                    # and DEFAULT_COOLDOWN when it said nothing. This was
+                    # `max(wait, 30.0)` on every path, so a provider asking
+                    # for five seconds was given thirty -- twenty-five
+                    # seconds of a free tier's budget spent waiting for
+                    # permission that had already been granted.
+                    self.cooldown_until = time.time() + (
+                        DEFAULT_COOLDOWN if asked is None
+                        else max(asked, MIN_COOLDOWN))
                     self.last_error = "429 rate limited"
                     self._record(feature, chain=chain, entity=entity,
                                  latency_ms=ms, ok=False, status="429",
@@ -459,7 +470,23 @@ class Refused(Exception):
     """The provider answered with an application-level error."""
 
 
-def _retry_after(r: httpx.Response) -> float:
+#: How long to wait after a 429 that carried no Retry-After. The provider
+#: told us nothing, so the only safe assumption is a long one.
+DEFAULT_COOLDOWN = 30.0
+#: And the shortest we will honour even when the provider asks for less --
+#: a header saying 0 is an invitation to hammer.
+MIN_COOLDOWN = 5.0
+
+
+def _retry_after(r: httpx.Response) -> float | None:
+    """What the provider asked us to wait, or None if it did not say.
+
+    None and 2.0 were the same value before, which lost the difference
+    between "wait two seconds" and "no idea" -- and the caller then floored
+    everything at thirty, so a provider asking for five got thirty. On a
+    free tier that is twenty-five seconds of budget thrown away per
+    refusal, and the provider is the authority on its own limit.
+    """
     for h in ("retry-after", "ratelimit-reset"):
         v = r.headers.get(h)
         if v:
@@ -467,4 +494,4 @@ def _retry_after(r: httpx.Response) -> float:
                 return min(60.0, float(v))
             except ValueError:
                 continue
-    return 2.0
+    return None

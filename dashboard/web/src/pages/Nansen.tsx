@@ -61,7 +61,11 @@ interface HealthDoc {
             labels?: number } | null;
   endpoints: Record<string, { path: string; point_in_time: string;
                               subject: string; gives: string;
-                              timeframes: string[] }> | null;
+                              timeframes: string[];
+                              /** Whether anything in the bot calls it.
+                               *  Registered and called are different
+                               *  facts, and seven were only the first. */
+                              wired?: boolean }> | null;
   point_in_time_meaning: Record<string, string> | null;
   day_granularity: string;
   coverage_from: Record<string, string> | null;
@@ -152,15 +156,26 @@ export default function Nansen() {
               <p className="col-note">{d.evidence_note}</p>
             </Panel>
 
+            {/* REGISTERED, not "in use". Seven of these are wrapped,
+                TTL'd and budgeted with no caller anywhere, and the panel
+                claimed all thirteen were being used -- on a paid provider,
+                which is where that claim matters most. The server says
+                which are wired. */}
             <Panel
-              title="Endpoints in use"
-              note="Each one verified against the live documentation, not from memory."
+              title="Endpoints registered"
+              note="Each one verified against the live documentation, not from memory. “Wired” means something in the bot actually calls it."
             >
               <Table
                 dense
-                head={["Endpoint", "Path", "About", "Historical", "Windows"]}
+                head={["Endpoint", "Wired", "Path", "About", "Historical", "Windows"]}
                 rows={Object.entries(d.endpoints ?? {}).map(([k, v]) => [
                   <b key="k">{words(k)}</b>,
+                  <Badge key="w" tone={v.wired ? "ok" : "muted"}
+                         title={v.wired
+                           ? "something in the bot calls this"
+                           : "registered and budgeted, but nothing calls it yet"}>
+                    {v.wired ? "wired" : "not called"}
+                  </Badge>,
                   <span key="p" className="mono col-note">{v.path}</span>,
                   <span key="s">{v.subject}</span>,
                   // The distinction §13 turns on: an endpoint that can

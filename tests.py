@@ -15784,7 +15784,17 @@ def test_jupiters_search_is_a_real_batch_and_ours_treats_it_as_one():
     src = inspect.getsource(market)
     check("both go through one row builder",
           src.count("def _jup_row"), 1)
-    check("the single read uses it", "return _jup_row(t, mint)" in src, True)
+    # The single read now reads the shared, cached Jupiter row rather than
+    # making its own request -- three functions were asking the SAME URL
+    # for the SAME mint and parsing three different fields out of the one
+    # answer, and two of them recorded nothing.
+    check("the single read uses it",
+          "return _jup_row(await _jupiter_token(client, mint), mint)" in src,
+          True)
+    check("and there is ONE place that asks Jupiter for a token",
+          src.count('client.get(JUP, params={"query": mint}'), 1)
+    check("which records the call", "_note(\"jup\"" in
+          inspect.getsource(market._jupiter_token), True)
     check("and so does the batch", "_jup_row(by_id.get(m), m)" in src, True)
 
 
@@ -52006,6 +52016,146 @@ def test_a_card_does_not_print_a_number_it_could_not_read():
     check("and the renderer prints it",
           "Filters that cannot match" in rendered, True)
     check("naming the condition", "min holders" in rendered, True)
+
+def test_the_provider_numbers_describe_what_was_actually_asked():
+    """Five provider findings, all about a count or a claim that did not
+    match the calls.
+
+    THREE FUNCTIONS ASKED JUPITER THE SAME QUESTION. `jupiter_market`,
+    `jupiter_holders` and `_from_jupiter` each requested the same search
+    URL for the same mint and parsed a different field out of the one
+    answer -- so a /scan made three identical requests -- and two of them
+    recorded nothing, so API Usage reported a third of Jupiter's real
+    traffic.
+
+    AND TWO CALLERS COUNTED EVERY MARKET READ TWICE. `app.py` and
+    `data/performance.py` recorded each `market_for` as a "dexscreener"
+    call, on top of the record `market_for` already makes against
+    whichever index answered -- overstating DexScreener and understating
+    the two that were carrying it.
+
+    THE PROVIDERS PAGE LISTED THE WRONG EIGHT. It showed the keyed
+    clients, five of which have no traffic at all, and omitted every
+    keyless index the bot actually spends its calls on. Measured against
+    `api_usage`: the recorded sources were dexscreener, geckoterminal,
+    jupiter, blockscout, helius and telegram, and four of those six were
+    not on the page.
+
+    A 429 WAS ALWAYS A THIRTY-SECOND WAIT, even when the provider asked
+    for five -- twenty-five seconds of a free tier's budget spent waiting
+    for permission already granted. And DexScreener parked on a literal
+    429 and nothing else, so a 403 (shedding load) and a 5xx (host down),
+    which are the two shapes an outage actually takes, were retried at
+    full speed by every caller.
+    """
+    import inspect
+
+    from audit import market
+
+    # 1. ONE PLACE ASKS JUPITER.
+    src = inspect.getsource(market)
+    check("there is one Jupiter token request",
+          src.count('client.get(JUP, params={"query": mint}'), 1)
+    check("and it is the shared one",
+          "async def _jupiter_token" in src, True)
+    check("which records the call",
+          '_note("jup"' in inspect.getsource(market._jupiter_token), True)
+    check("and reports a cache hit as one",
+          '_note_cached("jup")' in inspect.getsource(market._jupiter_token),
+          True)
+    for fn in (market.jupiter_market, market.jupiter_holders):
+        check(f"{fn.__name__} reads the shared row",
+              "_jupiter_token(client, mint)" in inspect.getsource(fn), True)
+
+    # 2. A MARKET READ IS COUNTED ONCE, by the thing that made it.
+    for path in ("app.py", "data/performance.py"):
+        body = open(path, encoding="utf-8").read()
+        # Past the comments, which name the old call on purpose.
+        code = " ".join(ln for ln in body.splitlines()
+                        if not ln.strip().startswith("#"))
+        check(f"{path} no longer records a market read itself",
+              'record("dexscreener"' in code, False)
+
+    # 3. THE PAGE LISTS WHAT THE BOT USES.
+    from providers import registry
+    listed = {r["provider"] for r in registry.status()["providers"]}
+    for name in ("dexscreener", "jupiter", "geckoterminal", "blockscout",
+                 "telegram"):
+        check(f"{name} is on the providers page", name in listed, True)
+    check("and the keyed ones are still there",
+          {"helius", "zerion", "alchemy"} <= listed, True)
+    keyless = {r["provider"] for r in registry.status()["providers"]
+               if r.get("keyless")}
+    check("the keyless ones say so", "dexscreener" in keyless, True)
+
+    # 4. A COOLDOWN IS THE PROVIDER'S OWN NUMBER when it sent one.
+    from providers import core
+
+    class H:
+        def __init__(self, h):
+            self.headers = h
+
+    check("a shorter Retry-After is honoured",
+          core._retry_after(H({"retry-after": "5"})), 5.0)
+    check("and no header at all is None, not a number",
+          core._retry_after(H({})), None)
+    check("which is a different thing from a short wait",
+          core.DEFAULT_COOLDOWN > core.MIN_COOLDOWN, True)
+    # Past the comments, which name the old expression on purpose.
+    code = " ".join(ln for ln in inspect.getsource(core).splitlines()
+                    if not ln.strip().startswith("#"))
+    check("the floor is no longer applied to every path",
+          "max(wait, 30.0)" in code, False)
+    check("the provider's own number is used when it sent one",
+          "max(asked, MIN_COOLDOWN)" in code, True)
+    check("and the long default only when it said nothing",
+          "DEFAULT_COOLDOWN if asked is None" in code, True)
+
+    # 5. A REFUSAL PARKS THE HOST, not only a polite one.
+    for status, parks in ((429, True), (403, True), (503, True),
+                          (500, True), (404, False), ("empty", False),
+                          (200, False)):
+        market._dex_cooldown_until = 0
+        market._dex_park(status)
+        check(f"{status} parks" if parks else f"{status} does not park",
+              market.dex_cooling() > 0, parks)
+    market._dex_cooldown_until = 0
+
+    # 6. AND "IN USE" MEANS CALLED. Seven Nansen endpoints are registered,
+    # budgeted and TTL'd with no caller; the page said all thirteen were in
+    # use, on the one provider that costs money.
+    from nansen import contract as nc
+    check("the wired set is smaller than the registered one",
+          len(nc.WIRED) < len(nc.ENDPOINTS), True)
+    check("and every wired name is a real endpoint",
+          set(nc.WIRED) <= set(nc.ENDPOINTS), True)
+    # ASSERTED AGAINST THE SOURCE, so a wrapper added without a caller
+    # shows up here and not as a row on a dashboard.
+    import os
+    import re
+    called = set()
+    for root, _dirs, files in os.walk("."):
+        rp = root.replace(os.sep, "/")
+        if any(x in rp for x in ("node_modules", ".git", "/dist",
+                                 "__pycache__", "/research")):
+            continue
+        for f in files:
+            if not f.endswith(".py") or f == "tests.py":
+                continue
+            fp = os.path.join(root, f).replace(os.sep, "/")
+            if fp.endswith(("nansen/contract.py", "nansen/gate.py",
+                            "providers/nansen.py")):
+                continue
+            body = open(fp, encoding="utf-8", errors="ignore").read()
+            for name in nc.ENDPOINTS:
+                if re.search(r"\b" + name + r"\b", body):
+                    called.add(name)
+    check("WIRED names exactly the endpoints something calls",
+          sorted(nc.WIRED), sorted(called & set(nc.ENDPOINTS)))
+    page = open("dashboard/web/src/pages/Nansen.tsx", encoding="utf-8").read()
+    check("the panel no longer claims they are all in use",
+          'title="Endpoints in use"' in page, False)
+    check("and shows which are wired", "v.wired" in page, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

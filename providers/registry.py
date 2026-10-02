@@ -52,6 +52,30 @@ PROVIDERS = {"zerion": zerion.PROVIDER, "alchemy": alchemy.PROVIDER,
              "coingecko": coingecko.PROVIDER, "etherscan": etherscan.PROVIDER,
              "solscan": solscan.PROVIDER}
 
+# THE ONES THAT NEED NO KEY, and which this bot spends most of its calls on.
+#
+# `PROVIDERS` above holds the keyed clients, and the Providers page listed
+# only those -- so the page an operator opens to ask "what is this bot
+# asking for, and what is refusing it" showed eight entries, five of them
+# with no traffic at all, and omitted every index actually being hit.
+# Measured against `api_usage` on a live store: the recorded sources were
+# dexscreener, geckoterminal, jupiter, blockscout, helius and telegram, and
+# four of those six were not on the page.
+#
+# They have no quota object and no key, so they are reported with what IS
+# known about them -- their own cooldown state where they keep one, and
+# their usage row -- rather than left out because they do not fit the
+# shape. A provider the page cannot show is a provider nobody can see
+# failing.
+KEYLESS = {
+    "dexscreener": {"what": "markets, pools and pair creation times",
+                    "health": "audit.market:dex_health"},
+    "jupiter": {"what": "Solana prices, holder counts and launchpad data"},
+    "geckoterminal": {"what": "markets on every chain, behind DexScreener"},
+    "blockscout": {"what": "Base contract and creation lookups"},
+    "telegram": {"what": "sending every card"},
+}
+
 # Listed so the gap is visible, not integrated (see module docstring).
 OPTIONAL = {
     "solanafm": {"env": ["SOLANAFM_API_KEY"],
@@ -100,6 +124,24 @@ def status() -> dict:
              "env": ["HELIUS_API_KEY"], "state": "ok" if helius_configured()
              else "unavailable"}]
     rows += [p.status() for p in PROVIDERS.values()]
+    # The keyless indexes, which are most of what this bot actually asks
+    # for. No key means no quota object, so there is nothing to report but
+    # what is true: they are configured because they need nothing, and
+    # their traffic is in the usage table like everything else.
+    for name, meta in KEYLESS.items():
+        row = {"provider": name, "configured": True, "env": [],
+               "state": "ok", "keyless": True, "what": meta["what"]}
+        if name == "dexscreener":
+            try:
+                from audit import market as _market
+                h = _market.dex_health()
+                if h.get("cooling_for"):
+                    row["state"] = "cooling"
+                    row["cooling_for"] = h["cooling_for"]
+                row["cooldowns_entered"] = h.get("cooldowns_entered")
+            except Exception:                                # noqa: BLE001
+                pass
+        rows.append(row)
     rows += [{"provider": k, "configured": False, "env": v["env"],
               "state": "unavailable", "integrated": False,
               "would_add": v["would_add"]} for k, v in OPTIONAL.items()]

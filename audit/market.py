@@ -151,10 +151,28 @@ def dex_cooling() -> float:
     return max(0.0, _dex_cooldown_until - time.time())
 
 
+#: Statuses that mean "stop asking for a while", not "this token is not
+#: listed". 403 is what DexScreener returns when it is shedding load from an
+#: address rather than when the mint is unknown, and a 5xx is the host
+#: failing -- retrying either at full speed is how one refusal becomes
+#: forty-eight in an hour, which is what was measured here.
+PARK_STATUSES = (403, 429, 500, 502, 503, 504)
+
+
 def _dex_park(status) -> None:
-    """A refusal parks the host for everybody, not just this caller."""
+    """A refusal parks the host for everybody, not just this caller.
+
+    It parked on a LITERAL 429 and on nothing else, so a 403 (shedding
+    load) and a 5xx (the host is down) were retried immediately, by every
+    caller, for as long as they lasted. Those are the two shapes an outage
+    actually takes; 429 is the polite one.
+    """
     global _dex_cooldown_until
-    if str(status) != "429":
+    try:
+        code = int(status)
+    except (TypeError, ValueError):
+        return
+    if code not in PARK_STATUSES:
         return
     if dex_cooling() <= 0:
         DEX_SKIPPED["cooldowns"] += 1
@@ -368,15 +386,7 @@ async def jupiter_holders(client: httpx.AsyncClient, mint: str) -> dict | None:
     hour old has no six-hour number, and inventing one from the day figure
     would be inventing a fact.
     """
-    try:
-        r = await client.get(JUP, params={"query": mint}, timeout=TIMEOUT)
-        if r.status_code != 200:
-            return None
-        body = r.json()
-        items = body if isinstance(body, list) else (body.get("tokens") or [body])
-        t = next((x for x in items if x and x.get("id") == mint), None)
-    except Exception:
-        return None
+    t = await _jupiter_token(client, mint)
     if not t or not t.get("holderCount"):
         return None
 
@@ -630,6 +640,61 @@ async def gecko_caps(client: httpx.AsyncClient, mints: list, on: dict | None = N
     return out
 
 
+
+# ---------------------------------------------------------------------------
+# ONE JUPITER SEARCH PER MINT, cached briefly and recorded.
+#
+# Three functions asked the SAME URL for the SAME mint and parsed three
+# different fields out of the one answer: `jupiter_market` (price, cap,
+# liquidity), `jupiter_holders` (the holder count) and `_from_jupiter`
+# (creation time, dev, launchpad). A /scan ran all three, so one card cost
+# three identical requests -- and two of them recorded nothing, so API
+# Usage reported a third of what Jupiter was actually being asked for.
+#
+# The cache is short on purpose. It exists to collapse the calls ONE page
+# build makes, not to serve a stale price: ten seconds is longer than a
+# scan's own fan-out and shorter than anything a reader would notice.
+_JUP_TOKEN_TTL = 10.0
+_jup_tokens: dict = {}
+_jup_flights: dict = {}
+
+
+async def _jupiter_token(client: httpx.AsyncClient, mint: str) -> dict | None:
+    """Jupiter's row for one mint: cached, single-flighted and recorded."""
+    hit = _jup_tokens.get(mint)
+    if hit and time.time() - hit[0] < _JUP_TOKEN_TTL:
+        _note_cached("jup")
+        return hit[1]
+
+    async def fetch():
+        try:
+            r = await client.get(JUP, params={"query": mint}, timeout=TIMEOUT)
+            if r.status_code != 200:
+                _note("jup", False, r.status_code)
+                return None
+            body = r.json()
+            items = (body if isinstance(body, list)
+                     else (body.get("tokens") or [body]))
+            t = next((x for x in items if x and x.get("id") == mint), None)
+        except Exception:                                    # noqa: BLE001
+            _note("jup", False)
+            return None
+        _note("jup", bool(t))
+        return t
+
+    t = await _single(_jup_flights, mint, fetch)
+    # Only a real answer is cached, for the same reason `get_market` only
+    # caches one: a cached failure turns one refusal into ten seconds of
+    # pretending the token does not exist.
+    if t:
+        _jup_tokens[mint] = (time.time(), t)
+        if len(_jup_tokens) > 200:
+            for old in sorted(_jup_tokens,
+                              key=lambda k: _jup_tokens[k][0])[:100]:
+                del _jup_tokens[old]
+    return t
+
+
 async def jupiter_market(client: httpx.AsyncClient, mint: str) -> dict | None:
     """The same market shape, from Jupiter instead of DexScreener.
 
@@ -643,16 +708,7 @@ async def jupiter_market(client: httpx.AsyncClient, mint: str) -> dict | None:
     rather more than the price: the holder count, both authorities and the
     creation time come free in the same call.
     """
-    try:
-        r = await client.get(JUP, params={"query": mint}, timeout=TIMEOUT)
-        if r.status_code != 200:
-            return None
-        body = r.json()
-        items = body if isinstance(body, list) else (body.get("tokens") or [body])
-        t = next((x for x in items if x and x.get("id") == mint), None)
-    except Exception:
-        return None
-    return _jup_row(t, mint)
+    return _jup_row(await _jupiter_token(client, mint), mint)
 
 
 # How many mints one Jupiter search may carry.
@@ -772,12 +828,7 @@ async def _from_jupiter(client: httpx.AsyncClient, mint: str) -> dict | None:
     """Jupiter reports firstPool.createdAt, which for a launchpad token is the
     mint transaction itself. Also hands back the dev wallet and launchpad free.
     """
-    r = await client.get(JUP, params={"query": mint}, timeout=TIMEOUT)
-    if r.status_code != 200:
-        return None
-    body = r.json()
-    items = body if isinstance(body, list) else (body.get("tokens") or [body])
-    t = next((x for x in items if x and x.get("id") == mint), items[0] if items else None)
+    t = await _jupiter_token(client, mint)
     if not t:
         return None
 

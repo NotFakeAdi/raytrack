@@ -9518,8 +9518,12 @@ def test_watching_counts_both_watch_records_and_lists_them():
 
     # AND IT IS ON THE SCANNER, which is the other half of the report.
     page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    # The separate panel is gone -- the two lists overlapped and were
+    # merged on request -- but the watchlist is still ON the radar, as
+    # a column and a view of the one table.
     check("the watchlist is listed on the radar",
-          "WATCHING ·" in page, True)
+          '"Watching", "Meets filter"' in page, True)
+    check("and is one of the views", 'view === "watching"' in page, True)
     check("saying where each watch is recorded",
           "watchlist + radar" in page, True)
 
@@ -11118,7 +11122,13 @@ def test_a_band_you_press_shows_the_tokens_it_counted():
     check("the list never contradicts the filter",
           "(picked ? true : showRejected || r.passed)" in page, False)
     check("it filters the same way with or without a band",
-          ".filter((r) => showRejected || r.passed)" in page, True)
+          "showRejected || r.passed || isWatched(r)" in page, True)
+    # THE ONE EXEMPTION, and it is deliberate: a watched token is in
+    # the list because somebody is watching it, not because it cleared
+    # a bar. Hiding it would put back the two-panel confusion with the
+    # panels invisible. Nothing else is exempt.
+    check("only a watch is exempt, nothing else",
+          "|| r.hand_picked)" in page, False)
     # ONE NUMBER COULD NOT SERVE BOTH REPORTS. Two can: the band leads
     # with how many QUALIFY -- the count you press is the count you get
     # -- and carries the considered total behind it, which is what
@@ -11703,8 +11713,13 @@ def test_the_watch_list_says_whether_the_filter_agrees():
     page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
     check("the watch list has a verdict column",
           "Meets filter" in page, True)
-    check("read from the judged universe, not computed again",
-          "const verdicts = useMemo" in page, True)
+    # It IS the judged row now: the watch panel that needed a lookup
+    # was merged into the table those rows already live in, so there is
+    # nothing left to look up or to disagree with.
+    check("the verdict is the judged row's own",
+          "const verdicts = useMemo" in page, False)
+    check("and watched tokens share that table",
+          "const watchedOnly" in page, True)
     # A WATCH IS NOT A VERDICT. It outlives the window and is often
     # opened for a reason the filter knows nothing about, so a token
     # the scanner never judged must not read as a failure.
@@ -11712,6 +11727,62 @@ def test_the_watch_list_says_whether_the_filter_agrees():
           "not judged" in page, True)
     check("and explains why it was not",
           "the launch feed never caught it" in page, True)
+
+def test_the_radar_is_one_list_not_two_overlapping_ones():
+    """Reported with a screenshot of both panels: "so these 15 tokens
+    are watched or these bottom two? If both then merge them and
+    button respectively. It feels so weird."
+
+    Both. `pill` and `DOGINU` were in the WATCHING panel AND in the
+    TOKENS table, because they are watched AND on the radar -- and
+    nothing on the screen said those were the same two rows. Two
+    panels that overlap without saying so is worse than either alone.
+
+    So the watch is a COLUMN on one table, a watched token the sweep
+    never judged joins that table rather than living in a second one,
+    and the Remove button is on every row.
+    """
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+
+    # ONE PANEL. The second one is gone, not merely renamed.
+    check("there is no separate watching panel",
+          "WATCHING \u00b7 ${num" in page, False)
+    check("the watch is a column", '"Watching", "Meets filter"' in page, True)
+    check("and the one list says it holds both",
+          "one list, because a token can be both" in page, True)
+
+    # A WATCHED TOKEN IS NEVER HIDDEN BY "show what failed". It is in
+    # the list because somebody is watching it, not because it cleared
+    # a bar -- hiding it would put the old confusion back invisibly.
+    check("a watch survives the rejected filter",
+          "showRejected || r.passed || isWatched(r)" in page, True)
+
+    # A WATCHED TOKEN THE SWEEP NEVER JUDGED STILL APPEARS, with every
+    # unknown left null -- inventing a market cap to fill a column is
+    # the one thing that would make the merge a lie.
+    check("tokens outside the universe join the same list",
+          "const watchedOnly" in page, True)
+    check("with nothing invented for them",
+          "mc: null, liquidity: null" in page, True)
+    check("and no verdict claimed for them", "not_judged" in page, True)
+
+    # THE VIEWS replace what the second panel was for.
+    for v in ('"watching"', '"matched"'):
+        check(f"there is a {v} view", f"view === {v}" in page, True)
+    check("and the view is in the URL",
+          'useUrlState<string>("view"' in page, True)
+
+    # THE WATCHING COLUMN IS ABOUT WATCHING. It used to fall back to
+    # the candidate lifecycle, so an unwatched row that passed read
+    # "qualified" under a column headed Watching -- the exact kind of
+    # mislabelling this merge exists to remove.
+    check("the dead state component is gone",
+          "function State({ row }" in page, False)
+    check("an unwatched row does not claim a watch",
+          'r.state !== "watching"' in page, True)
+
+    # AND EVERY ROW CAN BE REMOVED, which is the other half of the ask.
+    check("remove is on the one list", "/product/radar/remove" in page, True)
 
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold

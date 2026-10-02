@@ -104,20 +104,12 @@ function hours(sec: number | null): string {
 // What a token IS, separately from whether it passed. A token can meet
 // every condition and already be watched, and the page has to be able to
 // say so rather than offering it as a discovery.
-function State({ row }: { row: Row }) {
-  if (row.state === "watching")
-    return <Badge tone="ok">watching</Badge>;
-  if (row.state === "escalated") return <Badge tone="ok">escalated</Badge>;
-  if (row.state === "dropped") return <Badge>dropped</Badge>;
-  if (row.state) return <Badge tone="warn">{row.state}</Badge>;
-  return row.passed
-    ? <Badge tone="warn">qualified</Badge>
-    : <span className="muted">—</span>;
-}
-
 export default function Radar() {
   const [chain, setChain] = useUrlState<string>("chain", "");
   const [showRejected, setShowRejected] = useState(false);
+  // Which of the one list to look at. "watching" is what the separate
+  // panel used to be.
+  const [view, setView] = useUrlState<string>("view", "all");
   // In the URL, so a band someone is looking at survives a refresh and
   // can be sent to somebody else.
   const [band, setBand] = useUrlState<string>("band", "");
@@ -157,21 +149,48 @@ export default function Radar() {
   // QUALIFY and, when they differ, how many were considered -- so the
   // count you press is the count you get, and the rejects are one
   // labelled click away rather than mixed in unasked.
-  const rows = (d?.rows ?? [])
-    .filter((r) => showRejected || r.passed)
-    .filter(inBand);
-  // DOES THE FILTER AGREE WITH WHAT IS BEING WATCHED? Asked for
-  // directly -- the watch list sat above a table reading "none of the
-  // 202 met your conditions" and said nothing about whether the
-  // fifteen being watched would have. Matched out of the judged
-  // universe, so it costs nothing and cannot disagree with the list
-  // below it.
-  const verdicts = useMemo(() => {
-    const m = new Map<string, Row>();
-    for (const r of d?.rows ?? []) m.set(`${r.chain}:${r.token}`, r);
+  // ONE LIST. Reported as "so these 15 tokens are watched or these
+  // bottom two? If both then merge them". Both -- `pill` and `DOGINU`
+  // were in the watch panel AND in the token table, because they are
+  // watched AND on the radar, and nothing on the screen said those
+  // were the same two rows. Two panels that overlap without saying so
+  // is worse than either on its own.
+  //
+  // So the watch becomes a COLUMN, and a watched token the sweep never
+  // judged joins the same table rather than living in a second one.
+  const watchOf = useMemo(() => {
+    const m = new Map<string, Scan["watching"]["rows"][number]>();
+    for (const w of d?.watching?.rows ?? []) m.set(`${w.chain}:${w.token}`, w);
     return m;
-  }, [d?.rows]);
+  }, [d?.watching?.rows]);
 
+  // A watched token outside the window has no verdict and no market
+  // row. It is shaped as a row so one table can hold it, with every
+  // unknown left null -- inventing a market cap to fill a column is
+  // the one thing that would make this merge a lie.
+  const watchedOnly: Row[] = useMemo(() => {
+    const judged = new Set((d?.rows ?? []).map((r) => `${r.chain}:${r.token}`));
+    return (d?.watching?.rows ?? [])
+      .filter((w) => !judged.has(`${w.chain}:${w.token}`))
+      .map((w) => ({
+        chain: w.chain, token: w.token, symbol: w.symbol,
+        mc: null, liquidity: null, age_sec: null, holders: null,
+        dev_sold: null, state: "watching", passed: false,
+        matched: [], why: "", not_judged: true,
+      } as unknown as Row));
+  }, [d?.rows, d?.watching?.rows]);
+
+  const isWatched = (r: Row) => watchOf.has(`${r.chain}:${r.token}`);
+  const rows = [...(d?.rows ?? []), ...watchedOnly]
+    // A WATCHED TOKEN IS NEVER HIDDEN BY "show what failed". It is in
+    // the list because somebody is watching it, not because it cleared
+    // a bar, and dropping it would put the old two-panel confusion
+    // back with the panels invisible.
+    .filter((r) => showRejected || r.passed || isWatched(r))
+    .filter((r) => (view === "watching" ? isWatched(r)
+      : view === "matched" ? r.passed
+      : true))
+    .filter(inBand);
   const bandSeen = picked
     ? (d?.rows ?? []).filter(inBand).length : 0;
   const bandHidden = picked && !showRejected
@@ -470,60 +489,22 @@ export default function Radar() {
         }}
         onSavePreset={(name, c) => save({ name, ...bodyOf(c, tabs) })} />
 
-      {(d?.watching?.rows?.length ?? 0) > 0 && (
-        <Panel title={`WATCHING · ${num(d!.watching.total)}`}
-               note="Every token being watched right now, from the watchlist and from the radar's own escalations. A watch outlives the window below, so these are not a subset of the list.">
-          <Table
-            head={["Token", "Why", "Where from", "Meets filter", "Started"]}
-            rows={d!.watching.rows.map((w) => [
-              <>
-                <TokenLink chain={w.chain} token={w.token}
-                           symbol={w.symbol} />{" "}
-                <Chain chain={w.chain} />
-              </>,
-              <span className="muted small">
-                {(w.reason || "").replace(/_/g, " ").toLowerCase()}
-              </span>,
-              // WHICH RECORD HOLDS IT. The two have drifted before, and
-              // a reader who sees a number here that disagrees with the
-              // status bar needs to be able to find the difference.
-              w.source === "both"
-                ? <Badge tone="ok">watchlist + radar</Badge>
-                : w.source === "watchlist"
-                  ? <Badge>watchlist</Badge>
-                  : <Badge tone="info">radar</Badge>,
-              // WHAT YOUR FILTER WOULD SAY ABOUT IT. A watch is not a
-              // verdict -- it outlives the window and was often opened
-              // for a reason the filter knows nothing about -- so this
-              // is reported, never acted on.
-              (() => {
-                const r = verdicts.get(`${w.chain}:${w.token}`);
-                if (!r) {
-                  return (
-                    <span className="muted small"
-                          title="Outside the window the scanner reads, or the launch feed never caught it — so this filter has not judged it.">
-                      not judged
-                    </span>
-                  );
-                }
-                return r.passed
-                  ? <span className="ok" title="meets your conditions">✓</span>
-                  : <span className="muted small" title={r.why}>
-                      ✕ {r.why.split(";")[0]}
-                    </span>;
-              })(),
-              w.started_at
-                ? <span>{ago(w.started_at)} ago</span>
-                : <span className="muted">—</span>,
-            ])}
-          />
-        </Panel>
-      )}
-
       <div ref={tokensRef} />
       <Panel
         title="TOKENS"
-        note="Every launch in the window with the verdict your filter gave it. Qualified is not the same as watched — escalation still needs a reason, and the Status column says which have one."
+        note="Every launch in the window, plus everything being watched — one list, because a token can be both. Watched is not qualified: a watch outlives the window and is often opened for a reason this filter knows nothing about."
+        actions={
+          <div className="filters compact">
+            {([["all", "All"], ["watching", `Watching ${num(d?.watching?.total ?? 0)}`],
+               ["matched", `Matches filter ${num(d?.qualified ?? 0)}`]] as [string, string][])
+              .map(([k, label]) => (
+                <button key={k} className={view === k ? "active tiny" : "tiny"}
+                        onClick={() => setView(k)}>
+                  {label}
+                </button>
+              ))}
+          </div>
+        }
       >
         <Body live={live} empty="No launches in the window.">
           {() => rows.length === 0 ? (
@@ -537,7 +518,7 @@ export default function Radar() {
           ) : (
             <Table
               head={["Token", "Market cap", "Liquidity", "Age", "Holders",
-                     "Dev", "Status", "", ""]}
+                     "Dev", "Watching", "Meets filter", ""]}
               rows={rows.map((r) => [
                 <>
                   <TokenLink chain={r.chain} token={r.token}
@@ -555,11 +536,40 @@ export default function Radar() {
                   : r.dev_sold
                     ? <Badge tone="bad">sold</Badge>
                     : <Badge tone="ok">holding</Badge>,
-                <State row={r} />,
+                // THE WATCH, where the second panel used to be. `source`
+                // says which record holds it and the reason rides on
+                // the hover, so merging the two lists lost nothing.
+                (() => {
+                  const w = watchOf.get(`${r.chain}:${r.token}`);
+                  if (!w) {
+                    // `escalated` and `dropped` are the radar's own
+                    // lifecycle and still worth seeing; "qualified" is
+                    // not, because the verdict column next door says
+                    // it already.
+                    return r.state && r.state !== "watching"
+                      ? <span className="muted small">{r.state}</span>
+                      : <span className="muted">—</span>;
+                  }
+                  const label = w.source === "both" ? "watchlist + radar"
+                    : w.source === "watchlist" ? "watchlist" : "radar";
+                  return (
+                    <Badge tone={w.source === "both" ? "ok" : "info"}
+                           title={[(w.reason || "").replace(/_/g, " ").toLowerCase(),
+                                   w.started_at ? `since ${ago(w.started_at)} ago` : null]
+                             .filter(Boolean).join(" · ")}>
+                      {label}
+                    </Badge>
+                  );
+                })(),
                 // THE VERDICT, as a tick or a cross with the ONE thing
                 // that stopped it. A list of everything a token is not
                 // is not an explanation.
-                r.hand_picked
+                (r as unknown as { not_judged?: boolean }).not_judged
+                  ? <span className="muted small"
+                          title="Outside the window the scanner reads, or the launch feed never caught it — so this filter has not judged it.">
+                      not judged
+                    </span>
+                  : r.hand_picked
                   ? <span className="ok"
                           title={r.why_here
                             ?? "you put this on the radar by hand — it skips the filter"}>

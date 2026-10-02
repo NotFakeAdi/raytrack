@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.298",
+        "headline": "One list on the radar, not two that overlap",
+        "changed": [
+            "<b>The watch list and the token list were the same "
+            "tokens, twice.</b> A token can be watched AND on the "
+            "radar — two of them were in both panels — and "
+            "nothing on the screen said those were the same rows. They "
+            "are one table now, with <b>Watching</b> as a column.",
+            "<b>Three views of that one list:</b> All, Watching, and "
+            "Matches filter — so the old panel is still a click "
+            "away, and the view travels in the link.",
+            "<b>Remove is on every row</b>, including the watched "
+            "ones.",
+            "<b>A watched token is never hidden by “show what "
+            "failed”.</b> It is in the list because you are "
+            "watching it, not because it cleared a bar. One the "
+            "scanner never judged says so, instead of looking "
+            "rejected.",
+        ],
+    },
+    {
         "version": "2026.09.25.297",
         "headline": "Remove a token, see whether your watches qualify, and bands that add up",
         "added": [

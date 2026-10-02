@@ -170,32 +170,27 @@ def alerts(limit: int = 50, chain: str | None = None,
     # With a horizon, the filter reads `alert_performance` for THAT horizon.
     # Without one it keeps the old meaning, so every other caller of this
     # function is unchanged.
-    from data import repo
+    #
+    # AND WITHOUT ONE IT READS THE SAME TABLE, at any horizon. It used to
+    # fall back to `peak_roi_pct`, which is only written for a PRICE
+    # reading -- so an alert measured by market cap alone was "Unmeasured"
+    # here and carried an outcome in its own row. `_measured_exists` is
+    # now the single definition the tile, this filter and the column all
+    # answer to.
     h = horizon if horizon in HORIZONS else None
-    if h and outcome in ("positive", "negative", "unmeasured"):
-        measured = repo.measured_sql("p")
-        hit = (f"SELECT 1 FROM alert_performance p WHERE p.alert_id=alerts.id "
-               f"AND p.horizon=? AND {measured} AND p.pct_change IS NOT NULL")
+    if outcome in ("positive", "negative", "unmeasured"):
+        hit, hargs = _measured_exists(h)
         if outcome == "positive":
             where.append(f"EXISTS ({hit} AND p.pct_change>0)")
-            args.append(h)
+            args.extend(hargs)
         elif outcome == "negative":
             where.append(f"EXISTS ({hit} AND p.pct_change<=0)")
-            args.append(h)
+            args.extend(hargs)
         else:
             # UNMEASURED IS THE ABSENCE OF A READING, not a reading of zero.
             # A horizon that could not be read is not a flat one.
             where.append(f"NOT EXISTS ({hit})")
-            args.append(h)
-    elif outcome == "positive":
-        where.append("peak_roi_pct>0")
-    elif outcome == "negative":
-        # Explicitly NOT NULL. An alert nobody measured is not a losing alert,
-        # and `peak_roi_pct<=0` would quietly include every unmeasured row on
-        # backends that treat NULL comparisons loosely.
-        where.append("peak_roi_pct IS NOT NULL AND peak_roi_pct<=0")
-    elif outcome == "unmeasured":
-        where.append("peak_roi_pct IS NULL")
+            args.extend(hargs)
     rows = engine.query(
         f"SELECT id, chain, token, symbol, alert_type, triggered_at, "
         f"trigger_price, trigger_mcap, trigger_liquidity, wallets_involved, "
@@ -250,6 +245,35 @@ ALERT_KIND_COUNT = {"dormant": "dormant_count", "fresh": "freshie_count",
 NON_WALLET_ALERT_TYPES = ("deployment", "autonomous")
 
 
+def _measured_exists(horizon: str | None) -> tuple[str, tuple]:
+    """The ONE definition of "this alert was measured", and its binds.
+
+    There were two on the Alerts page and they disagreed about a real
+    class of alert. The tiles counted `alerts.peak_roi_pct`, which
+    `repo._update_extremes` writes ONLY when a price reading came back
+    (`if price_usd is not None`). The Outcome column on each row reads
+    `alert_performance.status`, which `record_performance` sets to 'ok'
+    when price OR market cap was readable -- and `pct_change` falls back
+    to market cap for exactly that case. So an alert measured by market
+    cap alone showed an outcome in its row and counted as UNMEASURED on
+    the tile above it, and clicking the tile returned a different set
+    from the number on it.
+
+    This is the column's definition, expressed once: a measured reading
+    with a usable change, at the chosen horizon or at any of them. The
+    tile, its link and the row now answer the same question.
+
+    `peak_roi_pct` is untouched and still means what it says -- the best
+    PRICE reading taken -- and is still what the Peak column shows.
+    """
+    from data import repo
+    sql = (f"SELECT 1 FROM alert_performance p WHERE p.alert_id=alerts.id "
+           f"AND {repo.measured_sql('p')} AND p.pct_change IS NOT NULL")
+    if horizon:
+        return sql + " AND p.horizon=?", (horizon,)
+    return sql, ()
+
+
 def _alert_summary(where: str, args: tuple,
                    horizon: str | None = None) -> dict | None:
     """Total / today / measured / positive / unmeasured, in one read.
@@ -265,29 +289,16 @@ def _alert_summary(where: str, args: tuple,
     With no horizon chosen the peak is the right answer and is still
     what is used -- that is what the unfiltered page means by measured.
     """
-    from data import repo
     try:
-        if horizon:
-            measured = repo.measured_sql("p")
-            hit = (f"SELECT 1 FROM alert_performance p "
-                   f"WHERE p.alert_id=alerts.id AND p.horizon=? "
-                   f"AND {measured} AND p.pct_change IS NOT NULL")
-            row = engine.one(
-                f"SELECT COUNT(*) AS total, "
-                f"SUM(CASE WHEN triggered_at>=? THEN 1 ELSE 0 END) AS today, "
-                f"SUM(CASE WHEN EXISTS ({hit}) THEN 1 ELSE 0 END) AS measured, "
-                f"SUM(CASE WHEN EXISTS ({hit} AND p.pct_change>0) "
-                f"THEN 1 ELSE 0 END) AS positive "
-                f"FROM alerts WHERE {where}",
-                (int(time.time()) - 86400, horizon, horizon, *args)) or {}
-        else:
-            row = engine.one(
-                f"SELECT COUNT(*) AS total, "
-                f"SUM(CASE WHEN triggered_at>=? THEN 1 ELSE 0 END) AS today, "
-                f"SUM(CASE WHEN peak_roi_pct IS NOT NULL THEN 1 ELSE 0 END) AS measured, "
-                f"SUM(CASE WHEN peak_roi_pct>0 THEN 1 ELSE 0 END) AS positive "
-                f"FROM alerts WHERE {where}",
-                (int(time.time()) - 86400, *args)) or {}
+        hit, hargs = _measured_exists(horizon)
+        row = engine.one(
+            f"SELECT COUNT(*) AS total, "
+            f"SUM(CASE WHEN triggered_at>=? THEN 1 ELSE 0 END) AS today, "
+            f"SUM(CASE WHEN EXISTS ({hit}) THEN 1 ELSE 0 END) AS measured, "
+            f"SUM(CASE WHEN EXISTS ({hit} AND p.pct_change>0) "
+            f"THEN 1 ELSE 0 END) AS positive "
+            f"FROM alerts WHERE {where}",
+            (int(time.time()) - 86400, *hargs, *hargs, *args)) or {}
     except Exception:                                        # noqa: BLE001
         return None
     total = row.get("total")
@@ -383,11 +394,62 @@ def alert_detail(alert_id: int) -> dict:
                     "inputs_missing", "aggregate"):
             intel[col] = engine.decode(intel.get(col))
     row["intel"] = intel
-    row["intel_note"] = (
-        "these are the values the scorer had when the alert fired, not "
-        "today's — outcomes are measured separately and joined by alert id"
-    ) if intel else "no intelligence snapshot was stored for this alert"
+    # WHY THERE IS NO SNAPSHOT, truthfully, per alert kind. The page used
+    # to print one reason for every absent snapshot -- "this alert fired
+    # before the scoring layer shipped, or the snapshot could not be
+    # written" -- and for two whole families that is simply false.
+    # `data.record.watch_alert` is the ONLY writer of `alert_intel`, so a
+    # deployment alert (`services.deploy_worker`) and an engine alert
+    # (`app._autonomous_alert_sink`) have never had one and never will:
+    # the wallet scorer has no wallet to score. Telling an operator the
+    # snapshot "could not be written" about an alert that was never
+    # scored sends them looking for a fault that does not exist.
+    kind = str(row.get("alert_type") or "").lower()
+    row["intel_expected"] = kind not in _NO_INTEL_KINDS
+    if intel:
+        row["intel_note"] = (
+            "these are the values the scorer had when the alert fired, not "
+            "today's — outcomes are measured separately and joined by alert id")
+    elif not row["intel_expected"]:
+        row["intel_note"] = _NO_INTEL_KINDS[kind]
+    else:
+        row["intel_note"] = (
+            "no intelligence snapshot was stored for this alert — it fired "
+            "before the scoring layer shipped, or the snapshot could not be "
+            "written. The alert itself is unaffected")
     return {"ok": True, "alert": row}
+
+
+#: What a `radar_candidates` row actually records, per source. A sweep
+#: row is a discovery; a MANUAL row is a token somebody typed into the
+#: box; a WATCHLIST row is a mirror of an open watch, written by
+#: `radar.link_watchlist`, which the radar never found. One sentence over
+#: all three said the radar "first met your conditions", which is a claim
+#: about a filter that never ran on two of them.
+_RADAR_WHY = {
+    None: "the radar, when it first met your conditions",
+    "SWEEP": "the radar, when it first met your conditions",
+    "MANUAL": "the radar, when you added this token by hand",
+    "WATCHLIST": ("the radar, mirroring a watch you already had — it was "
+                  "not found by a sweep"),
+}
+
+
+#: Alert kinds that carry no wallet-intelligence snapshot BY DESIGN, with
+#: the reason each one does not. `data.record.watch_alert` is the only
+#: writer of `alert_intel` and it scores the WALLETS that tripped a watch;
+#: these two families have no such wallet, so "the snapshot could not be
+#: written" is a fault report about something that was never attempted.
+_NO_INTEL_KINDS = {
+    "deployment": ("a deployment alert is about a contract and its deployer, "
+                   "not about wallets that bought — so there is no wallet "
+                   "scoring snapshot to show. Its evidence is on the "
+                   "deployment page"),
+    "autonomous": ("an engine alert carries the investigation's own reasoning "
+                   "rather than the watch scorer's — the wallet snapshot "
+                   "belongs to the watch path and this did not come through "
+                   "it. Its evidence is on the investigation"),
+}
 
 
 # -------------------------------------------------- signal performance ----
@@ -1338,7 +1400,8 @@ def _token_market(snapshots: list, alerts: list, live: dict,
         "at_radar": entry((sighting or {}).get("mc"),
                           (sighting or {}).get("liquidity"),
                           (sighting or {}).get("seen_at"),
-                          "the radar, when it first met your conditions",
+                          _RADAR_WHY.get((sighting or {}).get("source"),
+                                         _RADAR_WHY[None]),
                           measure=("market_cap"
                                    if (sighting or {}).get("source") == "MANUAL"
                                    else "fdv"))
@@ -1592,10 +1655,23 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
     # from the radar opened on a page reading "launch not detected by
     # RayTrack", which is true of the launch feed and says nothing about
     # how this token actually got here.
+    # A REAL SIGHTING BEATS A MIRROR. `radar.link_watchlist` copies every
+    # open watch into `radar_candidates` with `source=WATCHLIST`, and its
+    # own docstring says those are NOT discoveries -- "the radar did not
+    # find them, the watchlist did". This took the oldest row of any
+    # source, so a token mirrored on Monday and genuinely swept on
+    # Tuesday showed the mirror, under a tile reading "when the radar
+    # first met your conditions". The radar had met no conditions: the
+    # row exists because somebody was already watching the token.
+    #
+    # A mirror is still shown when it is all there is -- it is a real
+    # record of when the token entered the radar's view -- but it says
+    # what it is, and a swept row wins whenever one exists.
     sighting = engine.one(
         "SELECT seen_at, mc, liquidity, holders, age_sec, dex, state, source "
         "FROM radar_candidates WHERE chain=? AND token=? "
-        "ORDER BY seen_at LIMIT 1", (chain, addr))
+        "ORDER BY CASE WHEN source='WATCHLIST' THEN 1 ELSE 0 END, seen_at "
+        "LIMIT 1", (chain, addr))
 
     market = _token_market(snapshots, alerts_rows, live, deployment,
                            sighting=sighting,

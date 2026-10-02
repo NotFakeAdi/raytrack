@@ -1380,6 +1380,35 @@ def recent_contracts(*, limit: int = 10, offset: int = 0,
 
 
 @safe([])
+def all_scanned_contracts(*, source: str | None = None,
+                          limit: int = 5000) -> list:
+    """EVERY contract the ledger holds, one row each: {chain, token, symbol}.
+
+    The set "Queue all N" counts and the set it queued were two
+    different queries. The button's N is `recent_contracts`'s total --
+    DISTINCT contracts with a finished run -- and the route built its
+    list from `runs_page(limit=1000)`, which is RUN rows, newest first.
+    So on a ledger with more than a thousand runs, pressing a button
+    labelled with every contract queued the newest thousand runs and
+    silently left the oldest contracts out: the ones most worth
+    re-scanning, since their reading is the stalest.
+
+    Same GROUP BY, same `status=DONE` filter, so the number on the
+    button and the set behind it are one query's answer.
+    """
+    where = ["status=?"]
+    args: list = [DONE]
+    if source:
+        where.append("COALESCE(source,'DASHBOARD')=?")
+        args.append(source.upper())
+    clause = " AND ".join(where)
+    return engine.query(
+        f"SELECT chain, token, MAX(symbol) AS symbol FROM discovery_runs "
+        f"WHERE {clause} GROUP BY chain, token ORDER BY MAX(id) DESC LIMIT ?",
+        (*args, max(1, int(limit)))) or []
+
+
+@safe([])
 def runs(chain: str | None = None, token: str | None = None,
          limit: int = 50) -> list:
     """Run history. SS24: older runs are never destroyed by a newer one."""

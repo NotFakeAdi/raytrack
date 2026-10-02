@@ -9,7 +9,8 @@ import { Link, useParams } from "react-router-dom";
 import { useCrumbName } from "../components/Breadcrumbs";
 import { REFRESH, useLive } from "../lib/refresh";
 import { PinButton } from "../components/Workspace";
-import { LAUNCHPAD_TONE, usePeek, type LaunchpadWindow } from "../components/QuickView";
+import { usePeek, type LaunchpadWindow } from "../components/QuickView";
+import { lpStatus } from "../lib/launchpads";
 import { useVisit } from "../lib/workspace";
 import {
   Badge, Body, Chain, Copy, Field, Freshly, Panel, Stat, Table, ago, num, usd,
@@ -38,8 +39,12 @@ function WindowStats({ label, w }: { label: string; w: LaunchpadWindow | null })
   if (!w) return <p className="muted">Not reported for {label}.</p>;
   return (
     <div className="stats">
+      {/* `lpStatus`, like the tab -- this printed the raw state through
+          a second tone table, so a VERIFIED launchpad that detected
+          nothing read green "VERIFIED" here and amber "NOT DETECTED" on
+          the page it was opened from. */}
       <Stat label={`Status · ${label}`} value={
-        <Badge tone={LAUNCHPAD_TONE[w.state] ?? "muted"} title={w.why}>{w.state.replace(/_/g, " ")}</Badge>
+        <Badge tone={lpStatus(w).tone} title={w.why}>{lpStatus(w).word}</Badge>
       } hint={w.why} />
       <Stat label={`Launches · ${label}`} value={num(w.detected)} />
       <Stat label={`Alerts · ${label}`} value={num(w.alerts)} />

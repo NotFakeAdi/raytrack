@@ -456,11 +456,20 @@ def scans(days: int = Query(7, ge=1, le=365),
             "discovery_runs WHERE finished_at >= ?) q", (since,)),
         by_source=by_source, by_status=by_status,
         assessments=ls.distribution(since),
+        # VERSION-SCOPED, like the distribution above and the table
+        # below. These pooled every assessment version ever written
+        # while the History rows join `a.version = ASSESSMENT_VERSION`,
+        # so the tiles described a set the table could not show. A
+        # changed rule gets a new version exactly so the two are kept
+        # apart.
         assessed=_total("SELECT COUNT(*) AS n FROM scan_assessments "
-                        "WHERE reference_ts >= ?", (since,)),
+                        "WHERE reference_ts >= ? AND version = ?",
+                        (since, ls.ASSESSMENT_VERSION)),
         average_coverage=_total("SELECT AVG(coverage) AS n FROM "
-                                "scan_assessments WHERE reference_ts >= ?",
-                                (since,)),
+                                "scan_assessments WHERE reference_ts >= ? "
+                                "AND version = ?",
+                                (since, ls.ASSESSMENT_VERSION)),
+        assessment_version=ls.ASSESSMENT_VERSION,
         examples=_total("SELECT COUNT(*) AS n FROM learning_examples "
                         "WHERE origin='scan'"),
         by_eligibility={r["eligibility"]: r["n"] for r in _rows(

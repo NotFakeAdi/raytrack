@@ -167,11 +167,20 @@ export default function AlertDetail() {
                     value={i?.buy_significance != null
                       ? i.buy_significance.toFixed(0) : "—"}
                     hint={i?.buy_band ?? "—"} />
-              <Stat label="Wallet quality" big
+              {/* NAMED FOR WHEN IT WAS TAKEN. The wallet page has a
+                  "Wallet Quality" too and it is the LIVE score; this is
+                  the snapshot the scorer held when the alert fired. Both
+                  are right and they are different numbers, so one label
+                  on both was a page contradicting the page it links to --
+                  which `dashboard.md` records as worse than omitting the
+                  number. */}
+              <Stat label="Wallet quality then" big
                     value={i?.wallet_quality != null
                       ? i.wallet_quality.toFixed(0) : "—"}
                     hint={i?.wallet_quality == null
-                      ? "not enough history to judge" : "historical"} />
+                      ? "not enough history to judge when it fired"
+                      : "as the scorer had it at the moment of the alert — "
+                        + "the wallet's page shows what it is now"} />
               <Stat
                 label="Dormancy"
                 big
@@ -192,11 +201,17 @@ export default function AlertDetail() {
                     hint={`${a.wallets_involved} wallets`} />
             </div>
 
+            {/* THE REASON COMES FROM THE SERVER, because it depends on
+                the alert's KIND. This asserted one reason for every
+                absent snapshot -- "fired before the scoring layer
+                shipped, or could not be written" -- and `alert_intel`
+                has one writer, the watch path. A deployment or engine
+                alert has never had a snapshot and never will, so the
+                sentence sent an operator looking for a fault that does
+                not exist. */}
             {!i && (
               <div className="gap-note">
-                {a.intel_note} — this alert fired before the scoring layer
-                shipped, or the snapshot could not be written. The alert itself
-                is unaffected.
+                {a.intel_note}.
               </div>
             )}
 

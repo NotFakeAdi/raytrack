@@ -756,13 +756,35 @@ def stored(run_id: int, version: int = ASSESSMENT_VERSION):
 
 
 @safe({})
-def distribution(since: int = 0) -> dict:
-    """How the assessments fall, and what they are NOT evidence of."""
+def distribution(since: int = 0, version: int | None = ASSESSMENT_VERSION) -> dict:
+    """How the assessments fall, and what they are NOT evidence of.
+
+    ONE VERSION, which is what the table under these tiles shows. This
+    pooled every version ever written while the History rows join
+    `a.version = ASSESSMENT_VERSION` -- so the tiles counted assessments
+    made under rules the page no longer applies, and a reader filtering
+    by an assessment got fewer rows than the tile promised. A changed
+    rule gets a new version precisely so the two are not mixed; this
+    mixed them.
+
+    `version=None` pools them deliberately, for a caller that wants the
+    whole history and says so.
+    """
+    where, args = ["reference_ts>=?"], [int(since)]
+    if version is not None:
+        where.append("version=?")
+        args.append(int(version))
     rows = engine.query(
         "SELECT assessment, COUNT(*) AS n, AVG(coverage) AS cov "
-        "FROM scan_assessments WHERE reference_ts>=? GROUP BY assessment",
-        (int(since),)) or []
+        "FROM scan_assessments WHERE " + " AND ".join(where)
+        + " GROUP BY assessment", tuple(args)) or []
     return {
+        "version": version,
+        "version_note": ("counted over assessment version "
+                         f"{version}, the rules in force — the table below "
+                         f"shows the same version"
+                         if version is not None
+                         else "pooled over every assessment version"),
         "by_assessment": {r["assessment"]: r["n"] for r in rows},
         "coverage_by_assessment": {r["assessment"]: r["cov"] for r in rows},
         "meaning": ASSESSMENT_MEANING,

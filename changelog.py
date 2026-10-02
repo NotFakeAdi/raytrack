@@ -16,6 +16,39 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.323",
+        "headline": "Two screens were answering one question differently",
+        "fixed": [
+            "<b>An alert measured by market cap alone counted as "
+            "unmeasured</b> on the tiles while its own row showed an "
+            "outcome — and clicking the tile returned a different set "
+            "from the number on it. One definition of “measured” now, "
+            "and all three agree.",
+            "<b>Deployment and engine alerts said their intelligence "
+            "snapshot “could not be written”.</b> They never have one, "
+            "by design. The page now says which, instead of sending you "
+            "after a fault that does not exist.",
+            "<b>“Wallet quality” meant two different numbers</b> on the "
+            "alert page and the wallet page — one is the score when it "
+            "fired, the other is the score now. Both say so.",
+            "<b>A launchpad could read green LIVE on one page and amber "
+            "NOT DETECTED on the page you opened it from.</b> Same row, "
+            "two copies of the mapping.",
+            "<b>A token mirrored from your watchlist was shown as a "
+            "radar find.</b> The radar never found it — and a real "
+            "sighting now wins over the mirror.",
+            "<b>Every funding row during a wallet’s quiet period read "
+            "“out to”</b>, including the ones coming in, which named the "
+            "wallet itself as the other party.",
+            "<b>“Queue all N” queued the newest 1,000 runs</b>, not the "
+            "N contracts on the button — so the oldest ones, the ones a "
+            "re-scan is for, were left out.",
+            "<b>Scan Intelligence counted assessments from rules it no "
+            "longer applies</b>, so its tiles promised rows the table "
+            "below could not show.",
+        ],
+    },
+    {
         "version": "2026.09.25.322",
         "headline": "Five numbers were the size of a page, not the size of the set",
         "fixed": [

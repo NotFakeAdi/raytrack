@@ -2696,13 +2696,22 @@ async def discovery_queue_add(request: Request,
     body = await request.json()
     items = body.get("items") or []
     if body.get("all"):
-        page = wallet_discovery.runs_page(limit=1000, offset=0)
+        # THE SET THE BUTTON COUNTS. This read `runs_page(limit=1000)` --
+        # RUN rows, newest first -- while the button's number comes from
+        # `recent_contracts`, which is DISTINCT contracts. Past a
+        # thousand runs the two diverge, and what fell off the end was
+        # the OLDEST contracts: exactly the ones a re-scan is for.
         items = [{"chain": r.get("chain"), "token": r.get("token"),
-                  "symbol": r.get("symbol")} for r in (page.get("rows") or [])]
+                  "symbol": r.get("symbol")}
+                 for r in wallet_discovery.all_scanned_contracts()]
     if not items:
         raise HTTPException(400, "nothing to queue")
     out = discovery_queue.enqueue(items, requested_by="dashboard")
-    return {**out, **discovery_queue.status()}
+    # The caller asked for N and may have got fewer: `enqueue` leaves a
+    # row already waiting alone, and the read above is itself bounded.
+    # Saying how many were ASKED FOR is what lets the page tell "already
+    # queued" from "quietly dropped".
+    return {**out, "requested": len(items), **discovery_queue.status()}
 
 
 @router.delete("/discovery/queue")

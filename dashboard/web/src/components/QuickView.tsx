@@ -15,6 +15,7 @@
 
 import { useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { lpStatus } from "../lib/launchpads";
 import { REFRESH, useLive } from "../lib/refresh";
 import { Actionable, RiskCell, Tradeable } from "../lib/verdicts";
 import { useUrlState } from "../lib/urlstate";
@@ -458,10 +459,12 @@ interface LaunchpadPeek {
   windows: Record<string, LaunchpadWindow | null>;
 }
 
-export const LAUNCHPAD_TONE: Record<string, "ok" | "warn" | "bad" | "muted"> = {
-  VERIFIED: "ok", PROVIDER_CONFIRMED: "ok", PARTIAL: "warn",
-  NOT_DETECTED: "muted", UNVERIFIED: "muted", UNSUPPORTED: "muted", ERROR: "bad",
-};
+// `LAUNCHPAD_TONE` was the second copy of the mapping `lib/launchpads.ts`
+// exists to be the only one of -- and it diverged exactly as that
+// module's header predicts: it rendered the RAW state, so a verified
+// launchpad with nothing detected read "VERIFIED" in green here and
+// "NOT DETECTED" in amber on the tab, for the same row in the same
+// window. Both surfaces call `lpStatus` now.
 
 function LaunchpadBody({ id }: { id: string }) {
   const live = useLive<LaunchpadPeek>(`/deployments/launchpads/${id}`, { interval: REFRESH.steady });
@@ -474,7 +477,9 @@ function LaunchpadBody({ id }: { id: string }) {
       <h3 className="peek-name">{d.name}</h3>
       <div className="addr small"><Chain chain={d.chain} /></div>
       <Field label="Status (24h)" value={day
-        ? <Badge tone={LAUNCHPAD_TONE[day.state] ?? "muted"} title={day.why}>{day.state.replace(/_/g, " ")}</Badge>
+        ? <Badge tone={lpStatus(day).tone} title={day.why}>
+            {lpStatus(day).word}
+          </Badge>
         : "not reported"} />
       <Field label="Launches (24h)" value={num(day?.detected ?? null)} />
       <Field label="Alerts (24h)" value={num(day?.alerts ?? null)} />

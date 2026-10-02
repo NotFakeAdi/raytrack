@@ -13881,13 +13881,29 @@ def test_the_outcome_filter_means_the_column_on_screen():
     check("and unmeasured is the one never read at that horizon",
           syms(outcome="unmeasured", horizon="24h"), ["NONE"])
 
-    # THE BUG, kept visible: without a horizon it still means the peak, and
-    # the peak answers a different question.
-    check("without a horizon it still means the peak",
-          syms(outcome="positive"), ["DOWN24", "NONE"])
-    check("which is why the two disagree",
+    # AND WITHOUT A HORIZON IT NOW MEANS THE SAME THING AT ANY OF THEM,
+    # which is the half this test used to keep visible as an open bug.
+    # It fell back to `alerts.peak_roi_pct`, and the peak answers a
+    # different question: DOWN24 ended 71.6% down and touched +12% on the
+    # way, NONE was never measured at all, and "Positive" returned both
+    # of them while the same filter with a horizon returned neither.
+    #
+    # `_measured_exists(None)` is the per-horizon definition with the
+    # horizon dropped -- a measured reading with a usable change, at any
+    # of them -- so the two agree, and so does the Outcome column, which
+    # has always read that table.
+    check("without a horizon it means a measured reading at any of them",
+          syms(outcome="positive"), ["UP24"])
+    check("so the filter agrees with itself",
           syms(outcome="positive") == syms(outcome="positive", horizon="24h"),
-          False)
+          True)
+    check("an alert nobody measured is unmeasured, not positive",
+          syms(outcome="unmeasured"), ["NONE"])
+    # The peak is untouched and still means what it says. It is simply no
+    # longer what "measured" is counted from.
+    check("the peak is still stored",
+          e.one("SELECT peak_roi_pct FROM alerts WHERE symbol='DOWN24'"
+                )["peak_roi_pct"], 12.0)
 
     # A horizon nobody measured must not silently fall back to the peak.
     check("an unmeasured horizon returns nothing rather than the peak's rows",
@@ -36867,10 +36883,21 @@ def test_wallet_alerts_type_is_the_buyer_category_and_the_summary_ignores_outcom
     a2 = repo.record_alert("solana", "T2", "dormant_whale", wallets=[
         {"wallet": "W2", "labels": ["dormant_10d", "whale"]}])
     repo.record_alert("solana", "T3", "fresh", wallets=[{"wallet": "W3", "labels": ["fresh"]}])
-    engine.execute("UPDATE alerts SET peak_roi_pct=50 WHERE id=?", (a1,), write=True)
-    engine.execute("UPDATE alerts SET peak_roi_pct=-10 WHERE id=?", (a2,), write=True)
+    # SEEDED THROUGH THE WRITER. This used to UPDATE `peak_roi_pct`
+    # directly, with no `alert_performance` row beside it -- a state
+    # production cannot be in, because `repo._update_extremes` only
+    # writes the peak from a reading it just stored. "When a test seeds a
+    # value, check the writer produces it" (CLAUDE.md); this one did not,
+    # and it was the fixture holding up a summary counted off the peak.
+    engine.execute("UPDATE alerts SET trigger_price=? WHERE id IN (?,?)",
+                   (1.0, a1, a2), write=True)
+    repo.record_performance(a1, "24h", price_usd=1.5, trigger_price=1.0)
+    repo.record_performance(a2, "24h", price_usd=0.9, trigger_price=1.0)
     check("dormant includes dormant + whale", q.alerts(kind="dormant")["total"], 2)
     check("the combination is still its own type", q.alerts(kind="dormant_whale")["total"], 1)
+    check("the peak the writer produced",
+          engine.one("SELECT peak_roi_pct FROM alerts WHERE id=?",
+                     (a1,))["peak_roi_pct"], 50.0)
     s = q.alerts(outcome="positive")["summary"]
     check("the summary ignores the outcome filter",
           (s["total"], s["measured"], s["positive"], s["unmeasured"], s["today"]),
@@ -53648,6 +53675,204 @@ def test_a_page_size_is_never_printed_as_a_total():
           True)
     dbp = open("dashboard/web/src/pages/Database.tsx", encoding="utf-8").read()
     check("and the stat prints it", "d.growth_note" in dbp, True)
+
+@_restores_admin_env
+def test_two_surfaces_never_answer_one_question_differently():
+    """The rest of the `accuracy` batch. Every one is a sentence the data
+    does not support, and most are two surfaces disagreeing.
+
+      * The Alerts tiles counted `alerts.peak_roi_pct` and the Outcome
+        column read `alert_performance.status`. `peak_roi_pct` is written
+        only when a PRICE reading came back; `status` is 'ok' when price
+        OR market cap was readable. So an alert measured by market cap
+        alone carried an outcome in its row and counted as UNMEASURED on
+        the tile above it -- and clicking the tile returned a different
+        set from the number on it.
+      * The alert page's "Wallet quality" and the wallet page's are
+        different numbers under one label: a point-in-time snapshot and
+        a live score.
+      * The alert page asserted ONE reason for an absent intel snapshot.
+        `data.record.watch_alert` is the only writer of `alert_intel`, so
+        a deployment or engine alert has never had one and never will --
+        "the snapshot could not be written" sent an operator looking for
+        a fault that does not exist.
+      * The launchpad detail printed the raw state through a second tone
+        table while the tab printed `lpStatus`'s word for the same row,
+        which is exactly what `lib/launchpads.ts` was written to prevent.
+      * The token page's radar tile said "when the radar first met your
+        conditions" over a row `radar.link_watchlist` had MIRRORED from
+        an open watch -- the radar never found it.
+      * The dormancy card compared a funding row's `dst` against a field
+        the dormancy object does not have, so every edge read "out to"
+        and the inbound ones named the wallet itself as counterparty.
+      * "Queue all N" counted distinct contracts and the server queued
+        the newest 1,000 RUN rows, so the oldest contracts -- the ones a
+        re-scan is for -- were silently left out.
+      * Scan Intelligence pooled every assessment version in its tiles
+        while the table joins the current one.
+    """
+    import inspect
+    import time
+
+    from data import repo
+    from services import query_service as q
+    from services import wallet_discovery, wallet_terminal
+
+    # 1. ONE DEFINITION OF MEASURED, and the mcap-only alert proves it.
+    _fresh_store()
+    from data import engine
+    a1 = repo.record_alert("solana", "TokA", "whale", symbol="A")
+    a2 = repo.record_alert("solana", "TokB", "whale", symbol="B")
+    engine.execute("UPDATE alerts SET trigger_price=?, trigger_mcap=? "
+                   "WHERE id=?", (1.0, 1000.0, a1), write=True)
+    engine.execute("UPDATE alerts SET trigger_mcap=? WHERE id=?",
+                   (1000.0, a2), write=True)
+    repo.record_performance(a1, "24h", price_usd=2.0, mcap_usd=2000.0,
+                            trigger_price=1.0, trigger_mcap=1000.0)
+    # B is readable by MARKET CAP ONLY -- the case that fell between the
+    # two definitions.
+    repo.record_performance(a2, "24h", price_usd=None, mcap_usd=2000.0,
+                            trigger_price=None, trigger_mcap=1000.0)
+    check("the mcap-only alert really has no peak",
+          engine.one("SELECT peak_roi_pct FROM alerts WHERE id=?",
+                     (a2,))["peak_roi_pct"], None)
+    check("but its reading IS stored as measured",
+          engine.one("SELECT status FROM alert_performance WHERE alert_id=?",
+                     (a2,))["status"], "ok")
+    got = q.alerts(limit=10)
+    check("so the tile counts it", got["summary"]["measured"], 2)
+    check("and none is left unmeasured", got["summary"]["unmeasured"], 0)
+    check("the tile's own link returns the same set",
+          len(q.alerts(limit=10, outcome="unmeasured")["alerts"]), 0)
+    check("and Positive opens what it counted",
+          (got["summary"]["positive"],
+           len(q.alerts(limit=10, outcome="positive")["alerts"])), (2, 2))
+    src = inspect.getsource(q)
+    check("one definition, not two", src.count("def _measured_exists"), 1)
+    code = " ".join(ln for ln in src.splitlines()
+                    if not ln.strip().startswith("#"))
+    check("and the filter no longer falls back to the peak",
+          'where.append("peak_roi_pct>0")' in code, False)
+
+    # 2. A MISSING SNAPSHOT SAYS WHY, PER KIND.
+    dep = repo.record_alert("base", "TokC", "deployment", symbol="C")
+    aut = repo.record_alert("solana", "TokD", "autonomous", symbol="D")
+    watch = repo.record_alert("solana", "TokE", "whale", symbol="E")
+    for aid, expected, word in ((dep, False, "deployment alert"),
+                                (aut, False, "engine alert"),
+                                (watch, True, "could not be written")):
+        doc = q.alert_detail(aid)["alert"]
+        check(f"alert {aid}: a snapshot is expected only where one is written",
+              doc["intel_expected"], expected)
+        check(f"alert {aid}: and the note says the real reason",
+              word in doc["intel_note"], True)
+    page = open("dashboard/web/src/pages/AlertDetail.tsx",
+                encoding="utf-8").read()
+    check("the page stopped asserting its own reason",
+          "this alert fired before the scoring layer\n                shipped"
+          in page, False)
+    check("and the two Wallet quality tiles are named apart",
+          'label="Wallet quality then"' in page, True)
+    wd = open("dashboard/web/src/pages/WalletDetail.tsx",
+              encoding="utf-8").read()
+    check("the wallet page keeps the live one",
+          'name="Wallet Quality"' in wd, True)
+
+    # 3. ONE LAUNCHPAD VERDICT FUNCTION, NOT TWO TONE TABLES.
+    for f in ("components/QuickView.tsx", "pages/LaunchpadDetail.tsx"):
+        t = open(f"dashboard/web/src/{f}", encoding="utf-8").read()
+        check(f"{f} no longer reads a private tone table",
+              "LAUNCHPAD_TONE[" in t, False)
+        check(f"{f} calls lpStatus", "lpStatus(" in t, True)
+    lib = open("dashboard/web/src/lib/launchpads.ts", encoding="utf-8").read()
+    check("which takes what it reads, so a window row can call it",
+          "export interface LaunchpadVerdictInput" in lib, True)
+
+    # 4. A MIRRORED WATCH IS NOT A RADAR DISCOVERY.
+    check("every source has its own sentence",
+          sorted(k for k in q._RADAR_WHY if k),
+          ["MANUAL", "SWEEP", "WATCHLIST"])
+    check("and the mirror says the radar did not find it",
+          "not found by a sweep" in q._RADAR_WHY["WATCHLIST"], True)
+    td = inspect.getsource(q.token_detail)
+    check("a real sighting outranks a mirror",
+          "CASE WHEN source='WATCHLIST' THEN 1 ELSE 0 END" in td, True)
+
+    # 5. THE DIRECTION OF A FUNDING EDGE IS DECIDED WHERE THE WALLET IS
+    #    KNOWN.
+    wt = inspect.getsource(wallet_terminal)
+    check("the server labels each edge", 'f["direction"] = "in" if inbound'
+          in wt, True)
+    check("and names the other end", 'f["counterparty"] =' in wt, True)
+    card = open("dashboard/web/src/components/WalletIntel.tsx",
+                encoding="utf-8").read()
+    check("the card stopped comparing against a field that does not exist",
+          "f.dst === d.address" in card, False)
+    check("reading the server's answer instead",
+          'f.direction === "in"' in card, True)
+
+    # 6. QUEUE ALL QUEUES WHAT IT COUNTED.
+    _fresh_store()
+    now = int(time.time())
+    for i in range(6):
+        # Two runs each for the first three contracts: run rows and
+        # contracts are different counts, which is the whole bug.
+        for _ in range(2 if i < 3 else 1):
+            engine.execute(
+                "INSERT INTO discovery_runs(chain,token,symbol,status,"
+                "started_at,source) VALUES(?,?,?,?,?,?)",
+                ("solana", f"C{i}", f"S{i}", "done", now - i, "DASHBOARD"),
+                write=True)
+    listed = wallet_discovery.recent_contracts(limit=2)
+    check("the page counts distinct contracts", listed["total"], 6)
+    queued = wallet_discovery.all_scanned_contracts()
+    check("and queue-all queues exactly those", len(queued), 6)
+    check("one row per contract, not per run",
+          sorted(r["token"] for r in queued),
+          [f"C{i}" for i in range(6)])
+    route = inspect.getsource(
+        __import__("dashboard.api", fromlist=["x"]).discovery_queue_add)
+    # Comments stripped: the route NAMES the old read to say why it
+    # went, and a substring search finds the explanation.
+    rcode = " ".join(ln for ln in route.splitlines()
+                     if not ln.strip().startswith("#"))
+    check("the route no longer pages the run ledger",
+          "runs_page(limit=1000" in rcode, False)
+    check("it asks for the contracts", "all_scanned_contracts()" in route, True)
+
+    # 7. THE ASSESSMENT TILES AND THE TABLE UNDER THEM ARE ONE VERSION.
+    from learning import scan as ls
+    sig = inspect.signature(ls.distribution)
+    check("the distribution is version-scoped by default",
+          sig.parameters["version"].default, ls.ASSESSMENT_VERSION)
+    api = open("dashboard/learning_api.py", encoding="utf-8").read()
+    check("and so are the two counts beside it",
+          api.count("AND version = ?"), 2)
+    _fresh_store()
+    for v, label in ((ls.ASSESSMENT_VERSION, "FAVORABLE"), (1, "FAVORABLE")):
+        engine.execute(
+            "INSERT INTO scan_assessments(run_id,chain,token,version,"
+            "assessment,coverage,reference_ts,axes,data_state,computed_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (v * 100, "solana", f"A{v}", v, label, 1.0, now, "{}",
+             "COMPUTED", now), write=True)
+    d = ls.distribution(0)
+    check("an older version is not pooled into the tiles",
+          d["by_assessment"].get("FAVORABLE"), 1)
+    check("and the pooled read is still available when asked for",
+          ls.distribution(0, version=None)["by_assessment"]["FAVORABLE"], 2)
+
+    # 8. AND TWO THE AUDIT REPORTED THAT THIS CODE DOES NOT HAVE.
+    #    Recorded rather than "fixed": inventing a change to match a
+    #    finding is how a working page gets broken.
+    radar = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    check("the band chips already lead with what pressing them shows",
+          "<b>{num(b.passed)}</b>" in radar, True)
+    tr = inspect.getsource(__import__("learning.training", fromlist=["x"]))
+    check("and only one writer fills a model's split",
+          tr.count("INSERT INTO learning_evaluations"), 1)
+    check("with the contract's own three names",
+          "(c.TRAIN, train_rows), (c.VALIDATION, val_rows)" in tr, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

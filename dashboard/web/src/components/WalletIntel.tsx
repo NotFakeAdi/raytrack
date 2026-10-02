@@ -992,11 +992,19 @@ export function DormantEvidence({ chain, d }: { chain: string; d: Intel["dormant
             dense
             head={["When", "What", "Detail"]}
             rows={[
+              /* THE SERVER SAYS WHICH WAY. This compared `f.dst` with
+                 `d.address`, and `d` is the DORMANCY object -- it has no
+                 address on it -- so the test was false on every row and
+                 every funding edge read "out to", with the wallet's own
+                 address printed as the counterparty on the inbound ones.
+                 Being funded during a quiet period and sending money out
+                 during one say opposite things about the silence. */
               ...(g.during_funding ?? []).map((f: any) => [
                 stamp(f.ts), "funding",
                 <span>
-                  {f.dst === d.address ? "in from " : "out to "}
-                  <WalletLink chain={chain} address={f.dst === d.address ? f.src : f.dst} />
+                  {f.direction === "in" ? "in from " : "out to "}
+                  <WalletLink chain={chain}
+                              address={f.counterparty ?? f.src ?? f.dst} />
                   {" "}{usd(f.usd)}
                 </span>,
               ]),

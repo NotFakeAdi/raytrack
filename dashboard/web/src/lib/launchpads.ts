@@ -43,8 +43,20 @@ export function strong(p: LaunchpadRow): number {
  * actually attributed launches to this platform at a proven tier -- never
  * because it is in the supported list.
  */
+/** The two fields the verdict is made of. Widened from `LaunchpadRow`
+ *  because the launchpad DETAIL page and the quick view hold a window
+ *  row, not a tab row, and so could not call this -- which is how both
+ *  of them ended up printing the raw state through a second tone table
+ *  while the tab printed this function's word for the same launchpad.
+ *  "Two copies of the mapping is how one page says LIVE while the other
+ *  says PARTIAL" is this module's own first paragraph. */
+export interface LaunchpadVerdictInput {
+  state: string;
+  detected: number;
+}
+
 export function lpStatus(
-  p: LaunchpadRow,
+  p: LaunchpadVerdictInput,
   failed = false,
 ): { word: string; tone: Tone } {
   if (failed) return { word: "ERROR", tone: "bad" };

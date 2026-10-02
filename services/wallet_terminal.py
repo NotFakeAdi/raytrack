@@ -1177,6 +1177,18 @@ def dormant(chain: str, addr: str, book: dict) -> dict:
         "SELECT ts, src, dst, asset, amount, usd FROM funding_edges "
         "WHERE chain=? AND (dst=? OR src=?) AND ts >= ? AND ts <= ? "
         "ORDER BY ts LIMIT 20", (chain, addr, addr, quiet_from or 0, woke or 0)) or []
+    # THE DIRECTION IS DECIDED HERE, because this is where the wallet is
+    # known. The card compared `row.dst` against a field on the dormancy
+    # object -- which carries no address -- so the comparison was false
+    # for every row and EVERY funding edge during the quiet period
+    # rendered "out to", including the inbound ones, whose counterparty
+    # it then printed as the wallet's own address. A wallet being funded
+    # mid-dormancy and a wallet sending money out mid-dormancy mean
+    # opposite things about whether the silence is real.
+    for f in during_funding:
+        inbound = f.get("dst") == addr
+        f["direction"] = "in" if inbound else "out"
+        f["counterparty"] = f.get("src") if inbound else f.get("dst")
     after = [e for e in (book.get("events") or [])
              if woke and (e.get("ts") or 0) >= woke - 3600][:10]
 

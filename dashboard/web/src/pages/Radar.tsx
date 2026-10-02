@@ -21,7 +21,7 @@
 // which is the same `passes()` the sweep uses -- a second implementation
 // in the browser would drift from the one that actually opens watches.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import {
   RadarFilters, condOf, bodyOf, type Cond, type Socials, type Tab,
@@ -29,7 +29,8 @@ import {
 import { useUrlState } from "../lib/urlstate";
 import { useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, Panel, Table, TokenLink, ago, num, usd,
+  Action, Badge, Body, Chain, Freshly, Panel, Table, TokenLink, ago, num,
+  usd,
 } from "../lib/ui";
 
 interface Row {
@@ -138,7 +139,11 @@ export default function Radar() {
     if (!picked) return true;
     if (picked.label === "unpriced") return r.mc == null;
     if (r.mc == null) return false;
-    return r.mc >= (picked.lo ?? 0)
+    // `lo` of null means "no lower bound" -- the band for hand-picked
+    // tokens worth less than the sweep's floor. Reading it as 0 was
+    // fine; reading a MISSING lo as the floor is what made the server
+    // count a row into a band the page then filtered out of it.
+    return (picked.lo == null || r.mc >= picked.lo)
       && (picked.hi == null || r.mc < picked.hi);
   };
   // THE LIST ALWAYS RESPECTS THE FILTER. A band briefly overrode
@@ -155,6 +160,18 @@ export default function Radar() {
   const rows = (d?.rows ?? [])
     .filter((r) => showRejected || r.passed)
     .filter(inBand);
+  // DOES THE FILTER AGREE WITH WHAT IS BEING WATCHED? Asked for
+  // directly -- the watch list sat above a table reading "none of the
+  // 202 met your conditions" and said nothing about whether the
+  // fifteen being watched would have. Matched out of the judged
+  // universe, so it costs nothing and cannot disagree with the list
+  // below it.
+  const verdicts = useMemo(() => {
+    const m = new Map<string, Row>();
+    for (const r of d?.rows ?? []) m.set(`${r.chain}:${r.token}`, r);
+    return m;
+  }, [d?.rows]);
+
   const bandSeen = picked
     ? (d?.rows ?? []).filter(inBand).length : 0;
   const bandHidden = picked && !showRejected
@@ -297,11 +314,29 @@ export default function Radar() {
           The reasons are the diagnosis: one line, ranked, so the
           condition doing the damage is obvious at a glance instead of
           being deduced from a paragraph. */}
-      {(d?.considered ?? 0) > 0 && (d?.qualified ?? 0) === 0 && (
+      {/* SHOWN WHENEVER A CONDITION CANNOT FIRE, not only when the
+          board is empty. Gated on "nothing qualified", this vanished
+          the moment two tokens out of two hundred slipped through --
+          taking the explanation AND the way out with it, while three
+          conditions went on rejecting almost everything. Two survivors
+          is not a working filter, it is the same problem with a
+          rounding error. */}
+      {(d?.considered ?? 0) > 0
+        && ((d?.qualified ?? 0) === 0
+            || (d?.unanswerable?.length ?? 0) > 0) && (
         <div className="gap-note warn">
           <div className="diag-head">
-            <b>Nothing matched your {num(setCount)} conditions.</b>{" "}
-            <span className="muted">What stopped the {num(d!.considered)}:</span>
+            {(d?.qualified ?? 0) === 0 ? (
+              <b>Nothing matched your {num(setCount)} conditions.</b>
+            ) : (
+              <b>
+                {num(d!.qualified)} of {num(d!.considered)} matched your{" "}
+                {num(setCount)} conditions.
+              </b>
+            )}{" "}
+            <span className="muted">
+              What stopped the {num(d!.considered - (d?.qualified ?? 0))}:
+            </span>
           </div>
           <div className="diag-why">
             {why.slice(0, 5).map(([w, n]) => (
@@ -439,7 +474,7 @@ export default function Radar() {
         <Panel title={`WATCHING · ${num(d!.watching.total)}`}
                note="Every token being watched right now, from the watchlist and from the radar's own escalations. A watch outlives the window below, so these are not a subset of the list.">
           <Table
-            head={["Token", "Why", "Where from", "Started"]}
+            head={["Token", "Why", "Where from", "Meets filter", "Started"]}
             rows={d!.watching.rows.map((w) => [
               <>
                 <TokenLink chain={w.chain} token={w.token}
@@ -457,6 +492,26 @@ export default function Radar() {
                 : w.source === "watchlist"
                   ? <Badge>watchlist</Badge>
                   : <Badge tone="info">radar</Badge>,
+              // WHAT YOUR FILTER WOULD SAY ABOUT IT. A watch is not a
+              // verdict -- it outlives the window and was often opened
+              // for a reason the filter knows nothing about -- so this
+              // is reported, never acted on.
+              (() => {
+                const r = verdicts.get(`${w.chain}:${w.token}`);
+                if (!r) {
+                  return (
+                    <span className="muted small"
+                          title="Outside the window the scanner reads, or the launch feed never caught it — so this filter has not judged it.">
+                      not judged
+                    </span>
+                  );
+                }
+                return r.passed
+                  ? <span className="ok" title="meets your conditions">✓</span>
+                  : <span className="muted small" title={r.why}>
+                      ✕ {r.why.split(";")[0]}
+                    </span>;
+              })(),
               w.started_at
                 ? <span>{ago(w.started_at)} ago</span>
                 : <span className="muted">—</span>,
@@ -482,7 +537,7 @@ export default function Radar() {
           ) : (
             <Table
               head={["Token", "Market cap", "Liquidity", "Age", "Holders",
-                     "Dev", "Status", ""]}
+                     "Dev", "Status", "", ""]}
               rows={rows.map((r) => [
                 <>
                   <TokenLink chain={r.chain} token={r.token}
@@ -515,6 +570,18 @@ export default function Radar() {
                   : <span className="muted small" title={r.why}>
                       ✕ {r.why.split(";")[0]}
                     </span>,
+                // OFF THE RADAR, asked for per row. Confirmed, because
+                // it removes something -- and the confirmation says
+                // what it does NOT do, since a token the launch feed
+                // caught comes back on the next sweep and any watch on
+                // it keeps running either way.
+                <Action label="Remove" danger
+                        path="/product/radar/remove"
+                        body={{ chain: r.chain, token: r.token }}
+                        confirm={r.hand_picked
+                          ? "Take it off the radar? You added this one by hand, so it will not come back on its own."
+                          : "Take it off the radar? The launch feed still carries it, so the next sweep will judge it again. Any watch on it keeps running."}
+                        onDone={live.reload} />,
               ])}
             />
           )}

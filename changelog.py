@@ -16,6 +16,38 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.297",
+        "headline": "Remove a token, see whether your watches qualify, and bands that add up",
+        "added": [
+            "<b>A Remove button on every token.</b> It takes the token "
+            "off the radar’s own list and nothing else — it asks "
+            "first, and the question says what it will not do: a "
+            "launch the feed caught comes back on the next sweep, and "
+            "any watch on it keeps running.",
+            "<b>The watch list says whether each token meets your "
+            "filter.</b> Fifteen watched tokens sat above a table "
+            "reading “none of the 202 met your conditions” and "
+            "said nothing about themselves. One that the scanner never "
+            "judged says that, rather than reading as a failure.",
+        ],
+        "fixed": [
+            "<b>A band could read “1 / 70” and open showing “0 "
+            "of 69”.</b> Letting a hand-picked token ignore the "
+            "$100k floor put it under the lowest band’s range while "
+            "still being counted in it. Those get their own <b>under "
+            "100k</b> band, which appears only when something is in "
+            "it.",
+            "<b>The diagnosis and the way out no longer vanish when a "
+            "couple of tokens slip through.</b> Both were shown only "
+            "when nothing qualified, so two survivors out of two "
+            "hundred hid the explanation while the same conditions "
+            "went on rejecting everything else.",
+            "<b>The market cap box showed 15,000 beside a note saying "
+            "nothing under 100,000 is read.</b> It shows the figure "
+            "actually in force now.",
+        ],
+    },
+    {
         "version": "2026.09.25.296",
         "headline": "A token you type in now appears on the radar",
         "fixed": [

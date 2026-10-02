@@ -62,7 +62,14 @@ MIN_MC_USD = 100_000.0
 UNIVERSE_DAYS = 30
 
 #: The size bands the scanner reports, as (exclusive ceiling, label).
-#: The first starts at `MIN_MC_USD`, because nothing below it is read.
+#: The first starts at `MIN_MC_USD` -- for anything the SWEEP found,
+#: because nothing below the floor is read. A hand-picked token bypasses
+#: that floor, so `BELOW_FLOOR` exists for the ones that land under it
+#: and appears only when something is there. Without it those rows were
+#: counted into the lowest band by the server (whose loop tests only a
+#: ceiling) and excluded from it by the page (whose test is the lo/hi
+#: the band reports), so a band read "1 / 70" and opened showing "0 of
+#: 69".
 MC_BANDS = (
     (250_000.0, "100k–250k"),
     (500_000.0, "250k–500k"),
@@ -70,6 +77,11 @@ MC_BANDS = (
     (5_000_000.0, "1M–5M"),
     (None, "5M+"),
 )
+
+#: Where a hand-picked token lands when it is worth less than the
+#: floor the sweep uses. Named rather than spelled inline, because the
+#: page matches on it.
+BELOW_FLOOR = "under 100k"
 
 SEEN, OBSERVING, ESCALATED, DROPPED = "SEEN", "OBSERVING", "ESCALATED", "DROPPED"
 
@@ -922,6 +934,41 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
     return out
 
 
+@safe(dict)
+def remove(chain: str, token: str) -> dict:
+    """Take one token off the radar. Asked for as a per-row button.
+
+    Removes what the RADAR holds and nothing else: its candidate row,
+    whichever source put it there. A token the launch feed caught is
+    NOT deleted from `deployments` -- that table is the record of what
+    was detected, and editing history to tidy a list is how a record
+    stops being one. Such a token simply reappears in the sweep, which
+    is correct: it is still a launch that happened.
+
+    The watch is left alone too. Watching and being on the radar are
+    different things (`services.md`), and silently stopping a watch
+    because somebody tidied a scanner row would be the destructive
+    half of a button that did not say so. The answer says whether a
+    watch is still open, so the page can offer that separately.
+    """
+    ch = (chain or "").strip().lower()
+    tok = norm_address(ch, token or "")
+    if not ch or not tok:
+        return {"ok": False, "why": "a chain and a contract address"}
+    engine.execute("DELETE FROM radar_candidates WHERE chain=? AND token=?",
+                   (ch, tok), write=True)
+    swept = bool(engine.one(
+        "SELECT 1 AS n FROM deployments WHERE chain=? AND token=? "
+        "AND excluded IS NULL", (ch, tok)))
+    return {"ok": True, "chain": ch, "token": tok,
+            # HONEST ABOUT WHAT REMOVING DID NOT DO.
+            "still_swept": swept,
+            "still_watched": bool(U.get_watch(ch, tok)),
+            "why": ("removed from the radar's own list; the launch feed "
+                    "still carries it, so the sweep will judge it again"
+                    if swept else "removed from the radar")}
+
+
 @safe([])
 def _hand_picked(chain: str | None = None, limit: int = 100) -> list[dict]:
     """Tokens somebody typed in, shaped like a universe row.
@@ -1514,12 +1561,21 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
     #: the filter). One number cannot answer both; two can.
     bands: dict = {b[1]: 0 for b in MC_BANDS}
     passed_in: dict = {b[1]: 0 for b in MC_BANDS}
-    bands["unpriced"] = passed_in["unpriced"] = 0
+    for k in ("unpriced", BELOW_FLOOR):
+        bands[k] = passed_in[k] = 0
     for r in out["rows"]:
         mc = r.get("mc")
         if mc is None:
             bands["unpriced"] += 1
             passed_in["unpriced"] += 1 if r.get("passed") else 0
+            continue
+        # UNDER THE FLOOR IS ITS OWN BAND, not the bottom of the first
+        # one. Only a hand-picked token can be here, and counting it as
+        # "100k-250k" is both a wrong label and a count the page cannot
+        # reproduce from the range the band reports.
+        if float(mc) < MIN_MC_USD:
+            bands[BELOW_FLOOR] += 1
+            passed_in[BELOW_FLOOR] += 1 if r.get("passed") else 0
             continue
         for ceiling, label in MC_BANDS:
             if ceiling is None or float(mc) < ceiling:
@@ -1530,6 +1586,12 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
     # rather than by parsing its label back into a pair of bounds.
     lo = MIN_MC_USD
     out["bands"] = []
+    # Shown only when something is in it: a band nobody can land in is
+    # a chip that says nothing, and normally the floor keeps this empty.
+    if bands[BELOW_FLOOR]:
+        out["bands"].append({"label": BELOW_FLOOR, "n": bands[BELOW_FLOOR],
+                             "passed": passed_in[BELOW_FLOOR],
+                             "lo": None, "hi": MIN_MC_USD})
     for ceiling, lb in MC_BANDS:
         out["bands"].append({"label": lb, "n": bands[lb],
                              "passed": passed_in[lb],

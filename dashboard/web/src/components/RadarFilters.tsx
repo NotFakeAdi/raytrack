@@ -58,9 +58,21 @@ export function condOf(row: Record<string, unknown> | null, tabs: Tab[]): Cond {
       for (const k of [c.bound, c.min, c.max])
         if (k) {
           const raw = row[k];
-          if (raw !== null && raw !== undefined)
-            out[k] = String(isHours(c) && k !== c.bound
-              ? Number(raw) / 3600 : raw);
+          if (raw !== null && raw !== undefined) {
+            let v = isHours(c) && k !== c.bound ? Number(raw) / 3600 : raw;
+            // SHOW WHAT IS IN FORCE, NOT WHAT WAS TYPED. A stored
+            // minimum below the hard floor was displayed as-is -- the
+            // market cap box read 15,000 beside a note saying nothing
+            // under 100,000 is read, so the form stated a condition
+            // that was not the one being applied. The clamp on the
+            // input only fires when somebody edits and leaves the
+            // field; a value loaded from the store never does.
+            if (k === c.min && c.floor != null
+                && Number.isFinite(Number(v)) && Number(v) < c.floor) {
+              v = c.floor;
+            }
+            out[k] = String(v);
+          }
         }
   return out;
 }

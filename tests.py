@@ -11438,6 +11438,281 @@ def test_a_token_you_type_in_appears_on_the_radar():
     check("the row says it was chosen, not that it qualified",
           "✓ by hand" in page, True)
 
+def test_the_filter_diagnosis_survives_a_couple_of_survivors():
+    """Reported with a filter of 11 conditions and a board reading
+    1/69, 0/13, 0/7, 1/9, 0/11, 0/93: "This seems to be not working."
+
+    Two separate things were wrong.
+
+    FIRST, the whole diagnosis was gated on "nothing qualified". Two
+    tokens out of two hundred slipped through, so the explanation AND
+    the way out both vanished -- while three conditions went on
+    rejecting everything else. Two survivors is not a working filter,
+    it is the same problem with a rounding error.
+
+    SECOND, the market-cap box read 15,000 next to a note saying
+    nothing under 100,000 is read. The clamp added when the floor
+    shipped only fires when somebody edits the field and leaves it; a
+    value loaded from the store never does, so the form stated a
+    condition that was not the one being applied.
+    """
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+
+    # THE DIAGNOSIS IS NOT GATED ON AN EMPTY BOARD.
+    check("it shows whenever a condition cannot fire",
+          '|| (d?.unanswerable?.length ?? 0) > 0' in page, True)
+    check("and still shows when nothing qualified",
+          '(d?.qualified ?? 0) === 0' in page, True)
+    # The headline has to fit both cases rather than claiming nothing
+    # matched when something did.
+    check("the headline counts the survivors when there are some",
+          "matched your" in page, True)
+    # And "what stopped" counts the REJECTED, not the considered --
+    # with survivors those are different numbers.
+    check("what stopped counts the rejected, not the judged",
+          "d!.considered - (d?.qualified ?? 0)" in page, True)
+
+    # THE FORM SHOWS WHAT IS IN FORCE.
+    modal = open("dashboard/web/src/components/RadarFilters.tsx",
+                 encoding="utf-8").read()
+    check("a stored minimum below the floor is shown as the floor",
+          "Number(v) < c.floor" in modal, True)
+    check("and only a minimum, never a ceiling",
+          "k === c.min && c.floor != null" in modal, True)
+
+    # The floor itself still only applies where one is declared.
+    from services import radar as R
+    mc = next(c for t in R.CONTROL_TABS for c in t["controls"]
+              if c.get("min") == "min_mc")
+    check("the market cap control declares the floor",
+          mc.get("floor"), R.MIN_MC_USD)
+    liq = next(c for t in R.CONTROL_TABS for c in t["controls"]
+               if c.get("min") == "min_liquidity")
+    check("liquidity declares none, so nothing is clamped there",
+          liq.get("floor"), None)
+
+
+def test_a_blind_condition_is_reported_even_when_some_tokens_pass():
+    """The server half of the same report: `unanswerable` has to be
+    computed and returned whatever the qualified count turns out to
+    be, or the page has nothing to show once one token slips past."""
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+
+    now = int(time.time())
+    for i in range(4):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", f"MIX{i}" + "z" * 39, f"MX{i}", now - 600 - i,
+             now - 600, "pump", 150_000.0, 30_000.0, 1), write=True)
+    # One of them has a holder count; the rest never will.
+    e.execute(
+        "INSERT INTO tokens(chain,address,symbol,holder_count,first_seen,"
+        "last_seen) VALUES(?,?,?,?,?,?)",
+        ("solana", "MIX0" + "z" * 39, "MX0", 250, now, now), write=True)
+
+    # A holder floor one row CAN answer, so it is not blind -- and a dev
+    # bound none of them can, which is.
+    got = R.evaluate_universe({"min_holders": 100, "max_dev_pct": 5})
+    check("the blind one is named", got["unanswerable"], ["max_dev_pct"])
+    check("and the one with an answer is not",
+          "min_holders" in got["unanswerable"], False)
+
+    # Set it aside: now something passes, and the blind condition is
+    # STILL reported -- which is the whole fix.
+    out = R.evaluate_universe({"min_holders": 100, "max_dev_pct": 5},
+                              skip_unanswerable=True)
+    check("something qualifies once it is set aside",
+          out["qualified"] >= 1, True)
+    check("and the blind condition is still named",
+          out["unanswerable"], ["max_dev_pct"])
+    check("with the page told it is in force",
+          out["skipped_unanswerable"], True)
+    # The human name travels with it, because the page prints it.
+    check("named in words", out["labels"].get("max_dev_pct"), "max dev holds")
+
+def test_a_band_counts_only_what_its_own_range_holds():
+    """Seen on the radar: a band reading "1 / 70" that opened showing
+    "0 shown of 69 considered". The server and the page disagreed by
+    exactly one row about which tokens are in a band.
+
+    `.296` let a hand-picked token bypass the $100k floor. The server's
+    band loop tests only a CEILING -- it was written when the floor
+    guaranteed a lower bound, and its own comment said so -- so a
+    sub-floor token fell into the lowest band. The page filters by the
+    `lo`/`hi` the band reports, and that `lo` is the floor, so it threw
+    the same row out. One assumption, broken in one place, counted two
+    different ways.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+
+    now = int(time.time())
+    e.execute(
+        "INSERT INTO deployments(chain,token,symbol,detected_at,deployed_at,"
+        "source,fdv_usd,liq_usd,stage) VALUES(?,?,?,?,?,?,?,?,?)",
+        ("solana", "SWEPT" + "z" * 39, "SWEPT", now - 600, now - 600,
+         "pump", 150_000.0, 30_000.0, 1), write=True)
+    # A hand-picked token worth less than the floor -- the only way to
+    # be under it and still in the universe.
+    TINY = "TINY" + "z" * 40
+    R.add_manual("solana", TINY, "by hand")
+    e.execute(
+        "INSERT INTO token_performance_snapshots(chain,token,ts,price_usd,"
+        "mcap_usd,liquidity_usd,volume24h,source,measure) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        ("solana", TINY, now - 10, 0.001, 5_000.0, 900.0, None, "seed",
+         "fdv"), write=True)
+
+    got = R.evaluate_universe()
+    bands = {b["label"]: b for b in got["bands"]}
+    check("the sub-floor token has its own band",
+          R.BELOW_FLOOR in bands, True)
+    check("and is counted there", bands[R.BELOW_FLOOR]["n"], 1)
+    check("not in the lowest priced band",
+          bands[R.MC_BANDS[0][1]]["n"], 1)
+
+    # EVERY BAND'S COUNT MATCHES ITS OWN RANGE -- the property that
+    # broke. The page filters with exactly this test.
+    for b in got["bands"]:
+        if b["label"] == "unpriced":
+            continue
+        inside = [r for r in got["rows"] if r.get("mc") is not None
+                  and (b["lo"] is None or r["mc"] >= b["lo"])
+                  and (b["hi"] is None or r["mc"] < b["hi"])]
+        check(f"{b['label']} counts what its range holds", b["n"], len(inside))
+        check(f"{b['label']} agrees on the passing count", b["passed"],
+              len([r for r in inside if r["passed"]]))
+
+    # The band exists only when something is in it: a chip nobody can
+    # land in says nothing.
+    got2 = R.evaluate_universe(chain="ethereum")
+    check("and is absent when nothing is under the floor",
+          R.BELOW_FLOOR in {b["label"] for b in got2["bands"]}, False)
+
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    check("the page treats a missing lower bound as no bound",
+          "picked.lo == null || r.mc >= picked.lo" in page, True)
+
+
+def test_removing_a_token_says_what_it_did_not_remove():
+    """Asked for: "need a button to remove a token respectively from
+    radar."
+
+    Removing takes the RADAR's own row and nothing else. A token the
+    launch feed caught stays in `deployments`, because that table is
+    the record of what was detected and editing it to tidy a list is
+    how a record stops being one -- so the sweep judges it again, and
+    the answer says so rather than letting it reappear unexplained. A
+    watch is left running, because watching and being on the radar are
+    different things.
+    """
+    import importlib
+    import os
+    import tempfile
+    import time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate
+    importlib.reload(migrate)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+
+    now = int(time.time())
+    SWEPT = "SWEPT" + "z" * 39
+    e.execute(
+        "INSERT INTO deployments(chain,token,symbol,detected_at,deployed_at,"
+        "source,fdv_usd,liq_usd,stage) VALUES(?,?,?,?,?,?,?,?,?)",
+        ("solana", SWEPT, "SWEPT", now - 600, now - 600, "pump",
+         150_000.0, 30_000.0, 1), write=True)
+    HAND = "HAND" + "z" * 40
+    R.add_manual("solana", HAND, "by hand")
+    check("the hand-picked one is on the radar",
+          HAND in {r["token"] for r in R.from_deployments()}, True)
+
+    out = R.remove("solana", HAND)
+    check("removing it works", out["ok"], True)
+    check("and it leaves the radar",
+          HAND in {r["token"] for r in R.from_deployments()}, False)
+    check("nothing was swept, so nothing comes back",
+          out["still_swept"], False)
+
+    # A SWEPT TOKEN COMES BACK, and the answer says so rather than
+    # letting it reappear looking like the button failed.
+    out = R.remove("solana", SWEPT)
+    check("the record of the launch is kept",
+          e.scalar("SELECT COUNT(*) AS n FROM deployments", default=0), 1)
+    check("and the answer says it will be judged again",
+          out["still_swept"], True)
+    check("naming why", "launch feed still carries it" in out["why"], True)
+
+    # A WATCH IS NOT STOPPED BY TIDYING A LIST.
+    from data import universe as U
+    U.open_watch("solana", SWEPT, reason=U.MANUAL_WATCH, symbol="SWEPT")
+    out = R.remove("solana", SWEPT)
+    check("a watch on it keeps running", out["still_watched"], True)
+    check("and really is still open", bool(U.get_watch("solana", SWEPT)), True)
+
+    check("a request with no token is refused",
+          R.remove("solana", "")["ok"], False)
+
+    # THE BUTTON ASKS FIRST, and the question says what it will not do.
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    check("the row carries a remove action",
+          "/product/radar/remove" in page, True)
+    check("it confirms before removing", "confirm={r.hand_picked" in page, True)
+    check("saying the sweep will bring it back",
+          "the next sweep will judge it again" in page, True)
+    check("and that the watch keeps running", "keeps running" in page, True)
+
+
+def test_the_watch_list_says_whether_the_filter_agrees():
+    """Asked for alongside the remove button: whether the tokens being
+    watched "qualify bare minimum". The watch list sat directly above a
+    table reading "none of the 202 met your conditions" and said
+    nothing at all about the fifteen above it."""
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    check("the watch list has a verdict column",
+          "Meets filter" in page, True)
+    check("read from the judged universe, not computed again",
+          "const verdicts = useMemo" in page, True)
+    # A WATCH IS NOT A VERDICT. It outlives the window and is often
+    # opened for a reason the filter knows nothing about, so a token
+    # the scanner never judged must not read as a failure.
+    check("a token outside the window says it was not judged",
+          "not judged" in page, True)
+    check("and explains why it was not",
+          "the launch feed never caught it" in page, True)
+
 def test_a_preset_bounds_only_what_the_universe_can_answer():
     """Asked for: presets "like market cap from to to, fees paid, dev sold
     etc? cto or not? Like we get presets on axiom or terminal trading app".

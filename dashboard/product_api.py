@@ -314,6 +314,21 @@ def radar_candidate(body: dict = Body(...),
                         (body or {}).get("why"))
 
 
+@router.post("/radar/remove")
+def radar_remove(body: dict = Body(...),
+                 authorization: str | None = Header(default=None)):
+    """Take one token off the radar's own list.
+
+    It does not delete the deployment record and does not stop a watch
+    -- both are said in the answer, because a button that quietly did
+    either would be destroying something nobody asked it to.
+    """
+    _auth(authorization)
+    from services import radar as R
+    return R.remove((body or {}).get("chain") or "",
+                    (body or {}).get("token") or "")
+
+
 @router.post("/radar/link-watchlist")
 def radar_link_watchlist(body: dict = Body(default={}),
                          authorization: str | None = Header(default=None)):

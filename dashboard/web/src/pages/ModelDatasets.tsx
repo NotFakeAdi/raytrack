@@ -17,7 +17,7 @@ import { Link } from "react-router-dom";
 import { REFRESH, useLive } from "../lib/refresh";
 import { useUrlState } from "../lib/urlstate";
 import {
-  Action, Badge, Body, Freshly, Panel, Stat, Table, ago, num, stamp,
+  Action, Badge, Body, Freshly, Metric, Panel, Stat, Table, ago, num, stamp,
 } from "../lib/ui";
 import { words } from "./AutonomousCommon";
 
@@ -47,7 +47,11 @@ interface DatasetRow {
   validation_n: number | null;
   holdout_n: number | null;
   purged_n: number | null;
+  time_train_n: number | null;
+  time_validation_n: number | null;
   time_holdout_n: number | null;
+  entity_train_n: number | null;
+  entity_validation_n: number | null;
   entity_holdout_n: number | null;
   entities_both_sides: number | null;
   exclusions: Record<string, number> | null;
@@ -131,12 +135,21 @@ function Detail({ id, onGone }: { id: number; onGone: () => void }) {
                    <span key="c">{num(ds.validation_n ?? 0)}</span>,
                    <span key="d">{num(ds.holdout_n ?? 0)}</span>,
                    <span key="e">{num(ds.purged_n ?? 0)}</span>],
-                  [<b key="a">TIME</b>, <span key="b" className="muted">—</span>,
-                   <span key="c" className="muted">—</span>,
+                  // THE REAL FIGURES. `time_train_n`, `time_validation_n`,
+                  // `entity_train_n` and `entity_validation_n` are columns on
+                  // `learning_datasets`, written when the wall is built and
+                  // returned by this very route -- and these four cells were
+                  // hard-coded em-dashes. A dash here means "not measured",
+                  // and the number was sitting in the payload the row came
+                  // from.
+                  [<b key="a">TIME</b>,
+                   <Metric key="b" value={ds.time_train_n ?? null} />,
+                   <Metric key="c" value={ds.time_validation_n ?? null} />,
                    <span key="d">{num(ds.time_holdout_n ?? 0)}</span>,
                    <span key="e" className="muted">none</span>],
-                  [<b key="a">ENTITY</b>, <span key="b" className="muted">—</span>,
-                   <span key="c" className="muted">—</span>,
+                  [<b key="a">ENTITY</b>,
+                   <Metric key="b" value={ds.entity_train_n ?? null} />,
+                   <Metric key="c" value={ds.entity_validation_n ?? null} />,
                    <span key="d">{num(ds.entity_holdout_n ?? 0)}</span>,
                    <span key="e" className="muted">none</span>],
                 ]}

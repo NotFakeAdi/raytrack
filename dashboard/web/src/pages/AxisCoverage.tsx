@@ -287,6 +287,20 @@ export default function AxisCoverage() {
               />
             </div>
 
+            {/* A HORIZON WITH NO EVALUATIONS RENDERED NOTHING AT ALL --
+                no panels, no sentence, just the picker over blank page.
+                `if (!a) return null` per axis means an unevaluated horizon
+                drops every one of them silently, which reads as a broken
+                page rather than as "this horizon has not been measured".
+                §18: an absence gets a word. */}
+            {(d.axis_order ?? []).every((ax) => !(d.by_axis ?? {})[ax]) && (
+              <p className="empty">
+                Nothing has been evaluated at this horizon yet. The axes
+                below are measured per horizon, so this is what has not
+                been run — not a judgement that the axes fail here.
+              </p>
+            )}
+
             {(d.axis_order ?? []).map((axis) => {
               const a = (d.by_axis ?? {})[axis];
               if (!a) return null;

@@ -82,8 +82,17 @@ def _verdict(passed: bool, measured, name: str) -> dict:
             "verdict": c.GATE_PASS if passed else c.GATE_FAIL}
 
 
+# THE SAME SHAPE THE SUCCESS PATH RETURNS, or the page that dereferences
+# it blanks. `ModelDetail` reads `failed`, `promotion_enabled` and
+# `active_production` off this dict, and the fallback omitted all three --
+# so a gate runner that raised did not degrade the gate panel, it took the
+# whole page down to an error boundary. A `@safe` default is a contract
+# with every caller, not a placeholder.
 @safe({"ok": False, "why": "the gate runner raised", "gates": [],
-       "passed": 0, "total": 0, "ready_for_review": False})
+       "passed": 0, "total": 0, "ready_for_review": False,
+       "failed": [], "model_key": None, "status": None, "stage": None,
+       "dataset_id": None, "promotion_enabled": False,
+       "active_production": None})
 def gate(model_key: str) -> dict:
     """Run every gate and report criterion, measured value and verdict.
 
@@ -99,7 +108,11 @@ def gate(model_key: str) -> dict:
     model = M.load(str(model_key))
     if not model:
         return {**NO, "why": f"no model {model_key!r}", "gates": [],
-                "passed": 0, "total": 0, "ready_for_review": False}
+                "passed": 0, "total": 0, "ready_for_review": False,
+                "failed": [], "model_key": str(model_key), "status": None,
+                "stage": None, "dataset_id": None,
+                "promotion_enabled": c.promotion_enabled(),
+                "active_production": c.active_production_refusal()}
     ds = D.get(int(model["dataset_id"])) if model.get("dataset_id") else None
     evals = _evaluations(int(model["id"]))
     is_class = model.get("target_kind") == c.EVAL_CLASSIFICATION
@@ -479,6 +492,34 @@ def eligible(limit: int = 25) -> list:
         "stage, status FROM learning_models WHERE status = ? "
         "AND dataset_id IS NOT NULL ORDER BY updated_at DESC LIMIT ?",
         (c.VALIDATED, int(limit) * 4)) or []
+    # ONE VERIFICATION PER DATASET, for the length of this call.
+    #
+    # `gate()` reads and hashes every member row of the model's dataset,
+    # and this runs it for up to `limit * 4` candidates on two routes that
+    # poll every sixty seconds. Candidates share datasets, so most of that
+    # hashing was the same work repeated inside one request.
+    #
+    # Scoped to the call and NOT to a TTL: a cache that outlives the
+    # request would make `verify` blind to a member table changing under a
+    # frozen dataset, which is the one thing it exists to notice. Within a
+    # single request there is nothing for it to miss.
+    seen: dict = {}
+    real_verify = D.verify
+
+    def once(dataset_id):
+        key = int(dataset_id)
+        if key not in seen:
+            seen[key] = real_verify(key)
+        return dict(seen[key])
+
+    D.verify = once
+    try:
+        return _eligible_rows(rows, limit)
+    finally:
+        D.verify = real_verify
+
+
+def _eligible_rows(rows: list, limit: int) -> list:
     out = []
     for r in rows:
         if len(out) >= int(limit):

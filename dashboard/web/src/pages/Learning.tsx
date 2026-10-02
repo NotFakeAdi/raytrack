@@ -151,6 +151,24 @@ function WithShare({ n, of }: { n: number | null; of: number | null }) {
 
 // ------------------------------------------------------------------ page --
 
+/** What each example ORIGIN is, in its own words.
+ *
+ *  Everything that was not "alert" rendered as "From everything observed",
+ *  which is the description of the EVENT population and not of a holder
+ *  scan -- and a third origin would have inherited the same wrong
+ *  sentence. Keyed, with a fallback that names the origin rather than
+ *  guessing at it. */
+const ORIGIN_LABEL: Record<string, string> = {
+  alert: "From alerts sent",
+  scan: "From holder scans",
+  event: "From everything observed",
+};
+const ORIGIN_HINT: Record<string, string> = {
+  alert: "cards the bot actually sent",
+  scan: "wallets a /scan read, whether or not anything was sent",
+  event: "including what it decided not to send",
+};
+
 export default function Learning() {
   const live = useLive<Doc>(`${API}/overview`, { interval: REFRESH.steady });
 
@@ -375,12 +393,15 @@ export default function Learning() {
                 {Object.entries(d.dataset?.by_origin ?? {}).map(([k, n]) => (
                   <Stat
                     key={k}
-                    label={k === "alert" ? "From alerts sent"
-                      : "From everything observed"}
+                    // NAMED FOR WHAT IT IS. `by_origin` has two values,
+                    // `alert` and `scan`, and everything that was not
+                    // "alert" was labelled "From everything observed" --
+                    // which is the description of the EVENT population,
+                    // not of a holder scan. A third origin would have
+                    // inherited the same wrong sentence.
+                    label={ORIGIN_LABEL[k] ?? `From ${k}`}
                     value={<span>{num(n)}</span>}
-                    hint={k === "alert"
-                      ? "cards the bot actually sent"
-                      : "including what it decided not to send"}
+                    hint={ORIGIN_HINT[k] ?? "recorded by this origin"}
                   />
                 ))}
                 {Object.entries(d.dataset?.by_data_state ?? {}).map(([k, n]) => (

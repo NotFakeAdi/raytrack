@@ -41,7 +41,14 @@ const ACTION_TONE: Record<string, Tone> = {
   ROLLBACK: "warn",
 };
 
-const TARGETS = [
+/** The fallback order, used only until the route answers.
+ *
+ *  This WAS the list: five target names copied into the page, which stops
+ *  matching the day one is added or renamed -- and then the comparison
+ *  picker quietly offers a target that no longer exists, or hides one that
+ *  does. `learning.models.TARGETS` is the definition and the route serves
+ *  it now. */
+const TARGETS_FALLBACK = [
   "token_up_24h", "token_return_24h", "liquidity_survives_24h",
   "signal_corroborated_6h", "wallet_holds_24h",
 ] as const;
@@ -77,6 +84,8 @@ interface Doc {
   queue: Row[];
   eligible: Row[];
   actions: string[];
+  /** Served by the route rather than copied into this file. */
+  targets?: string[];
   promotion_enabled: boolean;
   promotion_pending: number;
   active_shadow: number;
@@ -258,7 +267,7 @@ export default function ModelPromotion() {
                    actions={
                      <select value={target}
                              onChange={(e) => setTarget(e.target.value)}>
-                       {TARGETS.map((t) => (
+                       {(d.targets ?? TARGETS_FALLBACK).map((t) => (
                          <option key={t} value={t}>{t}</option>
                        ))}
                      </select>

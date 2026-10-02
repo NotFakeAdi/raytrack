@@ -52572,6 +52572,119 @@ def test_a_page_shows_this_scopes_numbers_and_the_servers_own_words():
     check("but off any row that carries them",
           ".map((r) => r.recommend?.thresholds)" in cand, True)
 
+def test_the_learning_pages_say_what_the_layer_actually_does():
+    """The learning-area findings. Most are a sentence or a number the
+    page invented where the server already had one.
+
+    The Learning page printed "there is no ACTIVE status in this layer" a
+    few hundred pixels from a button whose own confirmation reads "the
+    model becomes ACTIVE at the ACTIVE_SHADOW stage". And it labelled
+    every example origin that was not "alert" as "From everything
+    observed", which is the description of the EVENT population -- a
+    scan-origin example is from a holder scan, and a third origin would
+    have inherited the same wrong sentence.
+
+    The dataset page hard-coded em-dashes for the TIME and ENTITY train
+    and validation counts, which are columns on `learning_datasets`,
+    written when the wall is built and returned by that very route. A dash
+    means "not measured" and the numbers were in the payload.
+
+    Axis Validation rendered NOTHING -- no panel, no sentence -- for a
+    horizon with no evaluations, because each axis returns null on its own.
+
+    `promotion.gate`'s `@safe` default omitted three fields `ModelDetail`
+    dereferences, so a gate-runner fault did not degrade the gate panel,
+    it took the page to an error boundary.
+
+    And `eligible()` re-read and re-hashed every dataset's full member
+    table once per candidate, for up to a hundred candidates, on two
+    sixty-second-polled routes.
+    """
+    import inspect
+
+    from learning import contract as lc
+    from learning import promotion, training
+
+    # 1. THE SENTENCE MATCHES THE BUTTON.
+    # The VALUE the route sends, not the source -- the comment above it
+    # quotes the old sentence on purpose, and a test that passes on a
+    # comment is not a test. A store is needed first: `status()` is @safe
+    # and returns its fallback without one.
+    _fresh_store()
+    said = (training.status() or {}).get("no_active_state") or ""
+    check("the layer no longer denies having an ACTIVE status",
+          "there is no ACTIVE status in this layer" in said, False)
+    check("and says what ACTIVE means here",
+          "ACTIVE here means ACTIVE_SHADOW" in said, True)
+    check("while keeping the reassurance it was for",
+          "No alert reads a prediction from this layer" in said, True)
+
+    # 2. AN ORIGIN IS NAMED FOR ITSELF.
+    page = open("dashboard/web/src/pages/Learning.tsx", encoding="utf-8").read()
+    check("origins are a keyed table", "const ORIGIN_LABEL" in page, True)
+    check("a scan says it is a scan", '"From holder scans"' in page, True)
+    check("and an unknown origin names itself",
+          "ORIGIN_LABEL[k] ?? `From ${k}`" in page, True)
+    from learning import dataset as ld
+    check("those keys are the ones the writer uses",
+          sorted({ld.ORIGIN_ALERT, ld.ORIGIN_SCAN}), ["alert", "scan"])
+
+    # 3. THE DATASET COUNTS ARE THE STORED ONES.
+    ds = open("dashboard/web/src/pages/ModelDatasets.tsx",
+              encoding="utf-8").read()
+    for field in ("time_train_n", "time_validation_n",
+                  "entity_train_n", "entity_validation_n"):
+        check(f"{field} is rendered", f"ds.{field}" in ds, True)
+    from data import schema
+    ddl = schema.TABLES["learning_datasets"]
+    for field in ("time_train_n", "entity_validation_n"):
+        check(f"{field} is a real column", field in ddl, True)
+
+    # 4. AN UNEVALUATED HORIZON SAYS SO.
+    ax = open("dashboard/web/src/pages/AxisCoverage.tsx", encoding="utf-8").read()
+    check("the page has an empty state for a horizon",
+          "Nothing has been evaluated at this horizon yet" in ax, True)
+    check("and says it is what was not run, not a verdict",
+          "not a judgement that the axes fail here" in ax, True)
+
+    # 5. THE SAFE DEFAULT IS THE SAME SHAPE AS THE SUCCESS PATH.
+    _fresh_store()
+    missing = promotion.gate("no-such-model")
+    for key in ("failed", "promotion_enabled", "active_production",
+                "model_key", "status", "stage", "dataset_id", "gates",
+                "passed", "total", "ready_for_review", "ok", "why"):
+        check(f"the refusal carries {key}", key in missing, True)
+    # The @safe fallback -- the one a raised gate runner returns -- too.
+    fallback = promotion.gate.__defaults__ if False else None
+    gsrc = inspect.getsource(promotion)
+    i = gsrc.index('"the gate runner raised"')
+    block = gsrc[i - 200:i + 400]
+    for key in ("failed", "promotion_enabled", "active_production"):
+        check(f"and so does the raised-runner default ({key})",
+              key in block, True)
+
+    # 6. ONE VERIFICATION PER DATASET PER CALL, and NOT a TTL -- a cache
+    # that outlives the request makes `verify` blind to the member table
+    # changing under a frozen dataset, which is the one thing it exists to
+    # notice. The suite caught exactly that when it was tried.
+    psrc = inspect.getsource(promotion)
+    check("eligible memoises within the call", "seen: dict = {}" in psrc, True)
+    check("and restores the real function afterwards",
+          "D.verify = real_verify" in psrc, True)
+    dsrc = inspect.getsource(__import__("learning.datasets",
+                                        fromlist=["x"]).verify)
+    check("verify itself is not cached", "_VERIFY_CACHE" in dsrc, False)
+    check("and says why", "half a minute of not noticing" in dsrc, True)
+
+    # 7. AND THE TARGETS COME FROM THE MODULE THAT DEFINES THEM.
+    api = open("dashboard/learning_api.py", encoding="utf-8").read()
+    check("the route serves the targets", "targets=sorted(_targets())" in api,
+          True)
+    mp = open("dashboard/web/src/pages/ModelPromotion.tsx",
+              encoding="utf-8").read()
+    check("and the page prefers them",
+          "(d.targets ?? TARGETS_FALLBACK)" in mp, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

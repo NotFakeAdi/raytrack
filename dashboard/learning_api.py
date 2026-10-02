@@ -906,7 +906,21 @@ def promotion_log(model_key: str | None = Query(default=None),
                 "is a record of the last person to touch the row",
                 history=lprom.history(model_key, limit=limit),
                 queue=lprom.queue(limit=25), eligible=lprom.eligible(limit=25),
-                actions=lprom.ACTIONS, **lprom.health())
+                actions=lprom.ACTIONS,
+                # The targets, from the module that defines them. The page
+                # kept a hand-written copy of all five -- which is a list
+                # that stops matching the day a target is added or renamed,
+                # and then silently offers a comparison nobody can run.
+                targets=sorted(_targets()),
+                **lprom.health())
+
+
+def _targets() -> list:
+    try:
+        from learning import models as _m
+        return list(_m.TARGETS)
+    except Exception:                                        # noqa: BLE001
+        return []
 
 
 # ------------------------------------------------- the operator's actions --

@@ -542,6 +542,13 @@ def verify(dataset_id: int) -> dict:
     added, removed or re-stamped since the freeze is a FAIL rather than a
     silently different training population.
     """
+    # NOT CACHED, and that is deliberate. This reads every member row and
+    # hashes them, which is the expensive part of the promotion gate -- and
+    # a TTL on it was tried and reverted: `verify` exists to notice the
+    # member table changing under a frozen dataset, so half a minute of
+    # cache is half a minute of not noticing, and the suite caught it in
+    # one run. The repeated work is real and it is repeated WITHIN one
+    # request, so `promotion.eligible` removes it there instead.
     ds = get(int(dataset_id))
     if not ds:
         return {"state": c.UNAVAILABLE, "why": "no such dataset"}
@@ -551,7 +558,7 @@ def verify(dataset_id: int) -> dict:
     got = rows_hash([{"example_id": r["example_id"],
                       "reference_ts": r["reference_ts"]} for r in rows])
     defn_now = _hash(ds.get("definition") or {})
-    return {
+    out = {
         "state": c.AVAILABLE,
         "rows_match": got == ds.get("rows_hash"),
         "definition_match": defn_now == ds.get("definition_hash"),
@@ -565,6 +572,7 @@ def verify(dataset_id: int) -> dict:
                 else "the member rows have changed since the freeze; nothing "
                      "fitted from this dataset can be reproduced"),
     }
+    return out
 
 
 # ---------------------------------------------------------- reading them ---

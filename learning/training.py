@@ -398,9 +398,18 @@ def status() -> dict:
     return {
         "models": by_status,
         "active": 0,
+        # WHAT ACTIVE MEANS HERE, rather than a claim that it does not
+        # exist. It does: `ModelDetail` carries a button that promotes a
+        # model, and the confirmation beside it reads "the model becomes
+        # ACTIVE at the ACTIVE_SHADOW stage". So the page was printing
+        # "there is no ACTIVE status in this layer" a few hundred pixels
+        # from a control that produces one. The true and useful sentence
+        # is the one about what an ACTIVE model does -- which is nothing
+        # to any alert, and that is the reassurance this note is for.
         "no_active_state": (
-            "there is no ACTIVE status in this layer and nothing reads a "
-            "prediction. A model here is a measurement of the dataset"),
+            "ACTIVE here means ACTIVE_SHADOW: a person approved the model "
+            "and it runs beside the live path without changing it. No "
+            "alert reads a prediction from this layer"),
         "promotion_rule": c.PROMOTION_RULE,
         "predictions": by_eval,
         "targets": {k: v["asks"] for k, v in M.TARGETS.items()},

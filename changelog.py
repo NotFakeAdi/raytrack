@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.314",
+        "headline": "The Learning page denied having a status its own button creates",
+        "fixed": [
+            "<b>“There is no ACTIVE status in this layer” sat a "
+            "few hundred pixels from a button whose confirmation reads "
+            "“the model becomes ACTIVE at the ACTIVE_SHADOW "
+            "stage”.</b> It now says what ACTIVE means here, and "
+            "keeps the reassurance it was written for: no alert reads a "
+            "prediction from this layer.",
+            "<b>Examples from a holder scan were labelled “From "
+            "everything observed”</b> — which describes a "
+            "different population entirely.",
+            "<b>Four dataset counts were hard-coded dashes.</b> The "
+            "TIME and ENTITY train and validation figures are columns, "
+            "written when the wall is built and returned by the same "
+            "route the page was already reading.",
+            "<b>Axis Validation rendered a blank page for a horizon with "
+            "no evaluations</b> — no panels and no sentence.",
+            "<b>A fault in the promotion gate blanked the whole model "
+            "page</b> instead of the one panel, because the fallback "
+            "omitted three fields the page reads.",
+            "<b>The promotion queue re-hashed every dataset once per "
+            "candidate</b>, for up to a hundred candidates, twice a "
+            "minute.",
+            "<b>The model comparison picker kept its own copy of the "
+            "five targets</b>, which stops matching the day one is added.",
+        ],
+    },
+    {
         "version": "2026.09.25.313",
         "headline": "The Excluded tab showed the previous tab's numbers",
         "fixed": [

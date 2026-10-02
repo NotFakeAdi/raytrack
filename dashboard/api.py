@@ -2701,6 +2701,34 @@ async def discovery_start(request: Request,
 # somebody opening a page.
 
 
+@router.get("/chains")
+def chains_registry(authorization: str | None = Header(default=None)):
+    """Every chain, with the explorer links the bot itself uses.
+
+    `lib/ui.tsx` kept its OWN table of explorer URLs, and it disagreed with
+    `audit/chains.py` on three of the four chains it knew -- solscan where
+    the bot links to gmgn, blockscout where the bot links to etherscan and
+    basescan -- and had no Robinhood row at all, so a Robinhood address or
+    transaction rendered as plain text with no link anywhere on the
+    dashboard.
+
+    Two tables of the same fact, and the one a reader clicks was the copy.
+    `chains.py` stays authoritative; this is how the page reads it.
+    """
+    _auth(authorization)
+    from audit import chains as _chains
+    return {"chains": [
+        {"key": c.key, "name": c.name, "family": c.family,
+         # The `{}` placeholder the backend stores is kept out of the
+         # payload: the page appends, like it always has.
+         "address_url": (c.address_url or "").replace("{}", ""),
+         "tx_url": (c.tx_url or "").replace("{}", ""),
+         "token_url": (getattr(c, "token_url", None) or c.address_url
+                       or "").replace("{}", ""),
+         "capabilities": sorted(c.capabilities)}
+        for c in _chains.ALL]}
+
+
 @router.get("/deployments/vocabulary")
 def deployments_vocabulary(authorization: str | None = Header(default=None)):
     """What the settings form is built from.

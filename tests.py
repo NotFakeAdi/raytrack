@@ -52774,6 +52774,75 @@ def test_a_page_counts_what_it_is_named_for_and_a_gap_is_between_two_scans():
         check(f"{name} is declared",
               any(name in i for i in schema.INDEXES), True)
 
+@_restores_admin_env
+def test_the_dashboard_links_to_the_explorers_the_bot_links_to():
+    """Found by audit, confirmed in a browser. `lib/ui.tsx` kept its OWN
+    table of explorer URLs and it disagreed with `audit/chains.py` -- the
+    registry the bot itself links to -- on three of the four chains it
+    knew: solscan where the bot uses gmgn, blockscout where the bot uses
+    etherscan and basescan. And it had NO Robinhood row at all, so a
+    Robinhood address or transaction rendered as plain text with no link
+    anywhere on the dashboard.
+
+    Two tables of one fact, and the one a reader clicks was the copy.
+    """
+    import re
+
+    from audit import chains
+
+    # 1. THE REGISTRY IS SERVED, with a row for every chain.
+    api = open("dashboard/api.py", encoding="utf-8").read()
+    check("there is a chains route", '@router.get("/chains")' in api, True)
+    client, headers = _admin_client("chains-registry.db")
+    got = client.get("/admin/api/chains", headers=headers).json()
+    rows = {r["key"]: r for r in got.get("chains") or []}
+    check("every chain is listed", sorted(rows), sorted(c.key for c in chains.ALL))
+    check("including Robinhood, which the page never had",
+          "robinhood" in rows, True)
+
+    # AND THE URLS ARE THE REGISTRY'S, with the placeholder removed so the
+    # page appends the way it always has.
+    for c in chains.ALL:
+        want = (c.address_url or "").replace("{}", "")
+        check(f"{c.key} links where the bot links",
+              rows[c.key]["address_url"], want)
+        check(f"{c.key} has no placeholder left in it",
+              "{}" in rows[c.key]["address_url"], False)
+
+    # 2. THE PAGE READS IT, and keeps a fallback so a link never vanishes
+    # while the registry is in flight.
+    ui = open("dashboard/web/src/lib/ui.tsx", encoding="utf-8").read()
+    check("the page can be told the real table",
+          "export function setExplorers(" in ui, True)
+    check("and it is idempotent per chain",
+          "EXPLORERS[r.key.toLowerCase()] =" in ui, True)
+    app = open("dashboard/web/src/App.tsx", encoding="utf-8").read()
+    check("the shell fetches it once the token checks out",
+          'api.get<{ chains: ExplorerRow[] }>("/chains")' in app, True)
+    check("and feeds it to the one table", "setExplorers(d.chains)" in app,
+          True)
+
+    # 3. THE FALLBACK IS STILL THERE -- a registry that has not landed must
+    # not take every link off the page.
+    check("the built-in table survives as the fallback",
+          "const EXPLORERS" in ui, True)
+    check("and `explorer()` reads it", "EXPLORERS[(chain ?? \"\")" in ui, True)
+
+    # 4. AND NOTHING ELSE KEEPS A THIRD COPY.
+    import os
+    hosts = set()
+    for root, _d, files in os.walk("dashboard/web/src"):
+        for f in files:
+            if not f.endswith((".ts", ".tsx")):
+                continue
+            body = open(os.path.join(root, f), encoding="utf-8").read()
+            for m in re.findall(r"https://([a-z.]*(?:scan|blockscout|gmgn)[a-z.]*)/",
+                                body):
+                hosts.add((f, m))
+    others = sorted({f for f, _h in hosts if f != "ui.tsx"})
+    check("only ui.tsx holds explorer hosts, and only as a fallback",
+          others, [])
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

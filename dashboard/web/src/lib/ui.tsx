@@ -154,6 +154,20 @@ export function short(a: string | null | undefined, head = 6, tail = 4): string 
 // One place a chain becomes a colour and a URL, for the same reason
 // audit/render.py has _EXPLORERS: a link built at a call site is a link that
 // gets it wrong on one page and right on the others.
+/** The explorer links, from `/chains` -- the registry the BOT links to.
+ *
+ *  This file kept its own table, and it disagreed with `audit/chains.py`
+ *  on three of the four chains it knew (solscan where the bot links to
+ *  gmgn, blockscout where the bot links to etherscan and basescan) and had
+ *  no Robinhood row at all, so a Robinhood address or transaction rendered
+ *  as plain text with no link anywhere. Two tables of one fact, and the
+ *  one a reader clicks was the copy.
+ *
+ *  Filled once by `loadExplorers` (called from the shell after the token
+ *  check) and kept here, because `explorer()` is called from render paths
+ *  that cannot await. The old table stays as the pre-load fallback so a
+ *  link never vanishes while the registry is in flight -- and the moment
+ *  it lands, the registry wins. */
 const EXPLORERS: Record<string, { addr: string; tx: string; token: string }> = {
   solana: {
     addr: "https://solscan.io/account/",
@@ -176,6 +190,21 @@ const EXPLORERS: Record<string, { addr: string; tx: string; token: string }> = {
     token: "https://bscscan.com/token/",
   },
 };
+
+/** Replace the fallback table with the server's registry. Idempotent. */
+export function setExplorers(
+  rows: { key: string; address_url?: string; tx_url?: string;
+          token_url?: string }[] | null | undefined,
+): void {
+  for (const r of rows ?? []) {
+    if (!r?.key || !r.address_url) continue;
+    EXPLORERS[r.key.toLowerCase()] = {
+      addr: r.address_url,
+      tx: r.tx_url || r.address_url,
+      token: r.token_url || r.address_url,
+    };
+  }
+}
 
 export function explorer(
   chain: string | null | undefined,

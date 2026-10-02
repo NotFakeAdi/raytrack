@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.316",
+        "headline": "The dashboard linked to different explorers from the bot",
+        "fixed": [
+            "<b>Every explorer link on the dashboard came from a second "
+            "table that disagreed with the bot’s.</b> Solscan where "
+            "the bot links to GMGN, Blockscout where it links to Etherscan "
+            "and Basescan — and no Robinhood row at all, so a "
+            "Robinhood address or transaction had no link anywhere. The "
+            "page reads the bot’s own registry now, with the old "
+            "table kept only as a fallback so a link never disappears "
+            "while that is loading.",
+        ],
+    },
+    {
         "version": "2026.09.25.315",
         "headline": "Wallet Alerts counted alerts it says live on other pages",
         "fixed": [

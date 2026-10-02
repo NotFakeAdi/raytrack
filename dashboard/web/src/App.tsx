@@ -12,8 +12,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
-import { checkToken, getToken, onUnauthorised, setToken,
+import { api, checkToken, getToken, onUnauthorised, setToken,
          type TokenCheck } from "./lib/api";
+import { setExplorers } from "./lib/ui";
+
+/** One row of `/chains`: what the bot links to for this chain. */
+interface ExplorerRow {
+  key: string; address_url?: string; tx_url?: string; token_url?: string;
+}
 import { Icon, RayMark } from "./lib/icons";
 import { isActive, linkOf, sidebarGroups } from "./lib/nav";
 import { RefreshProvider } from "./lib/refresh";
@@ -270,6 +276,15 @@ export default function App() {
       if (!live) return;
       if (r === "ok") {
         setGate({ state: "in" });
+        // THE EXPLORER LINKS, from the registry the bot itself uses.
+        // `lib/ui.tsx` kept its own table and it disagreed with
+        // `audit/chains.py` on three chains and had no Robinhood row at
+        // all. Fetched once, here, because `explorer()` is called from
+        // render paths that cannot await; until it lands the old table is
+        // the fallback, so no link ever vanishes.
+        void api.get<{ chains: ExplorerRow[] }>("/chains")
+          .then((d) => setExplorers(d.chains))
+          .catch(() => undefined);
         return;
       }
       if (r === "invalid") setToken("");

@@ -54137,6 +54137,106 @@ def test_the_last_four_findings_of_the_audit():
           True)
     dapi._RESPONSE_CACHE.clear()
 
+def test_the_radar_judges_the_venue_and_never_calls_an_unread_field_a_reading():
+    """Reported from the DEX Radar screen: "there are numerous CAs which
+    are on dex, fulfil the filters yet not here".
+
+    Two of the reasons were defects in the judging itself.
+
+    THE LAUNCHPAD CHIP COMPARED THE WRONG FIELD. `from_deployments` set
+    a row's `dex` to `factory or source`, and `source` is how the row
+    ARRIVED -- the literal string "geckoterminal/new_pools" for every
+    pool the feed caught. No Launchpad chip ("pump", "raydium", ...) can
+    equal that, so selecting one rejected every unenriched row as "wrong
+    dex". The venue was on the row the whole time: `deploy_feed` reads
+    `relationships.dex.data.id` off each pool and `record_deployment`
+    stores it in the `venue` column. Nothing read it back.
+
+    AND "WRONG" WAS SAID ABOUT ROWS WITH NO VENUE AT ALL, which is the
+    missing-field rule every other bound already follows. `dex` also sat
+    outside `_CHECKS`, so it was the one condition `unanswerable_bounds`
+    could never set aside -- it could zero the board with no way for the
+    screen to say so.
+
+    THE SUMMARY CHIP LAUNDERED AN UNREAD FIELD INTO A MEASUREMENT. The
+    page stripped "(no mc in the listing)" off the label, so launches
+    nobody could price were reported as "N market cap below floor" -- a
+    reading the data does not support. The server has always keyed the
+    two reasons apart; only the chip merged them, and merging two keys
+    under one label also adds their counts together.
+    """
+    from services import radar
+
+    now = 1_700_000_000
+
+    # 1. THE VENUE IS WHAT A CHIP IS COMPARED AGAINST.
+    # A UNIVERSE ROW, which is what `passes` judges -- the venue ->
+    # `dex` mapping happens in `from_deployments` and is asserted
+    # against its source below. Seeding `venue` here instead would be
+    # testing a shape the reader never receives.
+    pool = {"chain": "solana", "token": "T1", "dex": "raydium",
+            "mc": 500_000.0}
+    check("a chip matches the venue the feed recorded",
+          radar.passes({"dex": "raydium"}, pool), (True, "matched"))
+    check("and a different venue is still wrong",
+          radar.passes({"dex": "pump"}, pool)[1], "wrong dex")
+    # The ingestion channel must never satisfy a chip, nor be reported
+    # as the token's venue.
+    check("the ingestion channel is not a venue",
+          radar.passes({"dex": "geckoterminal/new_pools"}, pool)[1],
+          "wrong dex")
+
+    # 2. NO VENUE IS NOT THE WRONG VENUE.
+    blind = {"chain": "solana", "token": "T2", "mc": 500_000.0}
+    ok, why = radar.passes({"dex": "raydium"}, blind)
+    check("an unrecorded venue is refused as unread", ok, False)
+    check("and says so", why, "wrong dex (no venue in the listing)")
+
+    # 3. SO THE SCREEN CAN SET IT ASIDE, like every other blind bound.
+    dead = radar.unanswerable_bounds({"dex": "raydium"}, [blind, dict(blind)])
+    check("a universe with no venue at all sets the chip aside",
+          dead.get("dex"), "dex")
+    check("but not when a row can answer it",
+          "dex" in radar.unanswerable_bounds({"dex": "raydium"},
+                                             [blind, pool]), False)
+    check("and not when the chip was never set",
+          radar.unanswerable_bounds({}, [blind]), {})
+
+    # 4. THE ROW MAPPING READS THE COLUMN THE WRITER FILLS.
+    import inspect
+    src = inspect.getsource(radar.from_deployments)
+    code = " ".join(ln for ln in src.splitlines()
+                    if not ln.strip().startswith("#"))
+    check("the ingestion source is no longer used as a venue",
+          'r.get("factory") or r.get("source")' in code, False)
+    check("the venue column is", 'r.get("venue") or r.get("factory")' in code,
+          True)
+    # ASSERT THE WRITER PRODUCES IT, not just that the reader asks --
+    # the fixture rule in tests.md, which is how this bug survived.
+    from data import deploy_store
+    ins = inspect.getsource(deploy_store.record_deployment)
+    check("record_deployment stores a venue",
+          'event.get("dex") or event.get("venue")' in ins, True)
+    from services import deploy_feed
+    feed = inspect.getsource(deploy_feed)
+    check("and the pool feed reads one off every pool",
+          '(rel.get("dex") or {}).get("data") or {}).get("id")' in feed, True)
+
+    # 5. AN UNREAD FIELD KEEPS ITS QUALIFIER ALL THE WAY TO THE CHIP.
+    unpriced = {"chain": "solana", "token": "T3"}
+    check("an unpriced row is refused for a reason that says why",
+          radar.passes({"min_mc": 100.0}, unpriced)[1],
+          "market cap below floor (no mc in the listing)")
+    page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
+    body = page.split("diag-why")[1][:1600]
+    check("the chip no longer strips it",
+          'w.replace(/ \\(no .*?\\)/, "")' in body, False)
+    check("it renders the whole reason", "<b>{num(n)}</b> {w}" in body, True)
+    check("and marks it as not a measurement",
+          "Not a measurement" in page, True)
+    css = open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    check("with a style of its own", ".diag-chip.unread" in css, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

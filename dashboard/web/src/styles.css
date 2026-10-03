@@ -1954,6 +1954,10 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
   font-size: 12px; line-height: 1.5;
 }
 .diag-chip b { font-size: 13px; }
+/* A count of rows the feed could not answer for, which is a different
+   kind of fact from a count of rows that failed a bound. Muted rather
+   than coloured: it is not a problem with the tokens. */
+.diag-chip.unread { color: var(--muted); border-style: dashed; }
 
 /* The action inside the amber box. `primary` is the app's blue, which
  * on this background is a clash rather than an emphasis -- it wears

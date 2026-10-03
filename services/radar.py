@@ -621,6 +621,15 @@ def unanswerable_bounds(bounds: dict, rows: list[dict]) -> dict:
             continue
         if all(r.get(field) is None for r in rows):
             out[key] = field
+    # `dex` IS NOT IN `_CHECKS` -- it is a string equality rather than a
+    # numeric bound -- so this loop could never reach it, and a Launchpad
+    # chip was the one condition that could reject every row without the
+    # screen ever being able to say "set aside". It is answered by the
+    # same rule as the rest: if no row in the universe carries a venue,
+    # the chip cannot be judged.
+    if bounds.get("dex") is not None and all(
+            r.get("dex") is None for r in rows):
+        out["dex"] = "dex"
     return out
 
 
@@ -684,9 +693,17 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
                            else "the dev has not sold")
     if preset.get("chain") and row.get("chain") != preset["chain"]:
         return False, "wrong chain"
-    if preset.get("dex") and (row.get("dex") or "").lower() != \
-            preset["dex"].lower():
-        return False, "wrong dex"
+    if preset.get("dex"):
+        # UNKNOWN IS NOT "WRONG". A row whose venue nobody recorded has
+        # not failed this condition, and saying it did is the same claim
+        # the missing-field rule below refuses to make for every other
+        # bound. The qualifier is what `unanswerable_bounds` and the
+        # page's "set aside" sentence key off.
+        have = row.get("dex")
+        if have is None:
+            return False, "wrong dex (no venue in the listing)"
+        if str(have).lower() != preset["dex"].lower():
+            return False, "wrong dex"
     # RISK, from our own validator, already on the deployments row.
     # Tri-state like `dev_sold`: `if preset.get("hide_risky")` alone
     # would read "show me the risky ones" (0) as "do not care". And an
@@ -914,7 +931,22 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
             "dev_pct": devpct.get(key),
             **(acts.get(key) or {}),
             "age_sec": max(0, now - int(born)) if born else None,
-            "dex": r.get("factory") or r.get("source"),
+            # THE VENUE, NOT THE INGESTION CHANNEL. This read `source`
+            # as its fallback, and `source` is how the row ARRIVED --
+            # "geckoterminal/new_pools" or "rpc_first_mint". So every
+            # unenriched pool row carried the literal string
+            # "geckoterminal/new_pools" as its dex, which cannot equal
+            # "pump", "raydium" or any other Launchpad chip, and
+            # selecting one rejected the whole feed as "wrong dex".
+            #
+            # The real venue has been on the row all along:
+            # `deploy_feed` reads `relationships.dex.data.id` off every
+            # pool (services/deploy_feed.py:213) and `record_deployment`
+            # stores it in the `venue` column (data/deploy_store.py:405).
+            # Nothing ever read it back. `factory` stays as the fallback
+            # because enrichment resolves it for EVM rows the pool feed
+            # never saw.
+            "dex": r.get("venue") or r.get("factory"),
             "risk_level": r.get("risk_level"),
             # `socials_at` travels with them and is not decoration: it is
             # the only thing separating "has no Telegram" from "nobody

@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.326",
+        "headline": "The radar was judging a launchpad chip against the wrong field",
+        "fixed": [
+            "<b>Picking a launchpad on the radar rejected almost "
+            "everything.</b> It compared your choice against how the row "
+            "ARRIVED — the words “geckoterminal/new_pools” — instead of "
+            "the exchange the pool is actually on, which the feed has "
+            "been recording all along. Reported as “tokens that are on a "
+            "dex and meet the filters, yet are not here”.",
+            "<b>A launch with no venue recorded now says that</b>, "
+            "rather than being counted as the wrong venue — and the "
+            "launchpad chip can be set aside like the other conditions "
+            "when nothing in the window can answer it.",
+            "<b>“94 market cap below floor” was really “94 we could "
+            "never price”.</b> The summary chip was dropping the part of "
+            "the reason that said so, which turned a failed reading into "
+            "a measurement.",
+        ],
+    },
+    {
         "version": "2026.09.25.325",
         "headline": "The last four, and the audit is closed",
         "fixed": [

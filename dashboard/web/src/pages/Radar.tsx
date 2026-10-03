@@ -445,11 +445,28 @@ export default function Radar() {
             </span>
           </div>
           <div className="diag-why">
-            {why.slice(0, 5).map(([w, n]) => (
-              <span className="diag-chip" key={w}>
-                <b>{num(n)}</b> {w.replace(/ \(no .*?\)/, "")}
-              </span>
-            ))}
+            {/* THE QUALIFIER STAYS. This stripped "(no mc in the
+                listing)" off the label, so 94 launches nobody could
+                price were reported as "94 market cap below floor" --
+                a reading the data does not support, and the one
+                sentence CLAUDE.md repeats most: a failed lookup is not
+                a finding, and unknown is not zero. The server keys the
+                two reasons apart already; only the chip merged them,
+                and merging also added their counts together under
+                whichever label came first. */}
+            {why.slice(0, 5).map(([w, n]) => {
+              const unread = / \(no .*?\)/.test(w);
+              return (
+                <span className={`diag-chip${unread ? " unread" : ""}`} key={w}
+                      title={unread
+                        ? "Not a measurement: the launch feed carried no "
+                          + "value for this field, so the condition could "
+                          + "not be judged."
+                        : undefined}>
+                  <b>{num(n)}</b> {w}
+                </span>
+              );
+            })}
           </div>
         </div>
       )}

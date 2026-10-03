@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.325",
+        "headline": "The last four, and the audit is closed",
+        "fixed": [
+            "<b>A column that sorts only the rows on screen now looks "
+            "different from one the database orders</b> — before "
+            "clicking, not after. Sorting a page of a hundred and "
+            "sorting three thousand are different answers.",
+            "<b>Two-up and four-up panels disagreed about when to stack</b>, "
+            "by exactly the sidebar’s width — measured at 248 pixels. "
+            "Both now size themselves by the space they are actually in.",
+            "<b>The token list is read once per window instead of once "
+            "per open tab</b>, and a manual price read refreshes it "
+            "immediately rather than after the cache expires.",
+        ],
+    },
+    {
         "version": "2026.09.25.324",
         "headline": "Controls that could not work, and blocks nobody drew",
         "fixed": [

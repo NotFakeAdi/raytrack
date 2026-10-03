@@ -126,15 +126,32 @@ export function DataTable<T>({
                   : sort?.key === c.key;
                 const dir = onServer ? serverSort!.dir : sort?.dir;
                 const clickable = onServer || !!c.sort;
+                // A SORT THAT ONLY TOUCHES THIS PAGE SAYS SO BEFORE IT
+                // IS PRESSED. The two kinds looked identical until
+                // clicked, and the difference matters: ordering the
+                // whole table by Smart $ shows the best wallets in the
+                // store, while ordering by Txs shows the best of the
+                // hundred rows already fetched -- which on page 1 of
+                // 3,654 is a different answer to the same question.
+                const pageOnly = clickable && !onServer;
                 return (
                   <th
                     key={c.key}
-                    title={c.hint}
+                    title={[
+                      c.hint,
+                      pageOnly
+                        ? "Sorts the rows on this page only — the database "
+                          + "cannot order by this column."
+                        : onServer
+                          ? "Orders the whole list in the database."
+                          : null,
+                    ].filter(Boolean).join(" ") || undefined}
                     style={c.width ? { width: c.width } : undefined}
                     className={[
                       c.align === "right" ? "right" : "",
                       clickable ? "sortable-th" : "",
                       onServer ? "server-sorted" : "",
+                      pageOnly ? "page-sorted" : "",
                       active ? `sorted ${dir}` : "",
                     ].join(" ")}
                     onClick={

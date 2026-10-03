@@ -297,7 +297,19 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 .grid.side { grid-template-columns: 1.6fr 1fr; }
 .grid.four { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 @container page (min-width: 1080px) { .grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-@media (max-width: 1100px) {
+/* A CONTAINER QUERY, LIKE `.grid.four` ABOVE, AND FOR THE SAME REASON.
+   These three reflowed on `@media (max-width: 1100px)` while the four-up
+   grid beside them reflowed on the container -- so the two disagreed by
+   exactly the sidebar's width. With the sidebar expanded, `main` is
+   about 230px narrower than the viewport, and between those two numbers
+   a two-up grid stayed two-up in a column that could no longer hold it
+   while a four-up grid in the same row had already collapsed.
+   `dashboard.md` states the rule the four-up already followed: "size the
+   Command Centre by the content, not the viewport -- `main` is a
+   container because the sidebar collapses, and a viewport query cannot
+   know how much room it left". The threshold is the container's, so it
+   drops the sidebar's width from the old viewport number. */
+@container page (max-width: 870px) {
   .grid.two, .grid.three, .grid.side { grid-template-columns: 1fr; }
 }
 
@@ -728,9 +740,18 @@ table.sortable th.sortable-th:hover { color: var(--text); }
 table.sortable th.sorted { color: var(--brand-2); }
 .sort-mark { font-style: normal; font-size: 9px; margin-left: 4px; opacity: 0.45; }
 th.sorted .sort-mark { opacity: 1; }
-/* A header the DATABASE orders reads slightly stronger than one that only
-   orders the fetched page — the arrow means more, so it looks like it. */
-th.server-sorted.sorted { color: var(--brand-2); }
+/* A header the DATABASE orders reads stronger than one that only orders
+   the fetched page. This comment was here and the rule under it was
+   `th.server-sorted.sorted { color: var(--brand-2) }` -- identical to
+   the `th.sorted` rule two lines above, so it changed nothing, and it
+   only applied once a column was already CLICKED. The distinction has
+   to be visible BEFORE: ordering the whole table by Smart $ and
+   ordering the fetched hundred rows by Txs are different answers to the
+   same question, and the second one silently describes page 1 of 37. */
+th.server-sorted { color: var(--dim); }
+table.sortable th.page-sorted { text-decoration: underline dotted;
+  text-decoration-color: var(--line); text-underline-offset: 4px; }
+table.sortable th.page-sorted.sorted { text-decoration-color: var(--brand-2); }
 td.right, th.right { text-align: right; }
 table td.right, table th.right { padding-right: 14px; }
 td, th { font-variant-numeric: tabular-nums; }

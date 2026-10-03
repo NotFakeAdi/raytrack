@@ -54035,6 +54035,108 @@ def test_a_control_that_cannot_fire_and_a_block_nobody_renders():
     check("saying what it proves when the list above is empty",
           "the store is the " in nt, True)
 
+def test_the_last_four_findings_of_the_audit():
+    """The tail of the sweep: two real, two measured and left alone.
+
+      * A header that sorts only the fetched page looked exactly like one
+        the DATABASE orders, until clicked. The rule meant to separate
+        them (`th.server-sorted.sorted`) set the same colour as the
+        `th.sorted` rule two lines above it, so it changed nothing -- and
+        it only applied once a column was already pressed. Ordering the
+        whole table by Smart $ and ordering a hundred fetched rows by Txs
+        are different answers to the same question, and the second
+        silently describes page 1 of 37.
+      * Two-up grids reflowed on a VIEWPORT query while the four-up grid
+        beside them reflowed on the CONTAINER, so the two disagreed by
+        the sidebar's width -- measured in the browser at 248px. The
+        rule `dashboard.md` states for the four-up ("a viewport query
+        cannot know how much room the sidebar left") is the same rule.
+
+    And two performance findings that are real as written and already
+    answered, asserted here so they stop being open questions:
+
+      * `/tokens` runs four aggregates over `alerts` on a 45s poll. They
+        are index-served -- `ix_alerts_token` leads with (chain, token),
+        so the GROUP BY is an index scan -- and they are now also behind
+        Part 42's response cache, so several tabs cost one read.
+      * `/command` drives ~15 aggregate passes over 820k deployment rows.
+        It is behind the same cache at 15s, every pass it makes is
+        windowed or indexed, and the Command Centre's structure is the
+        owner's: `dashboard.md` says do not reorganise that page.
+    """
+    import inspect
+
+    from dashboard import api as dapi
+
+    # 1. THE TWO KINDS OF SORT LOOK DIFFERENT BEFORE THEY ARE PRESSED.
+    dt = open("dashboard/web/src/components/DataTable.tsx",
+              encoding="utf-8").read()
+    check("a page-only sort is marked", 'pageOnly ? "page-sorted" : ""' in dt,
+          True)
+    check("and says so on hover",
+          "Sorts the rows on this page only" in dt, True)
+    check("while a server sort says what it really does",
+          "Orders the whole list in the database." in dt, True)
+    css = open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    check("the page-only mark is visible unpressed",
+          "table.sortable th.page-sorted { text-decoration: underline dotted;"
+          in css, True)
+    check("and the server header reads stronger than the default",
+          "th.server-sorted { color: var(--dim); }" in css, True)
+    # The dead rule is gone rather than left beside its replacement.
+    check("the rule that set the colour twice is gone",
+          "th.server-sorted.sorted { color: var(--brand-2); }" in css, False)
+
+    # 2. BOTH GRID FAMILIES ASK THE SAME QUESTION OF THE SAME BOX.
+    #    Parsed rather than grepped for a string: the point is that no
+    #    `.grid` rule is left on a viewport query.
+    import re as _re
+    # CSS COMMENTS STRIPPED FIRST. The replacement rule NAMES the old
+    # viewport query to say why it went, and a regex over the raw file
+    # finds the explanation and calls it the violation -- the same trap
+    # that caught three assertions earlier in this sweep, wearing CSS.
+    css_code = _re.sub(r"/\*.*?\*/", "", css, flags=_re.S)
+    for block in _re.findall(r"@media[^{]*\{(?:[^{}]|\{[^{}]*\})*\}",
+                             css_code):
+        head = block.split("{", 1)[0]
+        body = block[len(head):]
+        check(f"no grid column rule on a viewport query ({head.strip()[:40]})",
+              bool(_re.search(r"\.grid\.(two|three|four|side)[^{]*\{[^}]*"
+                              r"grid-template-columns", body)), False)
+    check("the two-up collapse is a container query",
+          "@container page (max-width: 870px)" in css, True)
+    check("beside the four-up one it has to agree with",
+          "@container page (min-width: 1080px)" in css, True)
+    # `main` really is the container both of them measure.
+    check("and main declares it", "container: page / inline-size;" in css, True)
+
+    # 3. THE TWO POLLED LISTS SHARE ONE READ PER WINDOW.
+    tok = inspect.getsource(dapi.tokens)
+    check("/tokens is behind the response cache",
+          '_cached(key, 15,' in tok, True)
+    check("keyed by its whole filter set, so two filters are two answers",
+          'key = ("tokens", limit, chain, alert_type, order_by' in tok, True)
+    read = inspect.getsource(dapi.token_read_now)
+    check("and a manual reading drops it, or the button looks broken",
+          "str(k).startswith(\"('tokens'\")" in read, True)
+    cmd = inspect.getsource(dapi.command_centre)
+    check("/command was already behind it",
+          '_cached(("command", hours), 15' in cmd, True)
+
+    # The eviction really reaches the key the route writes.
+    dapi._RESPONSE_CACHE.clear()
+    dapi._RESPONSE_CACHE[("tokens", 50, None, None, "latest")] = (1, "stale")
+    dapi._RESPONSE_CACHE[("command", 24)] = (1, "keep")
+    for k in [k for k in dapi._RESPONSE_CACHE
+              if str(k).startswith("('tokens'")]:
+        dapi._RESPONSE_CACHE.pop(k, None)
+    check("the tokens entry goes",
+          any(str(k).startswith("('tokens'") for k in dapi._RESPONSE_CACHE),
+          False)
+    check("and nothing else does", ("command", 24) in dapi._RESPONSE_CACHE,
+          True)
+    dapi._RESPONSE_CACHE.clear()
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

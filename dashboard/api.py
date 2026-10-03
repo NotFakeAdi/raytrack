@@ -669,10 +669,21 @@ def tokens(limit: int = Query(50, le=200), chain: str | None = None,
            tradeability: str | None = None,
            authorization: str | None = Header(default=None)):
     _auth(authorization)
-    return query_service.token_performance(
+    # Part 42, per argument set. `_token_summary` runs four aggregates
+    # over `alerts` -- two of them a GROUP BY with no time bound -- and
+    # this page polls every 45 seconds. They are index-served
+    # (`ix_alerts_token` leads with chain, token, so the grouping is an
+    # index scan) and so are not the catastrophe the raw shape suggests,
+    # but they are also unchanged between two reads fifteen seconds
+    # apart, and several tabs on one dashboard were each paying for
+    # them. Shorter than the poll, so nothing on screen is older than
+    # its own clock.
+    key = ("tokens", limit, chain, alert_type, order_by, min_alerts, days,
+           q, offset, watch, activity, tradeability)
+    return _cached(key, 15, lambda: query_service.token_performance(
         limit=limit, chain=chain, alert_type=alert_type, order_by=order_by,
         min_alerts=min_alerts, days=days, q=q, offset=offset,
-        watch=watch, activity=activity, tradeability=tradeability)
+        watch=watch, activity=activity, tradeability=tradeability))
 
 
 @router.get("/tokens/{chain}/{token}")
@@ -713,6 +724,15 @@ async def token_read_now(chain: str, token: str, force: int = 0,
     if out.get("ok"):
         addr = out.get("token") or _norm(chain, token)
         for k in [k for k in _RESPONSE_CACHE if addr and addr in str(k)]:
+            _RESPONSE_CACHE.pop(k, None)
+        # AND THE LIST THIS TOKEN IS A ROW OF. `/tokens` is behind
+        # `_cached` now, and its key is the filter set -- which does not
+        # name the token -- so the address sweep above cannot reach it.
+        # The row shows the new reading; without this it would show the
+        # old one for the length of the TTL, right after somebody
+        # pressed a button to take it, which is the "looks broken" this
+        # docstring already warns about.
+        for k in [k for k in _RESPONSE_CACHE if str(k).startswith("('tokens'")]:
             _RESPONSE_CACHE.pop(k, None)
     return out
 

@@ -1,0 +1,549 @@
+================================================================================
+DEX RADAR -- WHAT IS MISSING, AND WHY
+================================================================================
+Written 2026-10-03, against release 2026.09.25.326.
+
+Scope: why tokens that are live on a DEX and meet the owner's filters do not
+appear on the radar, and what the radar can and cannot cause to be sent.
+
+Every number below is either MEASURED (live production /health, or a live call
+to the same public endpoint the product reads) or READ FROM THE SOURCE with a
+file:line. Anything inferred is marked INFERRED. Three things are marked
+UNVERIFIED because they need a read of Railway's volume, which is not reachable
+from here.
+
+--------------------------------------------------------------------------------
+0. THE ONE-PARAGRAPH ANSWER
+--------------------------------------------------------------------------------
+The radar never looks at a DEX. It judges rows in our own `deployments` table,
+and that table is fed by two polled samplers. A token can be absent for six
+different reasons at six different stages, and for the ten contract addresses
+checked on 2026-10-03 the binding reasons are, in order: an age ceiling of 48
+hours in the saved filter; a $100,000 market-cap floor applied in SQL to the
+token's valuation AT BIRTH, which is never refreshed; and a hard cap of the
+newest 200 detections, which on the measured feed rates is about five hours
+deep. Separately and regardless of all that: a radar match has never been able
+to produce an alert, because no alert category, producer or hook exists for it.
+
+--------------------------------------------------------------------------------
+1. THE UNIVERSE -- THE EXACT QUERY
+--------------------------------------------------------------------------------
+services/radar.py:879-882 -> data/deploy_store.py:1605-1734
+
+    SELECT * FROM deployments
+    WHERE 1=1
+      AND detected_at >= ?             -- now - 30 days
+      AND chain IN (?,...)             -- enabled chains only
+      AND (fdv_usd IS NULL OR fdv_usd >= ?)   -- 100000
+      AND excluded IS NULL
+    ORDER BY detected_at DESC, id DESC
+    LIMIT ? OFFSET ?                   -- 200, 0
+
+Constants:
+  services/radar.py:55   MIN_MC_USD   = 100_000.0   module constant. NOT an env
+                                                     var, NOT part of the saved
+                                                     preset. Cannot be changed
+                                                     without a deploy.
+  services/radar.py:62   UNIVERSE_DAYS = 30          overridable per request via
+                                                     ?since_hours=, but the
+                                                     Radar page never sends it.
+  services/radar.py:42   PER_PASS      = 200         the route caps at 500;
+                                                     Radar.tsx:128 hardcodes
+                                                     limit: "200" with no control.
+
+Notes:
+  * `detected_at` is when WE saw it, not when the pool went live. A pool that
+    has traded for six months but was first seen yesterday is INSIDE the window;
+    one first seen 31 days ago is outside it.
+  * An UNPRICED row (fdv_usd IS NULL) PASSES the SQL floor deliberately. It is
+    then rejected one stage later by passes() if any market-cap bound is set.
+  * The response carries no total. `deploy_store.recent_count` (deploy_store.py:
+    1738) exists and shares the same WHERE builder; `evaluate_universe` never
+    calls it. So "Judged 209" cannot be told apart from "209 exist".
+
+--------------------------------------------------------------------------------
+2. WHAT THE FEED ACTUALLY DELIVERS -- MEASURED 2026-10-03
+--------------------------------------------------------------------------------
+Called GeckoTerminal /networks/{net}/new_pools with the exact page counts
+services/deploy_feed.py:61 uses.
+
+  chain      pools/poll   FDV >= $100k AT FIRST SIGHTING   median FDV at birth
+  solana        60          1  of 60   =  1.7%              $3,921
+  ethereum      20          4  of 20   = 20.0%              $7,730
+  base          20          8  of 20   = 40.0%              $30,592
+  bnb            -          rate limited (429) during the probe
+
+Solana venue mix of the same 60 rows:
+  pump-fun          41   (68%)
+  meteora-damm-v2    8
+  meteora-dbc        7
+  pumpswap           2
+  raydium-launchlab  1
+  letsbonk-fun       1
+
+CONSEQUENCE: the $100,000 floor, applied to a birth number that is never
+refreshed, discards about 98% of the Solana feed and about 80% of the Ethereum
+feed at the moment of arrival, permanently.
+
+--------------------------------------------------------------------------------
+3. THE TEN CONTRACT ADDRESSES CHECKED
+--------------------------------------------------------------------------------
+Current state from DexScreener; origin pool from GeckoTerminal. All ten are
+real and trading. All ten are inside the 30-day window. Both chains enabled.
+
+ #  Token            Chain     Origin pool venue       FDV now    Liq now   Age
+ 1  e/acc            solana    pump-fun -> pumpswap    $484,168   $66,938   1.6d
+    ERxLYPjqeFfLsnChuPnvS6f3y5Me8BjgJi9oWaTJpump
+ 2  MICRO            solana    pump-fun (2025-08-27)   $220,288   $53,941   2.6d
+    DvNcJZTiSMD1RBCtZ2J31mh7s42CVCwrzGapv1Lypump
+ 3  HOTBOT           solana    pump-fun                $917,699  $105,002   1.3d
+    8nnaeWCw8mUypcGAgbmSuzAT85uWx4UN12adDrMhXrGF
+ 4  dots             solana    pump-fun                 $68,487   $22,560   3.6d
+    FWgYQYbLB2FBVn2DnUtqeT9douyyXATPAYXhBxQ7pump
+ 5  Buy the Cat      solana    pumpswap                  $2,337    $2,552   0.8d
+    yDp9dCy1UrRTuwv4urMgkSUHNpw76UvyZHXLmPrpump
+ 6  VERIDIA          ethereum  uniswap-v4              $104,535   $37,406   5.7d
+    0x255Cf35cc469FfA9B5c74A721e899380834e90cF
+ 7  CWC              ethereum  uniswap-v4              $367,729  $102,444   4.4d
+    0x678658399199a736B1B74ce7Aa799247A9391F9a
+ 8  SI               ethereum  uniswap_v2               $91,625   $28,326   1.9d
+    0xEd5631Ff33800bB4008C7211eaA088BdADe4B2b5
+ 9  Silverchat       ethereum  uniswap-v4              $264,748   $70,486   2.6d
+    0x3C3959052f60cbddC498b384958841b718112353
+10  SNOWMOON         ethereum  uniswap_v2              $347,211   $66,975   5.9d
+    0x9f14215DD4c57b5EAE0c6f69a5BF74fcaf13cCCc
+
+PER-TOKEN VERDICT
+  #1 #2 #3 #4  Solana, pump-fun origin. Entered the feed as a bonding-curve pool
+               worth a few thousand dollars (median $3,921 measured). Excluded
+               by the SQL floor AT BIRTH; the floor is applied to a number that
+               is never refreshed. HOTBOT is $918k today -- the radar stopped
+               being able to see it when it was worth about $4k.
+               Also outside the newest-200 window by age.
+               Also, if max_age_sec is still 48h, "too old" rejects #2 #4 first.
+  #5           $2,337, -97% in 24h on $1.1M volume. Below the floor at birth AND
+               now. CORRECTLY ABSENT -- this is the radar working.
+  #6 #7 #9 #10 Plausibly ABOVE $100k when their pool was created (VERIDIA $108k,
+               CWC $365k, Silverchat $274k, SNOWMOON $348k on their origin
+               pools), so they should have passed the SQL floor. They are 2.6-
+               5.9 days old and the newest-200 window is ~5 hours deep, so they
+               fall off the back of the LIMIT. If max_age_sec is still 48h they
+               would be rejected as "too old" even if the cap were lifted.
+  #8           $91,625 -- genuinely below the $100k floor. Correctly absent on
+               the floor, though it would also fail the age bound.
+
+CONFIRMING SIGN ON THE OWNER'S OWN SCREEN: all four rows reported as "qualified"
+show "by hand". passes() short-circuits on hand_picked (services/radar.py:644-
+645, "added by hand"), which skips every condition. NOT ONE TOKEN FROM THE FEED
+HAS EVER QUALIFIED.
+
+--------------------------------------------------------------------------------
+4. THE GATES, IN THE ORDER THEY BITE
+--------------------------------------------------------------------------------
+G0  NEVER DETECTED           the row is not in `deployments` at all
+G1  AGE BOUND                max_age_sec, tested before every market bound
+G2  BIRTH-FDV FLOOR          (fdv_usd IS NULL OR fdv_usd >= 100000) in SQL
+G3  NEWEST-200 CAP           ORDER BY detected_at DESC LIMIT 200
+G4  EXCLUDED                 excluded IS NULL; STALE after 2h, never re-admitted
+G5  JUDGED AND REJECTED      what the reject chips on the screen show
+G6  WRONG DEX                field mapping + registry gaps
+
+G1 IS THE CHEAPEST AND MOST LIKELY, AND IT IS FREE TO CHECK.
+  services/radar.py:466
+    STARTING_FILTER = {"min_age_sec": 0, "max_age_sec": 48 * 3600,
+                       "min_mc": 50_000, "max_mc": 5_000_000,
+                       "min_liquidity": 25_000}
+  max_age_sec = 48 HOURS. Nine of the ten tokens are older than that.
+  _CHECKS (services/radar.py:537-571) tests max_age_sec BEFORE min_mc, so if the
+  saved filter still carries it, "too old" is the FIRST thing that rejects them.
+  "too old" does not appear in the current reject chips only because the
+  universe is ~5 hours deep -- nothing in it is old enough to trip it.
+  >>> WIDENING THE UNIVERSE WITHOUT CHANGING THIS BOUND RECOVERS NOTHING. <<<
+  The owner's screen reports 11 conditions and STARTING_FILTER has 5, so the
+  filter has been customised; the current max_age_sec is UNVERIFIED from here.
+  CHECK IT IN THE FILTERS PANEL -- Token age.
+
+G3 ARITHMETIC. ~989 rows/day clear the floor on two chains (55,800 solana/day x
+  1.7% = 949, plus 200 ethereum/day x 20% = 40) = ~41/hour, so 200 rows is about
+  4.9 hours. The radar actually defaults to ALL FIVE chains on -- services/
+  radar.py:328-341 builds the list from audit/chains.py and reads radar_chains
+  only for exceptions, "absent means on" -- which puts arrivals nearer 75,000/
+  day and makes the window shorter still. INFERRED from measured rates.
+
+--------------------------------------------------------------------------------
+5. THE DETECTION LAYER -- WHAT CAN NEVER ENTER THE FEED
+--------------------------------------------------------------------------------
+ONLY ONE FUNCTION WRITES `deployments`: deploy_store.record_deployment
+("the only writer allowed", data/deploy_store.py:188). Its only production
+callers are deploy_worker.collect (services/deploy_worker.py:195) and
+deploy_worker.pass_once (:504). Not the Helius webhook. Not the Base sweep.
+
+TWO INGESTION FEEDS, BOTH POLLED, NEITHER A WEBHOOK OR A PROGRAM SUBSCRIPTION:
+  A) deploy_mints.poll   -- address-less eth_getLogs for Transfer-from-0x0
+                            stored as source='rpc_first_mint'
+  B) deploy_feed.poll    -- GeckoTerminal /new_pools
+                            stored as source='geckoterminal/new_pools'
+
+CREATION DETECTION COVERAGE (services/deploy_mints.py:82-98, a measured table):
+  ethereum    full
+  base        full
+  robinhood   full
+  bnb         NONE  -- "no free RPC answers an address-less log query; pools only"
+  solana      NONE  -- "the token program emits >100 signatures a second, which
+                        cannot be paged on any budget; pools only"
+
+SOLANA -- the chain with the most launches -- HAS NO CREATION DETECTION. Its only
+route in is GeckoTerminal new_pools: PAGES=3 x 20 rows = 60 pools per 60-second
+poll (deploy_feed.py:61, deploy_worker.py:52) against a measured 38.75 new pools/
+min. Margin ~1.5x, and:
+  * THE POOL FEED HAS NO CURSOR AND NO BACKFILL. On a 429 or any non-200, poll()
+    breaks out of paging and keeps what it has; the next pass restarts at page 1
+    of a live window (deploy_feed.py:137-145). A minute lost to rate limiting is
+    a PERMANENT hole in the launch feed.
+  * The mint scan, by contrast, has a durable cursor (`deploy_cursors`) and
+    resumes (deploy_mints.py:188-208).
+
+EVM MINT SCAN IS BOUNDED PER PASS:
+  MAX_BLOCKS  = {ethereum: 40, base: 240, robinhood: 1500}   deploy_mints.py:109
+  MAX_CHUNKS  = {ethereum: 3,  base: 3,   robinhood: 4}      deploy_mints.py:115
+  MAX_BACKLOG_SECONDS = 2h                                   deploy_mints.py:123
+  More than 2h behind the head and the cursor JUMPS FORWARD, skipping blocks and
+  recording how many (deploy_mints.py:259-262). Those launches are never read.
+
+A FIRST-MINT EVENT IS NOT A CREATION CLAIM. Stored as kind=FIRST_MINT with a
+measured note: of the events it was emitting, ethereum 14/14 were NOT creations,
+base 7/14 were not and 7 unresolvable, confirmed creations zero. Only robinhood
+gets a real creation proof (eth_getCode at the block before the mint), capped at
+25 proofs per pass (deploy_mints.py:161,170).
+
+EVM FIRST-MINT ROWS ENTER WITH fdv_usd=None AND liq_usd=None (deploy_mints.py:
+480-481) and nothing ever prices them. They pass the SQL floor (NULL is kept),
+consume the 200-row budget, and are then rejected by any market-cap bound.
+
+NOTHING SCANS A DEX CHAIN-WIDE, BY DESIGN:
+  docs/RAYTRACK_OBJECTIVE.md:66-67  "Chain-wide token monitoring is not the
+  product. Scanning every token, or every wallet, is not the product."
+  Also at :188 under "What this system must NOT optimize for".
+  DexScreener is used only per-token, never as a universe.
+
+--------------------------------------------------------------------------------
+6. LIVE PRODUCTION NUMBERS (/health, 2026-10-03)
+--------------------------------------------------------------------------------
+PER COLLECTION PASS
+  detected 188, stored 52, enriched 32, alerted 0
+  by_source: geckoterminal/new_pools 107, rpc_first_mint 81
+  throughput_per_pass 34.0  vs  arrivals_per_pass 59.6   <-- the queue GROWS
+
+THE QUEUE
+  RAW 14,857   QUEUED 45   waiting 14,952
+  oldest_waiting_age 84,124s (23.4 hours)
+  past_freshness_window 11,560   (freshness window = 7,200s)
+  expired_before_enrichment 5,098
+  STALE 18,908   FILTERED 543,324   ENRICHED 459,008   ALERTED 5
+
+DEPLOYER RESOLUTION (cumulative)
+  DEPLOYER_RESOLVED 455,497   HISTORY_TOO_DEEP 55,240
+  PROVIDER_RATE_LIMITED 32,323   DEPLOYER_UNKNOWN 6,452
+
+LIVE ERRORS
+  ethereum:mints    getLogs RuntimeError {'message': 'Unknown state. First
+                    available state is 1', 'code': 27}
+                    -> DIAGNOSED AND VERIFIED: this is a DEPTH refusal from
+                       eth.drpc.org. Reproduced failing at 128/160/200/609
+                       blocks; clean 200s at 30/40/50/80/100. Ethereum's
+                       declared max_log_lookback of 64 sits inside the
+                       serveable window. The fix is one expression in
+                       backlog_blocks(). NOTE: it breaks 4 assertions in
+                       test_the_mint_scan_keeps_up_with_the_chain_it_watches
+                       (tests.py:31590) that must be updated with it.
+  ethereum:backlog  "9 blocks skipped: the scan was more than 2h behind the head"
+  robinhood:pools   rate limited
+
+ENRICHMENT BUDGET
+  MAX_ENRICH_PER_POLL  = 36   when a chat is listening (deploy_intel.py:46)
+  IDLE_ENRICH_PER_POLL = 3    when none              (deploy_worker.py:76)
+  Selected at deploy_worker.py:291-293. With no enabled chat the ceiling is
+  3/poll = 4,320/day across ALL FIVE chains.
+
+STORE
+  sqlite, schema 45, 102 tables, db 5.4 GB, 218 GB free, 2.5% used.
+  Volume headroom is NOT currently a constraint.
+
+--------------------------------------------------------------------------------
+7. THE ALERT PATH -- WHY A RADAR MATCH HAS NEVER SENT ANYTHING
+--------------------------------------------------------------------------------
+A RADAR MATCH DOES EXACTLY ONE THING: inserts a row into `radar_candidates` in
+state SEEN (services/radar.py:744-767). No dispatch, no hook, no send.
+
+THE ONLY EXIT IS escalate(), AND IT NEEDS EVIDENCE THE RADAR CANNOT PRODUCE.
+services/radar.py:1467-1487, in strength order:
+  1. >= 2 tracked wallets bought it
+  2. 1 tracked wallet bought it
+  3. after SETTLE_S = 1800s, liquidity grew >= LIQ_GROWTH = 1.75x since first
+     seen -- and this requires the FIRST reading to be non-zero (was > 0)
+  4. the candidate's source is MANUAL or WATCHLIST and it survived the settle
+     window  (NOTE: this is an elif INSIDE the settle branch, not a free-
+     standing signal)
+"IT MATCHED YOUR FILTER" IS NOT ONE OF THEM. A filter match alone has never
+justified anything downstream.
+
+ESCALATION IS INVISIBLE TO THE ALERTING MACHINERY.
+  escalate writes `token_watches` only, with reason RADAR_DISCOVERY, and passes
+  NO chat_id and NO pool (services/radar.py:807-818).
+  audit/watch.py's registry -- watches.json -- is what the Helius webhook and
+  the EVM poller actually sweep (audit/watch.py:46). Nothing in audit/ reads
+  token_watches. Every watch send starts from watch.mints() / watch.chats_for(),
+  which read the registry, so a radar-escalated token has no recipient.
+
+NO CATEGORY, NO PRODUCER, NO HOOK.
+  The word "radar" does not appear in ops/producers.py or ops/contract.py at all.
+  app.py:2860-2862 installs exactly THREE producer hooks: wallet alert,
+  deployment sent, learning assessment. There is no fourth.
+
+OTHER RADAR LIFECYCLE FACTS
+  * STALE_AFTER = 3 * 86400 -- a candidate nothing justified is DROPPED after 3
+    days (services/radar.py:38, 822-835).
+  * States are SEEN / OBSERVING / ESCALATED / DROPPED. NOTHING EVER ADVANCES
+    SEEN -> OBSERVING; OBSERVING is only an entry state for hand-picked and
+    mirrored rows.
+  * There is NO manual escalate/promote control anywhere in the product.
+  * The Radar Setup tab offers exactly three things: chains on/off, add a token
+    by hand, link the watchlist. NO ALERT CONFIGURATION EXISTS.
+  * evaluate_candidates is itself a newest-N read: "ORDER BY seen_at DESC LIMIT
+    200" (services/radar.py:1462-1464). Harmless while the universe is narrow;
+    it becomes a second filter-after-LIMIT bug the moment the universe widens.
+  * link_watchlist mirrors ENGINE watches (token_watches) onto the radar, not
+    the registry watchlist, and it is manual -- the only caller is the dashboard
+    button.
+
+WHAT DOES ALERT TODAY (none of it is the radar)
+  1. Legacy watcher   -- a buy >= $250 (WATCH_MIN_BUY_USD) on a token a room ran
+                         /watch on; judge labels whale / fresh / dormant_7d /
+                         dormant_10d; sent per-room.
+  2. Deployment intel -- the DEPLOYER clears dormant_deploy, first_deploy,
+                         funded_deploy or rich_deploy. OFF by default, per-chat.
+  3. Wallet alpha     -- MULTIPLE_WALLET_BUY (>= 2 tracked wallets on one open
+                         watch, CROWD = 2) and NEW_WALLET_CANDIDATE.
+  4. Autonomous engine-- to the owner's DM; needs AUTONOMOUS_ALERTS=1.
+
+ROUTING IS THE ACTUAL BLOCKER FOR THE THINGS THAT DO WORK
+  OPS_ENABLED = true, OPS_ROUTING_ENABLED = true
+  alpha.state = DEGRADED
+  why: "19 signal(s) were routed and none was sent. Usually no route is
+        configured for the room, or observe mode is holding them"
+  dispatched_24h 19   delivered_24h 0
+  notification_producers: live 33, declared 15, total 48, emitted 0
+  >>> 19 signals a day are produced and die at the routing layer because no
+      destination has a rule. Fix this in /admin/notifications. <<<
+
+AUTONOMOUS_ALERTS=1 WAS SET ON 2026-10-03 AND CHANGES NOTHING ON ITS OWN
+  alerts_open = True   (the flag landed)
+  enabled     = False  (AUTONOMOUS_ENGINE is still off)
+  passes 0, started_at null, events 24h 0, queue open 0, handed_off 0
+  The engine was turned OFF deliberately on 2026-09-30. autonomous/contract.py:
+  261: "It defaulted to ON, nobody had set it, and in one afternoon it wrote
+  201,405 checkpoints, 26,755 events and 9,676 investigations -- into a store
+  whose volume had already hit 100% once and taken every write down with it."
+  Turning AUTONOMOUS_ENGINE=1 is a real decision, not a formality.
+
+FIVE CATEGORIES ARE DECLARED WIRED WITH NO CALLER
+  TOKEN_MILESTONE, WINNER_DISCOVERED (-> wallet_alpha_alerts.milestone),
+  EARLY_BUYER_DISCOVERED (-> early_buyers), WALLET_PROMOTED, WALLET_RETIRED
+  (-> lifecycle). None of those three functions is called anywhere in production
+  code. announce_pass invokes only multiple_wallets and candidate. So a watched
+  token doing 10x is recorded (watch_evaluator.py:124-135 sets new_milestone)
+  and never said out loud.
+
+--------------------------------------------------------------------------------
+8. HOW THE FILTER ITSELF BEHAVES
+--------------------------------------------------------------------------------
+_CHECKS ORDER MATTERS -- passes() returns the FIRST failing reason:
+  min_age_sec, max_age_sec, min_mc, max_mc, min_liquidity, max_liquidity,
+  min_holders, max_holders, min_volume, max_volume, min_change_24h,
+  max_change_24h, min_tx, max_tx, min_buys, max_buys, min_sells, max_sells,
+  min_buy_ratio, min_unique_buyers, max_unique_buyers, min_tracked_buyers,
+  max_dev_pct, min_dev_pct                        (services/radar.py:537-571)
+
+  * hand_picked short-circuits to True, "added by hand" (radar.py:644-645).
+  * A missing field is refused with "(no <field> in the listing)" (radar.py:
+    665-667). Unknown is not zero.
+  * A min_ bound of exactly 0 is SKIPPED (radar.py:662-664), except for
+    SIGNED_BOUNDS. There is no equivalent skip for max_ bounds -- so a max_mc
+    ceiling re-rejects every unpriced row one line after min_mc was cleared.
+  * The dex test sits OUTSIDE _CHECKS, after the loop.
+
+SET-ASIDE
+  unanswerable_bounds (radar.py:601-624) sets a bound aside only when EVERY row
+  in the universe is NULL on that field. The API applies it by default
+  (skip_unanswerable=1). THE SWEEP DOES NOT: run_once computes out["unfireable"]
+  (radar.py:1377-1385) and does nothing with it. So the SCREEN and the STORED
+  funnel can disagree about what qualifies.
+
+A STALE COMMENT TO IGNORE
+  services/radar.py:99-101 and the from_deployments docstring say holders and
+  volume are "NOT in this table". That is out of date -- from_deployments now
+  calls _holder_counts, _dev_sold, _activity and _dev_holding. Whether those
+  bounds are answerable is DATA-DEPENDENT, not structural.
+
+--------------------------------------------------------------------------------
+9. DEFECTS ALREADY FIXED (release 2026.09.25.326)
+--------------------------------------------------------------------------------
+ 1. The Launchpad chip compared the INGESTION SOURCE, not the venue. A row's
+    `dex` was `factory or source`, and source is the literal string
+    "geckoterminal/new_pools" for every pool the feed caught. No chip can equal
+    that, so selecting one rejected the entire feed as "wrong dex". The real
+    venue was in the `venue` column the whole time (written at deploy_store.py:
+    405 from deploy_feed.py:213) and nothing read it back.
+ 2. A row with NO venue was reported as the WRONG venue. Now says
+    "wrong dex (no venue in the listing)".
+ 3. `dex` can now be set aside by unanswerable_bounds like every other bound.
+ 4. The summary chip stopped stripping "(no mc in the listing)" off the reason,
+    which had turned "94 we could never price" into "94 market cap below floor".
+
+--------------------------------------------------------------------------------
+10. DEFECTS STILL OPEN
+--------------------------------------------------------------------------------
+RADAR VISIBILITY
+ R1. The venue comparison is STILL raw string equality. .326 fixed the column,
+     not the comparison. Stored values are GeckoTerminal dex ids (pumpswap,
+     pump-fun, uniswap-v4-ethereum, meteora-dbc); the chips offer protocol keys
+     (pump, bonk, boop, bags, meteora, raydium, jupiter_studio, uniswap).
+     intel/launchpads.py ALREADY holds the mapping -- pump_fun declares
+     venues=("pump-fun","pumpswap") and aliases including "pump" -- and resolves
+     it inline inside attribute() at launchpads.py:543-548. The radar never
+     calls it. Verified: pumpswap -> pump_fun, pump-fun -> pump_fun.
+ R2. TWO CHIPS CAN NEVER MATCH ANYTHING. The 7 protocols are pump_fun, bonk_fun,
+     stonk_fun, bags, boop_fun, meteora_dbc, jupiter_studio. The chip row offers
+     `raydium` and `uniswap`, which are not protocols at all.
+ R3. `letsbonk-fun` appears in the LIVE Solana feed and resolves to nothing,
+     although `raydium-launchlab` resolves to bonk_fun. A venue gap.
+ R4. lp.get("pump") returns None -- there is no public call that turns a chip
+     value into a protocol key. The next caller will write the lookup inline
+     again.
+ R5. The five Ethereum tokens are on uniswap-v4-ethereum / uniswap_v2, which the
+     registry does not know. The venue fix helps the five SOLANA tokens and does
+     nothing for the five Ethereum ones.
+ R6. The $100,000 floor applied to a birth FDV that is never refreshed.
+     (Mechanism note: the upsert IS `fdv_usd=COALESCE(excluded.fdv_usd,
+     deployments.fdv_usd)` -- so it is not frozen by the writer. It is frozen
+     because the feed never re-delivers an old pool.)
+ R7. THE SAME FREEZE IS ON LIQUIDITY, VOLUME AND 24H CHANGE. from_deployments
+     maps liquidity from liq_usd and volume_24h from vol24h_usd off the same
+     never-updated row, and sweep_free_rejections' own comment records that
+     "almost every real launch is first seen with nearly nothing in it and fills
+     minutes later". FIXING FDV ALONE IS A HALF-FIX: a token admitted past a
+     market-cap floor is then rejected on a birth liquidity near zero.
+ R8. The newest-200 cap, and no total shown beside it.
+ R9. excluded='STALE' is an ALERT-FRESHNESS verdict being used as a MEMBERSHIP
+     test for a 30-day screen, with no un-exclude path. deploy_store.py:568-572
+     records that a row filtered at $3 liquidity stays filtered at $200,000.
+     11,560 production rows are already past that window.
+R10. max_age_sec = 48h in STARTING_FILTER against tokens 0.8-5.9 days old.
+R11. MIN_MC_USD is a module constant -- the owner cannot answer "why is this
+     $68k token missing" without a deploy.
+
+DETECTION
+D1. Solana and BNB have no creation detection at all.
+D2. deploy_feed has no cursor and no backfill -- a 429 is a permanent hole.
+D3. ethereum:mints is erroring in production right now (depth refusal, diagnosed
+    above).
+D4. EVM first-mint rows are never priced and consume the 200-row budget.
+D5. Enrichment arrivals (59.6/pass) exceed throughput (34.0/pass) -- the backlog
+    grows and the 2h STALE sweep disposes of most of the feed.
+
+ALERTING
+A1. No radar alert category, producer or hook exists.
+A2. A radar escalation writes token_watches only -- invisible to the registry
+    sweep, and carries no chat_id, so there is no recipient.
+A3. Five producer categories are declared WIRED with no caller.
+A4. 19 signals/day are routed and 0 delivered -- no route configured.
+A5. evaluate_candidates is itself a newest-200 read and becomes a
+    filter-after-LIMIT bug the moment the universe widens.
+
+--------------------------------------------------------------------------------
+11. WHAT IS UNVERIFIED (needs a read of Railway's volume)
+--------------------------------------------------------------------------------
+U1. Whether each of the ten addresses is in `deployments` at all, and if so its
+    stored fdv_usd, liq_usd, detected_at, excluded and status.
+U2. What the saved `__everything__` preset's 11 conditions currently are -- in
+    particular max_age_sec.
+U3. Which chains are switched off in radar_chains.
+
+THE ONE QUERY THAT SETTLES U1:
+    SELECT chain, token, symbol, detected_at, fdv_usd, liq_usd, excluded, status
+    FROM deployments
+    WHERE token IN ( ...the ten addresses... );
+
+Four outcomes are possible per token and each needs a DIFFERENT fix:
+    absent                      -> an ingestion hole (D1/D2), not a floor problem
+    present, hard-excluded      -> ESTABLISHED_TOKEN / NOT_TRADEABLE /
+                                   NO_DEPLOYER / INFRASTRUCTURE / CEX
+    present, excluded=STALE     -> R9
+    present, under frozen floor -> R6/R7
+NOTHING SHOULD BE SHIPPED BEFORE THAT QUERY IS RUN.
+
+--------------------------------------------------------------------------------
+12. THE FIX DESIGN PASS, AND WHY NOTHING BIG WAS SHIPPED
+--------------------------------------------------------------------------------
+Four defect areas were designed and then adversarially checked against the code.
+THE CHECK BROKE 28 OPTIONS, INCLUDING ITS OWN TOP RECOMMENDATION. Highlights,
+because they constrain any future attempt:
+
+ * The recommended re-price gate STARVES: 172,800 reads/day / 4 eligibility
+   windows per row = 43,200 rows, which re-sort first forever. The other ~1.64M
+   rows in the window are NEVER re-priced.
+ * COALESCE(fdv_latest, fdv_usd) MIXES MARKET CAP WITH FDV. gecko_caps takes
+   market_cap_usd or fdv_usd (audit/market.py:637) while fdv_usd is the pool's
+   FDV. radar.py:1844-1856 records what that cost last time: the control was
+   renamed "FDV at detection" after "a $4.76M detection FDV cleared a ceiling".
+ * GREATEST(birth, latest) PINS DEAD ROWS: a token that touched $1M once can
+   never leave the universe again.
+ * THREE PROPOSALS BREAK SHIPPED TESTS: RECENT_ORDERS must name a real column
+   (tests.py:50815); sweep_free_rejections is asserted to stamp excluded='STALE'
+   (tests.py:15293); evaluate_universe has an unguarded next() (tests.py:11462).
+ * ADDING AMM ENTRIES TO THE LAUNCHPAD REGISTRY breaks tests.py:16887
+   (len(ALL)==7) and tests.py:20489 (the approved LAUNCHPADS list), and
+   corrupts what the registry means.
+ * FIXING THE ETHEREUM MINT SCAN FIRST MAKES THE COMPLAINT WORSE: it adds ~13
+   unpriced Ethereum rows/min that pass the SQL floor and consume the 200-row
+   budget.
+ * THE GECKOTERMINAL LIMIT IS A RATE, NOT A COUNT: deploy_feed.py:114-118
+   records a 429 on Solana's third page on every live run before PAGE_PAUSE=0.2s
+   was added. Any option adding bursts must respect that.
+ * "ADD COLUMN costs 40MB" is wrong -- with no DEFAULT it is metadata-only on
+   SQLite and Postgres 11+. But 172,800 full-row rewrites/day on the widest
+   table the feed writes is a real cost that was understated.
+
+--------------------------------------------------------------------------------
+13. RECOMMENDED ORDER OF WORK
+--------------------------------------------------------------------------------
+ 1. FREE, NOW: check max_age_sec in the Filters panel (Token age). If it is
+    still 48h it alone rejects nine of the ten, and no code change can help
+    until it moves.
+ 2. FREE, NOW: configure one route in /admin/notifications. 19 signals a day are
+    already being produced and dying there. This has nothing to do with the
+    radar and is the fastest path to alerts arriving at all.
+ 3. RUN THE QUERY in section 11. Everything after this is guesswork without it.
+ 4. THEN, as separately testable commits, in this order:
+    a. Keyset cursor over the 30-day window -- converts the universe from the
+       newest ~5 hours into a real 30-day sweep, using the same free indexed
+       read of our own table. COSTS NOTHING. Every other fix depends on it.
+    b. Soften STALE for the SCREEN only (ESTABLISHED_TOKEN and NOT_TRADEABLE
+       stay hard).
+    c. Refresh LIQUIDITY as well as FDV, into NEW columns, so the birth value
+       that learning/ and every "found at $X" claim depend on survives.
+    d. The venue resolver -- extracted from attribute() so there is ONE
+       implementation, not copied beside it.
+    e. Show the real total beside "Judged N".
+ 5. SEPARATELY, AND IT IS A PRODUCT DECISION, NOT A BUG FIX: decide whether a
+    radar MATCH or only an ESCALATION should alert, to which room, and whether a
+    radar token gets a real registry watch so the bot actually listens to its
+    trades. None of the fixes above cause a single alert to be sent.
+
+--------------------------------------------------------------------------------
+14. THE SENTENCE TO KEEP IN MIND
+--------------------------------------------------------------------------------
+Entering the radar and getting a signal are two different stages. Every fix in
+section 13 step 4 gets these tokens INTO the list. Not one of them causes a
+message to be sent.
+================================================================================

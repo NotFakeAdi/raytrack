@@ -806,6 +806,81 @@ def candidates(state: str = SEEN, limit: int = 100,
                         (*args, limit)) or []
 
 
+@safe(dict)
+def funnel_counts() -> dict:
+    """The funnel in four numbers. ONE place, counting TOKENS not rows.
+
+    `len(candidates(state, limit=500))` is what the /dexradar card
+    counted with, which is a CAP wearing a total's clothes: at five
+    hundred candidates it would have printed 500 forever, and the
+    escalated line was capped at fifty.
+
+    AND A TOKEN CAN HOLD MORE THAN ONE CANDIDATE ROW. `add_manual`
+    writes `preset_id` 0 while a sweep writes the filter's own id, and
+    `escalate` marks every row for the pair -- so a contract the radar
+    found AND somebody typed in is two rows, and counting rows reports
+    it twice. Grouped by the pair, so the parts add up to the total.
+
+    SWEEP WINS THE TIE, because it is the stronger claim about the
+    radar: if the radar also found it, the radar found it.
+    """
+    out = {"considering": 0, "promoted": 0, "found": 0, "by_hand": 0}
+    for r in engine.query(
+            "SELECT state, SUM(swept) AS found, COUNT(*) AS n FROM ("
+            " SELECT state, chain, token,"
+            " MAX(CASE WHEN source=? THEN 1 ELSE 0 END) AS swept"
+            " FROM radar_candidates WHERE state IN (?,?,?)"
+            " GROUP BY state, chain, token) x GROUP BY state",
+            (SWEEP, SEEN, OBSERVING, ESCALATED)) or []:
+        n = int(r["n"] or 0)
+        if r["state"] == ESCALATED:
+            out["promoted"] = n
+            out["found"] = int(r["found"] or 0)
+            out["by_hand"] = n - out["found"]
+        else:
+            out["considering"] += n
+    return out
+
+
+@safe(list)
+def recent_escalated(limit: int = 5,
+                     sources: tuple | None = None) -> list[dict]:
+    """The last candidates to earn a watch, newest PROMOTED first.
+
+    Three things the /dexradar card could not do while it read
+    `candidates(ESCALATED)` directly.
+
+    It ordered by `seen_at`, so "Latest" meant most recently DISCOVERED
+    rather than most recently promoted: a candidate that sat in the
+    funnel for two days before earning a watch sorted below one seen an
+    hour ago that has not earned anything.
+
+    It could not tell a discovery from a contract somebody typed in, so
+    four hand-typed addresses filled the five slots and the one token
+    the radar actually found was last. `source` exists on this table
+    precisely so those two claims stay apart -- the column comment says
+    so -- and `sources` is how a caller asks for one of them.
+
+    And it printed `GAwhcp...9S9H` at somebody when the symbol was in
+    `tokens` all along: `add_manual` writes no symbol, because nobody
+    types one, so the JOIN `_hand_picked` already does is the only way
+    the name reaches the card.
+    """
+    where = ["c.state = ?"]
+    args: list = [ESCALATED]
+    if sources:
+        where.append("c.source IN (%s)" % ",".join("?" for _ in sources))
+        args += list(sources)
+    return engine.query(
+        "SELECT c.chain, c.token, c.source, c.escalate_why, c.escalated_at, "
+        "c.seen_at, COALESCE(c.symbol, t.symbol) AS symbol "
+        "FROM radar_candidates c "
+        "LEFT JOIN tokens t ON t.chain=c.chain AND t.address=c.token "
+        "WHERE " + " AND ".join(where) +
+        " ORDER BY COALESCE(c.escalated_at, c.seen_at) DESC LIMIT ?",
+        (*args, int(limit))) or []
+
+
 @safe(None)
 def escalate(chain: str, token: str, why: str) -> int | None:
     """Turn a candidate into a real Token Watch, with the reason recorded.
@@ -818,11 +893,26 @@ def escalate(chain: str, token: str, why: str) -> int | None:
     """
     ch = (chain or "").strip().lower()
     tok = norm_address(chain, token)
+    # THE SWEEP'S ROW FIRST, where the token has both. `escalate` reads
+    # one row to carry its market reading onto the watch, and `LIMIT 1`
+    # with no order took whichever the engine handed back -- which for a
+    # contract typed in and then found by a sweep was usually the typed
+    # one, carrying no mc, no liquidity and no symbol.
     row = engine.one(
-        "SELECT * FROM radar_candidates WHERE chain=? AND token=? LIMIT 1",
-        (ch, tok))
+        "SELECT * FROM radar_candidates WHERE chain=? AND token=? "
+        "ORDER BY CASE WHEN source=? THEN 0 ELSE 1 END LIMIT 1",
+        (ch, tok, SWEEP))
+    # WHO FOUND IT, RECORDED AS WHO FOUND IT. Every escalation stamped
+    # RADAR_DISCOVERY, so a contract the owner typed into the radar box
+    # became a watch the engine claimed to have discovered -- the same
+    # borrowed credit the /dexradar card was printing, one table down.
+    # The first reason wins in `open_watch`, so this only ever names the
+    # watch this call actually opens.
     wid = U.open_watch(
-        ch, tok, reason=U.RADAR_DISCOVERY, symbol=(row or {}).get("symbol"),
+        ch, tok,
+        reason=(U.MANUAL_WATCH if (row or {}).get("source") in
+                (MANUAL, WATCHLIST) else U.RADAR_DISCOVERY),
+        symbol=(row or {}).get("symbol"),
         mc=(row or {}).get("mc"), liquidity=(row or {}).get("liquidity"),
         holders=(row or {}).get("holders"), dex=(row or {}).get("dex"),
         token_age_sec=(row or {}).get("age_sec"))

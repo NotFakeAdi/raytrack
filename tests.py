@@ -12609,11 +12609,13 @@ def test_dexradar_answers_in_the_home_room_and_nowhere_else():
     card = render.dexradar({
         "chains": [{"chain": "solana", "enabled": True},
                    {"chain": "bnb", "enabled": False}],
-        "presets": [{"enabled": 1}, {"enabled": 0}],
-        "seen": 12, "escalated": 2, "last_seen": 200,
+        "filter_on": True, "conditions": 4, "saved": 2,
+        "seen": 12, "found": 1, "by_hand": 17, "last_seen": 200,
         "recent": [{"symbol": "PILL",
-                    "escalate_why": "2 tracked wallets bought it"}]})
-    check("it says what is on", "1 of 2 filters on" in card, True)
+                    "escalate_why": "2 tracked wallets bought it"}],
+        "recent_hand": [{"token": "GAwhcp" + "x" * 32,
+                         "escalate_why": "chosen by hand"}]})
+    check("it says how many conditions are set", "4 conditions" in card, True)
     check("and which chain is off", "off: bnb" in card, True)
     check("it reports the funnel", "Promoted to a watch" in card, True)
     check("and why something was promoted",
@@ -12622,23 +12624,193 @@ def test_dexradar_answers_in_the_home_room_and_nowhere_else():
     check("the sweep count is said as what was read",
           "the last sweep read 200 launches" in card, True)
 
+    # WHAT THE RADAR FOUND IS NOT WHAT SOMEBODY TYPED IN. One "promoted"
+    # number counted both, so one discovery and seventeen hand-typed
+    # contracts reported eighteen finds.
+    check("the total is still the total", "— 18" in card, True)
+    check("but it says how many the radar itself found",
+          "1 the radar found" in card, True)
+    check("and how many were added by hand", "17 added by hand" in card, True)
+    check("hand-picked rows get their own heading",
+          "Added by hand" in card, True)
+    check("and do not repeat that heading as each row's reason",
+          "chosen by hand" in card, False)
+    check("a row with no symbol shows the address, not nothing",
+          "GAwhcp" in card, True)
+
     # An empty funnel must not read as a broken one.
     empty = render.dexradar({"chains": [{"chain": "solana", "enabled": True}],
-                             "presets": [{"enabled": 1}], "seen": 0,
-                             "escalated": 0})
+                             "filter_on": True, "conditions": 3, "seen": 0,
+                             "found": 0, "by_hand": 0})
     check("nothing found is explained, not left blank",
-          "Nothing has earned a watch yet" in empty, True)
+          "has not found one yet" in empty, True)
     check("and it never claims a result it does not have",
-          "Latest" in empty, False)
+          "Latest finds" in empty, False)
 
     barren = render.dexradar({
-        "chains": [], "presets": [{"enabled": 1}], "seen": 0, "escalated": 0,
+        "chains": [], "filter_on": True, "conditions": 2, "seen": 0,
+        "found": 0, "by_hand": 0,
         "unfireable": [{"preset": "Holder gated", "why": "no holders"}]})
     check("an unfireable filter is called out",
           "cannot match" in barren and "Holder gated" in barren, True)
+    # A chain being off is filtered at the universe, so conditions set
+    # with no chain on reads an empty table however good they are.
+    check("and no chain being on is said before anything else",
+          "no chain is switched on" in barren, True)
 
     check("the refusal explains itself",
           "runs in the home room" in render.dexradar_elsewhere(), True)
+
+
+def test_the_radar_card_said_nothing_was_on_while_it_was_sweeping():
+    """Reported with a screenshot of /dexradar: "this needs a lot of
+    fixing". Five separate wrong claims in one card.
+
+    IT CONTRADICTED ITSELF IN NINE LINES. "No filter is switched on, so
+    nothing is being looked for", and then "Filters that cannot match:
+    max dev holds, min dev holds" -- which can only print from bounds
+    that ARE set. The on/off sentence was read from `presets()`, which
+    deliberately EXCLUDES the one filter `run_once` sweeps; the warning
+    was read from `active_filter()`, which is that filter. Two answers to
+    one question, in one card. `run_once`'s docstring already records the
+    same split costing two releases on the dashboard.
+
+    IT CLAIMED THE OWNER'S WORK AS ITS OWN. "Promoted to a watch -- 18",
+    with four of the five "Latest" rows reading "chosen by hand".
+    `radar_candidates.source` exists so a discovery and a typed-in
+    contract stay apart -- the column comment and `candidates()`'s
+    docstring both say so -- and the card summed them.
+
+    IT PRINTED A PAGE SIZE AS A TOTAL: `len(candidates(..., limit=500))`.
+
+    IT NEVER PRINTED THE SWEEP SIZE, because `last_run_seen` is stamped
+    on the row `sweep()` ran, and the card took the max over the saved
+    copies, which is always 0.
+
+    AND IT SAID ONE THING TWICE: `min_dev_pct` and `max_dev_pct` are two
+    bounds on one column, so two of the three warning lines were the same
+    sentence about the same missing field.
+    """
+    _fresh_store()
+    from services import radar as R
+    from data import repo
+    import commands as C
+
+    # The state in the screenshot: conditions set on the one filter the
+    # sweep runs, and no saved preset enabled.
+    R.put_preset(R.UNIVERSAL_NAME, min_liquidity=25_000,
+                 min_dev_pct=1, max_dev_pct=20)
+    live = R.active_filter()
+    check("the sweep's filter is the universal row", bool(live), True)
+    check("which presets() keeps hidden",
+          [p["name"] for p in R.presets(enabled_only=False)], [])
+    check("so the old reading found nothing switched on",
+          any(p.get("enabled") for p in R.presets(enabled_only=False)), False)
+    check("while the sweep had conditions to run",
+          len(R.filter_bounds(live)) >= 3, True)
+
+    # One the radar found, three somebody typed in -- the shape that made
+    # the card report eighteen finds.
+    t = int(time.time())
+    R.sweep(live, [{"chain": "solana", "token": "Rad" + "a" * 32,
+                    "symbol": "MICRO", "liquidity": 90_000, "mc": 400_000,
+                    "age_sec": 3600, "dev_pct": 5}], now=t)
+    R.escalate("solana", "Rad" + "a" * 32, "liquidity grew 2.3x")
+    for i, tok in enumerate(("GAwhcp" + "b" * 32, "FkDqBb" + "c" * 32,
+                             "DvdmEn" + "d" * 29 + "pump")):
+        R.add_manual("solana", tok, "added by hand")
+        R.escalate("solana", tok, "chosen by hand")
+    # The symbol the card printed an address for was in `tokens` already.
+    repo.upsert_token("solana", "GAwhcp" + "b" * 32, symbol="DOGE2")
+
+    # A launch feed the conditions CAN read, so "Considering — 0" has an
+    # answer other than silence.
+    from data import engine as _e
+    for i in range(4):
+        _e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", "Thin%d" % i + "z" * 35, "THIN%d" % i, t - 600,
+             t - 600, "pump", 300_000.0, 900.0, 1), write=True)
+
+    check("a count is a count, not a page",
+          R.funnel_counts()["promoted"], 4)
+    check("and it says who found them",
+          R.funnel_counts()["found"], 1)
+    check("the rest being the ones typed in",
+          R.funnel_counts()["by_hand"], 3)
+    check("the radar's own finds come back alone",
+          [r["symbol"] for r in R.recent_escalated(5, sources=(R.SWEEP,))],
+          ["MICRO"])
+    check("and a hand-picked row carries the symbol from `tokens`",
+          "DOGE2" in [r["symbol"] for r in
+                      R.recent_escalated(5, sources=(R.MANUAL,))], True)
+
+    R.set_chain("solana", True)
+    card = C._dexradar_card()
+    check("the card no longer says nothing is on",
+          "No condition is set" in card, False)
+    check("it counts the conditions the sweep will run",
+          "3 conditions" in card, True)
+    check("it does not claim four finds", "4 the radar found" in card, False)
+    check("it says how many it found", "1 the radar found" in card, True)
+    check("and how many were typed in", "3 added by hand" in card, True)
+    check("the find is listed under its own heading",
+          "Latest finds" in card and "MICRO" in card, True)
+    # ONE LINE PER MISSING FIELD, not one per bound on it.
+    check("the dead condition is named once",
+          card.count("no launch in the feed carries dev_pct"), 1)
+    check("naming both sides of it", "(min and max)" in card, True)
+    # A ZERO WITH A REASON. "Considering — 0" over a sweep reading the
+    # feed reads as a dead radar; it is one bound doing the rejecting.
+    check("the zero says what rejected everything",
+          "fail on: thin liquidity" in card, True)
+    check("counted against what was actually read",
+          "of the 7 newest, 4 fail on" in card, True)
+    # And said as a plural only when it is one.
+    check("one launch is not 1 launches",
+          "the last sweep read 1 launch" in card and "1 launches" not in card,
+          True)
+
+    # A TOKEN IS ONE TOKEN. `add_manual` writes preset_id 0 and the
+    # sweep writes the filter's own, and `escalate` marks every row for
+    # the pair -- so a contract typed in and THEN found by the sweep is
+    # two rows, and counting rows stopped the parts adding up.
+    both = "Both" + "e" * 34
+    R.add_manual("solana", both, "typed in")
+    R.sweep(live, [{"chain": "solana", "token": both, "symbol": "BOTH",
+                    "liquidity": 90_000, "mc": 400_000, "age_sec": 3600,
+                    "dev_pct": 5}], now=t)
+    from data import engine as _eng
+    check("the same token really does hold two candidate rows",
+          _eng.scalar("SELECT COUNT(*) AS n FROM radar_candidates "
+                      "WHERE token=?", (both,), default=0), 2)
+    R.escalate("solana", both, "a tracked wallet bought it")
+    f = R.funnel_counts()
+    check("but a token found twice is still one token", f["promoted"], 5)
+    check("and the parts add up", f["found"] + f["by_hand"], f["promoted"])
+    check("with the radar keeping the stronger claim", f["found"], 2)
+
+    # THE SAME BORROWED CREDIT, ONE TABLE DOWN. `escalate` stamped
+    # RADAR_DISCOVERY on every watch it opened, so a contract typed into
+    # the radar box became a watch the engine claimed to have found --
+    # and /watchlist, which lists the engine's own watches by reason,
+    # showed it as one.
+    from data import universe as U
+    typed = U.get_watch("solana", "GAwhcp" + "b" * 32) or {}
+    check("a contract added by hand is recorded as added by hand",
+          typed.get("reason"), U.MANUAL_WATCH)
+    swept = U.get_watch("solana", "Rad" + "a" * 32) or {}
+    check("and one the sweep found is still a radar discovery",
+          swept.get("reason"), U.RADAR_DISCOVERY)
+    check("/watchlist still lists what was added by hand",
+          "_U.MANUAL_WATCH" in open("commands.py", encoding="utf-8").read(),
+          True)
+    # A watch takes its market reading from the row that HAS one.
+    both_w = U.get_watch("solana", both) or {}
+    check("and the reading comes off the sweep's row, not the typed one",
+          (both_w.get("first_mc") or 0) > 0, True)
 
 
 def test_discovery_history_is_a_dataset_not_a_widget():
@@ -52100,12 +52272,12 @@ def test_a_card_does_not_print_a_number_it_could_not_read():
           'state["unfireable"]' in cmd, True)
     from audit import render as R
     rendered = R.dexradar({
-        "chains": [], "presets": [], "seen": 0, "escalated": 0, "recent": [],
-        "last_seen": 0,
+        "chains": [], "filter_on": True, "conditions": 1, "seen": 0,
+        "found": 0, "by_hand": 0, "recent": [], "last_seen": 0,
         "unfireable": [{"preset": "min holders", "why": "no launch carries it"}],
     })
     check("and the renderer prints it",
-          "Filters that cannot match" in rendered, True)
+          "Conditions that cannot match" in rendered, True)
     check("naming the condition", "min holders" in rendered, True)
 
 def test_the_provider_numbers_describe_what_was_actually_asked():

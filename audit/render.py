@@ -3597,59 +3597,119 @@ def dexradar(state: dict) -> str:
     the dashboard is for; the question this answers in a phone is "is the
     thing running, and is it finding anything", and those are two numbers
     and a reason, not a table.
+
+    WHAT THE RADAR FOUND AND WHAT SOMEBODY TYPED IN ARE TWO CLAIMS. One
+    "promoted" number counted both, so a radar holding one discovery and
+    seventeen hand-typed contracts reported eighteen, and four of the
+    five "Latest" rows said "chosen by hand" -- the card answering its
+    own question with the owner's work.
+
+    "ON" IS A CONDITION BEING SET, which is what the sweep tests. Asked
+    of the saved presets instead, this printed "No filter is switched
+    on" above the list of conditions that could not match.
     """
     on = [c for c in (state.get("chains") or []) if c.get("enabled")]
     off = [c for c in (state.get("chains") or []) if not c.get("enabled")]
-    presets = state.get("presets") or []
-    live = [p for p in presets if p.get("enabled")]
+    conditions = int(state.get("conditions") or 0)
+    filter_on = bool(state.get("filter_on"))
+    saved = int(state.get("saved") or 0)
     L = ["\U0001f4e1 <b>DEX Radar</b>"]
-    if not live:
-        L += ["", "<i>No filter is switched on, so nothing is being "
+    if not filter_on:
+        L += ["", "<i>No condition is set, so nothing is being "
                   "looked for.</i>"]
+    elif not on:
+        # A chain being off is filtered at the universe, not inside
+        # `passes`, so with none on the sweep reads an empty table
+        # however many conditions are set. "7 conditions" alone would be
+        # true and would hide the switch that is actually stopping it.
+        L += ["", f"{conditions} condition{'' if conditions == 1 else 's'} "
+                  f"set, but <b>no chain is switched on</b> — nothing is "
+                  f"being read."]
     else:
-        L += ["", f"{len(live)} of {len(presets)} filters on · "
-                  f"{len(on)} chain{'' if len(on) == 1 else 's'}"]
+        L += ["", f"{conditions} condition{'' if conditions == 1 else 's'} · "
+                  f"{len(on)} chain{'' if len(on) == 1 else 's'}"
+                  + (f" · {saved} saved" if saved else "")]
         if off:
             L.append("<i>off: " + esc(", ".join(c["chain"] for c in off))
                      + "</i>")
     L.append(RULE)
 
     seen = int(state.get("seen") or 0)
-    watching = int(state.get("escalated") or 0)
+    found = int(state.get("found") or 0)
+    by_hand = int(state.get("by_hand") or 0)
     L.append(f"\U0001f50e <b>Considering</b> — {seen:,}")
-    L.append(f"\U0001f440 <b>Promoted to a watch</b> — {watching:,}")
+    L.append(f"\U0001f440 <b>Promoted to a watch</b> — {found + by_hand:,}")
+    if by_hand:
+        L.append(f"<i>{found:,} the radar found · {by_hand:,} added "
+                 f"by hand</i>")
     # A FLOOR, NOT A TOTAL, and said as one: this counts what the last
     # sweep looked at, not every token on the chain.
     looked = state.get("last_seen")
     if looked:
-        L.append(f"<i>the last sweep read {int(looked):,} launches</i>")
+        L.append(f"<i>the last sweep read {int(looked):,} "
+                 f"launch{'' if int(looked) == 1 else 'es'}</i>")
+        top = state.get("top_reject") or {}
+        if not seen and top.get("n"):
+            # WHAT A ZERO MEANS. "Considering — 0" over a sweep that read
+            # two hundred launches reads as a dead radar, and it is
+            # usually one bound doing all the rejecting. Said as a count
+            # of what was read, never as a count of the chain.
+            L.append(f"<i>of the {int(top.get('of') or 0):,} newest, "
+                     f"{int(top['n']):,} fail on: "
+                     f"{esc(str(top.get('why') or ''))}</i>")
+    elif filter_on:
+        # A sweep that has never stamped a pass and a sweep that read
+        # nothing are different, and only one of them is a bug.
+        L.append("<i>no sweep has recorded a pass yet</i>")
 
     recent = state.get("recent") or []
+    hand = state.get("recent_hand") or []
     if recent:
-        L += ["", "<b>Latest</b>"]
-        for r in recent[:5]:
-            sym = esc(r.get("symbol") or _short_addr(r.get("token")))
-            why = esc((r.get("escalate_why") or "")[:48])
-            L.append(f"• {sym} — <i>{why}</i>" if why
-                     else f"• {sym}")
-    elif live:
+        L += ["", "<b>Latest finds</b>"]
+        L += [_radar_row(r) for r in recent[:5]]
+    elif filter_on:
         # NOT "no results". An empty funnel and a broken one look the same
         # from here, and the difference is the whole point of saying which.
-        L += ["", "<i>Nothing has earned a watch yet. A candidate is "
+        L += ["", "<i>The radar has not found one yet. A candidate is "
                   "promoted when a tracked wallet buys it or its market "
                   "moves.</i>"]
+    if hand:
+        L += ["", "<b>Added by hand</b>"]
+        L += [_radar_row(r, plain="chosen by hand") for r in hand[:3]]
 
     unfireable = state.get("unfireable") or []
     if unfireable:
-        L += ["", "⚠️ <b>Filters that cannot match</b>"]
+        L += ["", "⚠️ <b>Conditions that cannot match</b>"]
         for u in unfireable[:3]:
             L.append(f"• {esc(u.get('preset'))} — "
                      f"<i>{esc(u.get('why'))}</i>")
+        if len(unfireable) > 3:
+            # NOT SILENTLY CUT. Three of nine dead conditions printed as
+            # three under-reports the one thing this block exists for.
+            L.append(f"<i>…and {len(unfireable) - 3} more</i>")
 
-    L += ["", "<i>Filters and chains are edited on the dashboard — "
+    L += ["", "<i>Conditions and chains are edited on the dashboard — "
               "Radar → Controls. /watchlist shows what is being "
               "watched.</i>"]
     return fit(L)
+
+
+def _radar_row(r: dict, plain: str | None = None) -> str:
+    """One promoted candidate. The symbol if we have one, the address if not.
+
+    `COALESCE(c.symbol, t.symbol)` upstream is why this usually has a
+    name now: three of five rows were truncated contract addresses
+    because `add_manual` writes no symbol -- nobody types one -- while
+    the `tokens` table held it the whole time.
+
+    `plain` is the reason this row's heading already states, dropped so
+    "Added by hand" is not followed by four rows saying "chosen by hand".
+    """
+    sym = esc(r.get("symbol") or _short_addr(r.get("token")))
+    why = (r.get("escalate_why") or "").strip()
+    if plain and why.lower() == plain.lower():
+        why = ""
+    return f"• {sym} — <i>{esc(why[:48])}</i>" if why else f"• {sym}"
 
 
 def dexradar_elsewhere() -> str:

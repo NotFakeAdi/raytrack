@@ -16,6 +16,46 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.327",
+        "headline": "/dexradar contradicted itself, and claimed your work as its own",
+        "fixed": [
+            "<b>“No filter is switched on” sat directly above the "
+            "conditions that could not match.</b> The card asked the "
+            "SAVED filters whether anything was on, while the sweep runs "
+            "the one filter the Controls edit — so a radar that was "
+            "running said it was looking for nothing. It now counts the "
+            "conditions the sweep will actually test.",
+            "<b>“Promoted to a watch — 18” was one find and seventeen "
+            "contracts you typed in.</b> Those are two different claims "
+            "and the card now keeps them apart: what the radar found, "
+            "and what was added by hand, each under its own heading.",
+            "<b>Three rows showed a cut-up contract address</b> where "
+            "the token’s symbol was already on file — a hand-added "
+            "contract carries no symbol, so the name is now looked up.",
+            "<b>“Latest” meant most recently SEEN, not most recently "
+            "promoted</b>, so a token that earned its watch today could "
+            "sort below one that has earned nothing.",
+            "<b>“max dev holds” and “min dev holds” are one missing "
+            "column</b>, said once now instead of twice, and the warning "
+            "says how many more were cut rather than stopping at three.",
+            "<b>The card can say how big the last sweep was</b> — it was "
+            "reading that off the saved copies, where it is always "
+            "zero — and says plainly when conditions are set but no "
+            "chain is switched on, which is the switch that stops "
+            "everything.",
+            "<b>The two funnel numbers are counts again</b>, not the "
+            "length of the first page of results — and a contract the "
+            "radar found AND you typed in is counted once, so the parts "
+            "add up to the total.",
+            "<b>A contract you put on the radar by hand was recorded as "
+            "something the engine discovered.</b> The watch it opens now "
+            "says who actually put it there, and /watchlist still shows "
+            "it. It also takes its market reading from the sweep's "
+            "record of the token rather than whichever row came back "
+            "first, which often carried no market cap at all.",
+        ],
+    },
+    {
         "version": "2026.09.25.326",
         "headline": "The radar was judging a launchpad chip against the wrong field",
         "fixed": [

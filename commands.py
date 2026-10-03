@@ -1047,6 +1047,23 @@ def _dexradar_elsewhere() -> str:
     return audit_render.dexradar_elsewhere()
 
 
+def _bound_group_label(names: list[str]) -> str:
+    """One name for several bounds on the same column.
+
+    `bound_labels()` names a two-sided bound "min dev holds" and "max dev
+    holds", which is right in a list of switches and wrong in a sentence
+    about the column neither of them can read. Both stems are the same
+    word, so they collapse to it.
+    """
+    stems = set()
+    for n in names:
+        head, _, rest = (n or "").partition(" ")
+        stems.add(rest if head in ("min", "max") and rest else n)
+    if len(stems) == 1 and len(names) > 1:
+        return f"{stems.pop()} (min and max)"
+    return " and ".join(names)
+
+
 def _dexradar_card() -> str:
     """Gather the radar's state and hand it to the renderer.
 
@@ -1058,21 +1075,54 @@ def _dexradar_card() -> str:
     Stored reads only. A Telegram command that reached a provider would
     turn typing /dexradar into a bill, and the radar's whole design is
     that its first stage costs nothing.
+
+    IT READS WHAT THE SWEEP READS, and for one release it did not. "Is
+    anything on" was answered from `presets()`, which deliberately
+    EXCLUDES the one filter `run_once` actually sweeps, so a configured
+    and running radar printed "No filter is switched on, so nothing is
+    being looked for" directly above two conditions it said could not
+    match -- one card contradicting itself. `run_once`'s docstring
+    records the identical split costing two releases on the dashboard;
+    this was the third screen still on the wrong side of it.
     """
     try:
         from services import radar as R
-        presets = R.presets(enabled_only=False)
+        live = R.active_filter()
+        bounds = R.filter_bounds(live) if live else {}
+        funnel = R.funnel_counts()
         state = {
             "chains": R.chains(),
-            "presets": presets,
-            "seen": len(R.candidates(R.SEEN, limit=500))
-                    + len(R.candidates(R.OBSERVING, limit=500)),
-            "last_seen": max((int(p.get("last_run_seen") or 0)
-                              for p in presets), default=0),
+            # The sweep runs `[live] if live and filter_bounds(live)`.
+            # That, and nothing about the saved copies, is what "on"
+            # means -- so the card and the sweep cannot disagree again.
+            "filter_on": bool(bounds),
+            "conditions": len(bounds),
+            "saved": len(R.presets(enabled_only=False)),
+            # COUNTS, not page lengths, and SPLIT BY WHO FOUND IT. These
+            # were `len(candidates(..., limit=500))` and `len(..., 50)`,
+            # which print a cap as a total the moment the funnel fills --
+            # and one number counted a contract the owner typed in as a
+            # radar discovery, so a radar that had found exactly one
+            # token reported eighteen. `candidates()` says it in its own
+            # docstring: counting the second as the first flatters the
+            # radar with work it did not do.
+            "seen": funnel.get("considering") or 0,
+            "found": funnel.get("found") or 0,
+            "by_hand": funnel.get("by_hand") or 0,
+            # Off the row the sweep stamps. Read off `presets()` it was
+            # always 0, so the one line saying how big the universe was
+            # could never print.
+            "last_seen": int((live or {}).get("last_run_seen") or 0),
+            "last_run_ts": int((live or {}).get("last_run_ts") or 0),
+            # TWO LISTS, because they are two claims. One list ordered by
+            # time put four hand-typed addresses in the five slots and
+            # the radar's only find at the bottom, which reads as a radar
+            # that found four tokens by hand.
+            "recent": R.recent_escalated(5, sources=(R.SWEEP,)),
+            "recent_hand": R.recent_escalated(3,
+                                              sources=(R.MANUAL,
+                                                       R.WATCHLIST)),
         }
-        esc_rows = R.candidates(R.ESCALATED, limit=50)
-        state["escalated"] = len(esc_rows)
-        state["recent"] = esc_rows[:5]
         # THE WARNING THE CARD HAS ALWAYS BEEN ABLE TO PRINT, and never
         # has. `audit_render.dexradar` renders "Filters that cannot match"
         # from `state["unfireable"]`, and this caller -- the only one --
@@ -1085,16 +1135,38 @@ def _dexradar_card() -> str:
         # Stored rows only -- `from_deployments` reads the launch feed, not
         # a provider -- so /dexradar still costs nothing.
         try:
-            live = R.active_filter()
-            bounds = R.filter_bounds(live) if live else {}
             if bounds:
                 rows = R.from_deployments(limit=200)
                 dead = R.unanswerable_bounds(bounds, rows)
                 labels = R.bound_labels()
+                # ONE LINE PER MISSING FIELD. `min_dev_pct` and
+                # `max_dev_pct` are two bounds on one column, so the card
+                # spent two of its three lines saying the same sentence
+                # about the same column twice. What is missing is the
+                # field, so the field is what is grouped on.
+                by_field: dict = {}
+                for k, field in sorted(dead.items()):
+                    by_field.setdefault(field, []).append(labels.get(k, k))
                 state["unfireable"] = [
-                    {"preset": labels.get(k, k),
+                    {"preset": _bound_group_label(names),
                      "why": f"no launch in the feed carries {field}"}
-                    for k, field in sorted(dead.items())]
+                    for field, names in by_field.items()]
+                # WHY NOTHING IS BEING CONSIDERED, which is the question
+                # a zero raises and the card could not answer: "Considering
+                # -- 0" over a sweep reading two hundred launches reads as
+                # a dead radar when it is usually one bound doing all the
+                # rejecting. `passes` is pure arithmetic over rows already
+                # in hand -- the same rows, the same function the sweep
+                # uses -- so the answer costs nothing beyond this loop.
+                tally: dict = {}
+                for row in rows:
+                    ok, reason = R.passes(live, row)
+                    if not ok:
+                        tally[reason] = tally.get(reason, 0) + 1
+                if tally:
+                    top, n = max(tally.items(), key=lambda kv: kv[1])
+                    state["top_reject"] = {"why": top, "n": n,
+                                           "of": len(rows)}
         except Exception:                                    # noqa: BLE001
             # A card that could not work this out says nothing, rather
             # than claiming every filter is fine.
@@ -1262,8 +1334,15 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                     {"symbol": w.get("symbol"), "token": w.get("token"),
                      "why": (w.get("last_note") or w.get("reason") or "")}
                     for w in (_U.watches(status="open", limit=40) or [])
+                    # MANUAL_WATCH BELONGS HERE TOO, now that a contract
+                    # put on the radar by hand is recorded as one rather
+                    # than as a radar discovery. Without it the fix would
+                    # have quietly emptied this list of everything the
+                    # owner added. The renderer already skips a token the
+                    # chat's own list above is showing.
                     if w.get("reason") in (_U.RADAR_DISCOVERY,
-                                           _U.TRACKED_WALLET_BUY)]
+                                           _U.TRACKED_WALLET_BUY,
+                                           _U.MANUAL_WATCH)]
             except Exception as e:                           # noqa: BLE001
                 # A card that cannot read the engine says nothing about it.
                 # "Nothing found" would be a claim made from our own failure.

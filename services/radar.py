@@ -598,6 +598,79 @@ def bound_labels() -> dict:
     return out
 
 
+#: The conditions that are NOT numeric bounds, and the field each one
+#: needs before it can be judged. `dex` was added here after a Launchpad
+#: chip rejected every row with nothing able to say "set aside"; these
+#: are its siblings, each of which can mute the radar the same way --
+#: `passes` rejects an unknown `dev_sold` and an unread `socials_at` on
+#: purpose, because unknown is not a pass.
+#:
+#: `hide_risky` is NOT one of them. An unvalidated token is not hidden,
+#: so that condition cannot reject a row for a reading it lacks.
+_ANSWERS = (("dex", "dex"), ("dev_sold", "dev_sold"),
+            ("has_twitter", "socials_at"), ("has_telegram", "socials_at"),
+            ("has_website", "socials_at"))
+
+#: Every field as the thing it IS, in the words the screen uses. The
+#: warning built to stop database column names reaching the owner was
+#: printing `dev_pct`, `buys` and `sells` at them -- and blaming the
+#: launch feed for three fields the feed never carries, because they are
+#: computed here from our own trades and token records.
+_FIELD_WORDS = {
+    "mc": "a market cap", "liquidity": "a liquidity reading",
+    "age_sec": "an age", "holders": "a holder count",
+    "volume_24h": "a day's volume", "change_24h": "a day's move",
+    "tx": "a trade count", "buys": "a buy count", "sells": "a sell count",
+    "buy_ratio": "a buy-to-sell split",
+    "unique_buyers": "a count of separate buyers",
+    "tracked_buyers": "a count of tracked wallets buying",
+    "dev_pct": "the deployer's share", "dev_sold": "the deployer's trades",
+    "dex": "a venue", "socials_at": "a reading of its links",
+    "risk_level": "a risk verdict",
+}
+
+
+def field_words(field: str) -> str:
+    """What a field IS, for a sentence. Never the column name."""
+    return _FIELD_WORDS.get(field) or str(field).replace("_", " ")
+
+
+def effective_bounds(row: dict | None) -> dict:
+    """The conditions `passes()` ACTUALLY applies.
+
+    `filter_bounds` keeps every value that is not None, which is right
+    for an editor -- the box holds a zero and the operator should see it
+    -- and wrong for anything that COUNTS or EXPLAINS conditions.
+    `passes` skips a `min_` floor of zero, because "at least 0 buys" is
+    true of every token that has ever existed, and treats a falsy
+    `hide_risky` or an empty venue as "do not care".
+
+    Both mattered on one card. It printed "3 conditions" over a filter
+    constraining nothing, and then listed "min buys -- no launch in the
+    feed carries buys" as a condition that could not match, when
+    `passes` never consulted it. A zero floor cannot fail; saying it
+    failed sends somebody looking for a feed that does not exist.
+
+    TRI-STATES ARE NOT DROPPED. `dev_sold` 0 means "only tokens the dev
+    still holds" and `has_twitter` 0 means "only tokens with no X" --
+    falsy, and both real questions.
+    """
+    out: dict = {}
+    for k, v in (row or {}).items():
+        if v is None or k in _NOT_A_BOUND:
+            continue
+        if k.startswith("min_") and k not in SIGNED_BOUNDS:
+            try:
+                if float(v) == 0:
+                    continue
+            except (TypeError, ValueError):
+                pass
+        if k in ("hide_risky", "dex", "chain", "token_type") and not v:
+            continue
+        out[k] = v
+    return out
+
+
 def unanswerable_bounds(bounds: dict, rows: list[dict]) -> dict:
     """The bounds set here that NO row in this universe can answer.
 
@@ -616,20 +689,26 @@ def unanswerable_bounds(bounds: dict, rows: list[dict]) -> dict:
     out: dict = {}
     if not rows:
         return out
-    for key, field, _op, _why in _CHECKS:
-        if bounds.get(key) is None:
+    # THE BOUNDS THAT ACTUALLY RUN. A zero floor is skipped by `passes`,
+    # so it cannot reject anything -- and reporting it as a condition
+    # that cannot match sent the owner looking for a feed field to blame
+    # for a bound nobody was consulting. Reported as "min buys -- no
+    # launch in the feed carries buys" on a filter with Buys 0.
+    live = effective_bounds(bounds)
+    # `dex` WAS NOT IN `_CHECKS` -- it is a string equality rather than a
+    # numeric bound -- so this loop could never reach it, and a Launchpad
+    # chip was the one condition that could reject every row without the
+    # screen ever being able to say "set aside". Its siblings were in the
+    # same blind spot: `dev_sold` and the three socials toggles each
+    # reject every row for a reading the universe does not carry, and
+    # each was silently muting the radar. One table now, not a special
+    # case per condition.
+    for key, field in ([(k, f) for k, f, _o, _w in _CHECKS] +
+                       list(_ANSWERS)):
+        if live.get(key) is None:
             continue
         if all(r.get(field) is None for r in rows):
             out[key] = field
-    # `dex` IS NOT IN `_CHECKS` -- it is a string equality rather than a
-    # numeric bound -- so this loop could never reach it, and a Launchpad
-    # chip was the one condition that could reject every row without the
-    # screen ever being able to say "set aside". It is answered by the
-    # same rule as the rest: if no row in the universe carries a venue,
-    # the chip cannot be judged.
-    if bounds.get("dex") is not None and all(
-            r.get("dex") is None for r in rows):
-        out["dex"] = "dex"
     return out
 
 
@@ -823,22 +902,39 @@ def funnel_counts() -> dict:
 
     SWEEP WINS THE TIE, because it is the stronger claim about the
     radar: if the radar also found it, the radar found it.
+
+    AND THREE SOURCES, NOT TWO. `link_watchlist` mirrors tokens that
+    were ALREADY being watched into the funnel, and folding those into
+    "added by hand" captioned twelve pre-existing watches as twelve
+    things somebody typed in -- under a heading whose own rows then read
+    "already on the watchlist".
+
+    "CONSIDERING" IS WHAT THE RADAR IS CONSIDERING. A hand-added
+    contract skips `passes` entirely, by design, so counting it here
+    said the radar was weighing something it never looked at.
     """
-    out = {"considering": 0, "promoted": 0, "found": 0, "by_hand": 0}
+    out = {"considering": 0, "waiting": 0, "promoted": 0,
+           "found": 0, "by_hand": 0, "relinked": 0}
+    key = {(ESCALATED, SWEEP): "found", (ESCALATED, MANUAL): "by_hand",
+           (ESCALATED, WATCHLIST): "relinked"}
     for r in engine.query(
-            "SELECT state, SUM(swept) AS found, COUNT(*) AS n FROM ("
+            "SELECT state, src, COUNT(*) AS n FROM ("
             " SELECT state, chain, token,"
-            " MAX(CASE WHEN source=? THEN 1 ELSE 0 END) AS swept"
+            " CASE WHEN MAX(CASE WHEN source=? THEN 1 ELSE 0 END)=1 THEN ?"
+            " WHEN MAX(CASE WHEN source=? THEN 1 ELSE 0 END)=1 THEN ?"
+            " ELSE ? END AS src"
             " FROM radar_candidates WHERE state IN (?,?,?)"
-            " GROUP BY state, chain, token) x GROUP BY state",
-            (SWEEP, SEEN, OBSERVING, ESCALATED)) or []:
+            " GROUP BY state, chain, token) x GROUP BY state, src",
+            (SWEEP, SWEEP, MANUAL, MANUAL, WATCHLIST,
+             SEEN, OBSERVING, ESCALATED)) or []:
         n = int(r["n"] or 0)
         if r["state"] == ESCALATED:
-            out["promoted"] = n
-            out["found"] = int(r["found"] or 0)
-            out["by_hand"] = n - out["found"]
-        else:
+            out["promoted"] += n
+            out[key[(ESCALATED, r["src"])]] += n
+        elif r["src"] == SWEEP:
             out["considering"] += n
+        else:
+            out["waiting"] += n
     return out
 
 
@@ -912,16 +1008,28 @@ def escalate(chain: str, token: str, why: str) -> int | None:
         ch, tok,
         reason=(U.MANUAL_WATCH if (row or {}).get("source") in
                 (MANUAL, WATCHLIST) else U.RADAR_DISCOVERY),
-        symbol=(row or {}).get("symbol"),
+        # THE NAME WE ALREADY HAVE. `add_manual` stores no symbol --
+        # nobody types one -- so a hand-added contract opened a watch
+        # with a NULL symbol and every list of it thereafter printed a
+        # cut-up address. `tokens` usually holds the name already.
+        symbol=((row or {}).get("symbol")
+                or engine.scalar("SELECT symbol AS n FROM tokens "
+                                 "WHERE chain=? AND address=?", (ch, tok))),
         mc=(row or {}).get("mc"), liquidity=(row or {}).get("liquidity"),
         holders=(row or {}).get("holders"), dex=(row or {}).get("dex"),
         token_age_sec=(row or {}).get("age_sec"))
+    # NO WATCH, NO PROMOTION. This marked the candidate ESCALATED even
+    # when `open_watch` refused it -- an address `norm_address` could
+    # not read, or a write that failed -- so "Promoted to a watch — N"
+    # counted tokens /watchlist could not show. If a card claims a
+    # watch, the store has to be able to produce it.
+    if not wid:
+        return None
     engine.execute(
         "UPDATE radar_candidates SET state=?, escalated_at=?, escalate_why=?,"
         " updated_at=? WHERE chain=? AND token=?",
         (ESCALATED, _now(), (why or "")[:200], _now(), ch, tok), write=True)
-    if wid:
-        U.note_watch(int(wid), "opened", f"radar: {why}")
+    U.note_watch(int(wid), "opened", f"radar: {why}")
     return wid
 
 
@@ -1491,7 +1599,12 @@ def run_once(now: int | None = None) -> dict:
            "unfireable": [], "chains_off": off}
     rows = from_deployments()
     live = active_filter()
-    for p in ([live] if live and filter_bounds(live) else []):
+    # THE SAME QUESTION THE CARD ASKS, answered by the same function.
+    # `filter_bounds` counts a `min_` floor of zero as a condition while
+    # `passes` skips it, so a filter holding nothing but zeroes swept
+    # every launch into the funnel while constraining nothing -- and the
+    # screen, reading the same way, called it three conditions.
+    for p in ([live] if live and effective_bounds(live) else []):
         r = sweep(p, rows, now=t) or {}
         out["presets"] += 1
         out["seen"] += r.get("seen", 0)

@@ -1088,13 +1088,19 @@ def _dexradar_card() -> str:
     try:
         from services import radar as R
         live = R.active_filter()
-        bounds = R.filter_bounds(live) if live else {}
+        # WHAT `passes` WILL ACTUALLY APPLY, not every box with a value
+        # in it. `filter_bounds` keeps a `min_` floor of zero, which
+        # `passes` skips because "at least 0 buys" asks nothing -- so a
+        # filter holding Buys 0 and Sells 0 printed "3 conditions" while
+        # constraining nothing, and listed both zeroes as conditions
+        # that could not match.
+        bounds = R.effective_bounds(live) if live else {}
         funnel = R.funnel_counts()
         state = {
             "chains": R.chains(),
-            # The sweep runs `[live] if live and filter_bounds(live)`.
-            # That, and nothing about the saved copies, is what "on"
-            # means -- so the card and the sweep cannot disagree again.
+            # The sweep runs the one filter the Controls edit; nothing
+            # about the saved copies decides this, so the card and the
+            # sweep cannot disagree again.
             "filter_on": bool(bounds),
             "conditions": len(bounds),
             "saved": len(R.presets(enabled_only=False)),
@@ -1107,8 +1113,10 @@ def _dexradar_card() -> str:
             # docstring: counting the second as the first flatters the
             # radar with work it did not do.
             "seen": funnel.get("considering") or 0,
+            "waiting": funnel.get("waiting") or 0,
             "found": funnel.get("found") or 0,
             "by_hand": funnel.get("by_hand") or 0,
+            "relinked": funnel.get("relinked") or 0,
             # Off the row the sweep stamps. Read off `presets()` it was
             # always 0, so the one line saying how big the universe was
             # could never print.
@@ -1119,9 +1127,10 @@ def _dexradar_card() -> str:
             # the radar's only find at the bottom, which reads as a radar
             # that found four tokens by hand.
             "recent": R.recent_escalated(5, sources=(R.SWEEP,)),
-            "recent_hand": R.recent_escalated(3,
-                                              sources=(R.MANUAL,
-                                                       R.WATCHLIST)),
+            # MANUAL ONLY. With the watchlist mirror folded in, rows
+            # reading "already on the watchlist" appeared under a
+            # heading that said somebody had just added them.
+            "recent_hand": R.recent_escalated(3, sources=(R.MANUAL,)),
         }
         # THE WARNING THE CARD HAS ALWAYS BEEN ABLE TO PRINT, and never
         # has. `audit_render.dexradar` renders "Filters that cannot match"
@@ -1147,9 +1156,18 @@ def _dexradar_card() -> str:
                 by_field: dict = {}
                 for k, field in sorted(dead.items()):
                     by_field.setdefault(field, []).append(labels.get(k, k))
+                # SAID IN THE WORDS THE SCREEN USES, and blamed on the
+                # right thing. This printed "no launch in the feed
+                # carries dev_pct" -- a database column name, in the one
+                # block that exists to keep those off the screen, and a
+                # claim about the launch feed for a number the feed has
+                # never carried: the deployer's share is computed here
+                # from our own positions. It is also a sample, not the
+                # feed, so it says how many rows it looked at.
                 state["unfireable"] = [
                     {"preset": _bound_group_label(names),
-                     "why": f"no launch in the feed carries {field}"}
+                     "why": f"none of the {len(rows):,} newest has "
+                            f"{R.field_words(field)} on record"}
                     for field, names in by_field.items()]
                 # WHY NOTHING IS BEING CONSIDERED, which is the question
                 # a zero raises and the card could not answer: "Considering
@@ -1332,7 +1350,11 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                 from data import universe as _U
                 radar_rows = [
                     {"symbol": w.get("symbol"), "token": w.get("token"),
-                     "why": (w.get("last_note") or w.get("reason") or "")}
+                     # THE ENUM STAYS AN ENUM HERE. `audit/render.py`
+                     # owns the words; folding `reason` into `why` meant
+                     # a watch with no note yet printed RADAR_DISCOVERY.
+                     "reason": w.get("reason"),
+                     "why": w.get("last_note") or ""}
                     for w in (_U.watches(status="open", limit=40) or [])
                     # MANUAL_WATCH BELONGS HERE TOO, now that a contract
                     # put on the radar by hand is recorded as one rather

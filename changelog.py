@@ -16,6 +16,52 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.328",
+        "headline": "The radar warning was printing database columns at you",
+        "fixed": [
+            "<b>“no launch in the feed carries dev_pct”.</b> That is a "
+            "database column name, in the one block that exists to keep "
+            "those off the screen — and it blamed the launch feed for a "
+            "number the feed has never carried: what the deployer holds "
+            "is worked out here, from our own records. Every condition "
+            "now says what is missing in words, and says how many "
+            "launches it actually looked at rather than speaking for "
+            "the whole feed.",
+            "<b>“min buys” and “min sells” were never conditions.</b> A "
+            "minimum of zero is skipped when filtering — “at least 0 "
+            "buys” is true of everything — so those two could neither "
+            "match nor fail, and were being listed as conditions that "
+            "cannot match. They are no longer counted, listed, or swept "
+            "on, and the count on the card now means the same thing the "
+            "sweep means by it.",
+            "<b>Three conditions could switch the radar off in total "
+            "silence.</b> “Dev has not sold” and the three link "
+            "toggles reject every launch when nothing has been read, "
+            "exactly like the launchpad chip did — but the warning knew "
+            "only about the launchpad one, so the rest found nothing "
+            "and said nothing. All of them can be seen and set aside "
+            "now.",
+            "<b>Tokens already on your watchlist were being counted as "
+            "ones you had just added</b>, under a heading whose own "
+            "rows then read “already on the watchlist”. They are their "
+            "own line now.",
+            "<b>“Considering” counted contracts the radar was not "
+            "considering.</b> One added by hand skips the filter on "
+            "purpose, so it is listed as waiting rather than as "
+            "something being weighed.",
+            "<b>/watchlist printed RADAR_DISCOVERY at you</b> whenever "
+            "a watch had no note on it yet, under a heading that said "
+            "the radar had found it — including for the ones you added "
+            "yourself.",
+            "<b>A sweep that read nothing reported itself as a sweep "
+            "that had never run</b>, which points at a dead worker when "
+            "the real answer is an empty window.",
+            "<b>A promotion that could not open a watch is no longer "
+            "counted as one.</b> If the card says a token is being "
+            "watched, /watchlist can show it.",
+        ],
+    },
+    {
         "version": "2026.09.25.327",
         "headline": "/dexradar contradicted itself, and claimed your work as its own",
         "fixed": [

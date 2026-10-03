@@ -2331,6 +2331,17 @@ def watch_list(rows: list[dict], cap: int = 10,
     return fit(L)
 
 
+#: `token_watches.reason` is an enum, and this section printed it at the
+#: owner -- RADAR_DISCOVERY, in capitals, as a sentence -- whenever the
+#: watch had no note on it yet.
+_WATCH_REASON_WORDS = {
+    "RADAR_DISCOVERY": "the radar found it",
+    "TRACKED_WALLET_BUY": "a tracked wallet bought it",
+    "MANUAL_WATCH": "added by hand",
+    "SCAN": "scanned here",
+}
+
+
 def _radar_watches(radar, already: set) -> list:
     """Tokens the ENGINE is watching that this room did not ask for.
 
@@ -2350,11 +2361,22 @@ def _radar_watches(radar, already: set) -> list:
             if str(r.get("token") or "") not in already]
     if not rows:
         return []
-    out = ["", "<b>📡 FOUND BY THE RADAR</b>"]
+    # NOT "FOUND BY THE RADAR" any more. A contract put on the radar by
+    # hand is recorded as one now, and it belongs in this section --
+    # it is the engine's watch rather than this room's -- but the radar
+    # did not find it, and the heading said it had.
+    out = ["", "<b>📡 WATCHED BY THE ENGINE</b>"]
     for r in rows[:6]:
         sym = esc(r.get("symbol") or _short_addr(r.get("token")))
-        why = esc((r.get("why") or r.get("reason") or "")[:44])
-        out.append(f"• {sym} — <i>{why}</i>" if why else f"• {sym}")
+        # AN ENUM IS NOT A SENTENCE. With no note yet on the watch this
+        # fell through to `reason` and printed RADAR_DISCOVERY at the
+        # owner.
+        why = (r.get("why") or "").strip()
+        if why in _WATCH_REASON_WORDS or not why:
+            why = _WATCH_REASON_WORDS.get(
+                why or str(r.get("reason") or ""), "")
+        out.append(f"• {sym} — <i>{esc(why[:44])}</i>" if why
+                   else f"• {sym}")
     if len(rows) > 6:
         out.append(f"<i>and {len(rows) - 6} more — /dexradar</i>")
     out.append("<i>These are watched by the engine, not by this room. "
@@ -3635,13 +3657,30 @@ def dexradar(state: dict) -> str:
     L.append(RULE)
 
     seen = int(state.get("seen") or 0)
+    waiting = int(state.get("waiting") or 0)
     found = int(state.get("found") or 0)
     by_hand = int(state.get("by_hand") or 0)
+    relinked = int(state.get("relinked") or 0)
     L.append(f"\U0001f50e <b>Considering</b> — {seen:,}")
-    L.append(f"\U0001f440 <b>Promoted to a watch</b> — {found + by_hand:,}")
+    if waiting:
+        # NOT COUNTED ABOVE. A hand-added contract skips the filter by
+        # design, so calling it something the radar is considering
+        # credited the radar with a judgement it never made.
+        L.append(f"<i>and {waiting:,} added by hand, waiting out the "
+                 f"settle window</i>")
+    L.append(f"\U0001f440 <b>Promoted to a watch</b> — "
+             f"{found + by_hand + relinked:,}")
+    parts = [f"{found:,} the radar found"] if found else []
     if by_hand:
-        L.append(f"<i>{found:,} the radar found · {by_hand:,} added "
-                 f"by hand</i>")
+        parts.append(f"{by_hand:,} added by hand")
+    if relinked:
+        # ALREADY WATCHED BEFORE THE RADAR SAW THEM. `link_watchlist`
+        # mirrors the live watchlist into the funnel; nothing promoted
+        # these, and counting them as finds or as hand-adds claimed a
+        # decision that was made somewhere else entirely.
+        parts.append(f"{relinked:,} already on the watchlist")
+    if len(parts) > 1:
+        L.append("<i>" + " · ".join(parts) + "</i>")
     # A FLOOR, NOT A TOTAL, and said as one: this counts what the last
     # sweep looked at, not every token on the chain.
     looked = state.get("last_seen")
@@ -3657,9 +3696,14 @@ def dexradar(state: dict) -> str:
             L.append(f"<i>of the {int(top.get('of') or 0):,} newest, "
                      f"{int(top['n']):,} fail on: "
                      f"{esc(str(top.get('why') or ''))}</i>")
+    elif state.get("last_run_ts"):
+        # A SWEEP THAT READ NOTHING RAN. Asked of the COUNT, a pass over
+        # an empty window answered "never run" and pointed the owner at
+        # a dead worker when the window was simply empty -- every chain
+        # off, or nothing launched inside it.
+        L.append("<i>the last sweep read no launches — nothing is "
+                 "landing in the window it looks at</i>")
     elif filter_on:
-        # A sweep that has never stamped a pass and a sweep that read
-        # nothing are different, and only one of them is a bug.
         L.append("<i>no sweep has recorded a pass yet</i>")
 
     recent = state.get("recent") or []

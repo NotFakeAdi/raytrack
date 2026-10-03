@@ -12760,8 +12760,50 @@ def test_the_radar_card_said_nothing_was_on_while_it_was_sweeping():
           "Latest finds" in card and "MICRO" in card, True)
     # ONE LINE PER MISSING FIELD, not one per bound on it.
     check("the dead condition is named once",
-          card.count("no launch in the feed carries dev_pct"), 1)
+          card.count("the deployer's share on record"), 1)
     check("naming both sides of it", "(min and max)" in card, True)
+    # NOT A DATABASE COLUMN, AND NOT THE FEED'S FAULT. This printed
+    # "no launch in the feed carries dev_pct" -- a column name, in the
+    # one block built to keep those off the screen, blaming the launch
+    # feed for a number computed here from our own positions.
+    check("no column name reaches the owner", "dev_pct" in card, False)
+    check("nor a claim about a feed that never carried it",
+          "the feed carries" in card, False)
+    # A SAMPLE, SAID AS ONE. It reads the newest 200, not the feed.
+    check("and the sample it checked is named", "newest has" in card, True)
+    # A FLOOR OF ZERO IS NOT A CONDITION. `passes` skips it, so it can
+    # neither match nor fail -- and it was being listed as a condition
+    # that could not match, which sent the owner looking for a missing
+    # field to blame.
+    R.put_preset(R.UNIVERSAL_NAME, min_buys=0, min_sells=0)
+    zeros = C._dexradar_card()
+    check("a zero floor is not counted as a condition",
+          "5 conditions" in zeros, False)
+    check("nor listed as one that cannot match", "min buys" in zeros, False)
+    check("and the real ones still are",
+          "3 conditions" in zeros and "dev holds" in zeros, True)
+
+    # THE BLIND SPOT THE LAUNCHPAD FIX LEFT BEHIND. `unanswerable_bounds`
+    # walked `_CHECKS` plus one hand-written case for `dex`, so the
+    # sibling conditions that reject every row for a reading the universe
+    # does not carry -- an unknown dev_sold, unread socials -- muted the
+    # radar with nothing able to say "set aside".
+    rows = R.from_deployments(limit=200)
+    check("the launch feed has no socials reading",
+          all(r.get("socials_at") is None for r in rows), True)
+    dead = R.unanswerable_bounds({"dev_sold": 1, "has_twitter": 1,
+                                  "min_mc": 1_000}, rows)
+    check("an unknown dev_sold is now answerable as unanswerable",
+          dead.get("dev_sold"), "dev_sold")
+    check("and so is an unread socials toggle",
+          dead.get("has_twitter"), "socials_at")
+    check("while a bound the rows CAN answer is left alone",
+          "min_mc" in dead, False)
+    # `hide_risky` is NOT one of them: `passes` does not reject an
+    # unvalidated token, so that condition cannot mute anything.
+    check("and a condition that cannot reject is not accused",
+          "hide_risky" in R.unanswerable_bounds({"hide_risky": 1}, rows),
+          False)
     # A ZERO WITH A REASON. "Considering — 0" over a sweep reading the
     # feed reads as a dead radar; it is one bound doing the rejecting.
     check("the zero says what rejected everything",

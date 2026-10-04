@@ -126,7 +126,11 @@ export default function Radar() {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const q = new URLSearchParams({ limit: "200" });
+  // A MONTH OF LAUNCHES, NOT THE NEWEST PAGE OF THEM. 200 is the
+  // SWEEP's per-pass bound, which gets through the window by running
+  // every ten minutes; this page runs once and showed 200 of a
+  // thirty-day universe as though that were all of it.
+  const q = new URLSearchParams({ limit: "2000" });
   if (chain) q.set("chain", chain);
   // INVERTED: the server now sets blind conditions aside by default,
   // because leaving them in silently muted the whole radar. This flag
@@ -234,15 +238,44 @@ export default function Radar() {
   // the ordering that makes it readable. Chains come out in the order
   // they first appear, so the biggest is usually first and nothing is
   // invented to sort by.
-  const groups: [string, Row[]][] = (() => {
-    if (view !== "watching") return [["", rows]];
+  // AND INSIDE A SIZE BRACKET, SPLIT BY AGE. Asked for: "I need
+  // different categories on display when I open specific market cap
+  // limit to distinguish". Within one market-cap band every row is the
+  // same size, so size tells you nothing and age tells you everything --
+  // a $40k pool from an hour ago and one from three weeks ago are not
+  // the same play. The buckets are the ones the Token age filter
+  // already offers, so the page and the filter speak one vocabulary.
+  const AGE_BUCKETS: [string, number, number][] = [
+    ["Under an hour", 0, 3600],
+    ["1–6 hours", 3600, 6 * 3600],
+    ["6–24 hours", 6 * 3600, 86400],
+    ["1–7 days", 86400, 7 * 86400],
+    ["Over a week", 7 * 86400, Infinity],
+  ];
+  const groupBy = (list: Row[], key: (r: Row) => string, order?: string[]) => {
     const by = new Map<string, Row[]>();
-    for (const r of rows) {
-      const k = r.chain || "unknown";
+    for (const r of list) {
+      const k = key(r);
       (by.get(k) ?? by.set(k, []).get(k)!).push(r);
     }
-    return [...by.entries()].map(([k, v]) =>
-      [k.charAt(0).toUpperCase() + k.slice(1), v] as [string, Row[]]);
+    const out = [...by.entries()];
+    if (order) out.sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
+    return out as [string, Row[]][];
+  };
+  const groups: [string, Row[]][] = (() => {
+    if (view === "watching")
+      return groupBy(rows, (r) => {
+        const c = r.chain || "unknown";
+        return c.charAt(0).toUpperCase() + c.slice(1);
+      });
+    if (picked)
+      return groupBy(rows, (r) => {
+        if (r.age_sec == null) return "Age not known";
+        const b = AGE_BUCKETS.find(([, lo, hi]) =>
+          r.age_sec! >= lo && r.age_sec! < hi);
+        return b ? b[0] : "Age not known";
+      }, [...AGE_BUCKETS.map(([l]) => l), "Age not known"]);
+    return [["", rows]];
   })();
   const bandSeen = picked ? universe.length : 0;
   const bandHidden = picked ? universe.length - rows.length : 0;
@@ -264,6 +297,8 @@ export default function Radar() {
   // Only when EVERY row is empty: a column that is filled for some is
   // doing its job, and the per-cell dash already carries its reason.
   const blankCols = rows.length === 0 ? [] : [
+    rows.every((r) => r.age_sec == null)
+      && ["Age", "the launch feed did not date these — age is read from the deployment, not the pool"],
     rows.every((r) => r.holders == null)
       && ["Holders", "nothing has read the holder list for these — a scan does it"],
     rows.every((r) => r.dev_sold == null)
@@ -272,6 +307,17 @@ export default function Radar() {
     // naming a column the table does not have was the note describing a
     // page that no longer exists.
   ].filter(Boolean) as [string, string][];
+
+  // AND DROP THEM FROM THE TABLE. Naming a dead column in a footnote
+  // while still drawing it is a column of dashes with an apology under
+  // it -- three of nine columns on this page were that. The footnote
+  // already says which are missing and why, so the table does not have
+  // to show them to make the point.
+  const COLS = ["Token", "Market cap", "Liquidity", "Age", "Holders",
+                "Dev", "Watching", "Meets filter", ""];
+  const dropCols = new Set(
+    blankCols.map(([name]) => COLS.indexOf(name)).filter((i) => i >= 0));
+  const keep = <T,>(cells: T[]) => cells.filter((_, i) => !dropCols.has(i));
 
   // A BLANK THAT CAN BE FILLED SHOULD OFFER TO FILL ITSELF. Holders
   // genuinely needs a holder read -- `audit/market` carries no such
@@ -705,9 +751,8 @@ export default function Radar() {
               </h4>
             )}
             <Table
-              head={["Token", "Market cap", "Liquidity", "Age", "Holders",
-                     "Dev", "Watching", "Meets filter", ""]}
-              rows={grp.map((r) => [
+              head={keep(COLS)}
+              rows={grp.map((r) => keep([
                 <>
                   <TokenLink chain={r.chain} token={r.token}
                              symbol={r.symbol} />{" "}
@@ -780,7 +825,7 @@ export default function Radar() {
                           ? "Take it off the radar? You added this one by hand, so it will not come back on its own."
                           : "Take it off the radar? The launch feed still carries it, so the next sweep will judge it again. Any watch on it keeps running."}
                         onDone={live.reload} />,
-              ])}
+              ]))}
             />
             </div>))}</>
           )}

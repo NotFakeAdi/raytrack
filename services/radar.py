@@ -64,6 +64,18 @@ def _launchpad_options() -> list[dict]:
 #: stands.
 FDV_GRACE_SECONDS = 48 * 3600
 
+#: How much of the universe has to be able to answer a condition before
+#: that condition is applied rather than set aside.
+#:
+#: Ten per cent, not "any at all". The old rule was that a bound counted
+#: as answerable if a SINGLE row carried the field, so the handful of
+#: tokens somebody had scanned by hand kept a holder floor alive over a
+#: feed that carries no holder counts -- and it rejected every launch
+#: that had not been scanned. The threshold is deliberately generous: a
+#: condition half the universe can answer is a real filter and is left
+#: alone.
+MIN_ANSWER_SHARE = 0.10
+
 #: How old a stored market cap may be and still be called what a token is
 #: worth NOW. Beyond this the row keeps its birth FDV and says the number
 #: is not fresh -- an unknown reported as a measurement is the one thing
@@ -774,6 +786,7 @@ def unanswerable_bounds(bounds: dict, rows: list[dict]) -> dict:
     # for a bound nobody was consulting. Reported as "min buys -- no
     # launch in the feed carries buys" on a filter with Buys 0.
     live = effective_bounds(bounds)
+    floor = max(1, int(len(rows) * MIN_ANSWER_SHARE))
     # `dex` WAS NOT IN `_CHECKS` -- it is a string equality rather than a
     # numeric bound -- so this loop could never reach it, and a Launchpad
     # chip was the one condition that could reject every row without the
@@ -786,7 +799,16 @@ def unanswerable_bounds(bounds: dict, rows: list[dict]) -> dict:
                        list(_ANSWERS)):
         if live.get(key) is None:
             continue
-        if all(r.get(field) is None for r in rows):
+        # BARELY ANSWERABLE IS NOT ANSWERABLE. This asked whether EVERY
+        # row was missing the field, so three scanned tokens among five
+        # hundred launches made a holder floor look like a working
+        # condition -- and it then rejected the 497 the bot has never
+        # audited. Measured on the owner's own filter: 0 qualified of
+        # 2,000, with nothing set aside and nothing on screen to say
+        # why. A condition a fraction of a percent of the universe can
+        # answer is not filtering it, it is excluding it for what we
+        # have not looked at.
+        if sum(1 for r in rows if r.get(field) is not None) < floor:
             out[key] = field
     return out
 
@@ -2443,9 +2465,14 @@ CONTROL_TABS = (
         # by nine times and the launch was never looked at.
         {"kind": "range", "label": "FDV at detection", "unit": "usd",
          "min": "min_mc", "max": "max_mc",
-         "floor": MIN_MC_USD,
-         "why": f"the launch feed reports FDV, not market cap — "
-                f"nothing under ${int(MIN_MC_USD):,} is read"},
+         # NO FLOOR ANY MORE. It was `MIN_MC_USD`, which clamped
+         # anything typed below $100,000 back up to it -- so the one
+         # number an operator most wants to lower could not be lowered.
+         # The universe stopped gating on birth FDV in .332; market cap
+         # is this filter's decision now, at whatever level you set.
+         "why": "the launch feed reports FDV at detection, not market "
+                "cap now — a pool that grew is judged on the newer "
+                "reading when we have one",},
         {"kind": "range", "label": "Liquidity", "unit": "usd",
          "min": "min_liquidity", "max": "max_liquidity"},
         {"kind": "range", "label": "Volume 24h", "unit": "usd",

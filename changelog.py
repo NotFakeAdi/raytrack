@@ -16,6 +16,42 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.333",
+        "headline": "The radar was judging 200 launches and rejecting them on data it does not have",
+        "fixed": [
+            "<b>The page was only ever looking at 200 launches.</b> It "
+            "was using the sweep’s per-pass limit — the sweep gets "
+            "through a month by running every ten minutes, but the page "
+            "runs once, so a thirty-day universe was showing you its "
+            "newest page and calling that everything. It now reads up to "
+            "2,000, measured at the same speed.",
+            "<b>You could not type a market cap in.</b> The note beside "
+            "that one control refused to shrink and squeezed its two "
+            "input boxes down to nothing — so a saved filter’s hidden "
+            "minimum went on rejecting 202 of 217 launches with no way "
+            "on screen to change it. The note now sits under the "
+            "control, and nothing silently raises a number you type "
+            "below $100,000 any more.",
+            "<b>And the big one: a condition almost nothing can answer "
+            "was rejecting everything.</b> A handful of tokens somebody "
+            "had scanned by hand made “at least 60 holders” look like a "
+            "working condition, over a launch feed that carries no "
+            "holder counts at all — so it threw out every launch nobody "
+            "had scanned. A condition under a tenth of the window can "
+            "answer is now set aside and named, like the others. On a "
+            "filter that was finding nothing, that is the difference "
+            "between 0 plays and nearly a thousand.",
+            "<b>Opening a market-cap band now splits it by age</b> — "
+            "under an hour, 1–6h, 6–24h, 1–7 days, over a week — "
+            "because inside one size bracket every row is the same size "
+            "and age is what tells them apart.",
+            "<b>Watches are grouped by chain</b>, columns that are empty "
+            "for every row are dropped instead of drawn as a column of "
+            "dashes, and only a note that wants something from you stays "
+            "amber — there were four stacked yellow boxes competing.",
+        ],
+    },
+    {
         "version": "2026.09.25.332",
         "headline": "The bands were counting one token five times, and the radar could not see a token that grew",
         "fixed": [

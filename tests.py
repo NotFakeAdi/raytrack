@@ -9386,8 +9386,10 @@ def test_the_universe_has_a_floor_a_wider_window_and_a_distribution():
                   if c.get("min") == "min_mc")
     check("the market-cap bound says it filters FDV",
           "FDV" in mc_ctl["label"], True)
-    check("the market cap control states the floor",
-          "100,000" in (mc_ctl.get("why") or ""), True)
+    check("and says what the number actually means",
+          "FDV at detection" in (mc_ctl.get("why") or ""), True)
+    check("without claiming a floor that no longer exists",
+          "100,000" in (mc_ctl.get("why") or ""), False)
 
     page = open("dashboard/web/src/pages/Radar.tsx", encoding="utf-8").read()
     check("the scanner shows the distribution", "band-strip" in page, True)
@@ -11655,8 +11657,15 @@ def test_the_filter_diagnosis_survives_a_couple_of_survivors():
     from services import radar as R
     mc = next(c for t in R.CONTROL_TABS for c in t["controls"]
               if c.get("min") == "min_mc")
-    check("the market cap control declares the floor",
-          mc.get("floor"), R.MIN_MC_USD)
+    # NO FLOOR ON MARKET CAP ANY MORE, and that is the point of it.
+    # The control clamped anything typed below $100,000 back up to it,
+    # because the universe used to refuse to read a launch worth less
+    # than that at birth. The universe stopped gating on birth FDV in
+    # .332, so the clamp was left silently overruling the one number an
+    # operator most wants to lower -- while a preset's hidden `min_mc`
+    # rejected 202 of 217 launches with nothing on screen to change.
+    check("market cap no longer clamps what is typed",
+          mc.get("floor"), None)
     liq = next(c for t in R.CONTROL_TABS for c in t["controls"]
                if c.get("min") == "min_liquidity")
     check("liquidity declares none, so nothing is clamped there",
@@ -13275,6 +13284,49 @@ def test_the_radar_gaps_report_r1_to_a5():
                   and (b["hi"] is None or m < b["hi"])]
         check(f"{b['label']} counts what its bounds select",
               b["n"], len(inside))
+
+    # 4d. A CONDITION THE UNIVERSE CAN BARELY ANSWER IS NOT A FILTER.
+    # `unanswerable_bounds` asked whether EVERY row was missing a field,
+    # so a handful of tokens somebody had scanned by hand kept a holder
+    # floor alive over a feed that carries no holder counts -- and it
+    # rejected every launch nobody had scanned. Measured on the owner's
+    # own filter: 0 qualified of 2,000, nothing set aside, nothing on
+    # screen to say why. Reported as "IT's fucking not working".
+    _fresh_store()
+    migrate.migrate()
+    for i in range(200):
+        engine.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage,venue) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", "H%03d" % i + "z" * 35, "H%03d" % i, now - 600,
+             now - 600, "geckoterminal/new_pools", 150_000.0, 60_000.0, 1,
+             "pump-fun"), write=True)
+    # Three of two hundred have been scanned, which is the production shape.
+    for i in range(3):
+        engine.execute(
+            "INSERT INTO tokens(chain,address,symbol,holder_count,"
+            "first_seen,last_seen) VALUES(?,?,?,?,?,?)",
+            ("solana", "H%03d" % i + "z" * 35, "H%03d" % i, 300, now, now),
+            write=True)
+    R.set_chain("solana", True)
+    univ = R.from_deployments(limit=500)
+    answerable = sum(1 for r in univ if r.get("holders") is not None)
+    check("almost nothing carries a holder count", answerable, 3)
+    check("so a holder floor is set aside, not applied to the rest",
+          R.unanswerable_bounds({"min_holders": 60}, univ).get("min_holders"),
+          "holders")
+    scan = R.evaluate_universe({"min_holders": 60}, limit=500,
+                               skip_unanswerable=True)
+    check("and the scan finds the launches instead of none of them",
+          scan["qualified"] > 150, True)
+    # BUT A REAL FILTER IS LEFT ALONE. Half the universe answering is a
+    # condition doing its job, and setting that aside would be the
+    # opposite mistake.
+    half = [dict(r, holders=10) for r in univ[:100]] + univ[100:]
+    check("a condition half the rows can answer still applies",
+          "min_holders" in R.unanswerable_bounds({"min_holders": 60}, half),
+          False)
 
     # 5. THE ETHEREUM LOOKBACK IS BOUNDED, because the node will not serve
     #    two hours of it and answered with an error instead of logs.

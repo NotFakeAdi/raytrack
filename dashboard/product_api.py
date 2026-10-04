@@ -237,7 +237,16 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
     # TOKENS.
     if not preset_id and not bounds and not unfiltered:
         bounds = R.filter_bounds(R.active_filter())
-    got = R.evaluate_universe(bounds, chain=chain, limit=min(int(limit), 500),
+    # THE SCANNER IS NOT THE SWEEP AND MUST NOT BORROW ITS BOUND.
+    # `PER_PASS` is 200 because the sweep runs every ten minutes and
+    # walks the window with a cursor -- it gets through the month by
+    # repetition. The PAGE has no second chance: it judged the newest
+    # 200 launches of a thirty-day window and called that the
+    # universe, so a band held one token and the owner was told that
+    # was all there was. Reported as "there's only one coin ... IT's
+    # fucking not working".
+    got = R.evaluate_universe(bounds, chain=chain,
+                              limit=min(int(limit), 3000),
                               since_hours=int(
                                   since_hours if since_hours is not None
                                   else R.UNIVERSE_DAYS * 24),

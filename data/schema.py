@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 45
+SCHEMA_VERSION = 46
 
 # Tables a deleted subsystem left behind.
 #
@@ -2921,6 +2921,14 @@ CREATE TABLE IF NOT EXISTS radar_presets (
   token_type    TEXT_,
   last_run_ts   INT_,
   last_run_seen INT_,
+  -- WHERE THE SWEEP HAD READ UP TO. Without it every pass re-read the
+  -- newest 200 detections for ever, so the thirty-day window the radar
+  -- claims to judge was really "the newest 200, again" -- and a launch
+  -- that arrived while the sweep was busy was never looked at once.
+  -- A keyset over (detected_at, id), not an OFFSET: an offset into a
+  -- table that is being written to skips rows as it goes.
+  cursor_ts     INT_,
+  cursor_id     INT_,
   created_at    INT_ NOT NULL,
   updated_at    INT_ NOT NULL,
   UNIQUE (name)
@@ -2976,6 +2984,22 @@ CREATE TABLE IF NOT EXISTS radar_candidates (
   -- With NULL there, adding the same CA twice would insert twice.
   source       TEXT_ NOT NULL DEFAULT 'SWEEP',
   escalated_at INT_,
+  -- WHEN THE SECOND STAGE LAST LOOKED AT THIS ONE. Without it the
+  -- evaluator took the newest 200 by `seen_at` every pass, so a
+  -- backlog of more than 200 meant the older candidates were never
+  -- judged once -- they simply aged out three days later. Ordering
+  -- by this instead gives every candidate a turn, and a backlog
+  -- drains at a bounded rate rather than never.
+  evaluated_at INT_,
+  -- WHEN A LIVE WATCH WAS OPENED FOR IT. `escalate` writes the
+  -- engine's own `token_watches` row, which is what the dashboard
+  -- reads -- but the judges that alert on a whale DCA or a dormant
+  -- wallet re-entering run over `audit/watch.py`'s registry, and
+  -- nothing ever put a radar promotion into it. So the funnel
+  -- ended at a row in a table and no trade on a promoted token was
+  -- ever watched for. Stamped by the bridge so a promotion opens
+  -- its watch once and not on every pass.
+  watch_opened_at INT_,
   escalate_why TEXT_,
   dropped_why  TEXT_,
   updated_at   INT_ NOT NULL,

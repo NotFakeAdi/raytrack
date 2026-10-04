@@ -58,6 +58,22 @@ AGE_FULL_AFTER = 6 * 3600
 # "this wallet deployed on this date", which is what the history is for.
 STALE_AFTER = 24 * 3600
 
+#: Exclusions a reader may choose to look past, because they are a verdict
+#: about WHEN the feed saw a token rather than about the token.
+#:
+#: `sweep_free_rejections` marks everything past the worker's freshness
+#: window STALE -- correct for the deployment ALERT path, which exists to
+#: announce launches while they are live. It is wrong for the radar, whose
+#: whole premise is a thirty-day window: reading `excluded IS NULL` there
+#: meant a launch was banned from a month-long universe for being two
+#: hours old.
+#:
+#: ESTABLISHED_TOKEN and NOT_TRADEABLE are deliberately NOT here. "This
+#: was never a launch" and "there is nothing to buy" do not become untrue
+#: with time, and `sweep_free_rejections`' own comment explains why the
+#: second is never swept in the first place.
+SOFT_EXCLUSIONS = ("STALE",)
+
 # Retry spacing for a candidate whose enrichment failed. Exponential on the
 # attempt count so a provider having a bad hour is not hammered.
 RETRY_BASE = 900
@@ -1594,7 +1610,10 @@ def alert_rows_for(deployment_ids: list) -> dict:
 def _recent_where(*, since=None, chain=None, excluded=None, protocol=None,
                   tradeability=None, risk=None, actionability=None,
                   trigger=None, min_score=None, status=None, q=None,
-                  max_age=None, chains=None, min_fdv=None):
+                  max_age=None, chains=None, min_fdv=None,
+                  min_fdv_waived_since=None, min_fdv_waived_liq=None,
+                  allow_excluded=None,
+                  before_ts=None, before_id=None):
     """The WHERE clause every deployments list and its count share.
 
     One builder, so a page's rows and the "of N" beside them are always the
@@ -1605,6 +1624,17 @@ def _recent_where(*, since=None, chain=None, excluded=None, protocol=None,
     if since:
         where.append("detected_at >= ?")
         params.append(int(since))
+    # THE KEYSET, for a reader walking the window instead of re-reading
+    # its head. Spelled out rather than as a row value `(a,b) < (?,?)`:
+    # SQLite understands that only from 3.15, and it reads as a tuple
+    # comparison to anybody skimming. Paired with the list's own
+    # `ORDER BY detected_at DESC, id DESC`, so "before" is "further down
+    # the same page" -- and unlike OFFSET it cannot skip a row because
+    # something was inserted above it between pages.
+    if before_ts is not None:
+        where.append("(detected_at < ? OR (detected_at = ? AND id < ?))")
+        params += [int(before_ts), int(before_ts),
+                   int(before_id if before_id is not None else 1 << 62)]
     if chain:
         where.append("chain = ?")
         params.append(chain)
@@ -1630,13 +1660,52 @@ def _recent_where(*, since=None, chain=None, excluded=None, protocol=None,
     # NULL IS KEPT. A pool the feed could not price is unknown, not zero,
     # and refusing it would narrow the universe to whatever the feed
     # happened to value.
+    #
+    # AND A BIRTH FDV IS NOT A MARKET CAP EITHER. `fdv_usd` is frozen at
+    # the moment the pool was detected, and on Solana that moment is the
+    # bonding curve: measured against the live feed, 1 pool in 60 is over
+    # $100k at birth and the median is $3,900. A floor applied to that
+    # number discards the shape of the whole chain -- every token that
+    # pumps past it later was already gone before anything could notice.
+    # `min_fdv_waived_since` is how a launch young enough to still be
+    # moving gets in on its age instead, to be judged on a fresh reading
+    # by `passes` rather than on the price it was born at.
     if min_fdv is not None:
-        where.append("(fdv_usd IS NULL OR fdv_usd >= ?)")
-        params.append(float(min_fdv))
+        if min_fdv_waived_since:
+            # THE WAIVER IS NOT "ANYTHING YOUNG". A pool born on a curve
+            # at $3,900 with $50,000 of liquidity is a real launch; one
+            # at $4,000 with $900 in it is dust, and letting dust in
+            # would undo the fix this clause was written for -- a page of
+            # it, being the newest rows, is what used to empty the radar.
+            # Liquidity is what separates them, and the bar is the
+            # project's own `tradeable`: is there anything to buy.
+            where.append("(fdv_usd IS NULL OR fdv_usd >= ? "
+                         "OR (COALESCE(deployed_at, detected_at, 0) >= ? "
+                         "AND COALESCE(liq_usd, 0) >= ?))")
+            params += [float(min_fdv), int(min_fdv_waived_since),
+                       float(min_fdv_waived_liq or 0)]
+        else:
+            where.append("(fdv_usd IS NULL OR fdv_usd >= ?)")
+            params.append(float(min_fdv))
     if excluded is True:
         where.append("excluded IS NOT NULL")
     elif excluded is False:
-        where.append("excluded IS NULL")
+        # A SOFT EXCLUSION IS A STATEMENT ABOUT TIME, NOT ABOUT THE TOKEN.
+        # `sweep_free_rejections` marks everything older than the worker's
+        # two-hour freshness window STALE, and the radar read `excluded
+        # IS NULL` -- so a universe that advertises thirty days could only
+        # ever contain two hours of it, and a token was banned from the
+        # radar for the crime of being three hours old.
+        #
+        # The hard verdicts stay hard: ESTABLISHED_TOKEN is "this was
+        # never a launch" and NOT_TRADEABLE is "there is nothing to buy".
+        # Neither becomes untrue with time, and neither is softened here.
+        if allow_excluded:
+            marks = ",".join("?" for _ in allow_excluded)
+            where.append(f"(excluded IS NULL OR excluded IN ({marks}))")
+            params += list(allow_excluded)
+        else:
+            where.append("excluded IS NULL")
     if protocol:
         if protocol == "none":
             where.append("protocol IS NULL")
@@ -1732,6 +1801,42 @@ def recent(*, since: int | None = None, chain: str | None = None,
         f"SELECT * FROM deployments WHERE {where} "
         f"ORDER BY {nulls}{col} {way}, id DESC "
         f"LIMIT ? OFFSET ?", tuple(params))
+
+
+@safe(dict)
+def recent_page(*, limit: int = 200, **filters) -> dict:
+    """One page of the list, with the key the next page starts from.
+
+    THE RADAR'S UNIVERSE WAS ITS OWN HEAD. `from_deployments` asked for
+    `ORDER BY detected_at DESC LIMIT 200` on every pass, so thirty days
+    of launches were represented, for ever, by the newest two hundred
+    detections -- and a token that arrived while the sweep was busy was
+    never judged once. This returns the same page plus the keyset to
+    resume from, so a caller can walk the window across passes instead
+    of re-reading its first page.
+
+    `total` comes from the SAME builder as the rows, so "page 1 of N" is
+    the filter's own count and not a second, drifted one.
+    """
+    rows = recent(limit=int(limit), **filters) or []
+    last = rows[-1] if rows else None
+    # THE TOTAL IS THE WINDOW, NOT WHAT IS LEFT OF IT. Counting with the
+    # keyset still applied answers "how many rows after this cursor",
+    # so the last page of ten reported a universe of one -- a pager
+    # counting its own remainder, which is the same class of mistake as
+    # one counting its own visible rows.
+    whole = {k: v for k, v in filters.items()
+             if k not in ("before_ts", "before_id")}
+    return {
+        "rows": rows,
+        "total": recent_count(**whole),
+        # None when the page was not full: there is nothing after it, and
+        # handing back a cursor that resolves to an empty page is how a
+        # caller loops for ever.
+        "next": ({"before_ts": last.get("detected_at"),
+                  "before_id": last.get("id")}
+                 if last is not None and len(rows) >= int(limit) else None),
+    }
 
 
 @safe(None)

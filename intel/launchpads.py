@@ -403,6 +403,90 @@ KEY_ALIASES = {
 }
 
 
+# EVERY LABEL THAT CAN NAME A PROTOCOL, in one index: its own key, what
+# providers call it, and the venues it trades on. Built the same way the
+# alias index is -- SUPPORTED only, normalised, first-writer-wins -- and
+# with aggregators left out, because routing is never an origin and that
+# rule must not depend on an entry being absent.
+_VENUE_INDEX: dict[str, str] = {}
+for _proto in PROTOCOLS.values():
+    if _proto["protocol_type"] == AGGREGATOR:
+        continue
+    for _label in (_proto["key"], *_proto["aliases"], *_proto["venues"]):
+        _n = _norm(_label)
+        if _n and _n not in _VENUE_INDEX:
+            _VENUE_INDEX[_n] = _proto["key"]
+for _from, _to in KEY_ALIASES.items():
+    _n = _norm(_from)
+    if _n and _n not in _VENUE_INDEX and _to in PROTOCOLS:
+        _VENUE_INDEX[_n] = _to
+
+# REFUSED_NAMES IS DELIBERATELY NOT CONSULTED BELOW, and that is the one
+# subtle thing here. It refuses a PROVIDER NAMING ITSELF -- `attribute()`
+# step 2 -- because an AMM that says "pumpswap" in a launchpad field has
+# named where a token trades, not what made it. This function is asked a
+# different question: which registry entry does this VENUE belong to. The
+# registry answers it directly, because `pumpswap` is listed in Pump.fun's
+# own `venues` and `meteora` in Meteora DBC's own aliases. Running the
+# refusal here would discard the two commonest venues on Solana.
+#
+# The names that should not resolve still do not: `raydium`, `orca` and
+# `uniswap-v4-ethereum` are no entry's key, alias or venue, and the
+# aggregator entries are skipped above -- so `jupiter` is unknown without
+# the list being needed to say so.
+
+
+def resolve_venue_protocol(venue_or_dex) -> str:
+    """The canonical protocol key for a venue, a DEX id, or any label.
+
+    LIFTED OUT OF `attribute()`'s third step, because the radar needed the
+    same answer and was comparing raw strings for it. A Launchpad chip
+    stored `pump` while the launch feed stores GeckoTerminal's `pump-fun`
+    -- or `pumpswap`, the AMM those tokens graduate onto -- and
+    `"pump" == "pump-fun"` is false, so the chip rejected every row it
+    existed to match. Reported as "tokens that are on a dex and meet the
+    filters, yet are not here".
+
+    One index over keys, aliases AND venues, normalised the way provider
+    labels already are, so `letsbonk-fun`, `letsbonk.fun` and `lets-bonk`
+    are one answer rather than three misses.
+
+    Returns UNKNOWN for anything the registry does not recognise.
+    `uniswap-v4-ethereum` is a real venue and not a launch platform, and
+    saying so is the honest answer -- not an error, and not a match.
+
+    An AGGREGATOR is never an origin, exactly as in `attribute()`.
+
+    NOT A SUBSTITUTE FOR `attribute()`. That weighs evidence and says how
+    sure it is; a venue is its WEAKEST input, because a token can be born
+    on one protocol and trade on another -- a met-dbc launch was measured
+    trading on pumpswap. This is for a FILTER, where "show me what trades
+    on Pump.fun's venues" is the question actually being asked.
+    """
+    n = _norm(venue_or_dex)
+    if not n:
+        return UNKNOWN
+    return _VENUE_INDEX.get(n, UNKNOWN)
+
+
+def venue_options() -> list[dict]:
+    """The launchpads a filter chip may offer, with what matches each.
+
+    BUILT FROM THE REGISTRY, so a chip that cannot match cannot exist --
+    `services.md`: "a checkbox that cannot fire must not exist". The
+    radar's chip list was hand-written and had drifted: `raydium` and
+    `uniswap` are not entries here at all, so selecting either asked for
+    a launch platform that nothing in the feed could ever be attributed
+    to, and `bonk` was not one of Bonk.fun's aliases, so that one missed
+    as well.
+    """
+    return [{"key": p["key"], "label": p["display_name"],
+             "matches": sorted({_norm(p["key"]), *(_norm(a) for a in p["aliases"]),
+                                *(_norm(v) for v in p["venues"])} - {""})}
+            for p in ALL
+            if p["protocol_type"] == LAUNCHPAD]
+
+
 def get(key: str | None, *, include_retired: bool = True) -> Protocol | None:
     """One protocol. Retired entries resolve by default, for DISPLAY.
 

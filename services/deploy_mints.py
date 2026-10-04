@@ -305,11 +305,31 @@ async def poll(client, chain) -> dict:
     return out
 
 
+#: How far back a node will actually SERVE logs, where that is shorter than
+#: the time-derived backlog above.
+#:
+#: Two hours of Ethereum is 600 blocks, and the public endpoints this bot
+#: uses do not keep that depth: `eth.drpc.org` answers a range that old with
+#: error code 27 rather than with logs, so a scan that fell behind asked for
+#: a window it could never be given and stayed behind for ever. CLAUDE.md
+#: records the shape of this -- "Ethereum's RPC serves about 96 blocks of
+#: logs" -- and 96 is the measured number, not a guess.
+#:
+#: A CAP, NEVER A FLOOR. `min` with the time-derived value, so a chain whose
+#: blocks are slow enough that two hours is FEWER blocks than this keeps the
+#: smaller window; this can only ever ask for less history, never more.
+MAX_BACKLOG_BLOCKS = {"ethereum": 96}
+
+
 def backlog_blocks(ch) -> int | None:
-    """MAX_BACKLOG_SECONDS in this chain's blocks, or None if its block time
-    is unknown."""
+    """MAX_BACKLOG_SECONDS in this chain's blocks, bounded by what the
+    chain's node will serve. None if its block time is unknown."""
     secs = getattr(ch, "block_seconds", None)
-    return int(MAX_BACKLOG_SECONDS / float(secs)) if secs else None
+    by_time = int(MAX_BACKLOG_SECONDS / float(secs)) if secs else None
+    cap = MAX_BACKLOG_BLOCKS.get(getattr(ch, "key", None))
+    if cap is None:
+        return by_time
+    return cap if by_time is None else min(by_time, cap)
 
 
 def _size_refusal(text: str) -> bool:

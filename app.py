@@ -878,6 +878,18 @@ async def wallet_alpha_worker() -> None:
             rd = _radar.run_once()
             if rd.get("matched") or rd.get("unfireable"):
                 print("[wallet-alpha] radar", rd)
+            # THE EXIT FROM THE FUNNEL. `run_once` promotes candidates
+            # into `token_watches`; this is what turns a promotion into a
+            # watch the judges actually sweep, and into a signal `ops/`
+            # can route. Without it the radar found tokens and nothing
+            # ever looked at a single trade on one.
+            #
+            # After the sweep, because it opens watches for what that
+            # sweep just promoted, and bounded per pass -- each one
+            # resolves a pool and reads a market cap.
+            rw = await _radar.open_escalated_watches(client)
+            if rw.get("opened") or rw.get("failed"):
+                print("[wallet-alpha] radar watches", rw)
 
             # Say it out loud, LAST. Everything above is the useful work
             # and is already durable; announcing is the part that may fail

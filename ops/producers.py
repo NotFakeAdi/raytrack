@@ -373,6 +373,52 @@ def deployment(alert: dict, trigger: str | None,
 
 # --------------------------------------------------- scan assessments ----
 
+def radar_promotion(cand: dict, *, watch_id=None,
+                    chats: list | None = None) -> dict | None:
+    """The launch funnel promoted a candidate to a live watch.
+
+    THE FUNNEL HAD NO EXIT. `services/radar.py` found tokens, held them
+    as candidates and escalated the ones the evidence justified -- and
+    then stopped, because nothing in this package had a producer for it.
+    A promotion wrote a row and reached nobody, which is the same shape
+    as the watcher that judged alerts nothing dispatched.
+
+    It carries WHY, because a promotion without its cause is the
+    provider-spray the funnel exists to prevent arriving one step later:
+    `escalate_why` is written by `evaluate_candidates` and is one of a
+    tracked wallet buying, several of them, or the market moving.
+    """
+    token = cand.get("token")
+    if not token:
+        return None
+    mc = cand.get("mc")
+    return signal(
+        c.RADAR_PROMOTION,
+        subject=cand.get("symbol") or token,
+        chain=cand.get("chain"),
+        event=f"radar:{cand.get('chain')}:{token}",
+        source="services/radar.py :: escalate",
+        reference_ts=cand.get("escalated_at") or cand.get("seen_at"),
+        token=token,
+        metrics={"market cap": (f"${mc:,.0f}"
+                               if isinstance(mc, (int, float)) and mc else None),
+                 "liquidity": (f"${cand['liquidity']:,.0f}"
+                               if isinstance(cand.get("liquidity"), (int, float))
+                               and cand.get("liquidity") else None),
+                 "venue": cand.get("dex"),
+                 "watch": watch_id,
+                 "rooms": len(chats or []) or None},
+        why=[w for w in (cand.get("escalate_why"),) if w],
+        # UNKNOWN IS SAID, NOT GUESSED. A candidate the launch feed never
+        # priced reaches here with no market cap, and a card that printed
+        # one anyway would be inventing the number the filter ran on.
+        unknown=([] if mc else
+                 ["no market cap is on record for this token, so nothing "
+                  "is claimed about what it is worth"]),
+        context={"source": cand.get("source")},
+    )
+
+
 def assessment(run: dict, got: dict) -> dict | None:
     """A stored scan assessment that reached FAVORABLE_EVIDENCE.
 
@@ -487,6 +533,10 @@ WIRED: dict = {
         "promotion, with the sample and winners behind it"),
     c.WALLET_RETIRED: (
         "wallet_alpha_alerts.lifecycle", "as WALLET_PROMOTED"),
+    c.RADAR_PROMOTION: (
+        "radar.open_escalated_watches",
+        "the launch funnel promoted a candidate and opened a live watch "
+        "for it, carrying the evidence that justified the promotion"),
     c.WHALE_BUY: ("wallet_alert + autonomous",
                   "audit/watch.py judges it, data.record.watch_alert "
                   "records it, and the engine's wallet runner raises it "

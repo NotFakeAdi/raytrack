@@ -336,6 +336,12 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("radar_presets", "ADD COLUMN max_unique_buyers INT_"),
     ("radar_presets", "ADD COLUMN min_tracked_buyers INT_"),
     ("radar_presets", "ADD COLUMN max_dev_pct REAL_"),
+    # The sweep's keyset over the thirty-day window; see the schema
+    # comment. Without it the sweep re-read the newest 200 for ever.
+    ("radar_candidates", "ADD COLUMN evaluated_at INT_"),
+    ("radar_candidates", "ADD COLUMN watch_opened_at INT_"),
+    ("radar_presets", "ADD COLUMN cursor_ts INT_"),
+    ("radar_presets", "ADD COLUMN cursor_id INT_"),
     # Already in the feed's own response; see the schema comment.
     ("deployments", "ADD COLUMN vol24h_usd REAL_"),
     ("deployments", "ADD COLUMN change24h_pct REAL_"),

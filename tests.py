@@ -9326,8 +9326,23 @@ def test_the_universe_has_a_floor_a_wider_window_and_a_distribution():
              now - days * 86400, "pump", mc, 50_000.0, 1), write=True)
 
     seen = {r["symbol"] for r in R.from_deployments()}
-    check("a dust pool is not in the universe at all",
-          "DUST" in seen or "SMALL" in seen, False)
+    # THE FLOOR NOW HAS A WAIVER, AND IT IS THE POINT OF THE WHOLE FUNNEL.
+    # `fdv_usd` is frozen at detection and on Solana detection is a
+    # bonding curve -- measured against the live feed, 1 new pool in 60
+    # clears $100k and the median is $3,921 -- so a floor applied to that
+    # column was not a market-cap filter at all, it was a filter on how a
+    # token was born, and it discarded every launch the radar exists to
+    # catch BEFORE it moved. These two are a day old and carry $50,000 of
+    # liquidity, so they enter on their age and are judged on a fresh
+    # reading; `passes` still refuses them until one arrives.
+    # (reports/RADAR_GAPS.txt, R6-R11 / D3.)
+    check("a young launch is in the universe whatever it was born at",
+          {"DUST", "SMALL"} <= seen, True)
+    check("but it has not passed anything yet",
+          R.passes({"min_mc": 100_000},
+                   next(r for r in R.from_deployments()
+                        if r["symbol"] == "DUST"))[1],
+          "market cap below floor")
     check("a token over the floor is", "OK" in seen, True)
     check("and one the feed could not price is kept",
           "UNPRICED" in seen, True)
@@ -12949,6 +12964,220 @@ def test_the_radar_card_said_nothing_was_on_while_it_was_sweeping():
     both_w = U.get_watch("solana", both) or {}
     check("and the reading comes off the sweep's row, not the typed one",
           (both_w.get("first_mc") or 0) > 0, True)
+
+
+def test_the_radar_gaps_report_r1_to_a5():
+    """reports/RADAR_GAPS.txt, the four linked gaps that stopped the DEX
+    Radar discovering tokens and delivering anything.
+
+    R1-R5, THE VENUE. The Launchpad chip stored `pump` and the launch
+    feed stores GeckoTerminal's `pump-fun` -- or `pumpswap`, the AMM
+    those tokens graduate onto -- and the comparison was raw string
+    equality, so the one condition an operator reaches for first rejected
+    every row it existed to select. `raydium` and `uniswap` were offered
+    as chips and are not launchpads at all.
+
+    R6-R11 AND D3, THE UNIVERSE. `MIN_MC_USD` was applied in SQL to
+    `fdv_usd`, which is FROZEN AT BIRTH -- and on Solana birth is a
+    bonding curve: 1 new pool in 60 clears $100k and the median is
+    $3,921. The floor was therefore a filter on how a token was born.
+    Worse, `excluded IS NULL` hid everything the deployment worker had
+    marked STALE after two hours, so a universe advertising thirty days
+    held two of them; and `ORDER BY detected_at DESC LIMIT 200` meant
+    every pass re-read the same head.
+
+    THE SECOND STAGE could only ever judge the newest 200 candidates, so
+    a backlog was never evaluated -- it aged out instead.
+
+    A1-A5, THE EXIT. `escalate` wrote `token_watches` and stopped. The
+    judges that alert on a whale DCA or a dormant wallet re-entering run
+    over `audit/watch.py`'s registry, and nothing ever put a promotion
+    into it, so no trade on a promoted token was ever looked at and no
+    producer in `ops/` could emit one.
+    """
+    import asyncio
+    from data import engine, migrate
+    from intel import launchpads as L
+    from services import radar as R
+    _fresh_store()
+    migrate.migrate()
+
+    # 1. VENUE RESOLUTION, shared rather than re-implemented.
+    check("a GeckoTerminal dex id resolves to its platform",
+          L.resolve_venue_protocol("pump-fun"), "pump_fun")
+    check("so does the AMM those tokens graduate onto",
+          L.resolve_venue_protocol("pumpswap"), "pump_fun")
+    check("and the launchpad nobody spells the same way twice",
+          {L.resolve_venue_protocol(v) for v in
+           ("letsbonk-fun", "lets-bonk", "launchlab", "raydium-launchlab")},
+          {"bonk_fun"})
+    check("an AMM that is not a launchpad resolves to nothing, not an error",
+          L.resolve_venue_protocol("uniswap-v4-ethereum"), L.UNKNOWN)
+    check("and neither does a router", L.resolve_venue_protocol("jupiter"),
+          L.UNKNOWN)
+    for junk in (None, "", "   ", 7):
+        check(f"{junk!r} does not crash the resolver",
+              L.resolve_venue_protocol(junk), L.UNKNOWN)
+    # A CHIP THAT CANNOT FIRE MUST NOT EXIST (services.md).
+    chips = next(c for t in R.CONTROL_TABS for c in t["controls"]
+                 if c.get("bound") == "dex")["options"]
+    check("every launchpad chip resolves to a real platform",
+          [o for o in chips if L.resolve_venue_protocol(o) == L.UNKNOWN], [])
+    check("so the two that never could are gone",
+          [o for o in chips if o in ("raydium", "uniswap")], [])
+    check("and the filter matches through the resolver",
+          R.passes({"dex": "pump_fun"},
+                   {"chain": "solana", "token": "T", "dex": "pumpswap"}),
+          (True, "matched"))
+
+    # 2. THE UNIVERSE: a birth price is not a market cap, STALE is not a
+    #    ban, and the window is walked rather than re-read.
+    now = int(time.time())
+    for i in range(8):
+        engine.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage,venue,excluded) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            ("solana", "G%02d" % i + "z" * 35, "G%02d" % i,
+             now - i * 600, now - i * 600, "geckoterminal/new_pools",
+             3_900.0, 50_000.0, 1, "pump-fun",
+             "STALE" if i >= 4 else None), write=True)
+    # One that is genuinely not a launch, and must stay banned.
+    engine.execute(
+        "INSERT INTO deployments(chain,token,symbol,detected_at,deployed_at,"
+        "source,fdv_usd,liq_usd,stage,venue,excluded) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        ("solana", "HARD" + "z" * 35, "HARD", now - 60, now - 60,
+         "rpc_first_mint", 500_000.0, 1.0, 1, "pump-fun",
+         "ESTABLISHED_TOKEN"), write=True)
+    R.set_chain("solana", True)
+    universe = {r["token"][:3] for r in R.from_deployments()}
+    check("a launch born on a curve is in the universe",
+          len([t for t in universe if t.startswith("G")]), 8)
+    check("including the ones the feed called stale",
+          "G05" in universe, True)
+    check("but a token that was never a launch stays out",
+          "HAR" in universe, False)
+    # THE WAIVER IS NOT "ANYTHING YOUNG". Dust pools are the NEWEST rows
+    # in the table and there are thousands a day, so a waiver on age
+    # alone would refill the page with them and report a quiet market --
+    # the exact failure the floor was moved into SQL to stop. Liquidity
+    # is the line: is there anything to buy.
+    engine.execute(
+        "INSERT INTO deployments(chain,token,symbol,detected_at,deployed_at,"
+        "source,fdv_usd,liq_usd,stage,venue) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        ("solana", "DUST" + "z" * 35, "DUST", now - 30, now - 30,
+         "geckoterminal/new_pools", 4_000.0, 900.0, 1, "pump-fun"),
+        write=True)
+    check("a young pool with nothing in it is still not a launch",
+          "DUS" in {r["token"][:3] for r in R.from_deployments()}, False)
+    check("and the bar is the one that already decides tradeable",
+          R.MIN_WAIVER_LIQ_USD, 1_000.0)
+
+    # A FRESH READING BEATS THE BIRTH PRICE, and the birth price survives.
+    engine.execute("INSERT INTO token_performance_snapshots(chain,token,ts,"
+                   "mcap_usd) VALUES(?,?,?,?)",
+                   ("solana", "G01" + "z" * 35, now, 250_000.0), write=True)
+    rows = {r["token"][:3]: r for r in R.from_deployments()}
+    check("a token that grew past the floor is judged on what it is worth",
+          R.passes({"min_mc": 100_000}, rows["G01"]), (True, "matched"))
+    check("one that has not is still refused",
+          R.passes({"min_mc": 100_000}, rows["G02"])[0], False)
+    check("and the birth price is not clobbered, because learning/ needs it",
+          (rows["G01"]["birth_fdv"], rows["G01"]["mc"]), (3_900.0, 250_000.0))
+
+    # THE WINDOW IS WALKED. A keyset, so an insert between pages cannot
+    # make a row skip its turn the way an OFFSET does.
+    walked, cur = [], None
+    for _ in range(6):
+        got = R.from_deployments(limit=3, cursor=cur)
+        walked += [g["token"][:3] for g in got]
+        cur = R._UNIVERSE_PAGE.get("next")
+        if not cur:
+            break
+    check("the cursor reaches every row in the window",
+          sorted(set(walked)), sorted({r[:3] for r in universe}))
+    check("without reading one of them twice", len(walked), len(set(walked)))
+    check("and the total is the window, not what is left of it",
+          R._UNIVERSE_PAGE.get("total"), 8)
+
+    # 3. THE SECOND STAGE DRAINS instead of starving its own backlog.
+    for i in range(9):
+        engine.execute(
+            "INSERT INTO radar_candidates(preset_id,chain,token,seen_at,"
+            "state,source,updated_at) VALUES(?,?,?,?,?,?,?)",
+            (1, "solana", "C%02d" % i + "z" * 35, now - i * 60, R.SEEN,
+             R.SWEEP, now), write=True)
+    judged = set()
+    for p in range(3):
+        R.evaluate_candidates(limit=3, now=now + p)
+        judged |= {r["token"][:3] for r in engine.query(
+            "SELECT token FROM radar_candidates WHERE evaluated_at=?",
+            (now + p,)) or []}
+    check("every candidate gets a turn, not just the newest page",
+          len(judged), 9)
+
+    # 4. THE EXIT: a promotion opens a live watch and emits a signal.
+    from ops import contract as oc, producers
+    check("a radar promotion is a category of its own",
+          oc.FAMILY_OF.get(oc.RADAR_PROMOTION), oc.INTELLIGENCE)
+    check("and it is wired, not merely declared",
+          oc.RADAR_PROMOTION in producers.WIRED, True)
+    check("with a producer that carries the evidence",
+          producers.radar_promotion(
+              {"chain": "solana", "token": "X" * 38, "symbol": "X",
+               "escalate_why": "a tracked wallet bought it"})["why"],
+          ["a tracked wallet bought it"])
+
+    tok = "C00" + "z" * 35
+    R.escalate("solana", tok, "a tracked wallet bought it")
+    check("escalation is pending a live watch",
+          [r["token"] for r in R.pending_watches()], [tok])
+    started, signalled = [], []
+
+    class _WS:
+        @staticmethod
+        async def start(client, mint, chat_id, seconds=None):
+            started.append((mint, chat_id, seconds))
+            return {"ok": True}
+
+    async def _emit(sig):
+        signalled.append(sig)
+        return {"sent": 1}
+
+    import services as _svc
+    real_ws = getattr(_svc, "watch_service", None)
+    _svc.watch_service = _WS
+    real_emit = producers.emit
+    producers.emit = _emit
+    try:
+        got = asyncio.run(R.open_escalated_watches(None, chats=[-100, -200]))
+    finally:
+        producers.emit = real_emit
+        if real_ws is not None:
+            _svc.watch_service = real_ws
+
+    check("the promotion opened a watch", got["opened"], 1)
+    check("in every listening room", [c for _, c, _ in started], [-100, -200])
+    check("for a bounded span",
+          {s for _, _, s in started}, {R.RADAR_WATCH_SECONDS})
+    check("and emitted one routable signal", got["signalled"], 1)
+    check("of the right category",
+          [s["category"] for s in signalled], [oc.RADAR_PROMOTION])
+    check("naming the token it promoted",
+          signalled[0]["token"], tok)
+    # ONCE, NOT ON EVERY PASS.
+    check("a promotion already bridged is not reopened",
+          [r["token"] for r in R.pending_watches()], [])
+
+    # 5. THE ETHEREUM LOOKBACK IS BOUNDED, because the node will not serve
+    #    two hours of it and answered with an error instead of logs.
+    from audit import chains as _ch
+    from services import deploy_mints as dm
+    check("Ethereum asks for no more history than its node serves",
+          dm.backlog_blocks(_ch.get("ethereum")), 96)
+    check("and the cap never widens another chain's window",
+          dm.backlog_blocks(_ch.get("robinhood")), int(2 * 3600 / 0.1))
 
 
 def test_discovery_history_is_a_dataset_not_a_widget():
@@ -54492,17 +54721,43 @@ def test_the_radar_judges_the_venue_and_never_calls_an_unread_field_a_reading():
     # `dex` mapping happens in `from_deployments` and is asserted
     # against its source below. Seeding `venue` here instead would be
     # testing a shape the reader never receives.
-    pool = {"chain": "solana", "token": "T1", "dex": "raydium",
+    pool = {"chain": "solana", "token": "T1", "dex": "pump-fun",
             "mc": 500_000.0}
     check("a chip matches the venue the feed recorded",
-          radar.passes({"dex": "raydium"}, pool), (True, "matched"))
-    check("and a different venue is still wrong",
-          radar.passes({"dex": "pump"}, pool)[1], "wrong dex")
+          radar.passes({"dex": "pump_fun"}, pool), (True, "matched"))
+    check("and a different launchpad is still wrong",
+          radar.passes({"dex": "bonk_fun"}, pool)[1], "wrong dex")
+    # THE SPELLING WAS THE WHOLE BUG. The chip stored one word and the
+    # feed stores GeckoTerminal's id for the same platform, so raw
+    # equality rejected every row the chip existed to select.
+    graduated = {"chain": "solana", "token": "T2", "dex": "pumpswap",
+                 "mc": 500_000.0}
+    check("the AMM those tokens graduate onto is the same platform",
+          radar.passes({"dex": "pump_fun"}, graduated), (True, "matched"))
+    check("and a saved chip from before the keys changed still matches",
+          radar.passes({"dex": "pump"}, pool), (True, "matched"))
+    check("as does the launchpad whose id nobody spells the same twice",
+          radar.passes({"dex": "bonk_fun"},
+                       {"chain": "solana", "token": "T3",
+                        "dex": "letsbonk-fun", "mc": 1.0}), (True, "matched"))
     # The ingestion channel must never satisfy a chip, nor be reported
     # as the token's venue.
     check("the ingestion channel is not a venue",
-          radar.passes({"dex": "geckoterminal/new_pools"}, pool)[1],
+          radar.passes({"dex": "pump_fun"},
+                       {"chain": "solana", "token": "T4", "mc": 1.0,
+                        "dex": "geckoterminal/new_pools"})[1],
           "wrong dex")
+    # A VENUE THAT IS NOT A LAUNCHPAD RESOLVES TO NOTHING RATHER THAN
+    # RAISING. An Ethereum AMM is a real venue and not a launch platform.
+    check("an AMM venue does not crash the resolver",
+          radar.passes({"dex": "pump_fun"},
+                       {"chain": "ethereum", "token": "T5", "mc": 1.0,
+                        "dex": "uniswap-v4-ethereum"})[1], "wrong dex")
+    # A CHIP NOTHING CAN SATISFY SAYS SO. Reporting it as every row
+    # failing the same check reads as a quiet market, not a broken filter.
+    check("a chip naming no launchpad at all is named as the problem",
+          "no launchpad called raydium" in
+          radar.passes({"dex": "raydium"}, pool)[1], True)
 
     # 2. NO VENUE IS NOT THE WRONG VENUE.
     blind = {"chain": "solana", "token": "T2", "mc": 500_000.0}

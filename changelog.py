@@ -16,6 +16,52 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.330",
+        "headline": "The radar can see the whole chain now, and a promotion finally reaches you",
+        "fixed": [
+            "<b>Picking a launchpad rejected every token.</b> The chip "
+            "stored one spelling and the launch feed stores another for "
+            "the same platform, and the two were compared letter by "
+            "letter — so the first condition anybody reaches for matched "
+            "nothing, ever. Both sides now go through the one table that "
+            "knows “pump”, “pump-fun” and “pumpswap” are one place.",
+            "<b>Two of the launchpad chips were not launchpads.</b> "
+            "Raydium and Uniswap are where tokens trade, not where they "
+            "are made, so choosing either asked for something nothing "
+            "could ever be. The chips are built from the real list now.",
+            "<b>The $100k filter was reading the price a token was BORN "
+            "at.</b> On Solana that is the bonding curve — measured "
+            "against the live feed, one new pool in sixty is above $100k "
+            "at birth and the middle one is $3,900 — so the filter was "
+            "not sorting by value at all, it was throwing away almost "
+            "every launch before it had a chance to move. A young launch "
+            "with real liquidity now gets in and is judged on what it is "
+            "worth NOW. Genuine dust still does not.",
+            "<b>Anything older than two hours was banned from a "
+            "thirty-day radar.</b> The launch feed marks a token “stale” "
+            "once it is no longer brand new, which is right for launch "
+            "alerts and wrong here — the radar could only ever see two "
+            "hours of the month it claims to watch. “Never a launch” and "
+            "“nothing to buy” are still permanent.",
+            "<b>Every sweep re-read the same newest 200 rows.</b> So the "
+            "other twenty-nine days were never looked at, and a token "
+            "that arrived while a sweep was running was never looked at "
+            "once. The sweep now walks the whole window and starts over "
+            "when it reaches the end.",
+            "<b>The same was true one step later:</b> only the newest "
+            "200 candidates were ever re-examined, so a backlog aged out "
+            "after three days without being judged. Every candidate gets "
+            "a turn now.",
+            "<b>And the big one: a promotion did not actually watch "
+            "anything.</b> The radar decided a token was worth watching, "
+            "wrote that down, and stopped — the alerts for a whale "
+            "buying in, a dormant wallet returning or a fresh wallet "
+            "arriving all run off a different list, and nothing ever put "
+            "the radar's picks on it. A promotion now opens a real watch "
+            "in the home room and sends a card saying what earned it.",
+        ],
+    },
+    {
         "version": "2026.09.25.329",
         "headline": "Opening one wallet was stopping everything else",
         "fixed": [

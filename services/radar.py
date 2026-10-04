@@ -32,6 +32,62 @@ from data.models import norm_address
 from data.repo import safe, _now
 from data import deploy_store as DEPLOY
 
+#: THE ONE PLACE THAT KNOWS `pump`, `pump-fun` AND `pumpswap` ARE ONE
+#: PLATFORM. Imported here rather than re-implemented, because a second
+#: table of venue spellings is a second table to fall behind the
+#: providers -- and this module had the version that already had.
+from intel.launchpads import resolve_venue_protocol as _venue_key
+from intel.launchpads import UNKNOWN as _LP_UNKNOWN
+
+
+def _launchpad_options() -> list[dict]:
+    """The launchpad chips, from the registry. Never a hand-written list.
+
+    Wrapped rather than imported directly so the control table below can
+    be built at import time without `intel/` having to be importable for
+    the module to load at all -- the radar must still answer with the
+    chip list empty.
+    """
+    try:
+        from intel.launchpads import venue_options
+        return venue_options()
+    except Exception:                                        # noqa: BLE001
+        return []
+
+#: How young a launch has to be for the market-cap floor to be waived at
+#: the universe. Measured against the live Solana feed: 1 new pool in 60
+#: is over $100k at birth and the median is $3,921, because a bonding
+#: curve starts at nothing -- so a floor applied to the frozen birth FDV
+#: threw away the tokens the radar exists to catch BEFORE they moved.
+#: Inside this window a launch enters on its age and is judged on a fresh
+#: reading instead; outside it, birth FDV is all there is and the floor
+#: stands.
+FDV_GRACE_SECONDS = 48 * 3600
+
+#: And the waiver's own floor: a launch gets in on its age only if there
+#: is something to buy.
+#:
+#: WITHOUT THIS THE WAIVER UNDOES THE FIX IT SITS NEXT TO. Dust pools are
+#: the NEWEST rows in the table -- thousands a day on Solana -- so letting
+#: anything young in would fill the page with them again and report a
+#: quiet market, which is the exact failure `_recent_where`'s floor was
+#: moved into SQL to stop. $3,900 of FDV with $50,000 of liquidity is a
+#: launch on a curve; $4,000 with $900 in it is dust.
+#:
+#: It is `deploy_feed.MIN_LIQ_USD` rather than a number of its own,
+#: because "is there anything to buy" is already decided in one place and
+#: a second copy of that threshold would drift from it.
+try:                                                         # noqa: SIM105
+    from services.deploy_feed import MIN_LIQ_USD as MIN_WAIVER_LIQ_USD
+except Exception:                                            # noqa: BLE001
+    MIN_WAIVER_LIQ_USD = 1_000.0
+
+#: What the last `from_deployments` read left behind: the keyset for the
+#: next page and the true size of the window. Module state rather than a
+#: return value because the function's shape is a LIST and every caller
+#: unpacks it as one; `run_once` reads this straight after its own call.
+_UNIVERSE_PAGE: dict = {"next": None, "total": None}
+
 #: A candidate that has not earned escalation in this long is dropped. It
 #: stays in the table -- dropped is a state, not a delete -- so the same
 #: token reappearing next week is recognisably a repeat rather than new.
@@ -773,6 +829,13 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
     if preset.get("chain") and row.get("chain") != preset["chain"]:
         return False, "wrong chain"
     if preset.get("dex"):
+        # RAW STRING EQUALITY COULD NEVER MATCH. The chip stored `pump`
+        # and the launch feed stores GeckoTerminal's `pump-fun` -- or
+        # `pumpswap`, the AMM those tokens graduate onto -- so the one
+        # condition an operator reaches for first rejected every row it
+        # existed to select. Both sides now go through the registry that
+        # already knows these are one platform.
+        #
         # UNKNOWN IS NOT "WRONG". A row whose venue nobody recorded has
         # not failed this condition, and saying it did is the same claim
         # the missing-field rule below refuses to make for every other
@@ -781,7 +844,14 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
         have = row.get("dex")
         if have is None:
             return False, "wrong dex (no venue in the listing)"
-        if str(have).lower() != preset["dex"].lower():
+        want_key = _venue_key(preset["dex"])
+        if want_key == _LP_UNKNOWN:
+            # The CONDITION cannot be met by anything, which is a fact
+            # about the filter rather than about this token. Said as
+            # itself, so it reads as "fix the filter" rather than as
+            # eight hundred launches all failing the same check.
+            return False, f"no launchpad called {preset['dex']} (no venue in the listing)"
+        if _venue_key(have) != want_key:
             return False, "wrong dex"
     # RISK, from our own validator, already on the deployments row.
     # Tri-state like `dev_sold`: `if preset.get("hide_risky")` alone
@@ -1055,7 +1125,8 @@ def drop_stale(now: int | None = None) -> int:
 def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
                      limit: int = PER_PASS,
                      chain: str | None = None,
-                     include_watched: bool = False) -> list[dict]:
+                     include_watched: bool = False,
+                     cursor: dict | None = None) -> list[dict]:
     """The DEX universe, FREE.
 
     The deployment watcher already sees new tokens chain-wide and writes
@@ -1091,11 +1162,27 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
     # match and belongs in the why-counts, while a chain being off is a
     # reason nothing on it was ever looked at, and reporting that
     # per-token would bury the switch in the noise.
-    rows = DEPLOY.recent(since=int(_now() - since_hours * 3600),
-                         chain=chain, excluded=False, limit=limit,
-                         chains=sorted(enabled_chains()),
-                         min_fdv=MIN_MC_USD) or []
+    page = DEPLOY.recent_page(
+        since=int(_now() - since_hours * 3600),
+        chain=chain, excluded=False, limit=limit,
+        chains=sorted(enabled_chains()),
+        min_fdv=MIN_MC_USD,
+        # A LAUNCH TOO YOUNG TO BE JUDGED BY ITS BIRTH PRICE. On Solana
+        # that is nearly all of them: 1 pool in 60 is over $100k at
+        # birth and the median is $3,900, so the floor applied to a
+        # frozen `fdv_usd` was discarding the shape of the chain.
+        min_fdv_waived_since=int(_now() - FDV_GRACE_SECONDS),
+        min_fdv_waived_liq=MIN_WAIVER_LIQ_USD,
+        # And STALE is a verdict about the feed's timing, not about the
+        # token; without this the thirty-day window held two hours.
+        allow_excluded=DEPLOY.SOFT_EXCLUSIONS,
+        before_ts=(cursor or {}).get("before_ts"),
+        before_id=(cursor or {}).get("before_id")) or {}
+    rows = page.get("rows") or []
+    _UNIVERSE_PAGE["next"] = page.get("next")
+    _UNIVERSE_PAGE["total"] = page.get("total")
     holders = _holder_counts(rows)
+    priced = _latest_mc(rows)
     dumped = _dev_sold(rows)
     acts = _activity(rows)
     devpct = _dev_holding(rows)
@@ -1112,7 +1199,19 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
             # a market cap and is labelled `mc` here only because that is
             # the bound's name; a preset set on one is being applied to the
             # other, and that is worth knowing before trusting a threshold.
-            "mc": r.get("fdv_usd"),
+            #
+            # THE NEWEST READING WINS, AND THE BIRTH PRICE IS KEPT BESIDE
+            # IT. `fdv_usd` is frozen at detection, so a $100k floor
+            # judged every Solana launch on what it was worth on a bonding
+            # curve -- which is the point of the whole funnel missed by
+            # one column. The snapshot is one batched read of rows this
+            # bot already wrote, so it still costs no provider call, and
+            # `birth_fdv` travels unchanged because `learning/` needs the
+            # value that was true AT THE TIME and a re-price would make
+            # every stored example a lie.
+            "mc": priced.get(key, r.get("fdv_usd")),
+            "birth_fdv": r.get("fdv_usd"),
+            "mc_is_fresh": key in priced,
             "liquidity": r.get("liq_usd"),
             "holders": holders.get(key),
             # FREE after all, and for a year it was not. Both of these ride
@@ -1481,6 +1580,46 @@ def _dev_holding(rows: list[dict]) -> dict:
     return out
 
 
+def _latest_mc(rows: list[dict]) -> dict:
+    """The newest market cap this bot has recorded, per token.
+
+    WHY A FLOOR ON BIRTH FDV THREW AWAY THE CHAIN. `deployments.fdv_usd`
+    is frozen at detection, and on Solana detection is the bonding curve:
+    of 60 new pools read from the live feed, ONE was over $100k and the
+    median was $3,921. A `min_mc` of $100k applied to that column is not
+    a market-cap filter, it is a filter on how a token was born -- and
+    every launch that pumped past the floor afterwards had already been
+    discarded before anything could look at it twice.
+
+    `token_performance_snapshots` is written by the holder scans and the
+    alert horizons, so the newer number is usually already here. One
+    batched read of our own rows: no provider call, which is the rule the
+    whole first stage is built on.
+
+    THE BIRTH VALUE IS NOT TOUCHED. `from_deployments` keeps it as
+    `birth_fdv`, because `learning/` records examples point-in-time and a
+    re-priced example is a lie about what was known at the time.
+    """
+    pairs = [(r.get("chain"), r.get("token")) for r in rows
+             if r.get("chain") and r.get("token")]
+    if not pairs:
+        return {}
+    out: dict = {}
+    for batch in _chunks(pairs):
+        clause, args = _pairs(("chain", "token"), batch)
+        # Ordered ASCENDING so the newest row for a token is written last
+        # and wins the dict -- the same shape `_hand_picked` uses, and the
+        # reason it is not MAX(ts): the value wanted is the mcap AT that
+        # ts, which an aggregate would not carry with it.
+        for m in engine.query(
+                f"SELECT chain, token, mcap_usd, ts FROM "
+                f"token_performance_snapshots "
+                f"WHERE mcap_usd IS NOT NULL AND ({clause}) ORDER BY ts ASC",
+                args) or []:
+            out[(m["chain"], m["token"])] = m["mcap_usd"]
+    return out
+
+
 def _holder_counts(rows: list[dict]) -> dict:
     """Holder counts for a batch, from `tokens`.
 
@@ -1597,8 +1736,26 @@ def run_once(now: int | None = None) -> dict:
     off = [c["chain"] for c in chains() if not c["enabled"]]
     out = {"presets": 0, "seen": 0, "matched": 0, "dropped": 0,
            "unfireable": [], "chains_off": off}
-    rows = from_deployments()
     live = active_filter()
+    # WALK THE WINDOW, DO NOT RE-READ ITS HEAD. Every pass asked for the
+    # newest 200 detections, so "thirty days" meant "the newest 200,
+    # again" -- the other 29 days and 23 hours were never judged, and a
+    # launch that arrived while a pass was busy was never judged at all.
+    # The cursor rides on the filter's own row, so it survives a restart,
+    # and it RESETS at the end of the window rather than stopping: the
+    # sweep is a loop over a moving thirty days, not a one-time import.
+    rows = from_deployments(cursor={
+        "before_ts": (live or {}).get("cursor_ts"),
+        "before_id": (live or {}).get("cursor_id"),
+    } if live else None)
+    nxt = _UNIVERSE_PAGE.get("next")
+    out["universe_total"] = _UNIVERSE_PAGE.get("total")
+    out["cursor_wrapped"] = not nxt
+    if live and live.get("id"):
+        engine.execute(
+            "UPDATE radar_presets SET cursor_ts=?, cursor_id=? WHERE id=?",
+            ((nxt or {}).get("before_ts"), (nxt or {}).get("before_id"),
+             live["id"]), write=True)
     # THE SAME QUESTION THE CARD ASKS, answered by the same function.
     # `filter_bounds` counts a `min_` floor of zero as a condition while
     # `passes` skips it, so a filter holding nothing but zeroes swept
@@ -1662,12 +1819,26 @@ def evaluate_candidates(limit: int = 200, now: int | None = None) -> dict:
     """
     t = int(now or _now())
     out = {"looked": 0, "escalated": 0, "by": {}}
+    # LEAST RECENTLY JUDGED FIRST, so the funnel DRAINS. This took the
+    # newest 200 by `seen_at` on every pass, which means that with a
+    # backlog of more than 200 the older candidates were never evaluated
+    # once -- they sat in SEEN until `drop_stale` aged them out three
+    # days later, and the radar's own second stage never saw them. A
+    # token that needed a few hours for a tracked wallet to find it was
+    # exactly the token this ordering starved.
+    #
+    # `seen_at DESC` stays as the tie-break, so among candidates nothing
+    # has looked at yet the newest still goes first.
     rows = engine.query(
         "SELECT * FROM radar_candidates WHERE state IN (?,?) "
-        "ORDER BY seen_at DESC LIMIT ?", (SEEN, OBSERVING, int(limit))) or []
+        "ORDER BY COALESCE(evaluated_at, 0) ASC, seen_at DESC LIMIT ?",
+        (SEEN, OBSERVING, int(limit))) or []
     if not rows:
         return out
     out["looked"] = len(rows)
+    out["backlog"] = int(engine.scalar(
+        "SELECT COUNT(*) AS n FROM radar_candidates WHERE state IN (?,?)",
+        (SEEN, OBSERVING), default=0) or 0)
     # (chain, token) PAIRS. `ix_trades_token` and `ix_deploy_token` both
     # lead with `chain`, so a bare `token IN (...)` scanned both tables on
     # every escalation pass.
@@ -1725,7 +1896,134 @@ def evaluate_candidates(limit: int = 200, now: int | None = None) -> dict:
             out["escalated"] += 1
             out["by"][why.split(" since")[0][:40]] = \
                 out["by"].get(why.split(" since")[0][:40], 0) + 1
+    # STAMPED WHETHER OR NOT ANYTHING CAME OF IT. "We looked and the
+    # evidence was not there yet" is the normal outcome and it is what
+    # moves a candidate to the back of the queue; stamping only the
+    # escalated ones would leave the rest first in line for ever and
+    # starve the queue exactly as `seen_at DESC` did.
+    for batch in _chunks([(r["chain"], r["token"]) for r in rows]):
+        clause, args = _pairs(("chain", "token"), batch)
+        engine.execute(
+            f"UPDATE radar_candidates SET evaluated_at=? WHERE {clause}",
+            (t, *args), write=True)
     return out
+
+
+# ------------------------------------------------ the exit from the funnel --
+#
+# THE FUNNEL HAD NO EXIT, and that is the whole of section A1-A5. `sweep`
+# found tokens, `evaluate_candidates` promoted the ones the evidence
+# justified, and `escalate` wrote `token_watches` -- the engine's own
+# record, which the dashboard reads. Nothing then happened.
+#
+# The judges that alert on a whale DCA, a dormant wallet re-entering or a
+# freshie buying run over `audit/watch.py`'s registry, and NOTHING EVER PUT
+# A RADAR PROMOTION INTO IT. So a token the radar had decided was worth
+# watching was not, in fact, watched: no trade on it was ever looked at,
+# and no card could ever be produced for it. The radar was a funnel that
+# ended in a table.
+#
+# WHY A BRIDGE RATHER THAN A CALL INSIDE `escalate`. Opening a real watch
+# resolves a pool and reads a market cap -- `watch.add` is async and spends
+# provider calls. `escalate` is synchronous and runs inside the evaluation
+# pass, where the rule is that the first stage costs nothing. So the
+# promotion is RECORDED there and COMPLETED here, from the async worker
+# that already drives the radar, bounded per pass.
+
+#: How long a radar-opened watch runs before it expires like any other.
+RADAR_WATCH_SECONDS = 12 * 3600
+
+#: How many promotions one pass will open watches for. A bound rather than
+#: a drain: each one is a pool resolution and a market read, and a backlog
+#: arriving at once must not turn a free first stage into a bill.
+WATCH_OPENS_PER_PASS = 5
+
+
+@safe(list)
+def pending_watches(limit: int = WATCH_OPENS_PER_PASS) -> list[dict]:
+    """Promotions that have not been given a live watch yet."""
+    return engine.query(
+        "SELECT * FROM radar_candidates WHERE state=? AND watch_opened_at "
+        "IS NULL ORDER BY COALESCE(escalated_at, seen_at) DESC LIMIT ?",
+        (ESCALATED, int(limit))) or []
+
+
+async def open_escalated_watches(client, limit: int = WATCH_OPENS_PER_PASS,
+                                 chats: list | None = None) -> dict:
+    """Give every radar promotion a LIVE watch, and say that it happened.
+
+    Two things, because they are the same event: the watcher starts
+    looking at trades on the token, and `ops/` gets a signal it can route.
+    Neither may take the pass down -- a promotion that cannot open a watch
+    is reported, not raised, exactly as every other writer here behaves.
+    """
+    out = {"opened": 0, "failed": 0, "signalled": 0, "pending": 0}
+    rows = pending_watches(limit) or []
+    out["pending"] = len(rows)
+    if not rows:
+        return out
+    try:
+        import config
+        from services import watch_service
+    except Exception as e:                                   # noqa: BLE001
+        print("[radar] watch bridge unavailable", type(e).__name__, str(e)[:90])
+        return out
+    rooms = [c for c in (chats if chats is not None
+                         else (getattr(config, "CHAT_IDS", None) or []))]
+    for r in rows:
+        token, chain = r.get("token"), r.get("chain")
+        opened = None
+        for chat_id in rooms:
+            try:
+                got = await watch_service.start(
+                    client, token, chat_id, seconds=RADAR_WATCH_SECONDS)
+            except Exception as e:                           # noqa: BLE001
+                print("[radar] watch failed", token[:12],
+                      type(e).__name__, str(e)[:90])
+                continue
+            # `extended` is a success: the room was already watching it,
+            # which is the outcome this bridge wanted anyway.
+            if got and (got.get("ok") or got.get("extended")):
+                opened = True
+        if opened:
+            out["opened"] += 1
+        else:
+            out["failed"] += 1
+        # STAMPED EITHER WAY, so a token no room could watch is not
+        # retried on every pass for ever. The failure is counted and
+        # printed; a permanent retry loop would be the expensive kind of
+        # silence.
+        engine.execute(
+            "UPDATE radar_candidates SET watch_opened_at=?, updated_at=? "
+            "WHERE chain=? AND token=?",
+            (_now(), _now(), chain, token), write=True)
+        # The ENGINE's watch id, which `escalate` already opened -- the
+        # one the dashboard links to. `watch_service.start` answers about
+        # a room's watch and carries no id, so taking it from there would
+        # put nothing in the card.
+        wid = (U.get_watch(chain, token) or {}).get("id")
+        if await _announce_promotion(r, wid, rooms):
+            out["signalled"] += 1
+    return out
+
+
+async def _announce_promotion(cand: dict, watch_id, rooms: list) -> bool:
+    """One routable signal per promotion. Never raises into the pass."""
+    try:
+        from ops import producers
+        sig = producers.radar_promotion(
+            cand, watch_id=(watch_id if isinstance(watch_id, int) else None),
+            chats=rooms)
+        if not sig:
+            return False
+        got = await producers.emit(sig)
+        return bool((got or {}).get("sent") or (got or {}).get("ok"))
+    except Exception as e:                                   # noqa: BLE001
+        # OPS IS OFF BY DEFAULT. Not being able to announce a promotion is
+        # not a reason to fail the promotion, which is already durable.
+        print("[radar] promotion not announced",
+              type(e).__name__, str(e)[:90])
+        return False
 
 
 # --------------------------------------------------------- the scanner ----
@@ -2020,9 +2318,15 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
 #: sniper %" deserves the answer on the screen.
 CONTROL_TABS = (
     {"key": "protocols", "label": "Protocols", "controls": (
+        # FROM THE REGISTRY, not by hand. This list had drifted from the
+        # one table that knows what a launchpad is: `raydium` and
+        # `uniswap` are not entries there at all, so picking either asked
+        # for an origin nothing could ever be attributed to -- a chip that
+        # cannot fire, which `services.md` says must not exist -- and
+        # `bonk` was not one of Bonk.fun's spellings, so that one missed
+        # every row too.
         {"kind": "chips", "label": "Launchpad", "bound": "dex",
-         "options": ("pump", "bonk", "boop", "bags", "meteora", "raydium",
-                     "jupiter_studio", "uniswap")},
+         "options": tuple(o["key"] for o in _launchpad_options())},
     ), "unavailable": (
         {"label": "Quote token",
          "why": "the launch feed names the pool, not what it trades against"},

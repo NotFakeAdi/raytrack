@@ -198,6 +198,15 @@ HIGH_INTEREST_SIGNAL = "HIGH_INTEREST_SIGNAL"
 BEHAVIOUR_CHANGE = "BEHAVIOUR_CHANGE"
 SMART_MONEY_LIKE = "SMART_MONEY_LIKE_ACTIVITY"
 
+#: THE RADAR PROMOTED A TOKEN TO A WATCH. A genuinely new event rather
+#: than a second name for an existing one: no other producer fires when
+#: the launch funnel decides a candidate has earned attention, which is
+#: why the radar ended at a row in a table and nothing was ever sent.
+#: ALPHA_CANDIDATE could not be reused -- `producers.NOT_WIRED` records
+#: that it is a filtered READ of events other producers already emit, so
+#: wiring it would deliver the same whale buys twice under another name.
+RADAR_PROMOTION = "RADAR_PROMOTION"
+
 # RayTrack 2.0 (section 29). The wallet-first categories.
 #
 # DELIBERATELY DISTINCT FROM WHALE_BUY / FRESHIE_BUY / DORMANT_REENTRY,
@@ -274,7 +283,7 @@ FAMILY_OF = {
     RISK_CHANGE: MARKET,
     ALPHA_CANDIDATE: INTELLIGENCE, FAVORABLE_EVIDENCE: INTELLIGENCE,
     HIGH_INTEREST_SIGNAL: INTELLIGENCE, BEHAVIOUR_CHANGE: INTELLIGENCE,
-    SMART_MONEY_LIKE: INTELLIGENCE,
+    SMART_MONEY_LIKE: INTELLIGENCE, RADAR_PROMOTION: INTELLIGENCE,
     # Wallet-first. The buy categories are WALLET because that is the
     # family an operator already routes wallet activity with; the discovery
     # and lifecycle ones are INTELLIGENCE, because "we found a wallet" is
@@ -361,6 +370,7 @@ DEFAULT_PRIORITY = {
     LIQUIDITY_ANOMALY: P2, TRADEABILITY_CHANGE: P2, RISK_CHANGE: P2,
     ALPHA_CANDIDATE: P1, FAVORABLE_EVIDENCE: P1,
     HIGH_INTEREST_SIGNAL: P1, BEHAVIOUR_CHANGE: P2, SMART_MONEY_LIKE: P1,
+    RADAR_PROMOTION: P1,
     OUTCOME_UPDATE: P3,
     INCIDENT: P0, PROVIDER_FAILURE: P2, DATABASE_DEGRADED: P0,
     QUEUE_BACKLOG: P2, WATCHER_STALLED: P1, DELIVERY_FAILURE: P1,

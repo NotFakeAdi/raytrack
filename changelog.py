@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.331",
+        "headline": "Two things the new radar got wrong about its own numbers",
+        "fixed": [
+            "<b>With the Radar page open, the sweep lost its place.</b> "
+            "The scanner, the Telegram card and the sweep all read the "
+            "launch window through one function, and it was handing back "
+            "“where to read from next” in a single shared slot — so a "
+            "sweep could save the page’s position instead of its own and "
+            "start over at the newest launches, which is the problem the "
+            "cursor was added to solve. Each read now keeps its own place.",
+            "<b>A three-week-old price was being treated as today’s.</b> "
+            "The radar re-prices a launch so one that has grown past your "
+            "market-cap floor can still be caught — but it took the most "
+            "recent reading on file whatever its age. A reading older "
+            "than a day is no longer used; the launch falls back to its "
+            "price at detection and says the number is not fresh.",
+        ],
+    },
+    {
         "version": "2026.09.25.330",
         "headline": "The radar can see the whole chain now, and a promotion finally reaches you",
         "fixed": [

@@ -64,6 +64,12 @@ def _launchpad_options() -> list[dict]:
 #: stands.
 FDV_GRACE_SECONDS = 48 * 3600
 
+#: How old a stored market cap may be and still be called what a token is
+#: worth NOW. Beyond this the row keeps its birth FDV and says the number
+#: is not fresh -- an unknown reported as a measurement is the one thing
+#: this codebase refuses to do.
+MC_FRESH_SECONDS = 24 * 3600
+
 #: And the waiver's own floor: a launch gets in on its age only if there
 #: is something to buy.
 #:
@@ -82,11 +88,22 @@ try:                                                         # noqa: SIM105
 except Exception:                                            # noqa: BLE001
     MIN_WAIVER_LIQ_USD = 1_000.0
 
-#: What the last `from_deployments` read left behind: the keyset for the
-#: next page and the true size of the window. Module state rather than a
-#: return value because the function's shape is a LIST and every caller
-#: unpacks it as one; `run_once` reads this straight after its own call.
-_UNIVERSE_PAGE: dict = {"next": None, "total": None}
+#: WHERE THE PAGE KEY GOES, and why it is not a module global any more.
+#:
+#: It was one, for a release: `from_deployments` returns a LIST and every
+#: caller unpacks it as one, so the keyset was parked in module state and
+#: `run_once` read it straight after its own call. THREE FUNCTIONS CALL
+#: `from_deployments` -- the sweep, the dashboard scanner and the
+#: /dexradar card -- and FastAPI runs route handlers in a threadpool, so
+#: with the Radar page open the sweep stored the DASHBOARD's cursor on
+#: its own filter row. The scanner reads from the head with no cursor, so
+#: the sweep's position was dragged back to the newest rows; and when the
+#: scanner's page was not full the key was None and the cursor was wiped
+#: -- restarting the walk at the newest 200 for ever, which is the exact
+#: failure the keyset was added to fix.
+#:
+#: An out-dict rather than a changed return shape: only `run_once` wants
+#: it, and the other two callers keep reading a plain list.
 
 #: A candidate that has not earned escalation in this long is dropped. It
 #: stays in the table -- dropped is a state, not a delete -- so the same
@@ -1126,7 +1143,8 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
                      limit: int = PER_PASS,
                      chain: str | None = None,
                      include_watched: bool = False,
-                     cursor: dict | None = None) -> list[dict]:
+                     cursor: dict | None = None,
+                     page_out: dict | None = None) -> list[dict]:
     """The DEX universe, FREE.
 
     The deployment watcher already sees new tokens chain-wide and writes
@@ -1179,8 +1197,9 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
         before_ts=(cursor or {}).get("before_ts"),
         before_id=(cursor or {}).get("before_id")) or {}
     rows = page.get("rows") or []
-    _UNIVERSE_PAGE["next"] = page.get("next")
-    _UNIVERSE_PAGE["total"] = page.get("total")
+    if page_out is not None:
+        page_out["next"] = page.get("next")
+        page_out["total"] = page.get("total")
     holders = _holder_counts(rows)
     priced = _latest_mc(rows)
     dumped = _dev_sold(rows)
@@ -1599,11 +1618,20 @@ def _latest_mc(rows: list[dict]) -> dict:
     THE BIRTH VALUE IS NOT TOUCHED. `from_deployments` keeps it as
     `birth_fdv`, because `learning/` records examples point-in-time and a
     re-priced example is a lie about what was known at the time.
+
+    AND A STALE READING IS NOT A CURRENT ONE. This took the newest
+    snapshot whatever its age, so a measurement from three weeks ago was
+    handed to `passes` as what the token is worth NOW and judged against
+    a market-cap floor as if it were. That is the oldest rule here broken
+    by the fix for a different one: a reading older than
+    `MC_FRESH_SECONDS` is left out, and the row falls back to its birth
+    FDV with `mc_is_fresh` False, which is a thing the screen can say.
     """
     pairs = [(r.get("chain"), r.get("token")) for r in rows
              if r.get("chain") and r.get("token")]
     if not pairs:
         return {}
+    cutoff = _now() - MC_FRESH_SECONDS
     out: dict = {}
     for batch in _chunks(pairs):
         clause, args = _pairs(("chain", "token"), batch)
@@ -1614,8 +1642,9 @@ def _latest_mc(rows: list[dict]) -> dict:
         for m in engine.query(
                 f"SELECT chain, token, mcap_usd, ts FROM "
                 f"token_performance_snapshots "
-                f"WHERE mcap_usd IS NOT NULL AND ({clause}) ORDER BY ts ASC",
-                args) or []:
+                f"WHERE mcap_usd IS NOT NULL AND ts >= ? AND ({clause}) "
+                f"ORDER BY ts ASC",
+                (cutoff, *args)) or []:
             out[(m["chain"], m["token"])] = m["mcap_usd"]
     return out
 
@@ -1744,12 +1773,13 @@ def run_once(now: int | None = None) -> dict:
     # The cursor rides on the filter's own row, so it survives a restart,
     # and it RESETS at the end of the window rather than stopping: the
     # sweep is a loop over a moving thirty days, not a one-time import.
+    page: dict = {}
     rows = from_deployments(cursor={
         "before_ts": (live or {}).get("cursor_ts"),
         "before_id": (live or {}).get("cursor_id"),
-    } if live else None)
-    nxt = _UNIVERSE_PAGE.get("next")
-    out["universe_total"] = _UNIVERSE_PAGE.get("total")
+    } if live else None, page_out=page)
+    nxt = page.get("next")
+    out["universe_total"] = page.get("total")
     out["cursor_wrapped"] = not nxt
     if live and live.get("id"):
         engine.execute(
@@ -2326,7 +2356,11 @@ CONTROL_TABS = (
         # `bonk` was not one of Bonk.fun's spellings, so that one missed
         # every row too.
         {"kind": "chips", "label": "Launchpad", "bound": "dex",
-         "options": tuple(o["key"] for o in _launchpad_options())},
+         # (value, label) pairs: the key is what the filter stores and
+         # the display name is what the button says. The key alone put
+         # "meteora dbc" on a button for a platform called "Meteora DBC".
+         "options": tuple((o["key"], o["label"])
+                          for o in _launchpad_options())},
     ), "unavailable": (
         {"label": "Quote token",
          "why": "the launch feed names the pool, not what it trades against"},

@@ -300,13 +300,21 @@ export function RadarFilters({
       return row(c.label, c.unit, (
         <span className="ctl-chips">
           {(c.options ?? []).map((o) => {
-            const v = String(o);
+            // A PAIR CARRIES THE NAME THE REGISTRY GIVES IT. The chips
+            // are built from the launchpad table now, whose keys are
+            // `pump_fun` and `meteora_dbc`; printing the key with its
+            // underscore swapped for a space put "meteora dbc" on a
+            // button whose platform is called "Meteora DBC". The select
+            // branch below already took pairs, and this one did not.
+            const [v, label] = Array.isArray(o)
+              ? [String(o[0]), String(o[1])]
+              : [String(o), String(o).replace(/_/g, " ")];
             const on = c.bound ? cond[c.bound] === v : false;
             return (
               <button key={v} type="button"
                       className={`chip${on ? " on" : ""}`}
                       onClick={() => c.bound && set(c.bound, on ? "" : v)}>
-                {v.replace("_", " ")}
+                {label}
               </button>
             );
           })}

@@ -1,0 +1,456 @@
+================================================================================
+DEX RADAR - WHAT CHANGED, AND DOES IT WORK
+================================================================================
+
+Written 2026-10-04, against live release 2026.09.25.330.
+
+Everything below that says "measured" was run against a real migrated store
+with seeded data, not read off the code. Where a number is a measurement it
+says so. Where something is unverified it says that too.
+
+
+--------------------------------------------------------------------------------
+PART 1 - WHAT CHANGED, AND WHY IT IS BETTER
+--------------------------------------------------------------------------------
+
+Four releases touched the radar: .327, .328, .330. Each fixed a different
+reason the radar could not do its job.
+
+
+1.1  THE LAUNCHPAD FILTER COULD NEVER MATCH ANYTHING
+     (.330, reports/RADAR_GAPS.txt R1-R5)
+
+BEFORE: the chip stored the word `pump`. The launch feed stores
+        GeckoTerminal's id for the same platform, `pump-fun` - or
+        `pumpswap`, the AMM those tokens move onto once the curve
+        completes. The filter compared the two as raw strings.
+        `"pump" == "pump-fun"` is false, so selecting a launchpad
+        rejected EVERY token it existed to select.
+
+AFTER:  both sides resolve through the launchpad registry, which already
+        knew these were one platform. Measured:
+
+            'pump-fun'            -> pump_fun
+            'pumpswap'            -> pump_fun
+            'letsbonk-fun'        -> bonk_fun
+            'lets-bonk'           -> bonk_fun
+            'raydium-launchlab'   -> bonk_fun
+            'meteora-damm-v2'     -> meteora_dbc
+            'uniswap-v4-ethereum' -> unknown  (a venue, not a launchpad)
+            'jupiter'             -> unknown  (routing is not an origin)
+
+WHY IT IS BETTER: the single condition an operator reaches for first now
+works. It also no longer needs the two tables to agree by hand - a new
+venue spelling is one row in the registry, not an edit in two files.
+
+ALSO FIXED: two of the chips were not launchpads at all. `raydium` and
+`uniswap` are where tokens trade, not where they are made, and neither is
+an entry in the registry - so choosing either asked for an origin nothing
+could ever be. The chips are built FROM the registry now, so a chip that
+cannot fire cannot exist. A filter still holding `raydium` says
+"no launchpad called raydium" instead of silently rejecting everything.
+
+
+1.2  THE $100K FILTER WAS READING THE PRICE A TOKEN WAS BORN AT
+     (.330, R6-R11 / D3 - the single biggest cause)
+
+BEFORE: `MIN_MC_USD = 100_000` ran in SQL against `deployments.fdv_usd`,
+        which is FROZEN at the moment the pool was detected. On Solana
+        that moment is the bonding curve. Measured against the live feed
+        earlier in this work: 1 new pool in 60 is above $100k at birth,
+        and the median is $3,921.
+
+        So the filter was not sorting tokens by value. It was sorting
+        them by HOW THEY WERE BORN, and discarding about 98% of the feed
+        before anything could look at it twice.
+
+AFTER:  a launch inside a 48-hour window that has real liquidity enters
+        on its age instead, and is judged on the newest market cap this
+        bot holds rather than its birth price. Measured:
+
+            birth FDV $3,900, a fresh reading of $250,000
+              -> enters the universe
+              -> passes a min_mc of $100,000
+              -> birth_fdv still reads 3900.0
+
+        `birth_fdv` is carried separately and untouched, because
+        `learning/` records examples point-in-time and a re-priced
+        example would be a lie about what was known at the time.
+
+WHY IT IS BETTER: the radar can now see the tokens it exists to catch,
+during the window when catching them is worth something.
+
+THE WAIVER IS NOT "ANYTHING YOUNG". Dust pools are the newest rows in the
+table and there are thousands a day, so a waiver on age alone would have
+refilled the page with them. Liquidity is the line, at the project's own
+`tradeable` bar. Measured:
+
+            $3,900 FDV with $50,000 liquidity  -> admitted
+            $4,000 FDV with    $900 liquidity  -> still excluded
+
+
+1.3  ANYTHING OLDER THAN TWO HOURS WAS BANNED FROM A THIRTY-DAY RADAR
+     (.330)
+
+BEFORE: the deployment worker marks a launch STALE once it is no longer
+        brand new - correct for launch ALERTS, which exist to announce
+        things while they are live. The radar read `excluded IS NULL`,
+        so it inherited that ban. A universe advertising thirty days
+        could only ever contain two hours of it.
+
+AFTER:  `SOFT_EXCLUSIONS = ("STALE",)` - a verdict about the feed's
+        timing rather than about the token. ESTABLISHED_TOKEN ("this was
+        never a launch") and NOT_TRADEABLE ("there is nothing to buy")
+        stay permanent, because neither becomes untrue with time.
+
+WHY IT IS BETTER: a token is no longer disqualified for being three
+hours old.
+
+
+1.4  EVERY SWEEP RE-READ THE SAME 200 ROWS
+     (.330)
+
+BEFORE: `ORDER BY detected_at DESC LIMIT 200`, every pass, for ever. So
+        "thirty days" meant "the newest 200, again" - the other 29 days
+        and 23 hours were never judged, and a launch that arrived while
+        a pass was running was never judged once.
+
+AFTER:  a keyset cursor over (detected_at, id), stored on the filter's
+        own row so it survives a restart, walking the window and
+        wrapping at the end. A keyset and not an OFFSET, because an
+        insert between pages makes an offset skip rows.
+
+        Measured: 10 rows, 3 per page -> all 10 reached, none twice.
+
+WHY IT IS BETTER: the radar now actually covers the window it claims to.
+
+
+1.5  THE SECOND STAGE STARVED ITS OWN BACKLOG
+     (.330)
+
+BEFORE: `evaluate_candidates` took the newest 200 candidates by
+        `seen_at`. With more than 200 waiting, the older ones were never
+        evaluated ONCE - they sat until `drop_stale` aged them out three
+        days later. The tokens that needed a few hours for a tracked
+        wallet to find them were exactly the ones this starved.
+
+AFTER:  ordered by `evaluated_at`, stamped whether or not anything came
+        of it, so every candidate gets a turn.
+
+        Measured: 12 candidates, limit 4 -> all 12 judged in 3 passes.
+
+
+1.6  A PROMOTION DID NOT ACTUALLY WATCH ANYTHING
+     (.330, A1-A5 - the gap nobody could see)
+
+BEFORE: the radar decided a token was worth watching, wrote that into
+        `token_watches`, and stopped. The judges that alert on a whale
+        buying in, a dormant wallet returning or a fresh wallet arriving
+        all run over `audit/watch.py`'s registry, and NOTHING EVER PUT A
+        RADAR PROMOTION INTO IT.
+
+        So no trade on a promoted token was ever looked at, and no card
+        could ever be produced for one. The funnel ended in a table.
+
+AFTER:  `open_escalated_watches` opens a real watch in the home room via
+        the same `watch_service.start` that `/watch` uses, and emits a
+        `RADAR_PROMOTION` signal into `ops/` carrying the evidence that
+        justified it.
+
+        It is a bridge rather than a call inside `escalate` because
+        opening a watch resolves a pool and reads a market cap, and
+        `escalate` runs inside the pass whose whole design is that the
+        first stage costs nothing.
+
+WHY IT IS BETTER: a promotion now reaches you. This path had never
+fired in production before .330.
+
+
+1.7  THE CARD LIED ABOUT ITS OWN STATE (.327, .328)
+
+   - "No filter is switched on" printed directly above the conditions
+     that could not match. The card asked the SAVED filters whether
+     anything was on; the sweep runs the one filter the Controls edit.
+   - "Promoted to a watch - 18" was one radar find and seventeen
+     contracts added by hand or mirrored from the watchlist. Three
+     different claims in one number.
+   - "Conditions that cannot match" printed database column names
+     (`dev_pct`, `buys`, `sells`) and blamed the launch feed for three
+     fields the feed has never carried.
+   - "min buys" and "min sells" were listed as broken conditions when a
+     minimum of zero is skipped by the filter and can neither match nor
+     fail.
+   - Three rows showed cut-up contract addresses where the symbol was
+     already on file.
+
+
+--------------------------------------------------------------------------------
+PART 2 - THE AUDIT: DO ALL THE CONDITIONS WORK?
+--------------------------------------------------------------------------------
+
+Method: a migrated store, a launch seeded through the same columns the
+real writers use, and every condition driven against it three ways - a
+value that should pass, a value that should reject, and the field set to
+NULL to check it refuses rather than guesses.
+
+2.1  THE HEADLINE: 30 of 30 CONDITIONS BEHAVE CORRECTLY
+
+Every one passed when it should, rejected when it should, and refused
+rather than guessed when its field was missing.
+
+  Numeric bounds, all OK (24):
+    min/max_age_sec, min/max_mc, min/max_liquidity, min/max_holders,
+    min/max_volume, min/max_change_24h, min/max_tx, min/max_buys,
+    min/max_sells, min_buy_ratio, min/max_unique_buyers,
+    min_tracked_buyers, min/max_dev_pct
+
+  Non-numeric, all OK (6):
+    dex (launchpad), dev_sold, has_twitter, has_telegram, has_website,
+    hide_risky
+
+Two conditions LOOKED broken on the first run and were not - the test
+seed was wrong, which is worth recording because it will catch the next
+person too:
+
+  - `min_tracked_buyers` counts wallets whose status is in LIVE_STATES =
+    (SEED, TRACKING, PROBATION, PROMOTED). "ACTIVE" is not one of them.
+  - `dev_sold` is deliberately UNKNOWN when the deployer has no trades on
+    record. "We have not seen a sale" and "there was no sale" are
+    different sentences, and the code refuses to confuse them.
+
+
+2.2  THE REAL QUESTION: WHAT CAN BE JUDGED ON A TYPICAL LAUNCH
+
+A condition that works is not the same as a condition that can answer.
+Measured against a BARE feed row - exactly what `deploy_feed` writes for
+a new GeckoTerminal pool, which is the shape of nearly every launch:
+
+  ANSWERABLE ON EVERY LAUNCH (6):
+    market cap, liquidity, token age, 24h volume, 24h change, launchpad
+
+  NEEDS DATA THE BOT ONLY HAS FOR TOKENS IT HAS ALREADY LOOKED AT (18):
+    holders (min+max)            - needs a holder audit
+    transactions (min+max)       - needs our own trades
+    buys (min+max)               - needs our own trades
+    sells (min+max)              - needs our own trades
+    buys per sell                - needs our own trades
+    unique buyers (min+max)      - needs our own trades
+    wallets we track bought      - needs our own trades
+    dev holds (min+max)          - needs the deployer's position+supply
+    dev has sold                 - needs the deployer's trades
+    X / Telegram / Website       - needs a socials read
+
+THIS IS NOT A BUG, and the screen says so correctly: these appear under
+"Conditions that cannot match" with the field named in plain words, and
+the Scanner tab sets them aside rather than letting one mute the radar.
+
+BUT IT IS THE THING TO KNOW WHEN BUILDING A FILTER. Six conditions work
+on everything. The other eighteen work only on tokens this bot has
+already touched - so a filter built mostly from them will look broken
+while being perfectly correct.
+
+
+2.3  THE FUNNEL, END TO END, MEASURED
+
+60 launches shaped like the real feed, a plausible filter
+(min_mc 100k, min_liquidity 25k, max_age 30d, launchpad pump_fun):
+
+  universe admitted      9 of 60   (correct: the rest are either dust,
+                                    or older than the 48h waiver with a
+                                    birth price under the floor)
+  swept over 4 passes    36 rows seen, 20 matched
+  candidates held        5 distinct tokens
+  escalated              0          (correct - see below)
+
+Escalation needs EVIDENCE, and both paths were then driven directly:
+
+  TRACKED WALLET BOUGHT IT (the product's primary signal):
+    one tracked wallet  -> escalated, "a tracked wallet bought it"
+    two tracked wallets -> escalated, "2 tracked wallets bought it"
+    watch opened with reason RADAR_DISCOVERY, status DISCOVERED
+    queued for a live watch                                     WORKS
+
+  THE MARKET MOVED:
+    liquidity tripled after the 30-minute settle window
+    -> 2 escalated, "liquidity grew 3.0x"
+    -> funnel: promoted 2, found 2, 2 pending a live watch       WORKS
+
+So the full chain - universe -> filter -> candidate -> evidence ->
+promotion -> live watch -> routable signal - is working.
+
+
+--------------------------------------------------------------------------------
+PART 3 - WHAT IS STILL WRONG
+--------------------------------------------------------------------------------
+
+3.1  THE SCREEN AND THE SWEEP STILL DISAGREE          ** OPEN, IMPORTANT **
+
+This is the one real defect the audit found, and it is almost certainly
+part of the original complaint: "numerous CAs which are on dex, fulfill
+the filters yet not here".
+
+MEASURED, on one launch with a filter of {min_mc: 100k, min_holders: 50}
+where the feed carries no holder count:
+
+    THE SCANNER TAB (page default, skip_unanswerable=ON)
+        qualified: 1
+
+    THE SWEEP (passes, bound applied)
+        rejected: "too few holders (no holders in the listing)"
+        run_once -> 1 seen, 0 matched, 0 candidates recorded
+
+So a token the dashboard LISTS AS QUALIFYING is rejected by the radar and
+never recorded. The page sets an unanswerable bound aside; the sweep
+applies it in full.
+
+WHY IT IS LIKE THIS: the dashboard's own comment argues the safer default
+is to apply what CAN be applied and say loudly what was set aside -
+because a single holder floor once muted the radar completely while a
+$4.76M launch went past. That reasoning shipped for the screen and was
+never carried to the sweep.
+
+THE FIX IS A PRODUCT DECISION, NOT A BUG FIX, which is why it is not done
+here. Two options:
+
+  (a) The sweep sets aside unanswerable bounds too, matching the screen.
+      The radar then admits tokens on partial evidence, and finds more.
+      This is what the screen already argues for.
+
+  (b) The screen stops setting them aside, matching the sweep. The page
+      then shows 0 qualified, and the reason is visible.
+
+RECOMMENDATION: (a). It makes the two agree, it matches the reasoning
+already shipped for the page, and it is the direct cause of the symptom
+first reported. It needs your word because it changes what the radar
+ADMITS, not merely what it says.
+
+
+3.2  A TOKEN THAT PUMPS AFTER 48 HOURS IS STILL NOT REACHABLE
+
+The re-pricing in 1.2 only helps a token still inside the 48-hour waiver
+window, because the waiver is what lets it into the universe to be
+re-priced at all. A token that was dust for three days and then pumped on
+day four never becomes a candidate.
+
+Measured: re-pricing 30 of the 60 seeded launches above the floor did not
+change what matched, because the re-priced ones were outside the window.
+
+This is a bounded, honest limitation rather than a bug - and it is partly
+covered, because a token the radar missed can still arrive by a tracked
+wallet buying it, which is the wallet-first path the product leads with.
+Widening it is one constant (`FDV_GRACE_SECONDS`), at the cost of a
+larger universe to walk.
+
+
+3.3  COVERAGE, NOT CORRECTNESS
+
+18 of 30 conditions depend on data the bot only holds for tokens it has
+already looked at (2.2). Nothing is wrong with them. But the practical
+effect is that a filter built from holder counts, buy/sell counts or dev
+behaviour will match very little, and the reason will be the coverage
+rather than the market.
+
+The card and the Scanner tab both say which conditions are being set
+aside and why, so this is visible rather than silent - that was .328's
+work. It is listed here because it is the most likely thing to be
+mistaken for a broken radar.
+
+
+--------------------------------------------------------------------------------
+PART 3A - FOUND BY THE ADVERSARIAL AUDIT, AND FIXED
+--------------------------------------------------------------------------------
+
+A second audit ran 105 agents over the radar in six lenses. Two defects it
+found were real, were introduced by .330 itself, and are now fixed.
+
+3A.1  THE SWEEP'S CURSOR WAS BEING WRITTEN BY THE DASHBOARD   ** FIXED **
+
+Four agents found this independently, and they were right.
+
+`.330` added a keyset so the sweep walks the thirty-day window instead of
+re-reading its head. The page key was handed back through a MODULE GLOBAL
+(`_UNIVERSE_PAGE`) because `from_deployments` returns a list and every
+caller unpacks it as one.
+
+THREE functions call `from_deployments`: the sweep, the dashboard
+scanner, and the /dexradar card. FastAPI runs route handlers in a
+threadpool. So with the Radar page open, the sweep stored the
+DASHBOARD's cursor on its own filter row:
+
+  - the scanner reads from the head with no cursor, so the sweep's
+    position was dragged back toward the newest rows; and
+  - when the scanner's page was not full the key was None, so the
+    cursor was WIPED and the walk restarted at the newest 200.
+
+That is the exact failure the keyset was added to fix, reappearing only
+when somebody was watching the page that reports on it.
+
+FIXED: the page key is now an out-dict passed by the one caller that
+wants it. There is no shared slot. A test asserts that a second reader
+cannot move the first one's key, and that nothing parks it in module
+state again.
+
+
+3A.2  A THREE-WEEK-OLD PRICE WAS BEING CALLED THE PRICE NOW   ** FIXED **
+
+`.330` re-prices a launch from `token_performance_snapshots` so a token
+that grew past the floor can be judged on what it is worth rather than
+what it was born at (1.2). It took the newest snapshot WHATEVER ITS AGE.
+
+So a measurement from three weeks ago was handed to the filter as the
+current market cap and judged against a market-cap floor as if it were
+now - the oldest rule in this codebase broken by the fix for a different
+one.
+
+FIXED: a reading older than 24 hours is not used. The row falls back to
+its birth FDV and reports `mc_is_fresh` as False, which is something the
+screen can say rather than something it has to guess.
+
+
+3A.3  WHAT THE AUDIT COULD NOT FINISH
+
+Be careful with the rest of that audit's output. 57 of its 105 agents
+died on an API quota limit, nearly all of them in the VERIFY phase. The
+run reports "14 confirmed", but confirmed there means ONLY "not
+refuted" - for most of them the refutation never ran at all.
+
+The two above were confirmed the hard way: reproduced, fixed, and pinned
+with a test. The remainder are LEADS, not findings, and are listed here
+so they are not lost:
+
+  - the DROPPED state may be terminal: a candidate aged out after three
+    days may never return even if it later qualifies
+  - `min_buy_ratio` with zero sells falls back to the buy count, which
+    may not be the honest ceiling it claims to be
+  - the Radar page still labels the market-cap control "FDV at
+    detection", which stopped being the whole truth when the waiver and
+    the re-pricing shipped
+  - a promotion card may name a watch that failed to open
+
+None of these has been verified. Each needs the same treatment the two
+above got before anything is changed.
+
+--------------------------------------------------------------------------------
+PART 4 - WHAT TO WATCH ON PRODUCTION
+--------------------------------------------------------------------------------
+
+  /dexradar now reports, in one card:
+    - how many conditions the sweep will actually run
+    - how many launches the last sweep read
+    - of those, how many failed and on which single condition
+    - what the radar found, versus what was added by hand, versus what
+      was mirrored from the watchlist
+    - which conditions cannot match, in words, naming the sample size
+
+  If the funnel stays empty, that card now answers why without needing a
+  developer. The commonest honest answers are: no chain switched on, a
+  condition set that the feed cannot answer, or a floor rejecting
+  everything - and it names which.
+
+  LEVERS, if the universe is too wide or too narrow:
+    FDV_GRACE_SECONDS   48h   how long a launch may enter on its age
+    MIN_WAIVER_LIQ_USD  $1000 how much liquidity that requires
+    UNIVERSE_DAYS       30    how far back the window reaches
+    PER_PASS            200   how much of it one pass walks
+
+================================================================================

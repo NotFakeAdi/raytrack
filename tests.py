@@ -13019,12 +13019,19 @@ def test_the_radar_gaps_report_r1_to_a5():
         check(f"{junk!r} does not crash the resolver",
               L.resolve_venue_protocol(junk), L.UNKNOWN)
     # A CHIP THAT CANNOT FIRE MUST NOT EXIST (services.md).
-    chips = next(c for t in R.CONTROL_TABS for c in t["controls"]
-                 if c.get("bound") == "dex")["options"]
+    # (value, label) pairs: the key is stored, the display name is
+    # what the button says.
+    chips = [o[0] for o in next(c for t in R.CONTROL_TABS
+                                for c in t["controls"]
+                                if c.get("bound") == "dex")["options"]]
     check("every launchpad chip resolves to a real platform",
           [o for o in chips if L.resolve_venue_protocol(o) == L.UNKNOWN], [])
     check("so the two that never could are gone",
           [o for o in chips if o in ("raydium", "uniswap")], [])
+    check("and each button says the platform's real name",
+          dict(next(c for t in R.CONTROL_TABS for c in t["controls"]
+                    if c.get("bound") == "dex")["options"])
+          .get("meteora_dbc"), "Meteora DBC")
     check("and the filter matches through the resolver",
           R.passes({"dex": "pump_fun"},
                    {"chain": "solana", "token": "T", "dex": "pumpswap"}),
@@ -13085,21 +13092,45 @@ def test_the_radar_gaps_report_r1_to_a5():
           R.passes({"min_mc": 100_000}, rows["G02"])[0], False)
     check("and the birth price is not clobbered, because learning/ needs it",
           (rows["G01"]["birth_fdv"], rows["G01"]["mc"]), (3_900.0, 250_000.0))
+    # A STALE READING IS NOT A CURRENT ONE. Re-pricing from whatever
+    # snapshot happened to be newest handed `passes` a three-week-old
+    # measurement as what a token is worth now.
+    engine.execute("UPDATE token_performance_snapshots SET ts=? "
+                   "WHERE token=?", (now - 30 * 86400, "G01" + "z" * 35),
+                   write=True)
+    stale = {r["token"][:3]: r for r in R.from_deployments()}["G01"]
+    check("a reading older than a day is not called the price now",
+          (stale["mc"], stale["mc_is_fresh"]), (3_900.0, False))
+    check("so it is refused by the floor again",
+          R.passes({"min_mc": 100_000}, stale)[0], False)
 
     # THE WINDOW IS WALKED. A keyset, so an insert between pages cannot
     # make a row skip its turn the way an OFFSET does.
-    walked, cur = [], None
+    walked, cur, page = [], None, {}
     for _ in range(6):
-        got = R.from_deployments(limit=3, cursor=cur)
+        got = R.from_deployments(limit=3, cursor=cur, page_out=page)
         walked += [g["token"][:3] for g in got]
-        cur = R._UNIVERSE_PAGE.get("next")
+        cur = page.get("next")
         if not cur:
             break
     check("the cursor reaches every row in the window",
           sorted(set(walked)), sorted({r[:3] for r in universe}))
     check("without reading one of them twice", len(walked), len(set(walked)))
     check("and the total is the window, not what is left of it",
-          R._UNIVERSE_PAGE.get("total"), 8)
+          page.get("total"), 8)
+    # THE KEY BELONGS TO ONE READ. It was module state for a release, and
+    # three functions call `from_deployments` -- the sweep, the scanner
+    # and the /dexradar card -- so with the Radar page open the sweep
+    # stored the dashboard's cursor on its own filter row and the walk
+    # restarted at the head for ever.
+    mine, theirs = {}, {}
+    R.from_deployments(limit=3, page_out=mine)
+    R.from_deployments(limit=99, page_out=theirs)
+    check("a second reader cannot move the first one's key",
+          mine.get("next") is not None and theirs.get("next") is None, True)
+    import inspect as _i
+    check("and nothing parks it in module state",
+          "_UNIVERSE_PAGE" in _i.getsource(R), False)
 
     # 3. THE SECOND STAGE DRAINS instead of starving its own backlog.
     for i in range(9):

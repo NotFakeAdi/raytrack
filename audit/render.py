@@ -3723,13 +3723,21 @@ def dexradar(state: dict) -> str:
 
     unfireable = state.get("unfireable") or []
     if unfireable:
-        L += ["", "⚠️ <b>Conditions that cannot match</b>"]
+        # "SET ASIDE", NOT "CANNOT MATCH", because that stopped being
+        # true. The sweep now drops a bound no launch in the window can
+        # answer and runs without it -- the screen had always done so,
+        # and the two disagreeing is what listed a token as qualifying
+        # on the page while the sweep recorded nothing. A condition that
+        # IS being skipped must not be described as one that is failing.
+        L += ["", "⚠️ <b>Conditions set aside</b>",
+              "<i>nothing in the window can answer these, so the sweep "
+              "ran without them</i>"]
         for u in unfireable[:3]:
             L.append(f"• {esc(u.get('preset'))} — "
                      f"<i>{esc(u.get('why'))}</i>")
         if len(unfireable) > 3:
-            # NOT SILENTLY CUT. Three of nine dead conditions printed as
-            # three under-reports the one thing this block exists for.
+            # NOT SILENTLY CUT. Three of nine set-aside conditions
+            # printed as three under-reports what this block exists for.
             L.append(f"<i>…and {len(unfireable) - 3} more</i>")
 
     L += ["", "<i>Conditions and chains are edited on the dashboard — "

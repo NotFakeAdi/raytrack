@@ -8920,10 +8920,19 @@ def test_radar_is_a_funnel_and_cannot_spray():
                     min_age_sec=None, max_age_sec=None)
     out = R.run_once(now=now)
     check("the free universe is read", out["seen"] > 0, True)
-    names = [u["preset"] for u in out["unfireable"]]
-    check("a filter that cannot fire is named", bool(names), True)
-    check("and the working defaults are not",
-          "Microcap" in names, False)
+    # SET ASIDE AND NAMED, which is the same property said the new way.
+    # A bound no row can answer used to reject every row, and the test
+    # asked that the sweep SAY so rather than quietly find nothing. The
+    # sweep now does what the Scanner tab already did -- runs without
+    # that bound instead of being muted by it -- so "named" moved from
+    # `unfireable` to `waived`. The thing that must never happen is
+    # unchanged: dropping a condition somebody set without saying so.
+    check("a condition nothing can answer is named",
+          out.get("waived"), ["min_holders"])
+    check("and the sweep ran rather than being muted by it",
+          out["matched"] > 0, True)
+    check("the working defaults are not named",
+          [u["preset"] for u in out["unfireable"]], [])
 
 
 def test_the_radar_can_be_edited_and_a_typed_ca_is_not_a_discovery():
@@ -12763,7 +12772,10 @@ def test_dexradar_answers_in_the_home_room_and_nowhere_else():
         "found": 0, "by_hand": 0,
         "unfireable": [{"preset": "Holder gated", "why": "no holders"}]})
     check("an unfireable filter is called out",
-          "cannot match" in barren and "Holder gated" in barren, True)
+          "set aside" in barren and "Holder gated" in barren, True)
+    # IT IS SKIPPED, NOT FAILING, and the card may not say otherwise.
+    check("and is not described as one that is failing",
+          "cannot match" in barren, False)
     # A chain being off is filtered at the universe, so conditions set
     # with no chain on reads an empty table however good they are.
     check("and no chain being on is said before anything else",
@@ -12890,7 +12902,8 @@ def test_the_radar_card_said_nothing_was_on_while_it_was_sweeping():
     zeros = C._dexradar_card()
     check("a zero floor is not counted as a condition",
           "5 conditions" in zeros, False)
-    check("nor listed as one that cannot match", "min buys" in zeros, False)
+    check("nor listed as one that was set aside",
+          "min buys" in zeros, False)
     check("and the real ones still are",
           "3 conditions" in zeros and "dev holds" in zeros, True)
 
@@ -13200,6 +13213,68 @@ def test_the_radar_gaps_report_r1_to_a5():
     # ONCE, NOT ON EVERY PASS.
     check("a promotion already bridged is not reopened",
           [r["token"] for r in R.pending_watches()], [])
+
+    # 4b. THE SCREEN AND THE SWEEP JUDGE THE SAME THING.
+    # The Scanner tab drops a bound no row can answer and says so; the
+    # sweep applied it in full. So the page listed a launch as QUALIFYING
+    # while the sweep rejected the same launch on the same filter and
+    # recorded no candidate -- one holder floor the feed cannot answer
+    # muted the radar while the page reported it working.
+    _fresh_store()
+    migrate.migrate()
+    engine.execute(
+        "INSERT INTO deployments(chain,token,symbol,detected_at,deployed_at,"
+        "source,fdv_usd,liq_usd,stage,venue) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        ("solana", "SPLIT" + "z" * 34, "SPLIT", now - 600, now - 600,
+         "geckoterminal/new_pools", 250_000.0, 60_000.0, 1, "pump-fun"),
+        write=True)
+    R.set_chain("solana", True)
+    blind = {"min_mc": 100_000, "min_holders": 50}
+    R.put_preset(R.UNIVERSAL_NAME, **blind)
+    page = R.evaluate_universe(blind, skip_unanswerable=True)
+    swept = R.run_once(now=now + 1)
+    check("the page says it qualifies", page.get("qualified"), 1)
+    check("and the sweep agrees", swept.get("matched"), 1)
+    check("recording the candidate the page promised",
+          R.funnel_counts()["considering"], 1)
+    check("having named what it ran without", swept.get("waived"),
+          ["min_holders"])
+
+    # 4c. A TOKEN IS IN ONE BAND. The band loop had no `break`, so a
+    # $120k launch was counted into 100k-250k AND every band above it.
+    # The chips did not add up to the universe, the big bands were
+    # inflated by everything smaller, and pressing one showed a list far
+    # shorter than the number on it. Reported as "if I click under 250, I
+    # still see 5m, 10m market cap coins, and they are confusing".
+    _fresh_store()
+    migrate.migrate()
+    sizes = (50_000, 120_000, 300_000, 700_000, 2_000_000, 9_000_000)
+    for i, mc in enumerate(sizes):
+        engine.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage,venue) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", "B%d" % i + "z" * 37, "B%d" % i, now - 600, now - 600,
+             "geckoterminal/new_pools", float(mc), 20_000.0, 1, "pump-fun"),
+            write=True)
+    R.set_chain("solana", True)
+    scan = R.evaluate_universe({})
+    counts = {b["label"]: b["n"] for b in scan["bands"]}
+    check("each launch lands in exactly one band",
+          sum(counts.values()), scan["considered"])
+    check("and the bands add up to the universe",
+          scan["considered"], len(sizes))
+    check("a big band is not inflated by everything smaller",
+          counts.get("5M+"), 1)
+    # The bounds the page filters by must agree with the count.
+    for b in scan["bands"]:
+        if b["label"] in ("unpriced", "under 100k") or not b["n"]:
+            continue
+        inside = [m for m in sizes
+                  if (b["lo"] is None or m >= b["lo"])
+                  and (b["hi"] is None or m < b["hi"])]
+        check(f"{b['label']} counts what its bounds select",
+              b["n"], len(inside))
 
     # 5. THE ETHEREUM LOOKBACK IS BOUNDED, because the node will not serve
     #    two hours of it and answered with an error instead of logs.
@@ -52683,7 +52758,7 @@ def test_a_card_does_not_print_a_number_it_could_not_read():
         "unfireable": [{"preset": "min holders", "why": "no launch carries it"}],
     })
     check("and the renderer prints it",
-          "Conditions that cannot match" in rendered, True)
+          "Conditions set aside" in rendered, True)
     check("naming the condition", "min holders" in rendered, True)
 
 def test_the_provider_numbers_describe_what_was_actually_asked():

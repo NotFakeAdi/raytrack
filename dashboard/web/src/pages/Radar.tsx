@@ -79,6 +79,7 @@ interface Scan {
   bands: { label: string; n: number; passed: number;
             lo: number | null; hi: number | null }[];
   floor_mc: number;
+  floor_liq?: number;
   window_days: number;
   socials: Socials | null;
   presets: Preset[];
@@ -228,6 +229,21 @@ export default function Radar() {
     || isWatched(r));
   // Both from the same pipeline the table ran, so the sentence cannot
   // describe a set the rows do not come from.
+  // THE WATCHES, SPLIT BY CHAIN. Only in the watching view: everywhere
+  // else the list is one judged universe and cutting it up would hide
+  // the ordering that makes it readable. Chains come out in the order
+  // they first appear, so the biggest is usually first and nothing is
+  // invented to sort by.
+  const groups: [string, Row[]][] = (() => {
+    if (view !== "watching") return [["", rows]];
+    const by = new Map<string, Row[]>();
+    for (const r of rows) {
+      const k = r.chain || "unknown";
+      (by.get(k) ?? by.set(k, []).get(k)!).push(r);
+    }
+    return [...by.entries()].map(([k, v]) =>
+      [k.charAt(0).toUpperCase() + k.slice(1), v] as [string, Row[]]);
+  })();
   const bandSeen = picked ? universe.length : 0;
   const bandHidden = picked ? universe.length - rows.length : 0;
   // How many watched tokens a band is setting aside, because they have
@@ -402,11 +418,13 @@ export default function Radar() {
           a broken filter when it is a quiet two days. */}
       <p className="muted small">
         The universe is <b>pools from the last {num(d?.window_days ?? 30)} days</b>{" "}
-        that the launch feed caught, <b>worth ${num(d?.floor_mc ?? 100000)} or
-        more</b> — not every token on the exchange. Anything under that
-        market cap is not read at all, so it is never counted as judged;
-        nothing on a chain switched off in Setup is read either. Reading
-        costs no provider call.
+        that the launch feed caught and that have{" "}
+        <b>at least ${num(d?.floor_liq ?? 1000)} of liquidity</b> — not every
+        token on the exchange. A pool with nothing in it is not read at
+        all, so it is never counted as judged; nothing on a chain
+        switched off in Setup is read either. Market cap is <b>your</b>{" "}
+        filter's decision, not the universe's. Reading costs no provider
+        call.
       </p>
 
       {/* NOTHING QUALIFIED: SAY WHAT STOPPED THEM, WITH NUMBERS.
@@ -674,10 +692,22 @@ export default function Radar() {
               ) : "No launches in the window."}
             </p>
           ) : (
+            // ONE TABLE PER CHAIN WHEN LOOKING AT WATCHES. Asked for:
+            // "a category of overall watches, but it also is separated
+            // inside with categories of chains". A watchlist spanning
+            // five chains in one undivided list is a list you have to
+            // read the Chain badge of every row to use.
+            <>{groups.map(([label, grp]) => (
+            <div key={label}>
+            {label && (
+              <h4 className="group-head">
+                {label} <span className="muted small">{num(grp.length)}</span>
+              </h4>
+            )}
             <Table
               head={["Token", "Market cap", "Liquidity", "Age", "Holders",
                      "Dev", "Watching", "Meets filter", ""]}
-              rows={rows.map((r) => [
+              rows={grp.map((r) => [
                 <>
                   <TokenLink chain={r.chain} token={r.token}
                              symbol={r.symbol} />{" "}
@@ -752,6 +782,7 @@ export default function Radar() {
                         onDone={live.reload} />,
               ])}
             />
+            </div>))}</>
           )}
         </Body>
         {blankCols.length > 0 && (

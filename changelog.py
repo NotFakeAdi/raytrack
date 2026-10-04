@@ -16,6 +16,39 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.332",
+        "headline": "The bands were counting one token five times, and the radar could not see a token that grew",
+        "fixed": [
+            "<b>Clicking a market-cap band showed coins from other "
+            "bands.</b> Every launch was being counted into its own band "
+            "AND every band above it, so a $120k launch appeared in "
+            "“100k–250k”, “250k–500k”, “500k–1M”, “1M–5M” and “5M+” at "
+            "once. The numbers on the chips never added up to the "
+            "universe and the list behind one never matched the count on "
+            "it. One launch, one band.",
+            "<b>A token was judged on what it was worth the day it "
+            "launched, for ever.</b> The radar only read a pool that was "
+            "worth $100,000 when the feed first caught it — so a "
+            "contract trading today with real liquidity and real volume "
+            "was never looked at, because it had opened small weeks ago. "
+            "A pool is now read if it was worth something at birth <i>or</i> "
+            "has money in it now.",
+            "<b>And that $100,000 was not your setting.</b> It was fixed "
+            "in the code, separate from the Min MC you choose in "
+            "Controls — so setting $10,000 there changed nothing, "
+            "invisibly. Market cap is your filter’s decision now; the "
+            "universe only asks whether there is anything to buy.",
+            "<b>Watches are grouped by chain</b>, instead of one list "
+            "you had to read every row’s chain badge to use.",
+            "<b>A condition nothing in the window can answer is set "
+            "aside rather than silently rejecting everything</b>, which "
+            "is what the Scanner tab already did — the page and the "
+            "sweep were disagreeing, so the page could show a launch as "
+            "qualifying that the radar never recorded. Whatever is set "
+            "aside is named.",
+        ],
+    },
+    {
         "version": "2026.09.25.331",
         "headline": "Two things the new radar got wrong about its own numbers",
         "fixed": [

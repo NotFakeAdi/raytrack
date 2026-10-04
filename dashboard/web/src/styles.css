@@ -2123,3 +2123,19 @@ textarea::placeholder, .case-input::placeholder { color: var(--faint); }
   color: var(--text); font-weight: 600; }
 .btn:hover:not(:disabled) { border-color: var(--brand);
   background: var(--hover); }
+
+/* A chain heading inside the Watching view. Asked for: a watchlist
+   spanning five chains in one undivided list is a list you have to read
+   the Chain badge of every row to use. Quiet on purpose -- it separates
+   the table, it does not compete with it. */
+.group-head {
+  margin: 18px 2px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 5px;
+}
+.group-head:first-child { margin-top: 2px; }

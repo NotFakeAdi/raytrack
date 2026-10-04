@@ -88,6 +88,12 @@ try:                                                         # noqa: SIM105
 except Exception:                                            # noqa: BLE001
     MIN_WAIVER_LIQ_USD = 1_000.0
 
+#: What the universe requires before it will read a launch at all: a pool
+#: with something in it. The same bar `deploy_feed` already calls
+#: tradeable, so there is one definition of "is there anything to buy"
+#: rather than two that drift.
+UNIVERSE_MIN_LIQ_USD = MIN_WAIVER_LIQ_USD
+
 #: WHERE THE PAGE KEY GOES, and why it is not a module global any more.
 #:
 #: It was one, for a release: `from_deployments` returns a LIST and every
@@ -1184,13 +1190,25 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
         since=int(_now() - since_hours * 3600),
         chain=chain, excluded=False, limit=limit,
         chains=sorted(enabled_chains()),
+        # THE UNIVERSE ASKS ONE QUESTION: IS THERE ANYTHING TO BUY.
+        #
+        # It used to ask what the token was worth AT BIRTH, against a
+        # constant. Two things were wrong with that and the second is
+        # the worse one. `fdv_usd` is frozen at detection, and on Solana
+        # detection is the bonding curve -- 1 new pool in 60 is over
+        # $100k there, median $3,921. And `MIN_MC_USD` is a MODULE
+        # CONSTANT, not the operator's `min_mc`, so a filter set to
+        # $10,000 was still being served a universe gated at $100,000
+        # and nobody could see why. Reported with a contract that
+        # "qualifies everything, but not on radar": 18 days old, $14k
+        # liquidity, $101k daily volume, never read, because of what it
+        # had been worth on the day it was born.
+        #
+        # The market-cap decision now belongs to `passes` alone, which
+        # judges the CURRENT reading against the operator's own bound.
+        # One function decides one fact.
         min_fdv=MIN_MC_USD,
-        # A LAUNCH TOO YOUNG TO BE JUDGED BY ITS BIRTH PRICE. On Solana
-        # that is nearly all of them: 1 pool in 60 is over $100k at
-        # birth and the median is $3,900, so the floor applied to a
-        # frozen `fdv_usd` was discarding the shape of the chain.
-        min_fdv_waived_since=int(_now() - FDV_GRACE_SECONDS),
-        min_fdv_waived_liq=MIN_WAIVER_LIQ_USD,
+        min_liq=UNIVERSE_MIN_LIQ_USD,
         # And STALE is a verdict about the feed's timing, not about the
         # token; without this the thirty-day window held two hours.
         allow_excluded=DEPLOY.SOFT_EXCLUSIONS,
@@ -1791,8 +1809,27 @@ def run_once(now: int | None = None) -> dict:
     # `passes` skips it, so a filter holding nothing but zeroes swept
     # every launch into the funnel while constraining nothing -- and the
     # screen, reading the same way, called it three conditions.
+    # SET ASIDE WHAT THE SCREEN SETS ASIDE. The Scanner tab drops a bound
+    # no row in the universe can answer and says so; the sweep applied it
+    # in full. So the page listed a launch as QUALIFYING while the sweep
+    # rejected the same launch on the same filter, recorded no candidate
+    # and promoted nothing -- one holder floor the feed cannot answer was
+    # enough to mute the radar completely while the page reported it
+    # working. Measured: page 1 qualified, sweep 0 matched, 0 candidates.
+    #
+    # The page's argument is the right one and it is now the sweep's too:
+    # apply what CAN be applied and say loudly what was set aside. A bound
+    # every row is blind to rejects everything, which is not a filter
+    # doing its job -- it is a filter that cannot run.
+    #
+    # NAMED, NOT SILENT. `waived` rides out on the result so the card and
+    # the logs can say the sweep ran without them; dropping a condition
+    # somebody set without saying so is how a filter stops being trusted.
+    waived = unanswerable_bounds(effective_bounds(live or {}), rows)
+    out["waived"] = sorted(waived)
     for p in ([live] if live and effective_bounds(live) else []):
-        r = sweep(p, rows, now=t) or {}
+        r = sweep({k: v for k, v in p.items() if k not in waived},
+                  rows, now=t) or {}
         out["presets"] += 1
         out["seen"] += r.get("seen", 0)
         out["matched"] += r.get("matched", 0)
@@ -2139,6 +2176,10 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
     out: dict = {"considered": 0, "qualified": 0, "rejected": 0,
                  "why": {}, "rows": [], "filters": [n for n, _ in sets if n],
                  "floor_mc": MIN_MC_USD,
+                 # WHAT THE UNIVERSE ACTUALLY GATES ON now: a pool
+                 # with something in it. The page said "$100,000 or
+                 # more" and that stopped being true.
+                 "floor_liq": UNIVERSE_MIN_LIQ_USD,
                  # THE WINDOW ACTUALLY SWEPT, not the constant. The
                  # default was widened to 30 days and the route kept its
                  # own hardcoded 48 hours, so the page printed "pools
@@ -2291,6 +2332,16 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
             if ceiling is None or float(mc) < ceiling:
                 bands[label] += 1
                 passed_in[label] += 1 if r.get("passed") else 0
+                # A TOKEN IS IN ONE BAND. Without this the loop kept
+                # going and a $120k launch was counted into 100k-250k AND
+                # 250k-500k AND 500k-1M AND 1M-5M AND 5M+ -- every band
+                # at or above its own. So the chips did not add up to the
+                # universe, the big bands were inflated by everything
+                # smaller, and pressing one showed a list far shorter
+                # than the number on it. Reported as "if I click under
+                # 250, I still see 5m, 10m market cap coins, and they
+                # are confusing": the count promised them.
+                break
                 break
     # EACH BAND CARRIES ITS OWN RANGE, so clicking one filters by number
     # rather than by parsing its label back into a pair of bounds.

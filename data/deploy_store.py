@@ -1612,7 +1612,7 @@ def _recent_where(*, since=None, chain=None, excluded=None, protocol=None,
                   trigger=None, min_score=None, status=None, q=None,
                   max_age=None, chains=None, min_fdv=None,
                   min_fdv_waived_since=None, min_fdv_waived_liq=None,
-                  allow_excluded=None,
+                  min_liq=None, allow_excluded=None,
                   before_ts=None, before_id=None):
     """The WHERE clause every deployments list and its count share.
 
@@ -1670,7 +1670,25 @@ def _recent_where(*, since=None, chain=None, excluded=None, protocol=None,
     # `min_fdv_waived_since` is how a launch young enough to still be
     # moving gets in on its age instead, to be judged on a fresh reading
     # by `passes` rather than on the price it was born at.
-    if min_fdv is not None:
+    # EITHER TEST ADMITS A LAUNCH, and that is the whole of it:
+    #
+    #   it was worth something when detected   -- the original floor, or
+    #   there is something in the pool NOW     -- `min_liq`.
+    #
+    # One alone is wrong in both directions. Birth FDV alone is what hid
+    # an 18-day-old pool with $14k of liquidity and $101k of daily volume
+    # because of what it had been worth on the day it opened, reported as
+    # "qualifies everything, but not on radar". Liquidity alone drops a
+    # $110k launch whose pool is thin, which the scanner should READ and
+    # reject with "thin liquidity" -- a rejection you can see beats a row
+    # that was never looked at.
+    #
+    # NULL FDV IS STILL KEPT. A pool the feed could not price is unknown,
+    # not worthless.
+    if min_fdv is not None and min_liq is not None:
+        where.append("(fdv_usd IS NULL OR fdv_usd >= ? OR liq_usd >= ?)")
+        params += [float(min_fdv), float(min_liq)]
+    elif min_fdv is not None:
         if min_fdv_waived_since:
             # THE WAIVER IS NOT "ANYTHING YOUNG". A pool born on a curve
             # at $3,900 with $50,000 of liquidity is a real launch; one
@@ -1687,6 +1705,17 @@ def _recent_where(*, since=None, chain=None, excluded=None, protocol=None,
         else:
             where.append("(fdv_usd IS NULL OR fdv_usd >= ?)")
             params.append(float(min_fdv))
+    # THE UNIVERSE GATE: IS THERE ANYTHING TO BUY.
+    #
+    # The market-cap decision belongs to `passes` and to the operator's
+    # own `min_mc`, not to a constant in a SQL builder. `MIN_MC_USD` was
+    # both, and being a module constant it silently overruled the filter:
+    # an operator could set Min MC to $10,000 in Controls and the
+    # universe would still demand $100,000, because the two numbers were
+    # never the same number. Reported with a contract that "qualifies
+    # everything, but not on radar" -- an 18-day-old pool, $14k of
+    # liquidity and $101k of daily volume, which the universe had never
+    # read because of what it was worth on the day it was born.
     if excluded is True:
         where.append("excluded IS NOT NULL")
     elif excluded is False:

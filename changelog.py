@@ -16,6 +16,40 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.329",
+        "headline": "Opening one wallet was stopping everything else",
+        "fixed": [
+            "<b>A wallet page that showed grey bars for ever had not "
+            "failed — it was still waiting.</b> Nothing set a time limit "
+            "on a read, so a request the server never answered could "
+            "never become an error, and the Retry button every other "
+            "failure gets was unreachable for the one failure that needs "
+            "it. A read that has not answered in 45 seconds now says so.",
+            "<b>Why everything felt slow at once:</b> the whole bot "
+            "shares one database connection, so a single slow query "
+            "holds up every page, every background worker and every "
+            "Telegram command behind it. One wallet page was issuing "
+            "several reads that each walked the entire database.",
+            "<b>The biggest one: “which chains has this wallet traded "
+            "on”.</b> It is the one question that cannot name a chain, "
+            "and every index started with the chain — so it read every "
+            "trade on file, twice per page. It now goes straight to the "
+            "wallet.",
+            "<b>Reads that asked “is this wallet on either side of "
+            "this” were re-written</b> so the database can use both "
+            "sides at once. Measured on a copy of the store: the "
+            "transfer list 188ms → 0.08ms, the relationship panel 96ms "
+            "→ 1.5ms.",
+            "<b>The database had never been asked to measure itself.</b> "
+            "Nothing ever ran ANALYZE, so 181 indexes were being chosen "
+            "between on fixed guesses rather than on what is actually in "
+            "the file. It now measures itself on each deploy, bounded so "
+            "the measurement itself stays cheap.",
+            "<b>It was also reading a 5.4 GB file through a 2 MB "
+            "cache</b>, the default, and sorting on disk. Both raised.",
+        ],
+    },
+    {
         "version": "2026.09.25.328",
         "headline": "The radar warning was printing database columns at you",
         "fixed": [

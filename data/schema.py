@@ -3246,6 +3246,16 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_deploy_initiator ON deployments(chain, initiator)",
     "CREATE INDEX IF NOT EXISTS ix_deploy_creator ON deployments(chain, creator)",
 
+    # "WHICH CHAINS HAS THIS WALLET TRADED ON", which is the one question
+    # that cannot name a chain -- finding the OTHER chains is the whole
+    # point of it. Every other index on `trades` leads with `chain`, so the
+    # planner could only SCAN: `wallet_dna.dna()` and `behaviour()` each
+    # read the entire `ix_trades_wallet` index end to end, and both are in
+    # the wallet page's default sections, so one page load walked every
+    # trade in a 5.4 GB store twice -- holding the single connection's lock
+    # while it did, which is why opening one wallet slowed everything else.
+    "CREATE INDEX IF NOT EXISTS ix_trades_wallet_any ON trades(wallet, chain, ts)",
+
     # v25. The backfill worker's only question: what is the most urgent job
     # that is due. State first because nearly every row is finished.
     "CREATE INDEX IF NOT EXISTS ix_backfill_queue ON wallet_backfills(state, priority, requested_ts)",

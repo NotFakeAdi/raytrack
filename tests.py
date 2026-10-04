@@ -7676,6 +7676,102 @@ def test_the_schema_actually_builds_and_migrations_are_repeatable():
         check(f"the migration never says {verb}", verb in src, False)
 
 
+def test_opening_one_wallet_took_the_whole_database_with_it():
+    """Reported with a screenshot of the wallet page: "It's not opening as I
+    click on it, and all categories. works very slow too."
+
+    THE PAGE WAS NOT FAILING, IT WAS WAITING. `Body` renders its loading
+    skeleton while `data` and `error` are BOTH null, and nothing anywhere
+    set a timeout -- not the refresh store, not `api.request` -- so a read
+    the server had not answered could never reach the error branch, and the
+    Retry button every other failure gets was unreachable for the one
+    failure that needs it.
+
+    AND ONE SLOW QUERY STOPPED EVERYTHING. `data/engine.py` holds ONE
+    sqlite3 connection under ONE RLock, so every dashboard panel, every
+    worker and every Telegram command queues behind whatever is running.
+    That is why the answer to "why is this page slow" was "all categories
+    are slow".
+
+    What was slow, measured on a seeded replica rather than guessed:
+
+      - `chain=? AND (a=? OR b=?)` cannot take the MULTI-INDEX OR plan
+        until the planner knows an address is selective. The transfer read
+        was 188ms; distributed into `(chain=? AND a=?) OR (chain=? AND b=?)`
+        it is 0.08ms.
+      - `wallet_relationships` is the one that statistics do NOT fix: still
+        105ms after ANALYZE, 2ms once distributed.
+      - Nothing had ever run ANALYZE, so 181 indexes were planned on fixed
+        guesses against a 5.4 GB file.
+      - `wallet_dna` asks which chains a wallet traded on, which is the one
+        question that cannot name a chain -- and every index on `trades`
+        led with `chain`, so it SCANNED the lot, twice per page load.
+    """
+    from data import engine, migrate
+    _fresh_store()
+    migrate.migrate()
+
+    # 1. THE PLAN, NOT THE SQL. A predicate that quietly stops using its
+    # index reads exactly the same; it is only visible here.
+    def plan(sql, n):
+        rows = engine.query("EXPLAIN QUERY PLAN " + sql,
+                            tuple("x" for _ in range(n))) or []
+        return " ".join(str(r.get("detail") or "") for r in rows)
+
+    rel = plan("SELECT score FROM wallet_relationships "
+               "WHERE (chain=? AND wallet_a=?) OR (chain=? AND wallet_b=?) "
+               "ORDER BY score DESC LIMIT 40", 4)
+    check("the relationship read seeks both sides",
+          "MULTI-INDEX OR" in rel, True)
+    check("on wallet_a", "ix_rel_a" in rel, True)
+    check("and on wallet_b", "ix_rel_b" in rel, True)
+
+    tr = plan("SELECT ts FROM token_transfers WHERE (chain=? AND to_address=?) "
+              "OR (chain=? AND from_address=?) ORDER BY ts DESC LIMIT 10", 4)
+    check("so does the transfer read", "MULTI-INDEX OR" in tr, True)
+
+    dep = plan("SELECT token FROM deployments WHERE (chain=? AND deployer=?) "
+               "OR (chain=? AND initiator=?) OR (chain=? AND creator=?) "
+               "ORDER BY detected_at DESC LIMIT 50", 6)
+    check("and all three deployer roles", "MULTI-INDEX OR" in dep, True)
+
+    # 2. THE WALLET-LEADING INDEX, for the question that cannot name a chain.
+    dna = plan("SELECT chain, COUNT(*) AS n FROM trades WHERE wallet=? "
+               "GROUP BY chain", 1)
+    check("asking which chains a wallet traded on is a seek",
+          "SEARCH" in dna and "ix_trades_wallet_any" in dna, True)
+    check("and not a scan of every trade in the store",
+          "SCAN trades" in dna, False)
+
+    # 3. STATISTICS EXIST. Without these the planner guesses, and the guess
+    # it makes on these predicates is the 188ms one.
+    check("the migration leaves statistics behind",
+          engine.scalar("SELECT COUNT(*) AS n FROM sqlite_master "
+                        "WHERE name='sqlite_stat1'", default=0) or 0, 1)
+    check("and says it did", migrate.migrate().get("analyzed"), True)
+
+    # 4. THE CONNECTION IS CONFIGURED FOR THE FILE IT OPENS.
+    check("the page cache is not the 2MB default",
+          int(engine.scalar("PRAGMA cache_size", default=0) or 0) <= -4096, True)
+    check("sorts stay in memory",
+          int(engine.scalar("PRAGMA temp_store", default=0) or 0), 2)
+    # mmap turns an I/O error into SIGBUS, which `@safe` cannot catch, and
+    # the store failing must never take the bot down.
+    import inspect
+    esrc = "".join(ln for ln in inspect.getsource(engine).splitlines()
+                   if not ln.strip().startswith("#"))
+    check("and nothing memory-maps a volume-backed file",
+          "mmap_size" in esrc, False)
+
+    # 5. A READ THAT NEVER ANSWERS STILL ENDS.
+    rsrc = open("dashboard/web/src/lib/refresh.tsx", encoding="utf-8").read()
+    check("the refresh store has a timeout", "TIMEOUT_MS" in rsrc, True)
+    check("and files it as a failure, not a cancellation",
+          "if (timedOut)" in rsrc, True)
+    check("tested before the abort branch it would otherwise fall into",
+          rsrc.index("if (timedOut)") < rsrc.index("ctl?.signal.aborted"), True)
+
+
 def test_the_same_address_on_two_chains_is_two_wallets():
     """The bug audit/store.py learned in memory, now prevented in the schema.
 
@@ -40882,8 +40978,16 @@ def test_dashboard_requests_are_measured_and_cancelled_when_unread():
     src = io.open("dashboard/web/src/lib/refresh.tsx", encoding="utf-8").read()
     check("the last reader leaving aborts the read in flight",
           "if (e.inflight && e.abort) e.abort.abort();" in src, True)
+    # THE PROPERTY, NOT THE LINE ORDER. This compared the position of the
+    # two counters, which held only while the cancel branch was the first
+    # thing in the catch. A timeout is a FAILURE and is now tested above it
+    # -- correctly -- and the proxy broke on a change that was right.
+    # What actually matters is that a cancel returns without falling through
+    # to the failure counting below it.
     check("and a cancel is not counted as a failure",
-          src.index("liveStats.cancelled += 1") < src.index("liveStats.failures += 1"),
+          "liveStats.cancelled += 1;\n        return;" in src, True)
+    check("while a timeout is", "if (timedOut)" in src
+          and src.index("if (timedOut)") < src.index("liveStats.cancelled"),
           True)
     apits = io.open("dashboard/web/src/lib/api.ts", encoding="utf-8").read()
     check("the signal reaches fetch",

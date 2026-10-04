@@ -82,6 +82,15 @@ const HIDDEN_SLOWDOWN = 5;
 const MAX_BACKOFF = 8;
 /** A resource nobody has read for this long is dropped from memory. */
 const EVICT_AFTER_MS = 5 * 60 * 1000;
+/**
+ * How long a read may hang before it is called a failure.
+ *
+ * Deliberately generous rather than tight: a first open of a heavy wallet
+ * on the production store is slow but real, and cutting it off at five
+ * seconds would turn working pages into errors. This is the backstop for a
+ * read that is never coming back, not a performance budget.
+ */
+const TIMEOUT_MS = 45 * 1000;
 
 let nextId = 1;
 
@@ -144,6 +153,20 @@ async function fetchPath(path: string): Promise<void> {
   }
   const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
   e.abort = ctl;
+  // A READ THAT NEVER ANSWERS MUST STILL END. There was no timeout anywhere
+  // -- not here, not in `api.request` -- so a request the server did not
+  // answer left `data` null AND `error` null indefinitely, which is exactly
+  // the state `Body` renders as its loading skeleton. The panel could not
+  // reach its own error branch, so the Retry button it has for every other
+  // failure was unreachable for the one failure that needs it most.
+  //
+  // Reported as "It's not opening as I click on it": a wallet page showing
+  // ten grey bars for ever, with no error and nothing to press.
+  let timedOut = false;
+  const bail = setTimeout(() => {
+    timedOut = true;
+    ctl?.abort();
+  }, TIMEOUT_MS);
   const run = (async () => {
     liveStats.requests += 1;
     try {
@@ -153,6 +176,16 @@ async function fetchPath(path: string): Promise<void> {
       e.updatedAt = Date.now();
       e.failures = 0;
     } catch (err) {
+      // TESTED BEFORE `aborted`, because a timeout aborts too -- and
+      // falling into the branch below would file it as a cancellation,
+      // which clears nothing and backs off nothing, leaving the panel
+      // loading for ever one read later.
+      if (timedOut) {
+        liveStats.failures += 1;
+        e.failures += 1;
+        e.error = `the server did not answer in ${TIMEOUT_MS / 1000}s`;
+        return;
+      }
       // Cancelled because nothing on screen reads this path any more: not a
       // failure, so no backoff and no error state for the next reader.
       if (ctl?.signal.aborted) {
@@ -166,6 +199,7 @@ async function fetchPath(path: string): Promise<void> {
       e.failures += 1;
       e.error = err instanceof ApiError ? err.message : String(err);
     } finally {
+      clearTimeout(bail);
       e.inflight = null;
       e.abort = null;
       notify(e);

@@ -471,6 +471,32 @@ def migrate(verbose: bool = False) -> dict:
             done["errors"].append(
                 f"backfill {key}: {type(e).__name__}: {redact(e)[:120]}")
 
+    # STATISTICS, LAST, because the indexes above are what it measures.
+    #
+    # Nothing ever ran ANALYZE, so a 5.4 GB file had no `sqlite_stat1` and
+    # every one of 181 indexes was planned on fixed heuristic guesses. The
+    # cost was measured, not assumed: the wallet page's transfer read is
+    # 188ms without statistics and 0.09ms with them, because the planner
+    # will only take the MULTI-INDEX OR path once it knows an address is
+    # selective. 2,000x, from a table it had never looked at.
+    #
+    # `analysis_limit` IS NOT OPTIONAL. Unbounded, ANALYZE reads all 181
+    # index b-trees to the end while holding the one connection's lock --
+    # on this file that is an outage. Bounded, it samples ~400 entries per
+    # index, so the cost is the number of indexes rather than the number of
+    # rows. The PRAGMA is SQLite-only; `ANALYZE` alone is valid on both.
+    try:
+        if engine.backend() != "postgres":
+            engine.execute("PRAGMA analysis_limit=400", write=True)
+        engine.execute("ANALYZE", write=True)
+        done["analyzed"] = True
+    except Exception as e:                                   # noqa: BLE001
+        # A store too full to write statistics still serves reads, and the
+        # bot still alerts. Persistence is a side effect of alerting, never
+        # a precondition for it.
+        done["analyzed"] = False
+        done["errors"].append(f"analyze: {type(e).__name__}: {redact(e)[:120]}")
+
     _stamp("schema_version", str(schema.SCHEMA_VERSION))
     _stamp("last_migration", str(engine.now()))
     return done

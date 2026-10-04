@@ -826,8 +826,9 @@ def inflows(chain: str, addr: str, book: dict, limit: int = MAX_TRANSFERS) -> di
     rows = engine.query(
         "SELECT tx_hash, token, from_address, to_address, amount_ui, ts, kind, "
         "tx_type, source, signer, usd, note, confidence, recipients "
-        "FROM token_transfers WHERE chain=? AND (to_address=? OR from_address=?) "
-        "ORDER BY ts DESC LIMIT ?", (chain, addr, addr, limit)) or []
+        "FROM token_transfers WHERE (chain=? AND to_address=?) "
+        "OR (chain=? AND from_address=?) "
+        "ORDER BY ts DESC LIMIT ?", (chain, addr, chain, addr, limit)) or []
     if not rows:
         return {"rows": [], "summary": {},
                 "state": "not_measured",
@@ -911,9 +912,10 @@ def funding(chain: str, addr: str) -> dict:
     """
     rows = engine.query(
         "SELECT src, dst, asset, amount, usd, tx_hash, ts, confidence, "
-        "is_exchange, kind FROM funding_edges WHERE chain=? "
-        "AND (dst=? OR src=?) ORDER BY ts DESC LIMIT ?",
-        (chain, addr, addr, MAX_FUNDING)) or []
+        "is_exchange, kind FROM funding_edges "
+        "WHERE (chain=? AND dst=?) OR (chain=? AND src=?) "
+        "ORDER BY ts DESC LIMIT ?",
+        (chain, addr, chain, addr, MAX_FUNDING)) or []
     if not rows:
         return {"rows": [], "counterparties": [], "state": "not_measured",
                 "why": ("no funding edge is recorded. Funding is read from the "
@@ -998,9 +1000,10 @@ def relationships(chain: str, addr: str, book: dict) -> dict:
     """
     stored = engine.query(
         "SELECT wallet_a, wallet_b, kind, score, confidence, evidence, "
-        "updated_at FROM wallet_relationships WHERE chain=? "
-        "AND (wallet_a=? OR wallet_b=?) ORDER BY score DESC LIMIT ?",
-        (chain, addr, addr, MAX_RELATIONS)) or []
+        "updated_at FROM wallet_relationships "
+        "WHERE (chain=? AND wallet_a=?) OR (chain=? AND wallet_b=?) "
+        "ORDER BY score DESC LIMIT ?",
+        (chain, addr, chain, addr, MAX_RELATIONS)) or []
     rows = []
     for r in stored:
         ev = engine.decode(r.get("evidence")) or {}
@@ -1268,14 +1271,16 @@ def _timeline(chain: str, addr: str, book: dict, limit: int = 3000) -> list:
     """Every moment this wallet is known to have acted, from stored rows."""
     ts = [int(t["ts"]) for t in book.get("trades") or [] if t.get("ts")]
     for r in engine.query(
-            "SELECT ts FROM token_transfers WHERE chain=? AND (to_address=? "
-            "OR from_address=?) AND ts IS NOT NULL ORDER BY ts DESC LIMIT ?",
-            (chain, addr, addr, limit)) or []:
+            "SELECT ts FROM token_transfers WHERE ((chain=? AND to_address=?) "
+            "OR (chain=? AND from_address=?)) "
+            "AND ts IS NOT NULL ORDER BY ts DESC LIMIT ?",
+            (chain, addr, chain, addr, limit)) or []:
         ts.append(int(r["ts"]))
     for r in engine.query(
-            "SELECT ts FROM funding_edges WHERE chain=? AND (dst=? OR src=?) "
+            "SELECT ts FROM funding_edges "
+            "WHERE ((chain=? AND dst=?) OR (chain=? AND src=?)) "
             "AND ts IS NOT NULL ORDER BY ts DESC LIMIT ?",
-            (chain, addr, addr, limit)) or []:
+            (chain, addr, chain, addr, limit)) or []:
         ts.append(int(r["ts"]))
     return sorted(set(ts))
 
@@ -1452,8 +1457,10 @@ def activity(chain: str, addr: str, book: dict, *, kinds=None,
 
     for r in engine.query(
             "SELECT ts, src, dst, asset, amount, usd, tx_hash, is_exchange "
-            "FROM funding_edges WHERE chain=? AND (dst=? OR src=?) "
-            "ORDER BY ts DESC LIMIT ?", (chain, addr, addr, MAX_FUNDING)) or []:
+            "FROM funding_edges WHERE (chain=? AND dst=?) "
+            "OR (chain=? AND src=?) "
+            "ORDER BY ts DESC LIMIT ?",
+            (chain, addr, chain, addr, MAX_FUNDING)) or []:
         inbound = r["dst"] == addr
         out.append({
             "ts": r["ts"], "kind": "FUNDING",
@@ -1484,9 +1491,11 @@ def activity(chain: str, addr: str, book: dict, *, kinds=None,
 
     for r in engine.query(
             "SELECT detected_at, deployed_at, token, symbol, disposition "
-            "FROM deployments WHERE chain=? AND (deployer=? OR initiator=? "
-            "OR creator=?) ORDER BY detected_at DESC LIMIT ?",
-            (chain, addr, addr, addr, MAX_DEPLOYMENTS)) or []:
+            "FROM deployments WHERE (chain=? AND deployer=?) "
+            "OR (chain=? AND initiator=?) OR (chain=? AND creator=?) "
+            "ORDER BY detected_at DESC LIMIT ?",
+            (chain, addr, chain, addr, chain, addr,
+             MAX_DEPLOYMENTS)) or []:
         out.append({
             "ts": r.get("deployed_at") or r.get("detected_at"),
             "kind": "DEPLOY", "token": r["token"], "symbol": r.get("symbol"),
@@ -1562,9 +1571,11 @@ def deployments(chain: str, addr: str) -> dict:
         "creator_source, deployer_role, protocol, protocol_confidence, "
         "deployed_at, detected_at, status, disposition, score, tradeability, "
         "risk_level, funding_usd, deployer_worth, creation_state "
-        "FROM deployments WHERE chain=? AND (deployer=? OR initiator=? "
-        "OR creator=?) ORDER BY COALESCE(deployed_at, detected_at) DESC "
-        "LIMIT ?", (chain, addr, addr, addr, MAX_DEPLOYMENTS)) or []
+        "FROM deployments WHERE (chain=? AND deployer=?) "
+        "OR (chain=? AND initiator=?) OR (chain=? AND creator=?) "
+        "ORDER BY COALESCE(deployed_at, detected_at) DESC "
+        "LIMIT ?", (chain, addr, chain, addr, chain, addr,
+                    MAX_DEPLOYMENTS)) or []
     for r in rows:
         roles = []
         if r.get("deployer") == addr:

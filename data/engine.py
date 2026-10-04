@@ -193,9 +193,34 @@ def connect():
                                         check_same_thread=False)
                 _conn.row_factory = sqlite3.Row
                 _portable_functions(_conn)
+                # THE PAGE CACHE WAS THE DEFAULT 2 MB, against a file that
+                # is now 5.4 GB. Every index seek the dashboard makes was
+                # evicting the pages the next one needed, so reads that
+                # should be memory were physical I/O -- and because there
+                # is ONE connection under ONE lock, that I/O was serialised
+                # across the whole process: the bot, the workers and every
+                # dashboard panel waited behind it.
+                #
+                # 64 MB (negative means KiB) rather than the 256 MB that
+                # would fit the hot set: this is a hard floor on the
+                # process's RSS, there is exactly one connection holding
+                # it, and a Railway container that OOMs restarts the bot.
+                # Raise it in steps against measured memory, not in one go.
+                #
+                # `temp_store=MEMORY` because the ORDER BY in these reads
+                # builds a temp B-tree, and spilling it to the volume is
+                # the slowest thing a sorted read can do.
+                #
+                # NO `mmap_size`. A mapped read of a volume-backed file
+                # surfaces an I/O error as SIGBUS, which kills the process
+                # rather than raising something `@safe` can catch -- and
+                # the store failing must never take the bot down with it.
                 for pragma in ("PRAGMA journal_mode=WAL",
                                "PRAGMA synchronous=NORMAL",
-                               "PRAGMA foreign_keys=ON"):
+                               "PRAGMA foreign_keys=ON",
+                               "PRAGMA cache_size=-65536",
+                               "PRAGMA temp_store=MEMORY",
+                               "PRAGMA busy_timeout=15000"):
                     try:
                         _conn.execute(pragma)
                     except sqlite3.Error as e:

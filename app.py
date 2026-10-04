@@ -890,6 +890,16 @@ async def wallet_alpha_worker() -> None:
             rw = await _radar.open_escalated_watches(client)
             if rw.get("opened") or rw.get("failed"):
                 print("[wallet-alpha] radar watches", rw)
+            # WHO PAID DEXSCREENER. Three list endpoints, no key, no
+            # per-token lookup -- the whole feed in one go, which is the
+            # only reason it can sit beside a radar whose first stage
+            # spends nothing. Asked for as "the main objective is to
+            # watch dex": a token somebody paid to be found is a token
+            # worth looking at even when the launch feed never caught it.
+            from services import dex_paid as _paid
+            dp = await _paid.poll(client)
+            if dp.get("written") or dp.get("failed"):
+                print("[wallet-alpha] dex paid", dp)
 
             # Say it out loud, LAST. Everything above is the useful work
             # and is already durable; announcing is the part that may fail

@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.335",
+        "headline": "The radar watches what has paid DexScreener, not only what it saw launch",
+        "fixed": [
+            "<b>Tokens that paid DexScreener are on the radar now.</b> "
+            "A profile or a boost costs real money and is bought by "
+            "somebody who wants the token found — it is not a verdict on "
+            "the token, but it separates a team that spent on being seen "
+            "from the forty thousand pools a day nobody is behind.",
+            "<b>They appear even when the launch feed never caught "
+            "them.</b> That was the gap: a token whose pool predates the "
+            "feed, or that opened somewhere the feed does not watch, was "
+            "invisible no matter how far back the window reached — "
+            "widening a window cannot add a row nobody ever wrote. These "
+            "arrive from their own feed instead.",
+            "<b>And it is a filter:</b> Paid DexScreener — any, only "
+            "those that paid, or only those that have not. Like the "
+            "other conditions it is set aside rather than silently "
+            "rejecting everything if that feed has not been read yet.",
+            "<b>It costs three calls a pass and no key</b>, because the "
+            "feed hands back whole lists — the newest profiles, the "
+            "newest boosts and the most-boosted — rather than needing to "
+            "be asked about each token.",
+        ],
+    },
+    {
         "version": "2026.09.25.334",
         "headline": "Pressing a size band asked a question that could not be answered",
         "fixed": [

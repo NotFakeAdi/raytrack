@@ -330,7 +330,7 @@ def put_preset(name: str, **f) -> None:
             "min_dev_pct", "min_tx", "max_tx", "min_buys", "max_buys",
             "min_sells", "max_sells", "min_buy_ratio", "min_unique_buyers",
             "max_unique_buyers", "min_tracked_buyers", "max_dev_pct",
-            "dex", "token_type")
+            "dex", "dex_paid", "token_type")
     now = _now()
     sets = ", ".join(
         (f"{c}=excluded.{c}" if c in f
@@ -375,7 +375,7 @@ def update_preset(preset_id: int, **f) -> bool:
             "max_buys", "min_sells", "max_sells", "min_buy_ratio",
             "min_unique_buyers",
             "max_unique_buyers", "min_tracked_buyers", "max_dev_pct",
-            "dex", "token_type")
+            "dex", "dex_paid", "token_type")
     given = [(c, f[c]) for c in cols if c in f]
     if "enabled" in f:
         given.append(("enabled", 1 if f["enabled"] else 0))
@@ -699,6 +699,7 @@ def bound_labels() -> dict:
 #: `hide_risky` is NOT one of them. An unvalidated token is not hidden,
 #: so that condition cannot reject a row for a reading it lacks.
 _ANSWERS = (("dex", "dex"), ("dev_sold", "dev_sold"),
+            ("dex_paid", "dex_paid"),
             ("has_twitter", "socials_at"), ("has_telegram", "socials_at"),
             ("has_website", "socials_at"))
 
@@ -717,6 +718,7 @@ _FIELD_WORDS = {
     "tracked_buyers": "a count of tracked wallets buying",
     "dev_pct": "the deployer's share", "dev_sold": "the deployer's trades",
     "dex": "a venue", "socials_at": "a reading of its links",
+    "dex_paid": "a reading of the DexScreener paid feed",
     "risk_level": "a risk verdict",
 }
 
@@ -871,6 +873,24 @@ def passes(preset: dict, row: dict) -> tuple[bool, str]:
         if bool(got) is not bool(want_sold):
             return False, ("the dev has sold" if got
                            else "the dev has not sold")
+    # PAID DEXSCREENER. Tri-state, and the None check is load-bearing
+    # for the same reason as `dev_sold`: `if preset.get("dex_paid")`
+    # would read "only tokens nobody paid for" (0) as "do not care",
+    # which is the opposite of what it says.
+    #
+    # UNKNOWN IS NOT NO. A token we have never seen on the paid feed is
+    # absent from `dex_paid`, and absent is not proof nobody paid -- the
+    # feed returns the newest ninety, not the whole history. So a row
+    # with no reading is refused with that said, rather than counted as
+    # unpaid.
+    want_paid = preset.get("dex_paid")
+    if want_paid is not None:
+        got = row.get("dex_paid")
+        if got is None:
+            return False, "the paid feed has not been read for this one"
+        if bool(got) is not bool(int(want_paid)):
+            return False, ("somebody paid DexScreener for this" if got
+                           else "nobody has paid DexScreener for this")
     if preset.get("chain") and row.get("chain") != preset["chain"]:
         return False, "wrong chain"
     if preset.get("dex"):
@@ -1366,7 +1386,25 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
     # contract the operator asked for by name. Deduped by (chain,
     # token), so a hand-picked token the feed also caught keeps the
     # feed's richer row and simply gains the flag.
+    # WHO PAID. One batched read of our own table, so the flag costs
+    # nothing per row -- the same shape as holders and dev holdings.
+    out = _mark_paid(out)
+    # AND THE PAID TOKENS THE LAUNCH FEED NEVER CAUGHT. This is the half
+    # of "the main objective is to watch dex" that widening a window
+    # cannot give: a token whose pool predates our feed, or that opened
+    # on a venue it never watched, is invisible to `deployments` however
+    # far back it reaches. It is here because somebody spent money on
+    # it, which is a reason of its own.
+    #
+    # They carry what the paid feed knows and NULL where it knows
+    # nothing, like every other row: `passes` then refuses a bound they
+    # cannot answer rather than guessing a market cap for them.
     seen = {(r["chain"], r["token"]) for r in out}
+    for pr in _paid_rows(chain=chain) or []:
+        if (pr["chain"], pr["token"]) in seen:
+            continue
+        seen.add((pr["chain"], pr["token"]))
+        out.append(pr)
     for h in _hand_picked(chain=chain) or []:
         key = (h["chain"], h["token"])
         if key in seen:
@@ -1478,6 +1516,82 @@ def _hand_picked(chain: str | None = None, limit: int = 100) -> list[dict]:
             # The flag every reader downstream keys off.
             "hand_picked": True,
             "why_here": r.get("escalate_why") or "added by hand",
+        })
+    return out
+
+
+def _mark_paid(rows: list) -> list:
+    """Flag the rows somebody paid DexScreener for. One query."""
+    try:
+        from services import dex_paid as DP
+        got = DP.flags(rows) or {}
+    except Exception as e:                                   # noqa: BLE001
+        print("[radar] paid feed unavailable", type(e).__name__, str(e)[:90])
+        return rows
+    # ASKED ONCE, NOT ONCE PER ROW. This sat inside the loop, so a page
+    # of two thousand launches asked the same question two thousand
+    # times -- on the one connection the whole process queues behind.
+    # `test_the_alert_path_reads_and_never_builds` counts the queries a
+    # page costs, which is why it took seconds to find rather than a
+    # week of the dashboard being slow again.
+    read = _paid_feed_read()
+    for r in rows:
+        hit = got.get((r.get("chain"), r.get("token")))
+        # FALSE, NOT NONE, once the feed has been read at all. A token
+        # absent from a feed we have successfully read is a token nobody
+        # paid for in the window that feed covers -- which is an answer.
+        # None would mean "we have not looked", and `passes` would then
+        # refuse every row for a condition that works.
+        r["dex_paid"] = bool(hit) if read else None
+        if hit:
+            r["dex_paid_kind"] = hit.get("kind")
+            r["dex_paid_total"] = hit.get("total_amount")
+    return rows
+
+
+@safe(bool)
+def _paid_feed_read() -> bool:
+    """Has the paid feed ever been read. Unknown is not no."""
+    return bool(engine.scalar("SELECT COUNT(*) AS n FROM dex_paid",
+                              default=0))
+
+
+@safe(list)
+def _paid_rows(chain: str | None = None, limit: int = 300) -> list[dict]:
+    """Paid tokens shaped like a universe row.
+
+    They carry no market reading of their own -- the paid feed reports
+    who spent, not what the pool is worth -- so everything the filter
+    judges on arrives as NULL and `passes` refuses a bound rather than
+    inventing one. Where the bot HAS priced the token already, the
+    snapshot fills it in, exactly as it does for a hand-picked contract.
+    """
+    try:
+        from services import dex_paid as DP
+    except Exception:                                        # noqa: BLE001
+        return []
+    rows = DP.recent(limit=limit, chain=chain) or []
+    if not rows:
+        return []
+    priced = _latest_mc(rows)
+    now = _now()
+    out = []
+    for r in rows:
+        key = (r["chain"], r["token"])
+        out.append({
+            "chain": r["chain"], "token": r["token"], "symbol": None,
+            "mc": priced.get(key), "liquidity": None, "holders": None,
+            "volume_24h": None,
+            # Age from when it first PAID, which is the only date this
+            # feed carries. Not a deployment date and never presented as
+            # one.
+            "age_sec": max(0, now - int(r.get("first_paid_at") or now)),
+            "dex": None, "risk_level": None, "dev_sold": None,
+            "dev_pct": None, "change_24h": None, "website": None,
+            "twitter": None, "telegram": None, "socials_at": None,
+            "dex_paid": True, "dex_paid_kind": r.get("kind"),
+            "dex_paid_total": r.get("total_amount"),
+            "from_paid_feed": True,
         })
     return out
 
@@ -2434,6 +2548,18 @@ CONTROL_TABS = (
          # "meteora dbc" on a button for a platform called "Meteora DBC".
          "options": tuple((o["key"], o["label"])
                           for o in _launchpad_options())},
+        # "All the tokens whose dex has been paid ... they have to be
+        # shown here." Paying for a DexScreener profile or a boost costs
+        # real money and is done by somebody who wants the token found.
+        # It is not a verdict on the token -- plenty of paid profiles are
+        # exit liquidity with a logo -- but it separates a team that
+        # spent on being seen from the forty thousand pools a day nobody
+        # is behind.
+        {"kind": "tristate", "label": "Paid DexScreener", "bound": "dex_paid",
+         "options": (("", "Any"), ("1", "Only tokens that paid"),
+                     ("0", "Only tokens that have not")),
+         "why": "a profile or a boost somebody bought on DexScreener — "
+                "read from its own feed, not from the launch feed"},
     ), "unavailable": (
         {"label": "Quote token",
          "why": "the launch feed names the pool, not what it trades against"},
@@ -2589,6 +2715,8 @@ FILTER_GROUPS = (
          "min": "min_holders", "max": "max_holders"},
     )},
     {"key": "dev", "label": "Dev", "bounds": (
+        {"key": "dex_paid", "label": "Paid DexScreener", "unit": "tristate",
+         "min": "dex_paid", "max": None},
         {"key": "dev_sold", "label": "Dev has sold", "unit": "tristate",
          "min": "dev_sold", "max": None},
         {"key": "dev_pct", "label": "Dev holds", "unit": "pct",

@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 46
+SCHEMA_VERSION = 47
 
 # Tables a deleted subsystem left behind.
 #
@@ -2918,6 +2918,9 @@ CREATE TABLE IF NOT EXISTS radar_presets (
   -- `positions` and `tokens.supply`, both ours.
   max_dev_pct       REAL_,
   dex           TEXT_,
+  -- Did somebody PAY DexScreener for this token. Tri-state like
+  -- `dev_sold`: 1 only paid, 0 only unpaid, NULL do not care.
+  dex_paid      BOOL_,
   token_type    TEXT_,
   last_run_ts   INT_,
   last_run_seen INT_,
@@ -2954,6 +2957,40 @@ CREATE TABLE IF NOT EXISTS radar_chains (
   updated_at INT_ NOT NULL
 )"""
 
+
+# Tokens somebody PAID DexScreener to put in front of people.
+#
+# NOT a launch feed and not a second deployments table. `deployments`
+# means "the chain made this and we saw it"; this means "somebody spent
+# money to be found", which is a claim about intent rather than about
+# origin, and the two are different enough that folding them would make
+# both unreadable. A token can be in one, the other, both or neither.
+#
+# It is the cheap half of "watch the dex": three list endpoints, no key,
+# no per-token lookup -- so it can run beside a radar whose first stage
+# spends nothing. What it is NOT is every token on the exchange; that is
+# a chain-wide scan, which the objective rules out.
+TABLES["dex_paid"] = """
+CREATE TABLE IF NOT EXISTS dex_paid (
+  id             PK_,
+  chain          TEXT_ NOT NULL,
+  token          TEXT_ NOT NULL,
+  -- profile | boost | boost_top. Different amounts of money and
+  -- different claims, so the one that was seen last is kept rather than
+  -- flattened into a boolean.
+  kind           TEXT_,
+  amount         REAL_,
+  total_amount   REAL_,
+  url            TEXT_,
+  icon           TEXT_,
+  description    TEXT_,
+  links          JSON_,
+  -- WRITTEN ONCE. "When did somebody start spending on this" is the
+  -- question this answers, and a re-read must not reset it to today.
+  first_paid_at  INT_ NOT NULL,
+  last_seen_at   INT_ NOT NULL,
+  UNIQUE (chain, token)
+)"""
 
 TABLES["radar_candidates"] = """
 CREATE TABLE IF NOT EXISTS radar_candidates (
@@ -3024,6 +3061,9 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_winbuy_token ON winner_buyers(chain, token, buy_rank)",
     "CREATE INDEX IF NOT EXISTS ix_winbuy_wallet ON winner_buyers(chain, wallet)",
     "CREATE INDEX IF NOT EXISTS ix_radarcand_state ON radar_candidates(state, seen_at)",
+    # "what has paid, newest first" -- the radar's own list, and
+    # the join it makes when marking a page of launches.
+    "CREATE INDEX IF NOT EXISTS ix_dexpaid_seen ON dex_paid(chain, first_paid_at)",
 
     # Operations. Each one serves a query the supervisor, the delivery
     # gate or the dashboard actually makes -- the routing resolver reads

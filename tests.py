@@ -13338,6 +13338,127 @@ def test_the_radar_gaps_report_r1_to_a5():
           dm.backlog_blocks(_ch.get("robinhood")), int(2 * 3600 / 0.1))
 
 
+def test_a_token_somebody_paid_dexscreener_for_is_on_the_radar():
+    """Asked for: "the main objective is to watch dex ... All the tokens
+    whose dex has been paid i.e. they are on dex screener they have to be
+    shown here."
+
+    The radar's universe was the LAUNCH FEED -- tokens the bot watched
+    being created. A token whose pool predates that feed, or that opened
+    on a venue it never watched, was invisible however far back the
+    window reached, because widening a window cannot add a row that was
+    never written.
+
+    Paying DexScreener for a profile or a boost costs real money and is
+    done by somebody who wants the token found. That is not a verdict --
+    plenty of paid profiles are exit liquidity with a logo -- but it is a
+    reason to look, and it arrives as three list endpoints with no key
+    and no per-token lookup, which is the only way it can sit beside a
+    first stage that spends nothing.
+    """
+    from data import engine, migrate
+    from services import dex_paid as DP, radar as R
+    _fresh_store()
+    migrate.migrate()
+    now = int(time.time())
+
+    # 1. THE FEED'S OWN SHAPE, mapped. DexScreener says `bsc`; we say
+    #    `bnb`. A chain we do not run is dropped, not guessed at.
+    check("a Solana row is kept whole",
+          (DP.shape("profile", {"chainId": "solana",
+                                "tokenAddress": "So11" + "x" * 30}) or {}
+           ).get("chain"), "solana")
+    check("bsc is our bnb",
+          (DP.shape("boost", {"chainId": "bsc",
+                              "tokenAddress": "0x" + "A" * 40}) or {}
+           ).get("chain"), "bnb")
+    check("and an EVM address is lower-cased on the way in",
+          (DP.shape("boost", {"chainId": "bsc",
+                              "tokenAddress": "0x" + "A" * 40}) or {}
+           ).get("token"), "0x" + "a" * 40)
+    check("a chain we do not run is dropped, not stored with a guess",
+          DP.shape("profile", {"chainId": "sui", "tokenAddress": "0xabc"}),
+          None)
+    for junk in ({}, {"chainId": "solana"}, {"tokenAddress": "x"}, None):
+        check(f"{junk!r} is refused rather than half-stored",
+              DP.shape("profile", junk), None)
+
+    # 2. STORED ONCE, AND THE FIRST PAYMENT KEEPS ITS DATE.
+    PAID = "PAID" + "z" * 35
+    DP.record([DP.shape("boost", {"chainId": "solana", "tokenAddress": PAID,
+                                  "amount": 10, "totalAmount": 10})])
+    first = engine.one("SELECT first_paid_at, total_amount FROM dex_paid "
+                       "WHERE token=?", (PAID,))
+    DP.record([DP.shape("boost_top", {"chainId": "solana",
+                                      "tokenAddress": PAID,
+                                      "totalAmount": 500})])
+    again = engine.one("SELECT first_paid_at, total_amount FROM dex_paid "
+                       "WHERE token=?", (PAID,))
+    check("re-reading does not duplicate the token",
+          engine.scalar("SELECT COUNT(*) AS n FROM dex_paid WHERE token=?",
+                        (PAID,), default=0), 1)
+    check("nor reset when it first paid",
+          again["first_paid_at"], first["first_paid_at"])
+    check("and what it has spent only goes up",
+          again["total_amount"], 500.0)
+
+    # 3. IT REACHES THE UNIVERSE EVEN WITH NO LAUNCH BEHIND IT.
+    engine.execute(
+        "INSERT INTO deployments(chain,token,symbol,detected_at,deployed_at,"
+        "source,fdv_usd,liq_usd,stage,venue) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        ("solana", "LAUNCH" + "z" * 33, "LAUNCH", now - 600, now - 600,
+         "geckoterminal/new_pools", 150_000.0, 40_000.0, 1, "pump-fun"),
+        write=True)
+    R.set_chain("solana", True)
+    univ = {r["token"]: r for r in R.from_deployments(limit=500)}
+    check("the launch feed's token is there", "LAUNCH" + "z" * 33 in univ, True)
+    check("and so is one only the paid feed knows about", PAID in univ, True)
+    check("marked as paid", univ[PAID].get("dex_paid"), True)
+    check("carrying what was spent", univ[PAID].get("dex_paid_total"), 500.0)
+    check("and said to have come from that feed",
+          univ[PAID].get("from_paid_feed"), True)
+    # A LAUNCH NOBODY PAID FOR IS answered, not left unknown -- the feed
+    # HAS been read, so absent from it is an answer.
+    check("a launch nobody paid for is answered, not unknown",
+          univ["LAUNCH" + "z" * 33].get("dex_paid"), False)
+
+    # 4. THE CONDITION, both ways round, and tri-state like dev_sold.
+    check("only-paid keeps the paid one",
+          R.passes({"dex_paid": 1}, univ[PAID]), (True, "matched"))
+    check("and refuses the one nobody paid for",
+          R.passes({"dex_paid": 1}, univ["LAUNCH" + "z" * 33])[1],
+          "nobody has paid DexScreener for this")
+    check("only-unpaid is not read as 'do not care'",
+          R.passes({"dex_paid": 0}, univ[PAID])[0], False)
+    check("and saying nothing means saying nothing",
+          R.passes({}, univ[PAID]), (True, "matched"))
+    # UNKNOWN IS NOT NO. Before the feed has ever been read, a row has no
+    # reading and the condition must refuse rather than call it unpaid.
+    blind = dict(univ[PAID]); blind["dex_paid"] = None
+    check("an unread feed is refused, not counted as unpaid",
+          R.passes({"dex_paid": 1}, blind)[1],
+          "the paid feed has not been read for this one")
+    check("so the screen can set the condition aside",
+          R.unanswerable_bounds({"dex_paid": 1}, [blind]).get("dex_paid"),
+          "dex_paid")
+
+    # 5. IT IS SAVEABLE AND REACHABLE, or it is a control that does
+    #    nothing. `put_preset` drops any column it does not name.
+    R.put_preset(R.UNIVERSAL_NAME, dex_paid=1)
+    check("the condition survives a save",
+          (R.active_filter() or {}).get("dex_paid"), 1)
+    ctl = [c for t in R.CONTROL_TABS for c in t["controls"]
+           if c.get("bound") == "dex_paid"]
+    check("and the filter panel offers it", len(ctl), 1)
+    check("naming the field in words, never the column",
+          R.field_words("dex_paid"), "a reading of the DexScreener paid feed")
+
+    # 6. THE WORKER ACTUALLY CALLS IT. A poller nothing runs is a poller
+    #    that never polls -- the trap this file exists to catch.
+    app_src = open("app.py", encoding="utf-8").read()
+    check("the pass polls the paid feed", "_paid.poll(client)" in app_src, True)
+
+
 def test_discovery_history_is_a_dataset_not_a_widget():
     """Reported: "The current Discovery history is too sparse and the
     presentation is too small ... Do not make the page feel like a tiny

@@ -176,6 +176,7 @@ def _preset_bound_names() -> tuple:
 def radar_scan(chain: str | None = None, preset_id: int | None = None,
                limit: int = 200, since_hours: int | None = None,
                unfiltered: int = 0, skip_unanswerable: int = 1,
+               ignore_mc: int = 0,
                min_mc: float | None = None, max_mc: float | None = None,
                min_liquidity: float | None = None,
                max_liquidity: float | None = None,
@@ -237,6 +238,24 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
     # TOKENS.
     if not preset_id and not bounds and not unfiltered:
         bounds = R.filter_bounds(R.active_filter())
+    # A BAND IS A MARKET-CAP QUESTION, SO IT REPLACES ONE.
+    #
+    # The size bands and the market-cap bounds were fighting each other.
+    # A filter with a $500k ceiling made the "500k-1M" chip permanently
+    # empty -- pressing it asked for tokens over $500k that also pass a
+    # under-$500k ceiling -- and a $100k floor did the same to "under
+    # 100k", which is where 1,942 of 2,017 launches live. Reported as
+    # "so what about this?" over a band reading "0 shown of 5
+    # considered", and before that as "if I click under 250, I still
+    # see 5m, 10m market cap coins".
+    #
+    # With the market-cap bounds dropped, a chip means what somebody
+    # pressing it expects: how many launches THAT SIZE meet the rest of
+    # your conditions. Everything else you set still applies, and
+    # nothing saved is changed -- the page says so.
+    if ignore_mc:
+        bounds = {k: v for k, v in bounds.items()
+                  if k not in ("min_mc", "max_mc")}
     # THE SCANNER IS NOT THE SWEEP AND MUST NOT BORROW ITS BOUND.
     # `PER_PASS` is 200 because the sweep runs every ten minutes and
     # walks the window with a cursor -- it gets through the month by

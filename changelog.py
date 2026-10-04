@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.334",
+        "headline": "Pressing a size band asked a question that could not be answered",
+        "fixed": [
+            "<b>A market-cap band could be permanently empty, by "
+            "arithmetic.</b> Pressing “500k–1M” asked for tokens worth "
+            "over $500k that ALSO pass your under-$500k ceiling — "
+            "nothing can be both. Your floor did the same to “under "
+            "100k”, which is where 1,942 of your 2,017 launches live, so "
+            "the band holding almost everything showed almost nothing.",
+            "<b>A band is a size question, so it now replaces your size "
+            "filter instead of arguing with it.</b> Press one and your "
+            "market-cap minimum and maximum step aside for as long as it "
+            "is pressed; every other condition still applies and nothing "
+            "you saved is changed. The page says so rather than dropping "
+            "a filter quietly.",
+        ],
+    },
+    {
         "version": "2026.09.25.333",
         "headline": "The radar was judging 200 launches and rejecting them on data it does not have",
         "fixed": [

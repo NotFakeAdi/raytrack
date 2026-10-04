@@ -137,6 +137,12 @@ export default function Radar() {
   // puts them back for somebody who wants the filter applied to the
   // letter.
   if (applyBlind) q.set("skip_unanswerable", "0");
+  // PRESSING A BAND ASKS A MARKET-CAP QUESTION, so the market-cap bounds
+  // step aside while one is pressed. Otherwise a filter with a $500k
+  // ceiling makes the "500k-1M" chip permanently empty, and a $100k
+  // floor empties "under 100k" -- which is where nineteen of every
+  // twenty launches live.
+  if (band) q.set("ignore_mc", "1");
   const live = useLive<Scan>(`/product/radar/scan?${q}`, { interval: 90 });
 
   const d = live.data;
@@ -278,6 +284,9 @@ export default function Radar() {
     return [["", rows]];
   })();
   const bandSeen = picked ? universe.length : 0;
+  // Said plainly, because a filter that quietly stops applying is worse
+  // than one that finds nothing.
+  const bandDropsMc = !!picked;
   const bandHidden = picked ? universe.length - rows.length : 0;
   // How many watched tokens a band is setting aside, because they have
   // no size reading to place them with. Saying nothing would just make
@@ -630,6 +639,13 @@ export default function Radar() {
         <div className="gap-note">
           <b>{picked.label}</b>: {num(rows.length)} shown of{" "}
           {num(bandSeen)} considered.{" "}
+          {/* SAID, NOT DONE QUIETLY. A filter that stops applying
+              without saying so is worse than one that finds nothing. */}
+          {bandDropsMc && (
+            <>Your market-cap min and max are set aside while a band is
+              picked — <b>the band is the size question</b>. Everything
+              else you set still applies.{" "}</>
+          )}
           {bandMuted > 0 && (
             <>
               {/* NAMED, NOT VANISHED. A band is a statement about

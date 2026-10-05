@@ -15777,8 +15777,88 @@ def test_the_radar_universe_is_pumpfun_origin_and_raydium_presence_only():
     src = inspect.getsource(R.from_deployments)
     check("the universe read applies the gate",
           "_gate.filter_rows" in src, True)
-    check("before it reads holders, prices or activity",
-          src.index("_gate.filter_rows") < src.index("_holder_counts"), True)
+    check("and it runs AFTER every source has merged, not just the first",
+          src.index("_fill_from_our_own_tables")
+          < src.index("out, gate = _gate.filter_rows(out)"), True)
+    check("but before hand-picked rows, which are not discoveries",
+          src.index("out, gate = _gate.filter_rows(out)")
+          < src.index("for h in _hand_picked("), True)
+
+    # THE REAL UNIVERSE, END TO END, with all four sources present. The
+    # first version of this gate filtered the `deployments` read only --
+    # and `_dex_rows`, `_paid_rows` and the Raydium-pool source all merge
+    # in AFTER it, so three of four sources walked straight around it.
+    import os as _os
+    import tempfile
+    import time as _t
+    keep = _os.environ.get("DATA_DIR")
+    keepgate = _os.environ.get("RADAR_SOURCE_GATE")
+    _os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    _os.environ["RADAR_SOURCE_GATE"] = "1"
+    try:
+        import importlib
+        import config as _cfg
+        importlib.reload(_cfg)
+        from data import engine as _e
+        importlib.reload(_e)
+        from data import migrate as _m
+        importlib.reload(_m)
+        _m.migrate()
+        from services import radar as _R
+        importlib.reload(_R)
+        now = int(_t.time())
+
+        def dep(tok, sym, venue, fdv):
+            _e.execute(
+                "INSERT INTO deployments(chain,token,symbol,detected_at,"
+                "source,stage,venue,fdv_usd,liq_usd) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                ("solana", tok, sym, now - 86400, "gt", "1", venue, fdv,
+                 60000.0), write=True)
+
+        def pool(tok, sym, venue, vol):
+            _e.execute(
+                "INSERT INTO dex_pools(chain,token,symbol,venue,mcap_usd,"
+                "liq_usd,vol24h_usd,pool_created_at,kind,first_seen_at,"
+                "last_seen_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                ("solana", tok, sym, venue, 800000.0, 60000.0, vol,
+                 now - 86400 * 10, "top", now, now), write=True)
+
+        dep("G" + "a" * 42, "GRAD", "pump-fun", 800000.0)
+        pool("G" + "a" * 42, "GRAD", "raydium", 250000.0)   # graduated
+        pool("O" + "c" * 42, "ORPH", "raydium", 90000.0)    # no origin
+        pool("M" + "d" * 42, "METE", "meteora", 70000.0)    # not Raydium
+        dep("C" + "b" * 42, "CURV", "pump-fun", 300000.0)   # still a curve
+
+        got = sorted((r.get("symbol") or "?")
+                     for r in _R.from_deployments(limit=50))
+        check("only the graduated Pump.fun token survives every source",
+              got, ["GRAD"])
+
+        # A token reachable ONLY through the pool feed still gets in, which
+        # is the half the deployments read cannot answer: production
+        # measured 200 seen and 0 admitted because it paged the newest
+        # launches, which are precisely the ones still on their curve.
+        check("and it is reachable from the pool side",
+              [r["symbol"] for r in _R.from_raydium_pools(limit=10)
+               if r.get("symbol") == "GRAD"], ["GRAD"])
+
+        _os.environ["RADAR_SOURCE_GATE"] = "0"
+        off = sorted((r.get("symbol") or "?")
+                     for r in _R.from_deployments(limit=50))
+        check("with the gate off the old universe is back, unchanged",
+              off, ["CURV", "GRAD", "METE", "ORPH"])
+    finally:
+        for k, v in (("DATA_DIR", keep), ("RADAR_SOURCE_GATE", keepgate)):
+            if v is None:
+                _os.environ.pop(k, None)
+            else:
+                _os.environ[k] = v
+        import importlib
+        import config as _cfg2
+        importlib.reload(_cfg2)
+        from data import engine as _e2
+        importlib.reload(_e2)
 
 
 def test_the_radar_market_cap_default_actually_moves_in_production():

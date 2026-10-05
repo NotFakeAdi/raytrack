@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.350",
+        "headline": "The new source rule was letting three of four sources walk around it",
+        "fixed": [
+            "<b>The rule was only being applied to one of the radar’s "
+            "four sources.</b> The launch feed was checked; the "
+            "top/trending pools, the paid-listing feed and typed-in "
+            "contracts were not. It is now applied once, to the finished "
+            "list, so every source goes through the same door.",
+            "<b>And it was looking in the place least likely to qualify.</b> "
+            "It checked the newest launches for a Raydium pool — those "
+            "are minutes old and still on their bonding curve, so the "
+            "answer was no 164 times out of 200 and the radar showed "
+            "nothing. It now also starts from the tokens that "
+            "demonstrably do trade on Raydium and works back to where "
+            "they came from.",
+            "<b>A contract you type in yourself is still shown.</b> The "
+            "rule is about what the radar goes looking for, not about "
+            "refusing something you asked for by name.",
+        ],
+    },
+    {
         "version": "2026.09.25.349",
         "headline": "The radar now shows how strict it is being",
         "fixed": [

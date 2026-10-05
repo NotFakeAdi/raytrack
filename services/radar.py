@@ -1351,7 +1351,15 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
         _got = _pv.get(((_r.get("chain") or ""), (_r.get("token") or "")))
         if _got:
             _r["pool_venue"] = _got
-    rows, gate = _gate.filter_rows(rows)
+    # NOT GATED HERE. The gate runs ONCE, over the fully assembled
+    # universe at the foot of this function, because `deployments` is
+    # only one of four sources feeding it -- the top/trending pools, the
+    # paid feed and hand-picked rows all merge in later, and a gate
+    # applied to the first source only is a gate three sources walk
+    # around. That is the "two places deciding one fact" trap with the
+    # fact being "is this token ours to look at", and it was live for
+    # exactly one release.
+    gate = {}
     if page_out is not None:
         page_out["next"] = page.get("next")
         page_out["total"] = page.get("total")
@@ -1374,6 +1382,14 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
             "chain": r.get("chain"),
             "token": r.get("token"),
             "symbol": r.get("symbol"),
+            # THE GATE'S VERDICT TRAVELS WITH THE ROW. It is set on the
+            # raw row before shaping, and a shape that dropped it would
+            # leave the page unable to say "Pump.fun origin verified,
+            # Raydium presence verified" beside a token -- which is the
+            # half of §18 that turns a list into an explanation.
+            "source_gate": r.get("source_gate"),
+            "venue": r.get("venue"),
+            "pool_venue": r.get("pool_venue"),
             # FDV is what this table carries. It is not the same number as
             # a market cap and is labelled `mc` here only because that is
             # the bound's name; a preset set on one is being applied to the
@@ -1524,6 +1540,24 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
     # written when `deployments` was the whole universe; two sources
     # later it is not, and every row from them was arriving blank.
     _fill_from_our_own_tables(out)
+    # THE SOURCE GATE, ONCE, OVER EVERY DISCOVERED SOURCE.
+    #
+    # Here rather than at the deployments read because three more
+    # sources merge in above it, and a gate on one of four is not a gate.
+    # It runs before `_hand_picked` for the reason §6 gives in its own
+    # flow: that flow starts at DISCOVERY, and a contract somebody TYPED
+    # IN is not a discovery -- refusing to show a token you explicitly
+    # asked for would be the rule eating the product.
+    if _gate.strict():
+        have = {(r.get("chain"), r.get("token")) for r in out}
+        for extra in from_raydium_pools(limit=limit, chain=chain):
+            if (extra.get("chain"), extra.get("token")) not in have:
+                have.add((extra.get("chain"), extra.get("token")))
+                out.append(extra)
+        out, gate = _gate.filter_rows(out)
+        if page_out is not None:
+            page_out["source_gate"] = gate
+    seen = {(r["chain"], r["token"]) for r in out}
     for h in _hand_picked(chain=chain) or []:
         key = (h["chain"], h["token"])
         if key in seen:
@@ -2038,6 +2072,91 @@ def _latest_mc(rows: list[dict]) -> dict:
                 f"ORDER BY ts ASC",
                 (cutoff, *args)) or []:
             out[(m["chain"], m["token"])] = m["mcap_usd"]
+    return out
+
+
+@safe(list)
+def from_raydium_pools(limit: int = PER_PASS,
+                       chain: str | None = None) -> list[dict]:
+    """The universe built from the side that can actually satisfy the gate.
+
+    THE JOIN WAS THE WRONG WAY ROUND, and the gate's own counts said so
+    the moment they were published: 200 seen, 0 admitted, 164 refused for
+    NO_RAYDIUM_POOL. Origin was fine -- those 164 had established Pump.fun
+    origin -- and the Raydium half could not be answered for any of them.
+
+    Because `from_deployments` pages `deployments` newest-first: 1.2M rows
+    dominated by tokens minutes old that are still on their bonding curve
+    and genuinely have no Raydium pool yet. Meanwhile `dex_pools` holds
+    the few thousand tokens that demonstrably DO trade, Raydium included.
+    Asking "of the newest launches, which trade on Raydium" samples the
+    one population least likely to, and the gate requires BOTH halves, so
+    the universe has to be driven by whichever side is smaller and
+    better-evidenced. That is this one.
+
+    So: start from pools known to be on Raydium, join `deployments` for
+    the origin evidence, and let the same gate judge the result. Same
+    shape, same gate, one function deciding one fact -- `from_deployments`
+    is unchanged and still serves every non-strict reader.
+    """
+    where = ["venue IS NOT NULL"]
+    args: list = []
+    if chain:
+        where.append("chain = ?")
+        args.append(chain)
+    marks = ",".join("?" for _ in _gate.RAYDIUM_VENUES)
+    where.append(f"LOWER(venue) IN ({marks})")
+    args += sorted(_gate.RAYDIUM_VENUES)
+    pools = engine.query(
+        f"SELECT * FROM dex_pools WHERE {' AND '.join(where)} "
+        f"ORDER BY COALESCE(vol24h_usd, 0) DESC LIMIT ?",
+        (*args, int(limit))) or []
+    if not pools:
+        return []
+    # The deployment row carries the BIRTH venue, which is the only thing
+    # that can establish origin. One batched read, never one per pool.
+    pairs = [(p["chain"], p["token"]) for p in pools
+             if p.get("chain") and p.get("token")]
+    born: dict = {}
+    if pairs:
+        m = ",".join("(?,?)" for _ in pairs)
+        flat: list = []
+        for c, tok in pairs:
+            flat += [c, tok]
+        for d in engine.query(
+                f"SELECT chain, token, venue, launchpad_label, protocol, "
+                f"protocol_confidence, symbol, deployed_at, detected_at "
+                f"FROM deployments WHERE (chain, token) IN ({m})",
+                tuple(flat)) or []:
+            born[(d["chain"], d["token"])] = d
+    out = []
+    for p in pools:
+        key = (p.get("chain"), p.get("token"))
+        d = born.get(key) or {}
+        out.append({
+            "chain": p.get("chain"),
+            "token": p.get("token"),
+            "symbol": d.get("symbol") or p.get("symbol"),
+            # BIRTH from the deployment, CURRENT from the pool. Keeping
+            # them in their own fields is what lets the gate ask its two
+            # questions separately -- see `intel/source_gate.py`.
+            "venue": d.get("venue"),
+            "launchpad_label": d.get("launchpad_label"),
+            "protocol": d.get("protocol"),
+            "protocol_confidence": d.get("protocol_confidence"),
+            "pool_venue": p.get("venue"),
+            "mc": p.get("mcap_usd") or p.get("fdv_usd"),
+            "birth_fdv": None,
+            "mc_is_fresh": True,
+            "liquidity": p.get("liq_usd"),
+            "volume_24h": p.get("vol24h_usd"),
+            "buys_24h": p.get("buys_24h"),
+            "sells_24h": p.get("sells_24h"),
+            "unique_buyers_24h": p.get("buyers_24h"),
+            "age_sec": (int(_now()) - int(p["pool_created_at"]))
+            if p.get("pool_created_at") else None,
+            "source": "RAYDIUM_POOLS",
+        })
     return out
 
 

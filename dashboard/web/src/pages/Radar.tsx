@@ -231,12 +231,22 @@ export default function Radar() {
   const universe = [...(d?.rows ?? []), ...watchedOnly]
     .filter(inView)
     .filter(inBand);
-  // A WATCHED TOKEN IS NEVER HIDDEN BY "show what failed". It is in
-  // the list because somebody is watching it, not because it cleared
-  // a bar, and dropping it would put the old two-panel confusion back
-  // with the panels invisible.
+  // A ROW THAT FAILS THE FILTER IS NOT IN THE LIST.
+  //
+  // A watched token used to be exempt -- it was here because somebody
+  // was watching it, not because it cleared a bar. The effect on a
+  // filter that rejects almost everything was a table of nothing BUT
+  // watched tokens, each with a red cross beside it, and no launch from
+  // the feed anywhere: "why is still there the tokens which I searched
+  // for only, No tokenz from dex" and "when the market cap is below
+  // parameters, then just remove them".
+  //
+  // So the exemption is gone. "show what failed" still brings every
+  // reject back, watched or not, and the Watching tab still lists
+  // everything being watched regardless of the filter -- which is where
+  // a watch belongs when it no longer matches.
   const rows = universe.filter((r) => showRejected || r.passed
-    || isWatched(r));
+    || view === "watching");
   // Both from the same pipeline the table ran, so the sentence cannot
   // describe a set the rows do not come from.
   // THE WATCHES, SPLIT BY CHAIN. Only in the watching view: everywhere

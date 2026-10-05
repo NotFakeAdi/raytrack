@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.336",
+        "headline": "A year of contracts, and a list that only holds what passed",
+        "fixed": [
+            "<b>The radar reaches back a year, not a month.</b> “I need "
+            "ca’s from a year old too, months, weeks old too — that’s "
+            "what is called dex radar.” Measured before changing it: "
+            "over 200,000 launches, a two-year window scans FASTER than "
+            "a thirty-day one, because the page fills its limit sooner "
+            "from a denser set. The window was never what made it cheap.",
+            "<b>A token below your market cap is gone from the list, "
+            "not shown with a cross beside it.</b> Anything you were "
+            "watching used to be exempt from your own filter, so a "
+            "filter that rejects most things left you a table of "
+            "nothing but your watchlist and no launches at all. “Show "
+            "what failed” still brings every reject back, and the "
+            "Watching tab still shows every watch whatever the filter "
+            "says.",
+            "<b>Tokens that paid DexScreener now carry a market cap.</b> "
+            "That feed reports who spent, never what the pool is worth, "
+            "so every one of them was landing in “unpriced” where no "
+            "size filter could reach it. They are priced in batches of "
+            "thirty — 59 of them in two calls on the first live run.",
+        ],
+    },
+    {
         "version": "2026.09.25.335",
         "headline": "The radar watches what has paid DexScreener, not only what it saw launch",
         "fixed": [

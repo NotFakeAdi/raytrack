@@ -900,6 +900,15 @@ async def wallet_alpha_worker() -> None:
             dp = await _paid.poll(client)
             if dp.get("written") or dp.get("failed"):
                 print("[wallet-alpha] dex paid", dp)
+            # AND GIVE THEM A MARKET CAP. The paid feed reports who
+            # spent, never what the pool is worth, so without this they
+            # sit in the "unpriced" band where no size condition can
+            # reach them -- honest, and useless. One batched call per
+            # thirty tokens, only for the ones we have no fresh reading
+            # for.
+            dpp = await _paid.price(client)
+            if dpp.get("priced"):
+                print("[wallet-alpha] dex paid priced", dpp)
 
             # Say it out loud, LAST. Everything above is the useful work
             # and is already durable; announcing is the part that may fail

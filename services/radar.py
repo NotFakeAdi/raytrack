@@ -145,12 +145,19 @@ PER_PASS = 200
 #: feed has not priced every pool it reports.
 MIN_MC_USD = 100_000.0
 
-#: How far back the universe reaches. It was 48 hours because the radar
-#: was a NEW-LAUNCH screen; asked to widen it -- "for now we dont need
-#: new pairs" -- because a token worth $100k is rarely two days old.
-#: Still a window rather than everything: `deployments` holds 820,000
-#: rows and a sweep that reads all of them is not a cheap first stage.
-UNIVERSE_DAYS = 30
+#: How far back the universe reaches.
+#:
+#: 48 hours, then 30 days, now a year. "I told you to not only look for
+#: new launches, I need ca's from a year old too, months, weeks old too.
+#: Thats what is called dex radar." A radar that only sees this month is
+#: a new-launch screen wearing the wrong name.
+#:
+#: IT COSTS NOTHING, and that was worth measuring before believing. Over
+#: 200,000 rows spread across two years: a 30-day window scanned in
+#: 224ms and a 730-day window in 156ms -- FASTER, because the page's
+#: limit fills sooner from a denser set. The window was never what made
+#: the scan cheap; the LIMIT and the indexed read are.
+UNIVERSE_DAYS = 365
 
 #: The size bands the scanner reports, as (exclusive ceiling, label).
 #: The first starts at `MIN_MC_USD` -- for anything the SWEEP found,

@@ -11921,11 +11921,26 @@ def test_the_radar_is_one_list_not_two_overlapping_ones():
     check("and the one list says it holds both",
           "one list, because a token can be both" in page, True)
 
-    # A WATCHED TOKEN IS NEVER HIDDEN BY "show what failed". It is in
-    # the list because somebody is watching it, not because it cleared
-    # a bar -- hiding it would put the old confusion back invisibly.
-    check("a watch survives the rejected filter",
-          "|| isWatched(r)" in page, True)
+    # A ROW THAT FAILS THE FILTER IS NOT IN THE LIST, WATCHED OR NOT.
+    #
+    # A watched token used to be exempt, on the reasoning that it is
+    # here because somebody is watching it rather than because it
+    # cleared a bar. Against a filter that rejects nearly everything
+    # that produced a table of nothing BUT watched tokens, each with a
+    # red cross, and no launch from the feed anywhere -- reported as
+    # "why is still there the tokens which I searched for only, No
+    # tokenz from dex" and "when the market cap is below parameters,
+    # then just remove them".
+    #
+    # It is still REACHABLE, which is the property that mattered: the
+    # Watching tab lists every watch whatever the filter says, and
+    # "show what failed" brings back every reject.
+    check("a failing row is not pinned into the filtered list",
+          "|| isWatched(r));" in page, False)
+    check("the watching view still shows them all",
+          'view === "watching"' in page, True)
+    check("and show-what-failed still brings every reject back",
+          "showRejected || r.passed" in page, True)
 
     # A WATCHED TOKEN THE SWEEP NEVER JUDGED STILL APPEARS, with every
     # unknown left null -- inventing a market cap to fill a column is
@@ -13453,10 +13468,32 @@ def test_a_token_somebody_paid_dexscreener_for_is_on_the_radar():
     check("naming the field in words, never the column",
           R.field_words("dex_paid"), "a reading of the DexScreener paid feed")
 
-    # 6. THE WORKER ACTUALLY CALLS IT. A poller nothing runs is a poller
-    #    that never polls -- the trap this file exists to catch.
+    # 6. THEY GET A MARKET CAP, or they are useless.
+    # The paid feed says who SPENT, never what the pool is worth, so
+    # without pricing every one of these lands in the "unpriced" band
+    # where no size condition can reach it -- honest, and no help.
+    check("a paid token with no reading is queued for pricing",
+          [r["token"] for r in DP.unpriced(limit=10)], [PAID])
+    engine.execute("INSERT INTO token_performance_snapshots(chain,token,"
+                   "ts,mcap_usd) VALUES(?,?,?,?)",
+                   ("solana", PAID, now, 250_000.0), write=True)
+    check("and is not asked about again once it has one",
+          [r["token"] for r in DP.unpriced(limit=10)], [])
+    repriced = {r["token"]: r for r in R.from_deployments(limit=500)}[PAID]
+    check("the price reaches the universe", repriced.get("mc"), 250_000.0)
+    check("so a size condition can finally judge it",
+          R.passes({"min_mc": 100_000}, repriced), (True, "matched"))
+    # A STALE READING IS NOT A CURRENT ONE, here as everywhere.
+    engine.execute("UPDATE token_performance_snapshots SET ts=? "
+                   "WHERE token=?", (now - 30 * 86400, PAID), write=True)
+    check("a month-old reading sends it back to the queue",
+          [r["token"] for r in DP.unpriced(limit=10)], [PAID])
+
+    # 7. THE WORKER ACTUALLY CALLS BOTH. A poller nothing runs is a
+    #    poller that never polls -- the trap this file exists to catch.
     app_src = open("app.py", encoding="utf-8").read()
     check("the pass polls the paid feed", "_paid.poll(client)" in app_src, True)
+    check("and prices what it found", "_paid.price(client)" in app_src, True)
 
 
 def test_discovery_history_is_a_dataset_not_a_widget():

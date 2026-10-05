@@ -187,6 +187,66 @@ async def poll(client) -> dict:
 
 
 @safe(list)
+def unpriced(limit: int = 90, max_age: int = 24 * 3600) -> list[dict]:
+    """Paid tokens with no recent market reading of our own.
+
+    The paid feed says WHO SPENT, never what the pool is worth, so these
+    arrive with no market cap at all and land in the "unpriced" band
+    where no size condition can judge them. That is honest and useless.
+    """
+    cutoff = int(time.time()) - int(max_age)
+    return engine.query(
+        "SELECT p.chain, p.token FROM dex_paid p WHERE NOT EXISTS ("
+        " SELECT 1 FROM token_performance_snapshots s"
+        " WHERE s.chain=p.chain AND s.token=p.token AND s.ts >= ?"
+        " AND s.mcap_usd IS NOT NULL) ORDER BY p.first_paid_at DESC "
+        "LIMIT ?", (cutoff, int(limit))) or []
+
+
+async def price(client, limit: int = 90) -> dict:
+    """Give the paid tokens a market cap, in batches.
+
+    GeckoTerminal's `tokens/multi` is a REAL batch -- one entry per
+    token, thirty per call, no pair budget -- which is why it is used
+    here and DexScreener's comma-separated endpoint is not: that one
+    caps at thirty PAIRS across every address, so each token comes back
+    with an arbitrary subset of its pools. `audit/market.py` measured it
+    on BONK: $330k alone, $155k asked alongside two others.
+
+    Written into `token_performance_snapshots`, which is where every
+    other reader already looks for the newest reading -- so the radar,
+    the cards and the ledger all get it without a second path.
+    """
+    out = {"asked": 0, "priced": 0, "calls": 0}
+    rows = unpriced(limit) or []
+    if not rows:
+        return out
+    out["asked"] = len(rows)
+    try:
+        from audit import market as _mkt
+    except Exception as e:                                   # noqa: BLE001
+        print("[dex-paid] market unavailable", type(e).__name__)
+        return out
+    on = {r["token"]: r["chain"] for r in rows}
+    try:
+        caps = await _mkt.gecko_caps(client, list(on), on=on) or {}
+        out["calls"] = max(1, (len(rows) + 29) // 30)
+    except Exception as e:                                   # noqa: BLE001
+        print("[dex-paid] pricing failed", type(e).__name__, str(e)[:90])
+        return out
+    t = int(time.time())
+    for token, cap in caps.items():
+        if cap is None:
+            continue
+        engine.execute(
+            "INSERT INTO token_performance_snapshots(chain,token,ts,"
+            "mcap_usd) VALUES(?,?,?,?)",
+            (on.get(token), token, t, float(cap)), write=True)
+        out["priced"] += 1
+    return out
+
+
+@safe(list)
 def recent(limit: int = 200, chain: str | None = None) -> list[dict]:
     """What has paid, newest first. Stored reads only."""
     where, args = ["1=1"], []

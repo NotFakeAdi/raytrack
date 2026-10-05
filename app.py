@@ -3413,6 +3413,21 @@ async def health():
         # admin API (`/intel/deployments/queue`) keeps the real keys.
         di = _anonymise_rooms(di)
         state["deployintel"] = di
+        # WHAT THE RADAR'S SOURCE GATE ADMITTED LAST PASS. The gate is
+        # strict by design -- Pump.fun origin AND Raydium presence, with
+        # unknown refused -- so it drops almost everything, and "the
+        # radar found nothing worth watching" and "the gate let nothing
+        # through to look at" are different failures that read
+        # identically from outside. This radar has been reported broken
+        # once for exactly that confusion, so the counts go where the
+        # only window is.
+        try:
+            from services import radar as _rdr
+            got = _rdr.last_gate()
+            if got:
+                state["radar_source_gate"] = got
+        except Exception:                                    # noqa: BLE001
+            pass
         # Collection no longer depends on anybody listening, so staleness is
         # checked whether or not a chat has alerts on. It used to be gated on
         # `enabled_chats`, which meant the one configuration where the feed is

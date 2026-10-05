@@ -2170,6 +2170,21 @@ def _dev_sold(rows: list[dict]) -> dict:
     return out
 
 
+#: The last pass's source-gate counts, for /health.
+#:
+#: In memory rather than in the store, deliberately: this answers "is
+#: the gate admitting anything RIGHT NOW", and a figure that survives a
+#: restart would answer it with a number from before the restart --
+#: which is the stale-reading trap this codebase keeps writing rules
+#: about. Empty until a pass has run, and an empty block is honest.
+_LAST_GATE: dict = {}
+
+
+def last_gate() -> dict:
+    """What the source gate admitted and dropped on the last pass."""
+    return dict(_LAST_GATE)
+
+
 def run_once(now: int | None = None) -> dict:
     """One radar pass over THE FILTER. Spends nothing.
 
@@ -2207,6 +2222,18 @@ def run_once(now: int | None = None) -> dict:
     nxt = page.get("next")
     out["universe_total"] = page.get("total")
     out["cursor_wrapped"] = not nxt
+    # WHAT THE SOURCE GATE DID, on every pass, in the pass's own result.
+    # The gate is strict by design and will drop almost everything, so
+    # "the radar found nothing" and "the radar was allowed to look at
+    # nothing" are different sentences that look identical from outside
+    # -- and this radar has already been reported as broken once for
+    # exactly that confusion. Without this number there is no way to tell
+    # a correctly strict universe from a gate that admits zero.
+    out["source_gate"] = page.get("source_gate")
+    if page.get("source_gate"):
+        _LAST_GATE.clear()
+        _LAST_GATE.update(page["source_gate"])
+        _LAST_GATE["at"] = int(_now())
     if live and live.get("id"):
         engine.execute(
             "UPDATE radar_presets SET cursor_ts=?, cursor_id=? WHERE id=?",

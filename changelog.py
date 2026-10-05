@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.349",
+        "headline": "The radar now shows how strict it is being",
+        "fixed": [
+            "<b>/health reports what the new source rule admitted and "
+            "what it turned away.</b> The rule is deliberately strict, so "
+            "a short list is the expected result — but “found nothing "
+            "worth watching” and “was not allowed to look at anything” "
+            "read identically from outside, and this radar has been "
+            "called broken once already for exactly that confusion.",
+        ],
+    },
+    {
         "version": "2026.09.25.348",
         "headline": "The radar now watches graduated Pump.fun tokens, and nothing else",
         "fixed": [

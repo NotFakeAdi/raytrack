@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.345",
+        "headline": "The size report was blind to the lookup tables and to its own leftovers",
+        "fixed": [
+            "<b>It was counting the records and not the lookup tables "
+            "built over them.</b> The launches table keeps seven, so "
+            "every launch is filed eight times over — measured at more "
+            "than twice the cost of the records themselves. Reported "
+            "separately now, because a bulky table and a bulky set of "
+            "lookups are fixed differently.",
+            "<b>And it only looked at tables it already knew about.</b> "
+            "A leftover table sitting on the disk from deleted work was "
+            "invisible to every count — which is exactly how four of "
+            "them went unnoticed before. The list now comes from the "
+            "disk rather than from the code.",
+        ],
+    },
+    {
         "version": "2026.09.25.344",
         "headline": "The biggest table was not the one filling the disk",
         "fixed": [
@@ -32,17 +49,6 @@ RELEASES = [
             "large text outweigh a million small ones, so whatever is "
             "actually taking the space did not appear on the list at "
             "all. It now reports size as well as count.",
-            "<b>It was also only counting the records, not the lookup "
-            "tables built over them.</b> The launches table keeps seven, "
-            "so each launch is filed eight times over — measured at more "
-            "than twice the cost of the records themselves. Those are "
-            "now reported separately, because a bulky table and a bulky "
-            "set of lookups are fixed differently.",
-            "<b>And it only looked at tables it already knew about.</b> "
-            "A leftover table sitting on the disk from deleted work was "
-            "invisible to every count — which is exactly how four of "
-            "them went unnoticed before. The list now comes from the "
-            "disk rather than from the code.",
         ],
     },
     {

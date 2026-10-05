@@ -34,6 +34,16 @@ description: Test, commit, push and confirm a RayTrack deploy on Railway, then r
    equals the new version, using Monitor with an until-loop rather than
    foreground sleeps. Never assume it landed.
 
+   **`release` is at `state.release`, not the top level.** A poll reading
+   `.get("release")` off the root prints an empty string for ever and
+   looks exactly like a deploy that never landed -- eight minutes were
+   spent watching a release that was already live. The payload is
+   `{"ok":..., "state":{"release":...}}`:
+
+   ```
+   python -c "import sys,json; print(json.load(sys.stdin)['state']['release'])"
+   ```
+
 ## Reporting
 
 Label every claim with one of these:

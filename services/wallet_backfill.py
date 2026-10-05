@@ -66,6 +66,22 @@ RESUME_UP_TO_PRIORITY = 2         # investigations and tracked wallets resume
 SWEEP_EVERY = 30 * 60             # how often an idle worker looks for work
 SWEEP_BATCH = 8                   # wallets queued per sweep, at most
 
+#: How deep the background queue may get before the sweep stops adding.
+#:
+#: The discovery sweep has always been gated this way and says why right
+#: where it is gated: "queued while the queue is short -- faster than the
+#: allowance reads would only grow a list nobody is served from". The
+#: plain sweep was not, so it added eight wallets every half hour whatever
+#: was already waiting, while the hour's allowance drains far fewer.
+#: Measured on production an hour apart: 341 queued, then 562, with the
+#: oldest at 24.8 hours and climbing. A queue that grows without bound is
+#: a promise of work that will not happen, and a wallet page that says
+#: "queued" because of it is telling somebody to wait for nothing.
+#:
+#: Roughly ninety minutes of the background allowance. Past it the sweep
+#: waits rather than lengthening a line nobody reaches the end of.
+BACKGROUND_QUEUE_CAP = 60
+
 # Discovery's top wallets are read in full over time (.186, asked with a
 # screenshot of a run's table: "I need all entries filled dig deep. fix it
 # for all ca's in future and past scanned"). Every top wallet of every run is
@@ -117,6 +133,19 @@ def background_room(now: float | None = None) -> int:
 
 
 @safe(0)
+@safe(0)
+def queued_background() -> int:
+    """How many reads nobody is waiting on are already queued.
+
+    Priority 3 and below: an investigation (1) and a tracked wallet (2)
+    are never held back and never counted against the cap, because they
+    are the ones somebody is actually looking at.
+    """
+    return int(engine.scalar(
+        "SELECT COUNT(*) AS n FROM wallet_backfills WHERE state=? "
+        "AND COALESCE(priority, 5) >= 3", (QUEUED,), default=0) or 0)
+
+
 def _queued_discovery() -> int:
     return engine.scalar(
         "SELECT COUNT(*) FROM wallet_backfills WHERE state=? AND "
@@ -1368,7 +1397,11 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                               f"refreshed {got['refreshed']}")
                 except Exception as e:                       # noqa: BLE001
                     print("[backfill profiles]", type(e).__name__, str(e)[:100])
-            if time.time() - last_sweep >= SWEEP_EVERY:
+            # GATED ON DEPTH, like the discovery sweep twenty lines up and
+            # for the identical reason. Without it this was the half that
+            # grew the queue past anything the allowance could reach.
+            if (time.time() - last_sweep >= SWEEP_EVERY
+                    and queued_background() < BACKGROUND_QUEUE_CAP):
                 last_sweep = time.time()
                 try:
                     if queued := sweep():

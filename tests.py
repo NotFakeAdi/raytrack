@@ -13663,6 +13663,57 @@ def test_opening_a_wallet_promotes_its_history_read():
           'int(job.get("priority") or 5) < 3' in gate, True)
 
 
+def test_the_background_queue_does_not_promise_work_it_will_not_do():
+    """Measured on production an hour apart: 341 wallets queued for a
+    history read, then 562, with the oldest at 24.8 hours and climbing.
+    `run_p50_s` is 3 seconds and the failure rate is 0.001 -- nothing was
+    failing. The queue was simply growing faster than the hour's Helius
+    allowance could drain it.
+
+    The DISCOVERY sweep has always been gated on queue depth and says
+    why where it is gated: "queued while the queue is short -- faster
+    than the allowance reads would only grow a list nobody is served
+    from". The plain sweep was not, so it added eight wallets every half
+    hour whatever was already waiting.
+
+    A queue that grows without bound is a promise of work that will not
+    happen, and a wallet page saying "queued" because of it is telling
+    somebody to wait for nothing.
+    """
+    from services import wallet_backfill as WB
+    from data import migrate
+    _fresh_store()
+    migrate.migrate()
+
+    check("an empty queue counts nothing", WB.queued_background(), 0)
+    for i in range(WB.BACKGROUND_QUEUE_CAP + 10):
+        WB.request("solana", "BG%03d" % i + "z" * 34, priority=5,
+                   reason="sweep", requested_by="discovery")
+    check("background reads count against the cap",
+          WB.queued_background(), WB.BACKGROUND_QUEUE_CAP + 10)
+    check("so the sweep stops adding to it",
+          WB.queued_background() >= WB.BACKGROUND_QUEUE_CAP, True)
+
+    # WHAT SOMEBODY IS LOOKING AT IS NEVER COUNTED, and never held: an
+    # investigation and a tracked wallet are exactly the reads the cap
+    # exists to protect room for.
+    before = WB.queued_background()
+    WB.request("solana", "OPENED" + "z" * 33, priority=1,
+               reason="opened on the dashboard", requested_by="dashboard")
+    check("an opened wallet does not count against the background cap",
+          WB.queued_background(), before)
+    check("and is never held back",
+          WB._held_back({"chain": "solana", "priority": 1,
+                         "state": WB.QUEUED}), False)
+
+    # THE GATE IS ON THE CALL, not merely available. A guard nothing
+    # invokes is the trap this file exists to catch.
+    import inspect
+    src = inspect.getsource(WB.worker)
+    check("the sweep is gated on depth where it is called",
+          "queued_background() < BACKGROUND_QUEUE_CAP" in src, True)
+
+
 def test_discovery_history_is_a_dataset_not_a_widget():
     """Reported: "The current Discovery history is too sparse and the
     presentation is too small ... Do not make the page feel like a tiny

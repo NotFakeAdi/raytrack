@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.340",
+        "headline": "The wallet history queue was growing faster than it could ever be read",
+        "fixed": [
+            "<b>A wallet could say “queued” for a day and never be "
+            "read.</b> Measured on the live queue an hour apart: 341 "
+            "wallets waiting, then 562, with the oldest at nearly 25 "
+            "hours — while each read takes three seconds and almost none "
+            "of them fail. Nothing was broken; the list was simply "
+            "growing faster than the hour’s budget could work through "
+            "it.",
+            "<b>One half of the queue had a brake and the other did "
+            "not.</b> The sweep that queues wallets from past scans "
+            "checks how long the line already is before adding more. The "
+            "one that queues newly-found wallets did not, so it added "
+            "eight every half hour no matter what was waiting. It now "
+            "waits too.",
+            "<b>A wallet you open is still read straight away.</b> It "
+            "does not count against that limit and is never held back — "
+            "the limit exists to keep room for exactly those.",
+        ],
+    },
+    {
         "version": "2026.09.25.339",
         "headline": "The radar was filling in only a third of what it knows",
         "fixed": [

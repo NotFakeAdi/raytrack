@@ -909,6 +909,15 @@ async def wallet_alpha_worker() -> None:
             dpp = await _paid.price(client)
             if dpp.get("priced"):
                 print("[wallet-alpha] dex paid priced", dpp)
+            # WHAT IS ACTUALLY TRADED, which the launch feed cannot see.
+            # On the ten-minute pass rather than the one-minute one:
+            # GeckoTerminal 429s past about thirty calls a minute and
+            # `deploy_feed` already spends eight of them, while a top-
+            # pools list does not change meaningfully in sixty seconds.
+            from services import dex_seen as _seen
+            ds = await _seen.poll(client, chains_on=_radar.enabled_chains())
+            if ds.get("written") or ds.get("failed"):
+                print("[wallet-alpha] dex pools", ds)
 
             # Say it out loud, LAST. Everything above is the useful work
             # and is already durable; announcing is the part that may fail

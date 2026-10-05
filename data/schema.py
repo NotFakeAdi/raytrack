@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 47
+SCHEMA_VERSION = 48
 
 # Tables a deleted subsystem left behind.
 #
@@ -2958,6 +2958,43 @@ CREATE TABLE IF NOT EXISTS radar_chains (
 )"""
 
 
+# Tokens that are ON the dex, from the lists that answer "what is being
+# traded" rather than "what was just made".
+#
+# `deployments` is the launch feed and can only ever hold what it caught
+# arriving -- it reads `new_pools`, which covers about thirty seconds of
+# Solana per page against fifty-five thousand new pools a day, and a pool
+# missed in a gap is missed for ever because that endpoint never shows it
+# again. This table is the other half: top-by-volume and trending, where
+# one page spans ages from hours to three years.
+#
+# They arrive PRICED -- the pool payload carries fdv, reserve, 24h volume
+# and the venue -- so unlike the paid feed these need no follow-up call
+# before the radar can judge them.
+TABLES["dex_pools"] = """
+CREATE TABLE IF NOT EXISTS dex_pools (
+  id              PK_,
+  chain           TEXT_ NOT NULL,
+  token           TEXT_ NOT NULL,
+  symbol          TEXT_,
+  venue           TEXT_,
+  -- FDV and market cap are different numbers and the feed carries both
+  -- separately, so they are stored separately: a threshold set against
+  -- one must not be silently applied to the other.
+  fdv_usd         REAL_,
+  mcap_usd        REAL_,
+  liq_usd         REAL_,
+  vol24h_usd      REAL_,
+  change24h_pct   REAL_,
+  -- The POOL's age, which is the only age this source knows. Not a
+  -- deployment date and never presented as one.
+  pool_created_at INT_,
+  kind            TEXT_,
+  first_seen_at   INT_ NOT NULL,
+  last_seen_at    INT_ NOT NULL,
+  UNIQUE (chain, token)
+)"""
+
 # Tokens somebody PAID DexScreener to put in front of people.
 #
 # NOT a launch feed and not a second deployments table. `deployments`
@@ -3064,6 +3101,9 @@ INDEXES = [
     # "what has paid, newest first" -- the radar's own list, and
     # the join it makes when marking a page of launches.
     "CREATE INDEX IF NOT EXISTS ix_dexpaid_seen ON dex_paid(chain, first_paid_at)",
+    # "what is on this chain, busiest first" -- the one question
+    # the radar asks of it.
+    "CREATE INDEX IF NOT EXISTS ix_dexpools_vol ON dex_pools(chain, vol24h_usd)",
 
     # Operations. Each one serves a query the supervisor, the delivery
     # gate or the dashboard actually makes -- the routing resolver reads

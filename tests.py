@@ -13496,6 +13496,114 @@ def test_a_token_somebody_paid_dexscreener_for_is_on_the_radar():
     check("and prices what it found", "_paid.price(client)" in app_src, True)
 
 
+def test_the_radar_sees_what_is_traded_not_only_what_it_watched_arrive():
+    """Reported with a contract carrying $233k of FDV, $22k of liquidity
+    and $149k of daily volume: "this should be up there but its not and
+    countless ca's like this".
+
+    It was not there because the launch feed never caught it, and could
+    not have. `deploy_feed` reads `new_pools`, which by its own measured
+    comment covers about THIRTY SECONDS of Solana per page against fifty
+    five thousand new pools a day -- and in production 9% of those calls
+    are rate-limited. A pool missed in a gap is missed for ever, because
+    that endpoint never shows it again. Widening the window cannot help:
+    you cannot select a row nobody ever wrote.
+
+    `pools` (top by volume) and `trending_pools` answer the other
+    question -- not what was just made, but what is being TRADED. One
+    live page of Solana spans pool ages from hours to 1,741 days, which
+    is what a thing called a DEX radar is supposed to see.
+    """
+    from data import engine, migrate
+    from services import dex_seen as DS, radar as R
+    _fresh_store()
+    migrate.migrate()
+    now = int(time.time())
+
+    # 1. THE POOL PAYLOAD, as GeckoTerminal actually returns it.
+    pool = {
+        "attributes": {
+            "name": "PLAGUE / SOL", "fdv_usd": "233705.72",
+            "market_cap_usd": None, "reserve_in_usd": "22212.75",
+            "volume_usd": {"h24": "149474.05"},
+            "price_change_percentage": {"h24": "12.5"},
+            "pool_created_at": "2026-10-04T23:09:02Z"},
+        "relationships": {
+            "base_token": {"data": {"id": "solana_PLAGUE" + "z" * 32}},
+            "dex": {"data": {"id": "pumpswap"}}},
+    }
+    got = DS.shape("solana", "solana", "top", pool)
+    check("the token comes out of the pool relationship",
+          got["token"], "PLAGUE" + "z" * 32)
+    check("with its symbol from the pair name", got["symbol"], "PLAGUE")
+    check("the venue travels", got["venue"], "pumpswap")
+    check("and it arrives PRICED, which the paid feed cannot do",
+          (got["fdv_usd"], got["liq_usd"], got["vol24h_usd"]),
+          (233705.72, 22212.75, 149474.05))
+    check("the pool's own age is a timestamp, not a guess",
+          isinstance(got["pool_created_at"], int), True)
+    # THE NETWORK PREFIX IS STRIPPED BY LENGTH, because a Solana base58
+    # address can itself contain an underscore and splitting on one
+    # would cut a real address in half.
+    odd = DS.shape("solana", "solana", "top", {
+        "attributes": {"name": "A / SOL"},
+        "relationships": {"base_token": {"data": {"id": "solana_ab_cd" + "z" * 30}}}})
+    check("an address with an underscore survives the prefix strip",
+          odd["token"], "ab_cd" + "z" * 30)
+    # EVM is lower-cased, Solana never is.
+    evm = DS.shape("ethereum", "eth", "top", {
+        "attributes": {"name": "X / WETH"},
+        "relationships": {"base_token": {"data": {"id": "eth_0x" + "A" * 40}}}})
+    check("an EVM address is lower-cased", evm["token"], "0x" + "a" * 40)
+    for junk in (None, {}, {"attributes": {}}, {"relationships": {}}):
+        check(f"{junk!r} is refused rather than half-stored",
+              DS.shape("solana", "solana", "top", junk), None)
+
+    # 2. STORED ONCE, and the dates behave.
+    DS.record([got])
+    first = engine.one("SELECT first_seen_at, pool_created_at FROM dex_pools "
+                       "WHERE token=?", (got["token"],))
+    later = dict(got, pool_created_at=None, fdv_usd=999999.0)
+    DS.record([later])
+    again = engine.one("SELECT first_seen_at, pool_created_at, fdv_usd "
+                       "FROM dex_pools WHERE token=?", (got["token"],))
+    check("re-reading does not duplicate the token",
+          engine.scalar("SELECT COUNT(*) AS n FROM dex_pools", default=0), 1)
+    check("nor move when we first saw it",
+          again["first_seen_at"], first["first_seen_at"])
+    check("a later page that omits the age does not erase it",
+          again["pool_created_at"], first["pool_created_at"])
+    check("but a fresher price does land", again["fdv_usd"], 999999.0)
+
+    # 3. IT REACHES THE RADAR, PRICED AND JUDGEABLE.
+    R.set_chain("solana", True)
+    univ = {r["token"]: r for r in R.from_deployments(limit=500)}
+    row = univ.get(got["token"])
+    check("a traded token with no launch behind it is in the universe",
+          row is not None, True)
+    check("and says where it came from", row.get("from_dex_feed"), True)
+    check("carrying a market cap, so a size bound can judge it",
+          R.passes({"min_mc": 100_000}, row), (True, "matched"))
+    check("and its liquidity", R.passes({"min_liquidity": 20_000}, row),
+          (True, "matched"))
+    check("the venue resolves like any other",
+          R.passes({"dex": "pump_fun"}, row), (True, "matched"))
+
+    # 4. PACED, because the free tier refuses otherwise. Sixteen calls
+    #    fired back to back took 1.5s and 429'd everything after the
+    #    sixth -- measured, every chain but Solana got nothing.
+    check("there is a pause between pages", DS.PAGE_PAUSE >= 1.0, True)
+    check("and the depth stops where the free tier does",
+          DS.MAX_PAGES, 10)
+    src = open("services/dex_seen.py", encoding="utf-8").read()
+    check("a 429 cools off rather than killing the chain",
+          "await asyncio.sleep(PAGE_PAUSE * 3)" in src, True)
+
+    # 5. THE WORKER CALLS IT. A poller nothing runs never polls.
+    app_src = open("app.py", encoding="utf-8").read()
+    check("the pass reads the dex lists", "_seen.poll(client" in app_src, True)
+
+
 def test_discovery_history_is_a_dataset_not_a_widget():
     """Reported: "The current Discovery history is too sparse and the
     presentation is too small ... Do not make the page feel like a tiny

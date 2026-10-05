@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.337",
+        "headline": "The radar sees what is being traded, not only what it watched arrive",
+        "fixed": [
+            "<b>A contract with $233k market cap, $22k liquidity and "
+            "$149k of daily volume was simply not on the radar</b> — and "
+            "could not have been. The launch feed only ever sees pools "
+            "as they are CREATED, and it covers about thirty seconds of "
+            "Solana per page against fifty-five thousand new pools a "
+            "day, with roughly one call in eleven refused. A pool missed "
+            "in that gap is missed for good, because that feed never "
+            "shows it again. Widening the window could not help: there "
+            "was no record to widen to.",
+            "<b>So the radar now also reads what is actually traded</b> "
+            "— the busiest pools and the trending ones, on every chain. "
+            "Measured on a live run: 186 tokens, pool ages from hours to "
+            "1,741 days, and they arrive already priced, so they can be "
+            "filtered the moment they land.",
+            "<b>It is paced on purpose.</b> Fired back to back the same "
+            "reads were refused after the sixth, taking every chain but "
+            "Solana down with them — so it waits between pages, runs on "
+            "the ten-minute pass, and backs off rather than giving up on "
+            "a chain when it is told to slow down.",
+            "<b>And it is honest about its reach:</b> the feed stops at "
+            "ten pages, so this is the busiest two hundred pools per "
+            "list per chain — a bounded sample of what is trading, not "
+            "the whole exchange.",
+        ],
+    },
+    {
         "version": "2026.09.25.336",
         "headline": "A year of contracts, and a list that only holds what passed",
         "fixed": [

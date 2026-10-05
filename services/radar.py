@@ -1396,6 +1396,21 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
     # WHO PAID. One batched read of our own table, so the flag costs
     # nothing per row -- the same shape as holders and dev holdings.
     out = _mark_paid(out)
+    # AND WHAT IS ACTUALLY BEING TRADED ON THE DEX.
+    #
+    # The launch feed can only hold what it caught ARRIVING, and it
+    # catches a fraction: `new_pools` covers about thirty seconds of
+    # Solana per page against fifty-five thousand a day, and a pool
+    # missed in a gap never reappears there. So a contract with $233k of
+    # FDV, $22k of liquidity and $149k of daily volume was simply absent
+    # -- "this should be up there but its not and countless ca's like
+    # this". These come from top-by-volume and trending instead, where
+    # one page spans hours to three years, and they arrive priced.
+    for dr in _dex_rows(chain=chain) or []:
+        key = (dr["chain"], dr["token"])
+        if key in {(r["chain"], r["token"]) for r in out}:
+            continue
+        out.append(dr)
     # AND THE PAID TOKENS THE LAUNCH FEED NEVER CAUGHT. This is the half
     # of "the main objective is to watch dex" that widening a window
     # cannot give: a token whose pool predates our feed, or that opened
@@ -1523,6 +1538,46 @@ def _hand_picked(chain: str | None = None, limit: int = 100) -> list[dict]:
             # The flag every reader downstream keys off.
             "hand_picked": True,
             "why_here": r.get("escalate_why") or "added by hand",
+        })
+    return out
+
+
+@safe(list)
+def _dex_rows(chain: str | None = None, limit: int = 600) -> list[dict]:
+    """Tokens from the dex's own lists, shaped like a universe row.
+
+    These carry a real market reading -- the pool payload has fdv,
+    reserve, 24h volume and the venue -- so unlike the paid feed they
+    can be judged the moment they arrive. `mcap` is preferred over
+    `fdv` where the feed has one, because they are different numbers
+    and the bound is named for the first.
+    """
+    try:
+        from services import dex_seen as DS
+    except Exception:                                        # noqa: BLE001
+        return []
+    now = _now()
+    out = []
+    for r in DS.universe(limit=limit, chain=chain) or []:
+        born = r.get("pool_created_at")
+        out.append({
+            "chain": r["chain"], "token": r["token"],
+            "symbol": r.get("symbol"),
+            "mc": r.get("mcap_usd") or r.get("fdv_usd"),
+            "birth_fdv": r.get("fdv_usd"),
+            "mc_is_fresh": True,
+            "liquidity": r.get("liq_usd"),
+            "volume_24h": r.get("vol24h_usd"),
+            "change_24h": r.get("change24h_pct"),
+            "holders": None,
+            # The POOL's age, which is all this source knows. A token can
+            # be older than its pool and this never claims otherwise.
+            "age_sec": max(0, now - int(born)) if born else None,
+            "dex": r.get("venue"),
+            "risk_level": None, "dev_sold": None, "dev_pct": None,
+            "website": None, "twitter": None, "telegram": None,
+            "socials_at": None,
+            "from_dex_feed": True, "dex_list": r.get("kind"),
         })
     return out
 

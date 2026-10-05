@@ -1427,6 +1427,10 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
             continue
         seen.add((pr["chain"], pr["token"]))
         out.append(pr)
+    # ENRICH EVERY SOURCE, NOT JUST THE LAUNCH FEED. These reads were
+    # written when `deployments` was the whole universe; two sources
+    # later it is not, and every row from them was arriving blank.
+    _fill_from_our_own_tables(out)
     for h in _hand_picked(chain=chain) or []:
         key = (h["chain"], h["token"])
         if key in seen:
@@ -1542,6 +1546,68 @@ def _hand_picked(chain: str | None = None, limit: int = 100) -> list[dict]:
     return out
 
 
+def _names(rows: list[dict]) -> dict:
+    """Symbols for a batch, from `tokens`. One indexed read."""
+    pairs = [(r.get("chain"), r.get("token")) for r in rows
+             if r.get("chain") and r.get("token")]
+    if not pairs:
+        return {}
+    out = {}
+    for batch in _chunks(pairs):
+        clause, args = _pairs(("chain", "address"), batch)
+        for g in engine.query(
+                f"SELECT chain, address, symbol FROM tokens "
+                f"WHERE symbol IS NOT NULL AND ({clause})", args) or []:
+            out[(g["chain"], g["address"])] = g["symbol"]
+    return out
+
+
+def _fill_from_our_own_tables(rows: list) -> None:
+    """Fill what this bot already knows, for every row whatever found it.
+
+    A token from the traded-pools feed and a token from the launch feed
+    are the same token to `tokens`, `trades` and `positions`. Only the
+    launch feed's rows were ever enriched, because that was the whole
+    universe when these reads were written -- so two sources later a
+    measured sweep of 178 real tokens had holders, tx, buys, sells,
+    buy_ratio, unique_buyers, tracked_buyers, dev_pct and dev_sold empty
+    on EVERY one of them. Not because the data was missing: because
+    nothing had looked. Reported as "see every empty space".
+
+    ANYTHING ALREADY SET IS KEPT. The pool payload carries real buy and
+    sell counts for the last day; our own `trades` carries what WE saw,
+    which is a smaller number about a different thing. First to fill a
+    field wins, rather than last.
+
+    Still one batched read each, now over the whole list: the cost is
+    the number of QUERIES, which has not changed.
+    """
+    if not rows:
+        return
+    holders = _holder_counts(rows)
+    acts = _activity(rows)
+    devpct = _dev_holding(rows)
+    dumped = _dev_sold(rows)
+    names = _names(rows)
+    for r in rows:
+        key = ((r.get("chain") or ""), (r.get("token") or ""))
+        # A NAME, NOT AN ADDRESS. The paid feed carries no symbol -- it
+        # reports who spent, not what the token is called -- so every one
+        # of its rows showed a cut-up contract address in the column
+        # headed TOKEN while `tokens` held the name all along.
+        if not r.get("symbol"):
+            r["symbol"] = names.get(key)
+        if r.get("holders") is None:
+            r["holders"] = holders.get(key)
+        if r.get("dev_pct") is None:
+            r["dev_pct"] = devpct.get(key)
+        if r.get("dev_sold") is None:
+            r["dev_sold"] = dumped.get(key)
+        for k, v in (acts.get(key) or {}).items():
+            if r.get(k) is None:
+                r[k] = v
+
+
 @safe(list)
 def _dex_rows(chain: str | None = None, limit: int = 600) -> list[dict]:
     """Tokens from the dex's own lists, shaped like a universe row.
@@ -1570,6 +1636,23 @@ def _dex_rows(chain: str | None = None, limit: int = 600) -> list[dict]:
             "volume_24h": r.get("vol24h_usd"),
             "change_24h": r.get("change24h_pct"),
             "holders": None,
+            # FREE FROM THE SAME PAYLOAD. Five conditions the radar
+            # could not answer for these rows at all until they were
+            # read: buys, sells, transactions, unique buyers and the
+            # buy-to-sell split.
+            "buys": r.get("buys_24h"),
+            "sells": r.get("sells_24h"),
+            "tx": ((r.get("buys_24h") or 0) + (r.get("sells_24h") or 0)
+                   if r.get("buys_24h") is not None
+                   or r.get("sells_24h") is not None else None),
+            "unique_buyers": r.get("buyers_24h"),
+            # A RATIO, NOT A DIFFERENCE, and no sells is the buy count
+            # rather than infinity -- the same rule `_flow_batch` uses,
+            # because two places deciding one fact would drift.
+            "buy_ratio": ((r["buys_24h"] / r["sells_24h"])
+                          if r.get("sells_24h") else
+                          (float(r["buys_24h"]) or None)
+                          if r.get("buys_24h") else None),
             # The POOL's age, which is all this source knows. A token can
             # be older than its pool and this never claims otherwise.
             "age_sec": max(0, now - int(born)) if born else None,

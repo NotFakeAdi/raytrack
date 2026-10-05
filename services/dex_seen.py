@@ -114,9 +114,28 @@ def shape(chain: str, net: str, kind: str, row: dict) -> dict | None:
         "vol24h_usd": _num((a.get("volume_usd") or {}).get("h24")),
         "change24h_pct": _num(
             (a.get("price_change_percentage") or {}).get("h24")),
+        # THE TRADE COUNTS ARE IN THIS PAYLOAD ALREADY, and were being
+        # thrown away. `transactions.h24` carries buys, sells, buyers and
+        # sellers for the day -- five of the radar's conditions, free, in
+        # a response we were parsing anyway. Without them a token from
+        # this source could not answer a buy, sell or unique-buyer bound
+        # at all, and `passes` refused it for a field nobody had read.
+        "buys_24h": _int((a.get("transactions") or {}).get("h24", {})
+                         .get("buys")),
+        "sells_24h": _int((a.get("transactions") or {}).get("h24", {})
+                          .get("sells")),
+        "buyers_24h": _int((a.get("transactions") or {}).get("h24", {})
+                           .get("buyers")),
         "pool_created_at": _ts(born),
         "kind": kind,
     }
+
+
+def _int(v):
+    try:
+        return int(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _num(v):
@@ -150,9 +169,10 @@ def record(rows: list) -> dict:
     for r in rows or []:
         engine.execute(
             "INSERT INTO dex_pools(chain,token,symbol,venue,fdv_usd,"
-            "mcap_usd,liq_usd,vol24h_usd,change24h_pct,pool_created_at,"
+            "mcap_usd,liq_usd,vol24h_usd,change24h_pct,buys_24h,"
+            "sells_24h,buyers_24h,pool_created_at,"
             "kind,first_seen_at,last_seen_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT (chain,token) DO UPDATE SET "
             "symbol=COALESCE(excluded.symbol, dex_pools.symbol), "
             "venue=COALESCE(excluded.venue, dex_pools.venue), "
@@ -163,12 +183,17 @@ def record(rows: list) -> dict:
             "dex_pools.vol24h_usd), "
             "change24h_pct=COALESCE(excluded.change24h_pct, "
             "dex_pools.change24h_pct), "
+            "buys_24h=COALESCE(excluded.buys_24h, dex_pools.buys_24h), "
+            "sells_24h=COALESCE(excluded.sells_24h, dex_pools.sells_24h), "
+            "buyers_24h=COALESCE(excluded.buyers_24h, "
+            "dex_pools.buyers_24h), "
             "pool_created_at=COALESCE(dex_pools.pool_created_at, "
             "excluded.pool_created_at), "
             "kind=excluded.kind, last_seen_at=excluded.last_seen_at",
             (r["chain"], r["token"], r.get("symbol"), r.get("venue"),
              r.get("fdv_usd"), r.get("mcap_usd"), r.get("liq_usd"),
              r.get("vol24h_usd"), r.get("change24h_pct"),
+             r.get("buys_24h"), r.get("sells_24h"), r.get("buyers_24h"),
              r.get("pool_created_at"), r.get("kind"), t, t), write=True)
         out["written"] += 1
     return out

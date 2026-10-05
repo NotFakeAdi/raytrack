@@ -2986,6 +2986,10 @@ CREATE TABLE IF NOT EXISTS dex_pools (
   liq_usd         REAL_,
   vol24h_usd      REAL_,
   change24h_pct   REAL_,
+  -- Trade counts for the day, free in the same pool payload.
+  buys_24h        INT_,
+  sells_24h       INT_,
+  buyers_24h      INT_,
   -- The POOL's age, which is the only age this source knows. Not a
   -- deployment date and never presented as one.
   pool_created_at INT_,

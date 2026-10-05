@@ -250,6 +250,13 @@ def _protocol_vocab(key: str) -> dict:
 
 @safe(None)
 def _row(chat_id) -> dict | None:
+    # GUARDED LIKE ITS SIBLINGS. `int(None)` raised on every call with no
+    # chat, and `@safe` swallowed it -- so the normal "no chat, use the
+    # defaults" path ran through an exception and a log line every time.
+    # `autonomous/events.py :: get` guards the same way for the same
+    # reason.
+    if not chat_id:
+        return None
     return engine.one("SELECT * FROM deployintel_settings WHERE chat_id=?",
                       (int(chat_id),))
 

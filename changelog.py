@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.339",
+        "headline": "The radar was filling in only a third of what it knows",
+        "fixed": [
+            "<b>Most columns on the radar were blank for every token, "
+            "and the data was there all along.</b> The reads that fill "
+            "holders, trades, buys, sells and dev behaviour only ever "
+            "ran over tokens the launch feed caught — they were written "
+            "when that was the whole radar. Two sources later it is not, "
+            "so everything from them arrived empty. Measured on 178 real "
+            "contracts pulled off the dex: nine columns blank on every "
+            "single row.",
+            "<b>And the exchange was handing us trade counts we were "
+            "throwing away.</b> The same response that gives a pool its "
+            "price also carries the day's buys, sells and separate "
+            "buyers — five of your filter conditions, free, in data "
+            "already being read and discarded. Those columns now fill "
+            "for every traded token.",
+            "<b>A token that paid for its listing showed a cut-up "
+            "address where its name should be</b>, because that feed "
+            "reports who paid rather than what the token is called — "
+            "while the name sat in our own records the whole time.",
+        ],
+    },
+    {
         "version": "2026.09.25.338",
         "headline": "Opening a wallet now jumps it to the front of the history queue",
         "fixed": [

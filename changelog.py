@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.347",
+        "headline": "Alerts had never once reached Telegram",
+        "fixed": [
+            "<b>Every alert this bot has ever decided to send stopped one "
+            "step short of sending.</b> Events were spotted, judged, "
+            "saved, deduplicated and addressed to this room — and then "
+            "filed as “would have sent” instead of going out. The "
+            "delivery layer ships switched off so it cannot surprise a "
+            "room it was invited to, and nobody had ever switched it on. "
+            "From outside that is indistinguishable from a bot that does "
+            "not work, which is exactly how it felt.",
+            "<b>This room now receives them by default.</b> No setting to "
+            "find, nothing to enable, and it survives restarts and "
+            "redeploys.",
+            "<b>Rooms the bot was invited to are unchanged</b> — they "
+            "still receive nothing until somebody turns them on "
+            "deliberately. The default covers the owner’s own room and "
+            "nothing else, so this cannot start messaging anyone who did "
+            "not ask for it.",
+        ],
+    },
+    {
         "version": "2026.09.25.346",
         "headline": "The launches table was filed twice under the same key",
         "fixed": [

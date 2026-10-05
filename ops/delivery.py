@@ -282,7 +282,21 @@ async def dispatch(category: str, *, chain: str | None = None,
                                 "into": int(carrier["id"])})
             continue
 
-        if not c.routing_enabled():
+        # THE HOME ROOM IS NOT IN OBSERVE MODE, and that exception is why
+        # anything arrives at all. Observe mode is right for rooms the bot
+        # was invited into and was also the reason this layer had
+        # delivered nothing in its entire life: production showed events
+        # detected, scored, persisted and dispatched, then every row
+        # settled DEFERRED one line short of being sent, with
+        # `delivered_at` null since the feature shipped.
+        #
+        # `FROM_ENV` is the owner's own rooms -- `TELEGRAM_CHAT_IDS` and
+        # the home fallback -- and nothing else. A room that redeemed an
+        # access code keeps waiting for `OPS_ROUTING_ENABLED`, so this
+        # cannot start messaging anybody who did not ask for it.
+        home = (dest.get("provenance") == c.FROM_ENV
+                and c.home_delivery_enabled())
+        if not c.routing_enabled() and not home:
             _settle(row_id, DEFERRED,
                     "OPS_ROUTING_ENABLED is not 1: routed and recorded, "
                     "not delivered", now=now)

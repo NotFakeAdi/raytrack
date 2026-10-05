@@ -98,6 +98,34 @@ def routing_enabled() -> bool:
     return enabled() and _flag("OPS_ROUTING_ENABLED")
 
 
+def home_delivery_enabled() -> bool:
+    """Whether the OWNER'S OWN ROOM may be delivered to regardless.
+
+    DEFAULTS ON, and it is the only switch here that does. Observe mode
+    above is the right default for rooms the bot was invited into -- a
+    routing layer that starts broadcasting the day it ships is how a
+    product loses an audience -- but it was also the reason the alert
+    pipeline had delivered NOTHING, EVER. Measured on production
+    2026-10-06: `detected_at` 17 hours old, `dispatched_at` 27 hours old,
+    `delivered_at` null since the feature existed, every row settled
+    DEFERRED with "OPS_ROUTING_ENABLED is not 1". A pipeline that detects,
+    scores, persists, dispatches and then stops one line short of sending
+    is indistinguishable from a broken one, and that is exactly how it
+    was experienced.
+
+    The narrow default is what makes it safe: this covers destinations
+    whose provenance is `FROM_ENV` -- `TELEGRAM_CHAT_IDS` and the home
+    fallback, which are the owner's own rooms and nobody else's. A room
+    that redeemed an access code is NOT covered and still waits for
+    `OPS_ROUTING_ENABLED`, so turning this on cannot start messaging
+    somebody who never asked.
+
+    `OPS_HOME_DELIVERY=0` turns it off, for the one case that matters: a
+    second deployment reading the same chat ids.
+    """
+    return enabled() and _flag("OPS_HOME_DELIVERY", default=True)
+
+
 # The ceilings, read at CALL time rather than at import.
 #
 # `dashboard/api.py` learned this about the admin token the expensive way:

@@ -49495,7 +49495,14 @@ def test_health_and_the_lab_report_in_sample_apart_from_out_of_sample():
 _OPS_VARS = ("OPS_ENABLED", "OPS_SUPERVISOR_ENABLED", "OPS_REPAIR_ENABLED",
              "OPS_ROUTING_ENABLED", "OPS_QA_ENABLED",
              "OPS_QA_BROWSER_ENABLED", "TELEGRAM_CHAT_IDS",
-             "TELEGRAM_ADMIN_IDS")
+             "TELEGRAM_ADMIN_IDS",
+             # A NEW SWITCH MUST JOIN THIS LIST OR IT LEAKS. Added for
+             # .347 and immediately proved the point: one test set
+             # OPS_HOME_DELIVERY=0, nothing put it back, and the next
+             # test's home-delivery assertions failed with the fix
+             # working perfectly. The decorator is only as complete as
+             # this tuple.
+             "OPS_HOME_DELIVERY")
 
 
 def _restores_ops_env(fn):
@@ -49575,6 +49582,87 @@ def _sink():
         return f"mid-{len(sent)}"
     send.sent = sent
     return send
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_home_room_is_not_in_observe_mode():
+    """The alert pipeline had delivered NOTHING, EVER, and said so.
+
+    Production, 2026-10-06, release .346:
+
+        alpha.detected_at     17 hours ago
+        alpha.persisted_at    27 hours ago
+        alpha.dispatched_at   27 hours ago
+        alpha.delivered_at    null
+        notification_producers.emitted  0   (34 live producers)
+
+    Every stage worked. Events were detected, judged, persisted,
+    deduplicated, cooled down, routed -- and then every row settled
+    DEFERRED with "OPS_ROUTING_ENABLED is not 1", one line short of being
+    sent. Observe mode is the right default for a routing layer nobody
+    has configured yet, and it is indistinguishable from a broken
+    pipeline from the outside, which is how it was experienced: a
+    dashboard full of alerts and a silent Telegram.
+
+    So the owner's OWN room delivers by default and nothing else does.
+    `FROM_ENV` is `TELEGRAM_CHAT_IDS` and the home fallback; a room that
+    merely redeemed an access code keeps waiting for the switch, so the
+    new default cannot message anybody who did not ask.
+    """
+    import asyncio
+    from ops import contract as c, delivery as DEL, destinations as D
+    from ops import routing as R
+    # The switch deliberately LEFT OFF -- this is the production state.
+    ids = _ops_store("ops-home.db", OPS_ROUTING_ENABLED="0")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    check("observe mode is on, exactly as production has it",
+          c.routing_enabled(), False)
+    check("but the home room delivers anyway", c.home_delivery_enabled(),
+          True)
+
+    sink = _sink()
+    DEL.SENDER = sink
+    R.set_route(group, c.WALLET, c.IMMEDIATE, "tester")
+    got = asyncio.run(
+        DEL.dispatch(c.WHALE_BUY, chain="solana", subject="TOKENA",
+                     event="sig-home-1", text="a whale bought"))
+    check("the home room is sent to", got["sent"], 1)
+    check("not deferred into a ledger nobody reads", got["deferred"], 0)
+    check("and the message really reached the sender", len(sink.sent), 1)
+    check("at the home chat id",
+          sink.sent[0]["address"], "-100111")
+
+    # An invited room is NOT covered by the new default.
+    import time as _t
+    from data import engine as _e
+    _e.execute(
+        "INSERT INTO notification_destinations(kind,address,name,"
+        "provenance,authorized,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?)",
+        ("TELEGRAM_GROUP", "-100999", "Invited", c.FROM_ACCESS, 1,
+         int(_t.time()), int(_t.time())),
+        write=True)
+    invited = int(_e.scalar(
+        "SELECT id AS n FROM notification_destinations WHERE address=?",
+        ("-100999",), default=0) or 0)
+    R.set_route(invited, c.WALLET, c.IMMEDIATE, "tester")
+    before = len(sink.sent)
+    got2 = asyncio.run(
+        DEL.dispatch(c.WHALE_BUY, chain="solana", subject="TOKENB",
+                     event="sig-home-2", text="a whale bought"))
+    addrs = [r["address"] for r in sink.sent[before:]]
+    check("the home room still gets it", "-100111" in addrs, True)
+    check("the invited room does NOT, while the switch is off",
+          "-100999" in addrs, False)
+    check("it is deferred, and the ledger says why", got2["deferred"], 1)
+
+    # And the escape hatch, for a second deployment on the same chat ids.
+    import os
+    os.environ["OPS_HOME_DELIVERY"] = "0"
+    check("OPS_HOME_DELIVERY=0 puts the home room back in observe mode",
+          c.home_delivery_enabled(), False)
+    DEL.SENDER = None
 
 
 @_restores_ops_env
@@ -49849,10 +49937,21 @@ def test_a_refused_delivery_is_recorded_and_the_room_is_eventually_blocked():
 def test_observe_mode_routes_everything_and_delivers_nothing():
     """§66. Before any of this runs in production it must be possible to
     see what WOULD have been sent where. Off, the ledger fills and the
-    network is never touched."""
+    network is never touched.
+
+    `OPS_HOME_DELIVERY=0` IS PART OF THE SETUP NOW, and the reason is a
+    deliberate change rather than a weakening. The owner's own room
+    delivers by default since .347 -- observe mode had meant the alert
+    pipeline delivered nothing in its entire life, measured on production
+    with `delivered_at` null -- so a test of observe mode has to pick a
+    room observe mode still covers, or turn the home exception off. This
+    turns it off, which also keeps the escape hatch tested.
+    `test_the_home_room_is_not_in_observe_mode` owns the other half.
+    """
     import asyncio
     from ops import contract as c, delivery as DEL, routing as R
-    ids = _ops_store("ops-observe.db", OPS_ROUTING_ENABLED="0")
+    ids = _ops_store("ops-observe.db", OPS_ROUTING_ENABLED="0",
+                     OPS_HOME_DELIVERY="0")
     group = ids["TELEGRAM_GROUP:-100111"]
     R.set_route(group, c.WALLET, c.IMMEDIATE, "tester")
     send = _sink()

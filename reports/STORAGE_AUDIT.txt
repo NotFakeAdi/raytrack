@@ -1,0 +1,222 @@
+================================================================================
+RAYTRACK -- RAILWAY STORAGE AUDIT
+Measured on production 2026-10-06, release 2026.09.25.343
+================================================================================
+
+THE QUESTION
+  "Is this the most optimal way we can save data -- is there something that
+   reduces the bulk, before it gets costly? We are on pay-as-you-use."
+
+
+--------------------------------------------------------------------------------
+1. THE HEADLINE: HALF THE DATABASE IS NOTHING
+--------------------------------------------------------------------------------
+
+Measured on /health, not estimated:
+
+    raytrack-data.db_mb      5411.1
+    free_pages_mb            2704.2        <-- empty space
+    free_pages_pct             50.0
+    auto_vacuum                NONE
+
+2,704 MB of a 5,411 MB file is pages that hold no data at all.
+
+WHY. A DELETE does not give disk back. SQLite moves the row's page onto a
+freelist and reuses it for the next INSERT; the file itself never shrinks,
+ever, on its own. Retention has already deleted 1.95M autonomous_checkpoints
+and 2.69M learning_outcomes. Every byte of that ground is still on the volume
+and still being billed.
+
+WHY THE PRO PLAN DID NOT HELP. It could not. The file is 5,411 MB on every
+plan -- a larger plan raises the ceiling, it does not shrink the file. That is
+why the upgrade changed nothing, and it was the right thing to notice.
+
+STATUS: LIVE VERIFIED. The 2,704 MB figure is read from production.
+
+
+--------------------------------------------------------------------------------
+2. WHAT SHIPPED IN .343
+--------------------------------------------------------------------------------
+
+/health now MEASURES the waste        free_pages_mb, free_pages_pct,
+                                      auto_vacuum. This number did not exist
+                                      before, which is why the bill looked
+                                      like data growth.
+
+incremental_reclaim()                 Hands free pages back to the volume on
+                                      the ordinary retention pass, bounded to
+                                      64 MB a pass so the store's single
+                                      connection is never held long.
+
+vacuum()                              The one-shot that pays off the debt
+                                      already on the volume AND switches the
+                                      file into INCREMENTAL mode, after which
+                                      the above works and this never needs
+                                      running again.
+
+auto_vacuum=INCREMENTAL on connect    Any NEW deployment is in the right mode
+                                      from its first boot and never
+                                      accumulates this debt at all.
+
+prune_expired_cache()                 cache_entries wrote an expiry on every
+                                      row and NOTHING ever deleted one. Every
+                                      reader skips expired rows, so they were
+                                      invisible and still on disk -- which is
+                                      exactly why it went unnoticed. A NULL
+                                      expiry means "no expiry" and is kept.
+
+drop_retired_indexes()                ix_funding_dst (chain, dst) is the
+                                      leading columns of ix_funding_dst_ts
+                                      (chain, dst, ts). Same for _src. 226,311
+                                      rows were indexed twice over for a plan
+                                      SQLite would never choose. Dropping the
+                                      line from schema.INDEXES stops a NEW
+                                      store building it and does nothing to
+                                      the copy already on the volume, so the
+                                      drop is explicit.
+
+MEASURED END TO END (60k rows inserted then deleted, local):
+    file after the DELETE            7.1 MB     (nothing freed, as expected)
+    after vacuum()                   1.6 MB     mode now INCREMENTAL
+    after fresh churn                7.2 MB
+    after incremental_reclaim()      1.6 MB     no rebuild, no long lock
+
+Every funding_edges query plan still uses an index after the drop; one is now
+a COVERING index. Verified with EXPLAIN QUERY PLAN.
+
+STATUS: IMPLEMENTED and VERIFIED (tests, local). LIVE VERIFIED for the
+measurement; the reclaim itself is waiting on section 3.
+
+
+--------------------------------------------------------------------------------
+3. THE ONE STEP THAT IS NOT MINE TO TAKE
+--------------------------------------------------------------------------------
+
+    In Railway, set    STORE_VACUUM=1    and redeploy.
+
+That boot rebuilds the file: ~5,411 MB -> ~2,700 MB, reclaiming 2,704 MB. It
+marks itself done, so it runs once however long the variable stays set, and
+afterwards the store is in INCREMENTAL mode and keeps itself trim with no
+rebuild ever again. You can remove the variable at your leisure.
+
+WHY IT IS BEHIND A SWITCH RATHER THAN AUTOMATIC. VACUUM is safe -- it writes a
+new file and swaps, so an interrupted one leaves the original untouched -- but
+it holds the store's single connection for minutes, and every webhook, worker
+and dashboard read queues behind it. A deploy is already a restart, so the
+variable makes that window a choice instead of a surprise. Helius redelivers
+webhooks it is not answered about quickly, so events are delayed, not lost.
+
+THE PRECONDITIONS ARE ALREADY MET, checked on production:
+    volume free      218,763 MB    (the rebuild needs ~5,952 MB)
+    no healthcheck configured in railway.json, so a long boot cannot fail
+    the deploy
+
+And the guard refuses rather than wedging: on a volume too full to hold the
+second copy it reports and does nothing, because a failed VACUUM on a full
+disk is the exact deadlock emergency_drop_checkpoints exists to escape.
+
+
+--------------------------------------------------------------------------------
+4. WHAT IS STILL UNBOUNDED  (LIMITATION -- not fixed in .343)
+--------------------------------------------------------------------------------
+
+Retention covers five things: checkpoints, learning_outcomes, api_usage,
+expired cache, retired tables/indexes. These four of the top six have NO bound
+at all:
+
+    deployments        1,197,338 rows    the biggest table in the store
+    transactions         466,876
+    token_transfers      368,641
+    funding_edges        226,311
+
+deployments is the one to watch. It is the radar's discovery log and the
+radar's own window is now 365 days (UNIVERSE_DAYS), so nothing can be pruned
+inside that window without changing what the radar can see.
+
+I did NOT add a bound here, deliberately, and the reason is a reader:
+autonomous/facts.py and autonomous/patterns/* count how many tokens a deployer
+has ever made. That is a lifetime figure, and CLAUDE.md's rule is "do not
+prune anything somebody will ask a historical question about". A bound at,
+say, 400 days is defensible and would cap deployments at roughly its
+steady-state size -- but it silently changes that deployer count, and that
+trade is yours to make rather than mine to assume.
+
+Growth, two production samples this session (interval not precisely known, so
+these are deltas, NOT a rate):
+    deployments      1,190,480 -> 1,197,338     +6,858
+    trades             260,035 ->   266,429     +6,394
+    tokens              84,088 ->    88,314     +4,226
+    token_transfers    364,969 ->   368,641     +3,672
+    api_usage          555,226 ->   558,604     +3,378   (bounded already)
+    funding_edges      223,185 ->   226,311     +3,126
+
+At roughly 0.55 KB a row, deployments adds on the order of 10-25 MB a day.
+Bounded or not, that is a far smaller problem than the 2,704 MB sitting idle
+today -- which is why the vacuum is the first move and not the last.
+
+
+--------------------------------------------------------------------------------
+5. CHECKED AND FOUND FINE
+--------------------------------------------------------------------------------
+
+raytrack.db, 158 MB, labelled LEGACY     NOT removable. db.py still writes it
+                                         live -- db.record at app.py:2125 and
+                                         db.prune at app.py:1696. The label is
+                                         misleading; the file is in use.
+
+wal_mb 62.4 (0.2 after checkpoint)       Healthy. A volume filled by the
+                                         journal and one filled by data look
+                                         identical from outside and are fixed
+                                         differently; this one is data.
+
+volume at 2.5% of 224 GB                 No space pressure. This audit is
+                                         about COST, not capacity.
+
+SQLite vs Postgres                       SQLite is correct here. Postgres
+                                         autovacuums, which would have avoided
+                                         this entirely, but the store is 2.7 GB
+                                         of real data on a single-process bot
+                                         and a managed Postgres is a bigger
+                                         recurring bill than the one being
+                                         fixed. Revisit if the store passes
+                                         ~20 GB of LIVE data.
+
+mmap_size                                Still deliberately off. A mapped read
+                                         of a volume-backed file surfaces an
+                                         I/O error as SIGBUS, which kills the
+                                         process instead of raising something
+                                         @safe can catch.
+
+
+--------------------------------------------------------------------------------
+6. TWO TRAPS THE MEASUREMENT ITSELF FOUND
+--------------------------------------------------------------------------------
+
+THE WAL HIDES THE RESULT. In WAL mode the rebuilt pages live in the log until
+something folds them back, so the database file is unchanged the instant
+VACUUM returns. First measured run: reclaimed 5.5 MB, reported freed_mb 0.0.
+An operator reading that concludes the lever is broken and stops pulling it,
+which costs more than the original bug. Both reclaim paths now checkpoint
+before reporting.
+
+`int(scalar(...) or free)` BROKE A FULL SUCCESS. PRAGMA freelist_count reads 0
+when the reclaim took everything, and `0 or free` is `free` -- so the pass
+that handed back 1,052 pages announced 0.0 MB. That is this store's own
+unknown-is-not-zero rule read from the other end: `or` is the right spelling
+for a missing row and the wrong one for a real zero.
+
+Both have tests named after them.
+
+
+================================================================================
+BOTTOM LINE
+
+  You are paying to store 2,704 MB of nothing, measured, and it is 50% of the
+  file. The machinery to give it back shipped in .343 and is tested. Setting
+  STORE_VACUUM=1 and redeploying collects it, once, after which the store
+  maintains itself and this does not recur.
+
+  Everything beyond that -- bounding deployments and the other three -- is a
+  smaller number and a real trade against historical questions you may want to
+  ask. Worth doing, worth deciding deliberately.
+================================================================================

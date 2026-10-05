@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.348",
+        "headline": "The radar now watches graduated Pump.fun tokens, and nothing else",
+        "fixed": [
+            "<b>The universe is Pump.fun tokens that have reached "
+            "Raydium.</b> Born on the bonding curve, graduated onto "
+            "Raydium — those, and nothing else. A token from another "
+            "launchpad is out, and so is one whose origin cannot be "
+            "established: unknown is refused rather than allowed "
+            "through.",
+            "<b>A token still on its curve is not in yet, and reaching "
+            "PumpSwap is not reaching Raydium.</b> That is the "
+            "difference between a launch feed and a radar.",
+            "<b>Market cap now starts at $250K and stops at $5M</b>, and "
+            "the two-day age ceiling is gone — a dex radar is supposed "
+            "to see coins that are months old, not only this morning’s. "
+            "If you had set either of those yourself, yours is kept.",
+            "<b>The radar says what it dropped and why</b>, so a short "
+            "list reads as a strict rule rather than a broken feed.",
+        ],
+    },
+    {
         "version": "2026.09.25.347",
         "headline": "Alerts had never once reached Telegram",
         "fixed": [

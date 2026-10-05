@@ -38,6 +38,7 @@ from data import deploy_store as DEPLOY
 #: providers -- and this module had the version that already had.
 from intel.launchpads import resolve_venue_protocol as _venue_key
 from intel.launchpads import UNKNOWN as _LP_UNKNOWN
+from intel import source_gate as _gate
 
 
 def _launchpad_options() -> list[dict]:
@@ -561,9 +562,22 @@ def link_watchlist(limit: int = 100) -> dict:
 
 #: Where the filter starts on a fresh install. ONE set of conditions,
 #: not eleven bundles to choose between.
-STARTING_FILTER = {"min_age_sec": 0, "max_age_sec": 48 * 3600,
-                   "min_mc": 50_000, "max_mc": 5_000_000,
+#:
+#: MARKET CAP STARTS AT $250K AND STOPS AT $5M, asked for directly. And
+#: the AGE CEILING IS GONE: it was 48 hours, which made the radar a
+#: launch feed wearing a radar's name -- "I need ca's from a year old
+#: too, months, weeks old too. Thats what is called dex radar". What
+#: bounds the universe now is the Pump.fun + Raydium source gate, which
+#: is a statement about what a token IS rather than about how recently
+#: it appeared, and stacking a two-day ceiling on top of it would empty
+#: the result for a reason nobody asked for.
+STARTING_FILTER = {"min_age_sec": 0, "max_age_sec": None,
+                   "min_mc": 250_000, "max_mc": 5_000_000,
                    "min_liquidity": 25_000}
+
+#: What the shipped filter used to be, and the ONLY values this release
+#: is allowed to move. See `adopt_new_defaults`.
+_PREVIOUS_SHIPPED = {"max_age_sec": 48 * 3600, "min_mc": 50_000}
 
 
 def ensure_defaults() -> int:
@@ -594,7 +608,60 @@ def ensure_defaults() -> int:
         put_preset(name=UNIVERSAL_NAME, **STARTING_FILTER)
         made += 1
     made += remove_example_presets()
+    adopt_new_defaults()
     return made
+
+
+#: Marker so the one-time adoption below cannot run twice.
+_ADOPTED_KEY = "radar_defaults_250k"
+
+
+@safe(0)
+def adopt_new_defaults() -> int:
+    """Move the LIVE filter onto the new shipped defaults, once, carefully.
+
+    CHANGING `STARTING_FILTER` CHANGES NOTHING THAT IS ALREADY RUNNING,
+    and that is the trap this exists for: `ensure_defaults` writes the
+    filter only when there is none, so production -- which has had one
+    for months -- would have kept a $50k floor and a 48-hour age ceiling
+    while the source said $250k and no ceiling. Code existing is not
+    behaviour changing, and a default nobody adopts is a comment.
+
+    IT ONLY MOVES A VALUE NOBODY CHOSE. The rule is
+    `remove_example_presets`' rule: a bound still holding exactly what
+    the product shipped is one nobody has touched, and a bound holding
+    anything else is now somebody's decision and is left alone. So an
+    operator who deliberately set $50k keeps $50k; an operator who never
+    opened the panel gets the new floor.
+
+    Runs once, by a `schema_meta` marker, because the second run would
+    see the operator's own $250k as "still the shipped value" after they
+    had changed it to something else and back.
+    """
+    from data import engine as _e
+    if _e.scalar("SELECT value FROM schema_meta WHERE key=?",
+                 (_ADOPTED_KEY,), default=None):
+        return 0
+    moved = 0
+    row = next((p for p in presets(enabled_only=False, with_universal=True)
+                if p.get("name") == UNIVERSAL_NAME), None)
+    if row:
+        change = {}
+        for field, was in _PREVIOUS_SHIPPED.items():
+            now = row.get(field)
+            # `==` on the stored number, not a range test: this asks "is
+            # this still the shipped value", which is a question with one
+            # right answer.
+            if (now is None and was is None) or (
+                    now is not None and float(now) == float(was)):
+                change[field] = STARTING_FILTER.get(field)
+        if change:
+            put_preset(name=UNIVERSAL_NAME, **{**filter_bounds(row), **change})
+            moved = len(change)
+    _e.execute("INSERT INTO schema_meta(key, value) VALUES(?,?) "
+               "ON CONFLICT (key) DO UPDATE SET value=excluded.value",
+               (_ADOPTED_KEY, str(moved)), write=True)
+    return moved
 
 
 @safe(0)
@@ -1264,9 +1331,35 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
         before_ts=(cursor or {}).get("before_ts"),
         before_id=(cursor or {}).get("before_id")) or {}
     rows = page.get("rows") or []
+    # THE SOURCE GATE, AND IT RUNS BEFORE EVERY OTHER TEST. A filter
+    # answers "is this token interesting"; this answers "is this token
+    # ours to look at", and the second question is asked first and
+    # separately. The production universe is Pump.fun origin AND Raydium
+    # presence, both established, with unknown refused -- a radar that
+    # admitted what it could not attribute would be the generic Solana
+    # screener this one is explicitly not.
+    #
+    # IN THE BACKEND, not the page. A frontend that hides rows the API
+    # still returns is a cosmetic gate: the watch pipeline would keep
+    # opening watches on tokens the operator was never shown, which is
+    # the half that actually costs money.
+    # The CURRENT trading venue, attached before the gate runs, because
+    # the gate's Raydium half is a question about where a token trades
+    # today and the deployment row only knows where it was born.
+    _pv = _pool_venues(rows)
+    for _r in rows:
+        _got = _pv.get(((_r.get("chain") or ""), (_r.get("token") or "")))
+        if _got:
+            _r["pool_venue"] = _got
+    rows, gate = _gate.filter_rows(rows)
     if page_out is not None:
         page_out["next"] = page.get("next")
         page_out["total"] = page.get("total")
+        # Carried out so the dashboard can say "4,812 seen, 23 admitted,
+        # 4,601 not Pump.fun". This gate drops almost everything by
+        # design, and an unexplained 99% drop is indistinguishable from a
+        # broken feed -- which this radar has been mistaken for once.
+        page_out["source_gate"] = gate
     holders = _holder_counts(rows)
     priced = _latest_mc(rows)
     dumped = _dev_sold(rows)
@@ -1945,6 +2038,40 @@ def _latest_mc(rows: list[dict]) -> dict:
                 f"ORDER BY ts ASC",
                 (cutoff, *args)) or []:
             out[(m["chain"], m["token"])] = m["mcap_usd"]
+    return out
+
+
+@safe(dict)
+def _pool_venues(rows: list[dict]) -> dict:
+    """Where each token trades TODAY, from `dex_pools`, in one read.
+
+    THE SOURCE GATE CANNOT SEE A GRADUATION WITHOUT THIS. A deployment
+    row records the venue it was DETECTED on, which for a Pump.fun token
+    is its bonding curve and stays that way for ever. The fact that the
+    token later graduated onto Raydium lives in `dex_pools`, written by
+    the top/trending pool pass -- so without this join the Raydium half
+    of the gate could only ever be satisfied by a token that was detected
+    on Raydium in the first place, which is the opposite of the ones
+    worth watching.
+
+    One batched read for the page, the same shape as `_holder_counts`
+    beside it and for the same reason: a per-row lookup here would be an
+    N+1 on the radar's hottest path.
+    """
+    pairs = [(r.get("chain"), r.get("token")) for r in rows
+             if r.get("chain") and r.get("token")]
+    if not pairs:
+        return {}
+    marks = ",".join("(?,?)" for _ in pairs)
+    flat: list = []
+    for c, tok in pairs:
+        flat += [c, tok]
+    out: dict = {}
+    for g in engine.query(
+            f"SELECT chain, token, venue FROM dex_pools "
+            f"WHERE (chain, token) IN ({marks})", tuple(flat)) or []:
+        if g.get("venue"):
+            out[(g["chain"], g["token"])] = g["venue"]
     return out
 
 

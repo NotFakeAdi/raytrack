@@ -75,6 +75,26 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 FAILED = []
 
+# THE RADAR SOURCE GATE IS OFF FOR THE SUITE AT LARGE, AND ON IN
+# PRODUCTION. Both halves are deliberate.
+#
+# The gate admits only tokens with an established Pump.fun origin AND an
+# established Raydium pool, which is a statement about a token's
+# provenance. Almost every radar test here is about something else --
+# banding, pagination, which bounds a feed can answer, why a row was
+# rejected -- and seeding provenance into all of them would couple
+# twenty tests to a rule none of them is checking, while hiding the
+# thing each one exists to catch.
+#
+# So the gate is tested where it lives:
+#   test_the_radar_universe_is_pumpfun_origin_and_raydium_presence_only
+# turns it ON explicitly, asserts every admit and every refusal, AND
+# asserts that the PRODUCTION default with no variable set is strict --
+# which is the claim that actually matters and the one a blanket
+# opt-out here could otherwise hide.
+import os as _os_gate
+_os_gate.environ.setdefault("RADAR_SOURCE_GATE", "0")
+
 
 def _mentions(text, cmd):
     """Does this text name /cmd, and not merely /cmdsomething?
@@ -15631,6 +15651,251 @@ def test_a_deleted_row_does_not_give_the_volume_back_on_its_own():
         else:
             os.environ["DATA_DB_PATH"] = keep
         import importlib
+        from data import engine as e2
+        importlib.reload(e2)
+
+
+def test_the_radar_universe_is_pumpfun_origin_and_raydium_presence_only():
+    """§6. The radar is not a Solana screener, and unknown is not a pass.
+
+    The production universe is tokens whose Pump.fun ORIGIN is
+    established AND whose Raydium PRESENCE is established. Everything
+    else is refused, including -- especially -- everything that merely
+    could not be attributed. "FAIL CLOSED. Unknown does NOT mean
+    acceptable."
+
+    The two halves ask different questions and take different evidence,
+    which is the point of keeping them apart:
+
+    * ORIGIN is where the token was BORN, so a venue cannot answer it.
+      `intel/launchpads.py` says so in as many words -- WEAK is "the
+      pool's venue hints at it; venue is not origin" -- so the floor is
+      PROVIDER, "an index that looked at the chain". Admitting WEAK
+      would let any token that ever touched Pump.fun's AMM through a
+      gate whose entire purpose is to establish birth.
+
+    * PRESENCE is where it TRADES, and for that a venue IS the evidence.
+
+    Requiring both is what makes this "graduated Pump.fun tokens" rather
+    than "every Pump.fun mint": a token on its bonding curve has no
+    Raydium pool, and one that graduated does.
+    """
+    import os
+    from intel import launchpads as lp
+    from intel import source_gate as G
+
+    # THE PRODUCTION DEFAULT, asserted first and on its own. The suite
+    # runs with the gate off (see the top of this file), so without this
+    # check a blanket opt-out could hide the gate being off everywhere.
+    was = os.environ.get("RADAR_SOURCE_GATE")
+    try:
+        os.environ.pop("RADAR_SOURCE_GATE", None)
+        check("with no variable set, the gate is ON", G.strict(), True)
+    finally:
+        if was is not None:
+            os.environ["RADAR_SOURCE_GATE"] = was
+
+    os.environ["RADAR_SOURCE_GATE"] = "1"
+
+    def verdict(row):
+        got = G.check(row)
+        return (got["ok"], got["code"])
+
+    # THE TARGET UNIVERSE: born on the curve, graduated onto Raydium.
+    check("a graduated Pump.fun token is admitted",
+          verdict({"chain": "solana", "venue": "pump-fun",
+                   "pool_venue": "raydium"}), (True, G.PASS))
+    check("the bonding curve is origin evidence on its own",
+          G.origin({"venue": "pump-fun"})[0], True)
+    check("but PumpSwap is not, because other tokens trade there",
+          G.origin({"venue": "pumpswap"})[0], False)
+    check("a token still ON the curve has not graduated",
+          verdict({"chain": "solana", "venue": "pump-fun"}),
+          (False, G.NO_RAYDIUM))
+    check("nor has one that only reached PumpSwap",
+          verdict({"chain": "solana", "venue": "pump-fun",
+                   "pool_venue": "pumpswap"}), (False, G.NO_RAYDIUM))
+    check("and LaunchLab on Raydium is still not Pump.fun",
+          verdict({"chain": "solana", "venue": "raydium-launchlab",
+                   "pool_venue": "raydium"}), (False, G.NO_ORIGIN))
+    check("an explicit attribution still works",
+          verdict({"chain": "solana", "protocol": "pump_fun",
+                   "protocol_confidence": lp.CONF_VERIFIED,
+                   "pool_venue": "raydium"}), (True, G.PASS))
+    check("a provider attribution is enough",
+          verdict({"chain": "solana", "protocol": "pump_fun",
+                   "protocol_confidence": lp.PROVIDER,
+                   "pool_venue": "raydium-clmm"}), (True, G.PASS))
+
+    # The refusals, each for its own reason.
+    check("a weak attribution is NOT an origin",
+          verdict({"chain": "solana", "protocol": "pump_fun",
+                   "protocol_confidence": lp.WEAK,
+                   "pool_venue": "raydium"}), (False, G.WEAK_ORIGIN))
+    check("an unattributed token is refused, not admitted",
+          verdict({"chain": "solana", "pool_venue": "raydium"}),
+          (False, G.NO_ORIGIN))
+    check("and a chain Pump.fun does not exist on says so by name",
+          verdict({"chain": "base", "venue": "pump-fun",
+                   "pool_venue": "raydium"}), (False, G.WRONG_CHAIN))
+
+    # The origin reason leads when both halves fail: a token that is not
+    # from Pump.fun is not interesting because of its pools, and naming
+    # the pool first sends a reader after the wrong thing.
+    both = G.check({"chain": "solana", "venue": "orca"})
+    check("the origin reason leads when both fail", both["code"],
+          G.NO_ORIGIN)
+
+    # A 99% drop with no explanation is indistinguishable from a broken
+    # feed, which this radar has been mistaken for once already.
+    rows = [{"chain": "solana", "venue": "pump-fun",
+             "pool_venue": "raydium"},
+            {"chain": "solana", "venue": "raydium-launchlab",
+             "pool_venue": "raydium"},
+            {"chain": "solana", "pool_venue": "raydium"}]
+    kept, counts = G.filter_rows(rows)
+    check("the gate admits only the one", len(kept), 1)
+    check("and says what it dropped and why",
+          (counts["seen"], counts["dropped"].get(G.NO_ORIGIN)), (3, 2))
+    check("the admitted row carries its own verdict",
+          kept[0]["source_gate"]["ok"], True)
+
+    # The switch exists, because the strict universe was asked for as the
+    # INITIAL radar and a gate nobody can turn off is a gate nobody can
+    # measure the cost of.
+    os.environ["RADAR_SOURCE_GATE"] = "0"
+    off = G.check({"chain": "solana", "venue": "orca"})
+    check("RADAR_SOURCE_GATE=0 opens it back up", off["ok"], True)
+    check("and says the gate is off rather than claiming a pass",
+          off["code"], "GATE_OFF")
+
+    # IT IS ENFORCED IN THE BACKEND. A frontend that hides rows the API
+    # still returns is cosmetic: the watch pipeline would keep opening
+    # watches on tokens nobody was shown, which is the half that costs.
+    import inspect
+    from services import radar as R
+    src = inspect.getsource(R.from_deployments)
+    check("the universe read applies the gate",
+          "_gate.filter_rows" in src, True)
+    check("before it reads holders, prices or activity",
+          src.index("_gate.filter_rows") < src.index("_holder_counts"), True)
+
+
+def test_the_radar_market_cap_default_actually_moves_in_production():
+    """§7. $250K-$5M, and a default nobody adopts is a comment.
+
+    `ensure_defaults` writes the filter only when there is none, so
+    editing `STARTING_FILTER` changes nothing on an installation that has
+    had one for months -- production would have kept the $50k floor and
+    the 48-hour age ceiling while the source said otherwise. That is
+    §40's trap exactly: code existing is not behaviour changing.
+
+    And it moves ONLY a value nobody chose. A bound still holding exactly
+    what the product shipped is untouched; a bound holding anything else
+    is somebody's decision and is left alone.
+    """
+    import os
+    import tempfile
+    keep = os.environ.get("DATA_DIR")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    try:
+        import importlib
+        # RELOAD CONFIG FIRST. `engine.SQLITE_PATH` is built from
+        # `config.DATA_DIR`, which is read at IMPORT -- so reloading the
+        # engine alone re-reads a stale directory and the test quietly
+        # runs against the PREVIOUS test's database. That is exactly what
+        # happened here: this test found the marker another test had
+        # already set and adopted nothing.
+        import config as _cfg
+        importlib.reload(_cfg)
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate
+        importlib.reload(migrate)
+        migrate.migrate()
+        from services import radar as R
+        importlib.reload(R)
+
+        check("the shipped floor is $250K", R.STARTING_FILTER["min_mc"],
+              250_000)
+        check("the ceiling is $5M", R.STARTING_FILTER["max_mc"], 5_000_000)
+        check("and the 48-hour age ceiling is gone, because a dex radar "
+              "is not a launch feed", R.STARTING_FILTER["max_age_sec"], None)
+
+        # An installation carrying the OLD shipped values.
+        R.put_preset(name=R.UNIVERSAL_NAME, min_age_sec=0,
+                     max_age_sec=48 * 3600, min_mc=50_000,
+                     max_mc=5_000_000, min_liquidity=25_000)
+        moved = R.adopt_new_defaults()
+        check("both untouched bounds are adopted", moved, 2)
+        live = next(p for p in R.presets(enabled_only=False,
+                                         with_universal=True)
+                    if p["name"] == R.UNIVERSAL_NAME)
+        check("the LIVE filter now starts at $250K", live["min_mc"], 250_000)
+        check("and has no age ceiling", live["max_age_sec"], None)
+        check("a second boot does not do it again", R.adopt_new_defaults(), 0)
+    finally:
+        if keep is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = keep
+        import importlib
+        import config as _cfg2
+        importlib.reload(_cfg2)
+        from data import engine as e2
+        importlib.reload(e2)
+
+
+def test_an_operators_own_market_cap_floor_is_never_overwritten():
+    """The other half, and the one that would be unforgivable.
+
+    Adopting a new default must not reach into a filter somebody set
+    deliberately. `remove_example_presets` already works this way -- a
+    shipped row that differs by a single bound belongs to whoever
+    changed it -- and the same rule governs here.
+    """
+    import os
+    import tempfile
+    keep = os.environ.get("DATA_DIR")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    try:
+        import importlib
+        # RELOAD CONFIG FIRST. `engine.SQLITE_PATH` is built from
+        # `config.DATA_DIR`, which is read at IMPORT -- so reloading the
+        # engine alone re-reads a stale directory and the test quietly
+        # runs against the PREVIOUS test's database. That is exactly what
+        # happened here: this test found the marker another test had
+        # already set and adopted nothing.
+        import config as _cfg
+        importlib.reload(_cfg)
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate
+        importlib.reload(migrate)
+        migrate.migrate()
+        from services import radar as R
+        importlib.reload(R)
+
+        # Somebody chose $10,000 on purpose.
+        R.put_preset(name=R.UNIVERSAL_NAME, min_age_sec=0,
+                     max_age_sec=48 * 3600, min_mc=10_000,
+                     max_mc=5_000_000, min_liquidity=25_000)
+        moved = R.adopt_new_defaults()
+        live = next(p for p in R.presets(enabled_only=False,
+                                         with_universal=True)
+                    if p["name"] == R.UNIVERSAL_NAME)
+        check("their floor is left exactly alone", live["min_mc"], 10_000)
+        check("while the bound they never touched still moves",
+              live["max_age_sec"], None)
+        check("and only that one counted", moved, 1)
+    finally:
+        if keep is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = keep
+        import importlib
+        import config as _cfg2
+        importlib.reload(_cfg2)
         from data import engine as e2
         importlib.reload(e2)
 

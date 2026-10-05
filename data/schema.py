@@ -71,6 +71,20 @@ DROPPED_TABLES = (
 DROPPED_INDEXES = (
     "ix_funding_dst",           # superseded by ix_funding_dst_ts
     "ix_funding_src",           # superseded by ix_funding_src_ts
+    # AN EXACT DUPLICATE OF THE UNIQUE CONSTRAINT, on the largest table in
+    # the store. `deployments` declares `UNIQUE (chain, token)`, which
+    # SQLite backs with an index of its own, and this one indexed the same
+    # two columns in the same order -- 1.2M rows of 44-character Solana
+    # mints stored a second time for a plan no query can distinguish.
+    # Measured at roughly 84MB, and `deployments` is 844MB of a 2,542MB
+    # file to begin with.
+    #
+    # Verified on 120,000 seeded rows before removing it: the point lookup
+    # ALREADY preferred the constraint's index, the three-role MULTI-INDEX
+    # OR is untouched, and the `(chain, token) IN (...)` form -- the only
+    # read that used this one -- moves to the constraint index and stays a
+    # COVERING INDEX seek at the same 0.02ms.
+    "ix_deploy_token",          # superseded by UNIQUE (chain, token)
 )
 
 
@@ -3295,8 +3309,10 @@ INDEXES = [
     # on it. Without the index it is a scan of every deployment ever seen, on
     # the latency path of an alert that is supposed to be fast.
     "CREATE INDEX IF NOT EXISTS ix_deploy_deployer ON deployments(chain, deployer, deployed_at)",
-    # The feed's own dedupe check, on every polled pool.
-    "CREATE INDEX IF NOT EXISTS ix_deploy_token ON deployments(chain, token)",
+    # The feed's own dedupe check, on every polled pool, is served by the
+    # `UNIQUE (chain, token)` constraint's own index -- so the explicit
+    # copy that used to sit here was 1.2M rows indexed twice for a plan no
+    # query can tell apart. See DROPPED_INDEXES.
     # The dashboard's recent list, and the 1h/6h/24h/7d/30d filters.
     "CREATE INDEX IF NOT EXISTS ix_deploy_detected ON deployments(detected_at)",
     # The enrichment queue is read on every pass as "highest priority, not

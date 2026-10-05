@@ -2187,9 +2187,9 @@ def evaluate_candidates(limit: int = 200, now: int | None = None) -> dict:
     out["backlog"] = int(engine.scalar(
         "SELECT COUNT(*) AS n FROM radar_candidates WHERE state IN (?,?)",
         (SEEN, OBSERVING), default=0) or 0)
-    # (chain, token) PAIRS. `ix_trades_token` and `ix_deploy_token` both
-    # lead with `chain`, so a bare `token IN (...)` scanned both tables on
-    # every escalation pass.
+    # (chain, token) PAIRS. `ix_trades_token` and `deployments`' own
+    # `UNIQUE (chain, token)` both lead with `chain`, so a bare
+    # `token IN (...)` scanned both tables on every escalation pass.
     pairs = [(r["chain"], r["token"]) for r in rows if r.get("chain")]
     if not pairs:
         return out

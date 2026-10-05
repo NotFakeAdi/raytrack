@@ -15825,6 +15825,103 @@ def test_the_cache_wrote_an_expiry_on_every_row_and_buried_none_of_them():
         importlib.reload(e2)
 
 
+#: Redundant indexes that are KNOWN and deliberately kept. See the test
+#: below. Each is a prefix of its table's own UNIQUE/PK index, so it is a
+#: second copy of the same keys -- but on a small table, where the bytes
+#: are a rounding error and the regression risk on a measured hot path is
+#: not worth it. `ix_rel_a` in particular serves the relationship read
+#: that went 96ms -> 1.5ms and that ANALYZE alone does NOT fix.
+_ACCEPTED_DUPLICATE_INDEXES = {
+    "ix_wallets_chain", "ix_tokens_chain", "ix_prices_token", "ix_rel_a",
+    "ix_dailyrep_chat", "ix_arch_entity", "ix_leval_model",
+    "ix_lcaselink_case", "ix_nlabel_addr", "ix_nroute_dest",
+}
+
+
+def test_no_new_index_duplicates_a_constraint_the_table_already_has():
+    """Eleven indexes were second copies of a UNIQUE or PK constraint.
+
+    Found by scanning every table rather than by reading one: an index on
+    (a, b) is dead the moment the table declares `UNIQUE (a, b, c)`,
+    because SQLite backs that constraint with its own index and answers
+    every lookup and ordering the narrow one could. The narrow one is
+    then the same keys stored twice -- disk on every page, a write on
+    every INSERT.
+
+    `ix_deploy_token` was the one worth removing: an EXACT duplicate of
+    `UNIQUE (chain, token)` on 1.2M rows, roughly 84MB, verified on
+    120,000 seeded rows to change no plan and no timing. The other ten
+    are kept on purpose and listed above -- small tables, where the bytes
+    do not matter and the risk to a measured query does.
+
+    This test is a RATCHET, not a cleanup. It fails on a redundant index
+    nobody has signed off, so the next one is caught when it is added
+    rather than during the next storage audit.
+    """
+    import os
+    import tempfile
+    keep = os.environ.get("DATA_DB_PATH")
+    os.environ["DATA_DB_PATH"] = os.path.join(tempfile.mkdtemp(), "v.db")
+    try:
+        import importlib
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate
+        importlib.reload(migrate)
+        migrate.migrate()
+        conn = e.connect()
+        tables = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name NOT LIKE 'sqlite_%'").fetchall()]
+        found = {}
+        for t in tables:
+            listed = [(r[1], r[3]) for r in conn.execute(
+                "PRAGMA index_list(%s)" % t).fetchall()]
+            cols = {}
+            for name, origin in listed:
+                cols[name] = (tuple(
+                    r[2] for r in conn.execute(
+                        "PRAGMA index_info(%s)" % name).fetchall()), origin)
+            for a, (ca, oa) in cols.items():
+                if oa in ("pk", "u") or not ca:
+                    continue           # constraint-backed: never a copy
+                for b, (cb, ob) in cols.items():
+                    if a == b or not cb:
+                        continue
+                    wider = tuple(cb[:len(ca)]) == ca and (
+                        len(cb) > len(ca) or ob in ("pk", "u"))
+                    if wider:
+                        found[a] = (t, b)
+                        break
+        unexpected = {k: v for k, v in found.items()
+                      if k not in _ACCEPTED_DUPLICATE_INDEXES}
+        check("the duplicate that mattered is gone",
+              "ix_deploy_token" in found, False)
+        check("no index duplicates a constraint without being signed off",
+              unexpected, {})
+        check("and the accepted list has not gone stale",
+              sorted(set(_ACCEPTED_DUPLICATE_INDEXES) - set(found)), [])
+
+        # The removal must not have cost `deployments` a single plan.
+        for q, n in (
+                ("SELECT id FROM deployments WHERE chain=? AND token=?", 2),
+                ("SELECT id FROM deployments WHERE (chain,token) "
+                 "IN ((?,?),(?,?))", 4)):
+            plan = " ".join(str(r[3]) for r in conn.execute(
+                "EXPLAIN QUERY PLAN " + q,
+                tuple("x" for _ in range(n))).fetchall())
+            check("still a covering seek: " + q[23:54],
+                  "COVERING INDEX" in plan, True)
+    finally:
+        if keep is None:
+            os.environ.pop("DATA_DB_PATH", None)
+        else:
+            os.environ["DATA_DB_PATH"] = keep
+        import importlib
+        from data import engine as e2
+        importlib.reload(e2)
+
+
 def test_an_index_whose_columns_start_another_index_is_a_second_copy():
     """`funding_edges` indexed 223,185 rows twice over for nothing.
 
@@ -15869,14 +15966,17 @@ def test_an_index_whose_columns_start_another_index_is_a_second_copy():
                   "ON funding_edges(chain, src)", write=True)
         check("an existing store has them", len(
             names() & {"ix_funding_dst", "ix_funding_src"}), 2)
+        # Membership, not the exact list: DROPPED_INDEXES grows, and a
+        # test that pins its length fails on the next correct addition
+        # rather than on a bug.
         check("the reclaim pass reports removing them",
-              retention.drop_retired_indexes(),
-              ["ix_funding_dst", "ix_funding_src"])
+              {"ix_funding_dst", "ix_funding_src"}
+              <= set(retention.drop_retired_indexes()), True)
         check("and they are gone, not merely unlisted",
               names() & {"ix_funding_dst", "ix_funding_src"}, set())
         check("a second pass is happy",
-              retention.drop_retired_indexes(),
-              ["ix_funding_dst", "ix_funding_src"])
+              {"ix_funding_dst", "ix_funding_src"}
+              <= set(retention.drop_retired_indexes()), True)
         check("it is wired into the pass that runs",
               "retired_indexes" in (retention.run_all() or {}), True)
 
@@ -52193,7 +52293,7 @@ def test_the_radar_batch_reads_can_use_their_indexes():
     answered them LEADS WITH `chain`: ix_trades_token is (chain, token,
     ts), ix_trades_wallet_token is (chain, wallet, token, ts),
     `positions`' primary key is (chain, wallet, token), `tokens`' unique
-    key is (chain, address) and ix_deploy_token is (chain, token).
+    key is (chain, address) and `deployments`' is (chain, token).
     Neither SQLite nor Postgres can use an index whose leading column the
     WHERE never names, so each of those reads scanned or aggregated its
     whole table to answer a question about at most two hundred tokens --

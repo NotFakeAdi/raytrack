@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.346",
+        "headline": "The launches table was filed twice under the same key",
+        "fixed": [
+            "<b>The biggest table in the store kept its own copy of a "
+            "lookup the table already had built in.</b> 1.2 million "
+            "launches indexed a second time under exactly the same two "
+            "columns — about 84 MB for something no query could tell "
+            "apart. Checked against 120,000 rows first: every lookup "
+            "keeps the same plan and the same speed.",
+            "<b>Eleven of these were found, and ten are being kept on "
+            "purpose</b> — they sit on small tables where the saving is "
+            "nothing and one of them serves a lookup that was "
+            "specifically tuned. A check now fails the build if a new "
+            "one appears, so the next is caught when it is written.",
+        ],
+    },
+    {
         "version": "2026.09.25.345",
         "headline": "The size report was blind to the lookup tables and to its own leftovers",
         "fixed": [

@@ -63,6 +63,10 @@ def health() -> dict:
         # it in a way that stalls the bot would be its own outage.
         if _BIG["rows"]:
             out["biggest"] = _BIG["rows"]
+        if _BIG.get("bytes"):
+            # ESTIMATED, and named so. The true figure needs `dbstat`,
+            # which is not in this build. Ranking is what it is for.
+            out["biggest_mb_est"] = _BIG["bytes"]
         if _RECLAIM:
             out["reclaim"] = _RECLAIM
         if _setup_result.get("errors"):
@@ -76,7 +80,7 @@ def health() -> dict:
 # bug for a day. Knowing it is full is only half an answer: the next question
 # is always WHICH table, and without `dbstat` -- not compiled into this
 # build -- row counts are the closest thing available.
-_BIG: dict = {"ts": 0.0, "rows": {}}
+_BIG: dict = {"ts": 0.0, "rows": {}, "bytes": {}}
 _RECLAIM: dict = {}
 
 
@@ -107,7 +111,76 @@ def measure_tables(top: int = 14) -> dict:
     ranked = sorted(((v or 0, k) for k, v in counts.items()), reverse=True)
     _BIG["rows"] = {k: v for v, k in ranked[:top] if v}
     _BIG["ts"] = time.time()
+    _BIG["bytes"] = measure_table_bytes(counts, top=top)
     return _BIG["rows"]
+
+
+#: Rows to sample per table when estimating how wide its rows are.
+#:
+#: 200 is enough to rank tables within a factor of two, which is all this
+#: has to do -- it answers "which table is eating the volume", not "how
+#: many bytes exactly". Higher costs a longer scan on 104 tables for
+#: precision nobody acts on.
+_WIDTH_SAMPLE = 200
+
+
+def measure_table_bytes(counts: dict, top: int = 14) -> dict:
+    """The biggest tables BY BYTES, which is a different list from by rows.
+
+    THIS EXISTS BECAUSE ROW COUNTS POINTED AT THE WRONG TABLE. Measured
+    2026-10-06, after the vacuum: the store grew 1,034 MB/day and the
+    fourteen biggest tables BY ROW COUNT accounted for 124 MB of it.
+    `deployments` -- 1.2M rows, by far the longest list and the obvious
+    suspect -- was 30 MB/day. Eighty-eight per cent of the growth was in
+    tables /health could not see at all, because a table with eight
+    thousand rows of fat JSON ranks below one with a million narrow ones
+    and is many times the size.
+
+    So: rows answer "what is busy", bytes answer "what is expensive", and
+    only the second one is the question when a volume is billed by the
+    gigabyte.
+
+    Estimated, not exact, and it says so in the key name. `dbstat` would
+    give the true page count per table but is not compiled into this
+    build, so each table's width is sampled from its NEWEST rows and
+    multiplied by the count. Newest rather than oldest because the
+    question is what is arriving now; a table whose rows got fatter last
+    week reads as thin if sampled from the front.
+    """
+    if engine.backend() != "sqlite":
+        # Postgres answers this properly through pg_total_relation_size,
+        # and guessing alongside a real figure is worse than not guessing.
+        return {}
+    from . import schema
+    out: dict = {}
+    for name, n in (counts or {}).items():
+        if not n or name not in schema.TABLES:
+            continue
+        try:
+            rows = engine.query(
+                f"SELECT * FROM {name} ORDER BY rowid DESC LIMIT ?",
+                (_WIDTH_SAMPLE,))
+        except Exception:                                    # noqa: BLE001
+            # A WITHOUT ROWID table has no rowid to order by. Worth one
+            # retry unordered rather than dropping the table from the
+            # ranking entirely -- an absent row is read as "small".
+            try:
+                rows = engine.query(
+                    f"SELECT * FROM {name} LIMIT ?", (_WIDTH_SAMPLE,))
+            except Exception:                                # noqa: BLE001
+                continue
+        if not rows:
+            continue
+        total = 0
+        for r in rows:
+            for v in dict(r).values():
+                if v is None:
+                    continue
+                total += len(v) if isinstance(v, (bytes, bytearray)) \
+                    else len(str(v))
+        out[name] = round(n * (total / len(rows)) / 1048576, 1)
+    ranked = sorted(((v, k) for k, v in out.items()), reverse=True)
+    return {k: v for v, k in ranked[:top] if v}
 
 
 # Counts only -- never an address, and nothing a key could hide in.

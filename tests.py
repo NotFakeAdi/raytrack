@@ -15635,6 +15635,77 @@ def test_a_deleted_row_does_not_give_the_volume_back_on_its_own():
         importlib.reload(e2)
 
 
+def test_the_biggest_table_by_rows_is_not_the_one_eating_the_volume():
+    """Row counts pointed /health at the wrong table, measured.
+
+    2026-10-06, after the vacuum took the store from 5,411MB to 2,444MB:
+    it grew back at 1,034 MB/day, and the fourteen biggest tables BY ROW
+    COUNT accounted for 124MB of that. `deployments` -- 1.2M rows, by far
+    the longest list and the obvious suspect -- was 30MB/day. 88% of the
+    growth was in tables /health could not see, because a table with a
+    few thousand rows of fat JSON ranks below one with a million narrow
+    ones and is many times the size.
+
+    Rows answer "what is busy". Bytes answer "what is expensive". On a
+    volume billed by the gigabyte only the second is the question, and
+    the store reported only the first.
+    """
+    import json as _j
+    import os
+    import tempfile
+    import time as _t
+    keep = os.environ.get("DATA_DB_PATH")
+    os.environ["DATA_DB_PATH"] = os.path.join(tempfile.mkdtemp(), "v.db")
+    try:
+        import importlib
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate, store
+        importlib.reload(migrate)
+        importlib.reload(store)
+        migrate.migrate()
+        now = int(_t.time())
+        # Many narrow rows.
+        e.executemany(
+            "INSERT INTO api_usage(source,category,chain,entity,cache_hit,"
+            "latency_ms,ok,status,retries,rate_limited,est_cost,ts) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            [("s", "c", "solana", "e%d" % i, 0, 5, 1, "ok", 0, 0, 0.0, now)
+             for i in range(40000)])
+        # Few fat ones -- the shape that was invisible.
+        blob = _j.dumps({"k": "x" * 4000})
+        e.executemany(
+            "INSERT INTO autonomous_checkpoints(investigation_id,ts,kind,"
+            "summary,changed,snapshot,cost) VALUES(?,?,?,?,?,?,?)",
+            [(1, now, "step", "s", blob, blob, 0) for _ in range(2000)])
+
+        store.measure_tables()
+        rows = store._BIG["rows"]
+        mb = store._BIG["bytes"]
+        check("by rows the narrow table leads",
+              max(rows, key=rows.get), "api_usage")
+        check("by bytes the fat one does",
+              max(mb, key=mb.get), "autonomous_checkpoints")
+        check("and by a wide margin, not a rounding error",
+              mb["autonomous_checkpoints"] > mb["api_usage"] * 5, True)
+        check("twenty times the rows is not twenty times the size",
+              rows["api_usage"] > rows["autonomous_checkpoints"] * 5, True)
+
+        got = store.health()
+        check("/health carries the byte ranking",
+              "biggest_mb_est" in got, True)
+        check("and it is named an estimate, because dbstat is not built in",
+              "est" in "biggest_mb_est", True)
+    finally:
+        if keep is None:
+            os.environ.pop("DATA_DB_PATH", None)
+        else:
+            os.environ["DATA_DB_PATH"] = keep
+        import importlib
+        from data import engine as e2
+        importlib.reload(e2)
+
+
 def test_a_drained_freelist_is_reported_as_drained_not_as_nothing():
     """`int(scalar(...) or free)` turned a full success into a silent one.
 

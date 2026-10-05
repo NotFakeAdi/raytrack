@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.344",
+        "headline": "The biggest table was not the one filling the disk",
+        "fixed": [
+            "<b>The clear-out worked: 5,411 MB down to 2,444 MB, in 84 "
+            "seconds.</b> Just under 3 GB handed back to Railway, and the "
+            "store now keeps itself trim without ever needing that again.",
+            "<b>But it is growing back at about 1 GB a day</b>, and the "
+            "table everything pointed at was not the cause. The longest "
+            "list in the store — 1.2M launches — accounts for 30 MB of "
+            "that. The fourteen longest lists together account for an "
+            "eighth of it.",
+            "<b>/health was ranking tables by how many rows they hold, "
+            "which is the wrong question.</b> A few thousand rows of "
+            "large text outweigh a million small ones, so whatever is "
+            "actually taking the space did not appear on the list at "
+            "all. It now reports size as well as count.",
+        ],
+    },
+    {
         "version": "2026.09.25.343",
         "headline": "Most of what Railway was charging for was empty space",
         "fixed": [

@@ -220,3 +220,75 @@ BOTTOM LINE
   smaller number and a real trade against historical questions you may want to
   ask. Worth doing, worth deciding deliberately.
 ================================================================================
+
+================================================================================
+ADDENDUM -- WHAT ACTUALLY HAPPENED, 2026-10-06
+================================================================================
+
+STORE_VACUUM=1 was set and the rebuild ran on that boot. LIVE VERIFIED:
+
+    VACUUM  ran: true   5411.1 MB -> 2443.7 MB   freed 2967.4 MB
+            seconds: 84.1        auto_vacuum: 2 (INCREMENTAL)
+
+It beat its own estimate -- 2,967 MB against the 2,704 MB of free pages
+measured -- because the rebuild also compacts the indexes. The reclaim pass
+then showed every other policy in .343 working: expired_cache deleting rows,
+retired_indexes dropping the funding pair, reclaimed_mb handing pages back
+with no rebuild, free_pages_mb holding at 0.
+
+THEN THE MEASUREMENT ITSELF TURNED OUT TO BE WRONG, twice.
+
+1. ROWS ARE NOT BYTES (.344). The store grew back at ~1 GB/day, and
+   attributing that across the fourteen biggest tables BY ROW COUNT
+   accounted for 124 MB of it. `deployments` -- 1.2M rows and the obvious
+   suspect -- was 30 MB/day. 88% of the growth was in tables /health could
+   not see, because a few thousand rows of fat JSON rank below a million
+   narrow ones. /health now reports `biggest_mb_est` beside `biggest`.
+
+2. ROW DATA IS NOT THE TABLE (.345). The fourteen biggest tables held
+   1,065 MB of row payload inside a 2,509 MB file. Most of the difference
+   was INDEX pages, which nothing was counting. Reported separately now as
+   `index_mb_est`, because the fixes differ: a fat table wants a retention
+   policy, a fat index wants dropping. The same release made the
+   enumeration come from sqlite_master rather than schema.TABLES -- a table
+   on the volume that the code no longer names was invisible to every
+   count, which is exactly how four agent_* tables went unnoticed.
+   Production reports no such orphans today.
+
+WITH BOTH FIXED, THE REAL SHAPE:
+
+    table                     rows MB   index MB      total
+    deployments                 578.0      265.8      843.8   <- 33% of file
+    token_transfers             110.8      152.9      263.7
+    trades                       76.3      134.4      210.7
+    transactions                 83.5       90.2      173.7
+    funding_edges                68.8       71.5      140.3
+    TOTAL LISTED               1080.9      799.3     1880.2   (74% of file)
+
+Indexes are 799 MB -- 31% of the database. That is the half nobody was
+looking at.
+
+3. AND ONE INDEX WAS A DUPLICATE OF A CONSTRAINT (.346). Scanning every
+   table rather than reading one turned up ELEVEN indexes that are
+   prefixes of their table's own UNIQUE/PK index. `ix_deploy_token` was an
+   EXACT duplicate of `UNIQUE (chain, token)` on 1.2M rows. Dropped after
+   verifying on 120,000 seeded rows that no plan and no timing changed;
+   production confirms deployments' index cost fell 265.8 -> 195.1 MB.
+   The other ten are kept on purpose -- small tables, and `ix_rel_a`
+   serves the relationship read tuned from 96ms to 1.5ms. A ratchet test
+   now fails on any new one.
+
+WHERE IT LANDED:
+
+    5411.1 MB  before
+    2489.4 MB  after        -- 54% smaller, 2,922 MB returned
+
+STILL OPEN: the growth rate is NOT yet honestly measured. Every window
+sampled so far contained a deploy, and the first was taken immediately
+after the vacuum when the freelist was zero and every insert had to extend
+the file. The readings ranged 1.0-1.9 GB/day and should all be treated as
+upper bounds. A clean sample is running. If the true rate is near 1 GB/day
+the vacuum bought days rather than months and the four unbounded tables in
+section 4 become urgent; if it is a fraction of that, they stay a
+considered trade. That number decides the next move, and guessing it would
+be the exact mistake this audit was written to stop.

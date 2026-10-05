@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.351",
+        "headline": "A token can only be born once, and it was being overwritten",
+        "fixed": [
+            "<b>The radar was storing where a coin was born and where it "
+            "trades in the same place</b>, so the moment a Pump.fun coin "
+            "graduated onto Raydium, the fact that it came from Pump.fun "
+            "was erased. Every coin then looked like one or the other and "
+            "never both — which is exactly what the new rule asks for, so "
+            "nothing could ever qualify. 740 looked at, none admitted.",
+            "<b>Those are two separate facts now.</b> Where it came from "
+            "is kept for good; where it trades is updated as it moves. "
+            "The graduation was already being seen on every scan and "
+            "simply had nowhere to go.",
+        ],
+    },
+    {
         "version": "2026.09.25.350",
         "headline": "The new source rule was letting three of four sources walk around it",
         "fixed": [

@@ -15861,6 +15861,101 @@ def test_the_radar_universe_is_pumpfun_origin_and_raydium_presence_only():
         importlib.reload(_e2)
 
 
+def test_one_venue_column_cannot_hold_both_where_it_was_born_and_where_it_trades():
+    """The source gate admitted ZERO, and this was why.
+
+    Production, the day it shipped: 740 tokens seen, 0 admitted, 480
+    refused NO_PUMPFUN_ORIGIN and 163 refused NO_RAYDIUM_POOL. The gate
+    needs both halves, and `deployments.venue` could only ever show one
+    of them -- the usual upsert rule there is "a new value wins", so a
+    Pump.fun token that graduated had `pump-fun` overwritten with
+    `raydium`. Every token therefore read as either born-on-a-curve-and-
+    never-graduated or on-Raydium-from-nowhere, and the intersection the
+    gate asks for was permanently empty.
+
+    One column was being asked to hold two facts. They are two now:
+    `deployments.venue` is WHERE IT WAS BORN and keeps the earliest
+    sighting; `dex_pools.venue` is WHERE IT TRADES NOW and is rewritten
+    freely. The graduation was always observed -- the new-pools feed
+    reports the Raydium pool on the poll after it opens -- and was being
+    thrown away for want of somewhere to put it.
+    """
+    import os
+    import tempfile
+    import time as _t
+    keep = os.environ.get("DATA_DIR")
+    keepgate = os.environ.get("RADAR_SOURCE_GATE")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["RADAR_SOURCE_GATE"] = "1"
+    try:
+        import importlib
+        import config as _cfg
+        importlib.reload(_cfg)
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate
+        importlib.reload(migrate)
+        migrate.migrate()
+        from data import deploy_store as D
+        importlib.reload(D)
+        from services import radar as R
+        importlib.reload(R)
+
+        now = int(_t.time())
+        tok = "G" + "a" * 42
+
+        def ev(dex, ts, fdv):
+            return {"chain": "solana", "token": tok, "dex": dex,
+                    "symbol": "GRAD", "source": "gt_new_pools",
+                    "detected_at": ts, "fdv_usd": fdv, "liq_usd": 80000.0}
+
+        def venues():
+            d = e.one("SELECT venue FROM deployments WHERE token=?", (tok,))
+            p = e.one("SELECT venue FROM dex_pools WHERE token=?", (tok,))
+            return ((d or {}).get("venue"), (p or {}).get("venue"))
+
+        D.record_deployment(ev("pump-fun", now - 86400 * 20, 900_000.0))
+        check("born on the curve, both columns say so",
+              venues(), ("pump-fun", "pump-fun"))
+
+        # The graduation: the feed reports a Raydium pool for the token.
+        D.record_deployment(ev("raydium", now - 86400 * 10, 950_000.0))
+        born, trades = venues()
+        check("the BIRTH venue survives the graduation", born, "pump-fun")
+        check("and the CURRENT venue follows it", trades, "raydium")
+        check("so the gate can finally see both halves at once",
+              [r.get("symbol") for r in R.from_deployments(limit=50)],
+              ["GRAD"])
+
+        # The direction that must NOT work: a later poll cannot invent an
+        # origin by reporting a curve pool for something born elsewhere.
+        other = "L" + "b" * 42
+        D.record_deployment({"chain": "solana", "token": other,
+                             "dex": "raydium-launchlab", "symbol": "LL",
+                             "source": "gt_new_pools",
+                             "detected_at": now - 86400 * 5,
+                             "fdv_usd": 900_000.0, "liq_usd": 80000.0})
+        D.record_deployment({"chain": "solana", "token": other,
+                             "dex": "raydium", "symbol": "LL",
+                             "source": "gt_new_pools",
+                             "detected_at": now - 86400 * 2,
+                             "fdv_usd": 900_000.0, "liq_usd": 80000.0})
+        got = [r.get("symbol") for r in R.from_deployments(limit=50)]
+        check("a LaunchLab token on Raydium is still not Pump.fun",
+              "LL" in got, False)
+    finally:
+        for k, v in (("DATA_DIR", keep), ("RADAR_SOURCE_GATE", keepgate)):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        import importlib
+        import config as _cfg2
+        importlib.reload(_cfg2)
+        from data import engine as e2
+        importlib.reload(e2)
+
+
 def test_the_radar_market_cap_default_actually_moves_in_production():
     """§7. $250K-$5M, and a default nobody adopts is a comment.
 

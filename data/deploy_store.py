@@ -180,7 +180,25 @@ def _status_of(stage: int | None, excluded=None) -> str:
 # and a second mint rewriting it would make the evidence field track the
 # newest mint -- which is exactly the thing it exists to be distinguished
 # from.
-_KEEP_EARLIEST = ("first_mint_tx", "first_mint_block", "first_mint_at")
+#: Columns where the FIRST sighting wins and a later poll cannot replace it.
+#:
+#: `venue` JOINED THIS LIST AND IT WAS THE WHOLE RADAR. The usual rule
+#: here is "a new value wins", which for a venue means the most recent
+#: pool the feed saw -- so a Pump.fun token that graduated onto Raydium
+#: had `pump-fun` overwritten with `raydium`, and one column was being
+#: asked to hold two different facts.
+#:
+#: Measured on production the day the source gate shipped: 740 tokens
+#: seen, 0 admitted, 480 refused for NO_PUMPFUN_ORIGIN and 163 for
+#: NO_RAYDIUM_POOL. The gate wanted both halves and the column could only
+#: ever show one -- a token read as born-on-the-curve-but-never-graduated
+#: or as on-Raydium-from-nowhere, with the intersection permanently empty.
+#:
+#: So the two facts live in two places now, which is what they always
+#: were: `deployments.venue` is WHERE IT WAS BORN and never changes;
+#: `dex_pools.venue` is WHERE IT TRADES NOW and is rewritten freely.
+_KEEP_EARLIEST = ("first_mint_tx", "first_mint_block", "first_mint_at",
+                  "venue")
 
 
 @safe(False)
@@ -452,9 +470,44 @@ def record_deployment(event: dict, resolution: dict | None = None,
          engine.encode(seen), src, priority, engine.encode(priority_why),
          mint_windows or None,
          event.get("detected_at") or _now()), write=True)
+    _note_pool_venue(chain, token, event)
     row = engine.one("SELECT id FROM deployments WHERE chain=? AND token=?",
                      (chain, token))
     return (row or {}).get("id")
+
+
+@safe(False)
+def _note_pool_venue(chain: str, token: str, event: dict) -> bool:
+    """Record WHERE THIS TOKEN TRADES NOW, which the feed already saw.
+
+    THE GRADUATION WAS BEING OBSERVED AND THROWN AWAY. When a Pump.fun
+    token graduates, a Raydium pool is created and the new-pools feed
+    reports it with `dex=raydium` -- the single fact the radar's source
+    gate needs. It arrived on every poll and went nowhere, because
+    `venue` above now keeps the EARLIEST sighting (the bonding curve,
+    correctly) and there was no second place for the current one.
+
+    `dex_pools` is that second place and already means exactly this: it
+    is written by the top/trending pass for "where does this trade". The
+    difference is coverage -- that pass sees a few hundred tokens by
+    volume, while this one sees every pool the feed reports, which is
+    where a fresh graduation actually shows up first.
+
+    Newest wins here, deliberately and unlike `deployments.venue`: this
+    column's whole meaning is "currently", and a token that moved venue
+    has moved.
+    """
+    venue = event.get("dex") or event.get("venue")
+    if not venue:
+        return False
+    now = _now()
+    return engine.execute(
+        "INSERT INTO dex_pools(chain,token,venue,kind,first_seen_at,"
+        "last_seen_at) VALUES(?,?,?,?,?,?) "
+        "ON CONFLICT (chain,token) DO UPDATE SET "
+        "venue=excluded.venue, last_seen_at=excluded.last_seen_at",
+        (chain, token, str(venue).strip().lower(), "feed", now, now),
+        write=True)
 
 
 @safe(0)

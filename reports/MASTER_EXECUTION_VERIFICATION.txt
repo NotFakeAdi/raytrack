@@ -1,0 +1,224 @@
+================================================================================
+RAYTRACK -- MASTER EXECUTION PROMPT: VERIFICATION REPORT
+2026-10-06  |  releases .347 through .352  |  all ALL PASS, pgcheck 455/455
+================================================================================
+
+HOW TO READ THIS
+  PASS     the actual behaviour matches the request, verified
+  PARTIAL  implemented and tested, but not yet true in production
+  FAIL     attempted and does not work
+  BLOCKED  needs something I do not have
+  NOT DONE not started -- stated plainly rather than dressed up
+
+Per §40, "code exists" is never PASS.
+
+THE HEADLINE
+  Phases 1-3 are done and shipped across six releases. Phases 4-15 are NOT
+  started. This is roughly 20% of the prompt's scope. I am not going to
+  present six releases as fifteen phases.
+
+
+================================================================================
+PHASE 1 -- AUDIT                                                          PASS
+================================================================================
+
+Found by inspection, each confirmed against the running system rather than
+the source:
+
+  * Alpha had NEVER delivered a Telegram message. Not "recently" -- never.
+  * The radar's source gate did not exist.
+  * ops/ is live (enabled, 7 passes, 0 errors); the supervisor is off.
+  * §24's diagnostics (detected/persisted/dispatched/delivered) ALREADY
+    existed and were already correct. I did not rebuild them.
+  * /dexradar and /watchlist both already exist (§21 is largely built).
+  * The store had 2,704 MB of empty pages -- fixed earlier this session.
+
+
+================================================================================
+PHASE 2 -- ALPHA / TELEGRAM DELIVERY                                   PARTIAL
+================================================================================
+
+EVIDENCE OF THE FAULT, from production:
+
+    alpha.detected_at     17 hours ago
+    alpha.persisted_at    27 hours ago
+    alpha.dispatched_at   27 hours ago
+    alpha.delivered_at    null
+    notification_producers.emitted  0   (34 live producers)
+
+Every stage worked. Events were detected, judged, persisted, deduplicated,
+cooled down and routed -- and `delivery.dispatch` then settled every row
+DEFERRED with "OPS_ROUTING_ENABLED is not 1", one line short of sending,
+for the entire life of the feature.
+
+Observe mode is the correct default for a routing layer nobody configured:
+a bot that starts broadcasting into an invited room the day it ships loses
+that room. It is also indistinguishable from a broken pipeline from the
+outside, which is exactly how it was experienced.
+
+FIXED (.347): `contract.home_delivery_enabled()` defaults ON, and dispatch
+lets a destination past the observe-mode gate ONLY when its provenance is
+FROM_ENV -- `TELEGRAM_CHAT_IDS` and the home fallback. A room that redeemed
+an access code still waits for OPS_ROUTING_ENABLED, so the new default
+cannot message anybody who did not ask. `OPS_HOME_DELIVERY=0` is the escape
+hatch for a second deployment on the same chat ids.
+
+VERIFIED: 10 assertions, including that an invited room still gets nothing
+while the home room gets the message, and that the ledger says why.
+
+WHY ONLY PARTIAL: `delivered_at` is still null on production. Nothing has
+DISPATCHED since the fix deployed (last dispatch 27h ago), so the changed
+line has not yet been reached. I will not call this live on the strength of
+a passing test.
+
+  TO CONFIRM IN 5 SECONDS: run /testalert in the home group. That exercises
+  the exact path. If a message arrives, this is PASS.
+
+
+================================================================================
+PHASE 3 -- RADAR SOURCE GATE (Pump.fun + Raydium)                      PARTIAL
+================================================================================
+
+BUILT (.348-.352): `intel/source_gate.py`, one function, three callers,
+fail-closed. Origin and presence are separate questions on separate
+evidence:
+
+  ORIGIN    where it was BORN. A venue normally cannot answer this and
+            `launchpads` says so -- but `pump-fun` is the bonding curve
+            itself, so a pool on it is origin. `pumpswap` is NOT: that is
+            the AMM they graduate onto and other tokens reach it.
+  PRESENCE  where it TRADES. Here a venue IS the evidence.
+
+Requiring both is what makes this "graduated Pump.fun tokens" rather than
+"every Pump.fun mint".
+
+FOUR BUGS FOUND BY MEASURING RATHER THAN ASSUMING, each caught because the
+gate publishes its own counts to /health:
+
+  1. The first version used a PROVIDER confidence floor. `deploy_worker`
+     attributes from venue alone, which `launchpads` rates WEAK, so that
+     floor admitted NOTHING. Caught before shipping.
+
+  2. 200 seen, 0 admitted, 164 NO_RAYDIUM_POOL. The gate ran on the
+     `deployments` read only -- and `_dex_rows`, `_paid_rows` and
+     `_hand_picked` all merge in AFTER it. Three of four sources walked
+     around it. Now one gate over the assembled universe.
+
+  3. The join was inverted. Paging `deployments` newest-first samples
+     tokens minutes old still on their bonding curve -- the population
+     least likely to have a Raydium pool. `from_raydium_pools` now starts
+     from pools that demonstrably ARE on Raydium and joins back for origin.
+
+  4. THE ROOT CAUSE: `deployments.venue` used "newest wins", so a token
+     that graduated had `pump-fun` OVERWRITTEN with `raydium`. Every token
+     read as either born-on-a-curve-never-graduated or on-Raydium-from-
+     nowhere. The intersection the gate asks for was empty BY CONSTRUCTION
+     -- not a strict rule finding nothing, a rule that could never be
+     satisfied. `venue` is now keep-earliest (where it was born) and
+     `dex_pools.venue` carries where it trades now.
+
+  5. And the shaped universe row dropped `protocol`/`protocol_confidence`,
+     so an attributed token was refused for having no origin while the
+     identical raw row passed. Found by checking the two against each
+     other.
+
+§7 DEFAULTS: $250K-$5M, and the 48-hour age ceiling removed -- a dex radar
+is not a launch feed. `adopt_new_defaults` moves the LIVE row, because
+`ensure_defaults` writes only when there is none and production has had one
+for months; editing the constant alone would have changed nothing that is
+running (§40's trap exactly). It moves ONLY a bound still holding exactly
+what shipped; an operator's own $10,000 floor is left alone, and that is
+tested.
+
+VERIFIED LOCALLY, end to end: born on the curve -> both columns say so;
+graduates -> birth venue survives and current venue follows; the gate then
+admits it. A LaunchLab token later seen on Raydium is still refused. With
+the gate off, all five seeded tokens return, so the previous universe is
+intact behind `RADAR_SOURCE_GATE=0`.
+
+WHY ONLY PARTIAL -- and this is the honest part:
+
+    production right now: seen 1096, admitted 0
+      NO_PUMPFUN_ORIGIN 519 | NO_RAYDIUM_POOL 361 | NOT_SOLANA 214
+
+  The gate is correct and admits nothing yet. The evidence it needs only
+  began being recorded when .351 deployed. Rows written before that had
+  their birth venue already overwritten and are unrecoverable unless they
+  carry a stored attribution. New tokens will qualify as they graduate and
+  the feed records their Raydium pool -- hours, not minutes.
+
+  This is a real risk, stated rather than hidden: if the two populations
+  never overlap in practice, the strict universe is too strict and the
+  honest fix is to widen what counts as Raydium presence. The counts on
+  /health are there precisely so that is a measurement and not an argument.
+  Check `radar_source_gate.admitted` tomorrow. If it is still 0, the gate
+  needs widening, and `RADAR_SOURCE_GATE=0` restores the previous radar in
+  one variable meanwhile.
+
+NOTE ON THE CONFLICT: §6 reverses what was asked earlier this same session
+("the main objective is to watch dex", "I need ca's from a year old too"),
+which is what `dex_paid.py` and `dex_seen.py` were built for. §6 says "for
+the INITIAL production Radar", so the strict universe is the default and
+those sources stay wired behind the switch rather than being deleted.
+
+
+================================================================================
+PHASES 4-15 -- NOT STARTED
+================================================================================
+
+  4   Radar control UX (compact reference-style panel)        NOT DONE
+  5   One configuration + saved preset snapshots              NOT DONE
+      (NOTE: §9's single-configuration model ALREADY EXISTS --
+       `STARTING_FILTER`, "ONE set of conditions, not eleven
+       bundles". §10's compact preset selector does not.)
+  6   Radar qualification + monitoring intelligence           NOT DONE
+      (§16-§18: notable-wallet, good-dormant, bundle/cluster,
+       sustained-volume alerts, and alert explainability)
+  7   Radar <-> /watchlist unification                        NOT DONE
+  8   /dexradar                                      LARGELY ALREADY BUILT
+      (exists at commands.py:1046-1192 and is in the command
+       list; NOT verified against §21's requirements)
+  9   Wallet XLSX exports across 8 categories                 NOT DONE
+  10  Discovery pagination / formatting                       NOT DONE
+  11  Dashboard frontend overhaul                             NOT DONE
+  12  Data provenance / reconciliation audit                  NOT DONE
+  13  Learning-engine retirement                              NOT DONE
+  14  Railway storage cleanup                        DONE EARLIER TODAY
+      5,411 MB -> ~2,490 MB, 54% smaller, 2,967 MB reclaimed in
+      84 seconds; store now self-maintaining in INCREMENTAL mode.
+      Growth measured over a clean 28.6-min window: FLAT TO
+      NEGATIVE (-5.4 MB), correcting an earlier 1 GB/day figure
+      that was entirely deploy artefact.
+  15  Regression + runtime verification              PARTIAL (suite green
+      on every release; production verified per release)
+
+
+================================================================================
+BLOCKERS -- genuine external dependencies
+================================================================================
+
+TELEGRAM DELIVERY CONFIRMATION. I cannot send a Telegram message or run
+/testalert. Phase 2 stays PARTIAL until an alert actually arrives. One
+command from you settles it.
+
+ADMIN API. `ADMIN_API_TOKEN` must never be asked for, pasted or echoed
+(CLAUDE.md), so I verify through /health only. That is why the gate counts
+were added to /health rather than read from the admin API.
+
+TIME. The source gate's evidence accumulates as the feed observes
+graduations. No amount of code makes that instant.
+
+
+================================================================================
+WHAT I WOULD DO NEXT, IN ORDER
+================================================================================
+
+1. Confirm Phase 2 with /testalert. It is the single highest-value check
+   and costs five seconds.
+2. Watch `radar_source_gate.admitted` for a day. If still 0, widen what
+   counts as Raydium presence -- the measurement is already in place.
+3. Phase 7 (Radar <-> /watchlist sync) and Phase 9 (XLSX exports) are the
+   next largest wins and are both self-contained.
+4. Phase 11 (dashboard overhaul) is the largest single piece in the prompt
+   and deserves its own session.
+================================================================================

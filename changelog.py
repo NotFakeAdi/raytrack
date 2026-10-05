@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.352",
+        "headline": "The radar was dropping the one fact it was about to check",
+        "fixed": [
+            "<b>A coin with a confirmed Pump.fun origin was still being "
+            "turned away for having no origin.</b> The check runs over the "
+            "finished list, and the step that builds that list was leaving "
+            "the origin out of it — so the check was reading a blank where "
+            "the answer already was.",
+            "<b>This also brings back coins recorded before the fix.</b> "
+            "Anything already confirmed as Pump.fun now qualifies again "
+            "once it has a Raydium pool, instead of waiting to be seen "
+            "from scratch.",
+        ],
+    },
+    {
         "version": "2026.09.25.351",
         "headline": "A token can only be born once, and it was being overwritten",
         "fixed": [

@@ -15835,6 +15835,29 @@ def test_the_radar_universe_is_pumpfun_origin_and_raydium_presence_only():
         check("only the graduated Pump.fun token survives every source",
               got, ["GRAD"])
 
+        # THE SHAPE HAS TO CARRY WHAT THE GATE READS. The gate runs over
+        # the ASSEMBLED universe, so it judges shaped dicts rather than
+        # raw table rows -- and the first version of that shape dropped
+        # `protocol`/`protocol_confidence`, so a correctly attributed
+        # token was refused for having no origin while the same row
+        # passed the gate directly. This is also what rescues rows whose
+        # birth venue was overwritten before the venue split shipped.
+        _e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,source,"
+            "stage,venue,fdv_usd,liq_usd,protocol,protocol_confidence) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            ("solana", "H" + "z" * 42, "ATTR", now - 86400 * 30, "gt", "1",
+             "raydium", 900000.0, 80000.0, "pump_fun", "provider"),
+            write=True)
+        _e.execute(
+            "INSERT INTO dex_pools(chain,token,venue,kind,first_seen_at,"
+            "last_seen_at) VALUES(?,?,?,?,?,?)",
+            ("solana", "H" + "z" * 42, "raydium", "feed", now, now),
+            write=True)
+        check("a stored attribution still establishes origin after shaping",
+              "ATTR" in [r.get("symbol")
+                         for r in _R.from_deployments(limit=50)], True)
+
         # A token reachable ONLY through the pool feed still gets in, which
         # is the half the deployments read cannot answer: production
         # measured 200 seen and 0 admitted because it paged the newest
@@ -15847,7 +15870,7 @@ def test_the_radar_universe_is_pumpfun_origin_and_raydium_presence_only():
         off = sorted((r.get("symbol") or "?")
                      for r in _R.from_deployments(limit=50))
         check("with the gate off the old universe is back, unchanged",
-              off, ["CURV", "GRAD", "METE", "ORPH"])
+              off, ["ATTR", "CURV", "GRAD", "METE", "ORPH"])
     finally:
         for k, v in (("DATA_DIR", keep), ("RADAR_SOURCE_GATE", keepgate)):
             if v is None:

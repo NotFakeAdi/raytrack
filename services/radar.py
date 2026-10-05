@@ -1388,8 +1388,18 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
             # Raydium presence verified" beside a token -- which is the
             # half of §18 that turns a list into an explanation.
             "source_gate": r.get("source_gate"),
+            # THE GATE READS THESE, so the shape has to carry them. It
+            # runs over the ASSEMBLED universe -- after four sources have
+            # merged -- which means it judges these dicts rather than the
+            # raw table rows, and a shape that dropped the attribution
+            # columns refused a correctly attributed token for having no
+            # origin. Caught by a row whose raw form passed the gate and
+            # whose shaped form did not.
             "venue": r.get("venue"),
             "pool_venue": r.get("pool_venue"),
+            "protocol": r.get("protocol"),
+            "protocol_confidence": r.get("protocol_confidence"),
+            "launchpad_label": r.get("launchpad_label"),
             # FDV is what this table carries. It is not the same number as
             # a market cap and is labelled `mc` here only because that is
             # the bound's name; a preset set on one is being applied to the

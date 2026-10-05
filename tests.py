@@ -13604,6 +13604,65 @@ def test_the_radar_sees_what_is_traded_not_only_what_it_watched_arrive():
     check("the pass reads the dex lists", "_seen.poll(client" in app_src, True)
 
 
+def test_opening_a_wallet_promotes_its_history_read():
+    """Reported as a wallet page of NOT MEASURED with "???": portfolio
+    $6.9k, eleven priced holdings, and every P&L figure unknown because
+    RayTrack's ledger held no trades for it.
+
+    THE PAGE WAS TELLING THE TRUTH -- unknown is not zero, and a cost
+    basis nobody has read must not be printed as $0 -- but it was
+    waiting for ever. It asked for a history read only when the state
+    was NOT_STARTED, and the discovery sweep had already queued that
+    wallet in the background. So opening it changed nothing: measured on
+    production, 362 jobs queued with the oldest 24 hours old, while each
+    run takes three seconds.
+
+    `request` keeps the BEST priority on conflict and `_held_back`
+    exempts priority under 3, so asking again for a QUEUED wallet moves
+    it to the front and past the hourly Helius hold-back. Somebody is
+    looking at this one, which is what priority is for.
+    """
+    from services import wallet_backfill as WB
+    _fresh_store()
+
+    page = open("dashboard/web/src/pages/WalletDetail.tsx",
+                encoding="utf-8").read()
+    check("the page asks for a read it has not started",
+          '"NOT_STARTED"' in page, True)
+    check("and for one that is merely queued behind the sweep",
+          'bfState === "QUEUED"' in page, True)
+    # The CONDITION, not merely the word: `reading` elsewhere on the page
+    # legitimately mentions RUNNING, so a bare substring proves nothing.
+    cond = page.split("const key = `${chain}:${address}`;", 1)[1][:400]
+    check("but the request itself covers only those two states",
+          'bfState === "RUNNING"' in cond, False)
+
+    # THE PROMOTION IS REAL: the second request keeps the better number.
+    CH, W = "solana", "Promote" + "z" * 36
+    WB.request(CH, W, priority=7, reason="discovery sweep",
+               requested_by="discovery")
+    before = WB.status(CH, W) or {}
+    WB.request(CH, W, priority=1, reason="opened on the dashboard",
+               requested_by="dashboard")
+    after = WB.status(CH, W) or {}
+    check("the sweep queued it at its own priority",
+          int(before.get("priority") or 0), 7)
+    check("and opening the page moves it to the front",
+          int(after.get("priority") or 0), 1)
+
+    # AND PAST THE HOURLY HOLD-BACK, which is the half that matters.
+    # A Solana read at priority 3 or worse waits for the hour's Helius
+    # allowance; anything more urgent is exempt by construction, so it
+    # does not matter whether the hour happens to have room right now.
+    mine = {"chain": "solana", "priority": 1, "state": WB.QUEUED}
+    check("a read somebody is waiting on is never held back",
+          WB._held_back(mine), False)
+    import inspect
+    gate = inspect.getsource(WB._held_back)
+    check("because the gate exempts the urgent ones by priority",
+          'int(job.get("priority") or 5) < 3' in gate, True)
+
+
 def test_discovery_history_is_a_dataset_not_a_widget():
     """Reported: "The current Discovery history is too sparse and the
     presentation is too small ... Do not make the page feel like a tiny

@@ -143,7 +143,22 @@ export default function WalletDetail() {
   const [asked, setAsked] = useState("");
   useEffect(() => {
     const key = `${chain}:${address}`;
-    if (bfState !== "NOT_STARTED" || asked === key) return;
+    // OPENING A WALLET PROMOTES ITS READ, it does not merely start one.
+    //
+    // This asked only when the state was NOT_STARTED. A wallet the
+    // discovery sweep had already queued in the background was therefore
+    // left exactly where it was -- behind 362 other jobs, the oldest of
+    // them 24 hours old, measured on production. The page then said
+    // "queued" for ever and every figure on it stayed NOT MEASURED,
+    // which reads as broken rather than as waiting.
+    //
+    // `request` keeps the BEST priority on conflict and `_held_back`
+    // exempts anything under priority 3, so asking again for a QUEUED
+    // wallet moves it to the front of the queue and past the hourly
+    // Helius hold-back. Somebody is looking at this one; that is what
+    // priority is for.
+    if (!(bfState === "NOT_STARTED" || bfState === "QUEUED")
+        || asked === key) return;
     setAsked(key);
     api.post(`/wallets/${chain}/${address}/backfill`, {})
       .then(() => window.setTimeout(() => d.reload(), 20000))

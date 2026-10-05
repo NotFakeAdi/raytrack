@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.338",
+        "headline": "Opening a wallet now jumps it to the front of the history queue",
+        "fixed": [
+            "<b>A wallet page could sit on “NOT MEASURED” for a day.</b> "
+            "It asked for the wallet’s trade history only when nothing "
+            "had been requested yet — but the discovery sweep had "
+            "usually already queued it in the background, so opening the "
+            "page changed nothing and it waited its turn behind "
+            "everything else. Measured on the live queue: 362 waiting, "
+            "the oldest 24 hours old, while each one takes three seconds "
+            "to run.",
+            "<b>Opening a wallet now moves it to the front</b> and past "
+            "the hourly budget that holds background reads back. "
+            "Somebody is looking at that one — that is what the priority "
+            "is for.",
+            "<b>The figures themselves were right, and stay right.</b> "
+            "A cost basis nobody has read is NOT MEASURED, never $0: "
+            "zero would say the wallet lost nothing when the truth is "
+            "that nothing has been read. The provider’s own numbers sit "
+            "beside them, labelled as theirs, never mixed in.",
+        ],
+    },
+    {
         "version": "2026.09.25.337",
         "headline": "The radar sees what is being traded, not only what it watched arrive",
         "fixed": [

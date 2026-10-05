@@ -54,6 +54,26 @@ DROPPED_TABLES = (
 )
 
 
+# Indexes superseded by a wider one that starts with the same columns.
+#
+# AN INDEX ON (a, b) IS DEAD THE DAY (a, b, c) IS CREATED. SQLite answers
+# every lookup and every ordering the narrow one could serve from the wide
+# one -- the leading columns are identical -- so the narrow index is a
+# second copy of the same keys, paid for on disk and written again on
+# every INSERT. These two were not replaced when their `_ts` versions were
+# added, because `CREATE INDEX IF NOT EXISTS` adds and never removes: the
+# old pair simply stayed. On `funding_edges` that is 223,185 rows indexed
+# twice over for nothing.
+#
+# Dropping an index is the safest schema change there is. No row is
+# touched, every query still has a plan, and the worst case is a query
+# reading a slightly wider key.
+DROPPED_INDEXES = (
+    "ix_funding_dst",           # superseded by ix_funding_dst_ts
+    "ix_funding_src",           # superseded by ix_funding_src_ts
+)
+
+
 # --------------------------------------------------------------- reference --
 
 TABLES: dict[str, str] = {}
@@ -3165,8 +3185,10 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_usage_source ON api_usage(source, ts)",
     "CREATE INDEX IF NOT EXISTS ix_cache_expiry ON cache_entries(expires_at)",
     "CREATE INDEX IF NOT EXISTS ix_prices_token ON prices(chain, token, ts)",
-    "CREATE INDEX IF NOT EXISTS ix_funding_dst ON funding_edges(chain, dst)",
-    "CREATE INDEX IF NOT EXISTS ix_funding_src ON funding_edges(chain, src)",
+    # The (chain, dst) and (chain, src) pair that used to live here is gone:
+    # `ix_funding_dst_ts` and `ix_funding_src_ts` below start with the same
+    # columns and answer everything those two did. See DROPPED_INDEXES, which
+    # removes them from stores that already built them.
     "CREATE INDEX IF NOT EXISTS ix_rel_a ON wallet_relationships(chain, wallet_a)",
     "CREATE INDEX IF NOT EXISTS ix_rel_b ON wallet_relationships(chain, wallet_b)",
     "CREATE INDEX IF NOT EXISTS ix_cluster_members ON cluster_members(chain, wallet)",

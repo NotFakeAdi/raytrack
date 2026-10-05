@@ -15535,6 +15535,302 @@ def test_retention_keeps_what_its_readers_need():
         importlib.reload(e2)
 
 
+def test_a_deleted_row_does_not_give_the_volume_back_on_its_own():
+    """Railway bills by the gigabyte and 65% of the bill was empty space.
+
+    Production: a 5,411MB store against roughly 1,400MB of live data in
+    its five biggest tables. Retention had already deleted 1.95M
+    checkpoints and 2.69M outcomes -- and SQLite had handed back exactly
+    none of it, because a DELETE moves the page to the freelist and the
+    FILE NEVER SHRINKS. The owner's answer was a bigger Railway plan,
+    which is the one fix that cannot work: the file is the same size on
+    every plan.
+
+    So this is the end-to-end claim, in miniature: fill, delete, and
+    assert the file is still fat; then reclaim, and assert it is not.
+    """
+    import os
+    import sqlite3
+    import tempfile
+    import time as _t
+    keep = os.environ.get("DATA_DB_PATH")
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "v.db")
+    # Built in NONE mode first, which is the mode production is in: the
+    # pragma `engine.connect` sets only takes on a file with no tables.
+    c = sqlite3.connect(p)
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("CREATE TABLE seed(a)")
+    c.commit()
+    c.close()
+    os.environ["DATA_DB_PATH"] = p
+    try:
+        import importlib
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate, retention, usage
+        importlib.reload(migrate)
+        importlib.reload(retention)
+        migrate.migrate()
+        now = int(_t.time())
+        old = now - 400 * 86400
+        e.executemany(
+            "INSERT INTO api_usage(source,category,chain,entity,cache_hit,"
+            "latency_ms,ok,status,retries,rate_limited,est_cost,ts) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            [("s", "c", "solana", "e%d" % i, 0, 5, 1, "ok", 0, 0, 0.0, old)
+             for i in range(60000)])
+        e.checkpoint()
+        full = os.path.getsize(p)
+        usage.prune()
+        e.checkpoint()
+        after_delete = os.path.getsize(p)
+        check("deleting 60,000 rows frees no disk at all",
+              after_delete >= full * 0.95, True)
+        waste = (e.disk(force=True) or {}).get("free_pages_mb") or 0
+        check("but /health can now SEE the empty space", waste > 1, True)
+
+        # A store in NONE mode cannot trim itself, and must say so rather
+        # than silently doing nothing and reporting success.
+        check("incremental reclaim is a no-op until the mode changes",
+              retention.incremental_reclaim(), 0.0)
+
+        got = retention.vacuum(min_free_mb=1)
+        check("the one-shot rebuild runs", got.get("ran"), True)
+        check("and it reports real bytes, not the WAL's idea of them",
+              (got.get("freed_mb") or 0) > 1, True)
+        check("the file on the volume actually shrank",
+              os.path.getsize(p) < after_delete * 0.6, True)
+        check("and the store is left able to trim itself",
+              got.get("auto_vacuum"), 2)
+        check("a second boot does not rebuild again",
+              retention.vacuum().get("ran"), False)
+
+        # The steady state: churn, then reclaim with NO rebuild. This is
+        # the half that means the vacuum never needs running twice.
+        lean = os.path.getsize(p)
+        e.executemany(
+            "INSERT INTO api_usage(source,category,chain,entity,cache_hit,"
+            "latency_ms,ok,status,retries,rate_limited,est_cost,ts) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            [("s", "c", "solana", "f%d" % i, 0, 5, 1, "ok", 0, 0, 0.0, old)
+             for i in range(60000)])
+        usage.prune()
+        e.checkpoint()
+        check("churn grows the file again", os.path.getsize(p) > lean * 1.5,
+              True)
+        freed = retention.incremental_reclaim()
+        check("and now it can be handed back with no rebuild", freed > 1, True)
+        check("down to where it started",
+              os.path.getsize(p) <= lean * 1.2, True)
+        check("with nothing left to claim on the next pass",
+              retention.incremental_reclaim(), 0.0)
+    finally:
+        if keep is None:
+            os.environ.pop("DATA_DB_PATH", None)
+        else:
+            os.environ["DATA_DB_PATH"] = keep
+        import importlib
+        from data import engine as e2
+        importlib.reload(e2)
+
+
+def test_a_drained_freelist_is_reported_as_drained_not_as_nothing():
+    """`int(scalar(...) or free)` turned a full success into a silent one.
+
+    `PRAGMA freelist_count` reads 0 when the reclaim took EVERYTHING, and
+    `0 or free` is `free` -- so the pass that handed back 1,052 pages
+    announced 0.0 MB. Measured exactly that way. An operator reading a
+    lever that always reports zero concludes the lever is broken and
+    stops pulling it, which costs more than the bug.
+
+    This is the store's own unknown-is-not-zero rule read from the other
+    end: `or` is the right spelling for a missing row and the wrong one
+    for a real zero.
+    """
+    import inspect
+    from data import retention as R
+    src = inspect.getsource(R.incremental_reclaim)
+    body = src.split("pages = min(")[1]
+    check("the freelist re-read does not use `or` to default",
+          "or free)" in body, False)
+    check("it distinguishes a missing read from a zero one",
+          "if after is None" in body, True)
+
+    # And the arithmetic itself, with no database involved.
+    check("1052 -> 0 at 4096 bytes a page is 4.1MB, not nothing",
+          round(max(0, 1052 - 0) * 4096 / 1048576, 1), 4.1)
+
+
+def test_the_cache_wrote_an_expiry_on_every_row_and_buried_none_of_them():
+    """`cache_entries` said when each row died and nothing ever removed one.
+
+    Every reader checks `expires_at`, so an expired row was already
+    invisible -- which is what made it silent. The cache behaved
+    perfectly while the rows piled up underneath it, each carrying a JSON
+    payload, with no policy in `retention.run_all` naming the table at
+    all.
+
+    And the NULL case, because it is the same rule as everywhere else
+    here: `expires_at` NULL means "no expiry", not "expired at the
+    epoch". An age test that reads the missing value as zero deletes
+    exactly the entries somebody chose to keep.
+    """
+    import os
+    import tempfile
+    import time as _t
+    keep = os.environ.get("DATA_DIR")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    try:
+        import importlib
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate, retention
+        importlib.reload(migrate)
+        importlib.reload(retention)
+        migrate.migrate()
+        now = int(_t.time())
+        rows = [("solana", "gecko", "pool", "dead%d" % i, "{}", "ok",
+                 now - 9000, now - 600) for i in range(5)]
+        rows += [("solana", "gecko", "pool", "live%d" % i, "{}", "ok",
+                  now, now + 3600) for i in range(3)]
+        rows += [("solana", "gecko", "pool", "forever%d" % i, "{}", "ok",
+                  now - 99999, None) for i in range(2)]
+        e.executemany(
+            "INSERT INTO cache_entries(chain,source,kind,entity,payload,"
+            "status,fetched_at,expires_at) VALUES(?,?,?,?,?,?,?,?)", rows)
+        n = retention.prune_expired_cache()
+        check("the five expired rows are removed", n, 5)
+        left = {r["entity"] for r in e.query(
+            "SELECT entity FROM cache_entries") or []}
+        check("the unexpired ones stay",
+              all("live%d" % i in left for i in range(3)), True)
+        check("and a NULL expiry is not an expired one",
+              all("forever%d" % i in left for i in range(2)), True)
+
+        check("the policy is wired into the pass that runs",
+              "expired_cache" in (retention.run_all() or {}), True)
+    finally:
+        if keep is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = keep
+        import importlib
+        from data import engine as e2
+        importlib.reload(e2)
+
+
+def test_an_index_whose_columns_start_another_index_is_a_second_copy():
+    """`funding_edges` indexed 223,185 rows twice over for nothing.
+
+    `ix_funding_dst (chain, dst)` and `ix_funding_dst_ts (chain, dst, ts)`
+    were both on the table. The wide one answers everything the narrow
+    one could -- same leading columns -- so the narrow one was a second
+    copy of the same keys, costing disk on every page and a write on
+    every INSERT. It survived because `CREATE INDEX IF NOT EXISTS` adds
+    and never removes: taking the line out of `schema.INDEXES` would have
+    stopped a NEW store building it and left every existing store exactly
+    as it was, which is the orphaned-table gap wearing a different hat.
+
+    The test that matters is not that they are gone. It is that nothing
+    lost its plan when they went.
+    """
+    import os
+    import tempfile
+    keep = os.environ.get("DATA_DB_PATH")
+    os.environ["DATA_DB_PATH"] = os.path.join(tempfile.mkdtemp(), "v.db")
+    try:
+        import importlib
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate, retention
+        importlib.reload(migrate)
+        importlib.reload(retention)
+        migrate.migrate()
+
+        def names():
+            return {r["name"] for r in e.query(
+                "SELECT name FROM sqlite_master WHERE type='index' "
+                "AND tbl_name='funding_edges'") or []}
+
+        check("a new store never builds the narrow pair",
+              names() & {"ix_funding_dst", "ix_funding_src"}, set())
+
+        # A store that already built them -- which is every store on the
+        # volume today -- has to have them taken away.
+        e.execute("CREATE INDEX IF NOT EXISTS ix_funding_dst "
+                  "ON funding_edges(chain, dst)", write=True)
+        e.execute("CREATE INDEX IF NOT EXISTS ix_funding_src "
+                  "ON funding_edges(chain, src)", write=True)
+        check("an existing store has them", len(
+            names() & {"ix_funding_dst", "ix_funding_src"}), 2)
+        check("the reclaim pass reports removing them",
+              retention.drop_retired_indexes(),
+              ["ix_funding_dst", "ix_funding_src"])
+        check("and they are gone, not merely unlisted",
+              names() & {"ix_funding_dst", "ix_funding_src"}, set())
+        check("a second pass is happy",
+              retention.drop_retired_indexes(),
+              ["ix_funding_dst", "ix_funding_src"])
+        check("it is wired into the pass that runs",
+              "retired_indexes" in (retention.run_all() or {}), True)
+
+        # The whole point: every read they served still has an index.
+        conn = e.connect()
+        for q, args in (
+                ("SELECT * FROM funding_edges WHERE chain=? AND dst=?",
+                 ("solana", "x")),
+                ("SELECT * FROM funding_edges WHERE chain=? AND src=?",
+                 ("solana", "x")),
+                ("SELECT * FROM funding_edges WHERE chain=? AND dst=? "
+                 "ORDER BY ts DESC", ("solana", "x"))):
+            plan = " ".join(r[3] for r in conn.execute(
+                "EXPLAIN QUERY PLAN " + q, args).fetchall())
+            check("still indexed: " + q[32:60], "USING INDEX" in plan
+                  or "USING COVERING INDEX" in plan, True)
+    finally:
+        if keep is None:
+            os.environ.pop("DATA_DB_PATH", None)
+        else:
+            os.environ["DATA_DB_PATH"] = keep
+        import importlib
+        from data import engine as e2
+        importlib.reload(e2)
+
+
+def test_the_rebuild_refuses_the_volume_it_cannot_finish_on():
+    """VACUUM writes a complete second copy before it swaps.
+
+    Which means the state this whole module exists for -- a volume at
+    100% -- is the one state where attempting it turns a slow store into
+    a wedged one. `emergency_drop_checkpoints` is the lever there,
+    because DROP unlinks a page tree instead of journalling rows.
+
+    Asserted on the source rather than by filling a disk: the refusal has
+    to be present and has to come BEFORE the VACUUM, and a test that
+    needs 5GB of scratch to prove it would never be run.
+    """
+    import inspect
+    from data import retention as R
+    src = inspect.getsource(R.vacuum)
+    check("it measures the room it needs", "disk_usage" in src, True)
+    check("and refuses when the volume cannot hold the copy",
+          "db_mb * 1.1" in src, True)
+    check("the refusal comes before the rebuild",
+          src.index("db_mb * 1.1") < src.index('"VACUUM"'), True)
+    check("it never runs on Postgres, which vacuums itself",
+          src.index('_backend != "sqlite"') < src.index('"VACUUM"'), True)
+    check("and it folds the log back before reporting what it freed",
+          src.index("engine.checkpoint()") < src.index('out["freed_mb"]'),
+          True)
+
+    app = open("app.py", encoding="utf-8").read()
+    check("nothing triggers it without the operator asking",
+          'getenv("STORE_VACUUM"' in app, True)
+    check("and it runs in a thread, never on the event loop",
+          "to_thread(dataretention.vacuum)" in app, True)
+
+
 def test_retention_is_actually_called():
     """The other half, and the one that has gone wrong here before.
 

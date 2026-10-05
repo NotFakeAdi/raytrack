@@ -215,7 +215,25 @@ def connect():
                 # surfaces an I/O error as SIGBUS, which kills the process
                 # rather than raising something `@safe` can catch -- and
                 # the store failing must never take the bot down with it.
-                for pragma in ("PRAGMA journal_mode=WAL",
+                #
+                # `auto_vacuum=INCREMENTAL` IS FIRST FOR A REASON, and on an
+                # existing file it does nothing until the next VACUUM --
+                # SQLite only accepts a change to it on an empty database or
+                # through a full rebuild. It is set here anyway because the
+                # alternative is what production is living with: the store
+                # has deleted millions of rows (1.95M checkpoints, 2.69M
+                # outcomes) and kept every freed page, so roughly 3.5 GB of
+                # a 5.4 GB file is empty space being billed by the gigabyte.
+                # In DEFAULT (NONE) mode the only way to give those pages
+                # back is a full VACUUM, which rewrites the whole file under
+                # the one lock this process has. In INCREMENTAL mode
+                # `retention.incremental_reclaim` hands them back a few
+                # megabytes at a time with no long lock at all, which is the
+                # difference between a maintenance window and a background
+                # pass. A new deployment gets that from its first boot; this
+                # one gets it after `retention.vacuum()` runs once.
+                for pragma in ("PRAGMA auto_vacuum=INCREMENTAL",
+                               "PRAGMA journal_mode=WAL",
                                "PRAGMA synchronous=NORMAL",
                                "PRAGMA foreign_keys=ON",
                                "PRAGMA cache_size=-65536",
@@ -621,6 +639,33 @@ def disk(force: bool = False) -> dict:
             out["other_files"] = {n: mb for mb, n in others[:12]}
             out["other_total_mb"] = round(sum(mb for mb, _ in others), 1)
     except Exception:
+        pass
+    # HOW MUCH OF THE FILE IS EMPTY, which is a different question from how
+    # big the file is and was the one nobody could answer. A deleted row
+    # does not shrink a SQLite database: the page goes on the freelist and
+    # is reused by the next INSERT, so a store that has pruned millions of
+    # rows stays exactly as large as its high-water mark for ever. Measured
+    # on production: ~1.4 GB of live data in the five biggest tables against
+    # a 5.4 GB file. Without this figure the bill looks like data growth and
+    # gets answered with a bigger plan, which is the one fix that does not
+    # work -- the owner had already bought Pro and the file was unchanged.
+    #
+    # Two PRAGMAs, both O(1) header reads, so this is free and sits inside
+    # the same 30s cache as everything else here.
+    try:
+        if _backend == "sqlite":
+            size = int(scalar("PRAGMA page_size", default=0) or 0)
+            free = int(scalar("PRAGMA freelist_count", default=0) or 0)
+            total = int(scalar("PRAGMA page_count", default=0) or 0)
+            out["free_pages_mb"] = round(free * size / 1048576, 1)
+            out["auto_vacuum"] = {0: "NONE", 1: "FULL", 2: "INCREMENTAL"}.get(
+                int(scalar("PRAGMA auto_vacuum", default=0) or 0), "?")
+            # The share, because the absolute number means nothing without
+            # it: 200 MB free in a 5 GB file is healthy slack, and the same
+            # 200 MB in a 300 MB file is a store that should be vacuumed.
+            out["free_pages_pct"] = (round(100.0 * free / total, 1)
+                                     if total else None)
+    except Exception:                                        # noqa: BLE001
         pass
     _disk_cache["at"] = now
     _disk_cache["value"] = out

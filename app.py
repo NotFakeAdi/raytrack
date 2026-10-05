@@ -1013,6 +1013,34 @@ async def _reclaim_store_space() -> None:
     except Exception as e:
         print("[boot] emergency reclaim failed", type(e).__name__, e)
 
+    # THE ONE-SHOT REBUILD, and it only happens if somebody asked for it.
+    #
+    # A deleted row does not shrink a SQLite file: the page goes on the
+    # freelist and is reused, so the store stays at its high-water mark
+    # for ever. Production measured 5,411MB against roughly 1,400MB of
+    # live data in its five biggest tables -- the rest is the ground left
+    # behind by 1.95M checkpoints and 2.69M outcomes that retention has
+    # already deleted. On a volume billed by the gigabyte that is most of
+    # the bill, and buying a larger plan does not touch it.
+    #
+    # NOT AUTOMATIC. VACUUM is safe -- it writes a new file and swaps, so
+    # an interrupted one leaves the original intact -- but it holds the
+    # store's single connection for minutes, and every webhook, worker
+    # and dashboard read queues behind it. A deploy is already a restart,
+    # so setting STORE_VACUUM=1 picks that window on purpose. It runs on
+    # the first boot that sees the flag and marks itself done; afterwards
+    # the file is in INCREMENTAL mode and `retention.incremental_reclaim`
+    # keeps it trim on the ordinary pass, with no long lock and no second
+    # rebuild ever needed.
+    if os.getenv("STORE_VACUUM", "").strip() in ("1", "true", "yes"):
+        try:
+            from data import retention as dataretention, store as ds3
+            got = await asyncio.to_thread(dataretention.vacuum)
+            print("[boot] store vacuum", got)
+            ds3.note_reclaim({"vacuum": got})
+        except Exception as e:                               # noqa: BLE001
+            print("[boot] store vacuum failed", type(e).__name__, e)
+
     try:
         from data import engine as dataengine, store as datastore
         ck = dataengine.checkpoint()

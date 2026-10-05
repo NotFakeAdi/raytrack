@@ -16,6 +16,32 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.343",
+        "headline": "Most of what Railway was charging for was empty space",
+        "fixed": [
+            "<b>The store is 5,411 MB and holds roughly 1,400 MB of "
+            "data.</b> Deleting a row does not give the disk back — "
+            "SQLite keeps the page for its own reuse and the file never "
+            "shrinks. After clearing out 1.95M checkpoints and 2.69M "
+            "learning rows, every byte of that ground was still being "
+            "billed, which is also why moving to a bigger plan changed "
+            "nothing.",
+            "<b>The space can now be handed back without a rebuild.</b> "
+            "The reclaim pass returns free pages to the volume a little "
+            "at a time, so the file tracks what is actually in it instead "
+            "of only ever growing.",
+            "<b>/health now shows how much of the file is empty</b>, "
+            "which was the one number nobody had.",
+            "<b>The cache never deleted an expired row.</b> Every entry "
+            "carried the time it died and nothing ever removed one — they "
+            "were invisible to readers and still on the disk, which is "
+            "why it went unnoticed.",
+            "<b>Two indexes were second copies of two others</b> and have "
+            "gone: 223,185 rows were indexed twice over for a lookup "
+            "nothing used.",
+        ],
+    },
+    {
         "version": "2026.09.25.342",
         "headline": "The wallet queue was re-reading wallets it had already finished",
         "fixed": [

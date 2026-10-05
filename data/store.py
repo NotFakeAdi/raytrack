@@ -67,6 +67,15 @@ def health() -> dict:
             # ESTIMATED, and named so. The true figure needs `dbstat`,
             # which is not in this build. Ranking is what it is for.
             out["biggest_mb_est"] = _BIG["bytes"]
+        if _BIG.get("index_bytes"):
+            # Reported separately because the fix is different: a fat
+            # table wants a retention policy, a fat index wants dropping.
+            out["index_mb_est"] = _BIG["index_bytes"]
+        if _BIG.get("orphans"):
+            # A table on the volume that the schema no longer names. The
+            # agent_* four sat there full of rows after their subsystem
+            # was deleted, invisible to every count.
+            out["unlisted_tables"] = _BIG["orphans"]
         if _RECLAIM:
             out["reclaim"] = _RECLAIM
         if _setup_result.get("errors"):
@@ -151,10 +160,34 @@ def measure_table_bytes(counts: dict, top: int = 14) -> dict:
         # Postgres answers this properly through pg_total_relation_size,
         # and guessing alongside a real figure is worse than not guessing.
         return {}
-    from . import schema
+    counts = dict(counts or {})
+    # ENUMERATED FROM THE DISK, NOT FROM THE SCHEMA, and that is the point.
+    # `measure_tables` counts what `schema.TABLES` names, so a table that
+    # exists on the volume and NOT in the schema is invisible to it -- which
+    # is exactly how four agent_* tables sat there full of rows after the
+    # subsystem was deleted. The thing taking the space is most likely to be
+    # the thing nobody is listing any more, so this asks the file.
+    orphans: list = []
+    try:
+        for row in engine.query(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name NOT LIKE 'sqlite_%'") or []:
+            name = row["name"]
+            if name in counts:
+                continue
+            got = engine.scalar(f"SELECT COUNT(*) AS n FROM {name}",
+                                default=None)
+            if got:
+                counts[name] = got
+                orphans.append(name)
+    except Exception:                                        # noqa: BLE001
+        pass
+    if orphans:
+        _BIG["orphans"] = sorted(orphans)
     out: dict = {}
-    for name, n in (counts or {}).items():
-        if not n or name not in schema.TABLES:
+    index_mb: dict = {}
+    for name, n in counts.items():
+        if not n or not name.replace("_", "").isalnum():
             continue
         try:
             rows = engine.query(
@@ -174,13 +207,53 @@ def measure_table_bytes(counts: dict, top: int = 14) -> dict:
         total = 0
         for r in rows:
             for v in dict(r).values():
-                if v is None:
-                    continue
-                total += len(v) if isinstance(v, (bytes, bytearray)) \
-                    else len(str(v))
+                total += _width(v)
         out[name] = round(n * (total / len(rows)) / 1048576, 1)
+        index_mb[name] = _index_mb(name, rows, n)
+    _BIG["index_bytes"] = {
+        k: v for v, k in sorted(((v, k) for k, v in index_mb.items()),
+                                reverse=True)[:top] if v}
     ranked = sorted(((v, k) for k, v in out.items()), reverse=True)
     return {k: v for v, k in ranked[:top] if v}
+
+
+def _width(v) -> int:
+    if v is None:
+        return 0
+    return len(v) if isinstance(v, (bytes, bytearray)) else len(str(v))
+
+
+def _index_mb(table: str, rows: list, n: int) -> float:
+    """What this table's INDEXES cost, estimated the same way.
+
+    THE ROW DATA IS NOT THE TABLE. Measured on production: the fourteen
+    biggest tables held 1,065 MB of row payload inside a 2,509 MB file,
+    and most of the difference is index pages -- `deployments` alone
+    carries seven indexes over 1.2M rows, so its keys are stored eight
+    times in total. A storage audit that reports only row bytes points at
+    the wrong half of the cost and recommends pruning a table whose real
+    expense is the indexes on it.
+
+    Each index entry is its columns plus the rowid it points at; ~10
+    bytes covers the rowid and the varint headers. Approximate on
+    purpose, like everything else here -- it has to rank, not invoice.
+    """
+    try:
+        idx = engine.query(f"PRAGMA index_list({table})") or []
+    except Exception:                                        # noqa: BLE001
+        return 0.0
+    per_row = 0
+    for i in idx:
+        try:
+            cols = [c["name"] for c in
+                    engine.query(f"PRAGMA index_info({i['name']})") or []]
+        except Exception:                                    # noqa: BLE001
+            continue
+        if not cols:
+            continue
+        width = sum(_width(dict(r).get(c)) for r in rows for c in cols)
+        per_row += width / len(rows) + 10
+    return round(n * per_row / 1048576, 1)
 
 
 # Counts only -- never an address, and nothing a key could hide in.

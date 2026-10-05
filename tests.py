@@ -15696,6 +15696,40 @@ def test_the_biggest_table_by_rows_is_not_the_one_eating_the_volume():
               "biggest_mb_est" in got, True)
         check("and it is named an estimate, because dbstat is not built in",
               "est" in "biggest_mb_est", True)
+
+        # THE ROW DATA IS NOT THE TABLE. Production held 1,065MB of row
+        # payload in the fourteen biggest tables inside a 2,509MB file;
+        # most of the rest is index pages. `deployments` carries seven
+        # indexes over 1.2M rows, so its keys are stored eight times --
+        # measured here at more than twice its own row data. An audit
+        # that reports only rows points at the wrong half of the cost.
+        e.executemany(
+            "INSERT INTO deployments(chain,token,symbol,deployer,"
+            "detected_at,source,stage) VALUES(?,?,?,?,?,?,?)",
+            [("solana", "So1aNaMint%040d" % i, "TKN",
+              "Dep1oyer%035d" % i, now, "gecko", 1) for i in range(5000)])
+        # A table on the volume that the schema does not name. Four
+        # agent_* tables sat exactly like this, full, after their
+        # subsystem was deleted -- invisible to a count driven by
+        # schema.TABLES, which is why this one is driven by the disk.
+        e.execute("CREATE TABLE IF NOT EXISTS ghost_table(a TEXT, b TEXT)",
+                  write=True)
+        e.executemany("INSERT INTO ghost_table(a,b) VALUES(?,?)",
+                      [("x" * 300, "y" * 300) for _ in range(3000)])
+        store.measure_tables()
+        check("a table the schema does not name is still found",
+              "ghost_table" in (store._BIG.get("orphans") or []), True)
+        check("and it is ranked by size like any other",
+              "ghost_table" in store._BIG["bytes"], True)
+        ix = store._BIG.get("index_bytes") or {}
+        check("seven indexes cost more than the rows they point at",
+              ix.get("deployments", 0) > store._BIG["bytes"]["deployments"],
+              True)
+        got = store.health()
+        check("/health reports the index cost separately",
+              "index_mb_est" in got, True)
+        check("and names the unlisted tables",
+              "unlisted_tables" in got, True)
     finally:
         if keep is None:
             os.environ.pop("DATA_DB_PATH", None)

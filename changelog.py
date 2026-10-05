@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.341",
+        "headline": "The wallet queue kept growing, because the brake was on the wrong thing",
+        "fixed": [
+            "<b>Last release put a limit on the sweep that queues wallet "
+            "histories, and the queue kept growing anyway</b> — 589 to "
+            "697 within the hour. The sweep was never the main source: a "
+            "scan queues its own top wallets directly, and that path had "
+            "no limit at all.",
+            "<b>The limit now sits on the request itself</b>, so every "
+            "path has to pass it. Ask for seventy background reads and "
+            "sixty are taken; the rest are turned down and say so, "
+            "rather than joining a line nobody reaches the end of.",
+            "<b>A wallet you open is never turned down</b>, and one "
+            "already waiting is still moved to the front when you open "
+            "it — the limit exists to keep room for exactly those.",
+        ],
+    },
+    {
         "version": "2026.09.25.340",
         "headline": "The wallet history queue was growing faster than it could ever be read",
         "fixed": [

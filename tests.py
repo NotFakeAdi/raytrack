@@ -13689,10 +13689,12 @@ def test_the_background_queue_does_not_promise_work_it_will_not_do():
     for i in range(WB.BACKGROUND_QUEUE_CAP + 10):
         WB.request("solana", "BG%03d" % i + "z" * 34, priority=5,
                    reason="sweep", requested_by="discovery")
-    check("background reads count against the cap",
-          WB.queued_background(), WB.BACKGROUND_QUEUE_CAP + 10)
-    check("so the sweep stops adding to it",
-          WB.queued_background() >= WB.BACKGROUND_QUEUE_CAP, True)
+    # ASKING FOR SEVENTY GIVES SIXTY. The cap is enforced in `request`
+    # itself, so the queue cannot be grown past it by any producer --
+    # not by a sweep, and not by a discovery run queueing its own top
+    # wallets, which is the one that kept growing it.
+    check("the queue stops at the cap however many are offered",
+          WB.queued_background(), WB.BACKGROUND_QUEUE_CAP)
 
     # WHAT SOMEBODY IS LOOKING AT IS NEVER COUNTED, and never held: an
     # investigation and a tracked wallet are exactly the reads the cap
@@ -13712,6 +13714,36 @@ def test_the_background_queue_does_not_promise_work_it_will_not_do():
     src = inspect.getsource(WB.worker)
     check("the sweep is gated on depth where it is called",
           "queued_background() < BACKGROUND_QUEUE_CAP" in src, True)
+
+    # AND IN `request` ITSELF, because the sweeps are not the only
+    # producer: a discovery RUN queues its own top wallets directly.
+    # Gating the sweeps alone left that one, and the queue went on
+    # climbing 589 -> 697 in production with the sweep gate already live.
+    _fresh_store()
+    migrate.migrate()
+    for i in range(WB.BACKGROUND_QUEUE_CAP):
+        WB.request("solana", "BG%03d" % i + "z" * 34, priority=5,
+                   reason="sweep", requested_by="discovery")
+    check("the queue reaches the cap", WB.queued_background(),
+          WB.BACKGROUND_QUEUE_CAP)
+    over = WB.request("solana", "OVER" + "z" * 35, priority=5,
+                      reason="discovery run #9", requested_by="discovery")
+    check("a further background read is refused", over["state"], WB.NOT_QUEUED)
+    check("and says why rather than vanishing",
+          "already waiting" in (over.get("why") or ""), True)
+    check("nothing was written for it",
+          WB.get("solana", "OVER" + "z" * 35), None)
+    # WHAT THE ROOM IS BEING KEPT FOR is never refused.
+    mine = WB.request("solana", "LOOKING" + "z" * 32, priority=1,
+                      reason="opened", requested_by="dashboard")
+    check("a wallet somebody opened still queues", mine["state"], WB.QUEUED)
+    # AND AN EXISTING ROW IS STILL PROMOTED -- that is how opening a
+    # wallet already queued in the background moves it to the front.
+    WB.request("solana", "BG000" + "z" * 34, priority=1,
+               requested_by="dashboard")
+    check("an already-queued wallet is still promoted",
+          int((WB.status("solana", "BG000" + "z" * 34) or {})
+              .get("priority") or 0), 1)
 
 
 def test_discovery_history_is_a_dataset_not_a_widget():

@@ -43,6 +43,10 @@ from data.models import Trade, key as cache_key, norm_address
 from data.repo import safe
 
 NOT_STARTED, QUEUED, RUNNING = "NOT_STARTED", "QUEUED", "RUNNING"
+#: Asked for while the background queue is already past what the
+#: hour can read. Not an error and not a failure -- a job that has
+#: not been made yet, said as itself rather than as a silent drop.
+NOT_QUEUED = "NOT_QUEUED"
 PARTIAL, COMPLETE, FAILED, RATE_LIMITED = ("PARTIAL", "COMPLETE", "FAILED",
                                            "RATE_LIMITED")
 STATES = (NOT_STARTED, QUEUED, RUNNING, PARTIAL, COMPLETE, FAILED,
@@ -321,6 +325,26 @@ def request(chain: str, wallet: str, *, priority: int = 5,
         return {"state": FAILED, "why": "no wallet address"}
     now = _now()
     row = get(chain, addr)
+    # THE CAP LIVES HERE, SO EVERY PRODUCER OBEYS IT.
+    #
+    # Gating the sweeps one at a time left the one that is not a sweep:
+    # a discovery run queues its top wallets directly, with no regard for
+    # how long the line already is. Measured on production while the
+    # sweep gate was live, the queue still climbed 589 -> 697.
+    #
+    # Only a NEW background job is refused. An existing row is still
+    # re-prioritised below -- that is how opening a wallet promotes one
+    # -- and priority 1 and 2 (an investigation, a tracked wallet) are
+    # never refused, because they are what the room is being kept for.
+    #
+    # REFUSED OUT LOUD, with a state of its own. A request that silently
+    # evaporated would leave the page saying "queued" about a job that
+    # does not exist, which is the failure this whole change is about.
+    if (not row and int(priority) >= 3 and not force
+            and queued_background() >= BACKGROUND_QUEUE_CAP):
+        return {"state": NOT_QUEUED, "chain": chain, "wallet": addr,
+                "why": (f"{queued_background()} background reads are "
+                        f"already waiting; this one is not queued yet")}
     if not row:
         engine.execute(
             "INSERT INTO wallet_backfills(chain,wallet,state,priority,reason,"

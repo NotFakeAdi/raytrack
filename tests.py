@@ -13681,9 +13681,10 @@ def test_the_background_queue_does_not_promise_work_it_will_not_do():
     somebody to wait for nothing.
     """
     from services import wallet_backfill as WB
-    from data import migrate
+    from data import migrate, engine
     _fresh_store()
     migrate.migrate()
+    now = int(time.time())
 
     check("an empty queue counts nothing", WB.queued_background(), 0)
     for i in range(WB.BACKGROUND_QUEUE_CAP + 10):
@@ -13744,6 +13745,39 @@ def test_the_background_queue_does_not_promise_work_it_will_not_do():
     check("an already-queued wallet is still promoted",
           int((WB.status("solana", "BG000" + "z" * 34) or {})
               .get("priority") or 0), 1)
+
+    # RE-QUEUEING IS ALSO QUEUEING. The first cap guarded only a NEW row,
+    # so a finished wallet re-requested by a discovery run walked past it
+    # back into the queue. Measured on production with that cap live:
+    # COMPLETE fell 698 -> 498 and PARTIAL 790 -> 581 while QUEUED climbed
+    # 697 -> 840. It was not taking on new wallets at all by then -- it
+    # was recycling ones it had already read.
+    # Top the background queue back to the cap: promoting BG000 above
+    # took it out of the background count, which is the point of that
+    # count but leaves room here.
+    while WB.queued_background() < WB.BACKGROUND_QUEUE_CAP:
+        WB.request("solana", "TOP%03d" % WB.queued_background() + "z" * 33,
+                   priority=5, requested_by="discovery")
+    DONE = "DONE" + "z" * 35
+    engine.execute(
+        "INSERT INTO wallet_backfills(chain,wallet,state,priority,"
+        "requested_ts,finished_ts) VALUES(?,?,?,?,?,?)",
+        ("solana", DONE, WB.COMPLETE, 5, now - 999_999, now - 999_999),
+        write=True)
+    depth = WB.queued_background()
+    recycled = WB.request("solana", DONE, priority=5,
+                          reason="discovery run #9", requested_by="discovery")
+    check("a finished wallet is not recycled into a full queue",
+          recycled.get("requeued"), False)
+    check("it keeps the state it had",
+          (WB.status("solana", DONE) or {}).get("state"), WB.COMPLETE)
+    check("and the queue did not grow", WB.queued_background(), depth)
+    # BUT OPENING IT STILL READS IT. That is the difference between a
+    # background recycle and somebody asking.
+    opened = WB.request("solana", DONE, priority=1, reason="opened",
+                        requested_by="dashboard")
+    check("opening a finished wallet re-reads it anyway",
+          opened.get("requeued"), True)
 
 
 def test_discovery_history_is_a_dataset_not_a_widget():

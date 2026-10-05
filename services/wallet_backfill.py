@@ -362,6 +362,23 @@ def request(chain: str, wallet: str, *, priority: int = 5,
         return {**status(chain, addr), "requeued": False,
                 "why": "backfilled recently; it is not read again for "
                        f"{REFRESH_AFTER // 3600}h"}
+    # RE-QUEUEING IS ALSO QUEUEING, and the cap missed it.
+    #
+    # The check above only guards a NEW row, so a finished or partial
+    # wallet re-requested by a discovery run walked straight past it back
+    # into QUEUED. Measured on production with the cap live: COMPLETE
+    # fell 698 -> 498 and PARTIAL 790 -> 581 while QUEUED climbed 697 ->
+    # 840. The queue was not being fed by new wallets at all by then --
+    # it was recycling ones it had already read.
+    #
+    # A PROMOTION IS NOT A RE-QUEUE. Priority 1 and 2 pass, which is what
+    # opening a wallet does, and is the whole point of keeping room.
+    if (int(priority) >= 3 and not force
+            and state in (COMPLETE, PARTIAL, FAILED)
+            and queued_background() >= BACKGROUND_QUEUE_CAP):
+        return {**status(chain, addr), "requeued": False,
+                "why": (f"{queued_background()} background reads are "
+                        f"already waiting; this one keeps what it has")}
     engine.execute(
         "UPDATE wallet_backfills SET state=?, priority=?, reason=COALESCE(?, "
         "reason), requested_by=COALESCE(?, requested_by), requested_ts=?, "

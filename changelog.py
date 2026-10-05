@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.342",
+        "headline": "The wallet queue was re-reading wallets it had already finished",
+        "fixed": [
+            "<b>The queue was not filling up with new wallets at all — "
+            "it was recycling ones already read.</b> Finished and "
+            "part-finished reads were being asked for again and going "
+            "back to the end of the line: finished dropped from 698 to "
+            "498 and part-done from 790 to 581 while the queue climbed "
+            "from 697 to 840. The last two releases capped new arrivals, "
+            "which is why the number kept going up anyway.",
+            "<b>Asking again now counts as queueing.</b> Past the limit, "
+            "a wallet that has already been read keeps what it has "
+            "instead of going back in line — so the queue drains instead "
+            "of chasing its own tail.",
+            "<b>Opening a wallet still re-reads it.</b> That is the "
+            "difference between something in the background asking again "
+            "and you asking.",
+        ],
+    },
+    {
         "version": "2026.09.25.341",
         "headline": "The wallet queue kept growing, because the brake was on the wrong thing",
         "fixed": [

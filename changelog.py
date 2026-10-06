@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.365",
+        "headline": "The queue panel was reading the same rows six times over",
+        "fixed": [
+            "<b>Every figure about the enrichment queue asked the "
+            "database the same question separately</b> — the oldest, "
+            "what is expiring, what has no deadline — so one status "
+            "check read 1.2 million rows six times. It reads them once "
+            "now and the answers are identical.",
+            "<b>And what counts as “still waiting” is defined in one "
+            "place</b>, which is how those six figures would eventually "
+            "have started disagreeing with each other.",
+        ],
+    },
+    {
         "version": "2026.09.25.364",
         "headline": "The status check was holding up everything else",
         "fixed": [

@@ -15741,6 +15741,101 @@ def test_no_telegram_keyboard_row_truncates_on_a_phone():
     check("and calls it", "audit_render.fit_rows(" in cmds, True)
 
 
+def test_the_queue_health_figures_come_from_one_pass():
+    """Six scans of 1.2M rows, on the route the status bar polls.
+
+    Every figure in `queue_health` asks about the same rows -- the ones
+    still waiting -- and each re-derived that set with its own query:
+    the oldest, its cohort, the ones past the freshness window, the ones
+    expiring, the ones already expired and the ones with no deadline.
+    Measured at 289ms per call against 200,000 rows, which is about 1.7
+    SECONDS at production's volume, inside a /health that took 4.2s.
+
+    Conditional aggregation answers all of them from a single pass. The
+    predicate is also written once now, so the figures cannot drift
+    apart the way six copies of one WHERE clause eventually do.
+
+    THE TEST THAT MATTERS IS THE ANSWERS, not the timing: a faster
+    function that counts something slightly different is a worse
+    function. Each figure is recomputed the slow way and compared.
+    """
+    import os
+    import tempfile
+    import time as _t
+    keep = os.environ.get("DATA_DIR")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    try:
+        import importlib
+        import config as _cfg
+        importlib.reload(_cfg)
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate
+        importlib.reload(migrate)
+        migrate.migrate()
+        from data import deploy_store as D
+        importlib.reload(D)
+
+        now = int(_t.time())
+        # Deliberately mixed: three statuses, some with a deadline in the
+        # future, some already past, some with none at all.
+        e.executemany(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,source,"
+            "stage,status,resolve_by) VALUES(?,?,?,?,?,?,?,?)",
+            [("solana", "T%05d" % i + "x" * 34 + "pump", "S",
+              now - i * 60, "gt", 1,
+              ("RAW" if i % 3 else ("DONE" if i % 5 else "FAILED")),
+              (now + 1800 if i % 4 == 0 else
+               (now - 900 if i % 4 == 1 else None)))
+             for i in range(4000)])
+
+        WAIT = ("WHERE (status IN ('RAW','QUEUED','FAILED') "
+                "OR status IS NULL) ")
+        cnt = "SELECT COUNT(*) AS n FROM deployments " + WAIT
+        ref = {
+            "oldest_waiting_ts": e.scalar(
+                "SELECT MIN(detected_at) AS n FROM deployments " + WAIT),
+            "past_freshness_window": e.scalar(
+                cnt + "AND detected_at < ?", (now - 3600,)),
+            "expiring_soon": e.scalar(
+                cnt + "AND resolve_by IS NOT NULL AND resolve_by > ? "
+                "AND resolve_by <= ?",
+                (now, now + D.EXPIRING_WITHIN)) or 0,
+            "expired_before_enrichment": e.scalar(
+                cnt + "AND resolve_by IS NOT NULL AND resolve_by <= ?",
+                (now,)) or 0,
+            "no_deadline": e.scalar(cnt + "AND resolve_by IS NULL") or 0,
+        }
+        got = D.queue_health(now=now, fresh_within=3600)
+        for k, v in ref.items():
+            check(f"one pass agrees on {k}", got.get(k), v)
+
+        check("and the waiting total is still the three live statuses",
+              got["waiting"],
+              got["RAW"] + got["QUEUED"] + got["FAILED"])
+
+        # The predicate appears ONCE now. Six copies of one WHERE clause
+        # is how two of these figures eventually start disagreeing.
+        import inspect
+        src = inspect.getsource(D.queue_health)
+        check("the waiting predicate is not spelled out in here at all",
+              src.count("status IN ('RAW','QUEUED','FAILED')"), 0)
+        check("every query names the one definition instead",
+              src.count("WAITING_SQL") >= 3, True)
+        check("and the definition includes FAILED, which is claimable again",
+              "FAILED" in D.WAITING_SQL, True)
+    finally:
+        if keep is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = keep
+        import importlib
+        import config as _cfg2
+        importlib.reload(_cfg2)
+        from data import engine as e2
+        importlib.reload(e2)
+
+
 def test_health_does_not_block_the_event_loop():
     """/health was 4.2 seconds of synchronous work on the event loop.
 

@@ -284,3 +284,73 @@ STILL NOT DONE
   there and one real gap was closed; a surface-by-surface pass is a
   session of its own.
 ================================================================================
+
+
+================================================================================
+ADDENDUM 3 -- DELIVERY IS NO LONGER PARTIAL
+2026-10-06, releases .374 - .376
+================================================================================
+
+I WAS WAITING INSTEAD OF DIAGNOSING, and that was the mistake. "Nothing
+has dispatched since the fix" is a symptom. Asked properly, the system
+answered in one reading:
+
+    dispatched_24h 19, delivered_24h 0
+    "19 signal(s) were routed and none was sent"
+
+THERE WERE TWO SHUT GATES AND I HAD OPENED ONE.
+
+`.347` let the home room past observe mode. The second gate was
+`decide()`, which resolves an exact CATEGORY rule, else the FAMILY rule,
+else NOT_CONFIGURED -- neither on nor off, and it refuses. The routing
+table was EMPTY, so every signal was refused, for ever.
+
+`ensure_home_defaults` exists precisely to stop that. It had already run
+and done nothing: the marker was written at the FOOT of the function
+whether or not it had found a destination, so one early pass -- before
+the chat ids were read, or before `sync` had authorised anything --
+seeded zero, declared itself done, and locked the room out permanently.
+A guard that can mark success on an empty run is not a guard.
+
+FIXED:
+  * the marker is written only once a destination has been SEEN
+  * and it is no longer the test: a home room with NO rules at all is
+    seeded regardless, because that state can only mean the bootstrap
+    never reached it and there is nothing of anybody's to overwrite
+  * what protects a real choice is the per-family check, now pinned:
+    a family an operator switched OFF stays OFF across another pass,
+    and a room that merely redeemed an access code is still given
+    nothing
+
+VERIFIED END TO END, from the exact stuck state (marker set, table
+empty, observe mode on): seeds 14 rules, and a WHALE_BUY reaches the
+sender at the home chat id.
+
+PRODUCTION NOW:
+
+    alpha state : READY
+    routing     : configured=true, 3 home rooms, 3 routed
+    why         : "the path is open. The 19 counted here were dispatched
+                   before it opened; the next one goes out"
+
+The only thing left is a real event, which is the market and not the
+code. A wallet alert needs a tracked wallet to actually trade a watched
+token.
+
+TWO THINGS I ALSO CHANGED WHILE IN HERE:
+
+  The health message named the gate instead of listing the two it could
+  be -- and stops calling itself DEGRADED once the path is open, because
+  dispatches from BEFORE a fix were keeping the warning alive for a day
+  after it stopped being true.
+
+  ops health now carries `routing`: configured, how many home rooms,
+  how many routed, and the sentence when none are. That number was
+  missing while every other one looked healthy, which is the whole
+  reason this took three attempts to find.
+
+AND ONE I REVERTED: a one-time "delivery works" message through the real
+path. The home defaults switch SYSTEM off deliberately -- system chatter
+is noise -- and proving a point by overriding somebody's own default is
+how a fix gets reverted.
+================================================================================

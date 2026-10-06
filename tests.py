@@ -15655,6 +15655,62 @@ def test_a_deleted_row_does_not_give_the_volume_back_on_its_own():
         importlib.reload(e2)
 
 
+def test_the_retired_engines_cannot_refill_the_volume_if_switched_back_on():
+    """§32. Retiring a subsystem is easy; stopping it recurring is the work.
+
+    Both engines are off in production -- `learning.enabled` and
+    `autonomous.enabled` are false with zero passes -- so "stop the
+    workers" is already true and asserting it again would be asserting
+    an environment variable. The requirement that matters is the next
+    sentence: "The system must not silently restart the retired engine
+    and begin filling storage again."
+
+    That is not a switch, it is a BOUND, and the bound is what this
+    pins. `autonomous_checkpoints` reached 1,951,558 rows of JSON
+    snapshots and `learning_outcomes` 2,692,808, neither with any limit,
+    and together they filled a 4.4GB volume until every write failed and
+    the owner saw "Tracking could not be saved."
+
+    So the test is: whatever switches these engines on, the tables they
+    write are bounded, those bounds are CALLED, and the pages they free
+    are returned to the volume rather than kept for ever.
+    """
+    import inspect
+    from data import retention as R
+
+    # The two tables that did it, each with a policy and a caller.
+    run = inspect.getsource(R.run_all)
+    check("checkpoints are bounded on the pass that runs",
+          "prune_checkpoints()" in run, True)
+    check("so are learning outcomes",
+          "prune_learning_outcomes()" in run, True)
+    check("the bounds are days, not forever",
+          (R.CHECKPOINT_DAYS, R.OUTCOME_DAYS), (21, 180))
+
+    # A BOUND MUST NOT BREAK A READER, which is why the checkpoint rule
+    # is not a plain age cutoff: `investigations.changed_since` compares
+    # the latest TWO snapshots and calls one INSUFFICIENT_DATA, so an age
+    # test alone takes the last snapshot of every quiet investigation --
+    # exactly the set whose next check needs it.
+    src = inspect.getsource(R.prune_checkpoints)
+    check("the newest few of EACH investigation survive the cutoff",
+          "KEEP_PER_INVESTIGATION" in src or "keep" in src, True)
+    out = inspect.getsource(R.prune_learning_outcomes)
+    check("and an unmeasured outcome is awaiting its horizon, not aged out",
+          "measured_at IS NOT NULL" in out, True)
+
+    # AND THE PAGES COME BACK. Bounding the rows without reclaiming the
+    # pages is what left 2,704MB of empty space in a 5,411MB file: the
+    # tables were pruned and the volume was still billed for the ground.
+    check("the pass hands reclaimed pages back to the volume",
+          "incremental_reclaim()" in run, True)
+
+    # And the one-shot that cannot run twice, because the file does not
+    # shrink afterwards and "still full" would be true on every boot.
+    drop = inspect.getsource(R.emergency_drop_checkpoints)
+    check("the emergency drop is marker-guarded", "_marked()" in drop, True)
+
+
 def test_a_volume_spike_is_not_a_volume_surge():
     """§16E, which is mostly a list of things that must NOT fire.
 

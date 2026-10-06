@@ -1947,6 +1947,45 @@ def candidates_export(fmt: str = Query("xlsx"), tab: str | None = None,
         "Content-Disposition": f'attachment; filename="{filename}"'})
 
 
+@router.post("/intel/compare/export")
+async def compare_export(request: Request, fmt: str = Query("xlsx"),
+                         authorization: str | None = Header(default=None)):
+    """§25. The comparison the page is showing, as a file.
+
+    POST and not GET for the same reason `/intel/compare` is: the input is
+    a list of wallet addresses, and a GET would put them in an access log.
+    """
+    _auth(authorization)
+    body_in = await request.json()
+    out = wallet_export.render("compare", fmt, wallet_export.gather_compare(
+        body_in.get("wallets") or [], body_in.get("windows")))
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/intel/behaviour/export")
+def behaviour_export(fmt: str = Query("xlsx"),
+                     limit: int = Query(5000, le=5000),
+                     authorization: str | None = Header(default=None)):
+    """§25. Every ranked list the Behaviour page shows, in one sheet.
+
+    `limit` defaults to the ceiling rather than the page's 15: the page
+    shows what fits on a screen and an export that stopped there would be
+    a screenshot with a .xlsx extension.
+    """
+    _auth(authorization)
+    out = wallet_export.render("behaviour", fmt,
+                               wallet_export.gather_behaviour(limit=limit))
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 @router.get("/intel/export")
 def intel_export(fmt: str = Query("txt"), chain: str | None = None,
                  status: str | None = None, source: str | None = None,

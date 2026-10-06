@@ -123,10 +123,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
  * downloads folder is the one `wallet_export.render` chose. Guessing it here
  * would be a second naming scheme that drifts from the first.
  */
-export async function download(path: string): Promise<void> {
+export async function download(path: string, body?: unknown): Promise<void> {
   const token = getToken();
+  // A BODY MAKES IT A POST. The comparison export takes a list of wallet
+  // addresses, and `/intel/compare` is already a POST for the reason that
+  // a GET would put those addresses in an access log. The download had to
+  // be able to do the same or the export would have been the one route
+  // leaking what the page deliberately does not.
   const res = await fetch(`/admin/api${path}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    method: body === undefined ? "GET" : "POST",
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   if (res.status === 401 && token) unauthorised();
   if (!res.ok) {

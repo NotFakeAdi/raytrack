@@ -1209,6 +1209,170 @@ def token_xlsx(bundle: dict) -> bytes:
     return _xlsx(bundle.get("rows") or [], TOKEN_COLUMNS, "Token wallets")
 
 
+# ------------------------------------------------- compare and behaviour --
+#
+# The last two wallet surfaces with no download. §25 names eight and six had
+# one; these are the other two, and neither was a missing button -- there was
+# no dataset behind them to download.
+
+#: Compare carries a `windows` MAP per wallet (30d/90d/1y/all), and a
+#: spreadsheet has one row per thing. Flattened to `win_30d_realised` and
+#: friends, because a cell holding a dict is a cell nobody can sort.
+COMPARE_COLUMNS = [
+    ("chain", "chain"), ("address", "wallet"), ("status", "status"),
+    ("worth_usd", "worth usd"), ("worth_kind", "worth basis"),
+    ("discovery_value", "discovery value"),
+    ("trust_score", "trust"), ("trust_band", "trust band"),
+    ("wallet_quality", "wallet quality"), ("bot_score", "bot score"),
+    ("early_entry", "early entry"), ("consistency", "consistency"),
+    ("median_capture", "median capture"), ("exits_measured", "exits measured"),
+    ("observations", "observations"), ("unique_tokens", "unique tokens"),
+    ("data_quality", "data quality"),
+    ("trust_why", "trust why"), ("trust_cautions", "cautions"),
+]
+
+
+def _compare_rows(bundle: dict) -> list:
+    """One flat row per wallet, with every window spread into columns."""
+    out = []
+    keys: list = []
+    for r in bundle.get("rows") or []:
+        trust = r.get("trust") or {}
+        exits = r.get("exits") or {}
+        row = {
+            "chain": r.get("chain"), "address": r.get("address"),
+            "status": r.get("status"), "worth_usd": r.get("worth_usd"),
+            "worth_kind": r.get("worth_kind"),
+            "discovery_value": r.get("discovery_value"),
+            "trust_score": trust.get("score"), "trust_band": trust.get("band"),
+            "wallet_quality": r.get("wallet_quality"),
+            "bot_score": r.get("bot_score"),
+            "early_entry": r.get("early_entry"),
+            "consistency": r.get("consistency"),
+            "median_capture": exits.get("median_capture"),
+            "exits_measured": exits.get("measured"),
+            "observations": r.get("observations"),
+            "unique_tokens": r.get("unique_tokens"),
+            "data_quality": r.get("data_quality"),
+            # Joined rather than dropped: "why this score" is the half of a
+            # trust number that makes it usable, and a spreadsheet that
+            # carries the number without it is a league table again.
+            "trust_why": "; ".join(trust.get("why") or []) or None,
+            "trust_cautions": "; ".join(trust.get("cautions") or []) or None,
+        }
+        for win, stats in (r.get("windows") or {}).items():
+            for k, v in (stats or {}).items():
+                col = f"win_{win}_{k}"
+                row[col] = v
+                if col not in keys:
+                    keys.append(col)
+        out.append(row)
+    return out, keys
+
+
+def compare_columns(bundle: dict) -> list:
+    """Fixed columns plus whatever windows this comparison actually has.
+
+    Discovered from the data rather than hard-coded: the caller chooses
+    which windows to ask for, and a column list that named all four would
+    ship empty columns for the ones nobody requested.
+    """
+    _rows, keys = _compare_rows(bundle)
+    return COMPARE_COLUMNS + [(k, k.replace("win_", "").replace("_", " "))
+                              for k in keys]
+
+
+def compare_csv(bundle: dict) -> str:
+    rows, _ = _compare_rows(bundle)
+    return _csv(rows, compare_columns(bundle))
+
+
+def compare_xlsx(bundle: dict) -> bytes:
+    rows, _ = _compare_rows(bundle)
+    return _xlsx(rows, compare_columns(bundle), "Compare")
+
+
+#: One sheet with an `axis` column rather than one sheet per list.
+#:
+#: The Behaviour page is several ranked lists side by side -- realised PnL,
+#: trade counts, clusters, relationships, scores -- and they have different
+#: shapes. A spreadsheet per axis is five files to open; one sheet with an
+#: axis column is one file somebody can filter, which is what §25 asks the
+#: export to be for.
+BEHAVIOUR_COLUMNS = [
+    ("axis", "axis"), ("rank", "rank"), ("chain", "chain"),
+    ("wallet", "wallet"), ("value", "value"), ("unit", "unit"),
+    ("detail", "detail"),
+]
+
+#: Which key carries the headline number on each axis, and what it means.
+#: Named rather than guessed: a column called "value" holding a dollar
+#: figure on one row and a count on the next is the kind of spreadsheet
+#: that produces a wrong answer confidently.
+_BEHAVIOUR_AXES = (
+    ("realised", "realised", "usd", ("tokens", "buys", "sells")),
+    ("most_active", "trades", "trades", ("last_trade",)),
+    ("scores", "score", "score", ("kind", "computed_at")),
+    ("relationships", "score", "score", ("kind", "confidence")),
+    ("clusters", "score", "score", ("kind", "size", "confidence")),
+)
+
+
+def _behaviour_rows(bundle: dict) -> list:
+    out = []
+    for axis, value_key, unit, extras in _BEHAVIOUR_AXES:
+        rows = (bundle.get(axis) or {})
+        rows = rows.get("rows") if isinstance(rows, dict) else rows
+        for i, r in enumerate(rows or [], start=1):
+            if not isinstance(r, dict):
+                continue
+            detail = "; ".join(
+                f"{k}={r.get(k)}" for k in extras if r.get(k) is not None)
+            out.append({
+                "axis": axis, "rank": i, "chain": r.get("chain"),
+                # A relationship has two wallets and no single one; naming
+                # both is honest, and picking one would invent a subject.
+                "wallet": r.get("wallet") or (
+                    f"{r.get('wallet_a')} + {r.get('wallet_b')}"
+                    if r.get("wallet_a") else None) or r.get("id"),
+                "value": r.get(value_key), "unit": unit,
+                "detail": detail or None,
+            })
+    return out
+
+
+def behaviour_csv(bundle: dict) -> str:
+    return _csv(_behaviour_rows(bundle), BEHAVIOUR_COLUMNS)
+
+
+def behaviour_xlsx(bundle: dict) -> bytes:
+    return _xlsx(_behaviour_rows(bundle), BEHAVIOUR_COLUMNS, "Behaviour")
+
+
+@safe(dict)
+def gather_compare(wallets: list, windows=None) -> dict:
+    """The comparison, through the ONE implementation the page uses."""
+    from services import wallet_perf
+    got = wallet_perf.compare(
+        wallets or [], windows_wanted=windows or ("30d", "90d", "1y", "all"))
+    return {"rows": got.get("rows") or [], "meta": {"note": got.get("note")}}
+
+
+@safe(dict)
+def gather_behaviour(limit: int = MAX_ROWS) -> dict:
+    """Every ranked list the Behaviour page shows, in one bundle.
+
+    THE EXPORT TAKES THE WHOLE DATASET, NOT THE PAGE. The page asks for
+    15 because fifteen is what fits on a screen; §25 is explicit that a
+    download limited to the visible rows is not an export, so this asks
+    for the ceiling.
+    """
+    from services import query_service
+    got = query_service.intelligence(limit=int(limit)) or {}
+    got["meta"] = {"limit": int(limit), "ok": got.get("ok", True)}
+    return got
+
+
 def wallets_xlsx(bundle: dict) -> bytes:
     return _xlsx([_flatten(r) for r in bundle.get("rows") or []],
                  WALLET_COLUMNS, "Wallets")
@@ -1375,6 +1539,15 @@ def render(kind: str, fmt: str, bundle: dict) -> tuple[str, str, str] | None:
         stem = f"raytrack-candidates-{m.get('tab') or 'all'}-{day}"
         body = {"txt": candidates_csv, "csv": candidates_csv,
                 "json": as_json, "xlsx": candidates_xlsx}[fmt](bundle)
+    elif kind == "compare":
+        n = len(bundle.get("rows") or [])
+        stem = f"raytrack-compare-{n}-wallets-{day}"
+        body = {"txt": compare_csv, "csv": compare_csv,
+                "json": as_json, "xlsx": compare_xlsx}[fmt](bundle)
+    elif kind == "behaviour":
+        stem = f"raytrack-behaviour-{day}"
+        body = {"txt": behaviour_csv, "csv": behaviour_csv,
+                "json": as_json, "xlsx": behaviour_xlsx}[fmt](bundle)
     else:
         stem = f"raytrack-wallets-{m.get('status') or 'all'}-{day}"
         body = {"txt": wallets_txt, "csv": wallets_csv,

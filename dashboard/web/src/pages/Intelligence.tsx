@@ -13,6 +13,8 @@
 // misinterpret.
 
 import { REFRESH, useLive } from "../lib/refresh";
+import { download } from "../lib/api";
+import { ExportMenu } from "../components/WalletActions";
 import {
   Body, Chain, Freshly, Panel, Table, WalletLink, ago, num, usd,
 } from "../lib/ui";
@@ -87,6 +89,10 @@ export default function Intelligence() {
         <h1>Behaviour</h1>
         <span className="sub">who the bot knows, and how well</span>
         <span className="spacer" />
+        {/* §25. The page asks for 15 because fifteen fits on a screen;
+            the export asks for the ceiling, because a download limited
+            to the visible rows is a screenshot with a .xlsx extension. */}
+        <ExportMenu run={(fmt) => download(`/intel/behaviour/export?fmt=${fmt}`)} />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
 

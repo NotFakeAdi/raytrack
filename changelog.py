@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.353",
+        "headline": "Compare and Behaviour can be downloaded now",
+        "fixed": [
+            "<b>The last two wallet screens with no download have one.</b> "
+            "Compare and Behaviour join the other six — xlsx, csv, json "
+            "or txt.",
+            "<b>Comparing wallets exports every window side by side</b>, "
+            "one row per wallet, with the reasoning behind each trust "
+            "score carried alongside the number rather than left on the "
+            "screen.",
+            "<b>Behaviour exports every ranking in one sheet</b> you can "
+            "filter, and takes the whole dataset rather than the fifteen "
+            "rows that fit on the page.",
+        ],
+    },
+    {
         "version": "2026.09.25.352",
         "headline": "The radar was dropping the one fact it was about to check",
         "fixed": [

@@ -12,7 +12,8 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ScoreChip } from "../components/DataTable";
-import { ApiError, api } from "../lib/api";
+import { ApiError, api, download } from "../lib/api";
+import { ExportMenu } from "../components/WalletActions";
 import { COMPARE_ROWS } from "../lib/compare-rows";
 import { WINDOWS } from "../lib/intel";
 import { Badge, Chain, Loading, Panel, WalletLink } from "../lib/ui";
@@ -108,7 +109,27 @@ export default function Compare() {
       {rows.length < 2 ? (
         <p className="empty">{note}</p>
       ) : (
-        <Panel title={`${rows.length} wallets`} note={note}>
+        <Panel
+          title={`${rows.length} wallets`}
+          note={note}
+          /* §25: the comparison on screen, as a file. POSTed with the
+             same wallet list the panel was built from, so the download
+             is the thing being looked at rather than a fresh query that
+             might answer differently. */
+          actions={
+            <ExportMenu
+              run={(fmt) =>
+                download(`/intel/compare/export?fmt=${fmt}`, {
+                  wallets: picked.map((k) => {
+                    const [chain, ...rest] = k.split(":");
+                    return { chain, address: rest.join(":") };
+                  }),
+                  windows: WINDOWS,
+                })
+              }
+            />
+          }
+        >
           <div className="table-wrap">
             <table className="compare">
               <thead>

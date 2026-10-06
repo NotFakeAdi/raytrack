@@ -15655,6 +15655,215 @@ def test_a_deleted_row_does_not_give_the_volume_back_on_its_own():
         importlib.reload(e2)
 
 
+def test_the_radar_and_the_telegram_watchlist_are_one_list():
+    """§19. Two watch records, one answer, and the sync goes both ways.
+
+    This product has two of them as a fact of its history: `audit/watch.py`'s
+    registry (`watches.json`, what `/watch` and the webhook use) and
+    `token_watches` (the wallet-first engine's, written when the radar
+    escalates or a tracked wallet buys). Reported once as "why is this
+    watching 0" about a page showing nothing while three watches were
+    open -- each surface counted a different half and both called it
+    "watching".
+
+    So the merge lives in exactly ONE place, `watch_service.everything`,
+    and the radar reads it rather than reconciling again. The thing that
+    makes this §19 rather than a nice refactor is that the sync is
+    symmetric: `/watch` writes BOTH records, the radar's escalation goes
+    through the same `watch_service.start` a person's `/watch` does, and
+    `/unwatch` closes both.
+
+    ...with one deliberate asymmetry, which is the interesting part. A
+    person unwatching THEIR copy must not switch off a watch the engine
+    opened because a tracked wallet bought the token. `stop()` closes the
+    engine's row only when it is a MANUAL_WATCH. An asymmetric sync is
+    worse than none because it looks correct until somebody unwatches
+    something -- so the rule is written down and tested rather than
+    remembered.
+    """
+    import os
+    import tempfile
+    keep = os.environ.get("DATA_DIR")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    try:
+        import importlib
+        import config as _cfg
+        importlib.reload(_cfg)
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate
+        importlib.reload(migrate)
+        migrate.migrate()
+        from data import universe as U
+        importlib.reload(U)
+        from services import radar as R
+        importlib.reload(R)
+
+        # A watch the ENGINE opened, which the registry knows nothing of.
+        # `RADAR_DISCOVERY`, not a word of my own: `open_watch` refuses a
+        # reason outside `WATCH_REASONS` and returns None, so a made-up
+        # one seeds nothing and the test passes against an empty table.
+        check("the reason is one the store accepts",
+              "RADAR_DISCOVERY" in U.WATCH_REASONS, True)
+        U.open_watch("solana", "EngTok" + "e" * 38,
+                     reason=U.RADAR_DISCOVERY, symbol="ENG")
+        got = R.watching()
+        rows = {r.get("symbol") or r.get("token"): r for r in got["rows"]}
+        check("a radar escalation is visible on the watch list",
+              got["total"] >= 1, True)
+        check("and it is labelled in the radar's own words",
+              [r.get("source") for r in got["rows"]], ["radar"])
+        check("counted as the engine's rather than the registry's",
+              (got["radar"], got["watchlist"]), (1, 0))
+
+        # The merge is ONE function, and the radar is not allowed a second.
+        import inspect
+        src = inspect.getsource(R.watching)
+        check("the radar does not reconcile the two records itself",
+              "watch_service.everything" in src, True)
+
+        from services import watch_service as WS
+        start = inspect.getsource(WS.start)
+        stop = inspect.getsource(WS.stop)
+        check("starting a watch writes the registry",
+              "watch.add" in start, True)
+        check("and the engine's record too",
+              "watch_opened" in start, True)
+        check("stopping closes the registry",
+              "watch.remove" in stop, True)
+        check("and archives the engine's row",
+              "archive_watch" in stop, True)
+        check("but ONLY when the watch was a person's own",
+              "MANUAL_WATCH" in stop, True)
+
+        # The radar's escalation uses the SAME door a person's /watch uses,
+        # which is what stops the two lists drifting in the first place.
+        bridge = inspect.getsource(R.open_escalated_watches)
+        check("the radar opens watches through watch_service, not its own path",
+              "watch_service.start" in bridge, True)
+        check("into the configured rooms rather than a typed chat id",
+              "CHAT_IDS" in bridge, True)
+    finally:
+        if keep is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = keep
+        import importlib
+        import config as _cfg2
+        importlib.reload(_cfg2)
+        from data import engine as e2
+        importlib.reload(e2)
+
+
+def test_every_wallet_surface_can_be_downloaded_as_a_real_dataset():
+    """§25 names eight categories. Six had a download; two did not.
+
+    Compare and Behaviour were the gaps, and neither was a missing
+    button -- there was no dataset behind either to download. §40 is
+    explicit that an Export button existing is not an export existing,
+    so this asserts the file, its columns and its contents.
+
+    Two things the renderers have to get right, both of which are the
+    difference between a spreadsheet and a screenshot:
+
+    * Compare carries a WINDOWS MAP per wallet (30d/90d/1y/all). A cell
+      holding a dict is a cell nobody can sort, so the windows are
+      spread into columns -- and the columns are discovered from the
+      data, because the caller chooses which windows to ask for and a
+      fixed list would ship empty columns for the rest.
+
+    * Behaviour is five ranked lists of different shapes. One sheet with
+      an `axis` column beats five files, and `unit` travels with the
+      value because a column holding dollars on one row and a count on
+      the next is how a spreadsheet produces a confident wrong answer.
+    """
+    from services import wallet_export as W
+
+    check("xlsx is offered at all", "xlsx" in W.FORMATS, True)
+
+    # ---- compare -------------------------------------------------------
+    bundle = {"rows": [
+        {"chain": "solana", "address": "Wal1", "status": "TRACKING",
+         "worth_usd": 12000.0, "discovery_value": 900.0,
+         "trust": {"score": 71, "band": "good", "why": ["deep history"],
+                   "cautions": ["thin sample"]},
+         "exits": {"median_capture": 0.62, "measured": 9},
+         "windows": {"30d": {"realised": 1200.0, "roi": 0.3},
+                     "all": {"realised": 5400.0, "roi": 1.1}}},
+        {"chain": "solana", "address": "Wal2", "status": None,
+         "worth_usd": None, "trust": {"score": None, "band": "unknown",
+                                      "why": [], "cautions": []},
+         "exits": {}, "windows": {"30d": {"realised": -40.0, "roi": -0.1}}},
+    ], "meta": {}}
+    cols = [k for k, _ in W.compare_columns(bundle)]
+    check("the windows become columns rather than a dict in a cell",
+          [c for c in cols if c.startswith("win_")],
+          ["win_30d_realised", "win_30d_roi", "win_all_realised",
+           "win_all_roi"])
+    check("and a window nobody asked for is not invented",
+          "win_90d_roi" in cols, False)
+    head = W.compare_csv(bundle).splitlines()[0]
+    check("the csv header names the wallet column", "wallet" in head, True)
+    check("the trust reasoning travels with the score",
+          "trust why" in head, True)
+    xl = W.compare_xlsx(bundle)
+    check("the xlsx is a real workbook", xl[:2], b"PK")
+
+    got = W.render("compare", "xlsx", bundle)
+    check("render knows the kind", got is not None, True)
+    check("and names the file after what it holds",
+          "compare-2-wallets" in got[2], True)
+    check("with the spreadsheet media type",
+          "spreadsheetml" in got[1], True)
+
+    # ---- behaviour -----------------------------------------------------
+    beh = {
+        "realised": {"rows": [{"chain": "solana", "wallet": "W1",
+                               "realised": 900.0, "tokens": 4,
+                               "buys": 6, "sells": 3}]},
+        "relationships": {"rows": [{"chain": "solana", "wallet_a": "A",
+                                    "wallet_b": "B", "score": 0.8,
+                                    "kind": "funding",
+                                    "confidence": "likely"}]},
+    }
+    rows = W._behaviour_rows(beh)
+    by = {r["axis"]: r for r in rows}
+    check("each ranked list becomes rows on one sheet",
+          sorted(by), ["realised", "relationships"])
+    check("the headline number carries its unit",
+          (by["realised"]["value"], by["realised"]["unit"]), (900.0, "usd"))
+    check("and the supporting figures are not thrown away",
+          "tokens=4" in (by["realised"]["detail"] or ""), True)
+    check("a relationship names BOTH wallets rather than inventing a subject",
+          by["relationships"]["wallet"], "A + B")
+    check("the behaviour workbook is real", W.behaviour_xlsx(beh)[:2], b"PK")
+
+    # ---- the routes, and the limit ------------------------------------
+    api = open("dashboard/api.py", encoding="utf-8").read()
+    check("compare has an export route",
+          '@router.post("/intel/compare/export")' in api, True)
+    check("and it is a POST, so addresses stay out of the access log",
+          'async def compare_export' in api, True)
+    check("behaviour has one too",
+          '@router.get("/intel/behaviour/export")' in api, True)
+
+    import inspect
+    src = inspect.getsource(W.gather_behaviour)
+    check("the export asks for the ceiling, not the page's fifteen",
+          "MAX_ROWS" in inspect.signature(W.gather_behaviour).__str__()
+          or "MAX_ROWS" in src, True)
+
+    page = open("dashboard/web/src/pages/Compare.tsx",
+                encoding="utf-8").read()
+    check("the compare page shows the control", "ExportMenu" in page, True)
+    beh_page = open("dashboard/web/src/pages/Intelligence.tsx",
+                    encoding="utf-8").read()
+    check("so does Behaviour", "ExportMenu" in beh_page, True)
+    apits = open("dashboard/web/src/lib/api.ts", encoding="utf-8").read()
+    check("and download() can POST, which the compare export needs",
+          "method: body === undefined" in apits, True)
+
+
 def test_the_radar_universe_is_pumpfun_origin_and_raydium_presence_only():
     """§6. The radar is not a Solana screener, and unknown is not a pass.
 

@@ -3280,7 +3280,8 @@ def _timed(into: dict, name: str, fn):
 
 def _health_doc():
     """Liveness plus a config audit -- booleans only, never values."""
-    a, b = store.counts()
+    _t: dict = {}
+    a, b = _timed(_t, "store.counts", store.counts)
     cfg = {
         "helius_key":      bool(config.HELIUS_KEY),
         "telegram_token":  bool(config.TELEGRAM_TOKEN),
@@ -3308,7 +3309,6 @@ def _health_doc():
     # State that silences the bot everywhere at once. Neither of these was
     # visible from outside, which is how "commands stopped working in every
     # chat but the home one" became a guess rather than a lookup.
-    _t: dict = {}
     state = {
         "release":     changelog.RELEASES[0]["version"] if changelog.RELEASES else None,
         "lockdown":    access.lockdown_on(),
@@ -3367,7 +3367,7 @@ def _health_doc():
     # a growing `failed` is the signal that something is wrong with sending
     # rather than with the market.
     try:
-        fu = db.followup_health()
+        fu = _timed(_t, "followups", db.followup_health)
         state["followups"] = fu
         if fu.get("failed"):
             missing.append(f"{fu['failed']} follow-up(s) gave up after "
@@ -3388,7 +3388,7 @@ def _health_doc():
     # exactly the same silence as no dormant wallet buying at all. Reported
     # live before it was visible, which is the definition of a blind spot.
     try:
-        lk = watch.lookup_health()
+        lk = _timed(_t, "lookups", watch.lookup_health)
         state["lookups"] = lk
         if lk.get("skipped_total"):
             missing.append(
@@ -3404,7 +3404,7 @@ def _health_doc():
     # B7/B18: the market provider's own state, so a 429 flood is visible as a
     # cooldown rather than only as a wall of identical Activity lines.
     try:
-        state["market_cooldown"] = audit_market.dex_health()
+        state["market_cooldown"] = _timed(_t, "market_cooldown", audit_market.dex_health)
         if state["market_cooldown"]["cooling_for"] > 0:
             missing.append(
                 f"DexScreener cooling down for "
@@ -3419,7 +3419,7 @@ def _health_doc():
     # would fail. `calls_skipped` is what the cooldown saved.
     try:
         from intel import deployer as _deployer
-        state["rpc_cooldown"] = _deployer.rpc_health()
+        state["rpc_cooldown"] = _timed(_t, "rpc_cooldown", _deployer.rpc_health)
         if state["rpc_cooldown"].get("cooling"):
             for host, left in state["rpc_cooldown"]["cooling"].items():
                 missing.append(f"{host} cooling down for {left:.0f}s "

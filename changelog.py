@@ -16,7 +16,7 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.25.366",
+        "version": "2026.09.25.367",
         "headline": "The status check now says which part of it is slow",
         "fixed": [
             "<b>/health takes four seconds against half a second for "

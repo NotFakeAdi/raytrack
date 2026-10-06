@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.354",
+        "headline": "Volume alerts that can tell a surge from a spike",
+        "fixed": [
+            "<b>Watched coins now alert when volume is genuinely "
+            "climbing</b> — and only then. One big buy does not count, "
+            "and neither does a jump that falls back on the next "
+            "reading: it has to hold.",
+            "<b>Volume rising while the same people trade is ignored.</b> "
+            "If the number of distinct buyers does not grow with it, that "
+            "is the same money going round, not a coin being discovered.",
+            "<b>And a big multiple on a tiny number is not a signal.</b> "
+            "5x on $400 is noise with a flattering percentage.",
+            "<b>The alert shows its working</b> — what the volume was "
+            "before, how many readings held, and whether the buyer count "
+            "broadened. When buyer numbers are not available it says so "
+            "rather than letting silence read as a pass.",
+        ],
+    },
+    {
         "version": "2026.09.25.353",
         "headline": "Compare and Behaviour can be downloaded now",
         "fixed": [

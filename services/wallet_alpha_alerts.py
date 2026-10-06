@@ -128,6 +128,49 @@ async def milestone(watch: dict, reached: str) -> dict:
         text="\n".join(lines), meta={"milestone": reached})
 
 
+async def volume_surge(watch: dict, verdict: dict) -> dict:
+    """§16E. Volume that held, with the evidence that it held.
+
+    THE CARD IS THE REFUSALS. `intel/volume_regime` spends most of itself
+    deciding this is not a spike, not wash and not one large buy, and a
+    card that printed "volume up 7x" would throw all of that away and
+    read exactly like the alert this one exists not to be. So it prints
+    what the baseline was, how many readings held, and whether the buyer
+    count broadened -- which is the sentence that separates more people
+    arriving from the same people trading more.
+
+    §18: every alert explains why it fired.
+    """
+    name = _name(watch)
+    lines = [f"<b>[VOLUME SURGE]</b> — {name}", ""]
+    base, now_ = verdict.get("baseline_usd"), verdict.get("recent_usd")
+    if base is not None and now_ is not None:
+        lines.append(f"24h volume {_usd(base)} → {_usd(now_)} "
+                     f"({verdict.get('ratio')}x)")
+    held = verdict.get("sustained")
+    if held:
+        lines.append(f"Held across {held} consecutive readings — "
+                     f"not a single spike")
+    if verdict.get("buyers_ratio"):
+        lines.append(f"Unique buyers {verdict['buyers_ratio']}x — "
+                     f"more people, not more trades")
+    elif verdict.get("why_buyers"):
+        # Stated, never implied. A surge we could not test for broadening
+        # is a weaker claim than one we could, and the card says which.
+        lines.append("Buyer counts unavailable, so the broadening test "
+                     "could not run")
+    if watch.get("latest_mc"):
+        lines.append(f"Market cap {_usd(watch.get('latest_mc'))}")
+    return await DEL.dispatch(
+        c.VOLUME_SURGE, chain=watch.get("chain"), subject=watch.get("token"),
+        # The RATIO BAND is in the key, not the ratio: keying on the exact
+        # number would make 7.0x and 7.1x two conversations and send the
+        # same surge twice an hour as it drifted.
+        event=f"volsurge:{watch.get('token')}:{int(verdict.get('ratio') or 0)}",
+        text="\n".join(lines), meta={"ratio": verdict.get("ratio"),
+                                     "sustained": held})
+
+
 async def candidate(row: dict) -> dict:
     """Section 78: a wallet the system found, with why.
 

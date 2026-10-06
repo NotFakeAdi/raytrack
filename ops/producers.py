@@ -528,6 +528,11 @@ WIRED: dict = {
     c.NEW_WALLET_CANDIDATE: (
         "wallet_alpha_alerts.candidate",
         "a proposed wallet with the evidence that proposed it"),
+    c.VOLUME_SURGE: (
+        "wallet_alpha_alerts.volume_surge",
+        "volume that HELD across consecutive readings, with the baseline "
+        "it rose from and whether the buyer count broadened -- never a "
+        "single spike, which is what `intel/volume_regime` refuses"),
     c.WALLET_PROMOTED: (
         "wallet_alpha_alerts.lifecycle",
         "promotion, with the sample and winners behind it"),

@@ -890,6 +890,17 @@ async def wallet_alpha_worker() -> None:
             rw = await _radar.open_escalated_watches(client)
             if rw.get("opened") or rw.get("failed"):
                 print("[wallet-alpha] radar watches", rw)
+            # §16E. Volume that HELD, over the watches that sweep just
+            # opened. Reads rows this bot already wrote -- one indexed
+            # query per watched token, no provider call -- so it sits on
+            # this pass rather than earning a clock of its own.
+            try:
+                vp = await _radar.volume_pass()
+                if vp.get("surging") or vp.get("sent"):
+                    print("[wallet-alpha] volume", vp)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] volume pass failed",
+                      type(e).__name__, str(e)[:90])
             # WHO PAID DEXSCREENER. Three list endpoints, no key, no
             # per-token lookup -- the whole feed in one go, which is the
             # only reason it can sit beside a radar whose first stage

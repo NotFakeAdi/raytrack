@@ -15655,6 +15655,106 @@ def test_a_deleted_row_does_not_give_the_volume_back_on_its_own():
         importlib.reload(e2)
 
 
+def test_a_volume_spike_is_not_a_volume_surge():
+    """§16E, which is mostly a list of things that must NOT fire.
+
+    "Do NOT alert on: one-off spikes, obvious wash-like behavior,
+    transient noise, a single large transaction. Confirm that volume
+    acceleration is genuinely sustained." Detecting that volume went up
+    is one line; the module is the refusals, so this test is too.
+
+    Each case below is a different lie a ratio tells on its own.
+    """
+    from intel import volume_regime as V
+
+    def rows(vols, buyers=None):
+        return [{"volume24h": v,
+                 **({"buyers_24h": buyers[i]} if buyers else {})}
+                for i, v in enumerate(vols)]
+
+    # The one that SHOULD fire: up, and it stayed up, with more people.
+    good = V.assess(rows([10000, 11000, 9000, 60000, 70000, 65000],
+                         [40, 45, 38, 120, 140, 130]))
+    check("sustained acceleration is a surge", good["state"], V.SURGING)
+    check("and it says what it rose from",
+          (good["baseline_usd"], good["ratio"]), (10000.0, 7.0))
+    check("and how many readings held it", good["sustained"], 3)
+    # 3.41, not 3.5: the baseline is the MEAN of the earlier readings
+    # (40, 45, 38 -> 41), not the first of them.
+    check("and that the buyers broadened", good["buyers_ratio"], 3.41)
+
+    # A SINGLE LARGE TRANSACTION looks exactly like this from here.
+    spike = V.assess(rows([10000, 11000, 9000, 10000, 12000, 90000],
+                          [40, 45, 38, 41, 43, 60]))
+    check("one reading above the bar is a spike, not a surge",
+          spike["state"], V.STEADY)
+    check("and it says so in those words", "one is a spike" in spike["why"],
+          True)
+
+    # WASH: the same dollars moving more often. The buyer count is the
+    # only thing that separates this from the good case above -- volume,
+    # ratio and persistence are identical.
+    wash = V.assess(rows([10000, 11000, 9000, 60000, 70000, 65000],
+                         [40, 45, 38, 42, 44, 41]))
+    check("volume up with the same buyers is refused", wash["state"],
+          V.STEADY)
+    check("and named as what it is",
+          "not more people arriving" in wash["why"], True)
+
+    # A RATIO ALONE RANKS DUST. 5x on $400 is noise with a good number.
+    dust = V.assess(rows([200, 180, 220, 900, 1100, 1000],
+                         [4, 3, 5, 9, 11, 10]))
+    check("a great ratio on a tiny number is not a surge",
+          dust["state"], V.STEADY)
+
+    # UNKNOWN IS NOT QUIET. Two different ways of having nothing to say.
+    thin = V.assess(rows([10000, 60000]))
+    check("thin history is UNKNOWN, never STEADY", thin["state"], V.UNKNOWN)
+    check("and says how many readings it had", thin["readings"], 2)
+    zero = V.assess(rows([0, 0, 0, 50000, 60000, 55000]))
+    check("a zero baseline makes every ratio infinite, so it refuses",
+          zero["state"], V.UNKNOWN)
+
+    # No buyer counts: the surge may still stand, and the card has to say
+    # the broadening test did not run rather than implying it passed.
+    blind = V.assess(rows([10000, 11000, 9000, 60000, 70000, 65000]))
+    check("a surge with no buyer counts still fires", blind["state"],
+          V.SURGING)
+    check("but records that the broadening test could not run",
+          "could not run" in (blind.get("why_buyers") or ""), True)
+
+    # AND IT IS ACTUALLY CALLED. `usage.prune` existed, was tested and
+    # was never called; the alert pipeline dispatched and never
+    # delivered. A detector nothing invokes is this repo's own trap.
+    import inspect
+    from services import radar as R
+    src = inspect.getsource(R.volume_pass)
+    check("the pass reads the snapshots oldest first",
+          "reversed(hist)" in src, True)
+    check("because assess compares the end against the start",
+          "ORDER BY ts DESC" in src, True)
+    check("and it alerts rather than only counting",
+          "A.volume_surge" in src, True)
+    app = open("app.py", encoding="utf-8").read()
+    check("and the worker runs it",
+          "_radar.volume_pass()" in app, True)
+
+    from ops import contract as c, producers as P
+    check("the category is routeable", c.VOLUME_SURGE in P.WIRED, True)
+    from ops import routing as RT
+    check("with a family", RT.family_of(c.VOLUME_SURGE), "TOKEN_MARKET")
+    check("and P2, because a surge is not an interruption",
+          RT.priority_of(c.VOLUME_SURGE, None), c.P2)
+
+    alert = inspect.getsource(
+        __import__("services.wallet_alpha_alerts", fromlist=["x"])
+        .volume_surge)
+    check("the card prints the baseline, not just the multiple",
+          "baseline_usd" in alert, True)
+    check("and keys on the ratio BAND so a drifting number is one alert",
+          "int(verdict.get('ratio')" in alert, True)
+
+
 def test_the_radar_and_the_telegram_watchlist_are_one_list():
     """§19. Two watch records, one answer, and the sync goes both ways.
 

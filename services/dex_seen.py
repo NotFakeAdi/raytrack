@@ -296,7 +296,11 @@ def universe(limit: int = 1000, chain: str | None = None,
     if since:
         where.append("COALESCE(pool_created_at, first_seen_at) >= ?")
         args.append(int(since))
+    # READ TODAY FIRST. Ordered by volume alone, a pool whose $2M day was
+    # three weeks ago outranked one trading now, and the 600-row page
+    # filled with numbers nobody had looked at since.
     return engine.query(
         f"SELECT * FROM dex_pools WHERE {' AND '.join(where)} "
-        f"ORDER BY COALESCE(vol24h_usd, 0) DESC LIMIT ?",
-        (*args, int(limit))) or []
+        f"ORDER BY CASE WHEN COALESCE(market_at, 0) >= ? THEN 0 ELSE 1 END, "
+        f"COALESCE(vol24h_usd, 0) DESC LIMIT ?",
+        (*args, int(time.time()) - 86400, int(limit))) or []

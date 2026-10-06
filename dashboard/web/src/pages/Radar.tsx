@@ -76,6 +76,8 @@ interface Scan {
   // Those keys as words. The page was printing column names.
   labels: Record<string, string>;
   skipped_unanswerable: boolean;
+  // Conditions the source gate makes impossible, as sentences.
+  conflicts?: string[];
   bands: { label: string; n: number; passed: number;
             lo: number | null; hi: number | null }[];
   floor_mc: number;
@@ -517,6 +519,15 @@ export default function Radar() {
           conditions went on rejecting almost everything. Two survivors
           is not a working filter, it is the same problem with a
           rounding error. */}
+      {/* A CONDITION THE GATE MAKES IMPOSSIBLE, named before the reason
+          counts. A Meteora Launchpad under the Pump.fun-only gate showed
+          as "wrong dex" on every coin, which reads as a quiet market
+          rather than a filter asking for what is never let in. */}
+      {(d?.conflicts ?? []).map((c) => (
+        <div className="gap-note warn" key={c}>
+          <b>Nothing can match.</b> <span>{c}</span>
+        </div>
+      ))}
       {(d?.considered ?? 0) > 0
         && ((d?.qualified ?? 0) === 0
             || (d?.unanswerable?.length ?? 0) > 0) && (

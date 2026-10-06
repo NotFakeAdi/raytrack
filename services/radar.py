@@ -282,8 +282,11 @@ UNIVERSAL_NAME = "__everything__"
 
 
 #: Columns on a preset row that are bookkeeping, not conditions.
+#: The sweep's keyset cursor is one: /health showed `cursor_ts` and
+#: `cursor_id` listed among the live filter's conditions, and /dexradar
+#: counted them into "N conditions".
 _NOT_A_BOUND = ("id", "name", "enabled", "created_at", "updated_at",
-                "last_run_ts", "last_run_seen")
+                "last_run_ts", "last_run_seen", "cursor_ts", "cursor_id")
 
 
 def filter_bounds(row: dict | None) -> dict:
@@ -1428,12 +1431,7 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
     # The CURRENT trading venue, attached before the gate runs, because
     # the gate's Raydium half is a question about where a token trades
     # today and the deployment row only knows where it was born.
-    pools = _pools_now(rows)
-    for _r in rows:
-        _got = (pools.get(((_r.get("chain") or ""), (_r.get("token") or "")))
-                or {}).get("venue")
-        if _got:
-            _r["pool_venue"] = _got
+    # Attached once, over the ASSEMBLED universe, by `_apply_pools` below.
     # NOT GATED HERE. The gate runs ONCE, over the fully assembled
     # universe at the foot of this function, because `deployments` is
     # only one of four sources feeding it -- the top/trending pools, the
@@ -1461,11 +1459,6 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
     for r in rows:
         born = r.get("deployed_at") or r.get("detected_at")
         key = ((r.get("chain") or ""), (r.get("token") or ""))
-        # WHAT THE POOL HOLDS TODAY beats what the launch held, for every
-        # market number -- see `_pools_now`. Only a fresh reading: a pool
-        # read three weeks ago is not today either.
-        pool = _fresh_pool(pools.get(key))
-        pool_mc = pool.get("mcap_usd") or pool.get("fdv_usd")
         out.append({
             "chain": r.get("chain"),
             "token": r.get("token"),
@@ -1502,14 +1495,13 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
             # `birth_fdv` travels unchanged because `learning/` needs the
             # value that was true AT THE TIME and a re-price would make
             # every stored example a lie.
-            "mc": pool_mc or priced.get(key, r.get("fdv_usd")),
+            # The LAUNCH's numbers. `_apply_pools` replaces them with the
+            # pool's today wherever a fresh reading exists.
+            "mc": priced.get(key, r.get("fdv_usd")),
             "birth_fdv": r.get("fdv_usd"),
-            "mc_is_fresh": bool(pool_mc) or key in priced,
-            "liquidity": (pool["liq_usd"] if pool.get("liq_usd") is not None
-                          else r.get("liq_usd")),
-            # When the numbers this row is judged on were read. None means
-            # they are the launch's, and the venue pass is asked to look.
-            "market_at": pool.get("market_at"),
+            "mc_is_fresh": key in priced,
+            "liquidity": r.get("liq_usd"),
+            "market_at": None,
             "holders": holders.get(key),
             # FREE after all, and for a year it was not. Both of these ride
             # in the SAME GeckoTerminal new_pools row that gives the table
@@ -1519,12 +1511,8 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
             # had price change filed under "needs a provider call per
             # token". It needs no call at all. NULL on rows written before
             # `.260`, which `passes` reports as unknown rather than zero.
-            "volume_24h": (pool["vol24h_usd"]
-                           if pool.get("vol24h_usd") is not None
-                           else r.get("vol24h_usd")),
-            "change_24h": (pool["change24h_pct"]
-                           if pool.get("change24h_pct") is not None
-                           else r.get("change24h_pct")),
+            "volume_24h": r.get("vol24h_usd"),
+            "change_24h": r.get("change24h_pct"),
             "dev_sold": dumped.get(key),
             "dev_pct": devpct.get(key),
             **(acts.get(key) or {}),
@@ -1621,10 +1609,17 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
     # -- "this should be up there but its not and countless ca's like
     # this". These come from top-by-volume and trending instead, where
     # one page spans hours to three years, and they arrive priced.
-    for dr in _dex_rows(chain=chain) or []:
+    # SOLANA ONLY WHILE THE GATE IS ON: it refuses every other chain, and
+    # those rows were taking ~200 of the 600 slots each pass.
+    only = chain or ("solana" if _gate.strict() else None)
+    # One set, not one per row: this rebuilt the whole universe's keys for
+    # each of 600 pool rows on a page the browser polls every 90 seconds.
+    seen = {(r["chain"], r["token"]) for r in out}
+    for dr in _dex_rows(chain=only) or []:
         key = (dr["chain"], dr["token"])
-        if key in {(r["chain"], r["token"]) for r in out}:
+        if key in seen:
             continue
+        seen.add(key)
         out.append(dr)
     # AND THE PAID TOKENS THE LAUNCH FEED NEVER CAUGHT. This is the half
     # of "the main objective is to watch dex" that widening a window
@@ -1636,8 +1631,7 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
     # They carry what the paid feed knows and NULL where it knows
     # nothing, like every other row: `passes` then refuses a bound they
     # cannot answer rather than guessing a market cap for them.
-    seen = {(r["chain"], r["token"]) for r in out}
-    for pr in _paid_rows(chain=chain) or []:
+    for pr in _paid_rows(chain=only) or []:
         if (pr["chain"], pr["token"]) in seen:
             continue
         seen.add((pr["chain"], pr["token"]))
@@ -1646,6 +1640,9 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
     # written when `deployments` was the whole universe; two sources
     # later it is not, and every row from them was arriving blank.
     _fill_from_our_own_tables(out)
+    # AND TODAY'S POOL, for every source -- the paid feed's rows carried no
+    # venue at all, so the gate refused every one "no pool on record".
+    _apply_pools(out)
     # THE SOURCE GATE, ONCE, OVER EVERY DISCOVERED SOURCE.
     #
     # Here rather than at the deployments read because three more
@@ -1660,6 +1657,14 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
             if (extra.get("chain"), extra.get("token")) not in have:
                 have.add((extra.get("chain"), extra.get("token")))
                 out.append(extra)
+        # A Pump.fun mint with NO pool on record, whatever found it, is
+        # asked about too. Queued before the admitted coins below, so
+        # those -- the ones the filter is about to judge -- go first.
+        _want_refresh([r for r in out
+                       if not (r.get("pool_venue") or r.get("dex")
+                               or r.get("venue"))
+                       and str(r.get("token") or "").endswith(
+                           _gate.PUMP_MINT_SUFFIX)])
         out, gate = _gate.filter_rows(out)
         if page_out is not None:
             page_out["source_gate"] = gate
@@ -2261,6 +2266,9 @@ def from_raydium_pools(limit: int = PER_PASS,
             "protocol": d.get("protocol"),
             "protocol_confidence": d.get("protocol_confidence"),
             "pool_venue": p.get("venue"),
+            # The venue a Launchpad chip compares against. Absent, every
+            # row from here failed "wrong dex (no venue in the listing)".
+            "dex": d.get("venue") or p.get("venue"),
             "mc": p.get("mcap_usd") or p.get("fdv_usd"),
             "birth_fdv": None,
             "mc_is_fresh": bool(_fresh_pool(p)),
@@ -2312,6 +2320,57 @@ def _fresh_pool(pool: dict | None) -> dict:
     p = pool or {}
     return p if int(p.get("market_at") or 0) >= _now() - MC_FRESH_SECONDS \
         else {}
+
+
+def _apply_pools(rows: list[dict]) -> None:
+    """Where each row trades today, and what that pool holds. ONE read.
+
+    THE ONE PLACE A ROW IS JUDGED ON TODAY'S POOL, whatever source found
+    it -- the launch feed's rows carry the curve's numbers, the paid
+    feed's carry none. A reading only replaces the row's own when it is
+    fresh and newer than what the row already holds.
+    """
+    pools = _pools_now(rows) or {}
+    for r in rows or []:
+        p = pools.get(((r.get("chain") or ""), (r.get("token") or "")))
+        if not p:
+            continue
+        if p.get("venue") and not r.get("pool_venue"):
+            r["pool_venue"] = p["venue"]
+        fresh = _fresh_pool(p)
+        if not fresh or int(r.get("market_at") or 0) >= int(fresh["market_at"]):
+            continue
+        mc = fresh.get("mcap_usd") or fresh.get("fdv_usd")
+        if mc:
+            r["mc"], r["mc_is_fresh"] = mc, True
+        for k, col in (("liquidity", "liq_usd"), ("volume_24h", "vol24h_usd"),
+                       ("change_24h", "change24h_pct")):
+            if fresh.get(col) is not None:
+                r[k] = fresh[col]
+        r["market_at"] = fresh["market_at"]
+
+
+def gate_conflicts(bounds: dict | None) -> list[str]:
+    """Conditions the source gate makes impossible, in words.
+
+    Found on production through /health: the live filter's Launchpad was
+    Meteora while the gate admits only coins born on Pump.fun, so every
+    admitted coin failed "wrong dex" and nothing could ever show. Named,
+    never dropped: which one gives way is the operator's call.
+    """
+    b = bounds or {}
+    if not _gate.strict():
+        return []
+    out = []
+    if b.get("dex") and _venue_key(b["dex"]) != _gate.PUMP_FUN:
+        out.append(f"Launchpad is set to {b['dex']}, but the source gate "
+                   f"only admits coins born on Pump.fun, so nothing can "
+                   f"match. Clear the Launchpad, or turn the gate off "
+                   f"(RADAR_SOURCE_GATE=0).")
+    if b.get("chain") and str(b["chain"]).lower() != "solana":
+        out.append(f"Chain is set to {b['chain']}, but the source gate "
+                   f"only admits Solana coins.")
+    return out
 
 
 @safe(dict)
@@ -2903,6 +2962,7 @@ def run_once(now: int | None = None) -> dict:
         "why": dict(sorted((out.get("why") or {}).items(),
                            key=lambda kv: -kv[1])[:6]),
         "waived": out["waived"], "escalated": out["escalated"],
+        "conflicts": gate_conflicts(live),
         "refresh_queue": len(_REFRESH)})
     return out
 
@@ -3270,6 +3330,9 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
                  # The same keys as words somebody can read.
                  "labels": {k: bound_labels().get(k, k) for k in dead},
                  "skipped_unanswerable": bool(skip_unanswerable and dead),
+                 # Conditions the source gate makes impossible, in words.
+                 "conflicts": [c for _n, q in sets
+                               for c in gate_conflicts(q)],
                  "unfiltered": unfiltered}
     # TWO QUERIES FOR THE WHOLE PAGE, not two per row. This loop asked
     # `U.get_watch` and then `radar_candidates` once PER TOKEN, so a

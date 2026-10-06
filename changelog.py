@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.384",
+        "headline": "The radar says when your filter asks for something it never lets in",
+        "fixed": [
+            "<b>A Launchpad the radar can never match is now named.</b> "
+            "The radar only lets in coins born on Pump.fun, so a "
+            "Launchpad set to anything else — Meteora, say — means "
+            "nothing can ever show. The Radar page and /dexradar now say "
+            "so in one line, instead of “wrong dex” on every coin.",
+            "<b>Coins from the paid DexScreener feed can get in.</b> They "
+            "were refused every time because nothing looked up their "
+            "pool.",
+            "<b>More Solana coins per pass.</b> While the radar is "
+            "Pump.fun-only, coins from other chains no longer take its "
+            "slots, and pools read today come before stale ones.",
+        ],
+    },
+    {
         "version": "2026.09.25.383",
         "headline": "The radar was judging graduated coins on their launch-day numbers",
         "fixed": [

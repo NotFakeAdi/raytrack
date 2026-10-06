@@ -16334,6 +16334,55 @@ def test_a_graduated_coin_is_judged_on_its_pool_today_not_its_launch():
         first = broken_dict()
         first["x"] = 1
         check("@safe({}) hands each failure its own dict", broken_dict(), {})
+
+        # EVERY SOURCE GETS TODAY'S POOL (.384). A paid-feed row carried no
+        # venue, so the gate refused every one "no pool on record".
+        pd = "Paid" + "p" * 36 + "pump"
+        e.execute(
+            "INSERT INTO dex_pools(chain,token,venue,liq_usd,mcap_usd,kind,"
+            "first_seen_at,last_seen_at,market_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", pd, "pumpswap", 70_000.0, 300_000.0, "venue_pass",
+             now, now, now), write=True)
+        paid = {"chain": "solana", "token": pd, "mc": None, "liquidity": None,
+                "from_paid_feed": True}
+        R._apply_pools([paid])
+        from intel import source_gate as G
+        check("a paid row gets its pool's venue and today's numbers",
+              (paid.get("pool_venue"), paid["liquidity"], paid["mc"],
+               G.check(paid)["ok"]), ("pumpswap", 70_000.0, 300_000.0, True))
+        import inspect
+        check("and the universe applies it to every source, once",
+              inspect.getsource(R.from_deployments).count("_apply_pools(out)"),
+              1)
+        page: dict = {}
+        e.execute(
+            "INSERT INTO dex_pools(chain,token,venue,liq_usd,kind,"
+            "first_seen_at,last_seen_at,market_at) VALUES(?,?,?,?,?,?,?,?)",
+            ("base", "0x" + "b" * 40, "aerodrome", 90_000.0, "top", now, now,
+             now), write=True)
+        R.from_deployments(limit=50, page_out=page)
+        check("with the gate on, other chains do not take pool slots",
+              "NOT_SOLANA" in (page.get("source_gate") or {}).get("dropped", {}),
+              False)
+        e.execute(
+            "INSERT INTO dex_pools(chain,token,venue,vol24h_usd,kind,"
+            "first_seen_at,last_seen_at,market_at) VALUES(?,?,?,?,?,?,?,?)",
+            ("solana", "Old" + "o" * 37 + "pump", "pumpswap", 9e9, "top",
+             now - 30 * 86400, now - 30 * 86400, now - 30 * 86400),
+            write=True)
+        check("a pool read today outranks a stale one with a bigger day",
+              DS.universe(limit=1, chain="solana")[0]["token"].startswith("Old"),
+              False)
+
+        # A CONDITION THE GATE MAKES IMPOSSIBLE IS NAMED. The live filter
+        # had Launchpad = Meteora under the Pump.fun-only gate.
+        check("a Meteora Launchpad under the Pump.fun gate is named",
+              len(R.gate_conflicts({"dex": "meteora"})), 1)
+        check("and a Pump.fun one is not", R.gate_conflicts({"dex": "pump"}),
+              [])
+        check("the sweep's cursor is bookkeeping, not a condition",
+              R.effective_bounds({"min_mc": 1, "cursor_ts": 5,
+                                  "cursor_id": 9}), {"min_mc": 1})
     finally:
         for k, v in (("DATA_DIR", keep), ("RADAR_SOURCE_GATE", keepgate)):
             if v is None:

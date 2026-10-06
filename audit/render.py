@@ -3799,6 +3799,10 @@ def dexradar(state: dict) -> str:
             # NOT SILENTLY CUT. Three of nine set-aside conditions
             # printed as three under-reports what this block exists for.
             L.append(f"<i>…and {len(unfireable) - 3} more</i>")
+    # APPLIED AND IMPOSSIBLE, which is the opposite of set aside: the
+    # filter asks for something the source gate never lets in.
+    for c in state.get("conflicts") or []:
+        L += ["", "⛔ <b>Nothing can match</b>", f"<i>{esc(c)}</i>"]
 
     L += ["", "<i>Conditions and chains are edited on the dashboard — "
               "Radar → Controls. /watchlist shows what is being "

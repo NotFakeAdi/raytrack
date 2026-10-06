@@ -1169,6 +1169,10 @@ def _dexradar_card() -> str:
                      "why": f"none of the {len(rows):,} newest has "
                             f"{R.field_words(field)} on record"}
                     for field, names in by_field.items()]
+                # NOT "set aside": these ARE applied, and nothing passes.
+                # A Meteora Launchpad under a Pump.fun-only gate kept the
+                # radar empty with nothing on this card saying so.
+                state["conflicts"] = R.gate_conflicts(bounds)
                 # WHY NOTHING IS BEING CONSIDERED, which is the question
                 # a zero raises and the card could not answer: "Considering
                 # -- 0" over a sweep reading two hundred launches reads as

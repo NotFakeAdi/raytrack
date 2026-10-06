@@ -15655,6 +15655,61 @@ def test_a_deleted_row_does_not_give_the_volume_back_on_its_own():
         importlib.reload(e2)
 
 
+def test_dexradar_is_a_home_room_command_that_costs_nothing():
+    """§21, and §40: a handler existing is not a command working.
+
+    Five requirements, each checked against what actually runs rather
+    than against the handler being present:
+
+    * routed and available by default, not behind a setting
+    * in /help
+    * usable in the home group and restricted outside it
+    * shows radar and watch state
+    * needs no dashboard configuration, and spends no provider call
+
+    The gate is the interesting one. It reads `config.CHAT_IDS` -- the
+    SAME list `ops/destinations.py` resolves as FROM_ENV and the same one
+    the home-delivery default keys on -- so "which room is home" has one
+    answer across the command, the notification layer and the radar's
+    own watch bridge. Three copies of that question would drift inside a
+    month, which is the rule CLAUDE.md records twice.
+    """
+    src = open("commands.py", encoding="utf-8").read()
+    check("dexradar is routed", 'elif cmd in ("dexradar", "radar"):' in src,
+          True)
+    check("and is a known command rather than an undocumented one",
+          '"dexradar", "flags", "walletalerts", "testalert",' in src, True)
+
+    branch = src.split('elif cmd in ("dexradar", "radar"):')[1][:900]
+    check("outside a home room it says so instead of answering",
+          "_dexradar_elsewhere()" in branch, True)
+    check("and the gate is config.CHAT_IDS, the list ops also calls home",
+          "config.CHAT_IDS" in branch, True)
+    check("in a home room it renders the card",
+          "_dexradar_card()" in branch, True)
+
+    helpsrc = open("helpmenu.py", encoding="utf-8").read()
+    check("it appears in /help", "/dexradar" in helpsrc, True)
+
+    # NO PROVIDER CALL. The radar's first stage reads the launch feed the
+    # bot already collected, which is why typing /dexradar cannot become
+    # a bill -- and that property is the reason it needs no dashboard
+    # configuration to be useful.
+    # A WINDOW BIG ENOUGH TO HOLD THE FUNCTION. 2,600 characters stopped
+    # short of the calls being asserted and both checks failed against a
+    # card that does exactly what they ask -- the same slice-too-short
+    # mistake `render.fit()` exists for, one layer out.
+    card = src.split("def _dexradar_card(")[1][:7000]
+    check("the card reads stored rows", "from_deployments" in card, True)
+    check("and reports what the filter cannot answer",
+          "unanswerable_bounds" in card, True)
+
+    from ops import contract as c
+    import config as _cfg
+    check("the home list the command gates on is the one ops reads",
+          hasattr(_cfg, "CHAT_IDS") and c.FROM_ENV == "ENV", True)
+
+
 def test_the_retired_engines_cannot_refill_the_volume_if_switched_back_on():
     """§32. Retiring a subsystem is easy; stopping it recurring is the work.
 

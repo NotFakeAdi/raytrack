@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.376",
+        "headline": "The alert path is open, and now says so",
+        "fixed": [
+            "<b>/health shows whether anything can be delivered at all</b> "
+            "— how many of your rooms have routing rules, and the "
+            "sentence that explains it when none do. That was the one "
+            "thing nobody could see while every other number looked "
+            "healthy.",
+            "<b>It names the gate that is actually shut</b> rather than "
+            "listing the two it might be. Both were shut here in turn, "
+            "and while the message offered a choice it was impossible to "
+            "tell which — or that the first had been fixed.",
+            "<b>And it stops calling itself broken once it is fixed.</b> "
+            "Alerts addressed before the path opened were keeping the "
+            "warning alive for a day after it stopped being true.",
+        ],
+    },
+    {
         "version": "2026.09.25.375",
         "headline": "Alerts can actually arrive now",
         "fixed": [

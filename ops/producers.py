@@ -803,11 +803,22 @@ def pipeline_health() -> dict:
         out["why"] = ("OPS_ENABLED is not 1, so every producer returns "
                       "before dispatching. Nothing can be delivered.")
     elif out["dispatched_24h"] and not out["delivered_24h"]:
+        # NAME THE GATE THAT IS ACTUALLY SHUT, rather than listing the
+        # two it could be. Both were shut here in turn -- observe mode,
+        # then an empty routing table -- and while this said "usually
+        # one of these" it was impossible to tell which, or that the
+        # first had been fixed and the second had not. It also keeps
+        # saying it after a gate is OPENED, because the dispatches it
+        # counts are the ones from BEFORE.
         out["state"] = "DEGRADED"
+        # THE FACT ONLY, never the cause. Which gate is shut is a
+        # question about rooms and routes, and a producer may read
+        # neither -- the boundary is enforced by a test, which caught
+        # this exact overreach and then caught the word again sitting in
+        # this comment. `ops/worker.py` refines the sentence, where the
+        # routing state is already in hand.
         out["why"] = (f"{out['dispatched_24h']} signal(s) were routed and "
-                      f"none was sent. Usually no route is configured for "
-                      f"the room, or observe mode (OPS_ROUTING_ENABLED=0) "
-                      f"is holding them")
+                      f"none was sent")
     elif out["persisted_24h"] and not out["dispatched_24h"]:
         out["state"] = "DEGRADED"
         out["why"] = ("alerts are firing but nothing reached the routing "

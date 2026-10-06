@@ -229,7 +229,7 @@ def health() -> dict:
         # categories COULD fire; this says whether anything did, and
         # at which of the four stages it stopped if not. The two read
         # as a contradiction without each other: 33 live, 0 emitted.
-        "alpha": timed("alpha", _alpha),
+        "alpha": timed("alpha", lambda: _alpha_with_reason(sup)),
         "switches": timed("switches", c.switches),
         "state": (c.OFF if not c.enabled() else
                   c.UNKNOWN if not _STATE["last_pass_ts"] else
@@ -237,6 +237,50 @@ def health() -> dict:
     }
     if _t:
         out["timings_ms"] = dict(sorted(_t.items(), key=lambda kv: -kv[1]))
+    return out
+
+
+@safe({})
+def _alpha_with_reason(_sup) -> dict:
+    """The alpha block, with the shut gate NAMED rather than guessed.
+
+    `producers` states the fact -- so many routed, none sent -- and may
+    not look at a destination or a route to explain it; that boundary is
+    enforced by a test and this overreached past it once already. Here
+    the routing state is in hand, so the sentence can say WHICH gate is
+    shut, and say when none of them is.
+
+    Both gates were shut in turn: observe mode, then an empty routing
+    table. While the message listed both as possibilities it was
+    impossible to tell which -- or, once the first was fixed, that the
+    second was still holding everything.
+    """
+    out = dict(_alpha() or {})
+    if not (out.get("dispatched_24h") and not out.get("delivered_24h")):
+        return out
+    from . import destinations as D
+    from . import routing as R
+    home = [d for d in D.all_rows(include_unauthorized=False)
+            if d.get("provenance") in (c.FROM_ENV, c.FROM_ADMIN_DM)]
+    routed = [d for d in home if R.routes_for(int(d["id"]))]
+    n = out.get("dispatched_24h")
+    if not home:
+        out["why"] = (f"{n} routed, none sent: no home room has been "
+                      f"discovered, so there is nowhere to send to")
+    elif not routed:
+        out["why"] = (f"{n} routed, none sent: the home room has no routing "
+                      f"rule, so every one is refused as NOT_CONFIGURED")
+    elif not c.routing_enabled() and not c.home_delivery_enabled():
+        out["why"] = (f"{n} routed, none sent: observe mode "
+                      f"(OPS_ROUTING_ENABLED=0) is holding them")
+    else:
+        # NOT a failure any more. Those dispatches are from before the
+        # path opened, and saying "degraded" about them for another
+        # twenty-four hours is how a fixed thing keeps reading as broken.
+        out["state"] = "READY"
+        out["why"] = (f"the path is open ({len(routed)} home room(s) "
+                      f"routed, delivery on). The {n} counted here were "
+                      f"dispatched before it opened; the next one goes out")
     return out
 
 

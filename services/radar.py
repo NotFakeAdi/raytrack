@@ -2327,6 +2327,70 @@ VOLUME_HISTORY = 12
 VOLUME_PER_PASS = 40
 
 
+#: Tokens asked about per venue pass. 30 per call, so this is four calls.
+VENUE_PER_PASS = 120
+
+
+@safe(list)
+def _venue_unknown(limit: int) -> list[dict]:
+    """Pump.fun-origin tokens we have never established a venue for.
+
+    EXACTLY THE ONES THE GATE IS STUCK ON. The source gate needs both
+    halves and production had 638 tokens with origin established and no
+    venue on record -- not refused, never asked. This finds them by the
+    same two signals the gate accepts as origin, so the pass is aimed at
+    the backlog it exists to clear rather than at the whole table.
+    """
+    return engine.query(
+        "SELECT d.chain, d.token FROM deployments d "
+        "LEFT JOIN dex_pools p ON p.chain = d.chain AND p.token = d.token "
+        "WHERE d.chain = 'solana' AND p.token IS NULL "
+        "  AND (d.token LIKE ? OR d.protocol = ?) "
+        "ORDER BY COALESCE(d.liq_usd, 0) DESC LIMIT ?",
+        ("%" + _gate.PUMP_MINT_SUFFIX, _gate.PUMP_FUN, int(limit))) or []
+
+
+async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
+    """Ask the index where the stuck tokens trade, thirty at a time.
+
+    THE GATE'S BACKLOG, CLEARED IN BATCHES. Everything else that records
+    a venue is incidental -- the launch feed knows the pool it happened
+    to see, the top/trending pass covers a few hundred by volume, and a
+    market read only speaks for tokens something already wanted priced.
+    None of them is aimed at "the tokens the radar cannot judge", which
+    is why 638 of them sat there.
+
+    Ordered by liquidity so the ones most likely to matter are asked
+    about first, and bounded per pass: this is four calls, not a sweep.
+    """
+    out = {"asked": 0, "answered": 0, "raydium": 0, "calls": 0}
+    rows = _venue_unknown(limit)
+    if not rows:
+        return out
+    out["asked"] = len(rows)
+    try:
+        from audit import market as _mkt
+        from data import repo as _repo
+    except Exception as e:                                   # noqa: BLE001
+        print("[radar] venue pass unavailable", type(e).__name__, str(e)[:90])
+        return out
+    mints = [r["token"] for r in rows]
+    try:
+        got = await _mkt.gecko_venues(client, mints) or {}
+        out["calls"] = max(1, (len(mints) + 29) // 30)
+    except Exception as e:                                   # noqa: BLE001
+        print("[radar] venue read failed", type(e).__name__, str(e)[:90])
+        return out
+    for token, venue in got.items():
+        # Through the ONE writer, so the one-way graduation rule applies
+        # here too rather than being restated.
+        _repo.note_pool_venue("solana", token, venue)
+        out["answered"] += 1
+        if venue in _gate.RAYDIUM_VENUES:
+            out["raydium"] += 1
+    return out
+
+
 async def volume_pass(limit: int = VOLUME_PER_PASS) -> dict:
     """§16E. Check watched tokens for volume that is genuinely holding.
 

@@ -558,6 +558,74 @@ GECKO_MULTI = "https://api.geckoterminal.com/api/v2/networks/{}/tokens/multi/{}"
 GECKO_MULTI_MAX = 30
 
 
+async def gecko_venues(client: httpx.AsyncClient, mints: list,
+                       net: str = "solana") -> dict:
+    """Which DEX each token's biggest pool is on. {mint: venue}.
+
+    THE RADAR'S SECOND QUESTION, answered in batches. The source gate
+    needs to know a Pump.fun token has reached Raydium, and production
+    had 638 tokens with origin established and no venue on record at
+    all -- not because they had not graduated, but because nothing had
+    ever looked. The launch feed only knows the pool it saw at
+    detection and the top/trending pass only covers a few hundred
+    tokens by volume, so the ones in between were simply never asked
+    about.
+
+    `tokens/multi` already takes thirty addresses at a time -- it is
+    what `gecko_caps` beside this uses -- and `include=top_pools`
+    returns those pools in the same response, each carrying its own
+    `dex` relationship. So this costs ONE call per thirty tokens and
+    nothing per token, which is the only reason it can run over a
+    backlog this size.
+
+    The BIGGEST pool, not any pool: `top_pools` is ordered, and a token
+    with a dust pool on one venue and its real liquidity on another
+    trades where the liquidity is. Returns only what it read -- a token
+    the index does not answer for is absent rather than recorded as
+    having no venue, because those are different facts.
+    """
+    out: dict = {}
+    want = [m for m in dict.fromkeys(mints) if m]
+    if not want:
+        return out
+    for i in range(0, len(want), GECKO_MULTI_MAX):
+        chunk = want[i:i + GECKO_MULTI_MAX]
+        asked = {m.lower(): m for m in chunk}
+        try:
+            r = await client.get(
+                GECKO_MULTI.format(net, ",".join(chunk)),
+                params={"include": "top_pools"}, timeout=TIMEOUT)
+            if r.status_code != 200:
+                _note("gecko", False)
+                continue
+            body = r.json() or {}
+        except Exception:                                    # noqa: BLE001
+            _note("gecko", False)
+            continue
+        _note("gecko", True)
+        # The included pools, by id, each with the venue that runs it.
+        venue_of = {}
+        for inc in body.get("included") or []:
+            if (inc or {}).get("type") != "pool":
+                continue
+            dex = (((inc.get("relationships") or {}).get("dex") or {})
+                   .get("data") or {}).get("id")
+            if dex:
+                venue_of[inc.get("id")] = str(dex).strip().lower()
+        for t in body.get("data") or []:
+            addr = ((t.get("attributes") or {}).get("address") or "").lower()
+            if addr not in asked:
+                continue
+            pools = (((t.get("relationships") or {}).get("top_pools") or {})
+                     .get("data") or [])
+            for p in pools:
+                got = venue_of.get((p or {}).get("id"))
+                if got:
+                    out[asked[addr]] = got
+                    break
+    return out
+
+
 async def gecko_caps(client: httpx.AsyncClient, mints: list, on: dict | None = None) -> dict:
     """Market cap for many tokens, in one call per network. Caps, not rows.
 

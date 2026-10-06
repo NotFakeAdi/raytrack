@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.359",
+        "headline": "The radar now goes and asks where its coins trade",
+        "fixed": [
+            "<b>638 coins had a confirmed Pump.fun origin and were "
+            "waiting on one unanswered question</b> — are they on Raydium "
+            "yet. They were not rejected; nothing had ever looked. "
+            "Everything that recorded an exchange until now did it by "
+            "accident: whichever pool the scanner happened to catch, or "
+            "the few hundred biggest by volume.",
+            "<b>The radar now asks directly, thirty coins per request.</b> "
+            "Four requests a pass, biggest liquidity first, and it only "
+            "asks about coins it has never had an answer for.",
+            "<b>That is what has been keeping plays off the radar</b> — "
+            "not the rule being strict, but half of it never being "
+            "checked.",
+        ],
+    },
+    {
         "version": "2026.09.25.358",
         "headline": "Buttons that fit on a phone",
         "fixed": [

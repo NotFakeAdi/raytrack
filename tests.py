@@ -15737,6 +15737,127 @@ def test_no_telegram_keyboard_row_truncates_on_a_phone():
     check("and calls it", "audit_render.fit_rows(" in cmds, True)
 
 
+def test_the_radar_asks_where_its_stuck_tokens_trade():
+    """638 tokens had Pump.fun origin and had never been asked about.
+
+    The source gate needs both halves, and production sat at 2 admitted
+    of 1,129 with 638 refused NO_RAYDIUM_POOL. Those were not REFUSED on
+    evidence -- nothing had ever looked. Every other thing that records a
+    venue is incidental: the launch feed knows the pool it happened to
+    see, the top/trending pass covers a few hundred by volume, and a
+    market read only speaks for tokens something already wanted priced.
+    None of them is aimed at "the tokens the radar cannot judge".
+
+    So the pass is aimed at exactly that backlog, using the same two
+    origin signals the gate accepts, ordered by liquidity so the ones
+    most likely to matter go first, and bounded -- four calls, not a
+    sweep. `tokens/multi` takes thirty addresses and `include=top_pools`
+    returns their pools with the venue attached, so it costs one call
+    per thirty tokens and nothing per token.
+    """
+    import asyncio
+    import os
+    import tempfile
+    import time as _t
+    keep = os.environ.get("DATA_DIR")
+    keepgate = os.environ.get("RADAR_SOURCE_GATE")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["RADAR_SOURCE_GATE"] = "1"
+    try:
+        import importlib
+        import config as _cfg
+        importlib.reload(_cfg)
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate
+        importlib.reload(migrate)
+        migrate.migrate()
+        from services import radar as R
+        importlib.reload(R)
+
+        now = int(_t.time())
+        a = "Aaa" + "x" * 37 + "pump"      # stuck, most liquidity
+        b = "Bbb" + "y" * 37 + "pump"      # stuck, less
+        c = "Ccc" + "z" * 37 + "pump"      # already known, must be skipped
+        for tok, liq, pool in ((a, 90000.0, None), (b, 40000.0, None),
+                               (c, 10000.0, "raydium")):
+            e.execute(
+                "INSERT INTO deployments(chain,token,symbol,detected_at,"
+                "source,stage,venue,fdv_usd,liq_usd) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                ("solana", tok, "T", now - 86400, "gt", "1", None,
+                 900000.0, liq), write=True)
+            if pool:
+                e.execute(
+                    "INSERT INTO dex_pools(chain,token,venue,kind,"
+                    "first_seen_at,last_seen_at) VALUES(?,?,?,?,?,?)",
+                    ("solana", tok, pool, "feed", now, now), write=True)
+
+        stuck = [r["token"] for r in R._venue_unknown(50)]
+        check("it finds the tokens with no venue on record", stuck, [a, b])
+        check("and skips the one already answered", c in stuck, False)
+
+        class Client:
+            async def get(self, url, params=None, timeout=None):
+                # include=top_pools is what makes this one call per 30.
+                assert (params or {}).get("include") == "top_pools"
+
+                class Res:
+                    status_code = 200
+
+                    def json(self):
+                        return {
+                            "data": [
+                                {"attributes": {"address": a},
+                                 "relationships": {"top_pools": {
+                                     "data": [{"id": "solana_p1"}]}}},
+                                {"attributes": {"address": b},
+                                 "relationships": {"top_pools": {
+                                     "data": [{"id": "solana_p2"}]}}}],
+                            "included": [
+                                {"id": "solana_p1", "type": "pool",
+                                 "relationships": {"dex": {
+                                     "data": {"id": "raydium"}}}},
+                                {"id": "solana_p2", "type": "pool",
+                                 "relationships": {"dex": {
+                                     "data": {"id": "meteora"}}}}]}
+                return Res()
+
+        got = asyncio.run(R.venue_pass(Client(), 50))
+        check("both are answered in one call",
+              (got["asked"], got["answered"], got["calls"]), (2, 2, 1))
+        check("and it counts the ones that reached Raydium",
+              got["raydium"], 1)
+
+        def venue(tok):
+            return (e.one("SELECT venue FROM dex_pools WHERE token=?",
+                          (tok,)) or {}).get("venue")
+        check("the Raydium one is recorded", venue(a), "raydium")
+        check("and the other is recorded as what it is", venue(b), "meteora")
+
+        # THE POINT OF THE WHOLE PASS: the universe grows by the token
+        # that turned out to have graduated, and not by the one that
+        # did not.
+        got_rows = [r["token"] for r in R.from_deployments(limit=50)]
+        check("the graduated token enters the universe", a in got_rows, True)
+        check("the one on Meteora does not", b in got_rows, False)
+
+        app = open("app.py", encoding="utf-8").read()
+        check("and the worker actually runs the pass",
+              "_radar.venue_pass(client)" in app, True)
+    finally:
+        for k, v in (("DATA_DIR", keep), ("RADAR_SOURCE_GATE", keepgate)):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        import importlib
+        import config as _cfg2
+        importlib.reload(_cfg2)
+        from data import engine as e2
+        importlib.reload(e2)
+
+
 def test_a_market_read_records_where_it_found_the_token():
     """625 tokens had origin established and no venue on record at all.
 

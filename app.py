@@ -894,6 +894,17 @@ async def wallet_alpha_worker() -> None:
             # opened. Reads rows this bot already wrote -- one indexed
             # query per watched token, no provider call -- so it sits on
             # this pass rather than earning a clock of its own.
+            # WHERE THE STUCK TOKENS TRADE. The source gate needs origin
+            # AND a Raydium pool, and 638 tokens had the first and had
+            # never been asked about the second. Thirty per call, four
+            # calls a pass, newest-liquidity first.
+            try:
+                vn = await _radar.venue_pass(client)
+                if vn.get("answered"):
+                    print("[wallet-alpha] venues", vn)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] venue pass failed",
+                      type(e).__name__, str(e)[:90])
             try:
                 vp = await _radar.volume_pass()
                 if vp.get("surging") or vp.get("sent"):

@@ -51248,6 +51248,93 @@ def _sink():
 
 @_restores_ops_env
 @_restores_admin_env
+def test_a_signal_gets_all_the_way_to_the_sender():
+    """The pipeline had TWO gates shut, and opening one proved it.
+
+    `.347` let the home room past observe mode, and production still
+    delivered nothing: 19 signals dispatched in 24 hours, 0 sent, with
+    the alpha block saying "no route is configured for the room".
+
+    `decide()` resolves an exact CATEGORY rule, else the FAMILY rule,
+    else NOT_CONFIGURED -- which is neither on nor off and refuses. An
+    empty routing table therefore refuses everything for ever, and
+    `ensure_home_defaults` exists to prevent exactly that.
+
+    IT HAD ALREADY RUN AND DONE NOTHING. The marker was written at the
+    foot of the function whether or not it had found a destination, so
+    one early pass -- before the chat ids were read, or before `sync`
+    had authorised anything -- seeded zero, declared itself done, and
+    locked the room out permanently. A guard that can mark success on an
+    empty run is not a guard.
+
+    So the marker is no longer the test. A home room with NO rules at
+    all is seeded regardless of it: that state can only mean the
+    bootstrap never reached it, and there is nothing of anybody's to
+    overwrite. What protects a real choice is the per-family check,
+    which this also pins.
+    """
+    import asyncio
+    from ops import contract as c, delivery as DEL, destinations as D
+    from ops import routing as R
+    from data import engine as e
+
+    # Observe mode ON, exactly as production runs it.
+    _ops_store("ops-endtoend.db", OPS_ROUTING_ENABLED="0")
+    # ...and the marker already set by a pass that found nothing, which
+    # is the state production was actually in.
+    e.execute("INSERT INTO schema_meta(key,value,updated_at) "
+              "VALUES(?,?,?) ON CONFLICT (key) DO UPDATE SET "
+              "value=excluded.value", (R._SEEDED_KEY, "1", 1), write=True)
+    for row in R.all_routes():
+        e.execute("DELETE FROM notification_routes WHERE id=?",
+                  (row["id"],), write=True)
+    check("the stuck state: a marker and no routes",
+          (bool(R.all_routes()), R.configured()["configured"]), (False, False))
+
+    got = R.ensure_home_defaults()
+    check("it seeds anyway, because an empty table is not a decision",
+          got["seeded"] > 0, True)
+    check("and routing is configured now",
+          R.configured()["configured"], True)
+
+    sent = []
+
+    async def sender(kind, address, text, meta):
+        sent.append({"kind": kind, "address": address})
+        return "mid-1"
+
+    DEL.SENDER = sender
+    out = asyncio.run(DEL.dispatch(
+        c.WHALE_BUY, chain="solana", subject="TOK",
+        event="sig-end-to-end", text="a whale bought"))
+    check("the signal is SENT, not deferred or suppressed",
+          (out["sent"], out["deferred"]), (1, 0))
+    check("and it really reached the sender", len(sent), 1)
+    check("at the home room", sent[0]["address"], "-100111")
+
+    # AND IT NEVER UNDOES A REAL CHOICE. An operator switching a family
+    # off is a decision; a default that overrides it is not a default.
+    dest = next(d for d in D.all_rows()
+                if d.get("provenance") == c.FROM_ENV)
+    R.set_route(int(dest["id"]), c.WALLET, c.OFF, "operator")
+    R.ensure_home_defaults()
+    mode = next(r["mode"] for r in R.routes_for(int(dest["id"]))
+                if r["family"] == c.WALLET)
+    check("a family switched off stays off", mode, c.OFF)
+
+    # A room that merely redeemed a code is still not routed by this.
+    seeded_env = {int(d["id"]) for d in D.all_rows()
+                  if d.get("provenance") == c.FROM_ENV}
+    other = [d for d in D.all_rows()
+             if d.get("provenance") not in (c.FROM_ENV, c.FROM_ADMIN_DM)]
+    check("an invited room is not given routes it never asked for",
+          [d for d in other if R.routes_for(int(d["id"]))], [])
+    check("only the owner's own rooms were seeded", bool(seeded_env), True)
+    DEL.SENDER = None
+
+
+@_restores_ops_env
+@_restores_admin_env
 def test_the_home_room_is_not_in_observe_mode():
     """The alert pipeline had delivered NOTHING, EVER, and said so.
 

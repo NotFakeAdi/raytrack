@@ -381,7 +381,24 @@ def ensure_home_defaults(force: bool = False) -> dict:
     to be able to say which.
     """
     out = {"seeded": 0, "destinations": 0, "skipped": "already seeded"}
-    if _marked() and not force:
+    # THE MARKER IS NOT THE GUARD, and treating it as one is why nothing
+    # had ever been delivered.
+    #
+    # This used to return here whenever the marker was set, and the
+    # marker was written at the FOOT of this function whether or not it
+    # had found a single destination. So one early pass -- before
+    # `TELEGRAM_CHAT_IDS` was read, or before `D.sync` had authorised
+    # anything -- seeded nothing, declared itself done, and locked the
+    # room out for ever. Production: 19 signals dispatched in 24 hours,
+    # 0 sent, `decide()` answering NOT_CONFIGURED every time because the
+    # routing table was empty.
+    #
+    # What actually protects an operator's choices is the `have` check
+    # below, which skips any family already ruled on. So a home room
+    # with NO rules at all is seeded regardless of the marker: that
+    # state can only mean the bootstrap never reached it, and there is
+    # nothing of anybody's to overwrite.
+    if _marked() and not force and not _home_unrouted():
         return out
     out["skipped"] = ""
     for d in D.all_rows(include_unauthorized=False):
@@ -405,9 +422,28 @@ def ensure_home_defaults(force: bool = False) -> dict:
                 continue
             if set_route(int(d["id"]), fam, mode, "first-run default"):
                 out["seeded"] += 1
-    engine.execute(
-        "INSERT INTO schema_meta(key, value, updated_at) VALUES(?,?,?) "
-        "ON CONFLICT (key) DO UPDATE SET value=excluded.value, "
-        "updated_at=excluded.updated_at",
-        (_SEEDED_KEY, str(_now()), _now()), write=True)
+    # ONLY ONCE IT HAS ACTUALLY SEEN A ROOM. Marking a pass that found
+    # no destinations is what made this unrecoverable the first time.
+    if out["destinations"]:
+        engine.execute(
+            "INSERT INTO schema_meta(key, value, updated_at) VALUES(?,?,?) "
+            "ON CONFLICT (key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (_SEEDED_KEY, str(_now()), _now()), write=True)
+    else:
+        out["skipped"] = "no authorised destination to seed yet"
     return out
+
+
+@safe(False)
+def _home_unrouted() -> bool:
+    """Is there a home room carrying no routing rule at all?
+
+    Not "fewer rules than the defaults" -- a room where somebody has
+    switched families off has rules, and this must never undo that. Only
+    the empty case, which the bootstrap is the sole writer of.
+    """
+    for d in D.all_rows(include_unauthorized=False):
+        if d.get("provenance") in (c.FROM_ENV, c.FROM_ADMIN_DM)                 and not routes_for(int(d["id"])):
+            return True
+    return False

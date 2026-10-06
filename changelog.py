@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.374",
+        "headline": "Alerts can actually arrive now",
+        "fixed": [
+            "<b>There were two shut doors, not one.</b> The last release "
+            "opened delivery for this room and nothing still arrived — "
+            "19 alerts were addressed in 24 hours and none was sent, "
+            "because the room had no routing rules at all and “no rule” "
+            "means refuse.",
+            "<b>The thing that sets those rules up had already run and "
+            "done nothing.</b> It marked itself finished on an early "
+            "start before this room had been discovered, so it seeded "
+            "nothing and could never run again.",
+            "<b>A room with no rules whatsoever is now set up "
+            "regardless</b> — that can only mean it was never reached, "
+            "and there is nothing of yours to overwrite. Anything you "
+            "have switched off yourself stays off, and rooms the bot was "
+            "invited to are still not touched.",
+        ],
+    },
+    {
         "version": "2026.09.25.373",
         "headline": "The status check is four times faster",
         "fixed": [

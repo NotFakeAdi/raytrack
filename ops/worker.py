@@ -213,6 +213,14 @@ def health() -> dict:
         "last_digest_ts": _STATE["last_digest_ts"] or None,
         "release_seen": _STATE["release_seen"],
         "supervisor": sup,
+        # WHETHER ANYTHING CAN ARRIVE AT ALL, which is a different
+        # question from whether the layer is enabled and was the one
+        # nobody could answer. `decide()` refuses a destination with no
+        # rule -- NOT_CONFIGURED is neither on nor off -- so an empty
+        # routing table silently holds the whole pipeline shut, and that
+        # is exactly the state production was in while every other
+        # number here looked healthy.
+        "routing": timed("routing", _routing_state),
         "qa": timed("qa", QA.health),
         # §20. Counts, from a table that is built by walking 40 constants
         # -- never a scan, and never a provider call.
@@ -230,6 +238,26 @@ def health() -> dict:
     if _t:
         out["timings_ms"] = dict(sorted(_t.items(), key=lambda kv: -kv[1]))
     return out
+
+
+@safe({})
+def _routing_state() -> dict:
+    """Is there a route at all, and for the home room specifically."""
+    from . import destinations as D
+    from . import routing as R
+    got = dict(R.configured() or {})
+    home = [d for d in D.all_rows(include_unauthorized=False)
+            if d.get("provenance") in (c.FROM_ENV, c.FROM_ADMIN_DM)]
+    got["home_rooms"] = len(home)
+    got["home_rooms_routed"] = sum(
+        1 for d in home if R.routes_for(int(d["id"])))
+    # The sentence a reader needs when nothing is arriving.
+    if not home:
+        got["why"] = "no home room discovered yet"
+    elif not got.get("home_rooms_routed"):
+        got["why"] = ("the home room has no routing rule, so every signal "
+                      "is refused as NOT_CONFIGURED")
+    return got
 
 
 @safe({})

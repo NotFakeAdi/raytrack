@@ -16,7 +16,7 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.25.374",
+        "version": "2026.09.25.375",
         "headline": "Alerts can actually arrive now",
         "fixed": [
             "<b>There were two shut doors, not one.</b> The last release "

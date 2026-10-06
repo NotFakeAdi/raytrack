@@ -179,8 +179,30 @@ def own_health() -> dict:
 
 @safe({})
 def health() -> dict:
-    """The block /health carries. Reads counters, calls nothing."""
-    return {
+    """The block /health carries. Reads counters, calls nothing.
+
+    ...which was true when it was written and was 3,235ms on production,
+    measured once /health began timing its own blocks -- the whole of
+    the gap between a 0.44s baseline and a 4.1s status check. So it
+    times its own parts too, by the same argument: twenty counters, any
+    of which can turn into a scan as a table grows, is a thing to
+    measure rather than reason about.
+    """
+    _t: dict = {}
+
+    def timed(name, fn):
+        t0 = time.perf_counter()
+        try:
+            return fn()
+        finally:
+            ms = (time.perf_counter() - t0) * 1000
+            if ms >= 25:
+                _t[name] = round(ms, 1)
+
+    # ONCE. `SUP.health()` was called here AND again for `state` below,
+    # so whatever it costs was being paid twice on every status check.
+    sup = timed("supervisor", SUP.health)
+    out = {
         "enabled": c.enabled(),
         "passes": _STATE["passes"],
         "last_pass_ts": _STATE["last_pass_ts"],
@@ -190,21 +212,24 @@ def health() -> dict:
         "last_qa_ts": _STATE["last_qa_ts"] or None,
         "last_digest_ts": _STATE["last_digest_ts"] or None,
         "release_seen": _STATE["release_seen"],
-        "supervisor": SUP.health(),
-        "qa": QA.health(),
+        "supervisor": sup,
+        "qa": timed("qa", QA.health),
         # §20. Counts, from a table that is built by walking 40 constants
         # -- never a scan, and never a provider call.
-        "notification_producers": _producers(),
+        "notification_producers": timed("producers", _producers),
         # WHERE ALPHA STOPS. `notification_producers` says how many
         # categories COULD fire; this says whether anything did, and
         # at which of the four stages it stopped if not. The two read
         # as a contradiction without each other: 33 live, 0 emitted.
-        "alpha": _alpha(),
-        "switches": c.switches(),
+        "alpha": timed("alpha", _alpha),
+        "switches": timed("switches", c.switches),
         "state": (c.OFF if not c.enabled() else
                   c.UNKNOWN if not _STATE["last_pass_ts"] else
-                  (SUP.health() or {}).get("state") or c.UNKNOWN),
+                  (sup or {}).get("state") or c.UNKNOWN),
     }
+    if _t:
+        out["timings_ms"] = dict(sorted(_t.items(), key=lambda kv: -kv[1]))
+    return out
 
 
 @safe({})

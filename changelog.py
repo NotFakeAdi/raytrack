@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.368",
+        "headline": "The slow part of the status check was asking the same thing twice",
+        "fixed": [
+            "<b>Timing every block found it: one of them was 3.2 of the "
+            "4.1 seconds.</b> Inside it, the supervisor summary was being "
+            "built twice on every single status check — once for its own "
+            "panel and once to decide one word.",
+            "<b>It is built once now</b>, and that block times its own "
+            "parts too, so whatever is left names itself.",
+        ],
+    },
+    {
         "version": "2026.09.25.367",
         "headline": "The status check now says which part of it is slow",
         "fixed": [

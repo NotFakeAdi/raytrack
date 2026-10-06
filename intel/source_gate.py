@@ -74,6 +74,29 @@ RAYDIUM_VENUES = frozenset({
     "raydium_clmm", "raydium_cpmm", "raydium_launchlab", "launchlab",
 })
 
+#: Where a Pump.fun token has graduated TO. Raydium and PumpSwap.
+#:
+#: §6 asks for "Raydium presence", and that described Pump.fun as it
+#: worked before it had an AMM of its own. It now graduates tokens onto
+#: PUMPSWAP, and the gate measured the consequence before anyone had to
+#: argue about it: of 50 Pump.fun-origin tokens the index could answer
+#: for, ZERO were on Raydium. The rule as written cannot match a modern
+#: graduation, so "Raydium only" is not strict -- it is a rule about a
+#: market that has moved.
+#:
+#: The INTENT is what is kept: a token that is still on its bonding
+#: curve is not ready, and one that has graduated onto a real AMM is.
+#: `pumpswap` is therefore a graduation venue here and is still NOT an
+#: origin -- other tokens trade on it, so it says where a token went,
+#: never where it began. The two sets are deliberately different for
+#: that reason.
+#:
+#: `RADAR_GRADUATION_VENUES` overrides it, comma separated, for an
+#: operator who wants the stricter original rule back.
+def GRADUATED_VENUES_default() -> frozenset:
+    return RAYDIUM_VENUES | {"pumpswap", "pump-swap", "pump_swap"}
+
+
 #: The weakest attribution the ORIGIN side will accept.
 #:
 #: PROVIDER, not WEAK. See the module docstring: WEAK is the pool's venue,
@@ -233,6 +256,14 @@ def origin(row: dict) -> tuple[bool, str, str]:
     return True, PASS, f"Pump.fun origin ({conf})"
 
 
+def graduation_venues() -> frozenset:
+    """The venues that count as graduated, honouring the override."""
+    raw = (os.getenv("RADAR_GRADUATION_VENUES", "") or "").strip()
+    if raw:
+        return frozenset(v.strip().lower() for v in raw.split(",") if v.strip())
+    return GRADUATED_VENUES_default()
+
+
 def raydium(row: dict) -> tuple[bool, str, str]:
     """Is a Raydium pool established? (ok, code, sentence)
 
@@ -243,13 +274,18 @@ def raydium(row: dict) -> tuple[bool, str, str]:
     question about venues, unlike "where was it born".
     """
     seen = pool_venues(row) | birth_venues(row)
-    hit = seen & RAYDIUM_VENUES
+    hit = seen & graduation_venues()
     if hit:
-        return True, PASS, f"Raydium pool ({sorted(hit)[0]})"
+        return True, PASS, f"graduated onto {sorted(hit)[0]}"
+    # "still on the curve" and "trades somewhere that is not a
+    # graduation" are different sentences, and a reader chasing a missing
+    # token needs the right one.
+    if not seen:
+        return False, NO_RAYDIUM, "no pool on record"
+    if seen & PUMP_CURVE_VENUES:
+        return False, NO_RAYDIUM, "still on the bonding curve"
     return False, NO_RAYDIUM, (
-        "no Raydium pool on record"
-        if not seen else
-        f"trades on {sorted(seen)[0]}, no Raydium pool on record")
+        f"trades on {sorted(seen)[0]}, which is not a graduation venue")
 
 
 def check(row: dict) -> dict:

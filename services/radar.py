@@ -2446,8 +2446,15 @@ async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
         # here too rather than being restated.
         _repo.note_pool_venue("solana", token, venue)
         out["answered"] += 1
-        if venue in _gate.RAYDIUM_VENUES:
+        if venue in _gate.graduation_venues():
             out["raydium"] += 1
+        # WHICH venues, not just how many qualified. "0 of 50 on
+        # Raydium" says the gate is refusing them and not WHY, and the
+        # why turned out to be that Pump.fun tokens stopped graduating
+        # to Raydium -- a fact about the market that no count of
+        # refusals could have shown.
+        seen = out.setdefault("venues", {})
+        seen[venue] = seen.get(venue, 0) + 1
     # PARK THE ONES THE INDEX HAD NOTHING FOR, or the queue never moves.
     # A token with no pool on GeckoTerminal is usually one that never
     # graduated; asking about it again next pass means the same dead

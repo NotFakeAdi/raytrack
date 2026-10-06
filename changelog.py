@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.363",
+        "headline": "Pump.fun coins do not graduate to Raydium any more",
+        "fixed": [
+            "<b>This is why the radar was nearly empty, and it is not a "
+            "bug.</b> The rule asked for coins that had reached Raydium. "
+            "Of 50 Pump.fun coins the price index could answer for, "
+            "<b>none were on Raydium</b> — they graduate onto PumpSwap, "
+            "Pump.fun’s own exchange, which did not exist when that rule "
+            "was written.",
+            "<b>Reaching PumpSwap now counts as graduating</b>, which is "
+            "what the rule was always trying to say: still on the "
+            "bonding curve is not ready, on a real exchange is.",
+            "<b>PumpSwap still does not count as where a coin came "
+            "from</b> — other coins trade there too, so it says where a "
+            "coin went, never where it started.",
+            "<b>And the radar now shows which exchanges it is finding</b>, "
+            "so the next time a rule stops matching reality it says so "
+            "instead of just going quiet.",
+        ],
+    },
+    {
         "version": "2026.09.25.362",
         "headline": "An outage was being mistaken for an answer",
         "fixed": [

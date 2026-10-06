@@ -16619,9 +16619,38 @@ def test_the_radar_universe_is_pumpfun_origin_and_raydium_presence_only():
     check("a token still ON the curve has not graduated",
           verdict({"chain": "solana", "venue": "pump-fun"}),
           (False, G.NO_RAYDIUM))
-    check("nor has one that only reached PumpSwap",
+    # PUMPSWAP IS A GRADUATION NOW, and that is a measurement rather
+    # than an opinion: of 50 Pump.fun-origin tokens the index could
+    # answer for in production, ZERO were on Raydium. Pump.fun graduates
+    # onto its own AMM, so "Raydium only" is not a strict rule, it is a
+    # rule about a market that has moved. The INTENT is kept -- on a
+    # curve is not ready, on a real AMM is.
+    check("reaching PumpSwap IS a graduation",
           verdict({"chain": "solana", "venue": "pump-fun",
-                   "pool_venue": "pumpswap"}), (False, G.NO_RAYDIUM))
+                   "pool_venue": "pumpswap"}), (True, G.PASS))
+    check("and the reason says which venue",
+          "graduated onto pumpswap" in G.check(
+              {"chain": "solana", "venue": "pump-fun",
+               "pool_venue": "pumpswap"})["why"], True)
+    check("while PumpSwap is still NOT an origin, because others trade there",
+          G.origin({"venue": "pumpswap"})[0], False)
+    check("a venue that is neither curve nor graduation is refused",
+          verdict({"chain": "solana", "venue": "pump-fun",
+                   "pool_venue": "meteora"}), (False, G.NO_RAYDIUM))
+
+    # The stricter original rule is one variable away.
+    import os as _o
+    _was = _o.environ.get("RADAR_GRADUATION_VENUES")
+    try:
+        _o.environ["RADAR_GRADUATION_VENUES"] = "raydium"
+        check("the Raydium-only rule can be put back",
+              verdict({"chain": "solana", "venue": "pump-fun",
+                       "pool_venue": "pumpswap"}), (False, G.NO_RAYDIUM))
+    finally:
+        if _was is None:
+            _o.environ.pop("RADAR_GRADUATION_VENUES", None)
+        else:
+            _o.environ["RADAR_GRADUATION_VENUES"] = _was
     check("and LaunchLab on Raydium is still not Pump.fun",
           verdict({"chain": "solana", "venue": "raydium-launchlab",
                    "pool_venue": "raydium"}), (False, G.NO_ORIGIN))

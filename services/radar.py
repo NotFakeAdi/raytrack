@@ -3050,6 +3050,7 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
                       limit: int = PER_PASS,
                       since_hours: int = UNIVERSE_DAYS * 24,
                       against: list | None = None,
+                      band_bounds: dict | None = None,
                       skip_unanswerable: bool = False) -> dict:
     """Judge the whole universe. Spends nothing.
 
@@ -3298,8 +3299,13 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
     # question WITHIN that, which is what the earlier report ("if I click
     # under 250, I still see 5m, 10m market cap coins") asked for, so the
     # two rules fit together rather than fighting.
-    mn = (bounds or {}).get("min_mc")
-    mx = (bounds or {}).get("max_mc")
+    # `band_bounds` when the caller has one, because pressing a band
+    # STRIPS the market-cap range out of `bounds` -- the band becomes the
+    # size question -- and building the chip list from the stripped copy
+    # put "under 100k" back the moment anybody pressed a chip.
+    _bb = band_bounds if band_bounds is not None else (bounds or {})
+    mn = _bb.get("min_mc")
+    mx = _bb.get("max_mc")
 
     def _offered(blo, bhi) -> bool:
         # Half-open [blo, bhi); None means unbounded on that side.

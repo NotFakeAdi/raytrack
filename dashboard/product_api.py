@@ -253,6 +253,18 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
     # pressing it expects: how many launches THAT SIZE meet the rest of
     # your conditions. Everything else you set still applies, and
     # nothing saved is changed -- the page says so.
+    # WHICH CHIPS EXIST IS A DIFFERENT QUESTION FROM WHAT PASSES.
+    #
+    # The band list is built from your market-cap range -- a band wholly
+    # outside it cannot mean anything and is not offered. But pressing a
+    # band DROPS that range, because the band is then the size question.
+    # So the stripped bounds were being used for both, the band list saw
+    # no floor, and "under 100k" came back the moment anybody pressed a
+    # chip. Reported twice with the same screenshot.
+    #
+    # The range therefore travels separately: `band_bounds` decides the
+    # chips, `bounds` decides what passes.
+    band_bounds = {k: bounds.get(k) for k in ("min_mc", "max_mc")}
     if ignore_mc:
         bounds = {k: v for k, v in bounds.items()
                   if k not in ("min_mc", "max_mc")}
@@ -264,7 +276,7 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
     # universe, so a band held one token and the owner was told that
     # was all there was. Reported as "there's only one coin ... IT's
     # fucking not working".
-    got = R.evaluate_universe(bounds, chain=chain,
+    got = R.evaluate_universe(bounds, chain=chain, band_bounds=band_bounds,
                               limit=min(int(limit), 3000),
                               since_hours=int(
                                   since_hours if since_hours is not None

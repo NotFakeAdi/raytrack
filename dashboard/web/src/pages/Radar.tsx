@@ -119,6 +119,9 @@ export default function Radar() {
   // In the URL, so a band someone is looking at survives a refresh and
   // can be sent to somebody else.
   const [band, setBand] = useUrlState<string>("band", "");
+  // Local, not in the URL: which sizes you are looking at is a glance,
+  // not a place -- it should not be a Back step or survive a share.
+  const [showAllBands, setShowAllBands] = useState(false);
   // Set aside the conditions this universe cannot answer. In the URL
   // like the band, so the view somebody is looking at survives a
   // refresh and can be sent to someone else.
@@ -607,7 +610,22 @@ export default function Radar() {
           too. */}
       {(d?.bands?.length ?? 0) > 0 && (
         <div className="band-strip">
-          {d!.bands.map((b) => (
+          {/* THE SIZES THAT HAVE SOMETHING, and the rest folded away.
+              Reported four separate times, the last as "when I said only
+              250k+ up to no limit then why I have so many categories" --
+              and it is a fair question. Setting ONE range and being
+              handed seven sub-buckets, five of them holding nothing, is
+              the filter asking you to filter again.
+
+              Folded, not deleted: a band that considered twelve and
+              passed none is the most useful thing on this strip when a
+              filter is pointed at an empty size, which is why it was put
+              here. It is just not what you want in front of you when you
+              asked for your plays. */}
+          {(showAllBands
+              ? d!.bands
+              : d!.bands.filter((b) => b.passed > 0 || b.label === band)
+            ).map((b) => (
             // A COUNT YOU CANNOT OPEN IS A DEAD END. Clicking a band
             // filters the list to it; clicking it again clears, so the
             // strip is a filter rather than a one-way trip.
@@ -634,6 +652,20 @@ export default function Radar() {
               <span className="band-lab">{b.label}</span>
             </button>
           ))}
+          {(() => {
+            const hidden = d!.bands.filter(
+              (b) => !(b.passed > 0 || b.label === band)).length;
+            return hidden > 0 && !showAllBands ? (
+              <button type="button" className="ghost tiny"
+                      title="Sizes that considered tokens and passed none"
+                      onClick={() => setShowAllBands(true)}>
+                +{hidden} empty
+              </button>
+            ) : hidden > 0 ? (
+              <button type="button" className="ghost tiny"
+                      onClick={() => setShowAllBands(false)}>fewer</button>
+            ) : null;
+          })()}
           {band && (
             <button type="button" className="ghost tiny"
                     onClick={() => setBand("")}>clear</button>

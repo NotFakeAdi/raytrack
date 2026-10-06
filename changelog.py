@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.381",
+        "headline": "One range should not become seven buckets",
+        "fixed": [
+            "<b>Pressing a size bucket brought the ones below your floor "
+            "straight back.</b> The bucket list is built from your "
+            "market-cap range, and pressing one deliberately sets that "
+            "range aside — so the list was being rebuilt with no floor "
+            "at all. Those two now use separate copies.",
+            "<b>And sizes holding nothing are folded away.</b> You set "
+            "one range; being handed seven sub-buckets, most of them "
+            "empty, is the filter asking you to filter again. They are "
+            "one click away under “+N empty” when a bucket that "
+            "considered coins and passed none is the thing you want to "
+            "see.",
+        ],
+    },
+    {
         "version": "2026.09.25.380",
         "headline": "A greyed-out button now tells you why",
         "fixed": [

@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.380",
+        "headline": "A greyed-out button now tells you why",
+        "fixed": [
+            "<b>Run holder scan sat greyed out with no explanation.</b> "
+            "Three different things switch it off — a scan already "
+            "running, an empty box, or a chain that has no holder source "
+            "— and all three looked identical.",
+            "<b>It now says which, and names the missing source</b> when "
+            "that is the reason, because “Solscan is not on this plan” "
+            "is something you can act on and “unsupported” is not.",
+            "<b>Checked across all eighteen pages:</b> no blank pages, no "
+            "console errors, and no greyed-out control left without a "
+            "reason.",
+        ],
+    },
+    {
         "version": "2026.09.25.379",
         "headline": "A wallet nobody has scored has not scored zero",
         "fixed": [

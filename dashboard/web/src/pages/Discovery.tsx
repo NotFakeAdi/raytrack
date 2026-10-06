@@ -626,10 +626,32 @@ export default function Discovery() {
               if (e.key === "Enter") discover();
             }}
           />
+          {/* A DISABLED CONTROL MUST SAY WHY. Three different things
+              switch this off -- a scan already running, an empty box,
+              and a chain that cannot be scanned -- and all three looked
+              identical: a grey button and no explanation. §29's rule is
+              that a control which does nothing must not exist; one that
+              does nothing RIGHT NOW has to say what would change it. */}
           <button
             className="primary"
             onClick={() => discover()}
             disabled={busy || !ca.trim() || !selected?.can_discover}
+            title={
+              busy
+                ? "A scan is already running."
+                : !ca.trim()
+                  ? "Paste a contract address first."
+                  : !selected?.can_discover
+                    // The chain's own `missing` list, not a sentence of
+                    // my own: it names the provider that is absent, and
+                    // "Solscan is not on this plan" is actionable where
+                    // "this chain is unsupported" is not.
+                    ? `${selected?.name ?? "This chain"} cannot be scanned`
+                      + (selected?.missing?.length
+                          ? `: ${selected.missing.join(", ")}`
+                          : " — no holder source is configured for it.")
+                    : "Read the top holders of this contract."
+            }
           >
             {busy ? "scanning holders…" : "Run holder scan"}
           </button>

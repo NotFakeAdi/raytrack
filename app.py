@@ -3260,6 +3260,24 @@ async def health():
     return doc
 
 
+#: Time each block of /health, so a slow one names itself.
+#:
+#: /health took 4.1 SECONDS against a 0.44s baseline on the same host,
+#: and three rounds of reading the code guessed wrong about which part
+#: -- `queue_health` was a real 1.7s and removing it moved the total by
+#: almost nothing. Twenty blocks, any of which can turn slow as a table
+#: grows, is exactly the shape that needs measuring rather than
+#: reasoning about. The cost is a `perf_counter` per block.
+def _timed(into: dict, name: str, fn):
+    t0 = time.perf_counter()
+    try:
+        return fn()
+    finally:
+        ms = (time.perf_counter() - t0) * 1000
+        if ms >= 50:                     # only what is worth looking at
+            into[name] = round(ms, 1)
+
+
 def _health_doc():
     """Liveness plus a config audit -- booleans only, never values."""
     a, b = store.counts()
@@ -3290,6 +3308,7 @@ def _health_doc():
     # State that silences the bot everywhere at once. Neither of these was
     # visible from outside, which is how "commands stopped working in every
     # chat but the home one" became a guess rather than a lookup.
+    _t: dict = {}
     state = {
         "release":     changelog.RELEASES[0]["version"] if changelog.RELEASES else None,
         "lockdown":    access.lockdown_on(),
@@ -3301,42 +3320,42 @@ def _health_doc():
         # /cmd@thebot in groups -- privacy mode, fixed by making the bot an
         # admin of the group rather than by anything in here.
         "reads_groups": bool(getattr(config, "BOT_READS_ALL", False)),
-        "chats":       len(access.chats()),
+        "chats":       len(_timed(_t, "chats", access.chats) or []),
         # Lookups that failed and what was recovered afterwards. Silent
         # failures were being printed to readers as facts.
-        "repairs":     repairs.summary(),
-        "market":      audit_market.health(),
+        "repairs":     _timed(_t, "repairs", repairs.summary),
+        "market":      _timed(_t, "market", audit_market.health),
         # The EVM explorers, counted from the calls already made. Blockscout
         # goes down as a whole host, not per address, and until this was here
         # the only symptom was a command answering something wrong.
-        "explorers":   audit_evm.explorer_health(),
+        "explorers":   _timed(_t, "explorers", audit_evm.explorer_health),
         # The durable store and what the providers are costing. Both are
         # cheap to compute and both were invisible before: "which API is
         # consuming the most" could not be answered at all.
-        "store":       datastore.health(),
-        "claude":      _claude_health(),
-        "api":         _api_health(),
+        "store":       _timed(_t, "store", datastore.health),
+        "claude":      _timed(_t, "claude", _claude_health),
+        "api":         _timed(_t, "api", _api_health),
         # v35 providers and the backfill queue. Configured-or-not and states
         # only: an env var NAME can appear here, a value never can.
-        "providers":   _provider_health(),
+        "providers":   _timed(_t, "providers", _provider_health),
         # The autonomous subsystem, reported even when switched off: "off" and
         # "on but finding nothing" look identical from outside and are
         # completely different problems.
-        "autonomous":  _autonomous_health(),
+        "autonomous":  _timed(_t, "autonomous", _autonomous_health),
         # The research layer, reported separately from the engine because it
         # has its own switch: "watching but not mining" is a real state and a
         # combined block could not say it.
-        "patterns":    _patterns_health(),
-        "learning":    _learning_health(),
+        "patterns":    _timed(_t, "patterns", _patterns_health),
+        "learning":    _timed(_t, "learning", _learning_health),
         # Reported even when switched off, for the same reason the
         # autonomous block is: "off" and "on but finding nothing" look
         # identical from outside and are completely different problems.
-        "nansen":      _nansen_health(),
+        "nansen":      _timed(_t, "nansen", _nansen_health),
         # The operations layer: supervision, routing, repairs and QA.
         # Reported even when switched off, for the reason every other
         # block here is: "off" and "on and finding nothing" are different
         # problems that look identical from outside.
-        "ops":         _ops_health(),
+        "ops":         _timed(_t, "ops", _ops_health),
     }
     if state["lockdown"]:
         missing.append("LOCKDOWN IS ON (only the home rooms answer)")
@@ -3434,7 +3453,8 @@ def _health_doc():
         # shape of a budget that is too small, and it is invisible otherwise.
         # The queue already comes back on the pass result with a measured
         # throughput; recomputed here only when no pass has run yet.
-        di.setdefault("queue", deploy_store.queue_health())
+        di.setdefault("queue", _timed(_t, "deployintel.queue",
+                                      deploy_store.queue_health))
         # Why nothing alerted, over the last hundred enriched candidates.
         # §10: this is the thing that has to be readable BEFORE any threshold
         # is touched, and it was not readable at all.
@@ -3534,6 +3554,13 @@ def _health_doc():
     if _worker_beat[0] and time.time() - _worker_beat[0] > 300:
         missing.append("the follow-up worker has not completed a pass in "
                        "over five minutes")
+
+    # SLOWEST FIRST, and only blocks over 50ms: a list of twenty 0.1ms
+    # entries is noise, and the one that matters is always the one that
+    # got slow since last time.
+    if _t:
+        state["timings_ms"] = dict(
+            sorted(_t.items(), key=lambda kv: -kv[1])[:8])
 
     return {"ok": not missing, "wallets": a + b, "a_tier": a, "b_tier": b,
             "muted_min": store.muted(), "pending_followups": db.pending_followups(),

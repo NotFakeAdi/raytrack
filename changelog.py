@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.366",
+        "headline": "The status check now says which part of it is slow",
+        "fixed": [
+            "<b>/health takes four seconds against half a second for "
+            "everything else on the same server</b>, and three rounds of "
+            "reading the code guessed wrong about which part. It is "
+            "twenty separate blocks, any of which can turn slow as a "
+            "table grows.",
+            "<b>Each block is timed now</b> and the slowest are reported, "
+            "so the next time something gets slow it names itself instead "
+            "of needing to be hunted.",
+        ],
+    },
+    {
         "version": "2026.09.25.365",
         "headline": "The queue panel was reading the same rows six times over",
         "fixed": [

@@ -16577,6 +16577,100 @@ def test_the_retired_engines_cannot_refill_the_volume_if_switched_back_on():
     check("the emergency drop is marker-guarded", "_marked()" in drop, True)
 
 
+def test_two_wallets_buying_near_each_other_is_not_a_bundle():
+    """§16C, and like §16E it is mostly refusals.
+
+    "Same block, near-identical timestamp, buys within N seconds, linked
+    funding, common funder, multiple wallets acting together." All of
+    that existed and could be reached ONE way: inside a `/scan` somebody
+    asked for, because `audit/coordination.py` reads scan HOLDERS. A
+    watched token was never examined for it.
+
+    `intel/coordination_live` answers the same question from `trades`
+    the webhook already wrote -- one indexed read per watched token, no
+    provider call. Weaker evidence, and it says so: tracked wallets
+    only, bucketed by timestamp rather than slot.
+
+    What it must refuse is the interesting half.
+    """
+    from intel import coordination_live as C
+
+    now = 1_700_000_000
+
+    def t(w, off, usd):
+        return {"wallet": w, "ts": now + off, "usd": usd}
+
+    svc = lambda a: a == "BINANCE"          # noqa: E731
+
+    four = [t("A", 0, 3000), t("B", 4, 2500), t("C", 9, 4000),
+            t("D", 11, 3000)]
+
+    # A SHARED FUNDER IS THE DIFFERENCE between a pattern and a crowd.
+    g = C.groups(four, funders={"A": "F1", "B": "F1", "C": "F2"},
+                 is_service=svc)
+    check("four wallets inside eleven seconds is a group", len(g), 1)
+    check("and a shared funder makes it bundle-like",
+          g[0]["kind"], C.BUNDLE_LIKE)
+    check("the window is reported, not just the count",
+          g[0]["span_seconds"], 11)
+    check("so is the money", g[0]["usd"], 12500.0)
+
+    # Without one it is a smaller claim, not the same one.
+    g2 = C.groups(four, funders={}, is_service=svc)
+    check("no funder evidence means coordinated, not bundle-like",
+          g2[0]["kind"], C.COORDINATED)
+
+    # AN EXCHANGE IS NOT A RELATIONSHIP. Binance funds millions of
+    # wallets; scoring that low reads as a little evidence instead of
+    # none, which is `intel/connections.py`'s rule.
+    g3 = C.groups([t("A", 0, 3000), t("B", 4, 2500), t("C", 9, 4000)],
+                  funders={"A": "BINANCE", "B": "BINANCE", "C": "BINANCE"},
+                  is_service=svc)
+    check("a shared exchange funder is refused, not scored",
+          g3[0]["kind"], C.COORDINATED)
+    check("and no funder is named", g3[0]["shared_funder"], None)
+
+    # The refusals.
+    check("one wallet buying five times is one wallet",
+          C.groups([t("A", 0, 3000), t("A", 4, 2500), t("A", 9, 4000),
+                    t("A", 11, 3000)]), [])
+    check("two wallets is not a group",
+          C.groups([t("A", 0, 5000), t("B", 4, 5000)]), [])
+    check("and neither is three spread over five minutes",
+          C.groups([t("A", 0, 3000), t("B", 120, 3000),
+                    t("C", 300, 3000)]), [])
+    check("nor three dust buys with a perfect window",
+          C.groups([t("A", 0, 100), t("B", 2, 100), t("C", 4, 100)]), [])
+
+    # NOTHING IS EVER VERIFIED, and the card carries the reason.
+    check("the verdict is never verified", g[0]["verified"], 0)
+    check("and says why not", "bundle-proof" in g[0]["verified_why"], True)
+    check("and names the weaker basis it used",
+          "timestamp rather than slot" in g[0]["basis"], True)
+
+    # A SLIDING WINDOW, not fixed buckets: five wallets inside eleven
+    # seconds must not become three and two because an edge fell
+    # between them.
+    straddle = [t("A", 28, 3000), t("B", 29, 3000), t("C", 31, 3000),
+                t("D", 32, 3000)]
+    check("a group straddling a bucket edge is still one group",
+          len(C.groups(straddle)), 1)
+
+    # And it is actually called, with an alert behind it.
+    import inspect
+    from services import radar as R
+    src = inspect.getsource(R.coordination_pass)
+    check("the pass reads trades, not a provider",
+          "FROM trades" in src and "await client" not in src, True)
+    check("and funders in ONE read, not one per wallet",
+          "dst IN (" in src, True)
+    check("and it alerts", "A.coordinated_buy" in src, True)
+    app = open("app.py", encoding="utf-8").read()
+    check("the worker runs it", "_radar.coordination_pass()" in app, True)
+    from ops import contract as c, producers as P
+    check("and the category is routeable now", c.BUNDLE_LIKE in P.WIRED, True)
+
+
 def test_a_volume_spike_is_not_a_volume_surge():
     """§16E, which is mostly a list of things that must NOT fire.
 
@@ -53249,9 +53343,19 @@ def test_a_category_with_no_producer_says_so_rather_than_being_inflated():
     from ops import contract as c, producers as P
     _ops_store("prod-declared.db")
 
+    # BUNDLE_LIKE IS NO LONGER HERE, and the reason it was is the
+    # reason it left: it was declared because `audit/coordination.py`
+    # only runs inside a `/scan` somebody asked for, so a watched token
+    # was never examined. `intel/coordination_live` answers the same
+    # question from `trades` the webhook already wrote, on a pass, for
+    # no provider call -- so the machinery is not "nearly enough" any
+    # more and rounding it down would be as wrong as rounding it up.
+    #
+    # VERIFIED_BUNDLE stays, and is the sharpest entry in this table:
+    # no bundle-proof source is read, so nothing may claim one. The
+    # live detector asserts `verified: 0` for exactly that reason.
     must_stay = {
         c.VERIFIED_BUNDLE: "verified",
-        c.BUNDLE_LIKE: "scan",
         c.SMART_MONEY_LIKE: "no producer",
         c.FUNDING_LINEAGE: "query layer",
         c.TRADEABILITY_CHANGE: "stored",

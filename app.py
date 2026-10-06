@@ -905,6 +905,16 @@ async def wallet_alpha_worker() -> None:
             except Exception as e:                           # noqa: BLE001
                 print("[wallet-alpha] venue pass failed",
                       type(e).__name__, str(e)[:90])
+            # §16C. Wallets that bought a watched token together.
+            # Reads `trades` the webhook already wrote -- no provider
+            # call -- so it rides the same pass.
+            try:
+                cp = await _radar.coordination_pass()
+                if cp.get("groups"):
+                    print("[wallet-alpha] coordination", cp)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] coordination failed",
+                      type(e).__name__, str(e)[:90])
             try:
                 vp = await _radar.volume_pass()
                 if vp.get("surging") or vp.get("sent"):

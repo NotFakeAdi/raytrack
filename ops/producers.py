@@ -528,6 +528,12 @@ WIRED: dict = {
     c.NEW_WALLET_CANDIDATE: (
         "wallet_alpha_alerts.candidate",
         "a proposed wallet with the evidence that proposed it"),
+    c.BUNDLE_LIKE: (
+        "wallet_alpha_alerts.coordinated_buy",
+        "wallets that bought a watched token together, with the window, "
+        "the shared funder where there is one, and the basis -- tracked "
+        "wallets bucketed by timestamp, which is weaker than a holder "
+        "scan's slots and says so"),
     c.VOLUME_SURGE: (
         "wallet_alpha_alerts.volume_surge",
         "volume that HELD across consecutive readings, with the baseline "
@@ -621,11 +627,6 @@ NOT_WIRED: dict = {
         "section 28 defines it; nothing computes a mid-term state yet",
     c.LONG_TERM_SIGNAL:
         "as MID_TERM_SIGNAL",
-    c.BUNDLE_LIKE:
-        "audit/coordination.py finds bundle-like groups, but only inside a "
-        "/scan a person asked for. It is a read of one snapshot with no "
-        "event identity and no schedule, so there is nothing to fire on "
-        "and nothing to deduplicate against",
     c.VERIFIED_BUNDLE:
         "deliberate. audit/coordination.py sets verified to 0 on every "
         "group and records `verified_why`, because no bundle-proof source "

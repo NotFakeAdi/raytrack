@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.378",
+        "headline": "Coordinated buying is now spotted on watched coins",
+        "fixed": [
+            "<b>The radar can see wallets buying together.</b> Three or "
+            "more inside half a minute, with the window, the combined "
+            "size, and the shared funder when there is one.",
+            "<b>This already existed and could only be reached by "
+            "running a scan yourself</b> — so a coin the radar was "
+            "watching was never checked for it. It now reads trades the "
+            "bot already recorded, so it costs nothing extra.",
+            "<b>One wallet buying five times is one wallet</b>, two "
+            "wallets is not a group, a shared exchange is not a "
+            "relationship, and three tiny buys with perfect timing are "
+            "still three tiny buys.",
+            "<b>Nothing is ever called verified.</b> A tight window "
+            "beside a shared funder is a pattern, not proof, and the "
+            "alert says so and says what it was working from.",
+        ],
+    },
+    {
         "version": "2026.09.25.377",
         "headline": "No upper market-cap limit, and five years of history",
         "fixed": [

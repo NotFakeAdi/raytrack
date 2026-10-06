@@ -2558,6 +2558,78 @@ async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
     return out
 
 
+#: How far back a coordination check looks, per watched token.
+#:
+#: Six hours: a group that bought together this morning is still the
+#: thing worth saying, and a window much wider starts finding "groups"
+#: that are just a busy day.
+COORD_LOOKBACK = 6 * 3600
+
+#: Watched tokens examined per pass. One indexed read each.
+COORD_PER_PASS = 40
+
+
+async def coordination_pass(limit: int = COORD_PER_PASS) -> dict:
+    """§16C. Wallets that bought a watched token together.
+
+    THE DETECTION EXISTED AND COULD ONLY BE REACHED ONE WAY.
+    `audit/coordination.py` finds exactly this and reads scan HOLDERS,
+    so it runs only inside a `/scan` somebody asked for -- a watched
+    token was never examined for it unless a person typed the contract
+    in. `intel/coordination_live` answers the same question from
+    `trades`, which the webhook already writes, so this costs one
+    indexed read per watched token and no provider call.
+
+    Weaker evidence, and it says so: tracked wallets only, bucketed by
+    timestamp rather than slot. The verdict carries that basis rather
+    than letting a card imply the stronger reading.
+    """
+    out = {"looked": 0, "groups": 0, "sent": 0}
+    try:
+        from intel import coordination_live as CO
+        from services import wallet_alpha_alerts as A
+        from audit.known_services import is_service as _svc
+    except Exception as e:                                   # noqa: BLE001
+        print("[radar] coordination unavailable", type(e).__name__, str(e)[:90])
+        return out
+    since = int(_now()) - COORD_LOOKBACK
+    for w in (U.watches(status="open", limit=int(limit)) or []):
+        chain, token = w.get("chain"), w.get("token")
+        if not chain or not token:
+            continue
+        out["looked"] += 1
+        trades = engine.query(
+            "SELECT wallet, ts, usd FROM trades "
+            "WHERE chain=? AND token=? AND side='buy' AND ts >= ? "
+            "ORDER BY ts", (chain, token, since)) or []
+        if len(trades) < CO.MIN_GROUP:
+            continue
+        # Who funded each of them, in ONE read rather than one per
+        # wallet -- the N+1 this file keeps being warned about.
+        wallets = sorted({r["wallet"] for r in trades})
+        funders = {}
+        if wallets:
+            marks = ",".join("?" for _ in wallets)
+            for f in engine.query(
+                    f"SELECT dst, src FROM funding_edges "
+                    f"WHERE chain=? AND dst IN ({marks}) "
+                    f"AND is_exchange=0", (chain, *wallets)) or []:
+                funders.setdefault(f["dst"], f["src"])
+        found = CO.groups(trades, funders=funders,
+                          is_service=lambda a: _svc(chain, a))
+        if not found:
+            continue
+        out["groups"] += len(found)
+        try:
+            got = await A.coordinated_buy(w, found[0])
+            if (got or {}).get("sent"):
+                out["sent"] += int(got["sent"])
+        except Exception as e:                               # noqa: BLE001
+            print("[radar] coordination alert failed", str(token)[:12],
+                  type(e).__name__, str(e)[:90])
+    return out
+
+
 async def volume_pass(limit: int = VOLUME_PER_PASS) -> dict:
     """§16E. Check watched tokens for volume that is genuinely holding.
 

@@ -171,6 +171,39 @@ async def volume_surge(watch: dict, verdict: dict) -> dict:
                                      "sustained": held})
 
 
+async def coordinated_buy(watch: dict, group: dict) -> dict:
+    """§16C/§18. Wallets that bought together, and how sure that is.
+
+    THE CARD'S JOB IS THE QUALIFIER. "Six wallets, $31k, within eleven
+    seconds" reads as proof of a bundle and is not one -- a tight window
+    beside a shared funder is a PATTERN, nothing here says who controls
+    a wallet, and no bundle-proof source is read. So the evidence leads,
+    the basis is printed, and the word verified never appears.
+    """
+    name = _name(watch)
+    lines = [f"<b>[{group.get('kind', 'COORDINATED')}]</b> — {name}", "",
+             f"<b>{group.get('wallets')}</b> wallets · "
+             f"{_usd(group.get('usd'))} combined",
+             f"Within <b>{group.get('span_seconds')}s</b> of each other"]
+    if group.get("shared_funder"):
+        lines.append(f"{group.get('shared_funded')} funded by "
+                     f"<code>{str(group['shared_funder'])[:10]}…</code>")
+    if watch.get("latest_mc"):
+        lines.append(f"Market cap {_usd(watch.get('latest_mc'))}")
+    # The limitation, every time, in the card itself.
+    lines += ["", f"<i>{group.get('basis')}. "
+                  f"{group.get('verified_why')}.</i>"]
+    return await DEL.dispatch(
+        c.BUNDLE_LIKE, chain=watch.get("chain"), subject=watch.get("token"),
+        # Keyed on the group's FIRST trade, so the same group found again
+        # on the next pass is the same conversation rather than a second
+        # alert about one event.
+        event=f"coord:{watch.get('token')}:{group.get('first_ts')}",
+        text="\n".join(lines),
+        meta={"wallets": group.get("wallets"), "usd": group.get("usd"),
+              "verified": 0})
+
+
 async def candidate(row: dict) -> dict:
     """Section 78: a wallet the system found, with why.
 

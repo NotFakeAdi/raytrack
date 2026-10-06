@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.355",
+        "headline": "A coin that reached Raydium was being un-graduated again",
+        "fixed": [
+            "<b>Graduating is permanent, and the radar was treating it as "
+            "reversible.</b> The scanner keeps reporting a coin’s old "
+            "bonding-curve pool after it moves to Raydium, and that was "
+            "flipping it back — so a coin counted as graduated or not "
+            "depending purely on which of its pools was looked at last.",
+            "<b>A coin that has reached Raydium now stays there</b>, while "
+            "moves between Raydium’s own pools still update as normal.",
+        ],
+    },
+    {
         "version": "2026.09.25.354",
         "headline": "Volume alerts that can tell a surge from a spike",
         "fixed": [

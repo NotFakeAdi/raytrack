@@ -16259,6 +16259,23 @@ def test_one_venue_column_cannot_hold_both_where_it_was_born_and_where_it_trades
               [r.get("symbol") for r in R.from_deployments(limit=50)],
               ["GRAD"])
 
+        # GRADUATION IS ONE-WAY. The feed keeps reporting the old
+        # bonding-curve pool after a token reaches Raydium, and plain
+        # newest-wins let that flip the venue back -- so a token
+        # oscillated between graduated and not depending on which pool
+        # was polled last, and the gate got whichever answer the last
+        # poll left behind.
+        D.record_deployment(ev("pump-fun", now - 86400 * 9, 950_000.0))
+        check("a later curve sighting does not un-graduate it",
+              venues()[1], "raydium")
+        check("and the token stays in the universe",
+              [r.get("symbol") for r in R.from_deployments(limit=50)],
+              ["GRAD"])
+        # ...but a move between Raydium's own venues is still a move.
+        D.record_deployment(ev("raydium-clmm", now - 86400 * 8, 950_000.0))
+        check("Raydium to Raydium still takes the newest reading",
+              venues()[1], "raydium-clmm")
+
         # The direction that must NOT work: a later poll cannot invent an
         # origin by reporting a curve pool for something born elsewhere.
         other = "L" + "b" * 42

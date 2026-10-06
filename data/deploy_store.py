@@ -500,14 +500,32 @@ def _note_pool_venue(chain: str, token: str, event: dict) -> bool:
     venue = event.get("dex") or event.get("venue")
     if not venue:
         return False
+    venue = str(venue).strip().lower()
     now = _now()
+    # GRADUATION IS ONE-WAY, so a later curve sighting must not undo it.
+    #
+    # Newest-wins is right for "where does this trade" in general, and
+    # wrong for the one transition the radar is built around: a Pump.fun
+    # token that reached Raydium has reached it, and the feed still
+    # reports its old bonding-curve pool afterwards. Plain newest-wins
+    # let that flip the venue back, so a token oscillated between
+    # graduated and not depending on which pool was polled last -- and
+    # the source gate, which asks "is there a Raydium pool", got
+    # whichever answer the last poll happened to leave.
+    #
+    # So a non-Raydium venue cannot replace a Raydium one. Every other
+    # transition still takes the newest reading.
+    from intel.source_gate import RAYDIUM_VENUES as _RAY
+    keep = "" if venue in _RAY else (
+        " AND dex_pools.venue NOT IN (%s)" % ",".join(
+            "'%s'" % v for v in sorted(_RAY)))
     return engine.execute(
         "INSERT INTO dex_pools(chain,token,venue,kind,first_seen_at,"
         "last_seen_at) VALUES(?,?,?,?,?,?) "
         "ON CONFLICT (chain,token) DO UPDATE SET "
-        "venue=excluded.venue, last_seen_at=excluded.last_seen_at",
-        (chain, token, str(venue).strip().lower(), "feed", now, now),
-        write=True)
+        "venue=excluded.venue, last_seen_at=excluded.last_seen_at"
+        + (" WHERE 1=1" + keep if keep else ""),
+        (chain, token, venue, "feed", now, now), write=True)
 
 
 @safe(0)

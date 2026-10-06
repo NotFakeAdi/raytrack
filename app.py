@@ -3288,8 +3288,12 @@ def _timed(into: dict, name: str, fn):
         return fn()
     finally:
         ms = (time.perf_counter() - t0) * 1000
-        if ms >= 50:                     # only what is worth looking at
-            into[name] = round(ms, 1)
+        # EVERY block, not just the slow ones. A 50ms floor hid the
+        # answer: twenty blocks under the floor still add up, and the
+        # gap between the total and the visible sum was 2,950ms with
+        # nothing named. The floor was protecting the reader from the
+        # one number that mattered.
+        into[name] = round(ms, 1)
 
 
 def _health_doc():
@@ -3575,7 +3579,8 @@ def _health_doc():
     # got slow since last time.
     if _t:
         state["timings_ms"] = dict(
-            sorted(_t.items(), key=lambda kv: -kv[1])[:8])
+            sorted(_t.items(), key=lambda kv: -kv[1])[:12])
+        state["timings_sum_ms"] = round(sum(_t.values()), 1)
 
     return {"ok": not missing, "wallets": a + b, "a_tier": a, "b_tier": b,
             "muted_min": store.muted(), "pending_followups": db.pending_followups(),

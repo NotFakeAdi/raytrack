@@ -83,10 +83,27 @@ async def measure_due(client, market_for, limit: int = BATCH) -> dict:
             out["unreadable"] += 1
         else:
             out["measured"] += 1
+            # `measure` SAYS WHICH NUMBER THIS IS, and it was the one
+            # snapshot writer not saying. `schema.py` records why that
+            # matters: three writers fall back to FDV when the index
+            # reports no market cap and every one of them threw away
+            # which it had written, so a token with most of its supply
+            # locked was shown an FDV under the heading "Current MC".
+            #
+            # This writer never takes that fallback -- `mcap` above is
+            # `marketCap` and nothing else -- so the label is simply the
+            # truth about it, and stating it is what stops a later reader
+            # having to guess. It deliberately does NOT switch to
+            # `repo.cap_of` like the other two: that would start storing
+            # FDVs here, and `record_performance` above compares this
+            # figure against `trigger_mcap` to produce a percentage, so
+            # changing what it holds would change every measured return.
             repo.snapshot_token(row["chain"], row["token"], price_usd=price,
                                 mcap_usd=mcap,
                                 liquidity_usd=m.get("liquidityUsd"),
                                 source="alert_performance",
+                                measure="market_cap" if mcap is not None
+                                else None,
                                 venue=m.get("dex"))
     return out
 

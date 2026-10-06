@@ -15737,6 +15737,58 @@ def test_no_telegram_keyboard_row_truncates_on_a_phone():
     check("and calls it", "audit_render.fit_rows(" in cmds, True)
 
 
+def test_every_stored_market_cap_says_which_number_it_is():
+    """§4. A value without its method is a number somebody will misread.
+
+    `schema.py` records what this cost: three writers fall back to FDV
+    when the index reports no market cap, every one of them threw away
+    WHICH it had written, and a token with most of its supply locked was
+    shown an FDV under the heading "Current MC". `measure` is the column
+    that fixes it and `repo.cap_of` is the one function that decides.
+
+    Two of the three writers used it. `data/performance.py` -- the third,
+    and the one nobody greps for because it is a measurement pass rather
+    than a market read -- stored a cap with no label at all. That is the
+    "grep for the sibling that does the same thing to the same data" rule
+    arriving a fourth time.
+
+    It deliberately does NOT adopt `cap_of`. That would start storing
+    FDVs here, and `record_performance` compares this figure against
+    `trigger_mcap` to produce a percentage, so changing what it holds
+    would silently change every measured return. The right fix was the
+    label, not the fallback.
+    """
+    import io
+    import re
+
+    gaps = []
+    for path in ("app.py", "services/token_read.py", "data/performance.py"):
+        src = io.open(path, encoding="utf-8").read()
+        for m in re.finditer(r"snapshot_token\((?:[^()]|\([^()]*\))*\)",
+                             src, re.S):
+            if "measure" not in m.group(0):
+                gaps.append(path)
+    check("every snapshot writer says which number it stored", gaps, [])
+
+    perf = io.open("data/performance.py", encoding="utf-8").read()
+    check("and the one that cannot fall back says so plainly",
+          'measure="market_cap"' in perf, True)
+    # The CALL, not the word: the comment above it explains why the
+    # fallback is not adopted here, so a bare substring finds the
+    # explanation and reads it as the violation. Third time this exact
+    # trap has caught one of these checks.
+    check("without quietly adopting the fallback it must not have",
+          "cap_of(" in perf, False)
+
+    from data import repo as R
+    check("market cap wins over FDV where both exist",
+          R.cap_of({"marketCap": 5.0, "fdv": 9.0}), (5.0, "market_cap"))
+    check("FDV is stored when it is all there is, and SAID",
+          R.cap_of({"fdv": 9.0}), (9.0, "fdv"))
+    check("and nothing is invented when neither is there",
+          R.cap_of({}), (None, None))
+
+
 def test_the_radar_asks_where_its_stuck_tokens_trade():
     """638 tokens had Pump.fun origin and had never been asked about.
 

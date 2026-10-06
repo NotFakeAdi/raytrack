@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.361",
+        "headline": "One place was storing a market cap without saying it was one",
+        "fixed": [
+            "<b>Market cap and fully-diluted value are different numbers</b>, "
+            "and three places record them. Two said which one they had "
+            "written down; the third said nothing, so anything reading it "
+            "later had to guess.",
+            "<b>It now says.</b> Nothing about what gets measured changed — "
+            "only that the record is explicit, which is what stops a "
+            "locked-supply coin being shown a fully-diluted number under "
+            "a market-cap heading.",
+        ],
+    },
+    {
         "version": "2026.09.25.360",
         "headline": "The radar was asking about the same dead coins over and over",
         "fixed": [

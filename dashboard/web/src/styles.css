@@ -2158,3 +2158,15 @@ textarea::placeholder, .case-input::placeholder { color: var(--faint); }
   padding-bottom: 5px;
 }
 .group-head:first-child { margin-top: 2px; }
+
+/* The active market-cap range, beside the size chips. A class nobody
+   defined renders as unstyled inline text that inherits whatever is
+   around it -- the silent failure `dashboard.md` records costing a
+   499px panel, and the reason a test greps for every hand-written
+   class. It caught this one. */
+.band-range {
+  margin-left: .5rem;
+  align-self: center;
+  white-space: nowrap;
+  opacity: .72;
+}

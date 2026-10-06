@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.382",
+        "headline": "A bucket showing zero now tells you what rejected them",
+        "fixed": [
+            "<b>“16 did not match your filter” with the reason behind a "
+            "click is what made the radar read as broken.</b> Every "
+            "bucket said zero and none of them said why. The counts were "
+            "already there — the page now prints the top reasons instead "
+            "of asking you to go and get them.",
+            "<b>And the strip shows the range it is working to.</b> If "
+            "your filter stops at $500k, sizes above it are not offered "
+            "— correct, but saying nothing about it turns “where is "
+            "500k+?” into a bug report. It now says.",
+        ],
+    },
+    {
         "version": "2026.09.25.381",
         "headline": "One range should not become seven buckets",
         "fixed": [

@@ -86,7 +86,11 @@ interface Scan {
   chains: ChainRow[];
   bounds: Record<string, number | string>;
   tabs: Tab[];
-  active: { id: number } | null;
+  // The WHOLE row, not just its id: the band strip has to be able to
+  // say "sizes above your $500k ceiling are not shown", and hiding them
+  // silently is what turned a filter into a mystery.
+  active: { id: number; min_mc?: number | null;
+            max_mc?: number | null } | null;
   watching: {
     rows: { chain: string; token: string; symbol: string | null;
             reason: string | null; source: string;
@@ -652,6 +656,18 @@ export default function Radar() {
               <span className="band-lab">{b.label}</span>
             </button>
           ))}
+          {/* YOUR OWN RANGE, SAID OUT LOUD. Sizes outside it are not
+              offered -- correctly, a chip that cannot match means
+              nothing -- and saying nothing about it turns "where is
+              500k+?" into a bug report. Reported exactly that way. */}
+          {(d?.active?.max_mc || d?.active?.min_mc) ? (
+            <span className="band-range muted small">
+              your range{" "}
+              {d.active.min_mc ? usd(d.active.min_mc) : "any"}
+              {" – "}
+              {d.active.max_mc ? usd(d.active.max_mc) : "no limit"}
+            </span>
+          ) : null}
           {(() => {
             const hidden = d!.bands.filter(
               (b) => !(b.passed > 0 || b.label === band)).length;
@@ -707,10 +723,27 @@ export default function Radar() {
               {/* NAMED, NOT HIDDEN. A band holding only rejects would
                   otherwise open an empty table, which is the dead end
                   this strip was fixed for in the first place. */}
-              <b>{num(bandHidden)}</b> did not match your filter.{" "}
+              {/* THE REASON, NOT A LINK TO IT. "16 did not match your
+                  filter" with the why behind a click is the thing that
+                  made this read as broken: every band said zero and
+                  none of them said what was rejecting them. The counts
+                  are already in the response -- there was never a
+                  reason to make somebody go and get them. */}
+              <b>{num(bandHidden)}</b> did not match your filter
+              {why.length > 0 && (
+                <>
+                  {" — "}
+                  {why.slice(0, 2).map(([reason, n], i) => (
+                    <span key={reason}>
+                      {i > 0 && ", "}
+                      <b>{num(n)}</b> {reason}
+                    </span>
+                  ))}
+                </>
+              )}.{" "}
               <button type="button" className="ghost tiny"
                       onClick={() => setShowRejected(true)}>
-                show why
+                show them
               </button>{" "}
             </>
           ) : null}

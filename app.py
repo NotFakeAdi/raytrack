@@ -3225,8 +3225,42 @@ async def scan_chart(key: str):
                     headers={"Cache-Control": "public, max-age=21600"})
 
 
+#: /health is polled by the status bar, and it is 4.2 SECONDS of work.
+#:
+#: Measured on production, three times: 4.27s, 4.45s, 4.16s. It contains
+#: no `await` at all, so every one of those seconds ran ON THE EVENT
+#: LOOP -- the webhook, the workers and every other request waited
+#: behind a status check. `app.py` already records this trap one
+#: subsystem over ("a 50,000-row DELETE runs ON THE EVENT LOOP and takes
+#: the health route with it"); this is the health route doing it to
+#: everything else.
+#:
+#: Two changes, and the cache is the smaller one. Running the body in a
+#: thread is what stops it blocking; the cache stops a polling dashboard
+#: paying for it repeatedly. Three seconds, because /health is also how
+#: a deploy is confirmed and a longer window would show the old release
+#: string after the new one is live.
+_HEALTH_TTL = 3.0
+_health_cache: dict = {"at": 0.0, "doc": None}
+
+
 @app.get("/health")
 async def health():
+    """Liveness plus a config audit -- booleans only, never values."""
+    now = time.time()
+    doc = _health_cache["doc"]
+    if doc is not None and now - _health_cache["at"] < _HEALTH_TTL:
+        return doc
+    # IN A THREAD. Everything below is synchronous store work, and
+    # `async def` without an await is a promise to the event loop that
+    # this function does not keep.
+    doc = await asyncio.to_thread(_health_doc)
+    _health_cache["at"] = now
+    _health_cache["doc"] = doc
+    return doc
+
+
+def _health_doc():
     """Liveness plus a config audit -- booleans only, never values."""
     a, b = store.counts()
     cfg = {

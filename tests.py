@@ -1094,8 +1094,12 @@ def test_a_group_that_cannot_hear_is_told_so():
           "cid > 0" in task, True)
     check("and not again on every redeploy",
           'access.told(cid, "addressing") < 7 * 86400' in task, True)
+    # `_health_doc`, not `health`: the route is now a three-line
+    # wrapper that hands the work to a thread, because the body was 4.2
+    # seconds of synchronous work sitting on the event loop. What these
+    # checks are about is the DOCUMENT, which is the function below it.
     check("the state is on /health so this is a lookup next time",
-          '"reads_groups"' in inspect.getsource(app.health), True)
+          '"reads_groups"' in inspect.getsource(app._health_doc), True)
 
 def test_health_is_a_command_not_only_a_url():
     """Reported: "/health ... if its a command, its not working". It was an
@@ -1327,7 +1331,7 @@ def test_the_bot_goes_back_for_what_it_could_not_read():
     check("and puts what it recovers where the next alert reads it",
           "audit_store.put_wallet(w)" in worker and "put_gmgn(" in worker, True)
     check("failures are visible rather than silent",
-          '"repairs"' in inspect.getsource(app.health), True)
+          '"repairs"' in inspect.getsource(app._health_doc), True)
 
 def test_a_card_is_not_empty_because_one_index_said_no():
     """Reported twice with screenshots: a /price card with no price, no market
@@ -1396,7 +1400,7 @@ def test_a_card_is_not_empty_because_one_index_said_no():
 
     import app
     check("how the indexes are behaving is on /health",
-          '"market"' in inspect.getsource(app.health), True)
+          '"market"' in inspect.getsource(app._health_doc), True)
 
 def test_a_price_move_cannot_be_misread():
     """Reported: "fix this 28% thing in 24 hours, sometimes it can get
@@ -15735,6 +15739,64 @@ def test_no_telegram_keyboard_row_truncates_on_a_phone():
     check("commands uses render's packer rather than keeping its own",
           "def _fit_rows(" in cmds, False)
     check("and calls it", "audit_render.fit_rows(" in cmds, True)
+
+
+def test_health_does_not_block_the_event_loop():
+    """/health was 4.2 seconds of synchronous work on the event loop.
+
+    Measured on production three times: 4.27s, 4.45s, 4.16s. The route
+    is `async def` and contains no `await` at all, so every one of those
+    seconds ran on the loop -- the webhook, the workers and every other
+    request waited behind a status check, and the status bar polls it.
+
+    `app.py` already records this trap one subsystem over: "a 50,000-row
+    DELETE runs ON THE EVENT LOOP and takes the health route with it".
+    This is the health route doing it to everything else.
+
+    The thread is the fix; the cache is the saving. Three seconds,
+    because /health is also how a deploy is confirmed and a longer
+    window would hand back the old release string after the new one is
+    live.
+    """
+    import ast
+    import inspect
+    import io
+
+    import app as A
+
+    check("the route is still async", inspect.iscoroutinefunction(A.health),
+          True)
+    check("and the work is a plain function it can hand to a thread",
+          inspect.iscoroutinefunction(A._health_doc), False)
+
+    src = io.open("app.py", encoding="utf-8").read()
+    tree = ast.parse(src)
+    route = next(n for n in ast.walk(tree)
+                 if isinstance(n, ast.AsyncFunctionDef) and n.name == "health")
+    awaits = [n for n in ast.walk(route) if isinstance(n, ast.Await)]
+    check("the route awaits rather than running the work itself",
+          len(awaits) >= 1, True)
+    check("in a thread", "to_thread(_health_doc)" in src, True)
+
+    # AND THE WORK ITSELF MUST STAY SYNCHRONOUS. An `await` appearing
+    # inside `_health_doc` would be a syntax error, but a blocking HTTP
+    # call would not -- and that is what would quietly put the seconds
+    # back, in a thread this time where nothing would notice.
+    doc = next(n for n in ast.walk(tree)
+               if isinstance(n, ast.FunctionDef) and n.name == "_health_doc")
+    body = ast.get_source_segment(src, doc) or ""
+    check("and the work makes no network call of its own",
+          ("httpx." in body or "requests." in body), False)
+
+    check("the cache is short enough to confirm a deploy",
+          A._HEALTH_TTL <= 5.0, True)
+    # Deliberately NOT calling `_health_doc()` here: it reads twenty
+    # tables and this suite runs without a store, so the call would
+    # assert the fixture rather than the property. What this test is
+    # for is that the work happens off the loop; the document's contents
+    # are other tests' business.
+    check("the cache key is the document, not a flag",
+          sorted(A._health_cache), ["at", "doc"])
 
 
 def test_every_stored_market_cap_says_which_number_it_is():

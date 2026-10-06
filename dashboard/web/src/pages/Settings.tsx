@@ -18,10 +18,16 @@ interface Doc {
   switches: Record<string, boolean | number>;
   supervisor: { repairing: boolean; playbooks: number; repairable: number;
                 observe_only: number; state: string };
-  routing: { configured: boolean; why: string; destinations: number;
-             live_rules: number };
-  qa: { enabled: boolean; browser: { available: boolean; why: string } };
-  coverage: { state: string; active: number; stale: number };
+  // OPTIONAL, because `/ops/overview` returns a REDUCED payload when
+  // OPS_ENABLED is off -- which is the shipped default. The page read
+  // `d.routing.configured` unconditionally and threw, so Settings was a
+  // blank page with a console error for anyone who had not turned the
+  // operations layer on. Typed as present, it was a lie the compiler
+  // happily agreed with.
+  routing?: { configured: boolean; why: string; destinations: number;
+              live_rules: number };
+  qa?: { enabled: boolean; browser: { available: boolean; why: string } };
+  coverage?: { state: string; active: number; stale: number };
   human_boundary: { automatic: string[]; needs_human: string[];
                     never: Record<string, string> };
 }
@@ -69,24 +75,37 @@ export default function Settings() {
                 <Stat label="Operations" big
                       value={<State value={d.enabled ? "HEALTHY" : "OFF"} />} />
                 <Stat label="Repairing" big
-                      value={<State value={d.supervisor.repairing
+                      value={<State value={d.supervisor?.repairing
                         ? "HEALTHY" : "OFF"} />}
-                      hint={`${d.supervisor.repairable} playbooks repair, ` +
-                            `${d.supervisor.observe_only} only observe`} />
+                      hint={d.supervisor
+                        ? `${d.supervisor.repairable} playbooks repair, ` +
+                          `${d.supervisor.observe_only} only observe`
+                        : "the operations layer is off"} />
+                {/* OFF, not a dash. These blocks are absent from the
+                    payload when the layer is off, and "we did not look"
+                    reads very differently from "nothing is configured" --
+                    so each says which, rather than rendering an empty
+                    cell that looks like a missing number. */}
                 <Stat label="Delivering" big
-                      value={<State value={d.routing.configured
-                        ? "HEALTHY" : "NOT_CONFIGURED"} />}
-                      hint={d.routing.why} />
+                      value={<State value={!d.routing ? "OFF"
+                        : d.routing.configured ? "HEALTHY"
+                        : "NOT_CONFIGURED"} />}
+                      hint={d.routing?.why
+                        ?? "OPS_ENABLED is off, so nothing is routed"} />
                 <Stat label="Dashboard QA" big
-                      value={<State value={d.qa.enabled
+                      value={<State value={d.qa?.enabled
                         ? "HEALTHY" : "OFF"} />}
-                      hint={d.qa.browser.available
-                        ? "a browser is available here"
-                        : d.qa.browser.why} />
+                      hint={d.qa
+                        ? (d.qa.browser.available
+                            ? "a browser is available here"
+                            : d.qa.browser.why)
+                        : "the operations layer is off"} />
                 <Stat label="Coverage" big
-                      value={<State value={d.coverage.state} />}
-                      hint={`${d.coverage.active} active, ` +
-                            `${d.coverage.stale} stale`} />
+                      value={<State value={d.coverage?.state ?? "OFF"} />}
+                      hint={d.coverage
+                        ? `${d.coverage.active} active, ` +
+                          `${d.coverage.stale} stale`
+                        : "the operations layer is off"} />
               </div>
               <p className="note">
                 Alert routing, destinations and per-category delivery live on
@@ -104,7 +123,7 @@ export default function Settings() {
           {(d) => (
             <Table
               head={["Variable", "Value", "What it does"]}
-              rows={Object.entries(d.switches).map(([k, v]) => [
+              rows={Object.entries(d.switches ?? {}).map(([k, v]) => [
                 <code>{k}</code>,
                 typeof v === "boolean"
                   ? <Badge tone={v ? "ok" : "muted"}>{v ? "on" : "off"}</Badge>

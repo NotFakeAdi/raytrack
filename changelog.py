@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.364",
+        "headline": "The status check was holding up everything else",
+        "fixed": [
+            "<b>/health took 4.2 seconds and ran all of it in the way of "
+            "everything else</b> — incoming alerts, the workers and every "
+            "dashboard panel queued behind a status check, and the status "
+            "bar asks for it constantly.",
+            "<b>It now runs out of the way, and repeats within three "
+            "seconds are free.</b>",
+            "<b>The Settings page was blank with an error</b> for anyone "
+            "who has not switched the operations layer on — which is the "
+            "default. It now shows what is off and why, instead of "
+            "nothing at all.",
+        ],
+    },
+    {
         "version": "2026.09.25.363",
         "headline": "Pump.fun coins do not graduate to Raydium any more",
         "fixed": [

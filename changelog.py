@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.383",
+        "headline": "The radar was judging graduated coins on their launch-day numbers",
+        "fixed": [
+            "<b>Why the radar stayed empty.</b> It let in coins that had "
+            "graduated from Pump.fun, then judged them on the liquidity "
+            "they had on the bonding curve — about $3,000, against a "
+            "$25,000 floor — so almost nothing could ever pass. Coins are "
+            "now judged on their pool as it is today. Tested on live "
+            "data: the same 75 coins went from 0 passing to 29.",
+            "<b>Stale numbers get re-read first.</b> When a coin the "
+            "radar is about to judge has no fresh reading, its pool is "
+            "looked up on the next pass, before anything else.",
+            "<b>A PumpSwap coin can no longer be marked “still on the "
+            "curve” again</b> by a later look at its old curve pool.",
+            "<b>“Liquidity grew” alerts can fire again.</b> They were "
+            "comparing launch-day liquidity with itself.",
+        ],
+    },
+    {
         "version": "2026.09.25.382",
         "headline": "A bucket showing zero now tells you what rejected them",
         "fixed": [

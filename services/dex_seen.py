@@ -98,13 +98,27 @@ def shape(chain: str, net: str, kind: str, row: dict) -> dict | None:
     # The pool is named "BASE / QUOTE"; the base symbol is the token's.
     name = str(a.get("name") or "")
     symbol = name.split("/")[0].strip() or None
-    born = a.get("pool_created_at")
     return {
         "chain": chain,
         "token": token,
         "symbol": symbol[:32] if symbol else None,
         "venue": ((row.get("relationships") or {}).get("dex") or {}
                   ).get("data", {}).get("id"),
+        **numbers(a),
+        "kind": kind,
+    }
+
+
+def numbers(a: dict) -> dict:
+    """A pool's market numbers from its GeckoTerminal attributes.
+
+    Shared with the radar's venue pass, whose `tokens/multi` response
+    carries the same pool objects -- it was reading the venue off them
+    and throwing these away.
+    """
+    a = a or {}
+    born = a.get("pool_created_at")
+    return {
         # MARKET CAP WHERE THE FEED HAS ONE, FDV OTHERWISE, and which is
         # which is not flattened: they are different numbers and a
         # threshold set against one is being applied to the other.
@@ -127,7 +141,6 @@ def shape(chain: str, net: str, kind: str, row: dict) -> dict | None:
         "buyers_24h": _int((a.get("transactions") or {}).get("h24", {})
                            .get("buyers")),
         "pool_created_at": _ts(born),
-        "kind": kind,
     }
 
 
@@ -163,19 +176,26 @@ def record(rows: list) -> dict:
     `first_seen_at` is write-once like every other first-seen here, and
     `pool_created_at` is kept from whichever read knew it -- a later page
     that omits the date must not erase the age.
+
+    `market_at` is stamped only when the row carries a number, because it
+    is what the radar reads to decide whether liquidity is today's.
     """
+    from data.repo import graduated_venue_sql
     t = int(time.time())
     out = {"seen": len(rows or []), "written": 0}
     for r in rows or []:
+        priced = any(r.get(k) is not None for k in
+                     ("fdv_usd", "mcap_usd", "liq_usd", "vol24h_usd"))
         engine.execute(
             "INSERT INTO dex_pools(chain,token,symbol,venue,fdv_usd,"
             "mcap_usd,liq_usd,vol24h_usd,change24h_pct,buys_24h,"
             "sells_24h,buyers_24h,pool_created_at,"
-            "kind,first_seen_at,last_seen_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "kind,first_seen_at,last_seen_at,market_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT (chain,token) DO UPDATE SET "
             "symbol=COALESCE(excluded.symbol, dex_pools.symbol), "
-            "venue=COALESCE(excluded.venue, dex_pools.venue), "
+            f"venue={graduated_venue_sql()}, "
+            "market_at=COALESCE(excluded.market_at, dex_pools.market_at), "
             "fdv_usd=COALESCE(excluded.fdv_usd, dex_pools.fdv_usd), "
             "mcap_usd=COALESCE(excluded.mcap_usd, dex_pools.mcap_usd), "
             "liq_usd=COALESCE(excluded.liq_usd, dex_pools.liq_usd), "
@@ -194,7 +214,8 @@ def record(rows: list) -> dict:
              r.get("fdv_usd"), r.get("mcap_usd"), r.get("liq_usd"),
              r.get("vol24h_usd"), r.get("change24h_pct"),
              r.get("buys_24h"), r.get("sells_24h"), r.get("buyers_24h"),
-             r.get("pool_created_at"), r.get("kind"), t, t), write=True)
+             r.get("pool_created_at"), r.get("kind"), t, t,
+             t if priced else None), write=True)
         out["written"] += 1
     return out
 

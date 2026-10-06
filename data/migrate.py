@@ -342,6 +342,7 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("dex_pools", "ADD COLUMN buys_24h INT_"),
     ("dex_pools", "ADD COLUMN sells_24h INT_"),
     ("dex_pools", "ADD COLUMN buyers_24h INT_"),
+    ("dex_pools", "ADD COLUMN market_at INT_"),
     ("radar_candidates", "ADD COLUMN evaluated_at INT_"),
     ("radar_candidates", "ADD COLUMN watch_opened_at INT_"),
     ("radar_presets", "ADD COLUMN cursor_ts INT_"),

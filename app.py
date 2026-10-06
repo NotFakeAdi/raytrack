@@ -928,28 +928,41 @@ async def wallet_alpha_worker() -> None:
             # spends nothing. Asked for as "the main objective is to
             # watch dex": a token somebody paid to be found is a token
             # worth looking at even when the launch feed never caught it.
-            from services import dex_paid as _paid
-            dp = await _paid.poll(client)
-            if dp.get("written") or dp.get("failed"):
-                print("[wallet-alpha] dex paid", dp)
-            # AND GIVE THEM A MARKET CAP. The paid feed reports who
-            # spent, never what the pool is worth, so without this they
-            # sit in the "unpriced" band where no size condition can
-            # reach them -- honest, and useless. One batched call per
-            # thirty tokens, only for the ones we have no fresh reading
-            # for.
-            dpp = await _paid.price(client)
-            if dpp.get("priced"):
-                print("[wallet-alpha] dex paid priced", dpp)
+            # EACH FEED IN ITS OWN TRY, like the passes above. They shared
+            # the pass's one handler, so anything raising before the
+            # top/trending read skipped it silently -- and that read is
+            # the radar's freshest market numbers.
+            try:
+                from services import dex_paid as _paid
+                dp = await _paid.poll(client)
+                if dp.get("written") or dp.get("failed"):
+                    print("[wallet-alpha] dex paid", dp)
+                # AND GIVE THEM A MARKET CAP. The paid feed reports who
+                # spent, never what the pool is worth, so without this
+                # they sit in the "unpriced" band where no size condition
+                # can reach them -- honest, and useless. One batched call
+                # per thirty tokens, only for the ones we have no fresh
+                # reading for.
+                dpp = await _paid.price(client)
+                if dpp.get("priced"):
+                    print("[wallet-alpha] dex paid priced", dpp)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] dex paid failed",
+                      type(e).__name__, str(e)[:90])
             # WHAT IS ACTUALLY TRADED, which the launch feed cannot see.
             # On the ten-minute pass rather than the one-minute one:
             # GeckoTerminal 429s past about thirty calls a minute and
             # `deploy_feed` already spends eight of them, while a top-
             # pools list does not change meaningfully in sixty seconds.
-            from services import dex_seen as _seen
-            ds = await _seen.poll(client, chains_on=_radar.enabled_chains())
-            if ds.get("written") or ds.get("failed"):
-                print("[wallet-alpha] dex pools", ds)
+            try:
+                from services import dex_seen as _seen
+                ds = await _seen.poll(client,
+                                      chains_on=_radar.enabled_chains())
+                if ds.get("written") or ds.get("failed"):
+                    print("[wallet-alpha] dex pools", ds)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] dex pools failed",
+                      type(e).__name__, str(e)[:90])
 
             # Say it out loud, LAST. Everything above is the useful work
             # and is already durable; announcing is the part that may fail
@@ -3538,6 +3551,11 @@ def _health_doc():
             vgot = _rdr.last_venue()
             if vgot:
                 state["radar_venue_pass"] = vgot
+            # And what the FILTER then did with what the gate let in.
+            # "159 admitted" over an empty radar said nothing about why.
+            sgot = _rdr.last_sweep()
+            if sgot:
+                state["radar_sweep"] = sgot
         except Exception:                                    # noqa: BLE001
             pass
         # Collection no longer depends on anybody listening, so staleness is

@@ -595,9 +595,15 @@ async def gecko_venues(client: httpx.AsyncClient, mints: list,
     # GeckoTerminal outage silently shelved the whole backlog. So the
     # covered set travels back under a reserved key the caller pops.
     covered: set = set()
+    # AND THE POOL ITSELF, under a second reserved key. The included pool
+    # carries its reserve, fdv, market cap and day's volume -- the radar
+    # read the venue off it and threw the rest away, then judged graduated
+    # tokens on the liquidity they had on their bonding curve.
+    pools: dict = {}
     want = [m for m in dict.fromkeys(mints) if m]
     if not want:
         out["_covered"] = covered
+        out["_pools"] = pools
         return out
     for i in range(0, len(want), GECKO_MULTI_MAX):
         chunk = want[i:i + GECKO_MULTI_MAX]
@@ -616,7 +622,7 @@ async def gecko_venues(client: httpx.AsyncClient, mints: list,
         _note("gecko", True)
         covered.update(chunk)
         # The included pools, by id, each with the venue that runs it.
-        venue_of = {}
+        venue_of, pool_of = {}, {}
         for inc in body.get("included") or []:
             if (inc or {}).get("type") != "pool":
                 continue
@@ -624,18 +630,21 @@ async def gecko_venues(client: httpx.AsyncClient, mints: list,
                    .get("data") or {}).get("id")
             if dex:
                 venue_of[inc.get("id")] = str(dex).strip().lower()
+                pool_of[inc.get("id")] = inc.get("attributes") or {}
         for t in body.get("data") or []:
             addr = ((t.get("attributes") or {}).get("address") or "").lower()
             if addr not in asked:
                 continue
-            pools = (((t.get("relationships") or {}).get("top_pools") or {})
-                     .get("data") or [])
-            for p in pools:
+            top = (((t.get("relationships") or {}).get("top_pools") or {})
+                   .get("data") or [])
+            for p in top:
                 got = venue_of.get((p or {}).get("id"))
                 if got:
                     out[asked[addr]] = got
+                    pools[asked[addr]] = pool_of.get((p or {}).get("id")) or {}
                     break
     out["_covered"] = covered
+    out["_pools"] = pools
     return out
 
 

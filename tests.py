@@ -16190,6 +16190,163 @@ def test_the_radar_asks_where_its_stuck_tokens_trade():
         importlib.reload(e2)
 
 
+def test_a_graduated_coin_is_judged_on_its_pool_today_not_its_launch():
+    """The radar stayed empty after the gate started admitting coins.
+
+    Measured 2026-10-07: the gate admitted 159 of 1,214 and the page
+    showed nothing, "14 thin liquidity". A deployment row's liquidity and
+    FDV are frozen at detection, which for a Pump.fun coin is its bonding
+    curve -- $2,933 median, $5,290 at most over a live page of new pools
+    -- against a $25,000 floor. The gate admitted a coin for having
+    GRADUATED and the filter then judged it on the numbers it had before.
+    Reproduced on live feeds: the same 75 admitted coins qualified 0
+    before this and 29 after.
+    """
+    import asyncio
+    import os
+    import tempfile
+    import time as _t
+    keep = os.environ.get("DATA_DIR")
+    keepgate = os.environ.get("RADAR_SOURCE_GATE")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["RADAR_SOURCE_GATE"] = "1"
+    try:
+        import importlib
+        import config as _cfg
+        importlib.reload(_cfg)
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate
+        importlib.reload(migrate)
+        migrate.migrate()
+        from data import repo as RP
+        importlib.reload(RP)
+        from services import dex_seen as DS
+        importlib.reload(DS)
+        from services import radar as R
+        importlib.reload(R)
+
+        now = int(_t.time())
+        live = {"min_mc": 250_000, "min_liquidity": 25_000}
+        a = "Grad" + "a" * 36 + "pump"     # graduated, pool read today
+        b = "Stal" + "b" * 36 + "pump"     # graduated, pool read last week
+        for tok in (a, b):
+            e.execute(
+                "INSERT INTO deployments(chain,token,symbol,detected_at,"
+                "source,stage,venue,fdv_usd,liq_usd) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                ("solana", tok, "G", now - 30 * 3600, "gt", "1", "pump-fun",
+                 4_000.0, 3_000.0), write=True)
+        for tok, at in ((a, now - 600), (b, now - 7 * 86400)):
+            e.execute(
+                "INSERT INTO dex_pools(chain,token,venue,liq_usd,mcap_usd,"
+                "vol24h_usd,kind,first_seen_at,last_seen_at,market_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                ("solana", tok, "pumpswap", 80_000.0, 400_000.0, 900_000.0,
+                 "top", at, now, at), write=True)
+
+        rows = {r["token"]: r for r in R.from_deployments(limit=50)}
+        check("a graduated coin is judged on today's pool",
+              (rows[a]["liquidity"], rows[a]["mc"], rows[a]["mc_is_fresh"]),
+              (80_000.0, 400_000.0, True))
+        check("so it passes a filter its launch numbers never could",
+              R.passes(live, rows[a])[0], True)
+        check("a pool read last week is not today either",
+              (rows[b]["liquidity"], rows[b]["mc_is_fresh"]), (3_000.0, False))
+        check("and that coin is queued for the venue pass to read",
+              (("solana", b) in R._REFRESH, ("solana", a) in R._REFRESH),
+              (True, False))
+
+        class Client:
+            async def get(self, url, params=None, timeout=None):
+                class Res:
+                    status_code = 200
+
+                    def json(self):
+                        return {
+                            "data": [{"attributes": {"address": b},
+                                      "relationships": {"top_pools": {
+                                          "data": [{"id": "solana_pb"}]}}}],
+                            "included": [{
+                                "id": "solana_pb", "type": "pool",
+                                "attributes": {
+                                    "reserve_in_usd": "61000",
+                                    "market_cap_usd": "510000",
+                                    "volume_usd": {"h24": "700000"}},
+                                "relationships": {"dex": {
+                                    "data": {"id": "pumpswap"}}}}]}
+                return Res()
+
+        got = asyncio.run(R.venue_pass(Client(), 10))
+        check("the queued coin is asked about first, and priced",
+              (got["refreshed"], got.get("priced")), (1, 1))
+        check("and leaves the queue once answered",
+              ("solana", b) in R._REFRESH, False)
+        rows = {r["token"]: r for r in R.from_deployments(limit=50)}
+        check("its next judgement uses what the venue pass read",
+              (rows[b]["liquidity"], rows[b]["mc"], R.passes(live, rows[b])[0]),
+              (61_000.0, 510_000.0, True))
+
+        # ONE-WAY IN EVERY WRITER. `dex_seen.record` wrote venues
+        # newest-wins with no rule at all.
+        DS.record([{"chain": "solana", "token": a, "venue": "pump-fun",
+                    "liq_usd": 3_000.0, "kind": "trending"}])
+        check("the top/trending writer cannot un-graduate a coin either",
+              (e.one("SELECT venue FROM dex_pools WHERE token=?", (a,))
+               or {}).get("venue"), "pumpswap")
+        check("the Raydium-pool source takes PumpSwap graduations too",
+              a in [r["token"] for r in R.from_raydium_pools(limit=10)], True)
+
+        # THE GROWTH TRIGGER. The baseline is the first sighting, and
+        # "now" is today's pool rather than the frozen launch column.
+        c = "Grow" + "c" * 36 + "pump"
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,source,"
+            "stage,venue,fdv_usd,liq_usd) VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", c, "C", now - 86400, "gt", "1", "pump-fun",
+             300_000.0, 30_000.0), write=True)
+        R.sweep({"id": 1}, [{"chain": "solana", "token": c, "liquidity": 30_000.0}],
+                now=now - 7200)
+        R.sweep({"id": 1}, [{"chain": "solana", "token": c, "liquidity": 33_000.0}],
+                now=now - 3600)
+        check("a re-match keeps the first sighting's liquidity",
+              (e.one("SELECT liquidity FROM radar_candidates WHERE token=?",
+                     (c,)) or {}).get("liquidity"), 30_000.0)
+        e.execute(
+            "INSERT INTO dex_pools(chain,token,venue,liq_usd,kind,"
+            "first_seen_at,last_seen_at,market_at) VALUES(?,?,?,?,?,?,?,?)",
+            ("solana", c, "pumpswap", 60_000.0, "top", now, now, now),
+            write=True)
+        esc = R.evaluate_candidates(now=now)
+        check("and growth against today's pool escalates it",
+              esc.get("escalated"), 1)
+
+        # THE DEFAULT IS A VALUE, NOT A TYPE, and never a shared one.
+        @RP.safe(list)
+        def broken_list():
+            raise RuntimeError("boom")
+
+        @RP.safe({})
+        def broken_dict():
+            raise RuntimeError("boom")
+        check("@safe(list) fails to an empty list, not the list type",
+              broken_list(), [])
+        first = broken_dict()
+        first["x"] = 1
+        check("@safe({}) hands each failure its own dict", broken_dict(), {})
+    finally:
+        for k, v in (("DATA_DIR", keep), ("RADAR_SOURCE_GATE", keepgate)):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        import importlib
+        import config as _cfg2
+        importlib.reload(_cfg2)
+        from data import engine as e2
+        importlib.reload(e2)
+
+
 def test_a_market_read_records_where_it_found_the_token():
     """625 tokens had origin established and no venue on record at all.
 
@@ -16236,11 +16393,18 @@ def test_a_market_read_records_where_it_found_the_token():
               venue_of(tok), "raydium")
 
         # One-way, here too: a later read that happens to land on the
-        # PumpSwap pair must not un-graduate the token.
+        # old bonding-curve pool must not un-graduate the token.
         R.snapshot_token("solana", tok, price_usd=0.004,
-                         mcap_usd=910000.0, venue="pumpswap")
-        check("and a later non-Raydium read does not undo it",
+                         mcap_usd=910000.0, venue="pump-fun")
+        check("and a later curve read does not undo it",
               venue_of(tok), "raydium")
+        # PumpSwap is a graduation venue since .363, so it is protected
+        # the same way -- the rule protects graduation, not Raydium.
+        sw = "Ws" + "q" * 42
+        R.snapshot_token("solana", sw, price_usd=1.0, venue="pumpswap")
+        R.snapshot_token("solana", sw, price_usd=1.0, venue="pump-fun")
+        check("a PumpSwap graduation is not undone by its curve pool",
+              venue_of(sw), "pumpswap")
 
         other = "Yy" + "q" * 42
         R.snapshot_token("solana", other, price_usd=1.0, venue="meteora")

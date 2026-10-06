@@ -1135,8 +1135,12 @@ def sweep(preset: dict, rows: list[dict], now: int | None = None) -> dict:
             "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT (chain,token,preset_id) DO UPDATE SET "
             "mc=COALESCE(excluded.mc, radar_candidates.mc), "
-            "liquidity=COALESCE(excluded.liquidity, "
-            "radar_candidates.liquidity), "
+            # THE FIRST SIGHTING'S LIQUIDITY IS KEPT. It is the baseline
+            # "liquidity grew 1.75x since it was first seen" measures
+            # against, and overwriting it on every re-match made that
+            # "since the last pass, ten minutes ago".
+            "liquidity=COALESCE(radar_candidates.liquidity, "
+            "excluded.liquidity), "
             "holders=COALESCE(excluded.holders, radar_candidates.holders), "
             "volume_24h=COALESCE(excluded.volume_24h, "
             "radar_candidates.volume_24h), "
@@ -1424,9 +1428,10 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
     # The CURRENT trading venue, attached before the gate runs, because
     # the gate's Raydium half is a question about where a token trades
     # today and the deployment row only knows where it was born.
-    _pv = _pool_venues(rows)
+    pools = _pools_now(rows)
     for _r in rows:
-        _got = _pv.get(((_r.get("chain") or ""), (_r.get("token") or "")))
+        _got = (pools.get(((_r.get("chain") or ""), (_r.get("token") or "")))
+                or {}).get("venue")
         if _got:
             _r["pool_venue"] = _got
     # NOT GATED HERE. The gate runs ONCE, over the fully assembled
@@ -1456,6 +1461,11 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
     for r in rows:
         born = r.get("deployed_at") or r.get("detected_at")
         key = ((r.get("chain") or ""), (r.get("token") or ""))
+        # WHAT THE POOL HOLDS TODAY beats what the launch held, for every
+        # market number -- see `_pools_now`. Only a fresh reading: a pool
+        # read three weeks ago is not today either.
+        pool = _fresh_pool(pools.get(key))
+        pool_mc = pool.get("mcap_usd") or pool.get("fdv_usd")
         out.append({
             "chain": r.get("chain"),
             "token": r.get("token"),
@@ -1492,10 +1502,14 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
             # `birth_fdv` travels unchanged because `learning/` needs the
             # value that was true AT THE TIME and a re-price would make
             # every stored example a lie.
-            "mc": priced.get(key, r.get("fdv_usd")),
+            "mc": pool_mc or priced.get(key, r.get("fdv_usd")),
             "birth_fdv": r.get("fdv_usd"),
-            "mc_is_fresh": key in priced,
-            "liquidity": r.get("liq_usd"),
+            "mc_is_fresh": bool(pool_mc) or key in priced,
+            "liquidity": (pool["liq_usd"] if pool.get("liq_usd") is not None
+                          else r.get("liq_usd")),
+            # When the numbers this row is judged on were read. None means
+            # they are the launch's, and the venue pass is asked to look.
+            "market_at": pool.get("market_at"),
             "holders": holders.get(key),
             # FREE after all, and for a year it was not. Both of these ride
             # in the SAME GeckoTerminal new_pools row that gives the table
@@ -1505,8 +1519,12 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
             # had price change filed under "needs a provider call per
             # token". It needs no call at all. NULL on rows written before
             # `.260`, which `passes` reports as unknown rather than zero.
-            "volume_24h": r.get("vol24h_usd"),
-            "change_24h": r.get("change24h_pct"),
+            "volume_24h": (pool["vol24h_usd"]
+                           if pool.get("vol24h_usd") is not None
+                           else r.get("vol24h_usd")),
+            "change_24h": (pool["change24h_pct"]
+                           if pool.get("change24h_pct") is not None
+                           else r.get("change24h_pct")),
             "dev_sold": dumped.get(key),
             "dev_pct": devpct.get(key),
             **(acts.get(key) or {}),
@@ -1645,6 +1663,9 @@ def from_deployments(since_hours: int = UNIVERSE_DAYS * 24,
         out, gate = _gate.filter_rows(out)
         if page_out is not None:
             page_out["source_gate"] = gate
+        # The coins the filter is about to judge, so the venue pass reads
+        # THEIR pools before anything else's.
+        _want_refresh(out)
     seen = {(r["chain"], r["token"]) for r in out}
     for h in _hand_picked(chain=chain) or []:
         key = (h["chain"], h["token"])
@@ -1846,7 +1867,10 @@ def _dex_rows(chain: str | None = None, limit: int = 600) -> list[dict]:
             "symbol": r.get("symbol"),
             "mc": r.get("mcap_usd") or r.get("fdv_usd"),
             "birth_fdv": r.get("fdv_usd"),
-            "mc_is_fresh": True,
+            # FRESH ONLY IF IT IS. This said True for every row, so a pool
+            # last read three weeks ago was presented as today's market.
+            "mc_is_fresh": bool(_fresh_pool(r)),
+            "market_at": r.get("market_at"),
             "liquidity": r.get("liq_usd"),
             "volume_24h": r.get("vol24h_usd"),
             "change_24h": r.get("change24h_pct"),
@@ -2192,9 +2216,13 @@ def from_raydium_pools(limit: int = PER_PASS,
     if chain:
         where.append("chain = ?")
         args.append(chain)
-    marks = ",".join("?" for _ in _gate.RAYDIUM_VENUES)
+    # EVERY GRADUATION VENUE, not Raydium's alone. .363 taught the gate
+    # that Pump.fun graduates onto PumpSwap and left this list behind, so
+    # a PumpSwap token the other three sources missed could never enter.
+    grad = sorted(_gate.graduation_venues())
+    marks = ",".join("?" for _ in grad)
     where.append(f"LOWER(venue) IN ({marks})")
-    args += sorted(_gate.RAYDIUM_VENUES)
+    args += grad
     pools = engine.query(
         f"SELECT * FROM dex_pools WHERE {' AND '.join(where)} "
         f"ORDER BY COALESCE(vol24h_usd, 0) DESC LIMIT ?",
@@ -2235,12 +2263,16 @@ def from_raydium_pools(limit: int = PER_PASS,
             "pool_venue": p.get("venue"),
             "mc": p.get("mcap_usd") or p.get("fdv_usd"),
             "birth_fdv": None,
-            "mc_is_fresh": True,
+            "mc_is_fresh": bool(_fresh_pool(p)),
+            "market_at": p.get("market_at"),
             "liquidity": p.get("liq_usd"),
             "volume_24h": p.get("vol24h_usd"),
-            "buys_24h": p.get("buys_24h"),
-            "sells_24h": p.get("sells_24h"),
-            "unique_buyers_24h": p.get("buyers_24h"),
+            # UNDER THE NAMES `passes` READS. These were `buys_24h`,
+            # `sells_24h` and `unique_buyers_24h`, which no bound looks
+            # at, so the pool's own day of trades was never seen here.
+            "buys": p.get("buys_24h"),
+            "sells": p.get("sells_24h"),
+            "unique_buyers": p.get("buyers_24h"),
             "age_sec": (int(_now()) - int(p["pool_created_at"]))
             if p.get("pool_created_at") else None,
             "source": "RAYDIUM_POOLS",
@@ -2248,9 +2280,51 @@ def from_raydium_pools(limit: int = PER_PASS,
     return out
 
 
+#: How old a pool reading may be before the venue pass asks again. The
+#: radar's own coins first: a token the gate admitted is one the filter is
+#: about to judge, and judging it on yesterday's liquidity is how it was
+#: judged on launch day's.
+REFRESH_AFTER_S = 2 * 3600
+
+#: Admitted tokens whose numbers are older than that, newest sighting
+#: last. In memory: a redeploy refills it on the next sweep.
+_REFRESH: dict = {}
+_REFRESH_MAX = 600
+
+
+def _want_refresh(rows: list[dict]) -> None:
+    """Queue the admitted rows whose market numbers are not today's."""
+    cutoff = _now() - REFRESH_AFTER_S
+    for r in rows or []:
+        if r.get("hand_picked") or (r.get("chain") or "") != "solana":
+            continue
+        if int(r.get("market_at") or 0) >= cutoff:
+            continue
+        key = (r["chain"], r.get("token"))
+        _REFRESH.pop(key, None)
+        _REFRESH[key] = _now()
+    while len(_REFRESH) > _REFRESH_MAX:
+        _REFRESH.pop(next(iter(_REFRESH)))
+
+
+def _fresh_pool(pool: dict | None) -> dict:
+    """The pool row if its numbers are fresh enough to judge on, else {}."""
+    p = pool or {}
+    return p if int(p.get("market_at") or 0) >= _now() - MC_FRESH_SECONDS \
+        else {}
+
+
 @safe(dict)
-def _pool_venues(rows: list[dict]) -> dict:
-    """Where each token trades TODAY, from `dex_pools`, in one read.
+def _pools_now(rows: list[dict]) -> dict:
+    """Where each token trades TODAY, and what that pool holds, in one read.
+
+    THE NUMBERS TOO, NOT ONLY THE VENUE. A deployment row's liquidity and
+    FDV are frozen at detection -- for a Pump.fun token, its bonding
+    curve: $2,933 median, $5,290 at most over a live page of new pools
+    (measured 2026-10-07) -- and the filter's floor is $25,000. So a token
+    the gate admitted for having GRADUATED was then refused "thin
+    liquidity" on the numbers it had before it graduated, every time.
+    Reported as a radar that stays empty.
 
     THE SOURCE GATE CANNOT SEE A GRADUATION WITHOUT THIS. A deployment
     row records the venue it was DETECTED on, which for a Pump.fun token
@@ -2275,10 +2349,11 @@ def _pool_venues(rows: list[dict]) -> dict:
         flat += [c, tok]
     out: dict = {}
     for g in engine.query(
-            f"SELECT chain, token, venue FROM dex_pools "
+            f"SELECT chain, token, venue, fdv_usd, mcap_usd, liq_usd, "
+            f"vol24h_usd, change24h_pct, buys_24h, sells_24h, buyers_24h, "
+            f"market_at FROM dex_pools "
             f"WHERE (chain, token) IN ({marks})", tuple(flat)) or []:
-        if g.get("venue"):
-            out[(g["chain"], g["token"])] = g["venue"]
+        out[(g["chain"], g["token"])] = g
     return out
 
 
@@ -2420,8 +2495,10 @@ VOLUME_HISTORY = 12
 VOLUME_PER_PASS = 40
 
 
-#: Tokens asked about per venue pass. 30 per call, so this is four calls.
-VENUE_PER_PASS = 120
+#: Tokens asked about per venue pass. 30 per call, so this is six calls
+#: every ten minutes: half for the admitted coins whose numbers are stale,
+#: half for the stuck backlog.
+VENUE_PER_PASS = 180
 
 
 #: How long before an unanswered token is asked about again.
@@ -2487,7 +2564,16 @@ async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
     about first, and bounded per pass: this is four calls, not a sweep.
     """
     out = {"asked": 0, "answered": 0, "raydium": 0, "calls": 0}
-    rows = _venue_unknown(limit)
+    # THE RADAR'S OWN COINS FIRST: tokens the gate admitted whose pool
+    # numbers are not today's (`_want_refresh`). They are the ones the
+    # filter is about to judge; the stuck backlog behind them is five
+    # years of curve launches, nearly all of which never graduated.
+    due = [{"chain": c, "token": t} for (c, t) in reversed(list(_REFRESH))
+           ][:max(0, int(limit) // 2)]
+    have = {r["token"] for r in due}
+    rows = due + [r for r in (_venue_unknown(limit) or [])
+                  if r["token"] not in have][:max(0, int(limit) - len(due))]
+    out["refreshed"] = len(due)
     out["backlog"] = len(rows)
     if not rows:
         _LAST_VENUE.clear()
@@ -2519,10 +2605,21 @@ async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
     covered = set(mints) if covered is None else covered
     out["unanswered_calls"] = max(0, len(
         {m for m in mints} - covered))
+    attrs = got.pop("_pools", None) or {}
+    from services import dex_seen as _seen
     for token, venue in got.items():
-        # Through the ONE writer, so the one-way graduation rule applies
-        # here too rather than being restated.
-        _repo.note_pool_venue("solana", token, venue)
+        # WITH ITS NUMBERS when the pool came back with any: the same
+        # writer the top/trending pass uses, so `market_at` is stamped
+        # and the one-way graduation rule (`repo.graduated_venue_sql`)
+        # applies to both. A pool with no attributes still records where
+        # the token trades.
+        nums = _seen.numbers(attrs.get(token))
+        if any(v is not None for v in nums.values()):
+            _seen.record([{"chain": "solana", "token": token, "venue": venue,
+                           "kind": "venue_pass", **nums}])
+            out["priced"] = out.get("priced", 0) + 1
+        else:
+            _repo.note_pool_venue("solana", token, venue)
         out["answered"] += 1
         if venue in _gate.graduation_venues():
             out["raydium"] += 1
@@ -2545,7 +2642,10 @@ async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
     # NOT the ones a refused call never reached: those were not answered,
     # they were not asked, and parking them would let one GeckoTerminal
     # outage shelve the whole backlog for six hours.
-    for token in (m for m in mints if m not in got and m in covered):
+    # And not a refresh: those already have a venue, so an empty answer
+    # about them is no reason to file them as unlisted.
+    for token in (m for m in mints
+                  if m not in got and m in covered and m not in have):
         engine.execute(
             "INSERT INTO dex_pools(chain,token,kind,first_seen_at,"
             "last_seen_at) VALUES(?,?,?,?,?) "
@@ -2553,6 +2653,10 @@ async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
             "last_seen_at=excluded.last_seen_at",
             ("solana", token, "unlisted", now, now), write=True)
         out["unlisted"] = out.get("unlisted", 0) + 1
+    # Asked and answered leave the queue; the next sweep puts back any
+    # that are still stale, so nothing a refused call missed is lost.
+    for token in covered:
+        _REFRESH.pop(("solana", token), None)
     _LAST_VENUE.clear()
     _LAST_VENUE.update({**out, "at": int(_now())})
     return out
@@ -2773,6 +2877,9 @@ def run_once(now: int | None = None) -> dict:
         # not unlucky, it is misconfigured against this universe. Named,
         # so it can be fixed instead of quietly finding nothing.
         why = r.get("why") or {}
+        out["known"] = out.get("known", 0) + int(r.get("known") or 0)
+        for k, n in why.items():
+            out.setdefault("why", {})[k] = out.get("why", {}).get(k, 0) + n
         if r.get("seen") and not r.get("matched") and not r.get("known"):
             top = max(why.items(), key=lambda kv: kv[1], default=("", 0))
             if top[1] >= r["seen"] and "no " in top[0]:
@@ -2782,7 +2889,30 @@ def run_once(now: int | None = None) -> dict:
     # watch on this very pass must not be aged out by the same pass.
     out["escalated"] = evaluate_candidates(now=t).get("escalated", 0)
     out["dropped"] = drop_stale(now=t)
+    # WHAT THE SWEEP JUDGED AND WHY, for /health -- the gate counts say
+    # what was let in, and nothing said what the filter then did with it.
+    # "159 admitted" over an empty radar is the confusion this repo keeps
+    # paying for; the reasons are what turn it into a diagnosis.
+    _LAST_SWEEP.clear()
+    _LAST_SWEEP.update({
+        "at": t, "filter": effective_bounds(live or {}),
+        "judged": out["seen"], "matched": out["matched"],
+        "already_watched": out.get("known", 0),
+        "fresh_numbers": sum(1 for x in rows
+                             if int(x.get("market_at") or 0) >= t - MC_FRESH_SECONDS),
+        "why": dict(sorted((out.get("why") or {}).items(),
+                           key=lambda kv: -kv[1])[:6]),
+        "waived": out["waived"], "escalated": out["escalated"],
+        "refresh_queue": len(_REFRESH)})
     return out
+
+
+_LAST_SWEEP: dict = {}
+
+
+def last_sweep() -> dict:
+    """What the last sweep judged, matched and refused, and why."""
+    return dict(_LAST_SWEEP)
 
 
 # ------------------------------------------------------- the second stage --
@@ -2867,12 +2997,20 @@ def evaluate_candidates(limit: int = 200, now: int | None = None) -> dict:
                 (*tok_args, *U.LIVE_STATES)) or []:
             by_wallet[(b["chain"], b["token"])] = int(b["n"] or 0)
 
-        # 2. THE MARKET MOVED, from the feed we already re-read every pass.
+        # 2. THE MARKET MOVED. Today's pool where we have a fresh reading
+        #    of it; `deployments.liq_usd` is frozen at detection, so
+        #    reading it as "now" compared the launch with itself and this
+        #    trigger could never fire.
         clause, args = _pairs(("chain", "token"), batch)
         for f in engine.query(
                 f"SELECT chain, token, liq_usd, fdv_usd FROM deployments "
                 f"WHERE {clause}", args) or []:
             now_liq[(f["chain"], f["token"])] = f
+        for k, p in (_pools_now([{"chain": c, "token": tk}
+                                 for c, tk in batch]) or {}).items():
+            fresh = _fresh_pool(p)
+            if fresh.get("liq_usd") is not None:
+                now_liq[k] = fresh
 
     for r in rows:
         key = (r["chain"], r["token"])

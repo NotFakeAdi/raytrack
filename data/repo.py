@@ -14,6 +14,7 @@ durable store and has to keep being able to.
 from __future__ import annotations
 from audit.redact import redact
 
+import copy
 import functools
 import os
 import time
@@ -23,7 +24,16 @@ from .models import norm_address
 
 
 def safe(default=None):
-    """Nothing in here may take down its caller."""
+    """Nothing in here may take down its caller.
+
+    THE DEFAULT IS BUILT FRESH ON EVERY FAILURE. `@safe(list)` and
+    `@safe(dict)` -- 44 of them -- returned the TYPE itself, which is
+    truthy, so `rows = f() or []` became `list` and the caller raised
+    `'type' object is not iterable` instead of degrading; `@safe(bool)`
+    returned something truthy, so "has the paid feed been read" said yes
+    on a failed read. And `@safe({})` handed every failure the SAME dict,
+    so one caller writing into it changed the next failure's answer.
+    """
     def wrap(fn):
         @functools.wraps(fn)
         def inner(*a, **kw):
@@ -31,7 +41,9 @@ def safe(default=None):
                 return fn(*a, **kw)
             except Exception as e:
                 print(f"[data.{fn.__name__}]", type(e).__name__, redact(e)[:140])
-                return default
+                if isinstance(default, type):
+                    return default()
+                return copy.deepcopy(default)
         return inner
     return wrap
 
@@ -932,11 +944,8 @@ def note_pool_venue(chain: str, token: str, venue) -> bool:
     were throwing it away. This costs no new provider call; it keeps an
     answer the bot was already paying for.
 
-    GRADUATION IS ONE-WAY. A non-Raydium venue cannot replace a Raydium
-    one: the feed keeps reporting a token's old bonding-curve pool after
-    it moves, and plain newest-wins let that flip it back, so a token
-    counted as graduated or not depending which pool was looked at last.
-    Every other transition still takes the newest reading.
+    GRADUATION IS ONE-WAY: see `graduated_venue_sql`, which every venue
+    writer shares. Every other transition still takes the newest reading.
     """
     if not chain or not token or not venue:
         return False
@@ -945,16 +954,38 @@ def note_pool_venue(chain: str, token: str, venue) -> bool:
         return False
     tok = norm_address(chain, token)
     now = _now()
-    from intel.source_gate import RAYDIUM_VENUES as _RAY
-    keep = "" if venue in _RAY else (
-        " WHERE dex_pools.venue NOT IN (%s)" % ",".join(
-            "'%s'" % v for v in sorted(_RAY)))
     return engine.execute(
         "INSERT INTO dex_pools(chain,token,venue,kind,first_seen_at,"
         "last_seen_at) VALUES(?,?,?,?,?,?) "
         "ON CONFLICT (chain,token) DO UPDATE SET "
-        "venue=excluded.venue, last_seen_at=excluded.last_seen_at" + keep,
+        f"venue={graduated_venue_sql()}, "
+        "last_seen_at=excluded.last_seen_at",
         (chain, tok, venue, "market", now, now), write=True)
+
+
+def graduated_venue_sql(new: str = "excluded.venue",
+                        old: str = "dex_pools.venue") -> str:
+    """The venue a `dex_pools` upsert keeps. GRADUATION IS ONE-WAY.
+
+    A venue a token graduated onto cannot be replaced by one it did not:
+    the feeds keep reporting a token's old bonding-curve pool after it
+    moves, and plain newest-wins flipped it back, so a token counted as
+    graduated or not depending which pool was looked at last.
+
+    ONE EXPRESSION FOR EVERY WRITER. This lived inside `note_pool_venue`
+    as a Raydium-only WHERE, while `dex_seen.record` wrote venues
+    newest-wins with no rule at all -- and when PumpSwap became a
+    graduation venue (.363) neither learned it, so a PumpSwap token could
+    be flipped back to `pump-fun` and refused as "still on the curve".
+    The protected set is the physical one (Raydium + PumpSwap), not the
+    operator's `RADAR_GRADUATION_VENUES` filter: what a token graduated
+    onto is a fact, and which venues to admit is a preference.
+    """
+    from intel.source_gate import GRADUATED_VENUES_default
+    grad = ",".join("'%s'" % v for v in sorted(GRADUATED_VENUES_default()))
+    return (f"CASE WHEN {old} IN ({grad}) "
+            f"AND COALESCE({new}, '') NOT IN ({grad}) "
+            f"THEN {old} ELSE COALESCE({new}, {old}) END")
 
 
 @safe()

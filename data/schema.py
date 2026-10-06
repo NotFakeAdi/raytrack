@@ -3030,6 +3030,11 @@ CREATE TABLE IF NOT EXISTS dex_pools (
   kind            TEXT_,
   first_seen_at   INT_ NOT NULL,
   last_seen_at    INT_ NOT NULL,
+  -- When the NUMBERS above were last read. Not `last_seen_at`: a market
+  -- read that only learns the venue bumps that one and carries no
+  -- liquidity, so "seen today" said nothing about how old the liquidity
+  -- was -- and the radar judged graduated tokens on launch-day numbers.
+  market_at       INT_,
   UNIQUE (chain, token)
 )"""
 

@@ -97,4 +97,17 @@ codebase: the wallet and GMGN caches were six-hour in-process dicts on a bot
 that redeploys on every push. TTL is a property of the DATA (`stable` 30d /
 `semi` 6h / `volatile` 60s / `realtime` 10s), not of the caller.
 
+**`deployments` market columns are the LAUNCH, not now (`.383`).**
+`fdv_usd`, `liq_usd`, `vol24h_usd` are frozen at detection -- for a
+Pump.fun token, its bonding curve (~$3K liquidity). The radar admitted
+graduated tokens and then judged them on those numbers, so it stayed empty.
+Current numbers live in `dex_pools`, and `dex_pools.market_at` (not
+`last_seen_at`, which venue-only writes bump) says when they were read.
+Venue writes go through `repo.graduated_venue_sql()`: graduation is
+one-way in every writer.
+
+**`@safe(default)` builds the default fresh on each failure (`.383`).**
+`@safe(list)` used to return the `list` TYPE (truthy, so `f() or []`
+crashed the caller), and `@safe({})` shared one dict across failures.
+
 To run a real Postgres check, use the `postgres-check` skill.

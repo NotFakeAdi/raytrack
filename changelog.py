@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.357",
+        "headline": "The radar was offering size buckets your own filter rules out",
+        "fixed": [
+            "<b>Your range is $250K–$5M and the radar still showed "
+            "“under 100k”, “100k–250k” and “5M+”.</b> Two of them had "
+            "coins in, and 5M+ read 0 of 2 and always would — the filter "
+            "cannot pass anything above its own ceiling.",
+            "<b>Only buckets inside your range are shown now.</b> Raise "
+            "the ceiling and 5M+ comes back; lower the floor and the "
+            "small ones do. Nothing was deleted — they were out of range.",
+            "<b>Clicking a bucket still answers the size question by "
+            "itself</b>, exactly as before.",
+        ],
+    },
+    {
         "version": "2026.09.25.356",
         "headline": "The radar can recognise a Pump.fun coin by its contract",
         "fixed": [

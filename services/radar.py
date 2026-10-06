@@ -2975,21 +2975,48 @@ def evaluate_universe(bounds: dict | None = None, *, chain: str | None = None,
                 # 250, I still see 5m, 10m market cap coins, and they
                 # are confusing": the count promised them.
                 break
-                break
     # EACH BAND CARRIES ITS OWN RANGE, so clicking one filters by number
     # rather than by parsing its label back into a pair of bounds.
     lo = MIN_MC_USD
     out["bands"] = []
-    # Shown only when something is in it: a band nobody can land in is
-    # a chip that says nothing, and normally the floor keeps this empty.
-    if bands[BELOW_FLOOR]:
+    # A BAND OUTSIDE YOUR OWN RANGE IS A CHIP THAT CANNOT MEAN ANYTHING.
+    #
+    # The band list used to be the fixed `MC_BANDS` anchored to the module
+    # floor, whatever the operator's filter said. With the shipped
+    # $250K-$5M range that offered "under 100k", "100k-250k" and "5M+" --
+    # three chips entirely outside the range, two of them holding tokens,
+    # and "5M+" reading "0 / 2" for ever because the filter can never pass
+    # anything above its own ceiling. Reported as "I still see unwanted
+    # categories and no plays under 5m+ category".
+    #
+    # This is the rule already written forty lines up, applied to the
+    # chips: a checkbox that cannot fire must not exist. A band is offered
+    # when it OVERLAPS [min_mc, max_mc]; the band is still the size
+    # question WITHIN that, which is what the earlier report ("if I click
+    # under 250, I still see 5m, 10m market cap coins") asked for, so the
+    # two rules fit together rather than fighting.
+    mn = (bounds or {}).get("min_mc")
+    mx = (bounds or {}).get("max_mc")
+
+    def _offered(blo, bhi) -> bool:
+        # Half-open [blo, bhi); None means unbounded on that side.
+        if mx is not None and blo is not None and float(blo) >= float(mx):
+            return False          # the whole band sits above the ceiling
+        if mn is not None and bhi is not None and float(bhi) <= float(mn):
+            return False          # the whole band sits below the floor
+        return True
+
+    # Shown only when something is in it AND the range admits it: a band
+    # nobody can land in is a chip that says nothing.
+    if bands[BELOW_FLOOR] and _offered(None, MIN_MC_USD):
         out["bands"].append({"label": BELOW_FLOOR, "n": bands[BELOW_FLOOR],
                              "passed": passed_in[BELOW_FLOOR],
                              "lo": None, "hi": MIN_MC_USD})
     for ceiling, lb in MC_BANDS:
-        out["bands"].append({"label": lb, "n": bands[lb],
-                             "passed": passed_in[lb],
-                             "lo": lo, "hi": ceiling})
+        if _offered(lo, ceiling):
+            out["bands"].append({"label": lb, "n": bands[lb],
+                                 "passed": passed_in[lb],
+                                 "lo": lo, "hi": ceiling})
         if ceiling is not None:
             lo = ceiling
     out["bands"].append({"label": "unpriced", "n": bands["unpriced"],

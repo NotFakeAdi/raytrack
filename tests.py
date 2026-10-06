@@ -15655,6 +15655,97 @@ def test_a_deleted_row_does_not_give_the_volume_back_on_its_own():
         importlib.reload(e2)
 
 
+def test_a_band_outside_your_own_range_is_not_offered():
+    """Reported: "I still see unwanted categories and no plays under 5M+".
+
+    The band chips were the fixed `MC_BANDS` list anchored to the module
+    floor, whatever the operator's filter said. With the shipped
+    $250K-$5M range that offered SIX chips of which three could not mean
+    anything: "under 100k" and "100k-250k" sit entirely below the floor
+    (and had tokens in them), and "5M+" sits entirely above the ceiling,
+    so it read "0 / 2" and always would -- the filter cannot pass a token
+    above its own maximum.
+
+    This is the rule the same file states forty lines further up, applied
+    to the chips: a checkbox that cannot fire must not exist.
+
+    AND IT DOES NOT UNDO THE EARLIER FIX. Within a band that IS offered,
+    the band is still the size question -- which is what "if I click
+    under 250, I still see 5m, 10m market cap coins" asked for. One rule
+    decides which chips exist, the other decides what a chip means once
+    pressed, and they do not touch.
+    """
+    import os
+    import tempfile
+    import time as _t
+    keep = os.environ.get("DATA_DIR")
+    keepgate = os.environ.get("RADAR_SOURCE_GATE")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["RADAR_SOURCE_GATE"] = "0"
+    try:
+        import importlib
+        import config as _cfg
+        importlib.reload(_cfg)
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate
+        importlib.reload(migrate)
+        migrate.migrate()
+        from services import radar as R
+        importlib.reload(R)
+
+        now = int(_t.time())
+        for i, (sym, fdv) in enumerate([
+                ("A", 80_000.0), ("B", 180_000.0), ("C", 300_000.0),
+                ("D", 700_000.0), ("E", 2_000_000.0), ("F", 9_000_000.0)]):
+            e.execute(
+                "INSERT INTO deployments(chain,token,symbol,detected_at,"
+                "source,stage,venue,fdv_usd,liq_usd) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                ("solana", "T%d" % i + "x" * 40, sym, now - 86400, "gt",
+                 "1", "raydium", fdv, 60000.0), write=True)
+
+        def labels(bounds):
+            return [b["label"]
+                    for b in R.evaluate_universe(bounds)["bands"]]
+
+        shipped = labels({"min_mc": 250_000, "max_mc": 5_000_000})
+        check("the shipped range offers only the bands inside it",
+              shipped, ["250k–500k", "500k–1M", "1M–5M", "unpriced"])
+        check("nothing below the floor is offered",
+              [b for b in shipped if "100k" in b], [])
+        check("and nothing above the ceiling is",
+              "5M+" in shipped, False)
+
+        # Raise the ceiling and the band comes back -- it was never
+        # deleted, it was out of range.
+        check("raising the ceiling brings 5M+ back",
+              "5M+" in labels({"min_mc": 1_000_000, "max_mc": 50_000_000}),
+              True)
+        check("and lowering the floor brings the small ones back",
+              labels({}),
+              ["under 100k", "100k–250k", "250k–500k", "500k–1M", "1M–5M",
+               "5M+", "unpriced"])
+
+        # A band half-inside the range is still offered: 250k-500k
+        # overlaps a 400k floor, and refusing it would hide the tokens
+        # between 400k and 500k entirely.
+        check("a band that only partly overlaps is still offered",
+              "250k–500k" in labels({"min_mc": 400_000,
+                                     "max_mc": 5_000_000}), True)
+    finally:
+        for k, v in (("DATA_DIR", keep), ("RADAR_SOURCE_GATE", keepgate)):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        import importlib
+        import config as _cfg2
+        importlib.reload(_cfg2)
+        from data import engine as e2
+        importlib.reload(e2)
+
+
 def test_dexradar_is_a_home_room_command_that_costs_nothing():
     """§21, and §40: a handler existing is not a command working.
 

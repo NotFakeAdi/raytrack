@@ -196,3 +196,91 @@ WHAT CHANGED, BY RELEASE
   .355  graduation made one-way
   .356  mint-address origin evidence  -> first non-zero admit
 ================================================================================
+
+
+================================================================================
+ADDENDUM 2 -- WHAT CHANGED AFTER "FINISH EVERYTHING"
+2026-10-06, releases .357 - .373
+================================================================================
+
+THE RADAR WORKS NOW: 147 plays of 1,145, from 4.
+
+The last blocker was not strictness, it was a market fact. The gate
+asked for Raydium presence, and once the venue pass reported WHICH
+venues it was finding, the answer arrived in one reading:
+
+    venues seen: {"pumpswap": 53, "meteora-damm-v2": 2}
+
+Pump.fun graduates onto PUMPSWAP, its own AMM, which did not exist when
+"Raydium presence" was written. Zero of fifty-five were on Raydium. The
+rule could never have matched a modern graduation. The INTENT is kept --
+on a bonding curve is not ready, on a real AMM is -- and
+RADAR_GRADUATION_VENUES puts the original rule back in one variable.
+
+Five bugs on the way there, each found by making something report
+itself rather than by reading code:
+  * the gate ran on one of four sources
+  * the join was inverted (asking the newest launches about Raydium)
+  * `deployments.venue` held birth AND current, so the intersection was
+    empty by construction
+  * the shaped universe row dropped the columns the gate reads
+  * graduation was being UNDONE by a later poll of the old curve pool
+  * and the venue pass parked tokens a provider OUTAGE never reached
+
+/HEALTH: 4.2s -> 0.5-1.2s
+
+    health_ms 3,656 -> 678, fully accounted (sum 677 of 678)
+
+Three rounds of reading the code guessed wrong about what was slow --
+`queue_health` really was 1.7s and collapsing six scans into one moved
+the total by almost nothing. Timing every block named it in one reading,
+but only after the 50ms floor came off: a floor that hides the one
+number that matters is not a floor.
+
+    deploy_diag.summary       1896ms  -> cached (built 100 explanations
+                                         to return six numbers)
+    funnel_counts             1040ms  -> cached (GROUP BY over 1.2M rows)
+    ops                       3235ms  -> 58ms (built the supervisor
+                                         summary twice per request)
+    queue_health               289ms  -> 118ms (six scans -> one)
+
+And the route was `async def` with no `await`, so all of it ran ON the
+event loop -- the webhook and every worker queued behind a status check.
+
+OTHER WORK IN THIS STRETCH
+  Bands outside your own market-cap range are no longer offered. Your
+  filter said $250K-$5M and the chips still showed "under 100k",
+  "100k-250k" and "5M+" -- two with coins in them and one reading 0/2
+  for ever, because a filter cannot pass a token above its own ceiling.
+
+  Telegram keyboards pack by WIDTH, not count. Six duration buttons
+  rendered as "1h ... ... ... ... ...", and "Dormant / re-entry" was
+  truncated two-up beside a label that fitted. Telegram gives every
+  button in a row the same width, so a row is only as readable as its
+  widest member -- which is why a fixed "two per row" produced both
+  failures in one keyboard. Two more keyboards had it and were never
+  reported. A ratchet test covers all thirteen.
+
+  Settings was a blank page with a console error for anyone who had not
+  switched the operations layer on -- which is the default.
+
+  Sustained volume alerts (§16E), which are mostly refusals: a spike,
+  wash trading, a ratio on dust and thin history are all turned away,
+  and the card prints the baseline and whether buyers broadened.
+
+  Compare and Behaviour exports, the last two of §25's eight.
+
+  Every market read now records the venue that priced it, and the
+  third snapshot writer now says whether it stored a market cap or an
+  FDV.
+
+STILL PARTIAL
+  Alpha delivery. `delivered_at` is still null: nothing has DISPATCHED
+  since the fix, so the changed line has not been reached. Run
+  /testalert in the home group and it is settled.
+
+STILL NOT DONE
+  §12's full provenance audit across every surface. The machinery is
+  there and one real gap was closed; a surface-by-surface pass is a
+  session of its own.
+================================================================================

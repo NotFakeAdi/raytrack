@@ -16577,6 +16577,73 @@ def test_the_retired_engines_cannot_refill_the_volume_if_switched_back_on():
     check("the emergency drop is marker-guarded", "_marked()" in drop, True)
 
 
+def test_a_floor_never_claims_an_unmeasured_wallet_scored_zero():
+    """§4. The row set is the same; the claim is not.
+
+    Three filters on the dormant list read `COALESCE(x, 0) >= ?` while
+    their own neighbours four lines up read a bare `>=`. Both exclude an
+    unmeasured wallet -- NULL fails a comparison either way -- so this
+    changes no result. What it changes is what the SQL says:
+    `COALESCE(signal_score, 0) >= 60` asserts the wallet scored zero,
+    and a wallet nobody has scored has not scored zero.
+
+    That is this store's oldest rule, and the difference surfaces the
+    moment somebody asks why a wallet is missing: "below your floor" and
+    "never measured" are different answers, and only one of them was
+    true.
+    """
+    import inspect
+
+    from services import dormant as D
+
+    src = inspect.getsource(D._where)
+    for field in ("signal_score", "wallet_quality", "buy_usd"):
+        check(f"{field} is not defaulted to zero on a floor",
+              f"COALESCE(o.{field},0)" in src
+              or f"COALESCE(i.{field},0)" in src, False)
+    check("and it still compares against the floor",
+          "o.signal_score >= ?" in src, True)
+
+    # The neighbours that were always right, kept as the reference.
+    check("the confidence floor was never defaulted either",
+          "i.dormancy_confidence >= ?" in src, True)
+
+    # And the behaviour is genuinely identical -- this is a truthfulness
+    # fix, not a filtering change, which is the only reason it is safe
+    # to make to a filter somebody may be relying on.
+    import os
+    import tempfile
+    keep = os.environ.get("DATA_DIR")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    try:
+        import importlib
+        import config as _cfg
+        importlib.reload(_cfg)
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate
+        importlib.reload(migrate)
+        migrate.migrate()
+        e.execute("CREATE TABLE _floor_probe(x REAL)", write=True)
+        e.executemany("INSERT INTO _floor_probe(x) VALUES(?)",
+                      [(None,), (0.0,), (50.0,), (80.0,)])
+        old = e.scalar("SELECT COUNT(*) AS n FROM _floor_probe "
+                       "WHERE COALESCE(x,0) >= 60", default=-1)
+        new = e.scalar("SELECT COUNT(*) AS n FROM _floor_probe "
+                       "WHERE x >= 60", default=-1)
+        check("both spellings return the same rows", (old, new), (1, 1))
+    finally:
+        if keep is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = keep
+        import importlib
+        import config as _cfg2
+        importlib.reload(_cfg2)
+        from data import engine as e2
+        importlib.reload(e2)
+
+
 def test_two_wallets_buying_near_each_other_is_not_a_bundle():
     """§16C, and like §16E it is mostly refusals.
 

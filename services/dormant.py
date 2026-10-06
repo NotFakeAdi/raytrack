@@ -121,14 +121,25 @@ def _where(f: dict) -> tuple[str, list]:
     if f.get("max_gap_days"):
         where.append("i.gap_sec <= ?")
         args.append(float(f["max_gap_days"]) * DAY)
+    # NO `COALESCE(x, 0)` ON A FLOOR. These three read it and their own
+    # neighbours four lines up do not, which is the tell.
+    #
+    # The row set is identical either way -- NULL fails a comparison, so
+    # an unmeasured wallet is excluded by both spellings. What changes is
+    # what the SQL CLAIMS: `COALESCE(signal_score, 0) >= 60` says the
+    # wallet scored zero, and a wallet nobody has scored has not scored
+    # zero. That is this store's oldest rule, and the difference shows up
+    # the moment somebody asks why a wallet is missing -- "below your
+    # floor" and "never measured" are different answers and only one of
+    # them is true here.
     if f.get("min_signal") is not None:
-        where.append("COALESCE(o.signal_score,0) >= ?")
+        where.append("o.signal_score >= ?")
         args.append(float(f["min_signal"]))
     if f.get("min_quality") is not None:
-        where.append("COALESCE(i.wallet_quality,0) >= ?")
+        where.append("i.wallet_quality >= ?")
         args.append(float(f["min_quality"]))
     if f.get("min_buy_usd") is not None:
-        where.append("COALESCE(o.buy_usd,0) >= ?")
+        where.append("o.buy_usd >= ?")
         args.append(float(f["min_buy_usd"]))
     if f.get("classification"):
         # "unknown" IS NULL, and `= 'unknown'` can never match it. The

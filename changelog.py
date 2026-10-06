@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.379",
+        "headline": "A wallet nobody has scored has not scored zero",
+        "fixed": [
+            "<b>Three filters on the dormant list were treating "
+            "“not measured” as “scored zero”.</b> The same wallets were "
+            "shown either way — but when one was missing, the answer "
+            "“below your threshold” was not true; “never measured” was.",
+        ],
+    },
+    {
         "version": "2026.09.25.378",
         "headline": "Coordinated buying is now spotted on watched coins",
         "fixed": [

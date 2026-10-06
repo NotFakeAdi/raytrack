@@ -859,8 +859,12 @@ def record_funnel(deployment_id: int, stage: str, detail: str = "") -> bool:
 
 
 @safe({})
-def funnel_counts(since: int | None = None) -> dict:
+def funnel_counts(since: int | None = None, fresh: bool = False) -> dict:
     """How many deployments reached each stage. For /health and the dashboard."""
+    now = _now()
+    if (since is None and not fresh and _funnel_cache["value"] is not None
+            and now - _funnel_cache["at"] < RESOLUTION_TTL):
+        return _funnel_cache["value"]
     where, params = "", []
     if since:
         # `detected_at` is NOT NULL, so the COALESCE changed no result -- it
@@ -872,7 +876,10 @@ def funnel_counts(since: int | None = None) -> dict:
         f"SELECT COALESCE(funnel_stage,'DETECTED') AS stage, COUNT(*) AS n "
         f"FROM deployments {where} GROUP BY COALESCE(funnel_stage,'DETECTED')",
         tuple(params)) or []
-    return {r["stage"]: r["n"] for r in rows}
+    value = {r["stage"]: r["n"] for r in rows}
+    if since is None:
+        _funnel_cache.update(at=now, value=value)
+    return value
 
 
 @safe({})
@@ -1088,6 +1095,18 @@ def resolution_breakdown(now: int | None = None, *, fresh: bool = False) -> list
 
 
 _outcome_cache: dict = {"at": 0, "value": None}
+#: The unwindowed funnel, which /health asks for on every poll.
+#:
+#: Measured on production once /health timed its own calls: 1,040ms, on
+#: an endpoint the dashboard status bar polls. It is a GROUP BY over 1.2M
+#: rows and the answer moves by a handful of rows a minute, so paying for
+#: it per request was buying precision nobody can see at a price
+#: everything else waits behind.
+#:
+#: Only the unwindowed call is cached. A `since` is a different question
+#: each time it is asked and caching it by key would be a memory leak
+#: wearing a cache's clothes.
+_funnel_cache: dict = {"at": 0, "value": None}
 _totals_cache: dict = {"at": 0, "value": None}
 _sources_cache: dict = {"at": 0, "value": None}
 
@@ -1095,7 +1114,8 @@ _sources_cache: dict = {"at": 0, "value": None}
 def reset_caches() -> None:
     """Forget every cached aggregate. Called when the store itself is swapped
     (tests); in production the store never is, and the caches simply expire."""
-    for c in (_resolution_cache, _outcome_cache, _totals_cache, _sources_cache):
+    for c in (_resolution_cache, _outcome_cache, _totals_cache,
+              _sources_cache, _funnel_cache):
         c.update(at=0, value=None)
 
 

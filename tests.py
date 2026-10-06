@@ -15741,6 +15741,69 @@ def test_no_telegram_keyboard_row_truncates_on_a_phone():
     check("and calls it", "audit_render.fit_rows(" in cmds, True)
 
 
+def test_health_pays_for_its_slow_diagnostics_once_a_pass():
+    """/health was 3.7s, and timing every call is what found it.
+
+    Three rounds of reading the code guessed wrong. Instrumenting each
+    block named it in one reading, and only once the 50ms floor came off
+    did the figures add up -- 3,655ms of blocks against a 3,656ms total,
+    nothing hidden:
+
+        deploy_diag.summary          1896 ms
+        deploy_store.funnel_counts   1040 ms
+        deployintel.queue             500 ms
+
+    All three read the 1.2M-row deployments table, on an endpoint the
+    dashboard status bar polls. `summary` is the worst of them: it
+    builds a hundred per-row explanations and keeps six numbers.
+
+    These are slow-moving diagnostics, not live figures -- they move by
+    a handful of rows a minute -- so paying per request bought precision
+    nobody can see at a price everything else waited behind. Both are
+    cached for ten minutes, matching the resolution totals beside them,
+    and both take `fresh=True` for a caller that needs this second's
+    answer.
+    """
+    import time as _t
+
+    import services.deploy_diag as DG
+    from data import deploy_store as D
+
+    check("the diagnostics summary is cached", hasattr(DG, "_summary_cache"),
+          True)
+    check("for the same window as its neighbours",
+          DG.SUMMARY_TTL, D.RESOLUTION_TTL)
+    check("and a caller can still force a read",
+          "fresh" in DG.summary.__wrapped__.__code__.co_varnames
+          if hasattr(DG.summary, "__wrapped__")
+          else "fresh" in DG.summary.__code__.co_varnames, True)
+
+    # The funnel cache must NOT serve a windowed question from the
+    # unwindowed answer: `since` is a different question every time it
+    # is asked, and keying the cache by it would be a memory leak
+    # wearing a cache's clothes.
+    import inspect
+    src = inspect.getsource(D.funnel_counts)
+    check("only the unwindowed funnel is cached",
+          "since is None" in src, True)
+    check("and a window always reads", src.index("since is None")
+          < src.index("WHERE detected_at >= ?"), True)
+
+    # The cache has to actually be used, not merely exist.
+    DG._summary_cache.update(at=_t.time(), limit=100,
+                             value={"marker": "cached"})
+    check("a second call inside the window is served from memory",
+          DG.summary(limit=100).get("marker"), "cached")
+    DG._summary_cache.update(at=0.0, limit=None, value=None)
+
+    # And /health must still report what each block cost, or the next
+    # one of these takes another three rounds of guessing.
+    app = open("app.py", encoding="utf-8").read()
+    check("/health times its own blocks", "_timed(_t," in app, True)
+    check("and publishes the total beside the sum",
+          "health_ms" in app and "timings_sum_ms" in app, True)
+
+
 def test_the_queue_health_figures_come_from_one_pass():
     """Six scans of 1.2M rows, on the route the status bar polls.
 

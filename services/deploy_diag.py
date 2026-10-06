@@ -372,7 +372,36 @@ def explain_one(chain: str, token: str) -> dict:
                      "nothing was re-enriched to draw this page.")}
 
 
+#: What `summary` is allowed to serve from memory, in seconds.
+#:
+#: Ten minutes, matching `deploy_store.RESOLUTION_TTL`, because this is
+#: the same kind of figure: a slow-moving diagnostic read by a polled
+#: endpoint.
+SUMMARY_TTL = 600
+_summary_cache: dict = {"at": 0.0, "limit": None, "value": None}
+
+
 @safe({})
-def summary(limit: int = 100) -> dict:
-    """Just the counts, for the health panel."""
-    return (explain(limit=limit) or {}).get("summary") or {}
+def summary(limit: int = 100, fresh: bool = False) -> dict:
+    """Just the counts, for the health panel.
+
+    CACHED, BECAUSE IT BUILDS A HUNDRED EXPLANATIONS TO RETURN SIX
+    NUMBERS. `explain` replays each row through the disposition rules to
+    say why it stopped where it did, and this throws all of that away
+    and keeps the tally. Measured on production once /health timed its
+    own calls: 1,896ms, the single largest item in a 3.7s status check
+    that the dashboard polls.
+
+    The counts move by a handful of rows a minute, so paying for them
+    per request was buying precision nobody can see at a price
+    everything else waits behind. `fresh=True` forces the read for a
+    caller that genuinely needs this second's answer.
+    """
+    now = time.time()
+    if (not fresh and _summary_cache["value"] is not None
+            and _summary_cache["limit"] == limit
+            and now - _summary_cache["at"] < SUMMARY_TTL):
+        return _summary_cache["value"]
+    value = (explain(limit=limit) or {}).get("summary") or {}
+    _summary_cache.update(at=now, limit=limit, value=value)
+    return value

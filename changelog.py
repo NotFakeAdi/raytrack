@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.373",
+        "headline": "The status check is four times faster",
+        "fixed": [
+            "<b>Two diagnostics were costing nearly three seconds of "
+            "every status check.</b> One of them built a hundred detailed "
+            "explanations and kept six numbers out of them; the other "
+            "counted 1.2 million rows. Both move by a handful of rows a "
+            "minute, and the dashboard asks for them constantly.",
+            "<b>They are worked out once every ten minutes now</b> rather "
+            "than on every request.",
+            "<b>And the check reports what each part of it cost</b>, "
+            "which is how these two were found after three rounds of "
+            "guessing wrong.",
+        ],
+    },
+    {
         "version": "2026.09.25.372",
         "headline": "The slow part of the status check was asking the same thing twice",
         "fixed": [

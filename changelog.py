@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.358",
+        "headline": "Buttons that fit on a phone",
+        "fixed": [
+            "<b>The tracking form had six buttons crammed into one row</b>, "
+            "and five of them showed as “…”. Telegram gives every button "
+            "in a row the same width, so one long label makes the whole "
+            "row unreadable — which is also why “Dormant / re-entry” came "
+            "out as “Dormant / re-…” next to a short label that fitted.",
+            "<b>Rows are now packed by how wide the labels actually are</b> "
+            "rather than by a fixed count, and the longest names got "
+            "shorter versions for the keyboard only — the full names stay "
+            "everywhere there is room for them.",
+            "<b>Two more keyboards had the same fault</b> and were fixed "
+            "too: the watch extender and the Refresh button on a dormant "
+            "list.",
+            "<b>And the radar’s market-cap readings now record which "
+            "exchange priced them</b>, which is how a coin gets "
+            "recognised as having reached Raydium without any extra "
+            "lookups.",
+        ],
+    },
+    {
         "version": "2026.09.25.357",
         "headline": "The radar was offering size buckets your own filter rules out",
         "fixed": [

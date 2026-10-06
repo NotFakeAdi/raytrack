@@ -478,54 +478,16 @@ def record_deployment(event: dict, resolution: dict | None = None,
 
 @safe(False)
 def _note_pool_venue(chain: str, token: str, event: dict) -> bool:
-    """Record WHERE THIS TOKEN TRADES NOW, which the feed already saw.
+    """Record where this token trades now, from the pool just seen.
 
-    THE GRADUATION WAS BEING OBSERVED AND THROWN AWAY. When a Pump.fun
-    token graduates, a Raydium pool is created and the new-pools feed
-    reports it with `dex=raydium` -- the single fact the radar's source
-    gate needs. It arrived on every poll and went nowhere, because
-    `venue` above now keeps the EARLIEST sighting (the bonding curve,
-    correctly) and there was no second place for the current one.
-
-    `dex_pools` is that second place and already means exactly this: it
-    is written by the top/trending pass for "where does this trade". The
-    difference is coverage -- that pass sees a few hundred tokens by
-    volume, while this one sees every pool the feed reports, which is
-    where a fresh graduation actually shows up first.
-
-    Newest wins here, deliberately and unlike `deployments.venue`: this
-    column's whole meaning is "currently", and a token that moved venue
-    has moved.
+    THE RULE LIVES IN `repo.note_pool_venue`, not here. Two callers need
+    it -- this feed and every market read -- and the one-way graduation
+    rule is subtle enough that a second copy would drift within a month.
+    This one only knows how to find the venue on a deployment event.
     """
-    venue = event.get("dex") or event.get("venue")
-    if not venue:
-        return False
-    venue = str(venue).strip().lower()
-    now = _now()
-    # GRADUATION IS ONE-WAY, so a later curve sighting must not undo it.
-    #
-    # Newest-wins is right for "where does this trade" in general, and
-    # wrong for the one transition the radar is built around: a Pump.fun
-    # token that reached Raydium has reached it, and the feed still
-    # reports its old bonding-curve pool afterwards. Plain newest-wins
-    # let that flip the venue back, so a token oscillated between
-    # graduated and not depending on which pool was polled last -- and
-    # the source gate, which asks "is there a Raydium pool", got
-    # whichever answer the last poll happened to leave.
-    #
-    # So a non-Raydium venue cannot replace a Raydium one. Every other
-    # transition still takes the newest reading.
-    from intel.source_gate import RAYDIUM_VENUES as _RAY
-    keep = "" if venue in _RAY else (
-        " AND dex_pools.venue NOT IN (%s)" % ",".join(
-            "'%s'" % v for v in sorted(_RAY)))
-    return engine.execute(
-        "INSERT INTO dex_pools(chain,token,venue,kind,first_seen_at,"
-        "last_seen_at) VALUES(?,?,?,?,?,?) "
-        "ON CONFLICT (chain,token) DO UPDATE SET "
-        "venue=excluded.venue, last_seen_at=excluded.last_seen_at"
-        + (" WHERE 1=1" + keep if keep else ""),
-        (chain, token, venue, "feed", now, now), write=True)
+    from . import repo as _repo
+    return _repo.note_pool_venue(
+        chain, token, event.get("dex") or event.get("venue"))
 
 
 @safe(0)

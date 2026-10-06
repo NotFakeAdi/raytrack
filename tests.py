@@ -15655,6 +15655,173 @@ def test_a_deleted_row_does_not_give_the_volume_back_on_its_own():
         importlib.reload(e2)
 
 
+def test_no_telegram_keyboard_row_truncates_on_a_phone():
+    """Asked for three times, with a screenshot each time.
+
+        ▫️ 1h | ▫️ ... | ▫️ ... | ✅ ... | ▫️ ... | ▫️ ...
+
+    Six duration buttons on one row, five of them unreadable. And
+    "Dormant / re-entry" rendered as "Dormant / re-..." two-up beside a
+    short label that fit perfectly.
+
+    TELEGRAM GIVES EVERY BUTTON IN A ROW THE SAME WIDTH, so a row is only
+    as readable as its WIDEST member -- which is why a fixed "two per
+    row" produced both failures in the same keyboard. Counting buttons
+    cannot express the rule; `fit_rows` packs by width instead.
+
+    This test is a RATCHET over every keyboard the bot builds, not just
+    the one that was reported, because the fix found two more nobody had
+    mentioned: the watch extender (four buttons, one of them "⏱ Custom")
+    and the dormant list's "🔄 Refresh (3 left)".
+    """
+    import audit.render as R
+    import commands as C
+    from services import tracking_service as T
+
+    check("the budget and the cap are measured, not guessed",
+          (R.ROW_BUDGET, R.ROW_MAX), (34, 4))
+    check("an emoji counts as two", R.btn_width("✅ ab"), 5)
+
+    mint = "So11111111111111111111111111111111111111112"
+    boards = {
+        "holder": R.holder_keyboard(mint),
+        "price": R.price_keyboard(mint, {}),
+        "wallet_offer": R.wallet_offer_keyboard(mint),
+        "watch_already": R.watch_already_keyboard(mint),
+        "dormant_with_count": R.dormant_keyboard(mint, 3),
+        "dormant_plain": R.dormant_keyboard(mint, 0),
+        "wallet_chain": R.wallet_chain_keyboard(mint),
+        "scan_busy": R.scan_busy_keyboard(mint),
+        "track_offer": R.track_keyboard("solana", mint, {}),
+        "deployer_status": R.deployer_status_keyboard(),
+        "settings": C._settings_keyboard(False),
+        "settings_advanced": C._settings_keyboard(True),
+        "tracking_form": C._track_keyboard({
+            "chain": "solana", "token": mint, "duration": "24h",
+            "intervals": {"1h", "6h"},
+            "events": set(T.EVENTS),
+            "thresholds": {k: (v.get("default") or 10)
+                           for k, v in T.THRESHOLDS.items()}}),
+    }
+    for name, kb in boards.items():
+        rows = (kb or {}).get("inline_keyboard") or []
+        wide = [r for r in rows
+                if r and max(R.btn_width(b.get("text")) for b in r) * len(r)
+                > R.ROW_BUDGET]
+        worst = ""
+        if wide:
+            worst = " | ".join(b.get("text", "") for b in wide[0])[:48]
+        check(f"{name}: every row fits", (len(wide), worst), (0, ""))
+
+    # The one that was reported, specifically: six-up is gone.
+    form = boards["tracking_form"]["inline_keyboard"]
+    longest = max(len(r) for r in form)
+    check("no row holds more than the cap", longest <= R.ROW_MAX, True)
+
+    # SHORT LABELS ARE FOR THE PHONE ONLY. Shortening `label` would
+    # change what the dashboard and the cards say, and those have room.
+    check("the event keeps its full name for everything else",
+          T.EVENTS["dormant"]["label"], "Dormant / re-entry")
+    check("and carries a narrow one for the keyboard",
+          T.EVENTS["dormant"].get("short"), "Dormant")
+    flat = [b["text"] for r in form for b in r]
+    check("which is what the keyboard renders",
+          any(t.endswith("Dormant") for t in flat), True)
+    check("and the long one never reaches it",
+          any("re-entry" in t for t in flat), False)
+
+    # One implementation. A second copy of a layout rule drifts.
+    cmds = open("commands.py", encoding="utf-8").read()
+    check("commands uses render's packer rather than keeping its own",
+          "def _fit_rows(" in cmds, False)
+    check("and calls it", "audit_render.fit_rows(" in cmds, True)
+
+
+def test_a_market_read_records_where_it_found_the_token():
+    """625 tokens had origin established and no venue on record at all.
+
+    Measured on production with the source gate live: 1,126 seen, 2
+    admitted, 625 refused NO_RAYDIUM_POOL. Not because those tokens had
+    not graduated -- because NOTHING HAD EVER WRITTEN DOWN where they
+    trade. The launch feed only knows the pool it saw at detection, and
+    the top/trending pass only covers a few hundred tokens by volume.
+
+    Meanwhile every market read the bot already makes carries `dex` --
+    DexScreener's `dexId`, GeckoTerminal's relationship -- and three
+    writers were throwing it away. Keeping it costs no provider call; it
+    keeps an answer already paid for.
+
+    ONE FUNCTION DECIDES IT. `repo.note_pool_venue` is the only place
+    that writes a current venue, and `deploy_store` delegates to it, for
+    the usual reason: the one-way graduation rule is subtle enough that
+    a second copy would drift inside a month.
+    """
+    import os
+    import tempfile
+    keep = os.environ.get("DATA_DIR")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    try:
+        import importlib
+        import config as _cfg
+        importlib.reload(_cfg)
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate
+        importlib.reload(migrate)
+        migrate.migrate()
+        from data import repo as R
+        importlib.reload(R)
+
+        def venue_of(tok):
+            got = e.one("SELECT venue FROM dex_pools WHERE token=?", (tok,))
+            return (got or {}).get("venue")
+
+        tok = "Zz" + "q" * 42
+        R.snapshot_token("solana", tok, price_usd=0.004,
+                         mcap_usd=900000.0, venue="raydium")
+        check("a market read records the venue that priced it",
+              venue_of(tok), "raydium")
+
+        # One-way, here too: a later read that happens to land on the
+        # PumpSwap pair must not un-graduate the token.
+        R.snapshot_token("solana", tok, price_usd=0.004,
+                         mcap_usd=910000.0, venue="pumpswap")
+        check("and a later non-Raydium read does not undo it",
+              venue_of(tok), "raydium")
+
+        other = "Yy" + "q" * 42
+        R.snapshot_token("solana", other, price_usd=1.0, venue="meteora")
+        check("a token priced elsewhere records elsewhere",
+              venue_of(other), "meteora")
+        R.snapshot_token("solana", "Xx" + "q" * 42, price_usd=1.0)
+        check("and a read with no venue writes no row",
+              venue_of("Xx" + "q" * 42), None)
+
+        # The three readers must actually pass it, or this is a helper
+        # nobody calls -- which is this repo's own trap.
+        for path in ("services/token_read.py", "app.py",
+                     "data/performance.py"):
+            src = open(path, encoding="utf-8").read()
+            check(f"{path} passes the venue it already has",
+                  'venue=m.get("dex")' in src, True)
+
+        import inspect
+        from data import deploy_store as D
+        check("the deployment feed delegates rather than keeping a copy",
+              "_repo.note_pool_venue" in inspect.getsource(
+                  D._note_pool_venue), True)
+    finally:
+        if keep is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = keep
+        import importlib
+        import config as _cfg2
+        importlib.reload(_cfg2)
+        from data import engine as e2
+        importlib.reload(e2)
+
+
 def test_a_band_outside_your_own_range_is_not_offered():
     """Reported: "I still see unwanted categories and no plays under 5M+".
 

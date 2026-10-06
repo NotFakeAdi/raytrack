@@ -86,6 +86,13 @@ MAX_ACTIVE_PER_CHAT = 25
 # Events, grouped the way the forms group them. The value is what the card and
 # the dashboard print, so a name is written once here and nowhere else.
 #
+# `short` IS FOR THE PHONE, and only the phone. Telegram gives every button
+# in a row the same width, so a row is only as readable as its widest
+# member -- "Dormant / re-entry" rendered as "Dormant / re-..." beside a
+# short label that fit perfectly. Shortening `label` instead would change
+# what the dashboard and the cards say, and those have room; this is a fact
+# about a narrow keyboard, not about the event. Absent, `label` is used.
+#
 # `needs` says which tier the event is in and is what the cost model is built
 # from -- "market" is the only value that can cause a provider call.
 #
@@ -96,35 +103,38 @@ MAX_ACTIVE_PER_CHAT = 25
 # different hat. It goes back in the moment something feeds that table.
 WALLET_EVENTS: dict[str, dict] = {
     "whale_buy":    {"label": "Whale buy",        "needs": "rows"},
-    "dormant":      {"label": "Dormant / re-entry", "needs": "rows"},
+    "dormant":      {"label": "Dormant / re-entry", "needs": "rows",
+                     "short": "Dormant"},
     "fresh":        {"label": "Fresh wallet",     "needs": "rows"},
     "dca":          {"label": "DCA / add",        "needs": "rows"},
     "sell":         {"label": "Partial sell",     "needs": "rows"},
     "exit":         {"label": "Full exit",        "needs": "rows"},
-    "smart_money":  {"label": "New smart money",  "needs": "rows"},
+    "smart_money":  {"label": "New smart money",  "needs": "rows",
+                     "short": "Smart money"},
 }
 TOKEN_EVENTS: dict[str, dict] = {
     "price_move":     {"label": "Price move",      "needs": "market",
                        "threshold": "price_pct"},
     "mcap_move":      {"label": "Market cap move", "needs": "market",
-                       "threshold": "mcap_pct"},
+                       "threshold": "mcap_pct", "short": "MC move"},
     "liquidity_move": {"label": "Liquidity move",  "needs": "market",
-                       "threshold": "liquidity_pct"},
+                       "threshold": "liquidity_pct", "short": "Liquidity"},
     "volume_spike":   {"label": "Volume spike",    "needs": "market",
                        "threshold": "volume_x"},
 }
 POSITION_EVENTS: dict[str, dict] = {
     "wallet_add":    {"label": "Wallet adds",     "needs": "rows",
-                      "threshold": "add_usd"},
+                      "threshold": "add_usd", "short": "Adds"},
     "wallet_reduce": {"label": "Wallet reduces",  "needs": "rows",
-                      "threshold": "reduce_pct"},
-    "wallet_exit":   {"label": "Wallet exits",    "needs": "rows"},
+                      "threshold": "reduce_pct", "short": "Reduces"},
+    "wallet_exit":   {"label": "Wallet exits",    "needs": "rows",
+                     "short": "Exits"},
     # Needs a price as well as a quantity, so it is a market event wearing a
     # position label. Marked honestly rather than filed under "rows" -- the
     # `needs` value is what the cost model reads, and mislabelling one event
     # would make a subscription cost money while the card said it did not.
     "position_cross": {"label": "Position crosses", "needs": "market",
-                       "threshold": "position_usd"},
+                       "threshold": "position_usd", "short": "Crosses"},
 }
 EVENTS: dict[str, dict] = {**WALLET_EVENTS, **TOKEN_EVENTS, **POSITION_EVENTS}
 

@@ -766,6 +766,63 @@ def holder_card(mint: str, symbol: str | None, now: int, windows: list,
     return "\n".join(L)[:4096]
 
 
+#: How much label a single keyboard ROW can show on a phone, in rough
+#: character widths, and the most buttons one may hold.
+#:
+#: TELEGRAM GIVES EVERY BUTTON IN A ROW THE SAME WIDTH, so the longest
+#: label decides whether ANY of them truncate -- a row is only as
+#: readable as its worst member. Reported three times with a screenshot:
+#: six duration buttons on one row rendered as "1h ... ... ... ... ...",
+#: five of six unreadable, and "Dormant / re-entry" came out as
+#: "Dormant / re-..." two-to-a-row.
+#:
+#: 34 and 4 are measured against that screenshot rather than guessed:
+#: the intervals row shows FOUR short labels and renders correctly, so
+#: four is the ceiling; "Fresh wallet" fits two-up at ~15 width and
+#: "Dormant / re-entry" does not at ~21, which puts the row budget
+#: between 30 and 42.
+ROW_BUDGET = 34
+ROW_MAX = 4
+
+
+def btn_width(text: str) -> int:
+    """Roughly how wide a label renders, counting emoji as two.
+
+    A tick prefix is an emoji and a space, so it costs three -- which is
+    most of the difference between a label that fits two-up and one that
+    does not, and was invisible to a plain `len()`.
+    """
+    n = 0
+    for ch in str(text or ""):
+        n += 2 if ord(ch) > 0x2000 else 1
+    return n
+
+
+def fit_rows(buttons: list, budget: int = ROW_BUDGET,
+              cap: int = ROW_MAX) -> list:
+    """Pack buttons into rows none of which will truncate.
+
+    Greedy and width-aware: a button joins the current row only while the
+    WIDEST label in it, times the number of buttons, still fits. That is
+    the rule Telegram actually applies, and it is why a fixed "two per
+    row" produced both the unreadable six-up duration row and the
+    truncated "Dormant / re-..." at two-up in the same keyboard.
+    """
+    rows, row, widest = [], [], 0
+    for b in buttons:
+        w = btn_width(b.get("text"))
+        nxt = max(widest, w)
+        if row and (len(row) >= cap or nxt * (len(row) + 1) > budget):
+            rows.append(row)
+            row, widest = [b], w
+        else:
+            row.append(b)
+            widest = nxt
+    if row:
+        rows.append(row)
+    return rows
+
+
 def holder_keyboard(mint: str) -> dict:
     """The windows worth one tap, and the way back to the price card."""
     return {"inline_keyboard": [
@@ -2246,11 +2303,11 @@ def watch_already_keyboard(mint: str) -> dict:
     on a watch with four days left means five days, which is what "add time"
     reads as everywhere else.
     """
-    return {"inline_keyboard": [
-        [{"text": "+6h", "callback_data": f"a:E:6h:{mint}"},
-         {"text": "+1d", "callback_data": f"a:E:1d:{mint}"},
-         {"text": "+3d", "callback_data": f"a:E:3d:{mint}"},
-         {"text": "⏱ Custom", "callback_data": f"a:E:c:{mint}"}],
+    return {"inline_keyboard": fit_rows([
+        {"text": "+6h", "callback_data": f"a:E:6h:{mint}"},
+        {"text": "+1d", "callback_data": f"a:E:1d:{mint}"},
+        {"text": "+3d", "callback_data": f"a:E:3d:{mint}"},
+        {"text": "⏱ Custom", "callback_data": f"a:E:c:{mint}"}]) + [
         [{"text": "🛑 Stop watching", "callback_data": f"a:E:x:{mint}"},
          {"text": "✕ Leave as is", "callback_data": f"a:E:n:{mint}"}]]}
 
@@ -2707,10 +2764,13 @@ def dormant_keyboard(mint: str, missing: int = 0) -> dict:
     for again -- so the reading happens on open instead, and Refresh (which
     re-opens) is what picks up anything a first pass did not reach.
     """
-    return {"inline_keyboard": [
-        [{"text": "↩ All tokens", "callback_data": "a:D:-"},
-         {"text": "🔄 Refresh" if not missing else f"🔄 Refresh ({missing} left)",
-          "callback_data": f"a:D:{mint}"}]]}
+    # Packed rather than paired: "🔄 Refresh (3 left)" is nineteen wide
+    # and will not sit beside anything on a phone, so it takes its own
+    # row when it has a count and shares one when it does not.
+    return {"inline_keyboard": fit_rows([
+        {"text": "↩ All tokens", "callback_data": "a:D:-"},
+        {"text": "🔄 Refresh" if not missing else f"🔄 Refresh ({missing} left)",
+         "callback_data": f"a:D:{mint}"}])}
 
 
 def _left(seconds) -> str:

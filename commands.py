@@ -2925,25 +2925,28 @@ def _track_keyboard(d: dict) -> dict:
     save = [{"text": "💾 Save tracking", "callback_data": "a:tk:sv"},
             {"text": "✕ Cancel", "callback_data": "a:tk:x"}]
     rows = [list(save), [{"text": "⏱ How long", "callback_data": "a:tk:noop"}]]
-    rows.append([{"text": tick(d["duration"] == name, name),
-                  "callback_data": f"a:tk:d:{name}"}
-                 for name in tracking_service.DURATIONS])
+    # SIX ON ONE ROW WAS THE WORST OF IT: "1h ... ... ... ... ...".
+    rows += audit_render.fit_rows([{"text": tick(d["duration"] == name, name),
+                        "callback_data": f"a:tk:d:{name}"}
+                       for name in tracking_service.DURATIONS])
 
     rows.append([{"text": "🔁 Check every", "callback_data": "a:tk:noop"}])
     ivals = [n for n in tracking_service.INTERVALS
              if tracking_service.INTERVALS[n] >= tracking_service.MIN_INTERVAL_SEC]
-    for i in range(0, len(ivals), 4):
-        rows.append([{"text": tick(n in d["intervals"], n),
-                      "callback_data": f"a:tk:i:{n}"} for n in ivals[i:i + 4]])
+    rows += audit_render.fit_rows([{"text": tick(n in d["intervals"], n),
+                        "callback_data": f"a:tk:i:{n}"} for n in ivals])
 
     for title, group in (("👛 Wallet events", tracking_service.WALLET_EVENTS),
                          ("📈 Token events", tracking_service.TOKEN_EVENTS),
                          ("💼 Position events", tracking_service.POSITION_EVENTS)):
         rows.append([{"text": title, "callback_data": "a:tk:noop"}])
-        keys = list(group)
-        for i in range(0, len(keys), 2):
-            rows.append([{"text": tick(k in d["events"], group[k]["label"]),
-                          "callback_data": f"a:tk:e:{k}"} for k in keys[i:i + 2]])
+        # TWO PER ROW TRUNCATED THE LONG ONES. "Dormant / re-entry"
+        # came out "Dormant / re-..." beside a short label that fit,
+        # because the row is only as readable as its widest member.
+        rows += audit_render.fit_rows(
+            [{"text": tick(k in d["events"],
+                           group[k].get("short") or group[k]["label"]),
+              "callback_data": f"a:tk:e:{k}"} for k in group])
 
     # Thresholds, and only for the events that actually use them. A band for a
     # switched-off event is a control with no effect, which trains people to
@@ -2953,17 +2956,19 @@ def _track_keyboard(d: dict) -> dict:
     if bands:
         rows.append([{"text": "🎚 Thresholds (tap to change)",
                       "callback_data": "a:tk:noop"}])
-        for i in range(0, len(bands), 2):
-            row = []
-            for k, spec in bands[i:i + 2]:
-                tk = spec["threshold"]
-                val = d["thresholds"].get(tk)
-                unit = tracking_service.THRESHOLDS[tk]["unit"]
-                shown = (f"${val:,.0f}" if unit == "$"
-                         else f"{val:g}{unit}")
-                row.append({"text": f"{spec['label']}: {shown}",
-                            "callback_data": f"a:tk:t:{tk}"})
-            rows.append(row)
+        made = []
+        for k, spec in bands:
+            tk = spec["threshold"]
+            val = d["thresholds"].get(tk)
+            unit = tracking_service.THRESHOLDS[tk]["unit"]
+            shown = (f"${val:,.0f}" if unit == "$" else f"{val:g}{unit}")
+            made.append({"text": f"{spec.get('short') or spec['label']}:"
+                                 f" {shown}",
+                         "callback_data": f"a:tk:t:{tk}"})
+        # These carry a label AND a number, so most of them need a row
+        # of their own -- which the width rule works out rather than
+        # being told.
+        rows += audit_render.fit_rows(made)
 
     rows.append(list(save))
     return {"inline_keyboard": rows}

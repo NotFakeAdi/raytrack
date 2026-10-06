@@ -1209,7 +1209,7 @@ async def refresh_watch_markets(client, market_for, *, now: float | None = None,
             w["chain"], w["mint"], price_usd=m.get("priceUsd"),
             mcap_usd=_cap, measure=_measure,
             liquidity_usd=m.get("liquidityUsd"), volume24h=m.get("volume24h"),
-            source=m.get("source") or "watch sweep")
+            source=m.get("source") or "watch sweep", venue=m.get("dex"))
         stored += 1
     return {"due": len(due), "stored": stored, "failed": failed}
 

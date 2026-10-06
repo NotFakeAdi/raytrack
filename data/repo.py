@@ -915,16 +915,61 @@ def cap_of(market: dict | None) -> tuple:
     return None, None
 
 
+@safe(False)
+def note_pool_venue(chain: str, token: str, venue) -> bool:
+    """Record WHERE A TOKEN TRADES NOW. THE one place that decides it.
+
+    Two callers and one rule, because two places deciding one fact drift:
+    the deployment feed records the pool it just saw, and every market
+    read the bot already makes records the venue that priced it.
+
+    THE SECOND CALLER IS WHY THIS MOVED HERE. The radar's source gate
+    needs to know a Pump.fun token reached Raydium, and production showed
+    625 tokens with origin established and no venue on record at all --
+    not because they had not graduated, but because nothing had ever
+    written down where they trade. Market reads happen constantly, carry
+    `dex` from DexScreener's `dexId` or GeckoTerminal's relationship, and
+    were throwing it away. This costs no new provider call; it keeps an
+    answer the bot was already paying for.
+
+    GRADUATION IS ONE-WAY. A non-Raydium venue cannot replace a Raydium
+    one: the feed keeps reporting a token's old bonding-curve pool after
+    it moves, and plain newest-wins let that flip it back, so a token
+    counted as graduated or not depending which pool was looked at last.
+    Every other transition still takes the newest reading.
+    """
+    if not chain or not token or not venue:
+        return False
+    venue = str(venue).strip().lower()
+    if not venue:
+        return False
+    tok = norm_address(chain, token)
+    now = _now()
+    from intel.source_gate import RAYDIUM_VENUES as _RAY
+    keep = "" if venue in _RAY else (
+        " WHERE dex_pools.venue NOT IN (%s)" % ",".join(
+            "'%s'" % v for v in sorted(_RAY)))
+    return engine.execute(
+        "INSERT INTO dex_pools(chain,token,venue,kind,first_seen_at,"
+        "last_seen_at) VALUES(?,?,?,?,?,?) "
+        "ON CONFLICT (chain,token) DO UPDATE SET "
+        "venue=excluded.venue, last_seen_at=excluded.last_seen_at" + keep,
+        (chain, tok, venue, "market", now, now), write=True)
+
+
 @safe()
 def snapshot_token(chain, token, *, price_usd=None, mcap_usd=None,
                    liquidity_usd=None, volume24h=None, source=None,
-                   measure=None) -> None:
+                   measure=None, venue=None) -> None:
     engine.execute(
         "INSERT INTO token_performance_snapshots(chain,token,ts,price_usd,"
         "mcap_usd,liquidity_usd,volume24h,source,measure) "
         "VALUES(?,?,?,?,?,?,?,?,?)",
         (chain, norm_address(chain, token), _now(), price_usd, mcap_usd,
          liquidity_usd, volume24h, source, measure), write=True)
+    # The venue that priced it, free, from a read already made.
+    if venue:
+        note_pool_venue(chain, token, venue)
 
 
 # ------------------------------------------------- users and analytics ----

@@ -86,7 +86,8 @@ async def measure_due(client, market_for, limit: int = BATCH) -> dict:
             repo.snapshot_token(row["chain"], row["token"], price_usd=price,
                                 mcap_usd=mcap,
                                 liquidity_usd=m.get("liquidityUsd"),
-                                source="alert_performance")
+                                source="alert_performance",
+                                venue=m.get("dex"))
     return out
 
 

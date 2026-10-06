@@ -221,7 +221,11 @@ async def read_now(chain: str, token: str, *, client=None,
                         mcap_usd=mcap, measure=measure,
                         liquidity_usd=m.get("liquidityUsd"),
                         volume24h=m.get("volume24h"),
-                        source=m.get("source") or "market index")
+                        source=m.get("source") or "market index",
+                        # The venue that priced it, free. The radar's
+                        # source gate needs to know a token reached
+                        # Raydium and nothing was writing it down.
+                        venue=m.get("dex"))
     # FREE, AND IT ARRIVED IN THIS RESPONSE. DexScreener's pair row
     # carries the project's links in `info` and `audit/market` has parsed
     # them for years with nowhere to put them -- so the radar's Socials

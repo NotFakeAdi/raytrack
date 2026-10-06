@@ -3254,7 +3254,21 @@ async def health():
     # IN A THREAD. Everything below is synchronous store work, and
     # `async def` without an await is a promise to the event loop that
     # this function does not keep.
+    t0 = time.perf_counter()
     doc = await asyncio.to_thread(_health_doc)
+    # THE WHOLE THING, measured where the caller feels it.
+    #
+    # The per-block timings summed to about 620ms against a 4.1s
+    # request, and a gap that large is not twenty small blocks -- it is
+    # either time spent between them or time spent waiting. The store is
+    # ONE connection under ONE lock, so a health read competes with the
+    # webhook and every worker for it, and that wait lands between the
+    # calls rather than inside any of them.
+    try:
+        doc.setdefault("state", {})["health_ms"] = round(
+            (time.perf_counter() - t0) * 1000, 1)
+    except Exception:                                        # noqa: BLE001
+        pass
     _health_cache["at"] = now
     _health_cache["doc"] = doc
     return doc

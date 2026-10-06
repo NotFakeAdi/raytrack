@@ -48,3 +48,7 @@ dashboard/web/node_modules
 
 # TypeScript incremental build state — a build artifact, not source.
 dashboard/web/*.tsbuildinfo
+
+# Claude working files, not deliverables
+.scratch/
+scratch

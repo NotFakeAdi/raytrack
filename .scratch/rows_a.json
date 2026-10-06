@@ -1,1 +1,0 @@
-{"ts": 1791231690, "db_mb": 2491.3, "rows": {"deployments": 1200122, "api_usage": 556979, "transactions": 467805, "token_transfers": 371247, "trades": 267824, "funding_edges": 227696, "tokens": 88562, "prices": 86931, "wallet_relationships": 75901, "positions": 51040, "wallets": 40859, "token_performance_snapshots": 24709, "cluster_members": 16081, "discovery_wallets": 10376}}

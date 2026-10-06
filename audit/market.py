@@ -585,8 +585,19 @@ async def gecko_venues(client: httpx.AsyncClient, mints: list,
     having no venue, because those are different facts.
     """
     out: dict = {}
+    # WHICH ADDRESSES WERE ACTUALLY ASKED ABOUT SUCCESSFULLY.
+    #
+    # This function swallows a refused call and moves on, which is right
+    # -- losing one chunk is smaller than losing the pass -- and it
+    # leaves the caller unable to tell "the index answered and had no
+    # pool" from "the index did not answer". The radar parks the first
+    # kind for six hours, and parking the second would mean a transient
+    # GeckoTerminal outage silently shelved the whole backlog. So the
+    # covered set travels back under a reserved key the caller pops.
+    covered: set = set()
     want = [m for m in dict.fromkeys(mints) if m]
     if not want:
+        out["_covered"] = covered
         return out
     for i in range(0, len(want), GECKO_MULTI_MAX):
         chunk = want[i:i + GECKO_MULTI_MAX]
@@ -603,6 +614,7 @@ async def gecko_venues(client: httpx.AsyncClient, mints: list,
             _note("gecko", False)
             continue
         _note("gecko", True)
+        covered.update(chunk)
         # The included pools, by id, each with the venue that runs it.
         venue_of = {}
         for inc in body.get("included") or []:
@@ -623,6 +635,7 @@ async def gecko_venues(client: httpx.AsyncClient, mints: list,
                 if got:
                     out[asked[addr]] = got
                     break
+    out["_covered"] = covered
     return out
 
 

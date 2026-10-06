@@ -3448,6 +3448,13 @@ async def health():
             got = _rdr.last_gate()
             if got:
                 state["radar_source_gate"] = got
+            # And what the venue pass -- the thing that CLEARS that
+            # backlog -- managed. It only printed when it answered
+            # something, so a failed or empty pass looked exactly like
+            # one that was never scheduled.
+            vgot = _rdr.last_venue()
+            if vgot:
+                state["radar_venue_pass"] = vgot
         except Exception:                                    # noqa: BLE001
             pass
         # Collection no longer depends on anybody listening, so staleness is

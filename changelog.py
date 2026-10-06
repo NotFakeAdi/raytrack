@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.362",
+        "headline": "An outage was being mistaken for an answer",
+        "fixed": [
+            "<b>If the price index was down, the radar treated silence as "
+            "“this coin has no pool”</b> and set those coins aside for six "
+            "hours. One bad minute could have shelved the whole queue.",
+            "<b>Only coins the index actually replied about are set "
+            "aside now.</b> Anything a failed request never reached stays "
+            "in the queue for the next pass.",
+            "<b>/health shows what the pass did</b> — how many were "
+            "asked, answered, found on Raydium, and how many are still "
+            "waiting. It only spoke up when it found something, so a "
+            "failing pass looked identical to one that was never run.",
+        ],
+    },
+    {
         "version": "2026.09.25.361",
         "headline": "One place was storing a market cap without saying it was one",
         "fixed": [

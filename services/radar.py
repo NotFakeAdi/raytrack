@@ -2299,6 +2299,21 @@ def _dev_sold(rows: list[dict]) -> dict:
     return out
 
 
+#: The last venue pass, for /health.
+#:
+#: Same reasoning as the gate counts below, and learned the same way:
+#: the pass only printed when it ANSWERED something, so a pass that
+#: found nothing, failed, or had its query swallowed by `@safe` was
+#: indistinguishable from one that was never scheduled. The gate sat at
+#: 4 admitted with 631 unanswered and there was no way to tell which.
+_LAST_VENUE: dict = {}
+
+
+def last_venue() -> dict:
+    """What the last venue pass asked and learned."""
+    return dict(_LAST_VENUE)
+
+
 #: The last pass's source-gate counts, for /health.
 #:
 #: In memory rather than in the store, deliberately: this answers "is
@@ -2359,16 +2374,24 @@ def _venue_unknown(limit: int) -> list[dict]:
     advance; without the first, a fresh arrival would wait behind them.
     """
     cutoff = int(_now()) - VENUE_RETRY_S
+    # BOUNDED BY `detected_at`, which is the only indexed column here.
+    # `token LIKE '%pump'` is a SUFFIX match and no index can serve one,
+    # so without a window this is a full scan plus a sort of 1.2M rows on
+    # every pass -- and `@safe` would turn a timeout into an empty list,
+    # which looks exactly like "nothing to do". The radar's own universe
+    # is `UNIVERSE_DAYS` anyway, so a token outside it is one the gate
+    # would never be asked about.
+    since = int(_now()) - UNIVERSE_DAYS * 86400
     return engine.query(
         "SELECT d.chain, d.token FROM deployments d "
         "LEFT JOIN dex_pools p ON p.chain = d.chain AND p.token = d.token "
-        "WHERE d.chain = 'solana' "
+        "WHERE d.chain = 'solana' AND d.detected_at >= ? "
         "  AND (p.token IS NULL "
         "       OR (p.venue IS NULL AND COALESCE(p.last_seen_at, 0) < ?)) "
         "  AND (d.token LIKE ? OR d.protocol = ?) "
         "ORDER BY p.token IS NOT NULL, COALESCE(d.liq_usd, 0) DESC "
         "LIMIT ?",
-        (cutoff, "%" + _gate.PUMP_MINT_SUFFIX, _gate.PUMP_FUN,
+        (since, cutoff, "%" + _gate.PUMP_MINT_SUFFIX, _gate.PUMP_FUN,
          int(limit))) or []
 
 
@@ -2387,7 +2410,11 @@ async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
     """
     out = {"asked": 0, "answered": 0, "raydium": 0, "calls": 0}
     rows = _venue_unknown(limit)
+    out["backlog"] = len(rows)
     if not rows:
+        _LAST_VENUE.clear()
+        _LAST_VENUE.update({**out, "at": int(_now()),
+                            "why": "nothing left to ask about"})
         return out
     out["asked"] = len(rows)
     try:
@@ -2395,6 +2422,9 @@ async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
         from data import repo as _repo
     except Exception as e:                                   # noqa: BLE001
         print("[radar] venue pass unavailable", type(e).__name__, str(e)[:90])
+        _LAST_VENUE.clear()
+        _LAST_VENUE.update({**out, "at": int(_now()),
+                            "why": f"unavailable: {type(e).__name__}"})
         return out
     mints = [r["token"] for r in rows]
     try:
@@ -2402,7 +2432,15 @@ async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
         out["calls"] = max(1, (len(mints) + 29) // 30)
     except Exception as e:                                   # noqa: BLE001
         print("[radar] venue read failed", type(e).__name__, str(e)[:90])
+        _LAST_VENUE.clear()
+        _LAST_VENUE.update({**out, "at": int(_now()),
+                            "why": f"read failed: {type(e).__name__}"})
         return out
+    # Only the chunks the index actually answered may be parked below.
+    covered = got.pop("_covered", None)
+    covered = set(mints) if covered is None else covered
+    out["unanswered_calls"] = max(0, len(
+        {m for m in mints} - covered))
     for token, venue in got.items():
         # Through the ONE writer, so the one-way graduation rule applies
         # here too rather than being restated.
@@ -2419,7 +2457,10 @@ async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
     # somewhere" -- and `VENUE_RETRY_S` brings it back for another look
     # rather than writing it off.
     now = int(_now())
-    for token in (m for m in mints if m not in got):
+    # NOT the ones a refused call never reached: those were not answered,
+    # they were not asked, and parking them would let one GeckoTerminal
+    # outage shelve the whole backlog for six hours.
+    for token in (m for m in mints if m not in got and m in covered):
         engine.execute(
             "INSERT INTO dex_pools(chain,token,kind,first_seen_at,"
             "last_seen_at) VALUES(?,?,?,?,?) "
@@ -2427,6 +2468,8 @@ async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
             "last_seen_at=excluded.last_seen_at",
             ("solana", token, "unlisted", now, now), write=True)
         out["unlisted"] = out.get("unlisted", 0) + 1
+    _LAST_VENUE.clear()
+    _LAST_VENUE.update({**out, "at": int(_now())})
     return out
 
 

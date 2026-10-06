@@ -15921,6 +15921,23 @@ def test_the_radar_asks_where_its_stuck_tokens_trade():
                         return {"data": [], "included": []}
                 return Res()
 
+        # A PROVIDER OUTAGE IS NOT AN ANSWER. `gecko_venues` swallows a
+        # refused call and moves on, which is right, and it left the
+        # caller unable to tell "the index has no pool" from "the index
+        # did not reply" -- so one GeckoTerminal outage would have
+        # parked the entire backlog for six hours.
+        class Down:
+            async def get(self, *a, **k):
+                raise RuntimeError("gecko down")
+
+        before = len(R._venue_unknown(10))
+        fell = asyncio.run(R.venue_pass(Down(), 10))
+        check("a refused call is reported, not counted as an answer",
+              (fell["answered"], fell.get("unlisted"),
+               fell["unanswered_calls"] > 0), (0, None, True))
+        check("and nothing it never reached is parked",
+              len(R._venue_unknown(10)), before)
+
         got2 = asyncio.run(R.venue_pass(Blind(), 10))
         check("tokens the index cannot answer for are parked, not dropped",
               (got2["answered"], got2.get("unlisted")), (0, 3))

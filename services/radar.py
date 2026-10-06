@@ -2331,23 +2331,45 @@ VOLUME_PER_PASS = 40
 VENUE_PER_PASS = 120
 
 
+#: How long before an unanswered token is asked about again.
+#:
+#: A token the index has no pool for is usually one that never
+#: graduated, and asking every pass means the same few hundred dead
+#: mints are re-asked for ever while the ones behind them are never
+#: reached -- measured on production as 638 going to 624 in six minutes
+#: and then stopping. Six hours is long enough to make progress and
+#: short enough that a token which graduates this afternoon is picked
+#: up today.
+VENUE_RETRY_S = 6 * 3600
+
+
 @safe(list)
 def _venue_unknown(limit: int) -> list[dict]:
-    """Pump.fun-origin tokens we have never established a venue for.
+    """Pump.fun-origin tokens whose venue we have not established.
 
     EXACTLY THE ONES THE GATE IS STUCK ON. The source gate needs both
     halves and production had 638 tokens with origin established and no
     venue on record -- not refused, never asked. This finds them by the
     same two signals the gate accepts as origin, so the pass is aimed at
     the backlog it exists to clear rather than at the whole table.
+
+    NEVER-ASKED FIRST, then ones parked long enough to be worth another
+    look. Without the second clause a token the index cannot answer for
+    would be re-asked every pass for ever and the queue would never
+    advance; without the first, a fresh arrival would wait behind them.
     """
+    cutoff = int(_now()) - VENUE_RETRY_S
     return engine.query(
         "SELECT d.chain, d.token FROM deployments d "
         "LEFT JOIN dex_pools p ON p.chain = d.chain AND p.token = d.token "
-        "WHERE d.chain = 'solana' AND p.token IS NULL "
+        "WHERE d.chain = 'solana' "
+        "  AND (p.token IS NULL "
+        "       OR (p.venue IS NULL AND COALESCE(p.last_seen_at, 0) < ?)) "
         "  AND (d.token LIKE ? OR d.protocol = ?) "
-        "ORDER BY COALESCE(d.liq_usd, 0) DESC LIMIT ?",
-        ("%" + _gate.PUMP_MINT_SUFFIX, _gate.PUMP_FUN, int(limit))) or []
+        "ORDER BY p.token IS NOT NULL, COALESCE(d.liq_usd, 0) DESC "
+        "LIMIT ?",
+        (cutoff, "%" + _gate.PUMP_MINT_SUFFIX, _gate.PUMP_FUN,
+         int(limit))) or []
 
 
 async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
@@ -2388,6 +2410,23 @@ async def venue_pass(client, limit: int = VENUE_PER_PASS) -> dict:
         out["answered"] += 1
         if venue in _gate.RAYDIUM_VENUES:
             out["raydium"] += 1
+    # PARK THE ONES THE INDEX HAD NOTHING FOR, or the queue never moves.
+    # A token with no pool on GeckoTerminal is usually one that never
+    # graduated; asking about it again next pass means the same dead
+    # mints are re-read for ever while the ones behind them are never
+    # reached. A row with a NULL venue says "asked, nothing there",
+    # which is a different fact from "never asked" and from "trades
+    # somewhere" -- and `VENUE_RETRY_S` brings it back for another look
+    # rather than writing it off.
+    now = int(_now())
+    for token in (m for m in mints if m not in got):
+        engine.execute(
+            "INSERT INTO dex_pools(chain,token,kind,first_seen_at,"
+            "last_seen_at) VALUES(?,?,?,?,?) "
+            "ON CONFLICT (chain,token) DO UPDATE SET "
+            "last_seen_at=excluded.last_seen_at",
+            ("solana", token, "unlisted", now, now), write=True)
+        out["unlisted"] = out.get("unlisted", 0) + 1
     return out
 
 

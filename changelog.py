@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.360",
+        "headline": "The radar was asking about the same dead coins over and over",
+        "fixed": [
+            "<b>Yesterday’s fix asked where coins trade, and then asked "
+            "about the same ones every single pass.</b> A coin that never "
+            "graduated has no pool to find, so it answered nothing and "
+            "was left untouched — meaning the few hundred dead ones at "
+            "the front of the queue were re-read for ever and the coins "
+            "behind them were never reached. 638 went to 624 and stopped.",
+            "<b>A coin with nothing to find is now set aside</b> and "
+            "looked at again in six hours — long enough for the queue to "
+            "move, short enough that a coin graduating this afternoon is "
+            "picked up today.",
+        ],
+    },
+    {
         "version": "2026.09.25.359",
         "headline": "The radar now goes and asks where its coins trade",
         "fixed": [

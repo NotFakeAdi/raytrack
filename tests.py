@@ -15845,6 +15845,45 @@ def test_the_radar_asks_where_its_stuck_tokens_trade():
         app = open("app.py", encoding="utf-8").read()
         check("and the worker actually runs the pass",
               "_radar.venue_pass(client)" in app, True)
+
+        # THE QUEUE HAS TO ADVANCE, and the first version did not.
+        # A token the index has no pool for -- usually one that never
+        # graduated -- answered nothing and was left exactly as it was,
+        # so the same dead mints were re-asked every pass while the ones
+        # behind them were never reached. Measured on production as 638
+        # going to 624 in six minutes and then stopping.
+        fresh = ["N%02d" % i + "x" * 38 + "pump" for i in range(3)]
+        for i, t in enumerate(fresh):
+            e.execute(
+                "INSERT INTO deployments(chain,token,symbol,detected_at,"
+                "source,stage,fdv_usd,liq_usd) VALUES(?,?,?,?,?,?,?,?)",
+                ("solana", t, "N", now - 86400, "gt", "1", 900000.0,
+                 float(50 - i) * 1000), write=True)
+
+        class Blind:
+            async def get(self, url, params=None, timeout=None):
+                class Res:
+                    status_code = 200
+
+                    def json(self):
+                        return {"data": [], "included": []}
+                return Res()
+
+        got2 = asyncio.run(R.venue_pass(Blind(), 10))
+        check("tokens the index cannot answer for are parked, not dropped",
+              (got2["answered"], got2.get("unlisted")), (0, 3))
+        check("so the next pass does not ask about them again",
+              R._venue_unknown(10), [])
+
+        # ...but parked is not written off. A token that graduates this
+        # afternoon has to be picked up today.
+        e.execute("UPDATE dex_pools SET last_seen_at=? WHERE token=?",
+                  (now - (R.VENUE_RETRY_S + 3600), fresh[0]), write=True)
+        check("and it comes back when the retry window passes",
+              [r["token"] for r in R._venue_unknown(10)], [fresh[0]])
+        check("a parked row has no venue, which is not the same as a venue",
+              (e.one("SELECT venue FROM dex_pools WHERE token=?",
+                     (fresh[1],)) or {}).get("venue"), None)
     finally:
         for k, v in (("DATA_DIR", keep), ("RADAR_SOURCE_GATE", keepgate)):
             if v is None:

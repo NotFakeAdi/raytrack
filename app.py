@@ -3450,7 +3450,7 @@ def _health_doc():
         from data import deploy_store
         from services import deploy_mints
         di = _timed(_t, "deployintel.worker", deploy_worker.health)
-        di["enabled_chats"] = len(deploy_settings.enabled_chats())
+        di["enabled_chats"] = len(_timed(_t, "deploy_settings.enabled_chats", lambda: deploy_settings.enabled_chats()))
         # What each chain can ACTUALLY detect, measured rather than assumed.
         # Two of five have no creation feed at all, and a health block that
         # did not say so would let "no deployments on BNB" read as a quiet
@@ -3458,7 +3458,7 @@ def _health_doc():
         # Explicit wording: three chains detect token CREATION, two only see
         # a pool appear. §9 asks that nobody be able to mistake one for the
         # other by reading this panel.
-        di["creation_coverage"] = deploy_mints.health()
+        di["creation_coverage"] = _timed(_t, "deploy_mints.health", lambda: deploy_mints.health())
         di["detection_model"] = {
             "ethereum": "token creation (chain-wide log scan)",
             "base": "token creation (chain-wide log scan)",
@@ -3477,11 +3477,11 @@ def _health_doc():
         # §10: this is the thing that has to be readable BEFORE any threshold
         # is touched, and it was not readable at all.
         from services import deploy_diag
-        di["alert_diagnosis"] = deploy_diag.summary(limit=100)
+        di["alert_diagnosis"] = _timed(_t, "deploy_diag.summary", lambda: deploy_diag.summary(limit=100))
         # §13/§27: how far deployments get, and what the token validation
         # actually managed. Both read from stored rows rather than from this
         # process's counters, so a restart does not zero them.
-        di["funnel"] = deploy_store.funnel_counts()
+        di["funnel"] = _timed(_t, "deploy_store.funnel_counts", lambda: deploy_store.funnel_counts())
         di["token_validation"] = {
             "validated_last_pass": di.get("validated"),
             "risk_blocked_last_pass": di.get("risk_blocked"),
@@ -3555,7 +3555,8 @@ def _health_doc():
     # the second reading -- a hundred quiet checks per event is a threshold set
     # too tight, and there is no way to see that from outside without it.
     try:
-        state["tracking"] = tracking_service.health(hours=1)
+        state["tracking"] = _timed(_t, "tracking",
+                                   lambda: tracking_service.health(hours=1))
         if (state["tracking"].get("failed") or 0) > 5:
             missing.append(f"{state['tracking']['failed']} tracking check(s) "
                            f"failed in the last hour")
@@ -3583,7 +3584,7 @@ def _health_doc():
         state["timings_sum_ms"] = round(sum(_t.values()), 1)
 
     return {"ok": not missing, "wallets": a + b, "a_tier": a, "b_tier": b,
-            "muted_min": store.muted(), "pending_followups": db.pending_followups(),
+            "muted_min": _timed(_t, "store.muted", lambda: store.muted()), "pending_followups": _timed(_t, "db.pending_followups", lambda: db.pending_followups()),
             "state": state, "config": cfg, "missing": missing}
 
 

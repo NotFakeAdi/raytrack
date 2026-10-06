@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.377",
+        "headline": "No upper market-cap limit, and five years of history",
+        "fixed": [
+            "<b>The 5M+ bucket said “0 shown of 26 considered” because "
+            "there was a $5M ceiling on the filter.</b> Coins were being "
+            "counted into a bucket and then refused from it for being "
+            "too big. There is no upper limit now.",
+            "<b>The radar reaches back five years</b>, not one. A coin "
+            "that graduated two years ago and is trading today is worth "
+            "watching for exactly the same reason as one from this "
+            "morning.",
+            "<b>And the two-day age limit is gone from the live filter</b>, "
+            "which was rejecting every mature coin before any other "
+            "condition was even read.",
+            "<b>Your own floor is untouched</b> — only the ceilings "
+            "nobody chose were removed.",
+        ],
+    },
+    {
         "version": "2026.09.25.376",
         "headline": "The alert path is open, and now says so",
         "fixed": [

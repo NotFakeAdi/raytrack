@@ -158,7 +158,27 @@ MIN_MC_USD = 100_000.0
 #: 224ms and a 730-day window in 156ms -- FASTER, because the page's
 #: limit fills sooner from a denser set. The window was never what made
 #: the scan cheap; the LIMIT and the indexed read are.
-UNIVERSE_DAYS = 365
+#: 1,825 days -- FIVE YEARS, not one.
+#:
+#: Asked for directly, twice. "I need ca's from a year old too, months,
+#: weeks old too. Thats what is called dex radar", and then, when a
+#: $5M+ band showed 26 tokens considered and none shown: "it doesn't
+#: have to be 1 year static, it can be 2-3 years old too, on pumpfun if
+#: we talking about sol", and then "it can be 4-5 years as well ...
+#: make it maybe 5 years".
+#:
+#: A one-year window is not a small bound here, it is the WRONG KIND of
+#: bound. The radar's question is "is this token worth watching now",
+#: and a Pump.fun token that graduated two years ago and is doing $5M
+#: today answers it exactly as well as one from last week -- better,
+#: usually, since it survived. Age is what the FILTER is for, if
+#: somebody wants it.
+#:
+#: It costs nothing to widen. The universe read is an indexed range over
+#: `detected_at` with a LIMIT, and a wider window changes which rows the
+#: index walks, never how many come back -- measured earlier in this
+#: file's history as a 730-day window scanning FASTER than a 30-day one.
+UNIVERSE_DAYS = 1825
 
 #: The size bands the scanner reports, as (exclusive ceiling, label).
 #: The first starts at `MIN_MC_USD` -- for anything the SWEEP found,
@@ -571,8 +591,17 @@ def link_watchlist(limit: int = 100) -> dict:
 #: is a statement about what a token IS rather than about how recently
 #: it appeared, and stacking a two-day ceiling on top of it would empty
 #: the result for a reason nobody asked for.
+#: NO CEILING ON MARKET CAP. Asked for in those words: "dont cap the
+#: highest mc".
+#:
+#: A $5M ceiling is what made the 5M+ band read "0 shown of 26
+#: considered" -- the band says "the band is the size question" and sets
+#: the bounds aside, but every other surface still applied the ceiling,
+#: so a token could be counted into a band it was then rejected from.
+#: A maximum is a thing to set deliberately when hunting small caps, not
+#: a thing to ship.
 STARTING_FILTER = {"min_age_sec": 0, "max_age_sec": None,
-                   "min_mc": 250_000, "max_mc": 5_000_000,
+                   "min_mc": 250_000, "max_mc": None,
                    "min_liquidity": 25_000}
 
 #: What the shipped filter used to be, and the ONLY values this release
@@ -661,7 +690,56 @@ def adopt_new_defaults() -> int:
     _e.execute("INSERT INTO schema_meta(key, value) VALUES(?,?) "
                "ON CONFLICT (key) DO UPDATE SET value=excluded.value",
                (_ADOPTED_KEY, str(moved)), write=True)
+    moved += drop_age_ceiling()
     return moved
+
+
+#: Its own marker, because it is its own decision.
+_AGE_CLEARED_KEY = "radar_age_ceiling_cleared"
+
+
+@safe(0)
+def drop_age_ceiling() -> int:
+    """Remove the live filter's age AND market-cap ceilings, once.
+
+    Both were asked for in the same breath and for the same reason: a
+    radar that refuses a token for being old, or for being large, is
+    answering a question nobody asked it.
+
+    DELIBERATELY NOT "only if it still matches what shipped", which is
+    the rule `adopt_new_defaults` above follows and the right one for a
+    default nobody has spoken about. This one was spoken about, twice:
+    "I need ca's from a year old too, months, weeks old too", and then,
+    about a $5M band showing 26 tokens considered and none shown, "it
+    doesn't have to be 1 year static, it can be 2-3 years old too".
+
+    A 48-hour ceiling on a radar whose universe reaches back three years
+    rejects every mature token before any other condition is read -- 26
+    considered, 0 shown, with the reason buried behind a link. That is
+    not a preference to preserve; it is the bug being reported.
+
+    Still ONCE, by its own marker: somebody who sets an age ceiling
+    tomorrow has made a choice, and this must never reach back and undo
+    it. And `min_age_sec` is untouched -- "nothing newer than an hour"
+    is a real thing to want and is not what was complained about.
+    """
+    from data import engine as _e
+    if _e.scalar("SELECT value FROM schema_meta WHERE key=?",
+                 (_AGE_CLEARED_KEY,), default=None):
+        return 0
+    cleared = 0
+    row = next((p for p in presets(enabled_only=False, with_universal=True)
+                if p.get("name") == UNIVERSAL_NAME), None)
+    if row and (row.get("max_age_sec") is not None
+                or row.get("max_mc") is not None):
+        put_preset(name=UNIVERSAL_NAME,
+                   **{**filter_bounds(row),
+                      "max_age_sec": None, "max_mc": None})
+        cleared = 1
+    _e.execute("INSERT INTO schema_meta(key, value) VALUES(?,?) "
+               "ON CONFLICT (key) DO UPDATE SET value=excluded.value",
+               (_AGE_CLEARED_KEY, str(cleared)), write=True)
+    return cleared
 
 
 @safe(0)

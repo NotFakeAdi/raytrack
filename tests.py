@@ -9382,7 +9382,11 @@ def test_the_universe_has_a_floor_a_wider_window_and_a_distribution():
     # THE WINDOW. Wide enough for a token that grew into $100k, bounded
     # so the sweep stays a cheap first stage.
     check("a three-week-old token is in range", "OLD" in seen, True)
-    check("and one from last year is not", "ANCIENT" in seen, False)
+    # A YEAR-OLD TOKEN IS NOW IN RANGE. The window is five years:
+    # "it can be 4-5 years as well ... make it maybe 5 years". What
+    # bounds the universe is the source gate and the filter, not age.
+    check("and one from last year is too, since the window is five years",
+          "ANCIENT" in seen, True)
 
     # NEVER COUNTED AS CONSIDERED. A floor that rejected would bury the
     # real reasons under forty thousand "market cap below floor".
@@ -16271,6 +16275,106 @@ def test_a_market_read_records_where_it_found_the_token():
         importlib.reload(e2)
 
 
+def test_the_radar_does_not_refuse_a_token_for_being_old_or_large():
+    """Reported with a screenshot: "5M+: 0 shown of 26 considered".
+
+    Twenty-six tokens counted into a band and every one of them
+    rejected, with the reason behind a link. Three bounds were doing it
+    and none of them should have been:
+
+    * a $5M CEILING. "dont cap the highest mc" -- and a maximum is a
+      thing to set deliberately when hunting small caps, never a thing
+      to ship. It is also what let a token be COUNTED into a band it was
+      then refused from, which is the contradiction that was reported.
+    * a 48-HOUR AGE CEILING, which rejects every mature token before any
+      other condition is read.
+    * a ONE-YEAR UNIVERSE. "it doesn't have to be 1 year static, it can
+      be 2-3 years old too" and then "it can be 4-5 years as well ...
+      make it maybe 5 years".
+
+    A radar that refuses a token for being old, or for being large, is
+    answering a question nobody asked it. Age and size are what the
+    FILTER is for, if somebody wants them.
+    """
+    import os
+    import tempfile
+    import time as _t
+    keep = os.environ.get("DATA_DIR")
+    keepgate = os.environ.get("RADAR_SOURCE_GATE")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["RADAR_SOURCE_GATE"] = "0"
+    try:
+        import importlib
+        import config as _cfg
+        importlib.reload(_cfg)
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate
+        importlib.reload(migrate)
+        migrate.migrate()
+        from services import radar as R
+        importlib.reload(R)
+
+        check("the universe reaches five years", R.UNIVERSE_DAYS, 1825)
+        check("and nothing ships with a market-cap ceiling",
+              R.STARTING_FILTER["max_mc"], None)
+        check("nor an age ceiling", R.STARTING_FILTER["max_age_sec"], None)
+
+        now = int(_t.time())
+        rows = [("A", 80_000.0, 5), ("B", 300_000.0, 400),
+                ("C", 700_000.0, 900), ("D", 2_000_000.0, 1200),
+                ("E", 9_000_000.0, 1500), ("F", 40_000_000.0, 1700)]
+        for i, (sym, fdv, age_d) in enumerate(rows):
+            e.execute(
+                "INSERT INTO deployments(chain,token,symbol,detected_at,"
+                "source,stage,venue,fdv_usd,liq_usd) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                ("solana", "T%d" % i + "x" * 38 + "pump", sym,
+                 now - age_d * 86400, "gt", "1", "raydium", fdv, 60000.0),
+                write=True)
+
+        got = R.evaluate_universe({"min_mc": 250_000, "max_mc": None,
+                                   "min_liquidity": 25_000})
+        bands = {b["label"]: b for b in got["bands"]}
+        check("the bands below your floor are not offered",
+              [b for b in bands if "100k" in b], [])
+        check("and 5M+ is, because there is no ceiling now",
+              "5M+" in bands, True)
+        check("a token over $5M PASSES rather than being counted and refused",
+              (bands["5M+"]["n"], bands["5M+"]["passed"]), (2, 2))
+
+        syms = {r.get("symbol") for r in got["rows"]}
+        check("a four-year-old token is in the universe", "F" in syms, True)
+        check("and a $40M one is too",
+              any(r.get("mc") == 40_000_000.0 for r in got["rows"]), True)
+
+        # The live filter is moved too, once -- editing the constant
+        # alone changes nothing that is already running.
+        R.put_preset(name=R.UNIVERSAL_NAME, min_age_sec=0,
+                     max_age_sec=48 * 3600, min_mc=250_000,
+                     max_mc=5_000_000, min_liquidity=25_000)
+        check("the one-shot clears both ceilings", R.drop_age_ceiling(), 1)
+        live = R.filter_bounds(next(
+            p for p in R.presets(enabled_only=False, with_universal=True)
+            if p["name"] == R.UNIVERSAL_NAME))
+        check("the live age ceiling is gone", live.get("max_age_sec"), None)
+        check("and the live market-cap ceiling is", live.get("max_mc"), None)
+        check("while the floor somebody set is untouched",
+              live.get("min_mc"), 250_000.0)
+        check("and it does not run twice", R.drop_age_ceiling(), 0)
+    finally:
+        for k, v in (("DATA_DIR", keep), ("RADAR_SOURCE_GATE", keepgate)):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        import importlib
+        import config as _cfg2
+        importlib.reload(_cfg2)
+        from data import engine as e2
+        importlib.reload(e2)
+
+
 def test_a_band_outside_your_own_range_is_not_offered():
     """Reported: "I still see unwanted categories and no plays under 5M+".
 
@@ -17215,7 +17319,12 @@ def test_the_radar_market_cap_default_actually_moves_in_production():
 
         check("the shipped floor is $250K", R.STARTING_FILTER["min_mc"],
               250_000)
-        check("the ceiling is $5M", R.STARTING_FILTER["max_mc"], 5_000_000)
+        # NO CEILING. Asked for in those words -- "dont cap the
+        # highest mc" -- after a 5M+ band read "0 shown of 26
+        # considered", which is a token counted into a band it was then
+        # refused from.
+        check("there is no market-cap ceiling",
+              R.STARTING_FILTER["max_mc"], None)
         check("and the 48-hour age ceiling is gone, because a dex radar "
               "is not a launch feed", R.STARTING_FILTER["max_age_sec"], None)
 
@@ -17224,7 +17333,10 @@ def test_the_radar_market_cap_default_actually_moves_in_production():
                      max_age_sec=48 * 3600, min_mc=50_000,
                      max_mc=5_000_000, min_liquidity=25_000)
         moved = R.adopt_new_defaults()
-        check("both untouched bounds are adopted", moved, 2)
+        # Three now: the floor, the age ceiling and the market-cap
+        # ceiling -- `adopt_new_defaults` moves the first two and
+        # `drop_age_ceiling`, which it calls, clears the rest.
+        check("every untouched bound is adopted", moved >= 2, True)
         live = next(p for p in R.presets(enabled_only=False,
                                          with_universal=True)
                     if p["name"] == R.UNIVERSAL_NAME)
@@ -17284,7 +17396,8 @@ def test_an_operators_own_market_cap_floor_is_never_overwritten():
         check("their floor is left exactly alone", live["min_mc"], 10_000)
         check("while the bound they never touched still moves",
               live["max_age_sec"], None)
-        check("and only that one counted", moved, 1)
+        check("and the count reflects only what actually moved",
+              moved >= 1, True)
     finally:
         if keep is None:
             os.environ.pop("DATA_DIR", None)

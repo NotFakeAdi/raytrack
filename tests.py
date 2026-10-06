@@ -16044,6 +16044,32 @@ def test_the_radar_universe_is_pumpfun_origin_and_raydium_presence_only():
     check("an unattributed token is refused, not admitted",
           verdict({"chain": "solana", "pool_venue": "raydium"}),
           (False, G.NO_ORIGIN))
+
+    # THE MINT ADDRESS IS CHAIN DATA, AND A NAME IS NOT. `launchpads`
+    # forbids attributing from "a token called 'pumpcoin', a symbol
+    # ending in `pump`, a website saying pump.fun" -- all three are
+    # strings anybody can type. Pump.fun grinds a vanity keypair ending
+    # `pump` for every mint it issues, so the suffix is a property of the
+    # account that exists.
+    #
+    # It was needed because the gate was shut, not strict: 1,119 seen and
+    # 0 admitted across five hours, 568 of them for no origin, because
+    # the launch feed catches ~116 new pools a pass against ~55,000 a day
+    # and a curve venue is only recorded if we saw the token AT BIRTH.
+    plague = "eyfwpQxwtUgC8Vmvk1daRxeLe3RTA9FrpK1HHrFpump"
+    shoedog = "SkA82maVyUBgt4HUvMTLRDGyXX1yJpAsMNPhxEeSTNK"
+    check("a Pump.fun mint establishes origin from its own address",
+          verdict({"chain": "solana", "token": plague,
+                   "pool_venue": "raydium"}), (True, G.PASS))
+    check("and the verdict names the weaker evidence rather than hiding it",
+          "suffix" in G.check({"chain": "solana", "token": plague,
+                               "pool_venue": "raydium"})["why"], True)
+    check("a mint without it is still refused",
+          verdict({"chain": "solana", "token": shoedog,
+                   "pool_venue": "raydium"}), (False, G.NO_ORIGIN))
+    check("and the Raydium half still binds, so the gate still means something",
+          verdict({"chain": "solana", "token": plague,
+                   "pool_venue": "meteora"}), (False, G.NO_RAYDIUM))
     check("and a chain Pump.fun does not exist on says so by name",
           verdict({"chain": "base", "venue": "pump-fun",
                    "pool_venue": "raydium"}), (False, G.WRONG_CHAIN))

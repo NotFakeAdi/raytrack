@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.356",
+        "headline": "The radar can recognise a Pump.fun coin by its contract",
+        "fixed": [
+            "<b>The new rule was not strict, it was shut.</b> 1,119 coins "
+            "looked at and none admitted, because the only way it could "
+            "tell a coin came from Pump.fun was having watched it launch "
+            "— and the scanner sees a fraction of the 55,000 pools a day "
+            "Solana produces.",
+            "<b>Pump.fun contracts end in “pump”, and that is part of the "
+            "address itself</b> — not a name or a ticker anyone can "
+            "choose. The radar now reads it, which is how a coin from "
+            "last month qualifies without us having been there when it "
+            "launched.",
+            "<b>It still has to be on Raydium.</b> That half is unchanged, "
+            "so a coin that has not graduated is still not on the radar.",
+        ],
+    },
+    {
         "version": "2026.09.25.355",
         "headline": "A coin that reached Raydium was being un-graduated again",
         "fixed": [

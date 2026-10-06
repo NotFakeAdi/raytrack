@@ -119,6 +119,41 @@ def strict() -> bool:
 #: token went and not where it began.
 PUMP_CURVE_VENUES = frozenset({"pump-fun", "pump_fun", "pumpfun"})
 
+#: The suffix Pump.fun grinds onto every mint it creates.
+#:
+#: THIS IS THE MINT ADDRESS, NOT A NAME, and the distinction is the whole
+#: justification. `launchpads` forbids attributing from "a token called
+#: 'pumpcoin', a symbol ending in `pump`, a website saying pump.fun" --
+#: all three are strings anybody can choose and none touches the chain.
+#: A mint ADDRESS is chain data: Pump.fun's program grinds a vanity
+#: keypair ending `pump` for every token it issues, so the suffix is a
+#: property of the account that exists, not a claim somebody typed.
+#:
+#: IT IS NOT PROOF, and the gate says so rather than pretending. A vanity
+#: suffix can be ground by anyone with the patience, so this is evidence
+#: and not a signature -- which is why it is scoped to THIS gate's
+#: question and deliberately not added to `launchpads`, whose attribution
+#: ladder is measured against creation programs and must stay that way.
+#:
+#: WHY IT WAS NEEDED. Five releases and five hours of production with the
+#: gate live: 1,119 tokens seen, 0 admitted, 568 refused for no origin.
+#: The launch feed catches roughly 116 new pools a pass against ~55,000
+#: Solana pools a day, so the chance of having seen a specific token AT
+#: BIRTH -- the only way a curve venue gets recorded -- is small, and the
+#: chance of having seen both its birth and its graduation is smaller
+#: still. A gate whose evidence is that rare is not strict, it is shut.
+PUMP_MINT_SUFFIX = "pump"
+
+
+def _minted_by_pump(row: dict) -> bool:
+    """Does the mint address itself carry Pump.fun's vanity suffix?
+
+    Solana only and case-sensitive: base58 is, and `data.models` never
+    folds a Solana address for exactly that reason.
+    """
+    tok = str(row.get("token") or "")
+    return bool(tok) and tok.endswith(PUMP_MINT_SUFFIX)
+
 
 def _norm(v) -> str:
     return str(v or "").strip().lower().replace(" ", "-").replace("_", "-")
@@ -176,6 +211,12 @@ def origin(row: dict) -> tuple[bool, str, str]:
     # provider that looked at the chain.
     if birth_venues(row) & PUMP_CURVE_VENUES:
         return True, PASS, "detected on the Pump.fun bonding curve"
+    # The mint's own vanity suffix. Weaker than the two above and said to
+    # be: the sentence names it so a reader can weigh it, the same way
+    # `launchpads` records samples rather than calling everything
+    # "verified".
+    if _minted_by_pump(row):
+        return True, PASS, "mint address carries Pump.fun's suffix"
     if got != PUMP_FUN:
         # An UNKNOWN origin is refused with the same force as a wrong one.
         # That is what fail-closed means here, and it is the whole point:

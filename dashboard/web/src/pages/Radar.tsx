@@ -78,6 +78,8 @@ interface Scan {
   skipped_unanswerable: boolean;
   // Conditions the source gate makes impossible, as sentences.
   conflicts?: string[];
+  // The bound keys actually applied (zero floors excluded), for counts.
+  conditions?: string[];
   bands: { label: string; n: number; passed: number;
             lo: number | null; hi: number | null }[];
   floor_mc: number;
@@ -391,7 +393,9 @@ export default function Radar() {
   const tabs: Tab[] = d?.tabs ?? [];
   const presets = d?.presets ?? [];
   const bounds = d?.bounds ?? {};
-  const setCount = Object.keys(bounds).length;
+  // The conditions APPLIED, from the server. `bounds` keeps zero floors
+  // for the editor, and counting it said "5 conditions" over four.
+  const setCount = d?.conditions?.length ?? Object.keys(bounds).length;
 
   // The filter as the controls edit it, from the bounds the scan just
   // reported -- so the modal opens showing what produced the list behind

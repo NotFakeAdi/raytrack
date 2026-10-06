@@ -295,6 +295,10 @@ def radar_scan(chain: str | None = None, preset_id: int | None = None,
                               # them back.
                               skip_unanswerable=bool(skip_unanswerable))
     return {"ok": True, "chain": chain, "bounds": bounds,
+            # WHAT IS APPLIED, for the count. `bounds` keeps a zero floor
+            # so the editor can show it, and the page counted those as
+            # conditions -- "5 conditions" over a filter applying four.
+            "conditions": sorted(R.effective_bounds(bounds)),
             "groups": R.FILTER_GROUPS, "tabs": R.CONTROL_TABS,
             "active": R.active_filter(), "chains": R.chains(),
             # THE WATCHLIST, ON THE RADAR. Asked for twice: the scanner

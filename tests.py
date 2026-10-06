@@ -16383,6 +16383,16 @@ def test_a_graduated_coin_is_judged_on_its_pool_today_not_its_launch():
         check("the sweep's cursor is bookkeeping, not a condition",
               R.effective_bounds({"min_mc": 1, "cursor_ts": 5,
                                   "cursor_id": 9}), {"min_mc": 1})
+        # EVERY ADMITTED ROW IS JUDGED (.385): 242 admitted, 200 judged on
+        # production, and the cut rows were the trending and paid ones.
+        many = [{"chain": "solana", "token": "Sw%03d" % i + "s" * 34 + "pump",
+                 "liquidity": 10.0} for i in range(R.PER_PASS + 50)]
+        check("a sweep judges past one source's page",
+              R.sweep({"id": 3, "min_liquidity": 1}, many, now=now)["seen"],
+              R.PER_PASS + 50)
+        api = open("dashboard/product_api.py", encoding="utf-8").read()
+        check("the page counts the conditions applied, not every box",
+              '"conditions": sorted(R.effective_bounds(bounds))' in api, True)
     finally:
         for k, v in (("DATA_DIR", keep), ("RADAR_SOURCE_GATE", keepgate)):
             if v is None:

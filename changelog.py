@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.385",
+        "headline": "Every coin the radar lets in is now checked against your filter",
+        "fixed": [
+            "<b>The radar stopped at 200 coins a pass.</b> 242 got in and "
+            "only 200 were checked — and the ones left out were the "
+            "trending and paid coins, which have the freshest numbers. "
+            "All of them are checked now.",
+            "<b>The condition count is right.</b> The Radar page counted "
+            "empty floors such as “age at least 0” as conditions.",
+        ],
+    },
+    {
         "version": "2026.09.25.384",
         "headline": "The radar says when your filter asks for something it never lets in",
         "fixed": [

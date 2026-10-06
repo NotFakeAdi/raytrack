@@ -133,6 +133,10 @@ STALE_AFTER = 3 * 86400
 #: bounded thing; this bounds what we do with it.
 PER_PASS = 200
 
+#: How many assembled universe rows one sweep judges. Not PER_PASS, which
+#: is one source's page; see `sweep`.
+SWEEP_MAX = 1000
+
 #: THE FLOOR NOTHING GETS BELOW. Asked for in these words: "keep the
 #: market cap static at 100k below that it shouldn't even considerate".
 #:
@@ -1111,7 +1115,13 @@ def sweep(preset: dict, rows: list[dict], now: int | None = None) -> dict:
     """
     t = int(now or _now())
     out = {"seen": 0, "matched": 0, "skipped": 0, "known": 0, "why": {}}
-    for row in (rows or [])[:PER_PASS]:
+    # EVERY ADMITTED ROW, up to a sane ceiling. This stopped at PER_PASS
+    # (200) -- the size of ONE source's page -- over a universe of four
+    # sources, and the rows cut were the last-merged ones: the top/trending
+    # pools and the paid feed, which carry the freshest numbers. Measured on
+    # production: 242 admitted, 200 judged. `passes` is arithmetic and the
+    # gate already bounds the set.
+    for row in (rows or [])[:SWEEP_MAX]:
         out["seen"] += 1
         chain = (row.get("chain") or "solana").strip().lower()
         token = norm_address(chain, row.get("token") or row.get("address") or "")

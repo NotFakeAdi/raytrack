@@ -3431,7 +3431,7 @@ def _health_doc():
         from services import deploy_settings, deploy_worker
         from data import deploy_store
         from services import deploy_mints
-        di = deploy_worker.health()
+        di = _timed(_t, "deployintel.worker", deploy_worker.health)
         di["enabled_chats"] = len(deploy_settings.enabled_chats())
         # What each chain can ACTUALLY detect, measured rather than assumed.
         # Two of five have no creation feed at all, and a health block that
@@ -3487,7 +3487,8 @@ def _health_doc():
         # chain, room 2 on the protocol" diagnoses exactly as well -- and a
         # public endpoint has no business publishing private group ids. The
         # admin API (`/intel/deployments/queue`) keeps the real keys.
-        di = _anonymise_rooms(di)
+        di = _timed(_t, "deployintel.anonymise",
+                    lambda: _anonymise_rooms(di))
         state["deployintel"] = di
         # WHAT THE RADAR'S SOURCE GATE ADMITTED LAST PASS. The gate is
         # strict by design -- Pump.fun origin AND Raydium presence, with

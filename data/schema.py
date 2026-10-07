@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 50
+SCHEMA_VERSION = 51
 
 # Tables a deleted subsystem left behind.
 #

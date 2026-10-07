@@ -3,7 +3,9 @@
 Two of them read only. The third, `snapshot_pass`, is the one that spends:
 it samples every open watch's market into `token_performance_snapshots`,
 because nothing else did for a token a tracked wallet bought -- see its
-docstring for the bound and the batch it uses.
+docstring for the bound and the batch it uses. It then measures matured
+wallet buys forward from those samples (`services/forward_returns.py`),
+which reads only the store.
 
 These two passes lived in `services/radar.py` for three releases, and only
 because that is where they happened to be written. Neither has ever read a
@@ -202,7 +204,29 @@ def snapshot_due(limit: int = SNAPSHOT_PER_PASS, now: int | None = None,
 
 
 async def snapshot_pass(limit: int = SNAPSHOT_PER_PASS, *, client=None,
-                        batch=None, now: int | None = None) -> dict:
+                        batch=None, now: int | None = None,
+                        measure: bool = True) -> dict:
+    """Sample open watches, THEN measure matured buys from the samples.
+
+    The measuring half (`services/forward_returns.forward_pass`) reads only
+    what this pass and the other snapshot writers stored, so it spends no
+    provider call and belongs on this clock -- right after the sampling it
+    depends on. It runs even when nothing was due to sample: a buy matures
+    on the calendar, not on whether this pass found work. Its result rides
+    in `forward`; a failure there is reported, never raised into the worker.
+    """
+    out = await _sample(limit, client=client, batch=batch, now=now)
+    if measure:
+        try:
+            from services import forward_returns
+            out["forward"] = forward_returns.forward_pass(now=now)
+        except Exception as e:                               # noqa: BLE001
+            out["forward"] = {"error": type(e).__name__}
+    return out
+
+
+async def _sample(limit: int = SNAPSHOT_PER_PASS, *, client=None,
+                  batch=None, now: int | None = None) -> dict:
     """Sample open watches' market cap, liquidity and volume over time.
 
     THE GAP. A token auto-watched because a tracked wallet bought it

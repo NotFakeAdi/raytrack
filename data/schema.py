@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 49
+SCHEMA_VERSION = 50
 
 # Tables a deleted subsystem left behind.
 #
@@ -788,6 +788,64 @@ CREATE TABLE IF NOT EXISTS token_performance_snapshots (
   -- rendered as a market cap exactly as it was before: unknown provenance
   -- is not a licence to relabel history.
   measure       TEXT_
+)"""
+
+# WHAT HAPPENED AFTER EACH TRACKED-WALLET BUY (`services/forward_returns.py`),
+# measured from the snapshots above and nothing else. One row per buy, keyed
+# like the trade it came from minus `side`. Every figure is NULLABLE and NULL
+# means "no snapshot in tolerance" -- `unknown` carries the reason per figure.
+# A horizon is never 0 for want of a sample. Returns are percent from the
+# wallet's own fill; follow_* are shares of the wallet's move (1.0 = all of
+# it still there). Bounded per wallet in `data/retention.py`.
+TABLES["buy_forward_returns"] = """
+CREATE TABLE IF NOT EXISTS buy_forward_returns (
+  id                 PK_,
+  chain              TEXT_ NOT NULL,
+  wallet             TEXT_ NOT NULL,
+  token              TEXT_ NOT NULL,
+  tx_hash            TEXT_ NOT NULL,
+  trade_id           INT_,
+  buy_ts             INT_ NOT NULL,
+  entry_price_usd    REAL_ NOT NULL,
+  entry_usd          REAL_,
+  ret_5m_pct         REAL_,
+  ret_15m_pct        REAL_,
+  ret_30m_pct        REAL_,
+  ret_1h_pct         REAL_,
+  ret_4h_pct         REAL_,
+  ret_24h_pct        REAL_,
+  samples_24h        INT_,
+  mfe_pct            REAL_,
+  mae_pct            REAL_,
+  time_to_peak_sec   INT_,
+  peak_price_usd     REAL_,
+  follow_1m          REAL_,
+  follow_5m          REAL_,
+  follow_15m         REAL_,
+  time_to_move_sec   INT_,
+  capture_state      TEXT_,
+  peak_capture       REAL_,
+  exit_price_usd     REAL_,
+  capture_checked_at INT_,
+  unknown            JSON_,
+  coverage           INT_ NOT NULL DEFAULT 0,
+  computed_at        INT_ NOT NULL,
+  UNIQUE (chain, tx_hash, wallet, token)
+)"""
+
+# The per-wallet aggregate of the table above, written by the pass and read
+# with ONE primary-key lookup by the quality engine and the wallet page --
+# never recomputed on read. One row per wallet, so it does not grow per event.
+TABLES["wallet_forward_stats"] = """
+CREATE TABLE IF NOT EXISTS wallet_forward_stats (
+  chain        TEXT_ NOT NULL,
+  wallet       TEXT_ NOT NULL,
+  buys         INT_,
+  episodes     INT_,
+  with_series  INT_,
+  stats        JSON_,
+  computed_at  INT_ NOT NULL,
+  PRIMARY KEY (chain, wallet)
 )"""
 
 
@@ -2005,6 +2063,10 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_alerts_type ON alerts(alert_type, triggered_at)",
     "CREATE INDEX IF NOT EXISTS ix_perf_due ON alert_performance(status, due_ts)",
     "CREATE INDEX IF NOT EXISTS ix_tokensnap ON token_performance_snapshots(chain, token, ts)",
+    # Forward returns: the aggregate's per-wallet read and the retention cap
+    # (newest first per wallet), and the open-capture re-check queue.
+    "CREATE INDEX IF NOT EXISTS ix_fwdret_wallet ON buy_forward_returns(chain, wallet, buy_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_fwdret_capture ON buy_forward_returns(capture_state, capture_checked_at)",
     "CREATE INDEX IF NOT EXISTS ix_dqueue_state ON discovery_queue(state, requested_at)",
     "CREATE INDEX IF NOT EXISTS ix_activity_ts ON user_activity(ts)",
     "CREATE INDEX IF NOT EXISTS ix_commands_ts ON commands(ts)",

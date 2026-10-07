@@ -68,6 +68,55 @@ def prune_expired_cache() -> int:
     return int(n)
 
 
+#: Forward-return rows kept per (chain, wallet): the newest by buy time.
+#:
+#: `buy_forward_returns` grows once per tracked-wallet buy, and a history
+#: backfill can hand one wallet thousands of old buys at once (most with no
+#: snapshot at all, since sampling began long after them). The wallet's
+#: aggregate (`services/forward_returns.refresh_stats`) reads exactly this
+#: many newest rows, so the cap can never remove a row the reader uses: the
+#: two share this one constant. 300 is ten times the episode count the
+#: signal ladder's top rung needs.
+FORWARD_KEEP_PER_WALLET = 300
+
+#: Wallets trimmed per retention pass. One grouped read finds them; each is
+#: then one bounded DELETE.
+FORWARD_WALLETS_PER_PASS = 200
+
+#: An OPEN capture younger than this is still awaiting its re-check
+#: (`forward_returns.CAPTURE_MAX_AGE`) and is never trimmed, whatever its
+#: rank: a row with its measurement pending is not aged out.
+FORWARD_OPEN_GRACE = 30 * 86400
+
+
+@safe(0)
+def prune_forward_returns(keep: int = FORWARD_KEEP_PER_WALLET,
+                          wallets: int = FORWARD_WALLETS_PER_PASS) -> int:
+    """Keep each wallet's newest `keep` forward-return rows.
+
+    PER WALLET, NOT BY AGE. A plain age cut would take the whole record of a
+    wallet that went quiet -- exactly the dormant wallet whose old buys are
+    the evidence when it wakes. Dormant wallets are classified, never
+    deleted, and neither is their evidence. The per-wallet aggregate in
+    `wallet_forward_stats` is not touched: one row per wallet, and it was
+    computed over these same newest rows.
+    """
+    now = int(time.time())
+    over = engine.query(
+        "SELECT chain, wallet FROM buy_forward_returns GROUP BY chain, wallet "
+        "HAVING COUNT(*) > ? LIMIT ?", (int(keep), int(wallets))) or []
+    removed = 0
+    for r in over:
+        removed += engine.affected(
+            "DELETE FROM buy_forward_returns WHERE chain=? AND wallet=? "
+            "AND NOT (COALESCE(capture_state,'')='OPEN' AND buy_ts >= ?) "
+            "AND id NOT IN (SELECT id FROM buy_forward_returns "
+            "WHERE chain=? AND wallet=? ORDER BY buy_ts DESC, id DESC LIMIT ?)",
+            (r["chain"], r["wallet"], now - FORWARD_OPEN_GRACE,
+             r["chain"], r["wallet"], int(keep)))
+    return removed
+
+
 def drop_retired_tables() -> list:
     """Remove the tables a deleted subsystem left behind.
 
@@ -154,6 +203,7 @@ def run_all() -> dict:
             "retired_indexes": drop_retired_indexes(),
             "api_usage": usage.prune(),
             "expired_cache": prune_expired_cache(),
+            "forward_returns": prune_forward_returns(),
             # LAST, AND IT IS THE ONLY STEP THAT RETURNS BYTES TO THE
             # VOLUME. Everything above frees PAGES, which SQLite keeps for
             # its own reuse; the file itself never shrinks by a single

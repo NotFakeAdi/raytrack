@@ -134,6 +134,21 @@ SIGNAL_GATES: dict[str, dict] = {
     "HIGH_VALUE": {"events": 20, "positive_rate": 60.0, "median_pct": 25.0},
 }
 
+#: FORWARD-RETURN EVIDENCE (`services/forward_returns.py`): what the token
+#: did in the 24h after each of the wallet's own buys, from stored snapshots.
+#: The sample is EPISODES with a measured +24h return -- buys of one token
+#: within an hour collapse to the first (one decision, one sample), and a
+#: buy whose +24h had no snapshot in tolerance is not in it at all (unknown
+#: is not a loss). Each rung's floor on that sample, on the share of those
+#: episodes that were up at +24h, and on their median +24h return.
+FORWARD_MIN_EPISODES = 10
+FORWARD_GATES: dict[str, dict] = {
+    "USEFUL": {"episodes": FORWARD_MIN_EPISODES, "hit_rate": 45.0,
+               "median_pct": 0.0},
+    "STRONG": {"episodes": 20, "hit_rate": 55.0, "median_pct": 10.0},
+    "HIGH_VALUE": {"episodes": 40, "hit_rate": 60.0, "median_pct": 25.0},
+}
+
 #: Data confidence: the share of trades carrying a price, and the share of
 #: completed positions whose result is fully known.
 CONFIDENCE_MEASURED_SHARE = 0.7
@@ -452,15 +467,94 @@ def trader_quality(life: dict, evidence: str, conf: str, form: str,
 
 # --------------------------------------------------------- signal quality --
 
-def signal_quality(outcomes: list) -> dict:
-    """How the bot's alerts on this wallet turned out, one per watch event.
+def _ladder(gates: dict, n: int, rate: float, med, rate_key: str) -> str:
+    state = "WEAK"
+    for rung in ("USEFUL", "STRONG", "HIGH_VALUE"):
+        g = gates[rung]
+        # USEFUL needs the median strictly above zero: a signal whose typical
+        # outcome is flat is not useful however often it ticks up.
+        med_ok = med is not None and (med > g["median_pct"] if rung == "USEFUL"
+                                      else med >= g["median_pct"])
+        size = g.get("events", g.get("episodes"))
+        if n >= size and rate >= g[rate_key] and med_ok:
+            state = rung
+        else:
+            break
+    return state
 
-    `outcomes` is one final measured move (%) per WATCH EVENT -- an alert is
-    one row per chat, so three rooms receiving one event are one signal, and
-    counting three would triple every wallet's sample (`contexts_for` does
-    the dedupe). Measured means `repo.measured_sql()`: the writer stores
-    'ok', and five readers once filtered a 'done' nothing writes.
+
+def forward_signal(forward: dict | None) -> dict:
+    """The signal ladder over forward returns after the wallet's own buys.
+
+    `forward` is `forward_returns.wallet_stats` (or None: never measured).
+    Gated on episodes with a measured +24h return, so a wallet with forty
+    buys of which three had a sample is judged on three.
     """
+    f = forward or {}
+    h24 = (f.get("hit_rate_24h") or {})
+    n = int(h24.get("n") or 0)
+    med = ((f.get("horizons") or {}).get("24h") or {}).get("median_pct")
+    rate = h24.get("pct")
+    base = {"episodes": n, "buys": f.get("buys"),
+            "hit_rate_24h": rate, "median_24h_pct": med,
+            "hit_rate_1h": (f.get("hit_rate_1h") or {}).get("pct"),
+            "median_mfe_pct": (f.get("mfe") or {}).get("median_pct"),
+            "median_mae_pct": (f.get("mae") or {}).get("median_pct"),
+            "median_peak_capture": (f.get("peak_capture") or {}).get("median"),
+            "followability": {k: (v or {}).get("median_share") for k, v in
+                              (f.get("followability") or {}).items()}}
+    if not forward:
+        return {**base, "state": "UNPROVEN",
+                "why": ["no buy of it measured forward yet"]}
+    if n < FORWARD_MIN_EPISODES or rate is None:
+        return {**base, "state": "UNPROVEN",
+                "why": [f"{n} buys with a measured +24h — under "
+                        f"{FORWARD_MIN_EPISODES}, too few to judge"]}
+    state = _ladder(FORWARD_GATES, n, float(rate), med, "hit_rate")
+    return {**base, "state": state,
+            "why": [f"{n} buys with a measured +24h (one per token episode)",
+                    f"{rate:.0f}% were up 24h after the wallet bought",
+                    f"median +24h {med:+.1f}%"]}
+
+
+def signal_quality(outcomes: list, forward: dict | None = None) -> dict:
+    """How the wallet's signals turned out, from two kinds of evidence.
+
+    ALERT OUTCOMES: `outcomes` is one final measured move (%) per WATCH
+    EVENT -- an alert is one row per chat, so three rooms receiving one
+    event are one signal, and counting three would triple every wallet's
+    sample (`contexts_for` does the dedupe). Measured means
+    `repo.measured_sql()`: the writer stores 'ok', and five readers once
+    filtered a 'done' nothing writes.
+
+    FORWARD RETURNS: `forward` is the wallet's stored aggregate of what each
+    of its own buys did next (`forward_signal`, gated on episodes).
+
+    Each climbs its OWN ladder against its own floors. The verdict is the
+    one ladder that has a sample, and when both do, the LOWER of the two:
+    a signal that worked by one measure and failed the other is not strong,
+    and the two overlap (an alert is usually on one of the wallet's buys),
+    so letting the better one win would count the same luck twice.
+    """
+    alerts = _alert_signal(outcomes)
+    fwd = forward_signal(forward)
+    sampled = [s for s in (alerts, fwd) if s["state"] != "UNPROVEN"]
+    if not sampled:
+        state, basis = "UNPROVEN", None
+    elif len(sampled) == 1:
+        state = sampled[0]["state"]
+        basis = "alerts" if sampled[0] is alerts else "forward"
+    else:
+        state = min(alerts["state"], fwd["state"], key=SIGNAL_RANK.get)
+        basis = "both"
+    why = list(alerts["why"]) + list(fwd["why"])
+    return {"state": state, "basis": basis, "events": alerts["events"],
+            "positive_outcome_rate": alerts["positive_outcome_rate"],
+            "median_outcome_pct": alerts["median_outcome_pct"],
+            "alerts": alerts, "forward": fwd, "why": why}
+
+
+def _alert_signal(outcomes: list) -> dict:
     vals = [float(v) for v in outcomes if v is not None]
     n = len(vals)
     if n < SIGNAL_MIN_EVENTS:
@@ -471,17 +565,7 @@ def signal_quality(outcomes: list) -> dict:
     pos = sum(1 for v in vals if v > 0)
     rate = round(100.0 * pos / n, 1)
     med = wl._median(vals)
-    state = "WEAK"
-    for rung in ("USEFUL", "STRONG", "HIGH_VALUE"):
-        g = SIGNAL_GATES[rung]
-        # USEFUL needs the median strictly above zero: a signal whose typical
-        # outcome is flat is not useful however often it ticks up.
-        med_ok = med is not None and (med > g["median_pct"] if rung == "USEFUL"
-                                      else med >= g["median_pct"])
-        if n >= g["events"] and rate >= g["positive_rate"] and med_ok:
-            state = rung
-        else:
-            break
+    state = _ladder(SIGNAL_GATES, n, rate, med, "positive_rate")
     return {"state": state, "events": n, "positive_outcome_rate": rate,
             "median_outcome_pct": med,
             "why": [f"{n} measured alert outcomes (one per watch event)",
@@ -645,9 +729,18 @@ def _why_notable(life: dict, form: dict, sig: dict) -> list:
         out.append(f"low outlier dependence (best trade {o:.0f}% of PnL)")
     if form.get("state") == "POSITIVE":
         out.append("90-day form positive")
+    # Each evidence source speaks for itself, and only when IT reached the
+    # rung: a forward-led STRONG has no alert rate to print, and formatting
+    # the missing one raised.
+    a, f = sig.get("alerts") or {}, sig.get("forward") or {}
     if sig.get("state") in ("STRONG", "HIGH_VALUE"):
-        out.append(f"alerts on it moved up {sig['positive_outcome_rate']:.0f}% "
-                   f"of the time over {sig['events']} events")
+        if a.get("state") in ("STRONG", "HIGH_VALUE"):
+            out.append(f"alerts on it moved up {a['positive_outcome_rate']:.0f}% "
+                       f"of the time over {a['events']} events")
+        if f.get("state") in ("STRONG", "HIGH_VALUE"):
+            out.append(f"its buys were up 24h later {f['hit_rate_24h']:.0f}% "
+                       f"of the time over {f['episodes']} buys "
+                       f"(median {f['median_24h_pct']:+.0f}%)")
     return out
 
 
@@ -672,7 +765,8 @@ def assess(book: dict, hz: dict, ctx: dict | None = None, *,
     form = form_90d(hz)
     flags = concerns(life, hz, conf["state"], form["state"])
     tq = trader_quality(life, ev["state"], conf["state"], form["state"], flags)
-    sig = signal_quality(ctx.get("signal_outcomes") or [])
+    sig = signal_quality(ctx.get("signal_outcomes") or [],
+                         forward=ctx.get("forward"))
     trades = book.get("trades") or []
     trade_ts = [t["ts"] for t in trades if t.get("ts")]
     first_buy = next((t["ts"] for t in trades if t.get("side") == "buy"), None)
@@ -853,6 +947,17 @@ def contexts_for(chain: str, wallets: list, *,
                 best[(w, key)] = r
     for (w, key), r in best.items():
         out[w]["signal_outcomes"].append(r["pct_change"])
+    # Forward returns after the wallet's own buys: the STORED aggregate, one
+    # read per 200 wallets, never recomputed here. Absent means never
+    # measured, and stays absent (UNPROVEN), not an empty record.
+    try:
+        from services import forward_returns as fr
+        fwd = fr.stats_for(chain, addrs) or {}
+    except Exception:                                        # noqa: BLE001
+        fwd = {}
+    for a in addrs:
+        if a in fwd:
+            out[a]["forward"] = fwd[a]
     for a in addrs:
         out[a]["signal_events"] = len(events[a])
         out[a]["sniper_tokens"] = len({t for t in sniper[a] if t})

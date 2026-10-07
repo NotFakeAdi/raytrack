@@ -2020,6 +2020,11 @@ def _check_main(r: dict) -> str:
         led = [x for x in _ledger_lines(rec.get("ledger"))
                if x and x != "<b>💰 LEDGER</b>"]
         L.append(section("📒", "LEDGER", led))
+        # Section 46: the stored verdict, only when the record read asked for
+        # one (the key is present). Absent key: no section -- never "not
+        # assessed" said on behalf of a read nobody made.
+        if "verdict" in rec:
+            L.append(wallet_verdict_section(rec.get("verdict")))
 
     L.append(_explorer_line(r))
     return blocks(L)
@@ -3128,6 +3133,60 @@ def verdict_detail(v: dict | None) -> list[str]:
     return rows
 
 
+#: What /wallet and /walletcheck say for a wallet with no stored verdict.
+#: Not "unproven": that is a verdict, and nobody reached one.
+NOT_ASSESSED = ("not assessed yet — RayTrack's quality pass has not "
+                "reached this wallet")
+
+
+def wallet_verdict_section(v: dict | None) -> str:
+    """/wallet and /walletcheck: the STORED verdict (section 46), as one
+    section, in the alert cards' own words.
+
+    The verdict is `data.wallet_verdicts`' row, read by the command in one
+    primary-key lookup and handed in -- never `assess` run on a Telegram
+    command. No row: the section says it has not been assessed and prints
+    no quality word at all. A GOOD verdict leads with the alert's headline
+    (`verdict_name`) and closes with the alert's why line (`verdict_why`);
+    anything else names its rung and closes with its own figures.
+    """
+    v = v or {}
+    if not v.get("trader_quality"):
+        return section("🧾", "RAYTRACK VERDICT", [miss(NOT_ASSESSED)])
+    chars = list(v.get("characteristics") or [])
+    dormant = "DORMANT" in chars
+    rows = []
+    name = verdict_name(v, dormant=dormant, event="RECORD")
+    if name:
+        rows.append(f"<b>{esc(name)}</b>")
+    rows.append(kv("Trader quality", esc(v["trader_quality"]),
+                   f"evidence {esc(v.get('evidence_state') or 'not recorded')}"))
+    if v.get("signal_quality"):
+        rows.append(kv("Signal quality", esc(v["signal_quality"]),
+                       "how its alerts went on"))
+    if v.get("data_confidence"):
+        rows.append(kv("Data confidence", esc(v["data_confidence"])))
+    if v.get("concerns"):
+        rows.append(kv("Concerns", esc(", ".join(v["concerns"]))))
+    if chars:
+        rows.append(kv("Characteristics", esc(", ".join(chars)),
+                       "what the wallet is, not how good"))
+    # No PnL line here, unlike the alert glance: both cards already print the
+    # ledger's realised figure, read now, and the verdict's copy is up to a
+    # TTL old -- two numbers for one fact on one card is the drift CLAUDE.md
+    # warns about.
+    why = verdict_why(v, dormant=dormant,
+                      action="— judged on its recorded trades")
+    if why:
+        rows.append(why)
+    elif v.get("why"):
+        rows.append(f"Why — <i>{esc(v['why'])}</i>")
+    if v.get("assessed_at"):
+        age = max(0, time.time() - int(v["assessed_at"]))
+        rows.append(f"<i>Assessed {_left(age)} ago</i>")
+    return section("🧾", "RAYTRACK VERDICT", rows)
+
+
 # The badge text a dormant label produces today. Swapped for the assessment's
 # own headline when the evidence does not support it -- intel/dormancy.py owns
 # the vocabulary, this only performs the substitution.
@@ -4191,7 +4250,9 @@ def _period_row(label: str, h: dict | None) -> str:
 
 def wallet_record_card(q: dict | None, address: str, *, chain: str = "solana",
                        name: str | None = None, searched=(), others=(),
-                       reason: str | None = None) -> str:
+                       reason: str | None = None,
+                       verdict: dict | None = None,
+                       verdict_read: bool = False) -> str:
     """/wallet: one wallet's RECORDED money, from the ledger, in USD.
 
     `q` is `wallet_terminal.quick` -- the same book, horizons and coverage the
@@ -4201,6 +4262,10 @@ def wallet_record_card(q: dict | None, address: str, *, chain: str = "solana",
     are different sentences.
 
     `name` is the INVOKER's own name for the wallet, from their own list.
+
+    `verdict` is its stored `data.wallet_verdicts` row; `verdict_read` says
+    the command asked for one, so "not assessed yet" is printed only after
+    a read that answered -- a caller that never asked shows no section.
     """
     cname = chains.get(chain).name
     head = f"👛 <b>WALLET</b> · {esc(cname)}"
@@ -4260,6 +4325,8 @@ def wallet_record_card(q: dict | None, address: str, *, chain: str = "solana",
              section("💰", "RECORDED P&L", money_rows, "all recorded trades, USD"),
              section("📅", "PERIODS", periods),
              section("🔍", "WHAT RAYTRACK CAN SEE", cover_rows)]
+    if verdict_read or verdict:
+        parts.append(wallet_verdict_section(verdict))
     if others:
         parts.append("<i>Also has trades on "
                      + ", ".join(esc(chains.get(c).name) for c in others)

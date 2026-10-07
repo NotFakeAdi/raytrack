@@ -15,6 +15,9 @@ a caller hands `early_cohorts` a launch time it knows from elsewhere
 nothing in the product supplies one today). The payload names which reference
 it used, because "bought in the first 5 minutes" means something different
 against each.
+
+Every crowd count carries its INDEPENDENT count beside it (section 26,
+`crowd()`): wallets `services/operators` linked count once.
 """
 from __future__ import annotations
 
@@ -29,6 +32,105 @@ BUCKETS = ((0, 300, "0–5m"), (300, 900, "5–15m"), (900, 3600, "15–60m"),
            (3600, 6 * 3600, "1–6h"), (6 * 3600, 86400, "6–24h"),
            (86400, None, "24h+"))
 EARLY_UNTIL = 3600          # the buckets that count as "early" for recurrence
+
+
+# --------------------------------------------------------------- crowds --
+#
+# Section 26. "5 wallets bought this" read as five independent opinions when
+# three of them shared a private funder -- one operator with three keys
+# presented as agreement. `services/operators` groups such wallets off the
+# alert path; every crowd count here counts a linked group ONCE and prints
+# both numbers, because hiding the raw count would be its own distortion.
+#
+# Evidence words only: "3 share a funder" is a stored fact, "3 are one
+# person" would be an accusation the evidence cannot carry. An exchange
+# funder links nobody (`operators._funder_evidence` refuses it), so two
+# Binance-funded wallets stay two.
+
+#: How each evidence kind reads beside a count ("3 share a funder"). First
+#: match wins, strongest-reading first; a kind with no entry reads "are linked".
+_LINK_WORDS = (("shared_funder", "share a funder"),
+               ("recurring_funding", "are linked by repeated funding"),
+               ("funding_cluster", "share a funding cluster"),
+               ("same_deployer", "share a deployer"),
+               ("coordinated_buys", "repeatedly buy together"),
+               ("co_trading", "repeatedly buy together"))
+
+
+def _link_words(evidence: dict | None) -> str:
+    kinds = (evidence or {}).get("kinds") or {}
+    for kind, words in _LINK_WORDS:
+        if kinds.get(kind):
+            return words
+    return "are linked"
+
+
+def crowd(chain: str, wallets: list) -> dict:
+    """How many independent entities a crowd of wallets is, and why not all.
+
+    ONE batched read (`operators.independent_count`), plus one more keyed by
+    operator id ONLY when a linked group is in the crowd -- to say what links
+    it. Never per wallet. Never raises: a failed read counts every wallet as
+    itself, which is exactly the claim the card made before groups existed,
+    and prints no independence claim at all.
+    """
+    raw = [w for w in dict.fromkeys(wallets or []) if w]
+    out = {"wallets": len(raw), "independent": len(raw), "linked_wallets": 0,
+           "linked_groups": [], "note": None}
+    try:
+        from services import operators
+        ic = operators.independent_count(chain, raw) or {}
+        groups = ic.get("linked_groups") or []
+        out["wallets"] = int(ic.get("wallets") or len(raw))
+        out["independent"] = int(ic.get("independent") or out["wallets"])
+        if not groups:
+            return out
+        ids = [g["operator_id"] for g in groups]
+        marks = ",".join("?" for _ in ids)
+        ev: dict = {}
+        for r in engine.query(
+                f"SELECT operator_id, evidence FROM wallet_operators WHERE "
+                f"chain=? AND operator_id IN ({marks}) LIMIT ?",
+                (chain, *ids, len(ids) * operators.MAX_GROUP)) or []:
+            ev.setdefault(r["operator_id"], engine.decode(r.get("evidence")) or {})
+        out["linked_groups"] = [
+            {"operator_id": g["operator_id"], "wallets": list(g["wallets"]),
+             "strength": g.get("strength"),
+             "evidence": _link_words(ev.get(g["operator_id"]))}
+            for g in groups]
+        out["linked_wallets"] = sum(len(g["wallets"]) for g in groups)
+        out["note"] = operators.NOTE
+    except Exception as e:                                   # noqa: BLE001
+        print("[crowd]", type(e).__name__, str(e)[:100])
+        out.update(independent=out["wallets"], linked_wallets=0,
+                   linked_groups=[], note=None)
+    return out
+
+
+def independent_within(chain: str, subset: list, c: dict) -> int:
+    """The independent count of part of a crowd `crowd()` already read --
+    the smart wallets, one timing bucket -- without another query."""
+    member = {w: g["operator_id"] for g in (c or {}).get("linked_groups") or []
+              for w in g["wallets"]}
+    addrs = {norm_address(chain, w) for w in subset or [] if w}
+    return (len([a for a in addrs if a not in member])
+            + len({member[a] for a in addrs if a in member}))
+
+
+def crowd_words(c: dict, noun: str = "wallet", *, bold: bool = False) -> str:
+    """'5 wallets (3 independent — 3 share a funder)', or just '5 wallets'
+    when nothing in the crowd is linked -- no independence is claimed for
+    a crowd the operator pass found nothing on."""
+    n, ind = int(c.get("wallets") or 0), int(c.get("independent") or 0)
+    b = (lambda x: f"<b>{x}</b>") if bold else (lambda x: str(x))
+    base = f"{b(n)} {noun}{'' if n == 1 else 's'}"
+    groups = c.get("linked_groups") or []
+    if not groups or ind >= n:
+        return base
+    k = int(c.get("linked_wallets") or 0)
+    link = (f"{k} {groups[0]['evidence']}" if len(groups) == 1
+            else f"{k} in {len(groups)} linked groups")
+    return f"{base} ({b(ind)} independent — {link})"
 
 
 def _median(xs):
@@ -68,8 +170,16 @@ def consensus(chain: str, token: str, *, window_days: int = WINDOW_DAYS) -> dict
             return "selling"
         return "both"
 
+    # Linked wallets count once (section 26): one read for the whole token,
+    # every subset below counted from it.
+    linked = crowd(chain, list(by))
+
     def summary(ws):
+        buyers = [w["wallet"] for w in ws if side(w) == "buying"]
         return {"wallets": len(ws),
+                "independent": independent_within(
+                    chain, [w["wallet"] for w in ws], linked),
+                "buying_independent": independent_within(chain, buyers, linked),
                 "buying": sum(1 for w in ws if side(w) == "buying"),
                 "selling": sum(1 for w in ws if side(w) == "selling"),
                 "both": sum(1 for w in ws if side(w) == "both"),
@@ -98,6 +208,7 @@ def consensus(chain: str, token: str, *, window_days: int = WINDOW_DAYS) -> dict
         "median_alert_mcap": _median([float(c["trigger_mcap"]) for c in caps]),
         "mcap_basis": "market cap at the alerts RayTrack sent on this token",
         "timing_concentration": busiest,
+        "crowd": {**linked, "words": crowd_words(linked)},
         "wallets": sorted(({**w, "side": side(w),
                             "bought": round(w["bought"], 2),
                             "sold": round(w["sold"], 2)} for w in all_w),
@@ -133,6 +244,9 @@ def early_cohorts(chain: str, token: str, *, launch_ts: int | None = None) -> di
         "chain=? AND token=?", (chain, addr)) or [])}
     out = []
     early_wallets = []
+    # A cohort of five snipers sharing a funder is one early buyer, not five
+    # (section 26). One read for every first buyer; each bucket counts from it.
+    linked = crowd(chain, [r["wallet"] for r in firsts])
     for lo, hi, label in BUCKETS:
         ws = [r["wallet"] for r in firsts
               if (r["ts"] - ref) >= lo and (hi is None or (r["ts"] - ref) < hi)]
@@ -142,6 +256,7 @@ def early_cohorts(chain: str, token: str, *, launch_ts: int | None = None) -> di
                     if w in pos and pos[w].get("closed_ts")]
         out.append({
             "bucket": label, "wallets": len(ws),
+            "independent": independent_within(chain, ws, linked),
             "capital_usd": round(sum(first_usd.get(w, 0) for w in ws), 2),
             "still_holding": sum(1 for w in ws if w in pos
                                  and (pos[w].get("qty") or 0) > 0),
@@ -166,6 +281,7 @@ def early_cohorts(chain: str, token: str, *, launch_ts: int | None = None) -> di
     recurring.sort(key=lambda r: -r["other_early_tokens"])
     return {"buckets": out, "reference": {"ts": ref, "basis": basis},
             "recurring": recurring[:15],
+            "crowd": {**linked, "words": crowd_words(linked, "early buyer")},
             "note": (f"Timed from the token's {basis}. From recorded buys only "
                      "(alerted, tracked and backfilled wallets). Outcomes are "
                      "what the ledger holds, not a prediction.")}

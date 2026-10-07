@@ -18,7 +18,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useNavigate } from "react-router-dom";
 import { ApiError, api } from "../lib/api";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
-import { REFRESH, useLive, useRefresh } from "../lib/refresh";
+import { REFRESH, useLive, useRefresh, type Freshness } from "../lib/refresh";
+import { scrollBehavior } from "../lib/motion";
 import { useSearchParams } from "react-router-dom";
 import { Segmented } from "../components/Segmented";
 import { WalletActions, WalletRowActions } from "../components/WalletActions";
@@ -27,7 +28,8 @@ import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
 import { Kpi, dur } from "../components/WalletIntel";
 import {
-  Badge, Chain, Copy, DataState, Panel, Table, WalletLink, num, stamp, usd,
+  Badge, Chain, Copy, DataState, Panel, Skeleton, StaleNote, Table, WalletLink,
+  num, stamp, usd,
 } from "../lib/ui";
 
 interface ChainOpt {
@@ -360,6 +362,14 @@ const ORDER_LABEL: Record<string, string> = {
   early: "Early entry", sample: "Sample", bot: "Least automated",
 };
 
+/** A hand-made read in the live store's vocabulary. No good read yet and a
+ *  failure is ERROR; a failure after a good read is STALE -- the rows stay,
+ *  and the page says how old they are. */
+function readState(r: { at: number | null; error: string | null }): Freshness {
+  if (r.error) return r.at === null ? "error" : "stale";
+  return r.at === null ? "loading" : "live";
+}
+
 export default function Discovery() {
   const nav = useNavigate();
   const [, peek] = usePeek();
@@ -384,12 +394,25 @@ export default function Discovery() {
   const [recent, setRecent] = useState<(Run & { scans?: number })[]>([]);
   const [recentTotal, setRecentTotal] = useState(0);
   const [recentOffset, setRecentOffset] = useUrlNumber("roff", 0);
+  // WHEN the ledger was last read, and whether the latest read failed. The
+  // failure was swallowed (`.catch(() => undefined)`), so a ledger that
+  // never loaded rendered "Nothing scanned yet" -- a finding made out of
+  // our own failure to read -- and one that stopped refreshing kept its
+  // old rows with nothing saying so.
+  const [recentRead, setRecentRead] = useState<{ at: number | null; error: string | null }>(
+    { at: null, error: null });
   const loadRecent = useCallback(() => {
     api.get<{ rows: (Run & { scans?: number })[]; total: number }>(
       `/discovery/contracts?limit=${HISTORY_PAGE}&offset=${recentOffset}`)
-      .then((d) => { setRecent(d.rows); setRecentTotal(d.total); })
-      .catch(() => undefined);
+      .then((d) => {
+        setRecent(d.rows);
+        setRecentTotal(d.total);
+        setRecentRead({ at: Date.now(), error: null });
+      })
+      .catch((e) => setRecentRead((r) => ({
+        ...r, error: e instanceof ApiError ? e.message : String(e) })));
   }, [recentOffset]);
+  const recentState = readState(recentRead);
   // "Refresh now" reaches this page too (.190): its reads are its own, not
   // the live store's, so they follow the store's tick -- the rows on screen
   // stay until the new ones land, and the URL (run, tab, window) is untouched.
@@ -460,6 +483,10 @@ export default function Discovery() {
   }, [scope, order, minAlpha, minTrust, minEarly, minSample, maxBot]);
   void setMinAlpha; void setMinTrust; void setMinEarly; void setMinSample; void setMaxBot;
 
+  // The open run's wallets are re-read on every refresh tick; a failed
+  // re-read kept the old rows on screen, which is right, but silently.
+  const [walletsRead, setWalletsRead] = useState<{ at: number | null; error: string | null }>(
+    { at: null, error: null });
   const load = useCallback(
     async (runId: number, q: string) => {
       try {
@@ -482,13 +509,19 @@ export default function Discovery() {
         setNotableCount(d.notable ?? null);
         setOrders(d.orders ?? null);
         setLegacy(d.legacy ? { hidden: d.hidden ?? 0, rule: d.rule ?? "" } : null);
+        setWalletsRead({ at: Date.now(), error: null });
       } catch (e) {
-        setError(e instanceof ApiError ? e.message : String(e));
+        const msg = e instanceof ApiError ? e.message : String(e);
+        setError(msg);
+        setWalletsRead((r) => ({ ...r, error: msg }));
       }
     },
     [],
   );
 
+  // A different run starts with no good read of ITS wallets: the previous
+  // run's timestamp would turn this one's first failure into "stale".
+  useEffect(() => { setWalletsRead({ at: null, error: null }); }, [run?.id]);
   useEffect(() => {
     if (run) load(run.id, query);
   }, [run, query, load, tick]);
@@ -577,7 +610,7 @@ export default function Discovery() {
     try {
       setRun(await api.get<Run>(`/discovery/runs/${id}`));
       setRunParam(id);
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      window.scrollTo({ top: 0, behavior: scrollBehavior() });
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     }
@@ -598,6 +631,15 @@ export default function Discovery() {
           <a href="/admin/scans" onClick={(e) => { e.preventDefault(); nav("/admin/scans"); }}>Scan History</a>.
         </span>
       </div>
+
+      <StaleNote reads={[
+        { what: "the scanned-contracts ledger", state: recentState,
+          updatedAt: recentRead.at, error: recentRead.error, reload: loadRecent },
+        { what: "the re-scan queue", ...queue },
+        ...(run ? [{ what: `run #${run.id}'s wallets`, state: readState(walletsRead),
+                     updatedAt: walletsRead.at, error: walletsRead.error,
+                     reload: () => load(run.id, query) }] : []),
+      ]} />
 
       <Panel
         title="Analyse a contract"
@@ -709,7 +751,19 @@ export default function Discovery() {
                     }}>stop queue</button>
           </div>
         ) : null}
-        <Table
+        {/* Loading is a skeleton and a failed FIRST read is an error with a
+            retry -- never the empty sentence, which is a claim that nothing
+            was ever scanned. */}
+        {recentState === "loading" ? <Skeleton rows={5} /> : recentState === "error" ? (
+          <div className="load-error">
+            <p>Could not read the scanned-contracts ledger.</p>
+            <button className="ghost tiny" onClick={loadRecent}>Retry</button>
+            <details>
+              <summary>Technical details</summary>
+              <code>{recentRead.error}</code>
+            </details>
+          </div>
+        ) : <Table
           head={[
             <input key="all" type="checkbox" aria-label="select every row"
                    checked={recent.length > 0
@@ -747,7 +801,7 @@ export default function Discovery() {
               </button>
             </span>,
           ])}
-        />
+        />}
       </Panel>
 
       {run && (

@@ -9,6 +9,7 @@
 
 import { REFRESH, useLive } from "../lib/refresh";
 import { useUrlState } from "../lib/urlstate";
+import { useScrollFade } from "../lib/motion";
 
 const FALLBACK = ["solana", "ethereum", "base", "bnb", "robinhood"];
 
@@ -32,8 +33,9 @@ export default function ChainTabs({
   const [fromUrl, setUrl] = useUrlState<string>(urlKey, "");
   const current = value ?? fromUrl;
   const set = onChange ?? setUrl;
+  const fade = useScrollFade<HTMLDivElement>();
   return (
-    <div className="tabs chain-tabs" role="tablist" aria-label="Chain">
+    <div className="tabs chain-tabs" ref={fade} role="tablist" aria-label="Chain">
       {["", ...chains].map((c) => (
         <button
           key={c || "all"}

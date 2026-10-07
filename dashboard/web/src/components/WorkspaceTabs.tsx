@@ -23,14 +23,18 @@ import {
   pageByPath, tabLabel, workspaceByKey, workspaceOf, workspaceTabs,
   type WorkspaceDef,
 } from "../lib/nav";
+import { useScrollFade } from "../lib/motion";
 
 function Strip({ ws, current, label }: {
   ws: WorkspaceDef; current: string; label?: string;
 }) {
   const tabs = workspaceTabs(ws);
+  // The fade on the edge that has more is what says a strip scrolls; the
+  // comment on `.ws-tabs` promised it and nothing drew it.
+  const fade = useScrollFade<HTMLElement>();
   if (tabs.length < 2) return null;
   return (
-    <nav className="ws-tabs" aria-label={label ?? `${ws.title} sections`}>
+    <nav className="ws-tabs" ref={fade} aria-label={label ?? `${ws.title} sections`}>
       {tabs.map((p) => {
         // A nested workspace's HOME page appears in the parent strip too
         // (Patterns is a tab of the Engine and the home of its own

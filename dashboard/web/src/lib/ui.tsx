@@ -6,10 +6,12 @@
 // nothing", when the truth may be that nothing has been measured yet. `num()`
 // and `pct()` return a dash for null and undefined, and only for those.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, api } from "./api";
 import { Freshness, useAgeSeconds } from "./refresh";
+import { useReveal, useScrollFade } from "./motion";
+import { useSecondTick } from "./ticker";
 
 export function num(v: number | null | undefined, digits = 0): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
@@ -119,13 +121,10 @@ export function stamp(ts: number | null | undefined): string {
   return new Date(ts * 1000).toLocaleString();
 }
 
-/** A countdown that ticks. Whole seconds, because a watch ending matters. */
+/** A countdown that ticks. Whole seconds, because a watch ending matters.
+ *  On the shared tick: forty watch cards were forty timers. */
 export function Countdown({ until }: { until: number | null | undefined }) {
-  const [, force] = useState(0);
-  useEffect(() => {
-    const id = window.setInterval(() => force((n) => n + 1), 1000);
-    return () => window.clearInterval(id);
-  }, []);
+  useSecondTick();
   if (!until) return <span className="muted">—</span>;
   const left = Math.max(0, until - Math.floor(Date.now() / 1000));
   if (left === 0) return <span className="bad">ended</span>;
@@ -306,8 +305,9 @@ export function Panel({
   // and stays in the header; a long one is an explanation and becomes an info
   // tip, so a panel header is a title and its state rather than a paragraph.
   const long = !!note && note.length > NOTE_INLINE_MAX;
+  const reveal = useReveal<HTMLElement>();
   return (
-    <section className="panel">
+    <section className="panel" ref={reveal}>
       <header>
         <h2>{title}</h2>
         {note && long && <NoteTip text={note} />}
@@ -398,12 +398,13 @@ export function Stat({
       {hint && <span className="stat-hint">{hint}</span>}
     </>
   );
+  const reveal = useReveal<HTMLElement>();
   return to ? (
-    <Link className="stat linked" to={to}>
+    <Link className="stat linked" to={to} ref={reveal}>
       {body}
     </Link>
   ) : (
-    <div className="stat">{body}</div>
+    <div className="stat" ref={reveal}>{body}</div>
   );
 }
 
@@ -498,9 +499,96 @@ export function Table({
   );
 }
 
-export function Loading({ error }: { error?: string | null }) {
-  if (error) return <p className="error">Could not load: {error}</p>;
-  return <p className="empty skeleton">Loading…</p>;
+/** The same two states `Body` draws, for a page that holds its own data.
+ *
+ *  This was the word "Loading…" pulsing -- the one placeholder here that was
+ *  not shaped like what it stood for, and the one animation that ignored
+ *  `prefers-reduced-motion` -- and its error was the raw exception text in
+ *  the sentence. Now: the shaped skeleton, and the error behind a disclosure
+ *  like every other panel's. */
+export function Loading({ error, rows = 4 }: { error?: string | null; rows?: number }) {
+  if (error)
+    return (
+      <div className="load-error">
+        <p>Could not load this.</p>
+        <details>
+          <summary>Technical details</summary>
+          <code>{error}</code>
+        </details>
+      </div>
+    );
+  return <Skeleton rows={rows} />;
+}
+
+/** A placeholder shaped like the rows it stands for. It reserves their
+ *  height, so nothing jumps when the data lands. */
+export function Skeleton({ rows = 4 }: { rows?: number }) {
+  return (
+    <div className="skel" aria-busy="true" aria-label="Loading">
+      {Array.from({ length: Math.max(1, rows) }).map((_, i) => (
+        <span key={i} className="skel-row" style={{ width: `${92 - i * 11}%` }} />
+      ))}
+    </div>
+  );
+}
+
+/** One read a page is showing, as `StaleNote` needs it. A `useLive` result
+ *  fits as it is; a page that fetches by hand fills it in itself. */
+export interface ShownRead {
+  /** What it is, in the reader's words: "the wallet document". */
+  what: string;
+  state: Freshness;
+  /** Milliseconds, as the live store keeps it: the last GOOD read. */
+  updatedAt: number | null;
+  error?: string | null;
+  reload?: () => void;
+}
+
+/**
+ * §39: a page whose refresh FAILED says so above the figures it kept.
+ *
+ * The live store keeps the last good answer when a refresh fails -- STALE,
+ * never zeros -- and `Body` goes on rendering it, which is right. But on a
+ * page with no `Freshly` strip (the wallet page, an alert, Activity's
+ * provider table, Discovery's ledger) nothing said the numbers had stopped
+ * moving: a figure from twenty minutes ago looked exactly like one from now.
+ *
+ * Renders nothing unless at least one read is stale. Names which ones, how
+ * old the oldest is, and offers one Retry for all of them.
+ */
+export function StaleNote({ reads }: { reads: ShownRead[] }) {
+  useSecondTick();
+  const stale = reads.filter((r) => r.state === "stale");
+  if (!stale.length) return null;
+  // A stale read always had a good one before it (no data at all is ERROR,
+  // which `Body` draws), so `updatedAt` is there; "an unknown age" is said
+  // as that rather than as zero if it ever is not.
+  const ages = stale.map((r) => r.updatedAt).filter((t): t is number => !!t);
+  const oldest = ages.length ? Math.min(...ages) : null;
+  const errors = stale.filter((r) => r.error).map((r) => `${r.what}: ${r.error}`);
+  const retry = stale.filter((r) => r.reload);
+  return (
+    <div className="stale-note" role="status">
+      <b className="stale-word">STALE</b>
+      <span>
+        The latest refresh of {stale.map((r) => r.what).join(" and ")} failed.
+        {oldest === null
+          ? " Showing the last good read; its age is not known."
+          : ` Showing the last good read, ${ago(Math.floor(oldest / 1000))} old.`}
+      </span>
+      {retry.length > 0 && (
+        <button className="ghost tiny" onClick={() => retry.forEach((r) => r.reload?.())}>
+          Retry
+        </button>
+      )}
+      {errors.length > 0 && (
+        <details>
+          <summary>Technical details</summary>
+          <code>{errors.join("\n")}</code>
+        </details>
+      )}
+    </div>
+  );
 }
 
 /** The body of a panel while it has nothing to show, said precisely. */
@@ -541,11 +629,7 @@ export function Body<T>({
       // A shaped placeholder rather than the word "Loading". It reserves the
       // height the content will take, so a panel does not jump the page when
       // it arrives, and it reads as "this is coming" instead of as a state.
-      <div className="skel" aria-busy="true" aria-label="Loading">
-        {Array.from({ length: Math.max(1, rows) }).map((_, i) => (
-          <span key={i} className="skel-row" style={{ width: `${92 - i * 11}%` }} />
-        ))}
-      </div>
+      <Skeleton rows={rows} />
     );
   // A 200 THAT SAYS `ok: false` IS A REFUSAL, not an empty result.
   //
@@ -708,8 +792,9 @@ export function Tabs<T extends string>({
   onChange: (v: T) => void;
   options: readonly (T | [T, string])[];
 }) {
+  const fade = useScrollFade<HTMLDivElement>();
   return (
-    <div className="tabs">
+    <div className="tabs" ref={fade}>
       {options.map((o) => {
         const [v, label] = Array.isArray(o) ? o : [o, o];
         return (

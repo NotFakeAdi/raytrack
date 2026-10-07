@@ -7,9 +7,9 @@
 // last refreshed, and the live controls. Everything else is a click away on
 // the Health page, which is where detail belongs.
 
-import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAgeSeconds, useLive, useRefresh } from "../lib/refresh";
+import { useSecondTick } from "../lib/ticker";
 import { Dot } from "../lib/ui";
 import { Icon } from "../lib/icons";
 
@@ -29,13 +29,11 @@ interface Health {
 // if they were the new release.
 let loadedRelease: string | null = null;
 
+// The clock rides the shared one-second tick (`ticker.ts`) -- the same beat
+// as every freshness label on the page -- rather than a timer of its own.
 function useClock() {
-  const [now, setNow] = useState(new Date());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-  return now;
+  useSecondTick();
+  return new Date();
 }
 
 const OVERALL_TONE: Record<string, "ok" | "warn" | "bad"> = {

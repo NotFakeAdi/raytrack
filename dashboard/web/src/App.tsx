@@ -227,7 +227,18 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
               one. Nothing when the page stands alone. */}
           <WorkspaceTabs />
           <ErrorBoundary resetKey={loc.pathname}>
-            <Outlet />
+            {/* §37: ONE page transition, keyed by the PATH. A new page
+                fades up over ~180ms (opacity and transform only, so it is
+                composited and costs no layout). The search string is not
+                in the key: a tab, a filter or a quick view is the same
+                page changing its content, and replaying the entrance for
+                every chip pressed would read as the page reloading. The
+                keyframes declare no fill, so once they finish nothing is
+                left transformed -- a transform would make this wrapper the
+                containing block for every `position: fixed` inside it. */}
+            <div className="route-view" key={loc.pathname}>
+              <Outlet />
+            </div>
           </ErrorBoundary>
         </main>
       </div>

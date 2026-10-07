@@ -49,28 +49,26 @@ export interface PageDef {
   /** Tab keys this page reads from `?tab=`, with their labels. */
   tabs?: Record<string, string>;
   /**
-   * An entry that is really a tab of another page (Launchpads is the
-   * Deployment Intel page on `?tab=launchpads`). Its own route redirects
+   * An entry that is really a tab of another page. Its own route redirects
    * there; the sidebar marks it active from the tab, and marks the owning
-   * page inactive, so two entries are never lit at once.
+   * page inactive, so two entries are never lit at once. No page uses this
+   * today -- the pair that did (Launchpads under Deployments) went with the
+   * deployment subsystem -- but `isActive` and `Breadcrumbs` still honour it.
    */
   tabOf?: { path: string; tab: string };
 }
 
-// Five groups, and the order is the order of the questions an operator
+// Four groups, and the order is the order of the questions an operator
 // arrives with: what is happening, what did we conclude from it, what is the
 // system doing by itself, and -- last, because it is where you go when
 // something is wrong rather than where you start -- is it healthy.
 // "Autonomous" was a group of its own until 2026-09-30, holding Engine
-// and Learning. It was removed ON REQUEST and its place given to the
-// radar: a shadow subsystem that cannot send anything was taking two of
-// the sidebar's scarcest rows while the product's own discovery path
-// had none. Engine and Learning did not go anywhere -- they moved under
-// Intelligence, which is what they are.
+// and Learning; they moved under Intelligence, which is what they are.
+// "Radar" held the DEX Radar and its setup page; the whole scanning
+// subsystem was removed from the backend, so the group went with it.
 export const GROUP_ORDER = [
   "Home",
   "Monitor",
-  "Radar",
   "Intelligence",
   "System",
 ] as const;
@@ -93,8 +91,6 @@ export interface WorkspaceDef {
 export const WORKSPACES: WorkspaceDef[] = [
   { key: "tokens", home: "tokens", title: "Tokens",
     pages: ["tokens", "live-tokens", "live", "watches"] },
-  { key: "radar", home: "radar", title: "Radar",
-    pages: ["radar", "radar/settings"] },
   { key: "wallets", home: "wallets", title: "Wallets",
     pages: ["wallets", "top-wallets", "dormant", "watchers", "rankings",
             "compare", "intelligence", "candidates"] },
@@ -148,30 +144,14 @@ export const PAGES: PageDef[] = [
   // splitting them by origin would make the operator look in two places
   // for one answer.
   //
-  // BOTH ARE PRIMARY. Reported: "I cant see the radar" -- and that was
-  // true, because these two shipped as tabs behind Tokens while the
-  // Autonomous group kept two permanent rows for a subsystem that cannot
-  // send anything. A feature nobody can find is a feature that did not
-  // ship, whatever the release notes say. They are what the objective
-  // calls the product, so they are what the sidebar says first.
+  // PRIMARY. Reported: a feature nobody can find is a feature that did
+  // not ship, whatever the release notes say. The watchlist is what the
+  // objective calls the product, so it is what the sidebar says first.
   { path: "live-tokens", title: "Live Tokens", icon: "eye",
     group: "Monitor", primary: true, workspace: "tokens",
     tabLabel: "Live Tokens",
     keywords: ["watch", "watchlist", "token", "tracked wallet", "milestone",
                "winner", "multiple", "wallet alpha", "live"] },
-  { path: "radar", title: "DEX Radar", icon: "radar", group: "Radar",
-    primary: true, workspace: "radar", tabLabel: "Scanner",
-    keywords: ["radar", "dex", "preset", "candidate", "discovery", "new",
-               "launch", "filter", "filters", "conditions", "scanner",
-               "microcap", "momentum"] },
-  // The CONDITIONS moved onto the scanner, behind Filters, beside the
-  // tokens they judge. What is left here is the sweep itself.
-  { path: "radar/settings", title: "Radar Setup", icon: "sliders",
-    group: "Radar", primary: true, workspace: "radar",
-    tabLabel: "Setup",
-    keywords: ["radar", "preset", "filter", "edit", "chain", "enable",
-               "disable", "add", "contract", "ca", "watchlist",
-               "link", "settings", "controls", "bounds"] },
 
   { path: "watches", title: "Watches", icon: "eye", group: "Monitor",
     workspace: "tokens",
@@ -235,17 +215,6 @@ export const PAGES: PageDef[] = [
   { path: "alpha", title: "Alpha", icon: "sparkles", group: "Intelligence",
     primary: true,
     keywords: ["alpha feed", "events", "interesting", "high value"] },
-  { path: "deployments", title: "Deployments", icon: "radar",
-    group: "Intelligence", primary: true,
-    keywords: ["deploy", "launch", "deployer", "unresolved", "detected"],
-    tabs: { alerts: "Alerts", feed: "Detected", launchpads: "Launchpads",
-            deployers: "Deployers", unresolved: "Unresolved" } },
-  { path: "launchpads", title: "Launchpads", icon: "rocket",
-    group: "Intelligence",
-    keywords: ["launchpad", "pump", "bonk", "stonk", "bags", "boop",
-               "meteora", "jupiter studio"],
-    tabOf: { path: "deployments", tab: "launchpads" } },
-
   // The investigation AGENT headed this workspace and was deleted whole.
   // The engine's own investigations take the row rather than the row
   // going too: they are the same question ("what did this system
@@ -446,18 +415,17 @@ export function isActive(p: PageDef, pathname: string, search: string): boolean 
   if (place.page.path === p.path) {
     // The owning page stands down while one of its tab entries is lit --
     // but ONLY for a claimant the sidebar actually shows. A `tabOf` entry is
-    // never primary, so `sidebarGroups()` never listed one, so Deployments
-    // stood down on `?tab=launchpads` for a row that is not there and the
-    // sidebar lit nothing at all. A claim from outside the sidebar is not a
-    // claim.
+    // never primary, so `sidebarGroups()` never listed one, and the owning
+    // page stood down on that tab for a row that is not there -- the sidebar
+    // lit nothing at all. A claim from outside the sidebar is not a claim.
     const claimed = PAGES.some((o) => o.tabOf?.path === p.path && o.primary &&
       (o.tabOf.tab === tab || o.tabOf.tab === place.viaTab));
     return !claimed;
   }
-  // A page with its own sidebar entry lights THAT entry and no other. Two
-  // primary pages now share the Tokens workspace, and without this the
-  // stand-in below lights Live Tokens while you are standing on DEX Radar.
-  // Two lit rows is a sidebar that cannot say where you are.
+  // A page with its own sidebar entry lights THAT entry and no other. When
+  // two primary pages share one workspace, without this the stand-in below
+  // lights the first of them while you are standing on the second. Two lit
+  // rows is a sidebar that cannot say where you are.
   if (place.page.primary && !place.page.tabOf) return false;
   if (!p.primary) return false;
   const ws = workspaceOf(place.page.path);
@@ -467,8 +435,8 @@ export function isActive(p: PageDef, pathname: string, search: string): boolean 
   const parent = ws.parent ? workspaceByKey(ws.parent) : null;
   if (ws.home === p.path || parent?.home === p.path) return true;
   // THE HOME OF A WORKSPACE NEED NOT BE IN THE SIDEBAR. Since Live Tokens
-  // and DEX Radar took the rows, the Tokens workspace is entered at one of
-  // them and its home ("Tokens", the generic browser) is a tab like any
+  // took the row, the Tokens workspace is entered there and its home
+  // ("Tokens", the generic browser) is a tab like any
   // other -- so standing on Tokens, Watchboard or Watches lit nothing at
   // all, and a sidebar with no lit row is as useless as one with two. The
   // first sidebar entry in the workspace stands in for a home that has none.
@@ -484,7 +452,7 @@ interface DetailDef {
   parent: string;
   /** The parent's tab this detail belongs under, for the trail. */
   viaTab?: string;
-  /** The kind of thing, as a crumb: "Wallet", "Launchpad". */
+  /** The kind of thing, as a crumb: "Wallet", "Token". */
   kind: string;
   title: (m: RegExpMatchArray, search: URLSearchParams) => string;
 }
@@ -497,13 +465,6 @@ const DETAILS: DetailDef[] = [
     title: (m) => shortAddr(decodeURIComponent(m[2])) },
   { pattern: /^wallets\/([^/]+)\/([^/]+)$/, parent: "wallets", kind: "Wallet",
     title: (m) => shortAddr(decodeURIComponent(m[2])) },
-  // Launchpad before deployment: "launchpads/pump_fun" would otherwise match
-  // the chain/token pattern and title itself "Deployment pump_fun".
-  { pattern: /^deployments\/launchpads\/([^/]+)$/, parent: "deployments",
-    viaTab: "launchpads", kind: "Launchpad",
-    title: (m) => decodeURIComponent(m[1]) },
-  { pattern: /^deployments\/([^/]+)\/([^/]+)$/, parent: "deployments",
-    kind: "Deployment", title: (m) => shortAddr(decodeURIComponent(m[2])) },
   { pattern: /^alerts\/(\d+)$/, parent: "alerts", kind: "Alert",
     title: (m) => `#${m[1]}` },
   { pattern: /^users\/(-?\d+)$/, parent: "users", kind: "User",
@@ -530,7 +491,7 @@ export interface Place {
   detailId: string | null;
   /** The label of the `?tab=` in force, if the page names it. */
   tab: string | null;
-  /** The parent tab a detail sits under (launchpads for a launchpad). */
+  /** The parent tab a detail sits under, when its list is a tab. */
   viaTab: string | null;
 }
 

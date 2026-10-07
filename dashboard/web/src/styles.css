@@ -214,8 +214,6 @@ main { padding: 18px 26px 70px; min-width: 0; width: 100%; max-width: 1880px;
 .hit-kind.wallet { background: var(--dormant); }
 .hit-kind.user { background: var(--info); }
 .hit-kind.alert { background: var(--warn); }
-.hit-kind.deployment { background: var(--brand-2); }
-.hit-kind.launchpad { background: #f472b6; }
 .hit-label { color: var(--text); font-family: var(--font-mono);
   font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
 .hit-sub, .hit-chain { color: var(--muted); font-size: 11.5px; }
@@ -783,7 +781,10 @@ tr.clickable:hover { cursor: pointer; }
  * 200 listeners for something nobody hovered.
  */
 .chip-hover { position: relative; display: inline-block; cursor: help; }
-.chip-hover .band { font-style: normal; font-size: 10px; color: var(--muted);
+/* The band word beside a score. Scoped to `.chip-hover` until the radar's
+ * `.band` BUTTON went with it: Rankings writes the same `<em class="band">`
+ * outside a hover chip and was picking up that button's 92px bordered box. */
+.band { font-style: normal; font-size: 10px; color: var(--muted);
   text-transform: uppercase; letter-spacing: 0.6px; }
 .hover-card { display: none; position: absolute; right: 0; top: 100%; z-index: 60;
   min-width: 260px; max-width: 360px; padding: 10px 12px; margin-top: 4px;
@@ -967,11 +968,9 @@ table.compare tr.group td { padding-top: 14px; }
   color: var(--text); border-radius: 8px; padding: 0 8px; height: 38px; font-size: 13px; }
 .discover-input button { height: 38px; }
 
-/* --- the alert rulebook (§31) ------------------------------------------- */
+/* --- rule cards (§31) --------------------------------------------------- */
 /* One rule per card rather than a table: each is a sentence to read, and a
    table row makes a sentence look like a value. */
-.rulebook { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-  margin-bottom: 14px; }
 .rule { border: 1px solid var(--line); border-left-width: 3px; border-radius: 8px;
   padding: 11px 13px; background: rgba(5, 9, 18, 0.5); }
 .rule.on { border-left-color: var(--brand); }
@@ -1008,14 +1007,6 @@ table.compare tr.group td { padding-top: 14px; }
 .score { font-variant-numeric: tabular-nums; font-weight: 700; }
 .score.thin { color: var(--dim); font-weight: 500; }
 .score.thin i { font-size: 11px; font-weight: 400; }
-
-/* §4. The numbered "what has to happen" list. */
-.steps { margin: 0; padding-left: 22px; }
-.steps li { margin: 0 0 8px; line-height: 1.5; color: var(--fg); }
-.steps li::marker { color: var(--dim); font-variant-numeric: tabular-nums; }
-.steps.two-up { columns: 2; column-gap: 30px; }
-.steps.two-up li { break-inside: avoid; }
-@media (max-width: 900px) { .steps.two-up { columns: 1; } }
 
 /* =================================================================== shell
    drawer, palette, events, density, failure state. */
@@ -1381,10 +1372,7 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
 .filter-chip:hover { border-color: var(--bad); }
 .filter-chip:hover i { color: var(--bad); }
 
-/* ---- quick views, deployment pipeline, page actions ---------------------- */
-.linkish { background: none; border: 0; padding: 0; color: inherit; cursor: pointer;
-  text-align: left; font: inherit; height: auto; }
-.linkish:hover b, .linkish:hover { color: var(--accent); }
+/* ---- quick views and page actions --------------------------------------- */
 .button-link { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px;
   border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px; font-weight: 600;
   background: var(--panel-2); color: var(--dim); white-space: nowrap; }
@@ -1409,7 +1397,6 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .tabs-note { align-self: center; margin-left: 8px; }
 /* chart markers: moments that really happened, never interpolated */
 .chart svg line.marker { stroke-width: 1; stroke-dasharray: 2 3; opacity: 0.7; }
-.marker-deploy, .key-deploy { stroke: var(--accent); background: var(--accent); }
 .marker-whale, .key-whale { stroke: #5b9dff; background: #5b9dff; }
 .marker-dormant, .key-dormant { stroke: #f0b90b; background: #f0b90b; }
 .marker-fresh, .key-fresh { stroke: #35d07f; background: #35d07f; }
@@ -1436,20 +1423,20 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .widget-grid[data-masonry="on"] > .widget .feed-panel { height: auto; }
 /* The two tables that carry the most columns take a full row when there is room. */
 @media (min-width: 1400px) {
-  .widget-grid > .w-deployments, .widget-grid > .w-launchpads {
+  .widget-grid > .w-wallets, .widget-grid > .w-alerts {
     grid-column: span 2; --span-cols: 2; }
 }
 .widget-ctl-row { display: flex; justify-content: flex-end; margin-bottom: 4px; }
 .sub-head { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.8px;
   color: var(--muted); margin: 14px 0 8px; font-weight: 700; }
 
-/* The hero: six instruments, each a value, a direction, an age and a way in. */
+/* The hero: five instruments, each a value, a direction, an age and a way in. */
 .hero { display: grid; gap: 14px; margin-bottom: 16px;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); }
-/* Six instruments are one row on a desktop, never five and an orphan. Sized
+/* The instruments are one row on a desktop, never four and an orphan. Sized
    by the CONTENT width (a container query), because the sidebar collapses and
    a viewport query cannot know how much room it left. */
-@container page (min-width: 1080px) { .hero { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+@container page (min-width: 1080px) { .hero { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 @container page (min-width: 560px) and (max-width: 1079px) { .hero { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .kpi { position: relative; display: flex; flex-direction: column; gap: 6px;
   padding: 15px 16px 12px; border-radius: 12px; border: 1px solid var(--line);
@@ -1780,324 +1767,16 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .packet > summary:hover { color: var(--text); }
 .packet .table-wrap { max-width: 100%; overflow-x: auto; }
 
-/* ---------------------------------------------------------- radar ------ */
-/*
- * The preset editor. A CARD per preset rather than a row, because a preset
- * grew to four RANGES plus a chain, a launchpad and a dev filter, and a
- * twelve-column table asked you to count headers to find out which box you
- * were typing in. A range also has to LOOK like one: "min mc" and "max mc"
- * as separate columns is the same pair of numbers saying less.
- *
- * Every class here is defined. An undefined one fails exactly like a field
- * name nobody returns -- silently, and only in a screenshot.
- */
-/* THE RADAR CONTROLS. Three designs in and the last one looked wrong
- * for two reasons worth naming, because neither was about the controls
- * themselves.
- *
- * COLOUR HAS TO MEAN SOMETHING. Eleven preset chips in brand blue, plus
- * blue tabs, is no hierarchy at all -- `--brand` stops meaning "the one
- * you picked" the moment everything wears it. On is a quiet filled chip
- * with a lit dot; off is dim and struck; blue is reserved for the tab
- * you are on and the preset you opened.
- *
- * AND A 560px COLUMN IN A 1750px PANEL IS NOT A COMPACT FORM, it is a
- * thin strip of inputs with a field of empty panel beside it. The
- * controls pack across instead, so the panel is as wide as it needs and
- * the rows are short.
- */
-.preset-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-/* A CHIP THAT IS A BUTTON, scoped to the two containers that hold one.
- * This was a bare `.chip` and `lib/ui.tsx`'s chain and status PILLS use
- * the same class -- a span, not a button -- so every one of them picked up
- * this background and `cursor: pointer`, which tells a reader a label is
- * clickable when nothing happens. The pill rule is at the top of this
- * file; whichever came last won, and this one does. */
-.preset-chips .chip,
-.ctl-chips .chip { background: var(--panel-2); color: var(--text); cursor: pointer;
-  border: 1px solid var(--line); border-radius: 7px; padding: 0 10px;
-  height: 28px; font-size: 12px; font-family: inherit; white-space: nowrap; }
-.preset-chips .chip:hover:not(:disabled),
-.ctl-chips .chip:hover:not(:disabled) { border-color: var(--line-strong, var(--line));
-  background: var(--hover); }
-.preset-chips .chip:disabled,
-.ctl-chips .chip:disabled { opacity: 0.45; cursor: default; }
-
-/* AND A SELECTED ONE LOOKS SELECTED. The radar's range and chips controls
- * render `chip on`, and only `.chip.preset.on` was styled -- so picking an
- * option changed the filter and nothing on screen said which one was
- * picked. Same treatment the preset switch already uses, for the same
- * reason: "the one you chose" has to mean one thing on this page. */
-.ctl-chips .chip.on { border-color: rgba(61, 123, 255, 0.5); color: #fff;
-  background: linear-gradient(180deg, rgba(61, 123, 255, 0.3),
-                              rgba(61, 123, 255, 0.14)); }
-
-/* A preset chip is a SWITCH, so it reads as one: a dot that is lit or
- * not, and the name dimmed and struck when it is off. */
-/* A preset chip LOADS the filter. Only the one you loaded is lit, so
- * brand blue keeps meaning "the one you picked". */
-.chip.preset { font-weight: 600; }
-.chip.preset.on { border-color: rgba(61, 123, 255, 0.5); color: #fff;
-  background: linear-gradient(180deg, rgba(61, 123, 255, 0.3),
-                              rgba(61, 123, 255, 0.14)); }
-
-/* THE FILTERS MODAL. The Radar page is the scanner and these are its
- * knobs, so they sit over it rather than on a page of their own -- which
- * is how four designs managed to never show the tokens being filtered
- * beside the thing filtering them.
- *
- * Mounted inside `main`, which is a container (`container: page /
- * inline-size`) and therefore a containing block for position:fixed --
- * so the scrim covers the page area and not the top bar. That is the
- * same limit QuickView and the palette work around by mounting higher;
- * here it is wanted, because the chain picker and the token count stay
- * readable behind it. */
-.modal-scrim { position: fixed; inset: 0; z-index: 60; display: flex;
-  align-items: flex-start; justify-content: center; padding: 48px 16px;
-  background: rgba(3, 7, 15, 0.72); overflow: auto; }
-.modal { background: var(--panel); border: 1px solid var(--line);
-  border-radius: 14px; width: 100%; max-width: 560px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55); }
-.modal-head { display: flex; align-items: center; gap: 8px;
-  padding: 12px 14px; border-bottom: 1px solid var(--line-soft);
-  font-size: 13px; }
-.modal-head .spacer { flex: 1 1 auto; }
-.modal-preset { display: flex; align-items: center; gap: 8px;
-  flex-wrap: wrap; padding: 12px 14px;
-  border-bottom: 1px solid var(--line-soft); }
-.modal-preset > label { font-size: 10.5px; text-transform: uppercase;
-  letter-spacing: 0.8px; color: var(--muted); font-weight: 700; }
-.modal-preset select { background: var(--bg); color: var(--text);
-  border: 1px solid var(--line); border-radius: 8px; padding: 0 10px;
-  height: 30px; font-size: 12.5px; font-family: inherit; min-width: 170px; }
-.modal-preset .inline-form input { min-width: 120px; flex: 0 1 150px;
-  height: 30px; }
-.filters-modal .tabs { margin: 12px 14px 0; }
-.modal-body { padding: 14px; }
-/* ONE COLUMN inside a 560px modal: a two-up grid here is what made the
- * page version read as a form. */
-.modal-body .ctl-panel { display: flex; flex-direction: column; gap: 7px;
-  max-width: none; }
-.modal-body .ctl-row > label { flex: 0 0 140px; }
-.modal-foot { display: flex; align-items: center; gap: 8px;
-  padding: 12px 14px; border-top: 1px solid var(--line-soft); }
-.modal-foot .spacer { flex: 1 1 auto; }
-@media (max-width: 560px) {
-  .modal-scrim { padding: 16px 8px; }
-  .modal-body .ctl-row { flex-wrap: wrap; }
-  .modal-body .ctl-row > label { flex: 1 0 100%; }
-}
-
-/* The presets sit ON the controls panel, as one row above the tabs:
- * they are shortcuts into this filter, not a section of their own. */
-.preset-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
-  padding-bottom: 12px; margin-bottom: 12px;
-  border-bottom: 1px solid var(--line-soft); }
-.preset-row-label { font-size: 10.5px; text-transform: uppercase;
-  letter-spacing: 0.8px; color: var(--muted); font-weight: 700;
-  margin-right: 4px; }
-/* A gap note that is a WARNING, not a footnote: a condition that can
- * never match is the difference between a quiet market and a broken
- * filter, and the reader cannot tell those apart on their own. */
+/* A gap note that is a WARNING, not a footnote: a measurement the reader
+ * cannot be expected to weigh on their own -- a pool that has all but
+ * emptied -- against one that is a footnote. The radar's preset editor,
+ * filters modal, size bands, control grid and scanner bar all lived here
+ * and went with the subsystem; this pair is what the token page still
+ * uses. */
 .gap-note.warn { color: var(--text); border-color: rgba(251, 191, 36, 0.4);
   background: rgba(251, 191, 36, 0.08); }
 .gap-note.warn b { color: var(--warn); }
 
-/* The universe by size. A band with nothing in it stays on screen and
- * dims: "0 between 1M and 5M" is the answer to "why is my filter finding
- * nothing", and removing it would hide exactly that. */
-.band-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: stretch;
-  margin: 0 0 12px; }
-/* A CHIP IS ONE THING, so its number sits OVER its label rather than
- * beside the empty half of it. Left-aligned inside a fixed width, the
- * count floated at the top-left with dead space next to it and a wider
- * label underneath -- two unrelated items per chip, six times across,
- * which is what read as ragged. */
-/* `height: auto`, because `.band` is a <button> and the global button rule
- * sets `height: 32px` -- for one line of text. These stack a number over a
- * label, so the two lines were being squeezed into a single line's height
- * with the padding below pushed out of the box. */
-.band { display: flex; flex-direction: column; align-items: center;
-  justify-content: center; gap: 2px; padding: 7px 14px; height: auto;
-  border: 1px solid var(--line); border-radius: 10px;
-  background: var(--panel-2); min-width: 92px;
-  cursor: pointer; font-family: inherit; text-align: center;
-  color: var(--text); }
-.band-n { display: flex; align-items: baseline; gap: 2px; line-height: 1;
-  white-space: nowrap; font-variant-numeric: tabular-nums; }
-.band-n b { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
-/* The considered total is context, not the headline. */
-.band-n .band-tot { font-size: 12px; color: var(--faint);
-  font-variant-numeric: tabular-nums; }
-.band-lab { font-size: 11px; color: var(--muted); letter-spacing: 0.02em;
-  white-space: nowrap; }
-/* Nothing in this band matched: dim the figure so a row of them reads
- * as empty at a glance instead of as six numbers to be compared. */
-.band.dead .band-n b { color: var(--faint); }
-.band.empty { opacity: 0.45; }
-.band:disabled { cursor: default; }
-.band:hover:not(:disabled) { border-color: var(--line-strong); }
-.band.on { border-color: var(--brand);
-  background: linear-gradient(180deg, rgba(61, 123, 255, 0.22),
-                              rgba(61, 123, 255, 0.08)); }
-.band.on .band-lab { color: var(--dim); }
-.ctl-why { flex: 1 1 100%; margin: -2px 0 0 142px; line-height: 1.45;
-  max-width: 420px; }
-@media (max-width: 560px) { .ctl-why { margin-left: 0; } }
-
-/* The action inside a warning, on its own line so the sentence above
- * it stays readable and the button is not mistaken for part of it. */
-.gap-act { margin-top: 10px; display: flex; flex-wrap: wrap;
-  align-items: center; gap: 8px; }
-
-/* WHY NOTHING QUALIFIED, as numbers rather than a paragraph. The
- * counts were always computed and were hidden behind a checkbox below
- * the table -- which is where they are no use at all. */
-.diag-head { margin-bottom: 8px; }
-.diag-why { display: flex; flex-wrap: wrap; gap: 6px; }
-.diag-chip {
-  display: inline-flex; align-items: baseline; gap: 5px;
-  padding: 3px 9px; border-radius: 999px;
-  border: 1px solid var(--line);
-  background: rgba(0, 0, 0, 0.18);
-  font-size: 12px; line-height: 1.5;
-}
-.diag-chip b { font-size: 13px; }
-/* A count of rows the feed could not answer for, which is a different
-   kind of fact from a count of rows that failed a bound. Muted rather
-   than coloured: it is not a problem with the tokens. */
-.diag-chip.unread { color: var(--muted); border-style: dashed; }
-
-/* The action inside the amber box. `primary` is the app's blue, which
- * on this background is a clash rather than an emphasis -- it wears
- * the warning's own colour instead, so it reads as part of the thing
- * it belongs to. */
-.gap-note.warn .gap-act button:not(.ghost) {
-  background: rgba(251, 191, 36, 0.14);
-  border: 1px solid rgba(251, 191, 36, 0.45);
-  color: var(--warn);
-  font-weight: 600;
-}
-.gap-note.warn .gap-act button:not(.ghost):hover {
-  background: rgba(251, 191, 36, 0.22);
-  border-color: var(--warn);
-}
-
-/* A tab's own caveat, above its controls. Socials needs one because the
- * three ticks there only know about tokens somebody has read. */
-.ctl-note {
-  margin: 0 0 12px;
-  padding: 8px 10px;
-  border-left: 2px solid var(--line);
-  line-height: 1.5;
-}
-
-.ctl-tabs { margin: 2px 0 14px; }
-/* PACKED, not a column. Each control is one short row and they flow
- * across the panel, so a wide screen shows the whole tab at once. */
-.ctl-panel { display: grid; gap: 6px 22px;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  max-width: 1000px; }
-/* THE NOTE GOES UNDER THE CONTROL, NOT BESIDE IT.
- *
- * It was `flex: 0 0 auto` -- it would not shrink -- while `.ctl-range`
- * was `flex: 1 1 auto` and would. So on the one control with a long
- * note, the FDV floor, the note held its full width and the two input
- * boxes collapsed to nothing: the filter everybody reaches for first
- * had no way to type a number into it, and the preset's hidden min_mc
- * went on rejecting 202 of 217 launches with nothing on screen to
- * change. Reported as "it's fucking not working". */
-.ctl-row { display: flex; align-items: center; gap: 10px 10px;
-  min-height: 30px; flex-wrap: wrap; }
-.ctl-row > label { font-size: 12px; color: var(--muted); font-weight: 600;
-  flex: 0 0 132px; }
-.ctl-range { display: flex; gap: 6px; flex: 0 0 auto; min-width: 0;
-  max-width: 190px; }
-.ctl-range .radar-in { height: 28px; font-size: 12px; }
-.ctl-chips { display: flex; gap: 5px; flex-wrap: wrap; flex: 1 1 auto; }
-.ctl-chips .chip { height: 24px; font-size: 11px; padding: 0 9px; }
-/* The gaps are a FOOTNOTE. Four greyed rows carrying the same weight as
- * the live controls read as four things that are broken. */
-.ctl-gap { grid-column: 1 / -1; margin-top: 12px; padding-top: 10px;
-  border-top: 1px solid var(--line-soft); }
-.ctl-gap ul { margin: 4px 0 0; padding-left: 16px; }
-.ctl-gap li { font-size: 11.5px; color: var(--muted); line-height: 1.55; }
-.ctl-gap li b { color: var(--text); font-weight: 600; }
-.preset-actions { display: flex; align-items: center; gap: 8px;
-  flex-wrap: wrap; margin-top: 14px; padding-top: 10px;
-  border-top: 1px solid var(--line-soft); }
-
-.radar-presets { display: flex; flex-direction: column; gap: 10px; }
-.preset-card { border: 1px solid var(--line-soft); border-radius: 10px;
-  background: var(--panel-2); padding: 12px 14px; }
-.preset-card.off { opacity: 0.62; }
-.preset-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  margin-bottom: 10px; }
-.preset-head .grow { flex: 1 1 auto; min-width: 0; }
-.preset-name { background: var(--bg); color: var(--text); font-weight: 650;
-  border: 1px solid var(--line); border-radius: 8px; padding: 0 10px;
-  height: 32px; font-size: 13px; font-family: inherit; width: 100%;
-  max-width: 260px; }
-.preset-grid { display: grid; gap: 8px 14px;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
-.preset-field { display: flex; align-items: center; gap: 8px; }
-.preset-field > label { font-size: 10.5px; text-transform: uppercase;
-  letter-spacing: 0.8px; color: var(--muted); font-weight: 700;
-  flex: 0 0 82px; }
-.preset-range { display: flex; align-items: center; gap: 6px; flex: 1 1 auto;
-  min-width: 0; }
-.preset-range .to { color: var(--muted); font-size: 11px; flex: none; }
-.radar-in { background: var(--bg); color: var(--text); min-width: 0;
-  border: 1px solid var(--line); border-radius: 8px; padding: 0 8px;
-  height: 30px; font-size: 12.5px; font-family: inherit; width: 100%; }
-.radar-in:focus, .preset-name:focus { outline: none;
-  border-color: var(--brand); }
-.preset-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  margin-top: 10px; padding-top: 10px;
-  border-top: 1px solid var(--line-soft); }
-.preset-foot .why { color: var(--muted); font-size: 11.5px; flex: 1 1 auto; }
-.inline-form { display: flex; gap: 8px; align-items: center;
-  flex-wrap: wrap; }
-.inline-form input, .inline-form select { background: var(--bg);
-  color: var(--text); border: 1px solid var(--line); border-radius: 8px;
-  padding: 0 10px; height: 32px; font-size: 12.5px; font-family: inherit; }
-.inline-form input { min-width: 200px; flex: 1 1 200px; max-width: 460px; }
-.inline-form input:focus, .inline-form select:focus { outline: none;
-  border-color: var(--brand); }
-@media (max-width: 560px) {
-  .preset-field > label { flex-basis: 70px; }
-  .preset-grid { grid-template-columns: 1fr; }
-}
-
-/* --------------------------------------------------- the radar scanner -- */
-/*
- * §3A: the three big summary cards were the loudest thing on a page whose
- * subject is a list of tokens. The controls are a bar now and the counts
- * are one line under the heading, so the universe starts above the fold.
- *
- * Every class here is defined. An undefined one fails exactly like a field
- * name nobody returns -- silently, and only in a screenshot.
- */
-.scan-bar { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap;
-  padding: 12px 14px; margin-bottom: 12px; border-radius: 10px;
-  border: 1px solid var(--line-soft); background: var(--panel-2); }
-.scan-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.scan-field > span { font-size: 10.5px; text-transform: uppercase;
-  letter-spacing: 0.8px; color: var(--muted); font-weight: 700; }
-.scan-field select { background: var(--bg); color: var(--text);
-  border: 1px solid var(--line); border-radius: 8px; padding: 0 10px;
-  height: 32px; font-size: 12.5px; font-family: inherit; min-width: 190px; }
-.scan-field select:focus { outline: none; border-color: var(--brand); }
-.scan-toggle { display: flex; align-items: center; gap: 7px; height: 32px;
-  font-size: 12.5px; color: var(--muted); cursor: pointer; }
-.scan-toggle input { accent-color: var(--brand); cursor: pointer; }
-.scan-bar > a.ghost { margin-left: auto; height: 32px; display: flex;
-  align-items: center; }
-@media (max-width: 640px) {
-  .scan-bar { gap: 10px; }
-  .scan-field, .scan-field select { width: 100%; min-width: 0; }
-  .scan-bar > a.ghost { margin-left: 0; }
-}
 
 
 /* ------------------------------------------------------------ v34 ------
@@ -2143,30 +1822,3 @@ textarea::placeholder, .case-input::placeholder { color: var(--faint); }
 .btn:hover:not(:disabled) { border-color: var(--brand);
   background: var(--hover); }
 
-/* A chain heading inside the Watching view. Asked for: a watchlist
-   spanning five chains in one undivided list is a list you have to read
-   the Chain badge of every row to use. Quiet on purpose -- it separates
-   the table, it does not compete with it. */
-.group-head {
-  margin: 18px 2px 6px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: .06em;
-  text-transform: uppercase;
-  color: var(--muted);
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 5px;
-}
-.group-head:first-child { margin-top: 2px; }
-
-/* The active market-cap range, beside the size chips. A class nobody
-   defined renders as unstyled inline text that inherits whatever is
-   around it -- the silent failure `dashboard.md` records costing a
-   499px panel, and the reason a test greps for every hand-written
-   class. It caught this one. */
-.band-range {
-  margin-left: .5rem;
-  align-self: center;
-  white-space: nowrap;
-  opacity: .72;
-}

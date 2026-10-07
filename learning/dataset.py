@@ -305,9 +305,6 @@ def build_example(row: dict, origin: str, *, world: str = c.DEFAULT_WORLD,
             elif name == c.F_TOKEN:
                 fam = build(cut, chain, ex["token"],
                             event_row=_frozen_market(row, origin))
-            elif name == c.F_DEPLOYER:
-                fam = build(cut, chain, ex["deployer"] or _token_deployer(
-                    cut, chain, ex["token"]))
             elif name == c.F_SIGNAL:
                 fam = build(cut, chain, event_row=row, alert_id=alert_id)
             else:
@@ -359,14 +356,6 @@ def _frozen_market(row: dict, origin: str) -> dict:
             "price_usd": ctx.get("price"),
             "market_cap_usd": ctx.get("mcap"),
             "liquidity_usd": ctx.get("liquidity")}
-
-
-def _token_deployer(cut: Cutoff, chain: str, token: str | None):
-    if not token:
-        return None
-    row, _st = cut.latest("deployments", "deployer",
-                          where="chain=? AND token=?", params=(chain, token))
-    return (row or {}).get("deployer")
 
 
 # --------------------------------------------------------------- persisting --
@@ -849,9 +838,7 @@ def assess_pass(limit: int = 40, now: int | None = None) -> dict:
             if t0:
                 cut = Cutoff(as_of=t0)
                 chain = run["chain"]
-                dep = _token_deployer(cut, chain, run.get("token"))
                 fams = {
-                    c.F_DEPLOYER: feat.deployer(cut, chain, dep).as_row(),
                     c.F_TOKEN: feat.token(
                         cut, chain, run.get("token"),
                         event_row=_frozen_market(run, ORIGIN_SCAN)).as_row(),

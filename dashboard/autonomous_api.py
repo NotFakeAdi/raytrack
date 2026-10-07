@@ -704,13 +704,17 @@ def _watcher_capability() -> dict:
     This page is how somebody finds out a watcher is not watching, so it must
     not be the page that fails when part of the subsystem cannot be read.
     """
+    # `coverage` was the pool feed's per-chain reading and went with the
+    # deployment pipeline. UNAVAILABLE with a reason rather than an empty
+    # dict: "nothing to report" and "this is no longer measured" are
+    # different sentences, and a blank one reads as the first.
     out = {"runners": [], "coverage": {},
-           "coverage_state": contract.UNAVAILABLE}
+           "coverage_state": contract.UNAVAILABLE,
+           "coverage_why": "the launch feed was retired, so per-chain "
+                           "detection coverage is no longer measured"}
     try:
-        from autonomous import engine as auto, pool_watcher
+        from autonomous import engine as auto
         out["runners"] = sorted(auto.RUNNERS)
-        out["coverage"] = pool_watcher.coverage() or {}
-        out["coverage_state"] = contract.CURRENT
     except Exception as e:                                   # noqa: BLE001
         out["coverage_why"] = f"could not be read: {type(e).__name__}"
     return out

@@ -516,10 +516,10 @@ def _attach_wallet_facts(rows: list) -> None:
     # `IN ((?,?),(?,?))` says exactly what is meant and is standard SQL,
     # but it is not a shape this repo has ever run through the Postgres
     # translation, and `pgcheck` only sees statements a seeded pass
-    # actually executes -- so it would ship unverified. An address list is
-    # the shape `radar._activity` already proves, and the pair match below
-    # keeps it exact: the same 0x address is a different wallet on Base
-    # and on Ethereum.
+    # actually executes -- so it would ship unverified. A single-column
+    # `IN ({marks})` is the shape this repo runs in dozens of other
+    # queries, and the pair match below keeps it exact: the same 0x
+    # address is a different wallet on Base and on Ethereum.
     addrs = sorted({w for _c, w in pairs})
     marks = ",".join("?" for _ in addrs)
     got = engine.query(

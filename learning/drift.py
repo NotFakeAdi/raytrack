@@ -15,7 +15,7 @@ build, wearing a different hat:
   simply because the thing it predicts got rarer, and that is a different
   problem with a different fix.
 - **COVERAGE** -- are the feature families still arriving? A model fitted
-  when the deployer family was 90% AVAILABLE and running when it is 20% is
+  when the funding family was 90% AVAILABLE and running when it is 20% is
   reading mostly fill values.
 - **SIGNAL** -- §15. Whether HAVING a family of evidence still relates to
   the outcome the way it did. Note the claim carefully: this measures the

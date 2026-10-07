@@ -52,19 +52,12 @@ TITLES = {
     c.STRONG_COORDINATION: "STRONG COORDINATION",
     c.BUNDLE_LIKE: "BUNDLE-LIKE GROUP",
     c.VERIFIED_BUNDLE: "VERIFIED BUNDLE",
-    c.NEW_DEPLOYMENT: "NEW DEPLOYMENT",
-    c.HIGH_VALUE_DEPLOYER: "HIGH-VALUE DEPLOYER",
-    c.DEPLOYER_REPETITION: "DEPLOYER REPETITION",
-    c.DEPLOYMENT_RISK: "DEPLOYMENT RISK",
     c.UNUSUAL_FUNDING: "UNUSUAL FUNDING",
     c.FUNDING_LINEAGE: "FUNDING LINEAGE",
     c.LIQUIDITY_ANOMALY: "LIQUIDITY ANOMALY",
-    c.TRADEABILITY_CHANGE: "TRADEABILITY CHANGED",
-    c.RISK_CHANGE: "RISK CHANGED",
     c.ALPHA_CANDIDATE: "ALPHA CANDIDATE",
     c.FAVORABLE_EVIDENCE: "FAVORABLE EVIDENCE",
     c.HIGH_INTEREST_SIGNAL: "HIGH-INTEREST SIGNAL",
-    c.RADAR_PROMOTION: "RADAR PROMOTION",
     c.BEHAVIOUR_CHANGE: "BEHAVIOUR CHANGE",
     c.SMART_MONEY_LIKE: "SMART-MONEY-LIKE ACTIVITY",
     c.OUTCOME_UPDATE: "OUTCOME",
@@ -297,6 +290,6 @@ def setup_needed() -> str:
         "Open <b>/notifications</b> here, or Settings → Notifications on "
         "the dashboard, and choose a destination and a preset.",
         "",
-        "<i>Existing wallet and deployment alerts are unaffected — they "
-        "use the gate they have always used.</i>",
+        "<i>Existing wallet alerts are unaffected — they use the gate "
+        "they have always used.</i>",
     ])

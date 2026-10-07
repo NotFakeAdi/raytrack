@@ -32,7 +32,7 @@ from __future__ import annotations
 # example. §26 -- a dataset built with outside features and one built
 # without are not the same dataset, and a version that did not move would
 # let the two be compared as though they were.
-FEATURE_SCHEMA_VERSION = 2
+FEATURE_SCHEMA_VERSION = 3
 DATASET_VERSION = 1
 
 # ------------------------------------------------------------ data states --
@@ -335,7 +335,10 @@ def metric_names(family: str | None = None) -> tuple:
 # --------------------------------------------------------- feature families --
 F_WALLET = "WALLET"
 F_TOKEN = "TOKEN"
-F_DEPLOYER = "DEPLOYER"
+# There is no DEPLOYER family. Every metric in it was read from the
+# `deployments` table, which went with the deployment-tracking subsystem;
+# a family that can no longer be computed is removed rather than left
+# reporting UNAVAILABLE for ever.
 F_FUNDING = "FUNDING"
 F_CLUSTER = "CLUSTER"
 F_SIGNAL = "SIGNAL"
@@ -347,7 +350,7 @@ F_SIGNAL = "SIGNAL"
 # an absent family looks like a family nobody asked for.
 F_NANSEN = "NANSEN"
 
-FEATURE_FAMILIES = (F_WALLET, F_TOKEN, F_DEPLOYER, F_FUNDING, F_CLUSTER,
+FEATURE_FAMILIES = (F_WALLET, F_TOKEN, F_FUNDING, F_CLUSTER,
                     F_SIGNAL, F_NANSEN)
 
 # ---------------------------------------------------------- entity types ---

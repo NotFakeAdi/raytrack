@@ -17,7 +17,6 @@ import { useUrlState } from "../lib/urlstate";
 import { useCrumbName } from "../components/Breadcrumbs";
 import { Segmented } from "../components/Segmented";
 import WatchButton from "../components/WatchButton";
-import { Actionable, RiskCell, Tradeable } from "../lib/verdicts";
 import {
   Action,
   Badge,
@@ -70,8 +69,8 @@ interface Reading {
  * watched") instead of vanishing, and a moment that happened without a
  * reading says NOT MEASURED. Neither is a dash, and neither is a zero.
  */
-function MarketRow({ market, watched, alerted, detected }: {
-  market: Detail["market"]; watched: boolean; alerted: boolean; detected: boolean;
+function MarketRow({ market, watched, alerted }: {
+  market: Detail["market"]; watched: boolean; alerted: boolean;
 }) {
   const m = market;
   const when = (r: Reading) =>
@@ -89,13 +88,6 @@ function MarketRow({ market, watched, alerted, detected }: {
     ["MC at watch", m?.at_watch, watched, "never watched"],
     ["MC at first alert", m?.at_first_alert, alerted, "no alert yet"],
     ["MC at last alert", m?.at_last_alert, alerted, "no alert yet"],
-    // THE RADAR'S OWN SIGHTING. A token that ARRIVED from the radar
-    // opened on a page saying "launch not detected by RayTrack", which
-    // is true of the launch feed and says nothing about how this token
-    // got here. It has been stored since the funnel was built.
-    ["MC when radar saw it", m?.at_radar, !!m?.at_radar,
-     "the radar has not picked this one up"],
-    ["Detection MC", m?.at_detection, detected, "launch not detected by RayTrack"],
     ["Peak sampled MC", m?.peak_sampled, alerted, "nothing sampled after an alert"],
   ];
   const liqs: [string, Reading | null | undefined, boolean, string][] = [
@@ -103,9 +95,6 @@ function MarketRow({ market, watched, alerted, detected }: {
     ["Liquidity at watch", null, watched,
      "a watch records the cap it started at, not the pool depth"],
     ["Liquidity at alert", m?.at_first_alert, alerted, "no alert yet"],
-    ["Liquidity when radar saw it", m?.at_radar, !!m?.at_radar,
-     "the radar has not picked this one up"],
-    ["Liquidity at detection", m?.at_detection, detected, "launch not detected by RayTrack"],
   ];
   // A TILE FOR A MOMENT THAT NEVER HAPPENED IS NOISE. Six of them, each
   // saying "no alert yet" in its own box, was the wall reported as "too
@@ -165,33 +154,6 @@ interface Detail {
               deployer: string | null } | null;
   consensus?: Consensus;
   early_cohorts?: EarlyCohorts;
-  /** The deployment record, when detection saw this token. */
-  deployment: {
-    detected_at: number; deployed_at: number | null; source: string;
-    kind: string | null; status: string | null; protocol: string | null;
-    protocol_confidence: string | null; deployer: string | null;
-    deployer_via: string | null; quality: string | null;
-    resolution: string | null; resolution_detail: string | null;
-    creation_state: string | null; disposition: string | null;
-    disposition_why: string | null; score: number | null;
-    score_band: string | null; trigger_name: string | null;
-    deployer_worth: number | null; funding_usd: number | null;
-    dormancy_days: number | null; tradeability: string | null;
-    risk_level: string | null; risk_flags: string[];
-    actionability: string | null; actionability_why: string | null;
-    alerts_sent: number;
-    /** Flattened validation, or null when nothing was ever validated. */
-    validation_view: {
-      state: string | null; state_meaning: string; buy: string; sell: string;
-      round_trip_pct: number | null; venue: string | null;
-      liquidity_usd: number | null; authority_model: string | null;
-      mint_authority: string; freeze_authority: string;
-      verified_source: boolean | null; proxy: boolean | null;
-      lp_status: string; lp_unknown: boolean; top10_pct: number | null;
-      pooled_pct: number | null; risk_level: string | null;
-      warnings: string[]; not_checked: string[];
-    } | null;
-  } | null;
   watch: { symbol: string | null; until: number; rooms: number | null;
            alerts: number; mcap_at_watch: number | null;
            missing_signals: string[]; chats: number[] | null } | null;
@@ -239,9 +201,7 @@ interface Detail {
     at_first_alert: Reading | null;
     at_last_alert: Reading | null;
     peak_sampled: Reading | null;
-    at_radar: Reading | null;
-    at_detection: Reading | null;
-    /** Set when the pool has all but emptied since detection. The two
+    /** Set when the pool has all but emptied since the oldest reading. The two
      *  readings it came from travel with it, because the number means
      *  nothing without them. */
     liquidity_collapse: {
@@ -269,100 +229,9 @@ interface Detail {
   note: string;
 }
 
-/** The deployment, as four separate verdicts. Never one merged "safety". */
-function DeploymentPanel({ d, chain, token }: { d: NonNullable<Detail["deployment"]>;
-                                               chain: string; token: string }) {
-  return (
-    <Panel
-      title="Deployment"
-      note="What detection recorded. Signal says how interesting the deployer is; tradeability, risk and actionability are separate questions and are never averaged into one."
-      actions={<Link to={`/admin/deployments/${chain}/${token}`}>deployment detail →</Link>}
-    >
-      <div className="stats" style={{ marginBottom: 10 }}>
-        <Stat label="Launchpad"
-              value={d.protocol ? <Link to={`/admin/deployments/launchpads/${d.protocol}`}>{d.protocol}</Link>
-                : <span className="muted">not attributed</span>}
-              hint={d.protocol_confidence ? `${d.protocol_confidence.toLowerCase()} evidence` : undefined} />
-        <Stat label="Signal"
-              value={d.score != null ? d.score.toFixed(0) : "—"}
-              hint={d.score_band ?? d.trigger_name ?? undefined} />
-        <Stat label="Tradeability" value={<Tradeable state={d.tradeability} />} />
-        <Stat label="Risk" value={<RiskCell level={d.risk_level} flags={d.risk_flags} />} />
-        <Stat label="Actionability"
-              value={<Actionable mode={d.actionability} why={d.actionability_why} />}
-              hint={d.actionability_why ?? undefined} />
-        <Stat label="Deployment alerts" value={num(d.alerts_sent)} />
-        <Stat label="Deployer wealth" value={<Metric value={d.deployer_worth} format={usd} missing="not_measured" />} />
-      </div>
-      <Field label="Deployer" value={d.deployer
-        ? <WalletLink chain={chain} address={d.deployer} />
-        : <span className="muted">{d.resolution?.replace(/_/g, " ").toLowerCase() ?? "not resolved"}</span>} />
-      {d.deployer && (
-        <Field label="How it was found"
-               value={`${d.deployer_via ?? "—"} · ${d.quality ?? "unrated"}`} />
-      )}
-      <Field label="Funding" value={usd(d.funding_usd)} />
-      <Field label="Dormancy" value={d.dormancy_days != null ? `${d.dormancy_days.toFixed(1)} days` : "—"} />
-      <Field label="Seen" value={`${ago(d.detected_at)} ago via ${d.source}`} />
-      {d.deployed_at && <Field label="Deployed" value={`${ago(d.deployed_at)} ago`} />}
-      {d.creation_state && <Field label="Creation evidence" value={d.creation_state.replace(/_/g, " ").toLowerCase()} />}
-      <Field label="Outcome" value={d.disposition
-        ? <span><b>{d.disposition}</b>{d.disposition_why ? ` — ${d.disposition_why}` : ""}</span>
-        : "—"} />
-      {d.risk_flags.length > 0 && (
-        <Field label="Risk flags" value={d.risk_flags.join(", ")} />
-      )}
-    </Panel>
-  );
-}
-
-/** Part 14/31: routes, authorities, LP and concentration. Unknown is said. */
-function RiskPanel({ d }: { d: NonNullable<Detail["deployment"]> }) {
-  const v = d.validation_view;
-  const word = (s: string | null | undefined) =>
-    !s || s === "unknown" ? <DataState state="unknown" note="Not readable when this token was validated." />
-      : <span>{s.replace(/_/g, " ").toLowerCase()}</span>;
-  if (!v) {
-    return (
-      <Panel title="Risk and tradeability">
-        <p className="muted">
-          This launch was never validated, so routes, authorities, LP and
-          concentration are all <b>unknown</b> — not passed.
-        </p>
-      </Panel>
-    );
-  }
-  return (
-    <Panel title="Risk and tradeability"
-           note="A verified route is not a guaranteed fill, and an unknown LP is not an unlocked one.">
-      <div className="grid two">
-        <div>
-          <Field label="Tradeability" value={<span title={v.state_meaning}>{word(v.state)}</span>} />
-          <Field label="Buy route" value={word(v.buy)} />
-          <Field label="Sell route" value={word(v.sell)} />
-          <Field label="Round trip" value={v.round_trip_pct != null ? pct(v.round_trip_pct) : word(null)} />
-          <Field label="Venue" value={v.venue ?? word(null)} />
-          <Field label="Liquidity (validated)" value={v.liquidity_usd != null ? usd(v.liquidity_usd) : word(null)} />
-        </div>
-        <div>
-          <Field label="Mint authority" value={word(v.mint_authority)} />
-          <Field label="Freeze authority" value={word(v.freeze_authority)} />
-          <Field label="LP" value={v.lp_unknown ? word(null) : word(v.lp_status)} />
-          <Field label="Top 10 holders" value={v.top10_pct != null ? `${v.top10_pct.toFixed(1)}%` : word(null)} />
-          <Field label="In pools" value={v.pooled_pct != null ? `${v.pooled_pct.toFixed(1)}%` : word(null)} />
-          <Field label="Source verified" value={v.verified_source == null ? word(null) : v.verified_source ? "yes" : "no"} />
-        </div>
-      </div>
-      <Field label="Risk" value={word(v.risk_level)} />
-      <Field label="Warnings" value={v.warnings.length ? v.warnings.join(" · ") : "none recorded"} />
-      <Field label="Not checked" value={v.not_checked.length ? v.not_checked.join(", ") : "nothing — every check produced a verdict"} />
-    </Panel>
-  );
-}
-
 const TABS: [string, string][] = [
   ["overview", "Overview"], ["holders", "Holders"], ["trades", "Trades"],
-  ["alerts", "Alerts"], ["deployment", "Deployment"], ["risk", "Risk"],
+  ["alerts", "Alerts"], ["risk", "Risk"],
 ];
 
 const RANGES: [string, number | null][] = [
@@ -372,8 +241,8 @@ const RANGES: [string, number | null][] = [
 /**
  * Read this token's market once, on request, and store it.
  *
- * Reported as: opening a token off the DEX Radar showed an empty page,
- * because nothing had ever sampled it — and the only way to get a number
+ * Reported as: opening a token nothing had ever sampled showed an empty
+ * page — and the only way to get a number
  * was to start watching, which spends a provider call every sweep for as
  * long as the watch lives. "There's no need to keep tracking it 24/7."
  *
@@ -508,11 +377,9 @@ export default function TokenDetail() {
       {(d) => {
         if (!d.ok) return <p className="error">{d.reason ?? "Not found."}</p>;
         const sym = d.identity.symbol;
-        const age = d.deployment?.deployed_at
-          ? { v: ago(d.deployment.deployed_at), why: "since deployment" }
-          : d.identity.first_seen
-            ? { v: `${ago(d.identity.first_seen)}+`, why: "since first seen — the token may be older" }
-            : null;
+        const age = d.identity.first_seen
+          ? { v: `${ago(d.identity.first_seen)}+`, why: "since first seen — the token may be older" }
+          : null;
         // Part 53: compare the wallets that matter on this token -- its
         // biggest stored holders, else the wallets its alerts named.
         const compareSet = [
@@ -631,7 +498,7 @@ export default function TokenDetail() {
               </div>
             )}
             <MarketRow market={d.market} watched={!!d.market?.at_watch || !!d.watch}
-                       alerted={d.alert_count > 0} detected={!!d.deployment} />
+                       alerted={d.alert_count > 0} />
             {/* WHAT THE READ DID, beside the tiles it filled. A button
                 whose only feedback is a tile that stays empty reads as a
                 broken button, when the truthful answer is usually that
@@ -660,7 +527,7 @@ export default function TokenDetail() {
                            // page size as the token's trade count.
                            k === "alerts" ? `${label} · ${num(d.alert_count)}`
                              : k === "trades" ? `${label} · ${num(d.trade_count ?? d.trades?.length ?? 0)}`
-                             : k === "deployment" && !d.deployment ? `${label} · none` : label])} />
+                             : label])} />
             </div>
 
             {tab === "overview" && (
@@ -686,7 +553,7 @@ export default function TokenDetail() {
                                 : `holders cannot be read on ${d.chain}`)
                           : undefined} />
                   <Stat label="Age" value={age?.v ?? "—"}
-                        hint={age?.why ?? "no deployment or first sighting recorded"} />
+                        hint={age?.why ?? "no first sighting recorded"} />
                   <Stat label="Tracking"
                         value={(d.tracking ?? []).some((t) => t.live)
                           ? <Badge tone="ok">{(d.tracking ?? []).filter((t) => t.live).length} room(s)</Badge>
@@ -718,8 +585,6 @@ export default function TokenDetail() {
                       const now = Math.floor(Date.now() / 1000);
                       const inRange = (ts: number) => span == null || ts >= now - span;
                       const markers = [
-                        ...(d.deployment?.detected_at && inRange(d.deployment.detected_at)
-                          ? [{ x: d.deployment.detected_at, label: "deployment detected", kind: "deploy" }] : []),
                         ...(d.alerts ?? []).filter((a) => inRange(a.triggered_at)).map((a) => ({
                           x: a.triggered_at, label: `${a.alert_type.replace(/_/g, " ")} alert`,
                           kind: a.alert_type.includes("dormant") ? "dormant"
@@ -738,7 +603,6 @@ export default function TokenDetail() {
                           />
                           {markers.length > 0 && (
                             <p className="chart-key small muted">
-                              <i className="key key-deploy" /> deployment{" "}
                               <i className="key key-whale" /> whale{" "}
                               <i className="key key-dormant" /> dormant{" "}
                               <i className="key key-fresh" /> fresh — hover a line for its moment
@@ -769,17 +633,6 @@ export default function TokenDetail() {
                     </Body>
                   </Panel>
                 </div>
-                {d.deployment && (
-                  <div className="stats">
-                    <Stat label="Launchpad" value={d.deployment.protocol ?? "not attributed"}
-                          to={d.deployment.protocol
-                            ? `/admin/deployments/launchpads/${d.deployment.protocol}` : undefined} />
-                    <Stat label="Deployment signal" value={<Metric value={d.deployment.score} format={(v) => v.toFixed(0)} />} />
-                    <Stat label="Tradeability" value={<Tradeable state={d.deployment.tradeability} />} />
-                    <Stat label="Risk" value={<RiskCell level={d.deployment.risk_level} flags={d.deployment.risk_flags} />} />
-                    <Stat label="Actionability" value={<Actionable mode={d.deployment.actionability} why={d.deployment.actionability_why} />} />
-                  </div>
-                )}
                 <div id="tracking">
                   <TrackingPanel
                     chain={d.chain}
@@ -1005,34 +858,18 @@ export default function TokenDetail() {
               </>
             )}
 
-            {tab === "deployment" && (d.deployment
-              ? <DeploymentPanel d={d.deployment} chain={d.chain} token={d.token} />
-              : (
-                <div className="empty-explained">
-                  <span className="empty-title">No deployment record</span>
-                  <p className="muted">
-                    RayTrack's detector did not see this token launch — it may predate
-                    detection, or launch on a venue the feeds do not cover. Nothing is broken;
-                    there is simply no launch evidence to show. Deployer, launchpad and
-                    deployment signal are therefore <b>not measured</b>.
-                  </p>
-                  <p><Link className="button-link" to="/admin/deployments?tab=feed">Open Deployment Intel</Link></p>
-                </div>
-              ))}
-
             {tab === "risk" && (
               <>
-                {d.deployment ? <RiskPanel d={d.deployment} /> : (
-                  <Panel title="Risk and tradeability">
-                    <p className="muted">
-                      This token was never validated, so tradeability, routes, liquidity, LP,
-                      mint and freeze authority and concentration are all <b>unknown</b> — not
-                      passed. RayTrack never calls a token safe.
-                    </p>
-                    {d.holders?.top10_pct != null && (
-                      <Field label="Top 10 holders (from the last scan)"
-                             value={`${d.holders.top10_pct.toFixed(1)}%`} />
-                    )}
+                {/* ROUTE AND AUTHORITY VALIDATION WENT WITH THE DEPLOYMENT
+                    PIPELINE. What is left is read from the contract row and
+                    the newest holder scan, and none of it is a safety
+                    verdict -- RayTrack never calls a token safe. */}
+                {d.holders?.top10_pct != null && (
+                  <Panel title="Concentration"
+                         note="From the newest stored holder scan. Concentration is a measurement, not a verdict.">
+                    <Field label="Top 10 holders"
+                           value={`${d.holders.top10_pct.toFixed(1)}%`} />
+                    <Field label="Scanned" value={`${ago(d.holders.scanned_at)} ago`} />
                   </Panel>
                 )}
                 {d.contract && (
@@ -1044,8 +881,18 @@ export default function TokenDetail() {
                            value={d.contract.proxy == null ? <DataState state="unknown" />
                              : d.contract.proxy ? "yes" : "no"} />
                     <Field label="Deployer" value={d.contract.deployer
-                      ? <WalletLink chain={d.chain} address={d.contract.deployer} /> : "—"} />
+                      ? <WalletLink chain={d.chain} address={d.contract.deployer} />
+                      : <DataState state="unknown" />} />
                   </Panel>
+                )}
+                {!d.contract && d.holders?.top10_pct == null && (
+                  <div className="empty-explained">
+                    <span className="empty-title">Nothing has been read about this contract</span>
+                    <p className="muted">
+                      No contract read and no holder scan, so verification, proxy
+                      status and concentration are all <b>unknown</b> — not passed.
+                    </p>
+                  </div>
                 )}
                 {d.watch && <Missing signals={d.watch.missing_signals} />}
               </>

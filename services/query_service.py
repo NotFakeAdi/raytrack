@@ -234,14 +234,15 @@ def alerts(limit: int = 50, chain: str | None = None,
 ALERT_KIND_COUNT = {"dormant": "dormant_count", "fresh": "freshie_count",
                     "whale": "whale_count", "smart_money": "smart_money_count"}
 
-#: `alerts` is the ONE alert ledger, and three subsystems write to it:
-#: the wallet watcher, `deploy_worker` (alert_type "deployment") and the
-#: autonomous engine (alert_type "autonomous", or its own kind).
+#: `alerts` is the ONE alert ledger, and more than the wallet watcher has
+#: written to it: the autonomous engine (alert_type "autonomous"), and the
+#: retired deployment pipeline before it (alert_type "deployment").
 #:
-#: The page titled "Wallet Alerts" listed and counted all three, under a
+#: The page titled "Wallet Alerts" listed and counted all of them, under a
 #: hint reading "every wallet alert", while saying in its own subtitle that
-#: the other two live elsewhere. Named here rather than in the page,
-#: because the writers are here.
+#: the others live elsewhere. "deployment" STAYS in this list after the
+#: pipeline's retirement: the rows it wrote are still in `alerts`, and
+#: dropping the name would silently fold them back into the wallet count.
 NON_WALLET_ALERT_TYPES = ("deployment", "autonomous")
 
 
@@ -399,7 +400,7 @@ def alert_detail(alert_id: int) -> dict:
     # before the scoring layer shipped, or the snapshot could not be
     # written" -- and for two whole families that is simply false.
     # `data.record.watch_alert` is the ONLY writer of `alert_intel`, so a
-    # deployment alert (`services.deploy_worker`) and an engine alert
+    # deployment alert (from the retired pipeline) and an engine alert
     # (`app._autonomous_alert_sink`) have never had one and never will:
     # the wallet scorer has no wallet to score. Telling an operator the
     # snapshot "could not be written" about an alert that was never
@@ -420,21 +421,6 @@ def alert_detail(alert_id: int) -> dict:
     return {"ok": True, "alert": row}
 
 
-#: What a `radar_candidates` row actually records, per source. A sweep
-#: row is a discovery; a MANUAL row is a token somebody typed into the
-#: box; a WATCHLIST row is a mirror of an open watch, written by
-#: `radar.link_watchlist`, which the radar never found. One sentence over
-#: all three said the radar "first met your conditions", which is a claim
-#: about a filter that never ran on two of them.
-_RADAR_WHY = {
-    None: "the radar, when it first met your conditions",
-    "SWEEP": "the radar, when it first met your conditions",
-    "MANUAL": "the radar, when you added this token by hand",
-    "WATCHLIST": ("the radar, mirroring a watch you already had — it was "
-                  "not found by a sweep"),
-}
-
-
 #: Alert kinds that carry no wallet-intelligence snapshot BY DESIGN, with
 #: the reason each one does not. `data.record.watch_alert` is the only
 #: writer of `alert_intel` and it scores the WALLETS that tripped a watch;
@@ -443,8 +429,8 @@ _RADAR_WHY = {
 _NO_INTEL_KINDS = {
     "deployment": ("a deployment alert is about a contract and its deployer, "
                    "not about wallets that bought — so there is no wallet "
-                   "scoring snapshot to show. Its evidence is on the "
-                   "deployment page"),
+                   "scoring snapshot to show. The pipeline that sent these "
+                   "has been retired; the alert itself is unaffected"),
     "autonomous": ("an engine alert carries the investigation's own reasoning "
                    "rather than the watch scorer's — the wallet snapshot "
                    "belongs to the watch path and this did not come through "
@@ -510,21 +496,13 @@ TOKEN_ORDERS = {
     "holders_asc": "holders ASC",
 }
 
-# Part 16's tradeability words, from the ten stored states. VERIFIED is the one
-# state that proved both legs; BLOCKED is the one that proved there is no
-# route. Everything else -- including a token with no deployment row at all
-# -- is UNKNOWN, because none of it is a pass.
-TOKEN_TRADEABILITY = {"verified": ("BUYABLE_SELLABLE_VERIFIED",),
-                      "blocked": ("NO_ACTIONABLE_ROUTE",)}
-
-
 @_safe({"ok": False, "tokens": []})
 def token_performance(limit: int = 50, chain: str | None = None,
                       alert_type: str | None = None, order_by: str = "latest",
                       min_alerts: int = 1, days: int | None = None,
                       q: str | None = None, offset: int = 0,
-                      watch: str | None = None, activity: str | None = None,
-                      tradeability: str | None = None) -> dict:
+                      watch: str | None = None,
+                      activity: str | None = None) -> dict:
     """Every watched contract, with what happened after its alerts.
 
     Filtered and sorted server side. A dashboard that fetches 2,000 rows and
@@ -553,9 +531,9 @@ def token_performance(limit: int = 50, chain: str | None = None,
     # in-process dict, so this is free.
     try:
         from . import watch_service
-        # Both records: a radar escalation is a watch, and a WATCHING
+        # Both records: an engine-opened watch is a watch, and a WATCHING
         # filter that hides it is a filter that disagrees with the page
-        # the user escalated it from.
+        # the token was opened from.
         live_rows = watch_service.everything()["watches"]
         live = {w["mint"] for w in live_rows}
         live_by_chain = {}
@@ -571,18 +549,6 @@ def token_performance(limit: int = 50, chain: str | None = None,
             marks = ",".join("?" for _ in live)
             where.append(f"a.token {'IN' if watch == 'watching' else 'NOT IN'} ({marks})")
             args += sorted(live)
-    trade = (tradeability or "").lower()
-    if trade in TOKEN_TRADEABILITY:
-        marks = ",".join("?" for _ in TOKEN_TRADEABILITY[trade])
-        where.append(f"EXISTS (SELECT 1 FROM deployments d WHERE d.chain=a.chain "
-                     f"AND d.token=a.token AND d.tradeability IN ({marks}))")
-        args += list(TOKEN_TRADEABILITY[trade])
-    elif trade == "unknown":
-        proven = [x for v in TOKEN_TRADEABILITY.values() for x in v]
-        marks = ",".join("?" for _ in proven)
-        where.append(f"NOT EXISTS (SELECT 1 FROM deployments d WHERE d.chain=a.chain "
-                     f"AND d.token=a.token AND d.tradeability IN ({marks}))")
-        args += proven
     now_i = int(time.time())
     having, having_args = ["COUNT(*)>=?"], [min_alerts]
     # NEW: first alerted in the last day. ACTIVE: alerted in the last day. The
@@ -736,18 +702,16 @@ def _token_summary(chain: str | None, live_by_chain: dict, now: int) -> dict:
 
 
 def _token_extras(rows: list) -> None:
-    """Deployer, launchpad, verdicts, best signal and wallet count per token.
+    """Best stored signal and wallet count per token.
 
-    Part 16's optional columns. Three batched reads for the page -- the
-    deployment row, the best stored signal, the distinct wallets observed --
-    never one per row and never a provider. A token the bot never saw
-    launch has no deployment row, so those fields stay None and the page
-    says NOT MEASURED rather than inventing a verdict.
+    Part 16's optional columns. Two batched reads for the page, never one
+    per row and never a provider. The deployer and launchpad columns went
+    with the deployment pipeline: a column whose only source is a dropped
+    table is a column that can only ever say NOT MEASURED.
     """
     if not rows:
         return
     pairs = [(r["chain"], r["token"]) for r in rows]
-    deps: dict = {}
     sig: dict = {}
     seen: dict = {}
     for i in range(0, len(pairs), 200):
@@ -755,12 +719,6 @@ def _token_extras(rows: list) -> None:
         marks = ",".join("(?,?)" for _ in chunk)
         flat: list = [x for p in chunk for x in p]
         try:
-            for d in engine.query(
-                    f"SELECT chain, token, deployer, protocol, protocol_confidence, "
-                    f"tradeability, risk_level, actionability, score "
-                    f"FROM deployments WHERE (chain, token) IN ({marks})",
-                    tuple(flat)) or []:
-                deps[(d["chain"], d["token"])] = d
             for d in engine.query(
                     f"SELECT a.chain, a.token, MAX(i.signal_score) AS best "
                     f"FROM alerts a JOIN alert_intel i ON i.alert_id=a.id "
@@ -776,12 +734,6 @@ def _token_extras(rows: list) -> None:
             continue
     for r in rows:
         k = (r["chain"], r["token"])
-        d = deps.get(k) or {}
-        r["deployer"] = d.get("deployer")
-        r["launchpad"] = d.get("protocol")
-        r["launchpad_confidence"] = d.get("protocol_confidence")
-        r["tradeability_state"] = d.get("tradeability") if d else None
-        r["risk_level"] = d.get("risk_level") if d else None
         r["best_signal"] = sig.get(k)
         r["wallet_count"] = seen.get(k)
 
@@ -1228,9 +1180,8 @@ LIQ_COLLAPSE_SHARE = 0.90
 
 @_safe({"ok": False})
 def _token_market(snapshots: list, alerts: list, live: dict,
-                  deployment: dict | None, cached: dict | None = None,
-                  now: float | None = None,
-                  sighting: dict | None = None) -> dict:
+                  cached: dict | None = None,
+                  now: float | None = None) -> dict:
     """Every market cap and liquidity reading this token has, each SAYING
     WHICH ONE IT IS and when it was taken.
 
@@ -1255,6 +1206,7 @@ def _token_market(snapshots: list, alerts: list, live: dict,
                 "measure": measure}
 
     latest = snapshots[-1] if snapshots else None       # oldest-first above
+    oldest = snapshots[0] if snapshots else None
     latest_source = "stored snapshot"
     # WHICH NUMBER THE STORED CAP IS. NULL on rows written before `.262`,
     # and NULL stays "market_cap" here on purpose: unknown provenance is
@@ -1352,8 +1304,12 @@ def _token_market(snapshots: list, alerts: list, live: dict,
     # because a migration moved it, or because the token simply died. The
     # measurement is what we have, so the verdict names the drop and the
     # two readings it came from and stops there.
+    # THE EARLIEST READING WE STILL HAVE, now that the launch feed's own
+    # `liq_usd` is gone with it. A drop is measured against the oldest
+    # SAMPLED liquidity rather than against detection -- a smaller claim,
+    # and one the remaining rows can actually support.
     collapse = None
-    was = (deployment or {}).get("liq_usd")
+    was = (oldest or {}).get("liquidity_usd")
     nowliq = (latest or {}).get("liquidity_usd")
     if (isinstance(was, (int, float)) and isinstance(nowliq, (int, float))
             and was >= LIQ_COLLAPSE_FLOOR_USD and was > 0):
@@ -1362,7 +1318,7 @@ def _token_market(snapshots: list, alerts: list, live: dict,
             collapse = {
                 "from": float(was), "to": float(nowliq),
                 "pct": round(drop * 100.0, 2),
-                "from_at": (deployment or {}).get("detected_at"),
+                "from_at": (oldest or {}).get("ts"),
                 "to_at": (latest or {}).get("ts"),
             }
 
@@ -1383,34 +1339,6 @@ def _token_market(snapshots: list, alerts: list, live: dict,
                               (peak or {}).get("liquidity_usd"),
                               (peak or {}).get("ts"),
                               "highest SAMPLED, not a continuous high") if peak else None,
-        # FDV, not market cap: the launch feed reports fully diluted value,
-        # and a fresh launch's FDV can sit far above its circulating cap. It
-        # was labelled as a market cap.
-        # The radar's own first reading. A separate moment from
-        # detection: the launch feed sees a pool appear, the radar sees
-        # it meet conditions, and those are hours apart on a token that
-        # had to grow into them.
-        # FDV FOR A SWEEP ROW, a market cap for a hand-picked one. The
-        # radar stores both under `mc` because that is the BOUND's name:
-        # a sweep row copies `deployments.fdv_usd`, while a token typed
-        # into the box carries the watch's own `latest_mc`. The tile said
-        # "MC when radar saw it" over both, and sat next to a tile
-        # labelled "Detection MC (FDV)" showing the SAME figure under a
-        # different word. `source` is what tells them apart.
-        "at_radar": entry((sighting or {}).get("mc"),
-                          (sighting or {}).get("liquidity"),
-                          (sighting or {}).get("seen_at"),
-                          _RADAR_WHY.get((sighting or {}).get("source"),
-                                         _RADAR_WHY[None]),
-                          measure=("market_cap"
-                                   if (sighting or {}).get("source") == "MANUAL"
-                                   else "fdv"))
-        if sighting else None,
-        "at_detection": entry((deployment or {}).get("fdv_usd"),
-                              (deployment or {}).get("liq_usd"),
-                              (deployment or {}).get("detected_at"),
-                              "the launch feed, when the launch was detected",
-                              measure="fdv") if deployment else None,
         # Said once, here, so neither front end has to remember it.
         #
         # REWORDED, NOT RELAXED. "Never calls a market provider" stopped
@@ -1618,63 +1546,7 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
     from . import watch_service
     live = watch_service.one(token)
 
-    # Part 21/55: the deployment record, when detection saw this token. One
-    # indexed read on (chain, token). This is what the "deployment detail"
-    # is: the token page with its launch, its deployer, and the four separate
-    # verdicts -- signal, tradeability, risk, actionability -- never merged.
-    deployment = engine.one(
-        "SELECT id, detected_at, deployed_at, source, kind, status, protocol, "
-        "protocol_confidence, protocol_method, deployer, deployer_via, quality, "
-        "deployer_role, resolution, resolution_detail, creation_state, "
-        "disposition, disposition_why, score, score_band, trigger_name, "
-        "deployer_worth, funding_usd, dormancy_days, tradeability, risk_level, "
-        "risk_flags, actionability, actionability_why, liq_usd, fdv_usd, "
-        "validation "
-        "FROM deployments WHERE chain=? AND token=?", (chain, addr))
-    if deployment:
-        deployment["risk_flags"] = engine.decode(deployment.get("risk_flags")) or []
-        # Part 14/31: the route, authority, LP and concentration facts the
-        # validator stored, flattened by the same function the Telegram card
-        # uses. Every field it could not read stays "unknown" -- the page
-        # must never print a pass it was not given.
-        raw_validation = engine.decode(deployment.pop("validation", None))
-        try:
-            from intel import token_validation as _tv
-            deployment["validation_view"] = _tv.card_view(
-                raw_validation, {"risk_level": deployment.get("risk_level"),
-                                 "warnings": deployment["risk_flags"]})
-        except Exception:                                    # noqa: BLE001
-            deployment["validation_view"] = None
-        deployment["alerts_sent"] = engine.scalar(
-            "SELECT COUNT(*) AS n FROM deployment_alerts WHERE deployment_id=?",
-            (deployment["id"],), default=0)
-
-    # WHAT THE RADAR SAW, AND WHEN. `radar_candidates` has stored the
-    # market at the moment a token was first picked up since the funnel
-    # was built, and nothing has ever shown it -- so a token that ARRIVED
-    # from the radar opened on a page reading "launch not detected by
-    # RayTrack", which is true of the launch feed and says nothing about
-    # how this token actually got here.
-    # A REAL SIGHTING BEATS A MIRROR. `radar.link_watchlist` copies every
-    # open watch into `radar_candidates` with `source=WATCHLIST`, and its
-    # own docstring says those are NOT discoveries -- "the radar did not
-    # find them, the watchlist did". This took the oldest row of any
-    # source, so a token mirrored on Monday and genuinely swept on
-    # Tuesday showed the mirror, under a tile reading "when the radar
-    # first met your conditions". The radar had met no conditions: the
-    # row exists because somebody was already watching the token.
-    #
-    # A mirror is still shown when it is all there is -- it is a real
-    # record of when the token entered the radar's view -- but it says
-    # what it is, and a swept row wins whenever one exists.
-    sighting = engine.one(
-        "SELECT seen_at, mc, liquidity, holders, age_sec, dex, state, source "
-        "FROM radar_candidates WHERE chain=? AND token=? "
-        "ORDER BY CASE WHEN source='WATCHLIST' THEN 1 ELSE 0 END, seen_at "
-        "LIMIT 1", (chain, addr))
-
-    market = _token_market(snapshots, alerts_rows, live, deployment,
-                           sighting=sighting,
+    market = _token_market(snapshots, alerts_rows, live,
                            cached=_cached_market(addr, token))
     holders = _holders_view(chain, addr)
 
@@ -1696,12 +1568,10 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
             "known": bool(row),
         },
         "contract": contract,
-        "deployment": deployment,
         # Parts 33/34, in the same one call (§36): who is buying and selling
         # among the wallets RayTrack recorded, and how the early buyers did.
         "consensus": _token_intel.consensus(chain, addr),
-        "early_cohorts": _token_intel.early_cohorts(
-            chain, addr, launch_ts=(deployment or {}).get("deployed_at")),
+        "early_cohorts": _token_intel.early_cohorts(chain, addr),
         "watch": live.get("watch") if live.get("ok") else None,
         "watch_reason": None if live.get("ok") else live.get("reason"),
         "alerts": alerts_rows,
@@ -2293,7 +2163,7 @@ def live_activity(limit: int = 40, since: int | None = None,
 # ----------------------------------------------------------- performance ----
 
 # Measured rows the matrix reads at once. Far above anything this
-# deployment holds, so in practice nothing is cut; it exists so that the
+# the store holds, so in practice nothing is cut; it exists so that the
 # page's cost stops growing with the whole history, and so that the day it
 # does bite the response says which rows it described.
 MATRIX_CAP = 50_000
@@ -2564,7 +2434,7 @@ def intelligence(limit: int = 15) -> dict:
 def token_labels(pairs: list) -> dict:
     """A token's ticker and name, from everything the store knows about it.
 
-    Many tables record a symbol -- the token row, a deployment, an alert, a
+    Many tables record a symbol -- the token row, an alert, a
     discovery run, a watch -- and each page used to read only its own, so a
     token known by name in one place showed as a raw address in another. This
     is the one place that asks all of them, in batched reads keyed on
@@ -2598,7 +2468,6 @@ def token_labels(pairs: list) -> dict:
                 cur["name"] = cur["name"] or r.get("name")
 
     batch("SELECT chain, address AS token, symbol, name FROM tokens", "address")
-    batch("SELECT chain, token, symbol, name FROM deployments", "token")
     batch("SELECT DISTINCT chain, token, symbol, NULL AS name FROM alerts",
           "token")
     batch("SELECT chain, token, symbol, NULL AS name FROM discovery_runs", "token")
@@ -2620,7 +2489,7 @@ def fill_symbols(rows, *, token_key: str = "token", chain_key: str = "chain"):
     store knows one. In place, one batched lookup, returns the rows.
 
     The dashboard showed raw addresses wherever a table happened not to carry
-    a symbol of its own -- every scan, and any deployment or alert whose own
+    a symbol of its own -- every scan, and any alert whose own
     row was written before the name was read -- although another table had
     the name all along. A row that already has a symbol keeps it.
     """
@@ -2708,9 +2577,9 @@ def search(q: str, limit: int = 12) -> dict:
                 r["name"] or "token")
         # Part 7: a symbol can be found from its first letters ("zc" ->
         # ZCAT). Prefix only, on `tokens` -- the alerted and scanned set,
-        # hundreds of rows -- never on `deployments`, which is hundreds of
-        # thousands. Exact hits stay first; LIKE wildcards in the typed text
-        # are removed so "%" cannot turn a prefix into a scan-everything.
+        # hundreds of rows. Exact hits stay first; LIKE wildcards in the
+        # typed text are removed so "%" cannot turn a prefix into a
+        # scan-everything.
         stem = text.replace("%", "").replace("_", "").upper()
         if len(stem) >= 2 and len(out) < limit:
             have = {(o["chain"], o["id"]) for o in out}
@@ -2779,76 +2648,15 @@ def search(q: str, limit: int = 12) -> dict:
     except Exception:
         pass
 
-    # §31: deployments were not searchable at all. A contract that was
-    # detected but never alerted on has no row in `tokens` or `alerts`, so
-    # pasting its address found nothing -- and "nothing" is indistinguishable
-    # from "never seen", which is the one thing the deployment record exists
-    # to be able to answer.
-    #
-    # By address it is one lookup per chain, not one OR across both columns: the
-    # table's indexes lead with `chain` -- (chain, token) and (chain, deployer,
-    # deployed_at) -- so the OR form could use neither and read every
-    # deployment ever recorded, on every keystroke that looked like an address.
-    # The deployer of a contract is a WALLET, and opens as one; it used to be
-    # listed as a "deployment" and open the token page of whatever it made.
     looks_sol = not low.startswith("0x") and 32 <= len(text) <= 44
-    try:
-        if looks_evm or looks_sol:
-            from audit import chains as _chains
-            for c in _chains.ALL:
-                if (c.family == "solana") != looks_sol:
-                    continue
-                for r in engine.query(
-                        "SELECT id, chain, token, symbol, status, "
-                        "tradeability, protocol FROM deployments "
-                        "WHERE chain=? AND token=? LIMIT 1",
-                        (c.key, key)) or []:
-                    add("deployment", r["chain"], r["token"],
-                        f"${r['symbol']}" if r.get("symbol")
-                        else r["token"][:14] + "…",
-                        f"deployment · {str(r.get('status') or 'seen').lower()}"
-                        + (f" · {r['protocol']}" if r.get("protocol") else "")
-                        + (f" · {str(r['tradeability']).lower()}"
-                           if r.get("tradeability") else ""))
-                for r in engine.query(
-                        "SELECT chain, deployer, symbol FROM deployments "
-                        "WHERE chain=? AND deployer=? "
-                        "ORDER BY deployed_at DESC LIMIT 1",
-                        (c.key, key)) or []:
-                    add("wallet", r["chain"], r["deployer"],
-                        r["deployer"][:14] + "…",
-                        f"deployer · latest ${r['symbol']}"
-                        if r.get("symbol") else "deployer")
-        # By symbol: a prefix match can use no index, so it is bounded to the
-        # last 7 days on `ix_deploy_detected` -- the longest window the
-        # Deployments page offers. Unbounded, a symbol nothing matches read
-        # the whole table. Anything older is still found by its address above,
-        # and alerted tokens of any age by the `tokens` lookup.
-        # LIKE wildcards typed into the box are removed: "%%" matched every
-        # deployment of the week.
-        dstem = low.replace("%", "").replace("_", "")
-        if len(dstem) >= 2 and not looks_evm and not looks_sol:
-            import time as _time
-            for r in engine.query(
-                    "SELECT id, chain, token, symbol, status FROM deployments "
-                    "WHERE detected_at >= ? AND symbol IS NOT NULL "
-                    "AND LOWER(symbol) LIKE ? "
-                    "ORDER BY detected_at DESC LIMIT 6",
-                    (int(_time.time()) - 7 * 86400, dstem + "%")) or []:
-                add("deployment", r["chain"], r["token"], f"${r['symbol']}",
-                    f"deployment · {str(r.get('status') or 'seen').lower()}")
-    except Exception:                                        # noqa: BLE001
-        pass
 
     # A contract the tokens table does not hold can still be known by name --
-    # from a discovery run, a scan, a deployment or an alert. Searched by its
-    # address it should come back as its TICKER, and link to its page.
+    # from a discovery run, a scan or an alert. Searched by its address it
+    # should come back as its TICKER, and link to its page.
     if looks_evm or looks_sol:
         from audit import chains as _chains
-        # A deployment hit already opens the token page; a second "token" row
-        # for the same contract would be the same destination listed twice.
         have = {(r["chain"], str(r["id"])) for r in out
-                if r["kind"] in ("token", "deployment")}
+                if r["kind"] == "token"}
         cands = [(c.key, key) for c in _chains.ALL
                  if (c.family == "solana") == bool(looks_sol)]
         scanned = [(r["chain"], r["token"]) for r in engine.query(
@@ -2862,11 +2670,11 @@ def search(q: str, limit: int = 12) -> dict:
 
     # Every token-shaped hit named by its ticker where any table knows one.
     names = token_labels([(r["chain"], str(r["id"])) for r in out
-                          if r["kind"] in ("token", "deployment") and r["chain"]]
+                          if r["kind"] == "token" and r["chain"]]
                          + [(r["chain"], r.get("token")) for r in out
                             if r["kind"] == "scan" and r.get("token")])
     for r in out:
-        if r["kind"] in ("token", "deployment") and r["chain"]:
+        if r["kind"] == "token" and r["chain"]:
             v = names.get((r["chain"], str(r["id"]))) or {}
             if v.get("symbol") and not str(r["label"]).lstrip("$"):
                 r["label"] = f"${v['symbol']}"
@@ -2879,27 +2687,6 @@ def search(q: str, limit: int = 12) -> dict:
                 r["sub"] = f"${v['symbol']} · {r['sub']}"
                 r["symbol"] = v["symbol"]
 
-    # Part 45: launchpads by name. From the SUPPORTED registry only, so a
-    # retired platform cannot be found and opened; matched on the platform's
-    # own key, name and aliases -- this is finding a page, not attributing a
-    # token, so a name is exactly the right key here.
-    if not looks_evm and not looks_hash and not looks_sol:
-        try:
-            from intel import launchpads as _lp
-            from . import deploy_settings as _ds
-            for k in _ds._protocol_keys():
-                p = _lp.get(k, include_retired=False) or {}
-                names = [k, str(p.get("display_name") or "").lower(),
-                         *(p.get("aliases") or ())]
-                if any(n and (n.startswith(low) or low in n) for n in names):
-                    # Not the registry's `detection` word: that is a
-                    # default from before anything was seen, and a search
-                    # result is no place to state live coverage.
-                    add("launchpad", p.get("chain") or "solana", k,
-                        p.get("display_name") or k, "launchpad")
-        except Exception:                                    # noqa: BLE001
-            pass
-
     seen, uniq = set(), []
     for r in out:
         k = (r["kind"], r["chain"], str(r["id"]))
@@ -2911,8 +2698,7 @@ def search(q: str, limit: int = 12) -> dict:
     # §31 asks for results GROUPED by type. Grouped here rather than in the
     # page, so the ordering and the labels cannot drift from what the search
     # actually returns.
-    order = ["token", "deployment", "launchpad", "wallet", "alert", "scan",
-             "user"]
+    order = ["token", "wallet", "alert", "scan", "user"]
     groups: dict = {}
     for r in uniq:
         groups.setdefault(r["kind"], []).append(r)
@@ -2922,9 +2708,8 @@ def search(q: str, limit: int = 12) -> dict:
                        for k in order if k in groups]}
 
 
-_KIND_LABELS = {"token": "Tokens", "deployment": "Deployments",
-                "wallet": "Wallets", "alert": "Alerts", "scan": "Scans",
-                "user": "Users", "launchpad": "Launchpads"}
+_KIND_LABELS = {"token": "Tokens", "wallet": "Wallets", "alert": "Alerts",
+                "scan": "Scans", "user": "Users"}
 
 
 # ------------------------------------------------------------- api usage ----

@@ -5,8 +5,6 @@
 // somebody actually opens it with:
 //
 //   LIVE ALERTS               what fired
-//   INTERESTING DEPLOYMENTS   the newest pipeline
-//   LAUNCHPAD ACTIVITY        which platforms are launching, and how sure we are
 //   TOP WALLETS TO WATCH      who to look at next
 //   SYSTEM WARNINGS           only what is actually wrong
 //   ALPHA FEED                a browse, for when none of the above answered
@@ -16,15 +14,13 @@
 // inventing one for a layout preference would be a second settings system.
 //
 // ONE request for the numbers, not ten. `/command` returns the lot on one
-// clock, launchpad activity included; the only other read is the alert list,
-// and hiding that section stops its request.
+// clock; the only other read is the alert list, and hiding that section
+// stops its request.
 
 import { useCallback, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import Kpi, { type Trend } from "../components/Kpi";
 import { Icon, type IconName } from "../lib/icons";
-import { Actionable, RiskCell, Tradeable } from "../lib/verdicts";
-import { lpStatus, strong, type Launchpads } from "../lib/launchpads";
 import { REFRESH, useLive } from "../lib/refresh";
 import { packGrid } from "../lib/masonry";
 import { PinnedAndRecent } from "../components/Workspace";
@@ -38,30 +34,17 @@ import {
   Metric,
   Panel,
   Signal,
-  Stat,
   Table,
   TokenLink,
   WalletLink,
   ago,
   num,
-  usd,
 } from "../lib/ui";
 
 interface AlertRow {
   id: number; chain: string; token: string; symbol: string | null;
   alert_type: string; triggered_at: number; peak_roi_pct: number | null;
   wallet_count?: number | null;
-}
-interface DeployAlert {
-  deployment_id: number; chain: string; token: string; symbol: string | null;
-  trigger: string; score: number | null; deployer: string | null;
-  deployer_worth: number | null; sent_at: number;
-  tradeability_state?: string | null; risk_level?: string | null;
-  // Optional, and the optionality is the point: `RiskCell` tells an absent
-  // list ("this surface did not fetch them") from an empty one ("the
-  // validator found none"), and only the second may say "nothing flagged".
-  risk_flags?: string[] | null;
-  actionability?: string | null;
 }
 interface Cand {
   chain: string; address: string; discovery_value: number | null;
@@ -80,22 +63,7 @@ interface Cmd {
            symbol?: string | null; alert_type?: string | null; ts: number;
            why: string }[];
   candidates: Cand[];
-  deployments: {
-    recent: DeployAlert[];
-    funnel: Record<string, number>;
-    deployers: Record<string, number>;
-  };
   tracking: { active: number; due_now: number; checks: number };
-  /** Null when the launchpad read failed; absent from an older server. */
-  launchpads?: Launchpads | null;
-  queue?: {
-    waiting: number | null; arrivals_per_min: number | null;
-    throughput_per_min: number | null; oldest_waiting_age: number | null;
-    freshness_window_seconds: number | null;
-    outcomes_24h: { detected: number | null; enriched_pct: number | null;
-                    stale_pct: number | null; enrich_wait_p50: number | null;
-                    enrich_wait_p95: number | null };
-  } | null;
   providers?: Record<string, { calls: number | null; failures: number | null;
                                rate_limited: number | null; avg_ms: number | null }> | null;
   /** Null when the feed could not be read; absent from an older server. */
@@ -106,8 +74,6 @@ interface Cmd {
   /** This window against the previous one; null when it could not be read. */
   trends?: {
     alerts: Trend & { series: number[] | null };
-    deployments: Trend & { series: number[] | null };
-    deployment_alerts: Trend;
     wallets_seen: Trend;
   } | null;
 }
@@ -119,9 +85,7 @@ const QUICK: { label: string; sub: string; icon: IconName; to?: string; hint?: s
     hint: "Paste a token contract, or type a symbol or name…" },
   { label: "Search wallet", sub: "address or label", icon: "wallet",
     hint: "Paste a wallet address…" },
-  { label: "Deployments", sub: "deployment intel", icon: "radar", to: "/admin/deployments" },
   { label: "Wallet alerts", sub: "what fired", icon: "bell", to: "/admin/alerts" },
-  { label: "Launchpads", sub: "per platform", icon: "rocket", to: "/admin/deployments?tab=launchpads" },
   { label: "Watchboard", sub: "live watches", icon: "eye", to: "/admin/live" },
   { label: "Discover wallets", sub: "from a token's holders", icon: "compass", to: "/admin/discovery" },
   { label: "Run holder scan", sub: "reads holders, ranks wallets", icon: "scan", to: "/admin/discovery?focus=1" },
@@ -136,16 +100,13 @@ function uptime(s: number): string {
 // ----------------------------------------------------------------- layout --
 
 const DEFAULT_ORDER = [
-  "alerts", "wallets", "deployments", "launchpads", "queue", "providers",
+  "alerts", "wallets", "providers",
   "activity", "warnings", "alpha", "workspace",
 ] as const;
 type WidgetId = (typeof DEFAULT_ORDER)[number];
 const TITLES: Record<WidgetId, string> = {
   alerts: "Live alerts",
-  deployments: "New deployments",
-  launchpads: "Launchpad activity",
   wallets: "Wallet opportunities",
-  queue: "Queue health",
   providers: "Provider health",
   activity: "Recent activity",
   warnings: "System warnings",
@@ -254,7 +215,6 @@ export default function Overview() {
     isEmpty: (x) => !((x as { alerts?: unknown[] })?.alerts?.length),
   });
   const d = live.data;
-  const dep = d?.deployments;
 
   const visible = layout.order.filter((id) => !hidden(id));
 
@@ -297,90 +257,6 @@ export default function Overview() {
               ])}
             />
           )}
-        </Body>
-      </Panel>
-    ),
-
-    deployments: () => (
-      <Panel title={TITLES.deployments} live={live}
-             note={editing ? undefined : "Signal is about the deployer; tradeability and risk are about the token."}
-             actions={controls("deployments",
-               <Link to="/admin/deployments">deployment intel →</Link>)}>
-        <Body live={live} empty="No deployment alert in this window.">
-          {() =>
-            dep?.recent?.length ? (
-              <Table
-                dense
-                head={["When", "Token", "Chain", "Trigger", "Signal",
-                       "Tradeability", "Risk", "Deployer", "Wealth", "Action"]}
-                // The token page, which exists. This used to open
-                // /deployments?token=..., a filter the page never read, so
-                // the click landed on an unfiltered table.
-                onRow={(i) =>
-                  nav(`/admin/tokens/${dep.recent[i].chain}/${dep.recent[i].token}`)}
-                rows={dep.recent.map((r) => [
-                  ago(r.sent_at),
-                  <TokenLink chain={r.chain} token={r.token} symbol={r.symbol} />,
-                  <Chain chain={r.chain} />,
-                  <span className="small">{r.trigger?.replace(/_/g, " ")}</span>,
-                  <Metric value={r.score} format={(v) => v.toFixed(0)} />,
-                  <Tradeable state={r.tradeability_state} />,
-                  <RiskCell level={r.risk_level} flags={r.risk_flags} />,
-                  r.deployer
-                    ? <WalletLink chain={r.chain} address={r.deployer} />
-                    : <DataState state="unknown" />,
-                  r.deployer_worth == null
-                    ? <DataState state="unknown" />
-                    : usd(r.deployer_worth),
-                  <Actionable mode={r.actionability} />,
-                ])}
-              />
-            ) : (
-              <p className="empty">
-                No deployment alert in this window —{" "}
-                {num(dep?.funnel?.detected)} detected,{" "}
-                {num(dep?.funnel?.deployer_resolved)} with a deployer identified.
-              </p>
-            )
-          }
-        </Body>
-      </Panel>
-    ),
-
-    launchpads: () => (
-      <Panel title={TITLES.launchpads} live={live}
-             actions={controls("launchpads",
-               <Link to="/admin/deployments?tab=launchpads">launchpads →</Link>)}>
-        <Body live={live} empty="No launchpad data yet.">
-          {(o) => {
-            const l = o.launchpads;
-            if (l === null)
-              return (
-                <p className="muted">
-                  The launchpad read failed on the server. The Launchpads tab
-                  shows the same table and says why.
-                </p>
-              );
-            if (!l?.protocols?.length)
-              return <p className="muted">No launchpad data yet.</p>;
-            return (
-              <Table
-                dense
-                head={["Launchpad", "Status", "Launches 24h", "Proven", "Last seen"]}
-                onRow={() => nav("/admin/deployments?tab=launchpads")}
-                rows={l.protocols.map((p) => {
-                  const st = lpStatus(p);
-                  return [
-                    <b>{p.name}</b>,
-                    <Badge tone={st.tone} title={p.why}>{st.word}</Badge>,
-                    num(p.detected),
-                    p.detected ? `${num(strong(p))} / ${num(p.detected)}` : "—",
-                    p.last_seen_age == null ? "—" : ago(l.now - p.last_seen_age),
-                  ];
-                })}
-              />
-            );
-          }}
         </Body>
       </Panel>
     ),
@@ -450,37 +326,6 @@ export default function Overview() {
               <p className="empty ok">Nothing is degraded or blocked.</p>
             )
           }
-        </Body>
-      </Panel>
-    ),
-
-    queue: () => (
-      <Panel title={TITLES.queue} live={live}
-             actions={controls("queue", <Link to="/admin/deployments?tab=unresolved">queue →</Link>)}>
-        <Body live={live}>
-          {(o) => {
-            const q = o.queue;
-            if (!q) return <p className="muted">The enrichment worker has not reported yet — <DataState state="not_measured" />.</p>;
-            const a = q.arrivals_per_min, t = q.throughput_per_min;
-            const behind = a != null && t != null && a > t;
-            return (
-              <div className="stats">
-                <Stat label="Waiting" value={num(q.waiting)}
-                      tone={behind ? "warn" : undefined} />
-                <Stat label="In / out per min"
-                      value={`${a != null ? a.toFixed(0) : "—"} / ${t != null ? t.toFixed(0) : "—"}`}
-                      tone={behind ? "warn" : "ok"}
-                      hint={behind ? "arriving faster than enriched" : "keeping up"} />
-                <Stat label="Oldest waiting"
-                      value={q.oldest_waiting_age != null ? `${Math.round(q.oldest_waiting_age / 60)}m` : "—"}
-                      hint={q.freshness_window_seconds ? `stale after ${Math.round(q.freshness_window_seconds / 60)}m` : undefined} />
-                <Stat label="Stale (24h)"
-                      value={q.outcomes_24h?.stale_pct != null ? `${q.outcomes_24h.stale_pct}%` : "—"}
-                      tone={(q.outcomes_24h?.stale_pct ?? 0) > 20 ? "warn" : undefined}
-                      hint={q.outcomes_24h?.enriched_pct != null ? `${q.outcomes_24h.enriched_pct}% enriched` : undefined} />
-              </div>
-            );
-          }}
         </Body>
       </Panel>
     ),
@@ -650,11 +495,6 @@ export default function Overview() {
                trend={t?.alerts} trendLabel="previous window"
                series={t?.alerts?.series}
                hint={d ? `${num(d.alerts_total)} all time` : undefined} />
-          <Kpi icon="radar" label="New deployments" to="/admin/deployments?tab=feed" live={live}
-               value={<Metric value={t?.deployments?.current ?? dep?.funnel?.detected} />}
-               trend={t?.deployments} trendLabel="previous window"
-               series={t?.deployments?.series}
-               hint={d ? `${num(dep?.deployers?.alerted)} alerted · ${num(dep?.deployers?.unique_deployers)} deployers` : undefined} />
           {/* `counts.suggested`, NOT `candidates.length`. The list beside
               this tile is capped at five by the route, so reading its
               length meant the number could never say more than 5 -- a

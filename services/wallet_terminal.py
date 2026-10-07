@@ -45,7 +45,7 @@ SECTIONS = (
     "profile", "discovery", "financials", "performance", "holdings",
     "positions", "outcomes", "tokens", "trades", "activity", "freshie",
     "dormant", "inflows", "behaviour", "funding", "relationships",
-    "deployments", "alerts", "coverage", "dna", "behaviour_change",
+    "alerts", "coverage", "dna", "behaviour_change",
     "leader_follower",
 )
 
@@ -56,7 +56,6 @@ MAX_OBSERVATIONS = 200
 MAX_TRANSFERS = 400
 MAX_FUNDING = 200
 MAX_ALERTS = 200
-MAX_DEPLOYMENTS = 50
 MAX_RELATIONS = 40
 
 # A wallet the webhook streams is one whose SELLS we see. Anything else, the
@@ -364,7 +363,6 @@ def _observation_row(r: dict) -> dict:
 OPENED_FROM = {
     "alert": "an alert",
     "token": "a token page",
-    "deployment": "a deployment",
     "dormant": "the dormant list",
     "freshie": "a fresh-wallet signal",
     "whale": "a whale signal",
@@ -424,13 +422,6 @@ def _opened_from(chain: str, addr: str, source: str | None) -> dict:
                                    "this wallet has no recorded sighting on "
                                    "that token — it was opened from its holder "
                                    "list, which is a different record")}
-    elif kind == "deployment" and rest:
-        tok = norm_address(chain, rest)
-        out["resolved"] = engine.one(
-            "SELECT token, symbol, deployer, initiator, creator, deployer_role, "
-            "protocol, detected_at, deployed_at, disposition, score, "
-            "tradeability, risk_level FROM deployments WHERE chain=? AND token=?",
-            (chain, tok))
     elif kind == "discovery" and rest.isdigit():
         out["resolved"] = engine.one(
             "SELECT run_id, rank, label, score, excluded, evidence, observed_at "
@@ -1397,7 +1388,7 @@ def _reconstructed_dormancy(chain: str, addr: str, book: dict) -> dict | None:
 
 ACTIVITY_KINDS = ("BUY", "SELL", "TRANSFER", "AIRDROP", "CLAIM", "FUNDING",
                   "BRIDGE", "STAKE", "LP", "MINT", "ALERT", "SIGHTING",
-                  "DEPLOY", "STATUS", "OTHER")
+                  "STATUS", "OTHER")
 
 _FLOW_TO_KIND = {
     "airdrop": "AIRDROP", "claim": "CLAIM", "mint": "MINT",
@@ -1489,19 +1480,6 @@ def activity(chain: str, addr: str, book: dict, *, kinds=None,
             "signal_score": r.get("signal_score"),
         })
 
-    for r in engine.query(
-            "SELECT detected_at, deployed_at, token, symbol, disposition "
-            "FROM deployments WHERE (chain=? AND deployer=?) "
-            "OR (chain=? AND initiator=?) OR (chain=? AND creator=?) "
-            "ORDER BY detected_at DESC LIMIT ?",
-            (chain, addr, chain, addr, chain, addr,
-             MAX_DEPLOYMENTS)) or []:
-        out.append({
-            "ts": r.get("deployed_at") or r.get("detected_at"),
-            "kind": "DEPLOY", "token": r["token"], "symbol": r.get("symbol"),
-            "detail": (r.get("disposition") or "deployment recorded"),
-        })
-
     syms = ledger.symbols(chain, other_tokens) if other_tokens else {}
     for e in out:
         if e.get("symbol") is None and e.get("token"):
@@ -1516,7 +1494,7 @@ def activity(chain: str, addr: str, book: dict, *, kinds=None,
             "limit": limit, "offset": offset, "kinds": list(ACTIVITY_KINDS)}
 
 
-# --------------------------------------------------- alerts and deployments --
+# ------------------------------------------------------------------ alerts --
 
 @safe({})
 def alerts(chain: str, addr: str) -> dict:
@@ -1555,52 +1533,6 @@ def alerts(chain: str, addr: str) -> dict:
     return {"rows": rows, "by_type": kinds,
             "note": ("The outcome is the LONGEST horizon that finished, not "
                      "the first. A pending horizon is not a loss.")}
-
-
-@safe({})
-def deployments(chain: str, addr: str) -> dict:
-    """Tokens this wallet launched, in whichever of the four roles it held.
-
-    `deployer`, `initiator`, `creator` and `factory` are different addresses
-    on a factory chain and all four are correct answers to different
-    questions. They are kept apart here for the same reason they are kept
-    apart in the store.
-    """
-    rows = engine.query(
-        "SELECT token, symbol, name, deployer, initiator, creator, factory, "
-        "creator_source, deployer_role, protocol, protocol_confidence, "
-        "deployed_at, detected_at, status, disposition, score, tradeability, "
-        "risk_level, funding_usd, deployer_worth, creation_state "
-        "FROM deployments WHERE (chain=? AND deployer=?) "
-        "OR (chain=? AND initiator=?) OR (chain=? AND creator=?) "
-        "ORDER BY COALESCE(deployed_at, detected_at) DESC "
-        "LIMIT ?", (chain, addr, chain, addr, chain, addr,
-                    MAX_DEPLOYMENTS)) or []
-    for r in rows:
-        roles = []
-        if r.get("deployer") == addr:
-            roles.append("economic deployer")
-        if r.get("initiator") == addr:
-            roles.append("transaction initiator")
-        if r.get("creator") == addr:
-            roles.append("creator per the explorer")
-        r["roles"] = roles
-    sent = {}
-    if rows:
-        toks = [r["token"] for r in rows]
-        marks = ",".join("?" for _ in toks)
-        for x in engine.query(
-                f"SELECT token, COUNT(*) AS n FROM deployment_alerts "
-                f"WHERE chain=? AND token IN ({marks}) GROUP BY token",
-                (chain, *toks)) or []:
-            sent[x["token"]] = x["n"]
-    for r in rows:
-        r["alerts_sent"] = sent.get(r["token"], 0)
-    return {"rows": rows,
-            "note": ("A wallet with no row here is a wallet the deployment "
-                     "detector never resolved as a deployer — which is a "
-                     "statement about what RayTrack saw launch, not about the "
-                     "wallet.")}
 
 
 # ---------------------------------------------------------------- coverage --
@@ -1889,8 +1821,6 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
         out["funding"] = funding(chain, addr)
     if "relationships" in want:
         out["relationships"] = relationships(chain, addr, book)
-    if "deployments" in want:
-        out["deployments"] = deployments(chain, addr)
     if "alerts" in want:
         out["alerts"] = alerts(chain, addr)
     if "coverage" in want:

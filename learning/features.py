@@ -32,8 +32,6 @@ from . import contract as c
 from . import sources as src
 from .cutoff import Cutoff
 
-DAY = 86400
-
 
 @dataclass
 class Family:
@@ -224,12 +222,12 @@ def token(cut: Cutoff, chain: str, tok: str, *,
         f"{market['age_s']}s old" if market["reading_ts"] else
         "nothing was stored at or before T0")
 
-    dep, dstate = cut.latest(
-        "deployments", "deployer, deployed_at, detected_at, liq_usd, stage",
-        where="chain=? AND token=?", params=(chain, t))
+    # NO LAUNCH RECORD EXISTS ANY MORE. The deployment-tracking subsystem
+    # and its table were removed, so the only thing this layer can date a
+    # token from is the first trade it stored -- which is a CEILING on the
+    # age and says so in `age_basis`. A token nobody has traded through
+    # this bot has an UNKNOWN age rather than a guessed one.
     launch_ts = None
-    if dep:
-        launch_ts = dep.get("deployed_at") or dep.get("detected_at")
 
     # Who else had bought it by T0, from trades alone.
     buyers = cut.rows("trades", "wallet, side, usd, ts",
@@ -253,13 +251,9 @@ def token(cut: Cutoff, chain: str, tok: str, *,
         "market_state": market["state"],
         "launch_ts": launch_ts,
         "age_s": (cut.as_of - int(launch_ts)) if launch_ts else None,
-        "age_basis": ("the deployment record" if dep else
-                      "the first trade this bot stored, which is a CEILING "
+        "age_basis": ("the first trade this bot stored, which is a CEILING "
                       "on the age, never the launch itself" if launch_ts
                       else "unknown"),
-        "has_deployment_record": bool(dep),
-        "deployer": (dep or {}).get("deployer"),
-        "deploy_stage": (dep or {}).get("stage"),
         "observed_wallets": len(wallets) or None,
         "observed_buys": len(buys) or None,
         "observed_buy_usd": (sum(float(r["usd"]) for r in buys if r.get("usd"))
@@ -275,61 +269,20 @@ def token(cut: Cutoff, chain: str, tok: str, *,
                c.PARTIAL if known else
                c.UNAVAILABLE)
     f.provenance = {
-        "tables": ["token_performance_snapshots", "prices", "deployments",
-                   "trades"],
+        "tables": ["token_performance_snapshots", "prices", "trades"],
         "as_of": cut.as_of, "world": cut.world,
         "frozen_fields": sorted(frozen), "market_state": market["state"],
     }
     return f
 
 
-# ---------------------------------------------------------------- deployer --
-
-def deployer(cut: Cutoff, chain: str, addr: str | None) -> Family:
-    """What this deployer had already shipped by T0."""
-    f = Family(c.F_DEPLOYER)
-    if not addr:
-        f.state = c.UNKNOWN
-        f.payload = {"known": False,
-                     "why": "the observation names no deployer"}
-        return f
-    d = norm_address(chain, addr)
-    got = src.deployments_before(cut, chain, d)
-    rows = got["rows"]
-    f.sample = len(rows)
-    f.dropped = got["unplaceable"]
-
-    stamps = [int(r["deployed_at"] or r["detected_at"] or 0) for r in rows]
-    stamps = [s for s in stamps if s]
-    liqs = [float(r["liq_usd"]) for r in rows if r.get("liq_usd")]
-
-    f.payload = {
-        "known": bool(rows),
-        "prior_deployments": len(rows) if rows else None,
-        "first_deployment_ts": min(stamps) if stamps else None,
-        "last_deployment_ts": max(stamps) if stamps else None,
-        "days_since_last": ((cut.as_of - max(stamps)) / DAY) if stamps else None,
-        "median_launch_liquidity_usd": (sorted(liqs)[len(liqs) // 2]
-                                        if liqs else None),
-        "liquidity_sample": len(liqs),
-        "repeat_deployer": (len(rows) >= 2) if rows else None,
-        # Deliberately absent: how the previous launches PERFORMED. That is an
-        # outcome, it lives in `alert_performance` and `token_performance`,
-        # and both are refused by the cutoff gate. A deployer feature built
-        # from the fate of its earlier tokens is a feature built from the
-        # future of every example that shares the deployer.
-        "prior_outcomes": None,
-        "prior_outcomes_why": (
-            "not computed. A deployer's past token performance is stored "
-            "only in tables that are overwritten in place, so it cannot be "
-            "read as of a past moment without leaking"),
-    }
-    f.coverage = _ratio(len(liqs), len(rows)) if rows else None
-    f.state = (c.UNAVAILABLE if not rows else
-               c.PARTIAL if got["state"] != c.AVAILABLE else c.AVAILABLE)
-    f.provenance = {"tables": ["deployments"], "as_of": cut.as_of,
-                    "world": cut.world, "rows": len(rows)}
-    return f
+# THERE IS NO DEPLOYER FAMILY. Everything it could say -- how many tokens
+# this address had shipped by T0, when the last one was, what they launched
+# with -- came from the `deployments` table, and that table and the
+# subsystem that filled it are gone. A family left behind returning
+# "known: False" would be an UNKNOWN the model could learn from, which is
+# the "unknown is not zero" rule inverted: a feature that cannot be
+# computed is removed, not defaulted.
 
 
 # ----------------------------------------------------------------- funding --
@@ -470,6 +423,6 @@ def signal(cut: Cutoff, chain: str, *, event_row: dict | None = None,
 
 
 BUILDERS = {
-    c.F_WALLET: wallet, c.F_TOKEN: token, c.F_DEPLOYER: deployer,
+    c.F_WALLET: wallet, c.F_TOKEN: token,
     c.F_FUNDING: funding, c.F_CLUSTER: cluster, c.F_SIGNAL: signal,
 }

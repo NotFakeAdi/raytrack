@@ -1,11 +1,11 @@
 // Drive the REAL `isActive` over a table of locations and print the verdict.
 //
 // The sidebar's "which row is lit" rule is the one piece of navigation logic
-// that is neither a constant nor a route, and it had two holes at once:
-// standing on DEX Radar lit Live Tokens as well (two rows), and standing on
-// Tokens lit nothing at all (no rows), because the Tokens workspace's home
-// stopped being a sidebar entry. Both are properties of a function, and a
-// Python test reading nav.ts as TEXT could assert neither.
+// that is neither a constant nor a route, and it had two holes at once: a
+// second primary page in one workspace lit two rows, and standing on Tokens
+// lit nothing at all (no rows), because the Tokens workspace's home stopped
+// being a sidebar entry. Both are properties of a function, and a Python
+// test reading nav.ts as TEXT could assert neither.
 //
 // So this imports `nav.ts` itself -- Node strips the types, no build step,
 // no bundler -- and `tests.py` reads the JSON. If it drifts from the shipped
@@ -16,11 +16,10 @@ import { PAGES, isActive, sidebarGroups, describe, workspaceOf,
 
 // Every location worth pinning: a primary page, a tab inside a workspace
 // whose home IS in the sidebar, a tab inside one whose home is NOT, a
-// nested workspace, a detail view, and a `tabOf` entry.
+// nested workspace and a detail view. No page declares `tabOf` since the
+// deployment subsystem went, so that case has no location to pin.
 const PLACES = [
   ["/admin", ""],
-  ["/admin/radar", ""],
-  ["/admin/radar/settings", ""],
   ["/admin/live-tokens", ""],
   ["/admin/tokens", ""],
   ["/admin/live", ""],
@@ -33,8 +32,6 @@ const PLACES = [
   ["/admin/learning/lab", ""],
   ["/admin/scans", ""],
   ["/admin/ops/qa", ""],
-  ["/admin/deployments", "?tab=launchpads"],
-  ["/admin/deployments", ""],
 ];
 
 const rows = sidebarGroups().flatMap((g) => g.pages);

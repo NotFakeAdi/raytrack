@@ -37,7 +37,7 @@ import { Meter } from "../lib/charts";
 import { Term } from "../lib/glossary";
 import { Dossier, Tracking, exportWallet, type Status } from "../lib/intel";
 import {
-  AlertHistory, Behaviour, BehaviourChangePanel, Coverage, Deployments, DormantEvidence,
+  AlertHistory, Behaviour, BehaviourChangePanel, Coverage, DormantEvidence,
   FinancialSnapshot, FoundBecause, FreshieEvidence, Funding, Inflows, Outcomes,
   PnlPanel, ReconciliationNotes,
   TopHoldings, WalletDNAPanel, LeaderFollowerPanel, dur,
@@ -332,7 +332,7 @@ export default function WalletDetail() {
                          <button className={detail === "network" ? "active" : ""}
                                  onClick={() => setDetail(detail === "network" ? "" : "network")}>Funding & network</button>
                          <button className={detail === "alerts" ? "active" : ""}
-                                 onClick={() => setDetail(detail === "alerts" ? "" : "alerts")}>Alerts & deploys</button>
+                                 onClick={() => setDetail(detail === "alerts" ? "" : "alerts")}>Alerts</button>
                          <button className={detail === "lifecycle" ? "active" : ""}
                                  onClick={() => setDetail(detail === "lifecycle" ? "" : "lifecycle")}>Lifecycle</button>
                          <button className={detail === "coverage" ? "active" : ""}
@@ -373,7 +373,6 @@ export default function WalletDetail() {
             </>)}
               {detail === "alerts" && (<>
               <AlertHistory chain={w.chain} a={w.alerts} from={from} />
-              <Deployments chain={w.chain} d={w.deployments} />
             </>)}
               {detail === "lifecycle" && (<>
               <div className="grid side">

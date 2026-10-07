@@ -129,17 +129,12 @@ def build(now=None, chain="solana"):
     _trade(chain, w, "D3vT0ken" + "t" * 33, now - 2 * day, usd=95_000.0)
     made["D"] = 21
 
-    # ---- E: one deployer, repeated launches, repeated funding ----------
-    dep = "E1ffDep1oyer" + "e" * 32
+    # ---- E: one wallet funded by the same funder, over and over ---------
+    # Six edges a month apart from one funder, so the funding derivations
+    # have a repeat relationship to find rather than a single edge.
+    dep = "E1ffFundedWa11et" + "e" * 28
     for i in range(6):
         at = now - (30 * day) + i * 4 * day
-        from data import deploy_store
-        deploy_store.record_deployment(
-            {"chain": chain, "token": f"E1ffT0ken{i}" + "t" * 32,
-             "kind": "pool_created", "source": "geckoterminal/new_pools",
-             "pool": f"E1ffP00l{i}" + "p" * 33, "deployed_at": at,
-             "detected_at": at + 60, "liq_usd": 40_000.0},
-            {"deployer": dep, "quality": "good"})
         _fund(chain, funder, dep, at - 7200)
         made["E"] += 1
 

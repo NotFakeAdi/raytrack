@@ -40,7 +40,6 @@ def token_report(t, deep, overlap_by_wallet) -> str:
     m, h, a = t["market"], t["holders"], t["authorities"]
     d = deep.get(t["ca"]) or {}
     hold = d.get("holders") or {}
-    dep = d.get("deployer") or {}
     wallets = hold.get("holders") or []
 
     L = [f"# {t.get('symbol') or '?'} — {t.get('name') or ''}", ""]
@@ -90,16 +89,6 @@ def token_report(t, deep, overlap_by_wallet) -> str:
                      f"{len(others)} other sampled token(s)"
                      f"{' ⚠' if others else ''} |")
         L.append("")
-
-    L += ["## Deployer", ""]
-    if dep.get("deployer"):
-        L += [f"- `{dep['deployer']}` · quality {dep.get('quality')} · "
-              f"via {dep.get('via')}", ""]
-    else:
-        L += [f"- **UNKNOWN** — {dep.get('reason') or 'not resolved'}",
-              "- This is a limitation of the Solana resolver, not a finding "
-              "about the token. It walks back signature history and stops; "
-              "a token with heavy activity buries its own creation.", ""]
 
     L += ["## Layers that could not answer", ""]
     for name, st in t["intelligence"].items():
@@ -174,9 +163,6 @@ def main(path: str) -> None:
           "this store, so who funded these owners is unanswerable here.",
           "- **No Smart Money.** Nansen is unconfigured in this "
           "environment; nothing was called and nothing is claimed.",
-          "- **No deployers.** All 14 returned the same honest reason: the "
-          "resolver's signature walk does not reach creation on tokens this "
-          "active.",
           "- **No outcomes.** Nothing was measured forward; every horizon "
           "is NOT_COMPUTED rather than a failure.",
           "- **Overlap is not ownership.** Two addresses on two holder "

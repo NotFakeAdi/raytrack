@@ -54,16 +54,18 @@ const TABS: { key: string; label: string; status?: string; reason?: string }[] =
       reason: "TRACKED_WALLET_BUY" },
     { key: "manual", label: "Manual", status: "open",
       reason: "MANUAL_WATCH" },
-    { key: "radar", label: "Radar", status: "open",
-      reason: "RADAR_DISCOVERY" },
     { key: "winners", label: "Winners", status: "WINNER" },
     { key: "archived", label: "Archived", status: "ARCHIVED" },
   ];
 
+// RADAR_DISCOVERY OUTLIVED THE RADAR, so the word stays while the tab
+// does not. Nothing writes this reason any more and the watches it opened
+// are still open: dropping it would print the raw enum at the operator,
+// which is the fault `audit/render.py :: _WATCH_REASON_WORDS` names.
 const REASON_LABEL: Record<string, string> = {
   TRACKED_WALLET_BUY: "tracked wallet",
   MANUAL_WATCH: "manual",
-  RADAR_DISCOVERY: "radar",
+  RADAR_DISCOVERY: "retired radar",
   SCAN: "scan",
 };
 

@@ -48,7 +48,7 @@ def _spy(dbe):
 
 def exercise(now: int) -> dict:
     """Drive every path whose SQL this script exists to check."""
-    from data import deploy_store, engine as dbe, repo
+    from data import engine as dbe, repo
     import tests_patterns_fixtures as fixtures
 
     out = {"routes": 0, "route_errors": []}
@@ -67,13 +67,6 @@ def exercise(now: int) -> dict:
     wallet_intel.derive_funding_relationships(full=True)
     wallet_intel.derive_cotrading()
     wallet_intel.derive_clusters()
-
-    deploy_store.record_deployment(
-        {"chain": "solana", "token": "PgT0ken" + "t" * 37,
-         "kind": "pool_created", "source": "geckoterminal/new_pools",
-         "pool": "PgP00l" + "p" * 38, "deployed_at": now - 300,
-         "detected_at": now - 200, "liq_usd": 40_000.0},
-        {"deployer": "PgDep1oyer" + "q" * 34})
 
     # The autonomous engine and the pattern layer, every job.
     from autonomous import engine as auto, watchers
@@ -101,7 +94,7 @@ def exercise(now: int) -> dict:
     anomalies.sweep(now=now)
     anomalies.recent()
     anomalies.counts_by_kind()
-    for kind in ("wallet", "token", "deployer"):
+    for kind in ("wallet", "token"):
         archetypes.refresh(kind, now=now)
         archetypes.population(kind)
     similarity.similar("solana", "wallet", "A1phaWa11et00" + "a" * 30)

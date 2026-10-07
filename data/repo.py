@@ -30,9 +30,9 @@ def safe(default=None):
     `@safe(dict)` -- 44 of them -- returned the TYPE itself, which is
     truthy, so `rows = f() or []` became `list` and the caller raised
     `'type' object is not iterable` instead of degrading; `@safe(bool)`
-    returned something truthy, so "has the paid feed been read" said yes
-    on a failed read. And `@safe({})` handed every failure the SAME dict,
-    so one caller writing into it changed the next failure's answer.
+    returned something truthy, so a yes/no read said yes on a failed
+    read. And `@safe({})` handed every failure the SAME dict, so one
+    caller writing into it changed the next failure's answer.
     """
     def wrap(fn):
         @functools.wraps(fn)
@@ -927,80 +927,16 @@ def cap_of(market: dict | None) -> tuple:
     return None, None
 
 
-@safe(False)
-def note_pool_venue(chain: str, token: str, venue) -> bool:
-    """Record WHERE A TOKEN TRADES NOW. THE one place that decides it.
-
-    Two callers and one rule, because two places deciding one fact drift:
-    the deployment feed records the pool it just saw, and every market
-    read the bot already makes records the venue that priced it.
-
-    THE SECOND CALLER IS WHY THIS MOVED HERE. The radar's source gate
-    needs to know a Pump.fun token reached Raydium, and production showed
-    625 tokens with origin established and no venue on record at all --
-    not because they had not graduated, but because nothing had ever
-    written down where they trade. Market reads happen constantly, carry
-    `dex` from DexScreener's `dexId` or GeckoTerminal's relationship, and
-    were throwing it away. This costs no new provider call; it keeps an
-    answer the bot was already paying for.
-
-    GRADUATION IS ONE-WAY: see `graduated_venue_sql`, which every venue
-    writer shares. Every other transition still takes the newest reading.
-    """
-    if not chain or not token or not venue:
-        return False
-    venue = str(venue).strip().lower()
-    if not venue:
-        return False
-    tok = norm_address(chain, token)
-    now = _now()
-    return engine.execute(
-        "INSERT INTO dex_pools(chain,token,venue,kind,first_seen_at,"
-        "last_seen_at) VALUES(?,?,?,?,?,?) "
-        "ON CONFLICT (chain,token) DO UPDATE SET "
-        f"venue={graduated_venue_sql()}, "
-        "last_seen_at=excluded.last_seen_at",
-        (chain, tok, venue, "market", now, now), write=True)
-
-
-def graduated_venue_sql(new: str = "excluded.venue",
-                        old: str = "dex_pools.venue") -> str:
-    """The venue a `dex_pools` upsert keeps. GRADUATION IS ONE-WAY.
-
-    A venue a token graduated onto cannot be replaced by one it did not:
-    the feeds keep reporting a token's old bonding-curve pool after it
-    moves, and plain newest-wins flipped it back, so a token counted as
-    graduated or not depending which pool was looked at last.
-
-    ONE EXPRESSION FOR EVERY WRITER. This lived inside `note_pool_venue`
-    as a Raydium-only WHERE, while `dex_seen.record` wrote venues
-    newest-wins with no rule at all -- and when PumpSwap became a
-    graduation venue (.363) neither learned it, so a PumpSwap token could
-    be flipped back to `pump-fun` and refused as "still on the curve".
-    The protected set is the physical one (Raydium + PumpSwap), not the
-    operator's `RADAR_GRADUATION_VENUES` filter: what a token graduated
-    onto is a fact, and which venues to admit is a preference.
-    """
-    from intel.source_gate import GRADUATED_VENUES_default
-    grad = ",".join("'%s'" % v for v in sorted(GRADUATED_VENUES_default()))
-    return (f"CASE WHEN {old} IN ({grad}) "
-            f"AND COALESCE({new}, '') NOT IN ({grad}) "
-            f"THEN {old} ELSE COALESCE({new}, {old}) END")
-
-
 @safe()
 def snapshot_token(chain, token, *, price_usd=None, mcap_usd=None,
                    liquidity_usd=None, volume24h=None, source=None,
-                   measure=None, venue=None) -> None:
+                   measure=None) -> None:
     engine.execute(
         "INSERT INTO token_performance_snapshots(chain,token,ts,price_usd,"
         "mcap_usd,liquidity_usd,volume24h,source,measure) "
         "VALUES(?,?,?,?,?,?,?,?,?)",
         (chain, norm_address(chain, token), _now(), price_usd, mcap_usd,
          liquidity_usd, volume24h, source, measure), write=True)
-    # The venue that priced it, free, from a read already made.
-    if venue:
-        note_pool_venue(chain, token, venue)
 
 
 # ------------------------------------------------- users and analytics ----

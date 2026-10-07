@@ -21,11 +21,6 @@ import { useWorkspace, type Entity, type EntityKind } from "../lib/workspace";
 // query string this page already understands, so a suggestion is exactly as
 // real as a saved view -- and never stored, so it cannot go stale in storage.
 const SUGGESTED: Record<string, { name: string; search: string }[]> = {
-  deployments: [
-    { name: "Solana rich deploys", search: "tab=alerts&chain=solana&trigger=rich_deploy&window=7d" },
-    { name: "Actionable deploys", search: "tab=feed&actionability=ACTIONABLE&window=24h" },
-    { name: "Launchpad activity, 24h", search: "tab=launchpads&window=24h" },
-  ],
   dormant: [{ name: "Dormant 180D+", search: "min_gap_days=180" }],
   rankings: [{ name: "Top discovery", search: "ranking=discovery&window=all" }],
   alerts: [{ name: "Recent whale alerts", search: "type=whale&range=24h" }],
@@ -139,9 +134,7 @@ export function PinButton({ entity }: { entity: Omit<Entity, "at"> }) {
 const KIND_LABEL: Record<EntityKind, string> = {
   token: "Token",
   wallet: "Wallet",
-  deployment: "Deployment",
   alert: "Alert",
-  launchpad: "Launchpad",
 };
 
 /**

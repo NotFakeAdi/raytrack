@@ -1,4 +1,3 @@
-import { Link } from "react-router-dom";
 import { StackedBars } from "../lib/charts";
 import { SavedViews } from "../components/Workspace";
 import { useLive } from "../lib/refresh";
@@ -132,8 +131,7 @@ export default function Alerts() {
       <div className="page-head">
         <h1>Wallet Alerts</h1>
         <span className="sub">
-          Buys by tracked and watched wallets, with what happened after. Deployment
-          alerts live in <Link to="/admin/deployments">Deployment Intel</Link>.
+          Buys by tracked and watched wallets, with what happened after.
         </span>
         <span className="spacer" />
         <Freshly state={alerts.state} updatedAt={alerts.updatedAt}
@@ -144,7 +142,7 @@ export default function Alerts() {
       <div className="stats">
         <Stat label="Total" big value={<Metric value={sm?.total} />}
               hint={chain || kind ? "for this chain and type"
-                : "every wallet alert · deployment and autonomous alerts have their own pages"} />
+                : "every wallet alert · autonomous alerts have their own page"} />
         <Stat label="Today" big value={<Metric value={sm?.today} />}
               to={`/admin/alerts?${keep({ range: "24h" })}`} hint="last 24 hours" />
         <Stat label="Measured" big value={<Metric value={sm?.measured} />}

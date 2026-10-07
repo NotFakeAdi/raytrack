@@ -14,7 +14,7 @@ Two boundaries run through the whole package and are worth stating once.
 
 **DECISION is not DELIVERY.** "This is interesting" is produced by the
 intelligence layers that already exist (`audit/watch.py`, `services/
-deploy_intel.py`, `autonomous/decisions.py`). "Who hears
+`autonomous/decisions.py`). "Who hears
 about it" is produced here. Merging them is how a threshold change silently
 became a routing change: the deployment layer had `will_send` deciding
 delivery inside the scorer, and the only way to stop a noisy room was to
@@ -208,32 +208,16 @@ STRONG_COORDINATION = "STRONG_COORDINATION"
 BUNDLE_LIKE = "BUNDLE_LIKE"
 VERIFIED_BUNDLE = "VERIFIED_BUNDLE"
 
-NEW_DEPLOYMENT = "NEW_DEPLOYMENT"
-HIGH_VALUE_DEPLOYER = "HIGH_VALUE_DEPLOYER"
-DEPLOYER_REPETITION = "DEPLOYER_REPETITION"
-DEPLOYMENT_RISK = "DEPLOYMENT_RISK"
-
 UNUSUAL_FUNDING = "UNUSUAL_FUNDING"
 FUNDING_LINEAGE = "FUNDING_LINEAGE"
 
 LIQUIDITY_ANOMALY = "LIQUIDITY_ANOMALY"
-TRADEABILITY_CHANGE = "TRADEABILITY_CHANGE"
-RISK_CHANGE = "RISK_CHANGE"
 
 ALPHA_CANDIDATE = "ALPHA_CANDIDATE"
 FAVORABLE_EVIDENCE = "FAVORABLE_EVIDENCE"
 HIGH_INTEREST_SIGNAL = "HIGH_INTEREST_SIGNAL"
 BEHAVIOUR_CHANGE = "BEHAVIOUR_CHANGE"
 SMART_MONEY_LIKE = "SMART_MONEY_LIKE_ACTIVITY"
-
-#: THE RADAR PROMOTED A TOKEN TO A WATCH. A genuinely new event rather
-#: than a second name for an existing one: no other producer fires when
-#: the launch funnel decides a candidate has earned attention, which is
-#: why the radar ended at a row in a table and nothing was ever sent.
-#: ALPHA_CANDIDATE could not be reused -- `producers.NOT_WIRED` records
-#: that it is a filtered READ of events other producers already emit, so
-#: wiring it would deliver the same whale buys twice under another name.
-RADAR_PROMOTION = "RADAR_PROMOTION"
 
 # RayTrack 2.0 (section 29). The wallet-first categories.
 #
@@ -290,7 +274,6 @@ QA_FAILED = "QA_FAILED"
 # make the operator configure 20 individual variables").
 WALLET = "WALLET"
 CLUSTER = "CLUSTER"
-DEPLOYMENT = "DEPLOYMENT"
 FUNDING = "FUNDING"
 MARKET = "TOKEN_MARKET"
 INTELLIGENCE = "INTELLIGENCE"
@@ -300,7 +283,11 @@ SELF_HEAL = "SELF_HEAL"
 LEARNING = "LEARNING"
 QA = "QA"
 
-FAMILIES = (WALLET, CLUSTER, DEPLOYMENT, FUNDING, MARKET, INTELLIGENCE,
+#: DEPLOYMENT is gone with the pipeline that filled it. A FAMILY with no
+#: category left is a routing tab an operator can open and never
+#: configure anything in -- "a checkbox that cannot fire must not exist",
+#: one level up.
+FAMILIES = (WALLET, CLUSTER, FUNDING, MARKET, INTELLIGENCE,
             AUTONOMOUS, SYSTEM, SELF_HEAL, LEARNING, QA)
 
 FAMILY_OF = {
@@ -308,14 +295,11 @@ FAMILY_OF = {
     LARGE_SELL: WALLET, CONVICTION: WALLET,
     CLUSTER_FORMING: CLUSTER, STRONG_COORDINATION: CLUSTER,
     BUNDLE_LIKE: CLUSTER, VERIFIED_BUNDLE: CLUSTER,
-    NEW_DEPLOYMENT: DEPLOYMENT, HIGH_VALUE_DEPLOYER: DEPLOYMENT,
-    DEPLOYER_REPETITION: DEPLOYMENT, DEPLOYMENT_RISK: DEPLOYMENT,
     UNUSUAL_FUNDING: FUNDING, FUNDING_LINEAGE: FUNDING,
-    LIQUIDITY_ANOMALY: MARKET, TRADEABILITY_CHANGE: MARKET,
-    RISK_CHANGE: MARKET,
+    LIQUIDITY_ANOMALY: MARKET,
     ALPHA_CANDIDATE: INTELLIGENCE, FAVORABLE_EVIDENCE: INTELLIGENCE,
     HIGH_INTEREST_SIGNAL: INTELLIGENCE, BEHAVIOUR_CHANGE: INTELLIGENCE,
-    SMART_MONEY_LIKE: INTELLIGENCE, RADAR_PROMOTION: INTELLIGENCE,
+    SMART_MONEY_LIKE: INTELLIGENCE,
     # Wallet-first. The buy categories are WALLET because that is the
     # family an operator already routes wallet activity with; the discovery
     # and lifecycle ones are INTELLIGENCE, because "we found a wallet" is
@@ -339,7 +323,7 @@ FAMILY_OF = {
 CATEGORIES = tuple(FAMILY_OF)
 
 FAMILY_LABEL = {
-    WALLET: "Wallet", CLUSTER: "Clusters", DEPLOYMENT: "Deployments",
+    WALLET: "Wallet", CLUSTER: "Clusters",
     FUNDING: "Funding", MARKET: "Token & market",
     INTELLIGENCE: "Intelligence", AUTONOMOUS: "Autonomous",
     SYSTEM: "System", SELF_HEAL: "Self-heal", LEARNING: "Learning",
@@ -397,17 +381,14 @@ DEFAULT_PRIORITY = {
     LARGE_SELL: P2, CONVICTION: P2,
     CLUSTER_FORMING: P1, STRONG_COORDINATION: P1, BUNDLE_LIKE: P2,
     VERIFIED_BUNDLE: P1,
-    NEW_DEPLOYMENT: P2, HIGH_VALUE_DEPLOYER: P1,
-    DEPLOYER_REPETITION: P2, DEPLOYMENT_RISK: P2,
     UNUSUAL_FUNDING: P1, FUNDING_LINEAGE: P2,
-    LIQUIDITY_ANOMALY: P2, TRADEABILITY_CHANGE: P2, RISK_CHANGE: P2,
+    LIQUIDITY_ANOMALY: P2,
     # P2, not P1. A sustained volume move is worth knowing and is not
     # worth interrupting somebody for -- §15's "signal, not spam" applied
     # to the one category most able to fire often.
     VOLUME_SURGE: P2,
     ALPHA_CANDIDATE: P1, FAVORABLE_EVIDENCE: P1,
     HIGH_INTEREST_SIGNAL: P1, BEHAVIOUR_CHANGE: P2, SMART_MONEY_LIKE: P1,
-    RADAR_PROMOTION: P1,
     OUTCOME_UPDATE: P3,
     INCIDENT: P0, PROVIDER_FAILURE: P2, DATABASE_DEGRADED: P0,
     QUEUE_BACKLOG: P2, WATCHER_STALLED: P1, DELIVERY_FAILURE: P1,
@@ -473,11 +454,6 @@ PRESETS = {
         "families": {INTELLIGENCE: IMMEDIATE, AUTONOMOUS: DIGEST,
                      FUNDING: DIGEST, CLUSTER: DIGEST},
     },
-    "DEPLOYMENTS": {
-        "label": "Deployments",
-        "why": "new launches and who launched them",
-        "families": {DEPLOYMENT: IMMEDIATE, FUNDING: DIGEST},
-    },
     "OPS": {
         "label": "System & ops",
         "why": "incidents, repairs and dashboard QA. The admin room",
@@ -508,7 +484,7 @@ DEFAULT_OFF_FAMILIES = (LEARNING,)
 # provider layer, the webhook. A denominator that counted both made a
 # fully-registered process look half-registered.
 WORKER_SUBSYSTEMS = (
-    "followup_worker", "deploy_worker", "backfill_worker",
+    "followup_worker", "backfill_worker",
     "autonomous_worker", "patterns_worker", "learning_worker",
     "nansen_worker", "ops_worker",
     # RayTrack 2.0 (section 69). The wallet-first pass: token watches,

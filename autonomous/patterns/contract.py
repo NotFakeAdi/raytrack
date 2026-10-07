@@ -28,6 +28,9 @@ FAMILIES = (F_WALLET, F_FUNDING, F_DEPLOYER, F_TOKEN, F_CLUSTER, F_TEMPORAL,
 # ------------------------------------------------------ the entity it is on --
 E_WALLET = "wallet"
 E_TOKEN = "token"
+#: RETIRED: no measurer or subject query produces a deployer entity since
+#: the deployment pipeline was removed. Kept for the stored rows, like the
+#: archetype names below.
 E_DEPLOYER = "deployer"
 E_CLUSTER = "cluster"
 ENTITIES = (E_WALLET, E_TOKEN, E_DEPLOYER, E_CLUSTER)
@@ -216,6 +219,10 @@ TOKEN_ARCHETYPES = (T_FAST_LAUNCH, T_SLOW_ACCUMULATION, T_EARLY_WHALE,
                     T_EARLY_FRESHIE, T_CLUSTER_DRIVEN, T_LIQUIDITY_GROWING,
                     T_LIQUIDITY_UNSTABLE)
 
+#: RETIRED with the deployment pipeline: no measurer produces these and
+#: `archetypes` no longer grants them. Kept because `entity_archetypes`
+#: rows already carry the words, and a vocabulary that drops one makes a
+#: stored row unreadable.
 D_FREQUENT = "FREQUENT_DEPLOYER"
 D_REACTIVATED = "REACTIVATED_DEPLOYER"
 D_SERIAL_FUNDER = "REPEATED_FUNDING_TOPOLOGY"

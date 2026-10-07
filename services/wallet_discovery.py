@@ -1616,8 +1616,8 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
     # THE HOLDER COUNT, ONTO THE TOKEN ROW. The scan has just read the
     # holder list -- the one expensive thing it does -- and was keeping
     # the count only on the run. Everything else reads
-    # `tokens.holder_count`: the radar's holder bound, its Holders
-    # column, the Telegram cards. So a token could be scanned and still
+    # `tokens.holder_count`: the Holders column and the Telegram
+    # cards. So a token could be scanned and still
     # show "no holder audit has been run on these yet", and the button
     # offering to scan it could not fill the column it promised.
     #

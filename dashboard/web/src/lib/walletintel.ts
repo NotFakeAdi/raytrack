@@ -25,7 +25,7 @@ export const HEADLINE_HORIZONS: Horizon[] = ["30d", "60d"];
 
 export const ACTIVITY_KINDS = [
   "BUY", "SELL", "TRANSFER", "AIRDROP", "CLAIM", "FUNDING", "BRIDGE",
-  "STAKE", "LP", "MINT", "ALERT", "SIGHTING", "DEPLOY", "STATUS", "OTHER",
+  "STAKE", "LP", "MINT", "ALERT", "SIGHTING", "STATUS", "OTHER",
 ] as const;
 
 /** Server-side data states, mapped onto the dashboard's own words. */
@@ -455,16 +455,6 @@ export interface Intel {
                        basis: string }[];
     note: string;
   };
-  deployments: {
-    rows: (Record<string, unknown> & {
-      token: string; symbol: string | null; roles: string[];
-      protocol: string | null; deployed_at: number | null;
-      detected_at: number; disposition: string | null; score: number | null;
-      tradeability: string | null; risk_level: string | null;
-      alerts_sent: number;
-    })[];
-    note: string;
-  };
   alerts: {
     rows: (Record<string, unknown> & {
       id: number; token: string; symbol: string | null; alert_type: string;
@@ -570,8 +560,6 @@ export function inferFrom(previousPath: string | undefined): From {
   const rest = parts.slice(2);
   if (page === "alerts" && rest[0]) return `alert:${rest[0]}`;
   if (page === "tokens" && rest[1]) return `token:${rest[1]}`;
-  if (page === "deployments" && rest[1] && rest[0] !== "launchpads")
-    return `deployment:${rest[1]}`;
   if (["dormant", "candidates", "watchers", "discovery", "alpha", "rankings",
        "wallets", "compare", "live", "search"].includes(page)) {
     return page;

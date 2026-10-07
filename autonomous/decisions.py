@@ -23,14 +23,14 @@ one kind of evidence the answer is INSUFFICIENT_EVIDENCE, never a confident
 verdict.
 
 The rule this module exists to keep: A MISSING AXIS IS NOT A BAD ONE. An
-unknown wallet is not a bad wallet, a deployer that could not be read is not a
-deployer with no history, and a market that failed to load is not a dull
+unknown wallet is not a bad wallet, a funding trace that could not be read is
+not a wallet with no funder, and a market that failed to load is not a dull
 market. Every guard below scores unknown as unknown and names it in `missing`,
 which is also how the caller learns what is worth going back for.
 
 This module owns no facts. Deployer quality, wallet worth, funding fan-out,
 cluster level and market numbers are decided by their owners
-(`services/deploy_intel.py`, `audit/worth.py`, `intel/funding.py`,
+(`audit/worth.py`, `intel/funding.py`,
 `intel/relations.py`, `services/market_state.py`) and arrive here already
 computed. Re-deriving any of them would be the second implementation this
 codebase keeps paying for. Addresses arrive normalised for the same reason:
@@ -74,14 +74,6 @@ ALERT_MIN_CONFIDENCE = 50.0
 BLOCK_RISK = 70.0
 
 # ------------------------------------------------------------- the readings --
-DEPLOYER_QUALITY = {
-    "bad": 10.0, "poor": 20.0, "weak": 30.0, "mixed": 45.0, "unknown": None,
-    "ok": 55.0, "fair": 55.0, "good": 75.0, "strong": 88.0,
-}
-DEPLOYER_REPEAT = 45.0      # deployed before, no verdict on how it went
-DEPLOYER_FIRST = 25.0       # looked, and there is no track record either way
-DEPLOYER_RICH_USD = 100_000.0
-
 CATEGORY_INTEREST = {"whale": 85.0, "dormant": 78.0, "rich": 65.0,
                      "freshie": 60.0}
 BIG_BUY_USD = 25_000.0
@@ -133,7 +125,10 @@ _RANK = {IGNORE: 0, D_INSUFFICIENT: 1, MONITOR: 2, INVESTIGATE: 3, WATCH: 4,
 # The kinds that make up CONFIDENCE. Fixed, because dividing by "whatever the
 # caller happened to pass" makes a single lucky read look like a complete
 # picture: one key in, one key read, confidence 100.
-CONFIDENCE_KINDS = ("deployer", "buyers", "funding", "cluster", "market")
+#: The sources that make up a full reading. "deployer" went with the
+#: deployment pipeline: a kind that can never answer would permanently cap
+#: confidence at four fifths and make every verdict look half-read.
+CONFIDENCE_KINDS = ("buyers", "funding", "cluster", "market")
 
 
 # ------------------------------------------------------------------ helpers --
@@ -199,73 +194,6 @@ def _axis(value, state: str, why: str, **extra) -> dict:
            "state": state, "why": why}
     out.update(extra)
     return out
-
-
-# ------------------------------------------------------------ the deployer --
-
-def _deployer(ev: dict, now: int) -> dict:
-    d = ev.get("deployer")
-    if not isinstance(d, dict) or not d:
-        return _absent("deployer", "no deployer was supplied")
-
-    prior = _num(d.get("prior_deploys"))
-    worth = _num(d.get("worth_usd"))
-    raw_q = d.get("quality")
-    state = _state_of(d, now, prior is not None or worth is not None
-                      or raw_q is not None)
-
-    # A deployer that could not be read is not a deployer with no history.
-    # This is the failure the repo has written down more times than any other,
-    # and it is worst here: an engine that reads a provider failure as an
-    # absence quietly concludes that every deployer is unremarkable.
-    if state not in ANSWERED:
-        return _reading("deployer", state, None,
-                        "the deployer could not be read, which is not the "
-                        "same as a deployer with nothing behind it",
-                        missing=["deployer"])
-
-    quality = None
-    if isinstance(raw_q, str):
-        if _word(raw_q) in DEPLOYER_QUALITY:
-            quality = DEPLOYER_QUALITY[_word(raw_q)]
-        else:
-            # An unrecognised word is not a grade. Scoring it would launder a
-            # typo into a verdict about somebody's deployments.
-            quality = None
-    else:
-        q = _num(raw_q)
-        quality = max(0.0, min(100.0, q)) if q is not None else None
-
-    missing = []
-    if quality is None:
-        missing.append("deployer.quality")
-    if prior is None:
-        missing.append("deployer.prior_deploys")
-
-    if quality is not None:
-        value, why = quality, (
-            f"the deployer's record grades {quality:.0f}/100")
-    elif prior is not None and prior > 0:
-        value, why = DEPLOYER_REPEAT, (
-            f"the deployer has {int(prior)} prior deployment"
-            f"{'s' if prior != 1 else ''}, with no verdict yet on how they went")
-    elif prior is not None:
-        value, why = DEPLOYER_FIRST, (
-            "no prior deployments on record, so there is no track record "
-            "either way")
-    else:
-        return _reading("deployer", INSUFFICIENT_DATA, None,
-                        "a deployer was supplied but nothing about it was "
-                        "known", missing=["deployer.quality",
-                                          "deployer.prior_deploys"])
-
-    if worth is not None and worth >= DEPLOYER_RICH_USD and value is not None:
-        value = min(100.0, value + 8.0)
-        why += f", and it holds {_usd(worth)}"
-    elif worth is None:
-        missing.append("deployer.worth_usd")
-
-    return _reading("deployer", state, value, why, missing=missing)
 
 
 # -------------------------------------------------------------- the buyers --
@@ -580,7 +508,7 @@ def assess(evidence: dict, *, now=None) -> dict:
     now = int(now) if now is not None else int(time.time())
 
     readings = [fn(ev, now) for fn in
-                (_deployer, _buyers, _funding, _cluster, _history)]
+                (_buyers, _funding, _cluster, _history)]
     market = _market(ev, now)
 
     missing = set()

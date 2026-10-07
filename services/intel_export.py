@@ -86,7 +86,7 @@ def export_markdown() -> str:
               "alert_intel", "patterns", "pattern_observations",
               "learning_examples", "learning_outcomes", "learning_features",
               "autonomous_investigations", "autonomous_checkpoints",
-              "autonomous_events", "deployments", "tokens", "prices",
+              "autonomous_events", "tokens", "prices",
               "api_usage", "alerts", "discovery_runs", "discovery_wallets"):
         sizes.append([t, _n(f"SELECT COUNT(*) AS n FROM {t}")])
     L += _table(["table", "rows"], sorted(sizes, key=lambda r: -r[1]))

@@ -6,7 +6,6 @@ paths:
   - "alerts.py"
   - "broadcast.py"
   - "helpmenu.py"
-  - "deployintel_menu.py"
   - "tracked.py"
   - "flaglist.py"
   - "intro.py"

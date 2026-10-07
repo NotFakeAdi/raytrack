@@ -324,9 +324,9 @@ async def dispatch(category: str, *, chain: str | None = None,
             continue
         if mid is None:
             # A callback that returned nothing did not deliver anything.
-            # The deployment sender learned this the expensive way: a
-            # `None` return was counted as a success and the funnel said
-            # SENT for cards nobody received.
+            # An earlier sender learned this the expensive way: a `None`
+            # return was counted as a success and the ledger said SENT
+            # for cards nobody received.
             _settle(row_id, FAILED, "the sender returned no message id, so "
                                     "nothing is known to have arrived",
                     now=now)

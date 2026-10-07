@@ -24,11 +24,10 @@ What this module owns, and it is deliberately little:
 
 Everything else belongs to a neighbour and is called, never re-implemented:
 `events` normalises and marks, `watchers` holds the registry and its health,
-`pool_watcher` turns the stored feed into events and books its own cursor,
 `investigations` owns the queue, its checkpoints and its scheduling, and
 `decisions` is pure -- evidence in, verdict out. This file adds no second
-opinion about any of them, and none at all about wallet money, deployments,
-funding, relationships or market data, which have owners outside this package.
+opinion about any of them, and none at all about wallet money, funding,
+relationships or market data, which have owners outside this package.
 
 Three rules it exists to keep, each of them a bug this codebase has paid for:
 
@@ -63,7 +62,7 @@ from data.models import norm_address
 from data.repo import safe
 
 from . import contract as c
-from . import decisions, events, facts, investigations, pool_watcher
+from . import decisions, events, facts, investigations
 from . import runners, watchers
 
 # ------------------------------------------------------------- the ceilings --
@@ -104,9 +103,9 @@ QUEUE_CEILING = c._int_env("AUTONOMOUS_QUEUE_CEILING", 400)
 # only the rest is subject to the gate. Small on purpose: this is a lane for
 # the few, not a way around the ceiling.
 RESERVED_FOR_URGENT = c._int_env("AUTONOMOUS_RESERVED_URGENT", 5)
-# What counts as urgent. The event priority scale is `pool_watcher`'s -- 0 is
-# the floor and about 4 is as urgent as an event gets -- so this is the top
-# of it: a whale buy, a strong cluster, a dormant wallet coming back.
+# What counts as urgent. The event priority scale runs from 0 at the floor
+# to about 4 at its most urgent, so this is the top of it: a whale buy, a
+# strong cluster, a dormant wallet coming back.
 URGENT_PRIORITY = float(c._int_env("AUTONOMOUS_URGENT_PRIORITY", 4))
 # How many never-started investigations a pass may retire. The other half of
 # the ceiling: without an expiry the backlog cannot shrink, so the ceiling
@@ -165,12 +164,15 @@ STATE: dict = {
 # is not promoted on its own and the event says so in `filtered_why`: a buy is
 # a buy, and a transfer is not even that (intel.md, "a token transfer is not a
 # trade"). A new type earns a line here rather than a special case in the loop.
+#
+# POOL_CREATED, TOKEN_CREATED and DEPLOYMENT are deliberately ABSENT since
+# the deployment pipeline was retired: nothing emits them any more, and a
+# rule that promotes an event no watcher can produce is a rule that reads
+# as live machinery. Their constants stay in `contract.py` because stored
+# events still carry the words.
 PROMOTES = {
-    c.POOL_CREATED: c.R_NEW_POOL,
     c.LIQUIDITY_ADDED: c.R_NEW_POOL,
     c.LIQUIDITY_REMOVED: c.R_LIQUIDITY_ANOMALY,
-    c.TOKEN_CREATED: c.R_NEW_DEPLOYMENT,
-    c.DEPLOYMENT: c.R_NEW_DEPLOYMENT,
     c.WHALE_BUY: c.R_KNOWN_WHALE,
     c.FRESHIE_BUY: c.R_KNOWN_FRESHIE,
     c.DORMANT_REENTRY: c.R_DORMANT_REENTRY,
@@ -200,10 +202,6 @@ WALLET_FIRST = frozenset({
 # each due row of its kind and is scoped BY that row, so two watchers of one
 # kind cannot advance each other's position.
 RUNNERS = {
-    # The pool watcher owns its own cursor and books its own row: one sweep
-    # covers all five chains, so it is called with the page size alone.
-    c.POOL: lambda w, limit: pool_watcher.sweep(limit),
-    c.DEPLOYMENT_W: runners.deployments,
     c.WALLET: runners.wallet,
     c.FUNDING_W: runners.funding,
     c.TOKEN: runners.token,
@@ -212,11 +210,12 @@ RUNNERS = {
     c.PERFORMANCE: runners.performance,
 }
 
-# The one watcher whose runner books its own row. Everything else is booked by
-# this module through `watchers.touch`, so a cursor has one writer -- and this
-# set is what stops the engine writing a second, emptier cursor over the one
-# the pool sweep just advanced.
-SELF_BOOKING = frozenset({c.POOL})
+# Watchers whose runner books their own row. Everything else is booked by
+# this module through `watchers.touch`, so a cursor has one writer. EMPTY
+# since the pool sweep was retired, and kept rather than deleted: the
+# machinery below branches on it, and a future self-booking runner should
+# find the hook rather than reinvent the second-cursor bug.
+SELF_BOOKING: frozenset = frozenset()
 
 # What a watcher with no runner is told to store. A registered kind nothing
 # feeds is not ACTIVE-and-quiet: it is a gap, and `touch` moving it to
@@ -237,8 +236,8 @@ OPEN_FOR = {
 }
 TERMINAL_FOR = {
     c.IGNORE: c.COMPLETED,
-    # A capability, not a failure: BNB and Robinhood can name a deployer and
-    # can never read its wallet (deploy-intel.md). Looking again changes
+    # A capability, not a failure: BNB and Robinhood have no explorer, so
+    # a wallet's history can never be read there. Looking again changes
     # nothing, so it settles rather than spinning.
     c.BLOCKED: c.COMPLETED,
 }
@@ -465,37 +464,6 @@ def _market_block(chain: str, token: str) -> dict | None:
             "volume_usd": None}
 
 
-@safe({"state": c.UNAVAILABLE, "why": "the deployment record could not be read"})
-def _deployer_block(chain: str, token: str) -> dict | None:
-    from data import deploy_store as ds
-
-    deployer = ds.deployer_of(chain, token)
-    if not deployer:
-        # Never "it has no deployer". No pass has resolved one yet, which is a
-        # gap in our reading and not a fact about the token.
-        return {"state": c.UNKNOWN,
-                "why": "no pass has resolved this token's deployer"}
-    summary = ds.deployer_summary(chain, deployer) or {}
-    deploys = summary.get("deploys")
-    wallet = repo.get_wallet(chain, deployer) or {}
-    return {
-        "state": c.S_OBSERVED,
-        "as_of": _now(),
-        "address": deployer,
-        # This token's own deployment is in the count, and a row cannot be its
-        # own predecessor -- the rule `prior_deployments(before=)` enforces for
-        # the same reason.
-        "prior_deploys": (max(0, int(deploys) - 1) if deploys is not None
-                          else None),
-        "kept_deploys": summary.get("kept"),
-        "first_deploy": summary.get("first_deploy"),
-        # `audit/worth.py` decided this and wrote it; nothing here re-grades a
-        # wallet's worth.
-        "worth_usd": wallet.get("worth_usd"),
-        "worth_kind": wallet.get("worth_kind"),
-    }
-
-
 def _category(row: dict) -> str | None:
     """The buyer's category, in the four words `decisions` knows.
 
@@ -656,7 +624,6 @@ def _evidence(inv: dict) -> dict:
         return ev
     if kind in ("token", "pool"):
         ev["market"] = _market_block(chain, ident)
-        ev["deployer"] = _deployer_block(chain, ident)
         ev["buyers"] = _buyers_block(chain, ident, BUYERS_PER_LOOK)
     elif kind == "wallet":
         ev["funding"] = _funding_block(chain, ident)

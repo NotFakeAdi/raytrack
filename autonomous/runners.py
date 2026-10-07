@@ -10,7 +10,7 @@ four integration bugs in phase 1.
 What none of them do:
 
 * **No polling and no provider.** Every source here is a table the existing
-  pipeline fills: `deployments`, `trades`, `funding_edges`, snapshots,
+  pipeline fills: `trades`, `funding_edges`, snapshots,
   relationships, clusters, `alert_performance`. The autonomous engine adds no
   new call to anybody's API, which is what keeps it from competing with the
   wallet backfill for a rate limit (section 38).
@@ -148,140 +148,6 @@ def _write(out: dict, batch: list) -> bool:
 def _page_bounds(watcher: dict, now: int, window: int = COLD_START_S):
     return facts.cold_start(watcher, window, now)
 
-
-# ===========================================================================
-# DEPLOYMENT -- somebody shipped a contract, and who they are is the question
-# ===========================================================================
-
-_DEPLOY_COLS = ("id, chain, token, pool, symbol, deployer, deploy_tx, "
-                "deployed_at, detected_at, source, kind, quality, factory, "
-                "fdv_usd, liq_usd")
-
-
-@safe(_out(error="the deployment watcher could not run"))
-def deployments(watcher: dict, limit: int = 200) -> dict:
-    """New deployments, as a fact about the DEPLOYER.
-
-    The pool watcher already reads this table and emits POOL_CREATED and
-    TOKEN_CREATED from it; this is deliberately not a duplicate of either.
-    Those two events are about the token appearing. This one is about the
-    wallet that made it -- whether they have shipped before, what they are
-    worth, whether they had been quiet -- which is the question section 5 of
-    the brief asks and the one a deployment card actually answers.
-
-    Both land on the same subject, so they JOIN one investigation rather than
-    opening rival ones: `investigation_key` excludes the trigger exactly so
-    that two reasons to look at one token are two pieces of evidence.
-    """
-    out = _out()
-    now = _now()
-    after_ts, after_id = _page_bounds(watcher, now)
-    try:
-        rows = facts.page(
-            f"SELECT {_DEPLOY_COLS} FROM deployments "
-            "WHERE (detected_at>? OR (detected_at=? AND id>?)) "
-            "ORDER BY detected_at ASC, id ASC",
-            (after_ts, after_ts, after_id), min(limit, MAX_PAGE))
-    except Exception as e:                                       # noqa: BLE001
-        return _fail(out, e)
-
-    out["read"] = len(rows)
-
-    # Both stored facts about every deployer on this page, in two statements
-    # rather than three per row. The per-row calls below then hit the cache.
-    by_chain: dict = {}
-    for r in rows:
-        if c.is_chain(r.get("chain")) and r.get("deployer"):
-            by_chain.setdefault(r["chain"], set()).add(r["deployer"])
-    for ch, who in by_chain.items():
-        facts.deployer_histories(ch, list(who))
-        facts.wallets(ch, list(who))
-
-    batch, last = [], None
-    for row in rows:
-        chain = row.get("chain")
-        last = row
-        if not c.is_chain(chain):
-            out["skipped"] += 1
-            continue
-        deployer = row.get("deployer")
-        if not deployer:
-            # Not a failure and not a gap in this watcher: a row whose
-            # deployer has not been resolved is still covered as a token by
-            # the pool watcher. Counted so an unresolved backlog is visible.
-            out["unknown"] += 1
-            continue
-
-        hist = facts.deployer_history(chain, deployer)
-        wfacts = (facts.wallets(chain, [deployer]) or {}).get(
-            norm_address(chain, deployer)) or {}
-        ts = int(row.get("deployed_at") or row.get("detected_at") or now)
-        cat = facts.category(wfacts, at_ts=ts, now=now)
-
-        prior = int(hist.get("prior") or 0)
-        # The sharper reason, when the evidence on the row supports one. The
-        # engine's triage reads this hint; it never invents a reason of its
-        # own from evidence, because "why did we look at this" is half of the
-        # label a later phase will train on and it must be written once, here.
-        hint = c.R_INTERESTING_DEPLOYER if (prior or cat.get("category")) \
-            else c.R_NEW_DEPLOYMENT
-        batch.append({
-            "chain": chain, "event_type": c.DEPLOYMENT,
-            "ts": ts, "observed_at": int(row.get("detected_at") or ts),
-            "token": row.get("token"), "pool": row.get("pool") or None,
-            "deployer": deployer, "tx_hash": row.get("deploy_tx") or None,
-            "liquidity_usd": _num(row.get("liq_usd")),
-            "source": row.get("source") or "deployments",
-            "priority": _deploy_priority(prior, cat, row),
-            "data_state": cat.get("data_state") or c.S_OBSERVED,
-            "evidence": {
-                "watcher": watcher.get("watcher_id"),
-                "reason_hint": hint,
-                "deployment_id": row.get("id"),
-                "symbol": row.get("symbol") or None,
-                "kind": row.get("kind") or None,
-                "quality": row.get("quality") or None,
-                "factory": row.get("factory") or None,
-                # Named `fdv_usd` and not written to market_cap_usd: a fully
-                # diluted valuation is not a market cap, and a card reading
-                # the wrong column would print one as the other.
-                "fdv_usd": _num(row.get("fdv_usd")),
-                "deployer_prior": prior,
-                "deployer_first_seen": hist.get("first_seen"),
-                "deployer_basis": hist.get("why"),
-                "deployer_category": cat.get("category"),
-                "deployer_groups": cat.get("groups"),
-                "deployer_worth_usd": cat.get("size_usd"),
-                "deployer_worth_kind": cat.get("worth_kind"),
-                "deployer_quiet_days": cat.get("quiet_days"),
-                "unknowns": cat.get("unknowns"),
-            },
-        })
-
-    # The cursor moves ONLY when every event this page owed was written.
-    # Otherwise the rows behind it are re-read next pass, which the event key
-    # makes free -- the alternative is losing them silently.
-    if _write(out, batch) and last is not None:
-        out["cursor"] = facts.at(last.get("detected_at") or after_ts,
-                                 last.get("id") or after_id)
-    return out
-
-
-def _deploy_priority(prior: int, cat: dict, row: dict) -> float:
-    """An ORDERING, not a verdict. Higher goes first."""
-    p = BASE_PRIORITY
-    if cat.get("category"):
-        p += 1.5
-    if prior:
-        p += 1.0
-    if (row.get("quality") or "").lower() in ("good", "high"):
-        p += 0.5
-    return round(p, 2)
-
-
-# ===========================================================================
-# WALLET -- a notable wallet bought something, and nobody asked us to look
-# ===========================================================================
 
 _TRADE_COLS = ("id, chain, wallet, token, side, qty, usd, price_usd, ts, "
                "tx_hash, venue, source")

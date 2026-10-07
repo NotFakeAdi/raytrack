@@ -2313,7 +2313,7 @@ def watch_already_keyboard(mint: str) -> dict:
 
 
 def watch_list(rows: list[dict], cap: int = 10,
-               radar: list | None = None) -> str:
+               engine: list | None = None) -> str:
     """What this chat is watching. Ordered by whatever lapses soonest.
 
     Carries the market cap now against the cap when the watch was set, because
@@ -2332,7 +2332,7 @@ def watch_list(rows: list[dict], cap: int = 10,
         # room that had never typed /watch would read "nothing is being
         # watched here" while the engine was watching nine things — which
         # is the exact split §4 exists to close, printed as a fact.
-        return fit(empty + _radar_watches(radar, set()))
+        return fit(empty + _engine_watches(engine, set()))
 
     # One quote per watch (.190, the one card format): the token, how long is
     # left and its chain on the first row, the market and alerts under it,
@@ -2382,7 +2382,7 @@ def watch_list(rows: list[dict], cap: int = 10,
         Q.append(f"<code>{esc(t['mint'])}</code>")
         L.append(quoted(Q))
 
-    L += _radar_watches(radar, {str(t.get("mint") or "") for t in rows})
+    L += _engine_watches(engine, {str(t.get("mint") or "") for t in rows})
     L.append("<i>Tap a token below to set alerts, or stop one with</i> "
              "<code>/unwatch &lt;mint&gt;</code>")
     return fit(L)
@@ -2391,37 +2391,38 @@ def watch_list(rows: list[dict], cap: int = 10,
 #: `token_watches.reason` is an enum, and this section printed it at the
 #: owner -- RADAR_DISCOVERY, in capitals, as a sentence -- whenever the
 #: watch had no note on it yet.
+#:
+#: RADAR_DISCOVERY OUTLIVED THE RADAR. Nothing writes it any more, and
+#: the watches it opened are still open: a retired source is not a blank
+#: one, and dropping the word would print the enum at the owner again.
 _WATCH_REASON_WORDS = {
-    "RADAR_DISCOVERY": "the radar found it",
+    "RADAR_DISCOVERY": "the retired radar found it",
     "TRACKED_WALLET_BUY": "a tracked wallet bought it",
     "MANUAL_WATCH": "added by hand",
     "SCAN": "scanned here",
 }
 
 
-def _radar_watches(radar, already: set) -> list:
+def _engine_watches(engine, already: set) -> list:
     """Tokens the ENGINE is watching that this room did not ask for.
 
-    §4: the radar and /watchlist are one watch system seen two ways. They
-    were not -- `/watchlist` read `watch_targets` (what a room typed in)
-    and the radar escalated into `token_watches` (what the product found),
-    and neither had ever heard of the other. `watch_service.start` already
-    syncs the first into the second, so this closes the other direction:
-    what the product found, shown where the operator looks.
+    §4: the engine's watchlist and /watchlist are one watch system seen
+    two ways. They were not -- `/watchlist` read `watch_targets` (what a
+    room typed in) and the product escalated into `token_watches` (what
+    it found), and neither had ever heard of the other.
+    `watch_service.start` already syncs the first into the second, so
+    this closes the other direction: what the product found, shown where
+    the operator looks.
 
     SEPARATE SECTION, not merged into the list above. A token this room
-    chose and a token the radar promoted are different claims, and the
+    chose and a token the engine opened are different claims, and the
     buttons underneath only apply to the first -- a merged list would
     offer an Unwatch that does nothing to half of it.
     """
-    rows = [r for r in (radar or [])
+    rows = [r for r in (engine or [])
             if str(r.get("token") or "") not in already]
     if not rows:
         return []
-    # NOT "FOUND BY THE RADAR" any more. A contract put on the radar by
-    # hand is recorded as one now, and it belongs in this section --
-    # it is the engine's watch rather than this room's -- but the radar
-    # did not find it, and the heading said it had.
     out = ["", "<b>📡 WATCHED BY THE ENGINE</b>"]
     for r in rows[:6]:
         sym = esc(r.get("symbol") or _short_addr(r.get("token")))
@@ -2435,9 +2436,9 @@ def _radar_watches(radar, already: set) -> list:
         out.append(f"• {sym} — <i>{esc(why[:44])}</i>" if why
                    else f"• {sym}")
     if len(rows) > 6:
-        out.append(f"<i>and {len(rows) - 6} more — /dexradar</i>")
-    out.append("<i>These are watched by the engine, not by this room. "
-               "/dexradar shows why.</i>")
+        out.append(f"<i>and {len(rows) - 6} more — the dashboard "
+                   f"watchlist has them all</i>")
+    out.append("<i>These are watched by the engine, not by this room.</i>")
     return out
 
 
@@ -3667,177 +3668,48 @@ def _link(chain, kind: str, value) -> str:
     return url.format(esc(value or ""))
 
 
-def dexradar(state: dict) -> str:
-    """The radar, as a card. PURE: `state` is handed in already read.
+# A section head: an icon, a space, then a bold capitalised phrase.
+_SECTION_HEAD = _re.compile(r"^\S{1,3} <b>[A-Z]")
+# A heading that is one bold phrase and nothing else ("<b>🔥 Top accumulation</b>").
+_BOLD_HEAD = _re.compile(r"^<b>[^<]+</b>:?$")
 
-    `audit/` imports nothing from `services/`, so this cannot go and ask
-    the radar anything -- which is the rule that lets the watcher run with
-    `services/` deleted, and is why every number here arrives as an
-    argument.
 
-    IT REPORTS THE FUNNEL, not a token list. A list of candidates is what
-    the dashboard is for; the question this answers in a phone is "is the
-    thing running, and is it finding anything", and those are two numbers
-    and a reason, not a table.
+def _boxed(lines: list, bold_heads: bool = False) -> list:
+    """A card written as blank-line paragraphs, with every paragraph that
+    opens on a section head (icon + bold CAPS) made one quote (.190), and
+    the blank lines between them dropped. Everything else stays as it
+    was."""
+    paras, cur = [], []
+    for line in lines:
+        if line == "":
+            if cur:
+                paras.append(cur)
+                cur = []
+        else:
+            cur.append(line)
+    if cur:
+        paras.append(cur)
+    out = []
+    for para in paras:
+        if len(para) > 1 and (_SECTION_HEAD.match(para[0])
+                              or (bold_heads and _BOLD_HEAD.match(para[0]))):
+            out.append(quoted(para))
+        else:
+            out.extend(para)
+    return out
 
-    WHAT THE RADAR FOUND AND WHAT SOMEBODY TYPED IN ARE TWO CLAIMS. One
-    "promoted" number counted both, so a radar holding one discovery and
-    seventeen hand-typed contracts reported eighteen, and four of the
-    five "Latest" rows said "chosen by hand" -- the card answering its
-    own question with the owner's work.
 
-    "ON" IS A CONDITION BEING SET, which is what the sweep tests. Asked
-    of the saved presets instead, this printed "No filter is switched
-    on" above the list of conditions that could not match.
+def _chain_name(chain) -> str:
+    """The chain's display name, falling back to whatever it was called.
+
+    Never raises and never returns empty: a row that omits the chain is a row
+    the reader has to guess about, and an EVM address looks identical on
+    Ethereum, Base, BNB and Robinhood.
     """
-    on = [c for c in (state.get("chains") or []) if c.get("enabled")]
-    off = [c for c in (state.get("chains") or []) if not c.get("enabled")]
-    conditions = int(state.get("conditions") or 0)
-    filter_on = bool(state.get("filter_on"))
-    saved = int(state.get("saved") or 0)
-    L = ["\U0001f4e1 <b>DEX Radar</b>"]
-    if not filter_on:
-        L += ["", "<i>No condition is set, so nothing is being "
-                  "looked for.</i>"]
-    elif not on:
-        # A chain being off is filtered at the universe, not inside
-        # `passes`, so with none on the sweep reads an empty table
-        # however many conditions are set. "7 conditions" alone would be
-        # true and would hide the switch that is actually stopping it.
-        L += ["", f"{conditions} condition{'' if conditions == 1 else 's'} "
-                  f"set, but <b>no chain is switched on</b> — nothing is "
-                  f"being read."]
-    else:
-        L += ["", f"{conditions} condition{'' if conditions == 1 else 's'} · "
-                  f"{len(on)} chain{'' if len(on) == 1 else 's'}"
-                  + (f" · {saved} saved" if saved else "")]
-        if off:
-            L.append("<i>off: " + esc(", ".join(c["chain"] for c in off))
-                     + "</i>")
-    L.append(RULE)
-
-    seen = int(state.get("seen") or 0)
-    waiting = int(state.get("waiting") or 0)
-    found = int(state.get("found") or 0)
-    by_hand = int(state.get("by_hand") or 0)
-    relinked = int(state.get("relinked") or 0)
-    L.append(f"\U0001f50e <b>Considering</b> — {seen:,}")
-    if waiting:
-        # NOT COUNTED ABOVE. A hand-added contract skips the filter by
-        # design, so calling it something the radar is considering
-        # credited the radar with a judgement it never made.
-        L.append(f"<i>and {waiting:,} added by hand, waiting out the "
-                 f"settle window</i>")
-    L.append(f"\U0001f440 <b>Promoted to a watch</b> — "
-             f"{found + by_hand + relinked:,}")
-    parts = [f"{found:,} the radar found"] if found else []
-    if by_hand:
-        parts.append(f"{by_hand:,} added by hand")
-    if relinked:
-        # ALREADY WATCHED BEFORE THE RADAR SAW THEM. `link_watchlist`
-        # mirrors the live watchlist into the funnel; nothing promoted
-        # these, and counting them as finds or as hand-adds claimed a
-        # decision that was made somewhere else entirely.
-        parts.append(f"{relinked:,} already on the watchlist")
-    if len(parts) > 1:
-        L.append("<i>" + " · ".join(parts) + "</i>")
-    # A FLOOR, NOT A TOTAL, and said as one: this counts what the last
-    # sweep looked at, not every token on the chain.
-    looked = state.get("last_seen")
-    if looked:
-        L.append(f"<i>the last sweep read {int(looked):,} "
-                 f"launch{'' if int(looked) == 1 else 'es'}</i>")
-        top = state.get("top_reject") or {}
-        if not seen and top.get("n"):
-            # WHAT A ZERO MEANS. "Considering — 0" over a sweep that read
-            # two hundred launches reads as a dead radar, and it is
-            # usually one bound doing all the rejecting. Said as a count
-            # of what was read, never as a count of the chain.
-            L.append(f"<i>of the {int(top.get('of') or 0):,} newest, "
-                     f"{int(top['n']):,} fail on: "
-                     f"{esc(str(top.get('why') or ''))}</i>")
-    elif state.get("last_run_ts"):
-        # A SWEEP THAT READ NOTHING RAN. Asked of the COUNT, a pass over
-        # an empty window answered "never run" and pointed the owner at
-        # a dead worker when the window was simply empty -- every chain
-        # off, or nothing launched inside it.
-        L.append("<i>the last sweep read no launches — nothing is "
-                 "landing in the window it looks at</i>")
-    elif filter_on:
-        L.append("<i>no sweep has recorded a pass yet</i>")
-
-    recent = state.get("recent") or []
-    hand = state.get("recent_hand") or []
-    if recent:
-        L += ["", "<b>Latest finds</b>"]
-        L += [_radar_row(r) for r in recent[:5]]
-    elif filter_on:
-        # NOT "no results". An empty funnel and a broken one look the same
-        # from here, and the difference is the whole point of saying which.
-        L += ["", "<i>The radar has not found one yet. A candidate is "
-                  "promoted when a tracked wallet buys it or its market "
-                  "moves.</i>"]
-    if hand:
-        L += ["", "<b>Added by hand</b>"]
-        L += [_radar_row(r, plain="chosen by hand") for r in hand[:3]]
-
-    unfireable = state.get("unfireable") or []
-    if unfireable:
-        # "SET ASIDE", NOT "CANNOT MATCH", because that stopped being
-        # true. The sweep now drops a bound no launch in the window can
-        # answer and runs without it -- the screen had always done so,
-        # and the two disagreeing is what listed a token as qualifying
-        # on the page while the sweep recorded nothing. A condition that
-        # IS being skipped must not be described as one that is failing.
-        L += ["", "⚠️ <b>Conditions set aside</b>",
-              "<i>nothing in the window can answer these, so the sweep "
-              "ran without them</i>"]
-        for u in unfireable[:3]:
-            L.append(f"• {esc(u.get('preset'))} — "
-                     f"<i>{esc(u.get('why'))}</i>")
-        if len(unfireable) > 3:
-            # NOT SILENTLY CUT. Three of nine set-aside conditions
-            # printed as three under-reports what this block exists for.
-            L.append(f"<i>…and {len(unfireable) - 3} more</i>")
-    # APPLIED AND IMPOSSIBLE, which is the opposite of set aside: the
-    # filter asks for something the source gate never lets in.
-    for c in state.get("conflicts") or []:
-        L += ["", "⛔ <b>Nothing can match</b>", f"<i>{esc(c)}</i>"]
-
-    L += ["", "<i>Conditions and chains are edited on the dashboard — "
-              "Radar → Controls. /watchlist shows what is being "
-              "watched.</i>"]
-    return fit(L)
-
-
-def _radar_row(r: dict, plain: str | None = None) -> str:
-    """One promoted candidate. The symbol if we have one, the address if not.
-
-    `COALESCE(c.symbol, t.symbol)` upstream is why this usually has a
-    name now: three of five rows were truncated contract addresses
-    because `add_manual` writes no symbol -- nobody types one -- while
-    the `tokens` table held it the whole time.
-
-    `plain` is the reason this row's heading already states, dropped so
-    "Added by hand" is not followed by four rows saying "chosen by hand".
-    """
-    sym = esc(r.get("symbol") or _short_addr(r.get("token")))
-    why = (r.get("escalate_why") or "").strip()
-    if plain and why.lower() == plain.lower():
-        why = ""
-    return f"• {sym} — <i>{esc(why[:48])}</i>" if why else f"• {sym}"
-
-
-def dexradar_elsewhere() -> str:
-    """Why this room has no radar. A refusal that reads as a sentence."""
-    return fit([
-        "\U0001f4e1 <b>DEX Radar</b>",
-        "",
-        "The radar runs in the home room. Nothing about it is configured "
-        "per chat, so there is nothing here to show you.",
-        "",
-        "<i>/scan a contract works anywhere.</i>",
-    ])
+    try:
+        return chains.get(chain).name
+    except Exception:                                        # noqa: BLE001
+        return str(chain or "solana").title()
 
 
 def _explorer_host(chain) -> str:
@@ -3857,8 +3729,6 @@ def _explorer_host(chain) -> str:
 
 AUTONOMOUS_REASONS = {
     "NEW_POOL": "a new pool",
-    "NEW_DEPLOYMENT": "a new deployment",
-    "INTERESTING_DEPLOYER": "the deployer",
     "KNOWN_WHALE": "a whale",
     "KNOWN_FRESHIE": "a fresh wallet",
     "DORMANT_REENTRY": "a dormant wallet came back",
@@ -4899,748 +4769,6 @@ def _tracking_entries(events: list) -> list[dict]:
                          else "buy")
         out.append(m)
     return sorted(out, key=lambda x: x.get("ts") or 0)
-
-
-# ------------------------------------------------------ deployment intel --
-#
-# A SEPARATE card family. §24 and §51 both say the Dormant/Freshie/Whale
-# cards must not change, so nothing here touches `watch_alert` -- these are
-# new functions with their own callback prefixes, and the only shared code is
-# `fit`, `esc`, `money` and `_link`, all of which are formatting rather than
-# vocabulary.
-#
-# §24 also asks for concise rather than a dossier: the deep investigation is
-# the dashboard's job, and a card that scrolls is a card nobody reads on a
-# phone during a launch.
-
-# The trigger's own headline, keyed by the name the settings module owns, so
-# a new trigger needs a row here and nothing else.
-_DEPLOY_HEADS = {
-    "dormant_deploy": ("\U0001f6cc", "RICH DORMANT DEPLOY"),
-    "first_deploy": ("\U0001f4b0", "RICH FIRST DEPLOY"),
-    "funded_deploy": ("\U0001f4b0", "RICH WALLET → DEPLOY"),
-    "rich_deploy": ("\U0001f4b0", "RICH DEPLOY"),
-    "funded_buy": ("\U0001f4b0", "RICH WALLET → EARLY BUY"),
-}
-
-_DEPLOY_RULE = "━" * 22
-
-
-def _age_words(seconds) -> str:
-    """How long ago, in the compact form the card header wants."""
-    if seconds is None:
-        return "—"
-    s = max(0, int(seconds))
-    if s < 90:
-        return f"{s}s"
-    if s < 5400:
-        return f"{s // 60}m"
-    if s < 172800:
-        return f"{s // 3600}h"
-    return f"{s // 86400}d"
-
-
-def _gap_words_deploy(days) -> str:
-    if days is None:
-        return "—"
-    d = float(days)
-    if d < 60:
-        return f"{d:.0f} days ago"
-    if d < 730:
-        return f"{d / 30.0:.0f} months ago"
-    return f"{d / 365.0:.1f} years ago"
-
-
-def _chain_name(chain) -> str:
-    """The chain's display name, falling back to whatever it was called.
-
-    Never raises and never returns empty: a row that omits the chain is a row
-    the reader has to guess about, and an EVM address looks identical on
-    Ethereum, Base, BNB and Robinhood.
-    """
-    try:
-        return chains.get(chain).name
-    except Exception:                                        # noqa: BLE001
-        return str(chain or "solana").title()
-
-
-def _chain_reads_wallets(chain) -> bool:
-    """Whether this chain can value a wallet at all.
-
-    render.py deliberately imports nothing from intel/, data/ or services/.
-    audit/chains.py is the one module it may reach for, because the
-    capability table is exactly what a card is supposed to consult before
-    claiming a signal nobody could have looked up.
-    """
-    try:
-        from . import chains as _chains
-        return _chains.get(chain).can(_chains.PORTFOLIO)
-    except Exception:
-        return True
-
-
-def _deployer_caveat(res: dict) -> str:
-    """One sentence saying why the deployer is not fully trusted."""
-    if res.get("quality") == "partial":
-        return res.get("reason") or "sources disagree on the deployer"
-    return res.get("reason") or "deployer could not be fully verified"
-
-
-
-def _deploy_validation_block(a: dict) -> list[str]:
-    """TRADEABILITY, TOKEN, LP and WHAT WAS NOT CHECKED. §12.
-
-    Reads `a["validation_view"]` -- a flat dict of strings prepared by
-    `intel/token_validation.card_view` -- and imports nothing to do it.
-    `audit/` importing `intel/` is the one layering rule this package has, and
-    an earlier draft of this function broke it; the test that enforces the
-    direction is what caught it.
-
-    Compact on purpose: the deep detail belongs in the dashboard. Every line
-    is something that was actually established, and a check that did NOT run
-    says so in the last block rather than being quietly omitted -- a reader
-    who cannot tell an absent check from a passed one has been told nothing.
-
-    §17: nothing here says SAFE, LEGIT or NOT A RUG. The words are
-    verified / refused / unknown, because that is what the evidence supports.
-    """
-    v = a.get("validation_view")
-    if not v:
-        return []
-    L: list[str] = []
-
-    # §7. What RayTrack is TELLING you, first, so the 98 above it can never be
-    # read on its own. `SIGNAL 98 · TRADEABLE: not checked` was accurate in
-    # every field and left the operator to guess what to do with it.
-    act = a.get("actionability") or {}
-    if act.get("label"):
-        L.append(f"<b>ALERT: {esc(str(act['label']))}</b>")
-        if act.get("why"):
-            L.append(f"<i>{esc(str(act['why']))}</i>")
-        L.append("")
-
-    icon = ("✅" if v.get("verified") else
-            "⛔" if v.get("confirmed_untradeable") else "⚠️")
-    # §8: its own heading, so the WHY block above -- which is about the
-    # DEPLOYER -- can never be read as a statement about the token.
-    # §4. The four lines together, so SIGNAL cannot be read on its own.
-    # §3: the WORD, not the internal state name -- a card saying "not checked"
-    # and nothing else tells a reader less than saying nothing.
-    L.append("📈 <b>TRADE / RISK</b>")
-    word = str(v.get("headline") or "UNKNOWN")
-    tail = ({"ACTIONABLE": "", "INTELLIGENCE_ONLY": " — INTELLIGENCE ONLY",
-             "BLOCKED": " — BLOCKED"}
-            .get(str((a.get("actionability") or {}).get("mode") or ""), ""))
-    L.append(f"{icon} TRADEABILITY: <b>{esc(word)}</b>{esc(tail)}")
-    L.append(f"<i>{esc(str(v.get('state_meaning') or ''))}</i>")
-    L.append(f"Buy route: {esc(str(v.get('buy')))} · "
-             f"Sell route: {esc(str(v.get('sell')))}")
-    if v.get("round_trip_pct") is not None:
-        L.append(f"Round trip: {float(v['round_trip_pct']):.1f}% of the buy")
-    # §17. "Jupiter route verified", never "Axiom tradable" -- the evidence is
-    # about an aggregator's routing, not about any particular venue's UI.
-    if v.get("route_source") and v.get("verified"):
-        L.append(f"<i>{esc(str(v['route_source']))} verified</i>")
-    bits = []
-    if v.get("venue"):
-        bits.append(f"Venue: {esc(str(v['venue']))}")
-    if v.get("liquidity_usd") is not None:
-        bits.append(f"Liquidity: {money(v['liquidity_usd'])}")
-    if bits:
-        L.append(" · ".join(bits))
-    L.append("")
-
-    # NOT_APPLICABLE prints as a sentence rather than a tick: an ERC-20 having
-    # no mint authority is not a clean bill of health, and rendering it like
-    # one is the overpromise this file exists to avoid.
-    model = v.get("authority_model")
-    if model == "spl":
-        L.append("🔐 <b>TOKEN</b>")
-        L.append(f"Mint authority: {esc(v.get('mint_authority') or 'unknown')}")
-        L.append(f"Freeze authority: {esc(v.get('freeze_authority') or 'unknown')}")
-        L.append("")
-    elif model == "erc20":
-        L.append("🔐 <b>TOKEN</b>")
-        ver = v.get("verified_source")
-        L.append("Source: " + ("published" if ver is True else
-                               "not published" if ver is False else "unknown"))
-        if v.get("proxy") is not None:
-            L.append("Proxy: " + ("yes — it can be swapped out under whoever "
-                                  "holds it" if v["proxy"] else "no"))
-        L.append("<i>an ERC-20 has no mint or freeze authority to revoke</i>")
-        L.append("")
-
-    # §7. "unknown" and "unlocked" are different sentences, and keeping them
-    # apart is the entire reason this block is printed at all.
-    L.append("💧 <b>LP</b>")
-    L.append(f"Status: {esc(str(v.get('lp_status', 'UNKNOWN')).lower())}"
-             + (" — no lock registry is available to this build"
-                if v.get("lp_unknown") else ""))
-    L.append("")
-
-    if v.get("top10_pct") is not None:
-        line = f"👥 Top 10 wallets: {float(v['top10_pct']):.1f}%"
-        if v.get("pooled_pct") is not None:
-            line += f" · pooled {float(v['pooled_pct']):.1f}% (excluded)"
-        L.append(line)
-        L.append("")
-
-    if v.get("warnings"):
-        L.append(f"⚠️ <b>RISK: {esc(str(v.get('risk_level') or ''))}</b>")
-        L += [f"• {esc(w)}" for w in v["warnings"]]
-        L.append("")
-
-    if v.get("not_checked"):
-        L.append("❓ <b>WHAT WAS NOT CHECKED</b>")
-        L += [f"• {esc(w)}" for w in v["not_checked"]]
-        L.append("")
-    return L
-
-
-def deploy_alert(a: dict) -> str:
-    """The card for one deployment intelligence event.
-
-    `a` is an assessment from `services/deploy_intel.assess` plus the trigger
-    it fired on. Everything printed here is something that was actually read:
-    a section whose input is missing is omitted or says it is missing, and is
-    never filled in with a zero.
-    """
-    ev = a.get("event") or {}
-    res = a.get("resolution") or {}
-    hist = a.get("history") or {}
-    fund = a.get("funding") or {}
-    sc = a.get("score") or {}
-    trigger = a.get("trigger") or "rich_deploy"
-    chain = ev.get("chain") or "solana"
-    emoji, head = _DEPLOY_HEADS.get(trigger, _DEPLOY_HEADS["rich_deploy"])
-
-    # The headline may not say RICH about a wallet whose worth we never read.
-    # Caught by rendering the BNB case: the card led with "RICH FIRST DEPLOY"
-    # and then said "Worth: not readable on this chain" four lines down --
-    # the badge claiming money the card itself could not show, which is the
-    # one rule this file exists to keep. The triggers all require a measured
-    # worth today, so this cannot fire from the worker; it is here so that a
-    # trigger added later cannot quietly reintroduce it.
-    if a.get("worth") is None and head.startswith("RICH"):
-        head = head[len("RICH "):].strip() or "DEPLOY"
-
-    # One header line, not a rule above and below it (.190, the one card
-    # format): three lines of chrome before the token was a phone line lost.
-    L = [f"{emoji} <b>{esc(head)}</b>", ""]      # its own line, outside any quote
-
-    # --- the token ---------------------------------------------------------
-    sym = ev.get("symbol")
-    L.append(f"\U0001fa99 <b>${esc(sym)}</b>" if sym
-             else "\U0001fa99 <b>New deployment</b>")
-    facts = []
-    # FDV, and labelled as FDV: the launch feed reports fully diluted value,
-    # which for a fresh launch can sit far above its circulating market cap.
-    if ev.get("fdv_usd"):
-        facts.append(f"FDV: {money(ev['fdv_usd'])}")
-    if ev.get("liq_usd"):
-        facts.append(f"LIQ: {money(ev['liq_usd'])}")
-    facts.append(f"AGE: {_age_words(ev.get('age_seconds'))}")
-    L.append(esc(" · ".join(facts)))
-    # The launch platform, only where the chain or an index established it
-    # (see services/deploy_intel.launchpad_view). A line that is absent says
-    # nothing; a guessed platform would say something false.
-    lp = a.get("launchpad_view") or {}
-    if lp.get("name"):
-        L.append(f"LAUNCHPAD: <b>{esc(lp['name'])}</b> · "
-                 f"<i>{esc(lp.get('confidence') or '')}</i>")
-    L.append("")
-
-    # --- the deployer ------------------------------------------------------
-    dep = res.get("deployer")
-    if dep:
-        L.append("\U0001f680 <b>DEPLOYER</b>")
-        L.append(f"<code>{esc(_short_addr(dep))}</code>")
-        worth = a.get("worth")
-        if worth is not None:
-            L.append(f"Worth: {money(worth)}")
-        elif not _chain_reads_wallets(chain):
-            # Permanent on BNB and Robinhood: those chains can name a
-            # deployer (the RPC route needs no index) and cannot read its
-            # wallet at all. "$0" here would be a claim nobody checked.
-            L.append("Worth: not readable on this chain")
-        else:
-            L.append("Worth: unknown")
-        if res.get("quality") in ("partial", "unknown"):
-            L.append(f"<i>{esc(_deployer_caveat(res))}</i>")
-        L.append("")
-
-    # --- what kind of deployment this is -----------------------------------
-    kind = hist.get("classification")
-    if kind:
-        L.append(f"\U0001f4cc <b>{esc(hist.get('headline') or kind.upper())}</b>")
-        if kind == "dormant":
-            L.append(esc("Last deploy: "
-                         + _gap_words_deploy(hist.get("gap_days"))))
-            if hist.get("median_gap_days"):
-                L.append(esc(f"Usually every {hist['median_gap_days']:.0f}d "
-                             f"· {hist.get('prior_deploys')} prior"))
-            conf = hist.get("confidence")
-            if conf is not None:
-                L.append(esc(f"Dormancy confidence: {conf:.0f}/100"))
-        elif kind == "first_observed":
-            # §7: the sentence that must NOT say "first-ever". A wallet whose
-            # earlier launches predate our feed is a wallet we have no
-            # history for, not a first-time deployer.
-            L.append("<i>No earlier deployment on record — our history "
-                     "for this wallet is short</i>")
-        elif kind == "first_verified":
-            L.append("<i>Verified: no earlier deployment</i>")
-        L.append("")
-
-    # --- funding -----------------------------------------------------------
-    if fund.get("funder"):
-        if fund.get("is_exchange"):
-            # §17. Printed rather than hidden, because "came from an
-            # exchange" is a real answer -- it is simply not a relationship.
-            L.append("\U0001f4b8 <b>FUNDED FROM AN EXCHANGE</b>")
-            L.append("<i>Not counted as a wallet relationship</i>")
-        else:
-            L.append("\U0001f4b8 <b>FUNDED BY</b>")
-            L.append(f"<code>{esc(_short_addr(fund['funder']))}</code>")
-            bits = []
-            if fund.get("usd"):
-                bits.append(money(fund["usd"]))
-            elif fund.get("amount"):
-                bits.append(f"{fund['amount']:.4g} "
-                            f"{esc(fund.get('asset') or '')}".strip())
-            if fund.get("gap_seconds") is not None:
-                bits.append("deployed "
-                            + _age_words(fund["gap_seconds"]) + " later")
-            if bits:
-                L.append(esc(" · ".join(bits)))
-            if fund.get("funder_worth"):
-                L.append(f"Funder worth: {money(fund['funder_worth'])}")
-        L.append("")
-    elif fund.get("reason"):
-        # §37: a failed or impossible trace is stated, not left blank. An
-        # empty funding section reads as "nobody funded it", which is a much
-        # stronger claim than "we could not look".
-        L.append(f"\U0001f4b8 <i>Funding: {esc(fund['reason'])}</i>")
-        L.append("")
-
-    # --- the signal ------------------------------------------------------
-    #
-    # §11: named DEPLOYMENT SIGNAL, not SIGNAL. It measures how interesting
-    # the WALLET is, and it was being read as "good trade" -- a 98/100 sat
-    # over a token with no sell route and the card gave a reader no way to
-    # tell those two things apart. The block after it is the other two
-    # questions, printed separately because they are separate answers.
-    if sc.get("value") is not None:
-        L.append(f"🎯 <b>DEPLOYMENT SIGNAL: {sc['value']:.0f}/100</b> · "
-                 f"{esc(sc.get('band') or '')}")
-        L.append("<i>how interesting the deployer is — not a trade rating</i>")
-        L.append("")
-
-    # --- why (§39: 3-5 lines, no paragraphs) -------------------------------
-    why = (sc.get("why") or [])[:5]
-    if why:
-        L.append("\U0001f9e0 <b>WHY</b>")
-        L += [f"• {esc(w)}" for w in why]
-        L.append("")
-
-    # What could not be checked. §38: a reader who cannot tell an absent axis
-    # from a zero one cannot judge the score above it.
-    missing = sc.get("missing") or []
-    if missing:
-        L.append(f"<i>Not checked: {esc(', '.join(missing[:4]))}</i>")
-        L.append("")
-
-    # §8. WHY is about the DEPLOYER. Everything below is about the TOKEN, and
-    # printing it above the WHY made the trade evidence read as the reasoning
-    # for the deployer verdict.
-    L += _deploy_validation_block(a)
-
-    # --- the contract, in full ---------------------------------------------
-    # In a <code> block as well as on a copy button: tap-to-copy on a code
-    # block is what works on desktop clients, and §27 wants the raw address
-    # reachable rather than only the shortened form.
-    L.append("CA:")
-    L.append(f"<code>{esc(ev.get('token'))}</code>")
-
-    # And the DEPLOYER in full, for the same reason the contract is: the
-    # copy button is a Telegram 7.11 feature that older or third-party
-    # clients silently ignore, and reported live -- "can't copy the deployer
-    # ca directly". A tap-to-copy code block works everywhere, and the
-    # shortened form above stays because that is what makes the card
-    # readable.
-    if dep:
-        L.append("")
-        L.append("DEPLOYER:")
-        L.append(f"<code>{esc(dep)}</code>")
-    fnd = fund.get("funder")
-    if fnd and not fund.get("is_exchange"):
-        L.append("")
-        L.append("FUNDER:")
-        L.append(f"<code>{esc(fnd)}</code>")
-
-    # Where the claim came from, in one line. The feed sees new POOLS rather
-    # than every contract creation, and a reader should be able to tell those
-    # apart instead of assuming full coverage.
-    L.append("")
-    L.append(f"<i>via {esc(ev.get('source') or 'unknown source')}</i>")
-    return fit(_boxed(L))
-
-
-# A section head the cards share: an icon, then a bold CAPS title.
-_SECTION_HEAD = _re.compile(r"^\S{1,3} <b>[A-Z]")
-# A heading that is one bold phrase and nothing else ("<b>🔥 Top accumulation</b>").
-_BOLD_HEAD = _re.compile(r"^<b>[^<]+</b>:?$")
-
-
-def _boxed(lines: list, bold_heads: bool = False) -> list:
-    """A card written as blank-line paragraphs, with every paragraph that
-    opens on a section head (icon + bold CAPS) made one quote (.190) -- the
-    deployment card's DEPLOYER, history, FUNDED BY, SIGNAL and WHY -- and the
-    blank lines between them dropped. Everything else stays as it was."""
-    paras, cur = [], []
-    for line in lines:
-        if line == "":
-            if cur:
-                paras.append(cur)
-                cur = []
-        else:
-            cur.append(line)
-    if cur:
-        paras.append(cur)
-    out = []
-    for para in paras:
-        if len(para) > 1 and (_SECTION_HEAD.match(para[0])
-                              or (bold_heads and _BOLD_HEAD.match(para[0]))):
-            out.append(quoted(para))
-        else:
-            out.extend(para)
-    return out
-
-
-def deploy_keyboard(a: dict) -> dict:
-    """§27's copy buttons -- the raw address, and nothing but.
-
-    These are `copy_text` buttons, not `callback_data` ones, and that
-    distinction is the whole requirement. A callback button cannot put
-    anything on a clipboard; it can only send a signal back to the bot. Every
-    "COPY" button built that way is decorative, which is what §27 means by
-    "do not just render decorative buttons".
-
-    `copy_text` is a Bot API 7.11 button that copies its payload client-side.
-    Verified against THIS bot's API on 2026-09-10 by posting a keyboard to a
-    chat id that cannot exist: the `copy_text` keyboard came back "chat not
-    found", meaning the markup parsed, while a deliberately invalid button
-    type came back "can't parse InlineKeyboardButton". So the API accepts it
-    and these buttons are real rather than assumed.
-
-    Every button carries the FULL address -- never the shortened form the
-    card prints, never a label, never a URL. A button that copies
-    "8x...91a" is worse than no button, because it looks like it worked.
-    """
-    ev = a.get("event") or {}
-    res = a.get("resolution") or {}
-    fund = a.get("funding") or {}
-    rows: list = []
-
-    token = ev.get("token")
-    if token:
-        rows.append([{"text": "\U0001f4cb COPY CA",
-                      "copy_text": {"text": str(token)}}])
-
-    pair = []
-    if res.get("deployer"):
-        pair.append({"text": "\U0001f4cb COPY DEPLOYER",
-                     "copy_text": {"text": str(res["deployer"])}})
-    # An exchange is not a counterparty worth copying (§17), so this button
-    # is offered only for a real relationship.
-    if fund.get("funder") and not fund.get("is_exchange"):
-        pair.append({"text": "\U0001f4cb COPY FUNDER",
-                     "copy_text": {"text": str(fund["funder"])}})
-    if pair:
-        rows.append(pair)
-
-    links = []
-    if token:
-        links.append({"text": "\U0001f4c8 OPEN TOKEN",
-                      "url": _link(ev.get("chain"), "chart", token)})
-    if res.get("deployer"):
-        links.append({"text": "\U0001f578 DEPLOYER",
-                      "url": _link(ev.get("chain"), "address",
-                                   res["deployer"])})
-    if links:
-        rows.append(links)
-    return {"inline_keyboard": rows}
-
-
-# ----------------------------------------------- /deployerstatus (§10-§14) --
-
-def _count(n) -> str:
-    """A plain integer with thousands separators, and a dash for unknown.
-
-    `render.py` had no `num` -- the dashboard's `num` lives in TypeScript and
-    the cards here format inline. Kept local and tiny rather than imported
-    from anywhere, because this module deliberately imports nothing outside
-    `audit/`.
-
-    A dash for None, never a zero: an unread count and a count of nothing are
-    different facts, which is the oldest rule in this file.
-    """
-    return "—" if n is None else f"{int(n):,}"
-
-
-def _lag_words(seconds) -> str:
-    """An age, short. None is "never", which is not the same as "just now"."""
-    if seconds is None:
-        return "never"
-    s = max(0, int(seconds))
-    if s < 90:
-        return f"{s}s"
-    if s < 5400:
-        return f"{s // 60}m"
-    if s < 172800:
-        return f"{s // 3600}h"
-    return f"{s // 86400}d"
-
-
-# One short phrase per launchpad state, for the status card. The full reason
-# is on the dashboard's Launchpads tab; a phone gets the gist.
-_LP_STATE = {
-    "VERIFIED": "verified on-chain",
-    "PROVIDER_CONFIRMED": "named by a provider label",
-    "PARTIAL": "venue only",
-    "NOT_DETECTED": "none this hour",
-    "UNVERIFIED": "can't tell — nothing to read",
-    "UNSUPPORTED": "not a launch platform",
-    "ERROR": "feed not answering — can't tell",
-}
-
-
-def deployer_status(snap: dict, page: str = "home",
-                    alerts: dict | None = None,
-                    enabled: bool | None = None) -> str:
-    """Is the surveillance feed alive? Four pages, one message.
-
-    §12 is the whole design: DETECTED, STORED, ENRICHED and ALERTED are four
-    numbers and never one. A collector catching four hundred launches an hour
-    and alerting on none is working exactly as configured, and an operator
-    reading only the alert count cannot tell that from a feed that has
-    stopped.
-
-    §13's two lags are the headline for the same reason. Detection lag is the
-    age of the newest thing SEEN -- large means the feed is broken. Enrichment
-    lag is how long the oldest waiting row has waited -- large means the feed
-    is fine and the budget is behind. They are the two failure modes and they
-    call for opposite responses.
-
-    Built for a phone: short lines, one fact per line, no line depending on
-    horizontal space.
-    """
-    s = snap or {}
-    L = [f"{s.get('overall_dot', '⚪')} <b>DEPLOY INTEL — "
-         f"{esc(str(s.get('overall') or 'UNKNOWN'))}</b>"]
-
-    # DETECTION, ENRICHMENT and ALERTING are three sections, never one line.
-    # They fail independently -- a live feed with a stalled enricher, or a
-    # healthy enricher that alerts on nothing -- and a card that merged them
-    # read "0 alerted" as "the bot is down". Every page carries all three.
-    t = s.get("totals") or {}
-    q = s.get("queue") or {}
-    mins = max(1.0, float(s.get("window") or 3600) / 60)
-    new = s.get("newest") or {}
-    L += ["", "📡 <b>DETECTION</b>"]
-    # A token with no symbol yet is named by its address, never "$?".
-    tok = str(new.get("token") or "")
-    name = (f"${esc(new['symbol'])}" if new.get("symbol")
-            else esc(f"{tok[:4]}…{tok[-4:]}") if len(tok) > 8 else "a token")
-    seen = (f" · newest {name} on {esc(new.get('chain') or '?')}"
-            if new else "")
-    L.append(f"Detection lag {esc(_lag_words(s.get('detection_lag')))}{seen}")
-    if t:
-        L.append(f"Detected <b>{_count(t.get('detected'))}</b> in the last "
-                 f"hour · {float(t.get('detected') or 0) / mins:.1f}/min")
-    L += ["", "⚙️ <b>ENRICHMENT</b>"]
-    if t:
-        L.append(f"Enriched <b>{_count(t.get('enriched'))}</b> · "
-                 f"resolved <b>{_count(t.get('resolved'))}</b> in the last hour")
-    arr, enr = q.get("arrivals_per_min"), q.get("enriched_per_min")
-    if arr is not None and enr is not None:
-        L.append(f"<i>{arr}/min arriving · {enr}/min enriched</i>")
-    L.append(f"{_count(q.get('waiting'))} waiting · enrichment lag "
-             f"{esc(_lag_words(s.get('enrichment_lag')))}")
-    L += ["", "🔔 <b>ALERTING</b>"]
-    if t:
-        L.append(f"alerted <b>{_count(t.get('alerted'))}</b> in the last hour")
-    if s.get("send_failures"):
-        L.append(f"⚠️ <b>{_count(s['send_failures'])}</b> card(s) Telegram "
-                 f"refused this hour")
-    la = s.get("last_alert")
-    if la:
-        L.append(f"<i>Last alert: ${esc(la.get('symbol') or '?')} · "
-                 f"{esc(la.get('protocol') or 'unknown')} · "
-                 f"{esc(_lag_words(la.get('age')))} ago</i>")
-    else:
-        L.append("<i>No deployment alert yet. The counts above say whether "
-                 "anything was seen, which is a different question.</i>")
-
-    if page == "home" or page == "chains":
-        L += ["", "⛓ <b>CHAINS</b>"]
-        for c in s.get("chains") or []:
-            feeds = []
-            if c.get("pool_feed"):
-                feeds.append("pools")
-            if c.get("creation_feed"):
-                feeds.append("creations")
-            L.append(f"{c['dot']} <b>{esc(c['name'])}</b> · "
-                     f"{esc(' + '.join(feeds) or 'no feed')}")
-            if c["state"] == "UNSUPPORTED":
-                L.append(f"<i>{esc(c.get('creation_note') or 'not collected here')}</i>")
-                continue
-            L.append(f"<i>{_count(c['detected'])} seen · {c['per_min']}/min · "
-                     f"newest {esc(_lag_words(c.get('detection_lag')))}</i>")
-            if page == "chains":
-                L.append(f"<i>resolved {_count(c['resolved'])} · "
-                         f"enriched {_count(c['enriched'])} · "
-                         f"alerted {_count(c['alerted'])}</i>")
-                if c.get("waiting") is not None:
-                    L.append(f"<i>{c.get('enriched_per_min', 0)}/min enriched · "
-                             f"{_count(c['waiting'])} waiting · lag "
-                             f"{esc(_lag_words(c.get('enrichment_lag')))}</i>")
-
-    if page == "home" or page == "launchpads":
-        L += ["", "🚀 <b>LAUNCHPADS</b>"]
-        rows = s.get("protocols") or []
-        shown = rows if page == "launchpads" else [
-            p for p in rows if p["detected"] or p["state"] == "LIVE"][:6]
-        # `alerts` is THIS chat's mute state, handed in by the caller:
-        # `audit/` imports no service, and the snapshot is the same for
-        # every chat while what each one mutes is not.
-        on = alerts or {}
-        for p in shown:
-            # Muted is said on the line itself, not only on a button: a
-            # button label is the first thing a phone truncates.
-            mute = ("" if alerts is None or on.get(p["key"], True)
-                    else " · 🔕 muted")
-            L.append(f"{p['dot']} <b>{esc(p['name'])}</b> · "
-                     f"{_count(p['detected'])} seen · "
-                     f"{_count(p['alerts'])} alerts{mute}")
-            if page == "launchpads":
-                # §14: the state comes from the detector, so a protocol
-                # nothing has attributed says so rather than showing green.
-                # One short line -- the long reason is on the dashboard.
-                bits = [_LP_STATE.get(p["state"]) or p["state"]]
-                # Part 31: how many of the launches were PROVEN to be this
-                # platform (creation program or provider label), beside how
-                # many were seen -- a venue match alone is not attribution.
-                conf = p.get("by_confidence") or {}
-                proven = int(conf.get("verified") or 0) + int(conf.get("provider") or 0)
-                if p.get("detected"):
-                    bits.append(f"{_count(proven)} of {_count(p['detected'])} attributed")
-                if p.get("last_seen_age") is not None:
-                    bits.append(f"last {_lag_words(p['last_seen_age'])} ago")
-                L.append(f"<i>{esc(' · '.join(bits))}</i>")
-        if page == "launchpads" and alerts is not None:
-            mute = "" if on.get("unattributed", True) else " · 🔕 muted"
-            L.append(f"❓ <b>No platform found</b>{mute}")
-            L.append("<i>every EVM launch, and Solana ones nothing named</i>")
-        if not shown:
-            L.append("<i>Nothing attributed to a launch platform in this "
-                     "window. That is an attribution result, not an outage — "
-                     "the chains above say whether anything was seen.</i>")
-        # A provider named a platform the registry does not know. Said out
-        # loud, because a label discarded silently is how the largest group
-        # in the feed went unnoticed.
-        miss = s.get("unmatched_labels") or {}
-        if page == "launchpads" and miss:
-            top = sorted(miss.items(), key=lambda kv: -kv[1])[:3]
-            L.append("<i>Unrecognised labels: " + esc(", ".join(
-                f"{k} ×{v}" for k, v in top)) + "</i>")
-        if page == "launchpads" and alerts is not None:
-            L.append("")
-            if enabled is False:
-                L.append("<i>Deploy alerts are OFF in this chat — "
-                         "/deployintel turns them on. Mutes are kept.</i>")
-            L.append("<i>Tap a launchpad below to mute or unmute its alerts "
-                     "here.</i>")
-            if sum(1 for v in on.values() if v) == 1:
-                L.append("<i>One has to stay on — /deployintel → Disable "
-                         "stops them all.</i>")
-
-    if page == "health":
-        L += ["", "🔌 <b>PROVIDERS</b>"]
-        for name, p in (s.get("providers") or {}).items():
-            if name.endswith("_cooldown") or not isinstance(p, dict):
-                continue
-            L.append(f"{p.get('dot', '⚪')} {esc(name)} · "
-                     f"<i>{esc(str(p.get('why') or ''))}</i>")
-        cd = (s.get("providers") or {}).get("dexscreener_cooldown") or {}
-        if cd.get("cooling_for"):
-            L.append(f"<i>DexScreener cooling {cd['cooling_for']:.0f}s — "
-                     f"fallbacks in use</i>")
-
-    if page == "recent":
-        L += ["", "🧭 <b>WHERE THEY CAME FROM</b>"]
-        for src, d in (s.get("sources") or {}).items():
-            L.append(f"• {esc(src)} · {_count(d.get('detected'))} · "
-                     f"newest {esc(_lag_words(d.get('lag')))}")
-
-    # The queue and the last alert now live in the ENRICHMENT and ALERTING
-    # sections at the top, on every page, instead of trailing at the bottom.
-    return fit(_boxed(L))    # each section one quote (.190)
-
-
-def deployer_status_keyboard(page: str = "home", snap: dict | None = None,
-                             alerts: dict | None = None) -> dict:
-    """§11's buttons. Two a row, because this is read on a phone.
-
-    On the Launchpads page, one button per launchpad mutes or unmutes its
-    alerts for THIS chat -- 🔔 on, 🔕 muted -- plus the launches no platform
-    was found for. The page redraws in place, so what the tap did is what
-    the next screen shows.
-    """
-    rows, cur = [], []
-    if page == "launchpads" and alerts is not None:
-        items = [(p["key"], p["name"])
-                 for p in (snap or {}).get("protocols") or []]
-        items.append(("unattributed", "No platform"))
-        for key, name in items:
-            data = cb("a", "ds", "m", key)
-            if not data:
-                continue
-            # The short name: "Bonk.fun / LaunchLab" is twenty characters
-            # before the bell, and the half after the slash is not the one
-            # anybody recognises first.
-            label = name.split(" / ")[0][:16]
-            cur.append({"text": f"{'🔔' if alerts.get(key, True) else '🔕'} "
-                                f"{label}", "callback_data": data})
-            if len(cur) == 2:
-                rows.append(cur)
-                cur = []
-        if cur:
-            rows.append(cur)
-            cur = []
-        # Always there, so the keyboard keeps its height. Telegram holds the
-        # newest message by its bottom edge: a row that came and went moved
-        # every button one row, and a second tap on the same spot toggled the
-        # launchpad next to the one just muted. Seen on a real client.
-        muted = sum(1 for v in alerts.values() if not v)
-        rows.append([{"text": (f"🔔 Unmute all ({muted})" if muted
-                               else "🔔 Nothing muted"),
-                      "callback_data": cb("a", "ds", "m", "all")}])
-    # §B's labels: Chains, Launchpads, Recent, Health, Refresh.
-    tabs = (("home", "🏠 Overview"), ("chains", "⛓ Chains"),
-            ("launchpads", "🚀 Launchpads"), ("health", "🩺 Health"),
-            ("recent", "📡 Recent"))
-    for key, label in tabs:
-        if key == page:
-            continue
-        cur.append({"text": label, "callback_data": cb("a", "ds", key)})
-        if len(cur) == 2:
-            rows.append(cur)
-            cur = []
-    if cur:
-        rows.append(cur)
-    rows.append([{"text": "🔄 Refresh", "callback_data": cb("a", "ds", page)}])
-    return {"inline_keyboard": [r for r in rows if r]}
 
 
 # --- the 24h wallet intelligence report ------------------------------------

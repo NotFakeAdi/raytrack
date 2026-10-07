@@ -1,9 +1,9 @@
 """The policy: which category goes where, in what mode, above what priority.
 
 This is the layer §31 asks for between DECISION and DELIVERY. Nothing here
-decides that something is interesting -- `audit/watch.py`, the deployment
-pipeline and the autonomous engine did that, and this package would be a
-second opinion about it if it tried. What this decides is who hears it.
+decides that something is interesting -- `audit/watch.py`, the wallet
+alpha engine and the autonomous engine did that, and this package would be
+a second opinion about it if it tried. What this decides is who hears it.
 
 The resolution order is the whole design, and it is deliberately short:
 
@@ -345,7 +345,6 @@ _SEEDED_KEY = "ops_home_routes_seeded"
 HOME_DEFAULTS = {
     c.WALLET: c.IMMEDIATE,
     c.CLUSTER: c.IMMEDIATE,
-    c.DEPLOYMENT: c.IMMEDIATE,
     c.FUNDING: c.IMMEDIATE,
     c.MARKET: c.IMMEDIATE,
     c.INTELLIGENCE: c.IMMEDIATE,

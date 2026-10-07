@@ -98,11 +98,6 @@ SOURCES: dict[str, Source] = {
     "scan_assessments": Source(chain_col="reference_ts",
                                knowledge_col="reference_ts",
                                note="frozen at the scan it describes"),
-    "deployments": Source(
-        chain_col="deployed_at", knowledge_col="detected_at",
-        knowledge_nullable=True,
-        note="deployed_at is the chain; detected_at is when this bot found "
-             "it, which for an old token can be months later"),
     "prices": Source(
         chain_col="ts", knowledge_col="ts",
         note="a price row IS a reading this bot took, so the two clocks are "

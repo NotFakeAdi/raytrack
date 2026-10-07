@@ -59,7 +59,7 @@ function colSpanOf(el: HTMLElement, cols: number): number {
  *
  * NOT `grid-auto-flow: dense`. Dense packs just as tightly and reorders
  * while it does it -- with it on, PROVIDER HEALTH (sixth in the list) was
- * drawn above NEW DEPLOYMENTS (third), because dense drops each item into
+ * drawn above the card lying third, because dense drops each item into
  * the first hole that fits regardless of where it came from. The page has a
  * Customize control for reordering these cards, and a reorder with no
  * visible effect is worse than no reorder at all.

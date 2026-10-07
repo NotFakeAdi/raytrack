@@ -27,8 +27,6 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from data import registry
-from data import deploy_store
-from services import deploy_export, deploy_settings
 from services import (coverage, dormant, ordering, query_service,
                       tracking_service, wallet_discovery, wallet_export,
                       wallet_intel, wallet_ledger, wallet_perf, wallet_terminal,
@@ -212,14 +210,8 @@ def _pipeline_state(worker_state, providers=None) -> dict:
             state[key] = read()
         except Exception:                                    # noqa: BLE001
             pass
-    state["deployintel"] = worker_state
     if providers is not None:
         state["api"] = providers
-    try:
-        from intel import deployer as _deployer
-        state["rpc_cooldown"] = _deployer.rpc_health()
-    except Exception:                                        # noqa: BLE001
-        pass
     return state
 
 
@@ -246,10 +238,8 @@ def _command_centre(hours: int):
     Everything here is a stored read. Nothing on this route calls a provider
     -- §23's rule that the browser must not be able to drive the rate limit.
     """
-    from data import deploy_store as dstore
     from data import store as datastore
     from audit import evm, market
-    from services import deploy_worker
 
     since = int(time.time()) - hours * 3600
     # ONLY WHAT THIS PAGE RENDERS. `overview()` runs a COUNT per field and
@@ -269,56 +259,9 @@ def _command_centre(hours: int):
     out["candidates"] = wallet_intel.candidates(limit=5,
                                                 include_recommended_only=True)
 
-    # §3's deployment row, which the Command Centre did not have at all --
-    # the most active pipeline in the system was invisible from the page an
-    # operator opens first.
-    recent = dstore.recent_alerts_grouped(since=since, limit=6) or []
-    try:
-        query_service.fill_symbols(recent)
-        _with_verdicts(recent)
-    except Exception:                                        # noqa: BLE001
-        pass
-    out["deployments"] = {
-        "recent": recent,
-        "funnel": dstore.funnel(since=since),
-        "deployers": dstore.deployer_summary_stats(since=since),
-    }
-
-    # LAUNCHPAD ACTIVITY, from the function the Launchpads tab and
-    # /deployerstatus read, over this page's window. Carried here rather than
-    # fetched by the page on its own clock: a third request on the home page
-    # is how it got to 790 an hour before.
-    try:
-        from services import deploy_status
-        lp = deploy_status.launchpads_view(window=hours * 3600) or {}
-        out["launchpads"] = {"now": lp.get("now") or int(time.time()),
-                             "window_seconds": hours * 3600,
-                             "protocols": lp.get("protocols") or [],
-                             "unmatched_labels": lp.get("unmatched_labels") or {},
-                             "labels_read": lp.get("labels_read") or 0}
-    except Exception:                                        # noqa: BLE001
-        out["launchpads"] = None
-
     # §3's SYSTEM WARNINGS. Derived from the same pipeline states /health
     # reads, so the home page cannot say healthy while Health says blocked.
-    worker_state = {}
-    try:
-        worker_state = deploy_worker.health() or {}
-    except Exception:                                        # noqa: BLE001
-        worker_state = {}
-    # Part 10's Queue health and Provider health widgets, carried on this one
-    # cached response rather than two more polls from the home page.
-    q = worker_state.get("queue") or {}
-    out["queue"] = {
-        "waiting": q.get("waiting"),
-        "arrivals_per_min": q.get("arrivals_per_min"),
-        "throughput_per_min": q.get("throughput_per_min"),
-        "oldest_waiting_age": q.get("oldest_waiting_age"),
-        "freshness_window_seconds": q.get("freshness_window_seconds"),
-        "outcomes_24h": {k: (q.get("outcomes_24h") or {}).get(k) for k in (
-            "detected", "enriched_pct", "stale_pct", "enrich_wait_p50",
-            "enrich_wait_p95")},
-    } if q else None
+    worker_state: dict = {}
     # Recent activity rides here too: a widget with its own poll is a new
     # clock on the page most likely to be left open all day.
     try:
@@ -372,10 +315,10 @@ def _command_trends(hours: int, now: int | None = None) -> dict:
     """This window against the one before it, plus a bucketed series.
 
     Part 14: a hero number with no direction cannot say whether 75 new
-    deployments is a busy day or a dead one. Every read is a range on an
-    indexed timestamp -- `ix_alerts_ts`, `ix_deploy_detected`,
-    `ix_obs_recent`, `ix_deployalert_sent` -- so the whole block is a handful
-    of index scans on a response that is cached for fifteen seconds.
+    alerts is a busy day or a dead one. Every read is a range on an
+    indexed timestamp -- `ix_alerts_ts`, `ix_obs_recent` -- so the whole
+    block is a handful of index scans on a response that is cached for
+    fifteen seconds.
 
     A count that could not be read is None, never 0: a trend computed
     against a failed read is a fabricated collapse.
@@ -412,11 +355,6 @@ def _command_trends(hours: int, now: int | None = None) -> dict:
         "alerts": {**pair("SELECT COUNT(*) AS n FROM alerts "
                           "WHERE triggered_at>=? AND triggered_at<?"),
                    "series": series("alerts", "triggered_at")},
-        "deployments": {**pair("SELECT COUNT(*) AS n FROM deployments "
-                               "WHERE detected_at>=? AND detected_at<?"),
-                        "series": series("deployments", "detected_at")},
-        "deployment_alerts": pair("SELECT COUNT(*) AS n FROM deployment_alerts "
-                                  "WHERE sent_at>=? AND sent_at<?"),
         "wallets_seen": pair("SELECT COUNT(DISTINCT wallet) AS n FROM "
                              "wallet_observations WHERE observed_at>=? "
                              "AND observed_at<?"),
@@ -666,7 +604,6 @@ def tokens(limit: int = Query(50, le=200), chain: str | None = None,
            min_alerts: int = Query(1, ge=1), days: int | None = None,
            q: str | None = None, offset: int = Query(0, ge=0),
            watch: str | None = None, activity: str | None = None,
-           tradeability: str | None = None,
            authorization: str | None = Header(default=None)):
     _auth(authorization)
     # Part 42, per argument set. `_token_summary` runs four aggregates
@@ -679,11 +616,11 @@ def tokens(limit: int = Query(50, le=200), chain: str | None = None,
     # them. Shorter than the poll, so nothing on screen is older than
     # its own clock.
     key = ("tokens", limit, chain, alert_type, order_by, min_alerts, days,
-           q, offset, watch, activity, tradeability)
+           q, offset, watch, activity)
     return _cached(key, 15, lambda: query_service.token_performance(
         limit=limit, chain=chain, alert_type=alert_type, order_by=order_by,
         min_alerts=min_alerts, days=days, q=q, offset=offset,
-        watch=watch, activity=activity, tradeability=tradeability))
+        watch=watch, activity=activity))
 
 
 @router.get("/tokens/{chain}/{token}")
@@ -949,7 +886,7 @@ def wallet_intelligence_activity(chain: str, address: str,
                                  limit: int = Query(60, ge=1, le=500),
                                  offset: int = Query(0, ge=0),
                                  authorization: str | None = Header(default=None)):
-    """Trades, transfers, funding, alerts and deployments on one clock."""
+    """Trades, transfers, funding and alerts on one clock."""
     _auth(authorization)
     want = [k.strip().upper() for k in (kinds or "").split(",") if k.strip()]
     bad = [k for k in want if k not in wallet_terminal.ACTIVITY_KINDS]
@@ -1163,10 +1100,8 @@ def health(authorization: str | None = Header(default=None)):
     # "is anything wrong", which is the question the page is opened for.
     # Derived from the same counters, so it cannot disagree with them.
     try:
-        from services import deploy_worker
-        pipeline_state = _pipeline_state(deploy_worker.health(),
-                                         providers=providers)
-        pipelines = coverage.pipelines(pipeline_state)
+        pipelines = coverage.pipelines(
+            _pipeline_state({}, providers=providers))
     except Exception as e:
         from audit.redact import redact
         pipelines = [{"name": "Health check", "status": "DEGRADED",
@@ -1217,47 +1152,10 @@ def health(authorization: str | None = Header(default=None)):
 def _operator_events(providers: dict | None) -> list[dict]:
     """Things an operator should hear about, each with a stable id.
 
-    Deliberately few, and each a CONDITION rather than a stream: a queue that
-    is losing launches to staleness, a launchpad feed that stopped answering,
-    a deployment card that went out, Telegram refusing sends. One 429 is
-    weather; these are not.
+    Deliberately few, and each a CONDITION rather than a stream:
+    Telegram refusing sends. One 429 is weather; these are not.
     """
     out: list[dict] = []
-    now = int(time.time())
-    try:
-        from data import deploy_store as dstore
-        q = dstore.queue_health() or {}
-        oldest = q.get("oldest_waiting_age")
-        window = q.get("freshness_window_seconds")
-        if oldest and window and oldest >= 0.9 * window:
-            out.append({"id": "queue:critical", "tone": "bad",
-                        "title": "Enrichment queue losing launches",
-                        "why": (f"oldest waiting {oldest // 60}m against a "
-                                f"{window // 60}m freshness window — "
-                                f"{q.get('waiting')} waiting"),
-                        "to": "/admin/deployments?tab=unresolved"})
-    except Exception:                                        # noqa: BLE001
-        pass
-    try:
-        from services import deploy_status
-        for p in (deploy_status.launchpads_view(window=3600) or {}).get("protocols") or []:
-            if p.get("state") == "ERROR":
-                out.append({"id": f"launchpad:error:{p['key']}", "tone": "warn",
-                            "title": f"{p['name']}: feed not answering",
-                            "why": p.get("why") or "",
-                            "to": f"/admin/deployments/launchpads/{p['key']}"})
-    except Exception:                                        # noqa: BLE001
-        pass
-    try:
-        from data import deploy_store as dstore
-        last = (dstore.recent_alerts(since=now - 900, limit=1) or [None])[0]
-        if last:
-            out.append({"id": f"deploy:alert:{last.get('id')}", "tone": "warn",
-                        "title": f"Deployment alert sent: ${last.get('symbol') or '?'}",
-                        "why": f"{last.get('trigger') or 'trigger'} on {last.get('chain')}",
-                        "to": f"/admin/deployments/{last.get('chain')}/{last.get('token')}"})
-    except Exception:                                        # noqa: BLE001
-        pass
     tg = (providers or {}).get("telegram") if isinstance(providers, dict) else None
     if isinstance(tg, dict) and (tg.get("calls") or 0) >= 5:
         failed = tg.get("failures") or 0
@@ -2821,12 +2719,7 @@ async def discovery_start(request: Request,
     return out
 
 
-# ---------------------------------------------------- deployment intel --
-#
-# §28-§31 and §40-§45. Everything here reads durable rows: the dashboard is
-# where the deep investigation happens (§54), but "deep" means more of what
-# was already concluded and stored, never a live re-analysis triggered by
-# somebody opening a page.
+# ------------------------------------------------------------- chains --
 
 
 @router.get("/chains")
@@ -2855,514 +2748,3 @@ def chains_registry(authorization: str | None = Header(default=None)):
                        or "").replace("{}", ""),
          "capabilities": sorted(c.capabilities)}
         for c in _chains.ALL]}
-
-
-@router.get("/deployments/vocabulary")
-def deployments_vocabulary(authorization: str | None = Header(default=None)):
-    """What the settings form is built from.
-
-    Fetched rather than hard-coded, exactly as the tracking panel does it:
-    the triggers, filters and thresholds live in `services/deploy_settings`
-    and a second copy in TypeScript is a second place they drift.
-    """
-    _auth(authorization)
-    return deploy_settings.vocabulary()
-
-
-@router.get("/deployments/settings/{chat_id}")
-def deployments_settings(chat_id: int,
-                         authorization: str | None = Header(default=None)):
-    _auth(authorization)
-    return deploy_settings.get(chat_id)
-
-
-@router.post("/deployments/settings/{chat_id}")
-async def deployments_save(chat_id: int, request: Request,
-                           authorization: str | None = Header(default=None)):
-    """§22 from the web, landing on the same function /deployintel uses."""
-    _auth(authorization)
-    body = await request.json()
-    deploy_settings.save(chat_id, **{
-        k: v for k, v in (body or {}).items()
-        if k in ("enabled", "chains", "triggers", "filters", "thresholds",
-                 "risk", "protocols")})
-    # §32: the editor writes the SAME record Telegram writes, so the rules
-    # explanation comes back reflecting the change immediately rather than
-    # the page keeping its own idea of what was saved.
-    from services import deploy_explain
-    out = deploy_settings.get(chat_id)
-    out["rules"] = deploy_explain.rules(chat_id)
-    row = deploy_settings._row(chat_id) or {}
-    out["updated_at"] = row.get("updated_at")
-    out["updated_by"] = row.get("updated_by")
-    return out
-
-
-@router.get("/deployments")
-def deployments_list(window: str = Query("24h"), chain: str | None = None,
-                     excluded: bool | None = None,
-                     order: str = Query("detected_at"),
-                     direction: str = Query("desc"),
-                     limit: int = Query(100, le=500),
-                     offset: int = Query(0, ge=0),
-                     protocol: str | None = None,
-                     tradeability: str | None = None,
-                     risk: str | None = None,
-                     actionability: str | None = None,
-                     trigger: str | None = None,
-                     min_score: float | None = None,
-                     status: str | None = None,
-                     q: str | None = None,
-                     max_age: int | None = Query(None, ge=60),
-                     authorization: str | None = Header(default=None)):
-    """§40's window filters over every deployment seen, alerted or not.
-
-    Including the excluded ones, because §18 stores rather than deletes them
-    and "why did nothing fire on this launch" is a question only answerable
-    from the rows that were dismissed. Part 26's filters -- protocol,
-    tradeability, risk, actionability, trigger, signal floor -- all narrow the
-    DATABASE read, and `total` is the same filter counted, so the pager can
-    say "1-100 of 4,210" about the whole set rather than the page.
-    """
-    _auth(authorization)
-    since = _deploy_since(window)
-    filters = dict(protocol=protocol, tradeability=tradeability, risk=risk,
-                   actionability=actionability, trigger=trigger,
-                   min_score=min_score, status=status, q=q, max_age=max_age)
-    rows = deploy_store.recent(since=since, chain=chain, excluded=excluded,
-                               order=order, direction=direction, limit=limit,
-                               offset=offset, **filters)
-    query_service.fill_symbols(rows)
-    return {"window": window, "since": since,
-            "deployments": [_with_validation(r) for r in rows],
-            "count": len(rows),
-            "total": deploy_store.recent_count(since=since, chain=chain,
-                                               excluded=excluded, **filters),
-            "limit": limit, "offset": offset,
-            "orders": sorted(deploy_store.RECENT_ORDERS)}
-
-
-def _with_validation(row: dict) -> dict:
-    """One deployment row, with its tradeability and risk made readable.
-
-    §19 wants tradeability and risk as COLUMNS rather than as a JSON blob the
-    operator has to open, and §29 wants one vocabulary: a row that was never
-    validated says NOT_CHECKED rather than showing an empty cell that reads
-    like a pass.
-    """
-    from data import engine
-    from intel import deploy_funnel as fn
-    from intel import token_validation as tv
-    out = dict(row)
-    v = engine.decode(row.get("validation")) or {}
-    t = (v.get("tradeability") or {})
-    state = t.get("state") or row.get("tradeability") or tv.NOT_CHECKED
-    out["validation"] = v or None
-    out["tradeability_state"] = state
-    out["tradeability_meaning"] = tv.TRADEABILITY_MEANING.get(state, "not checked")
-    out["tradeability_verified"] = state in tv.FULLY_VERIFIED
-    out["risk_level"] = row.get("risk_level") or "NOT_CHECKED"
-    out["risk_flags"] = engine.decode(row.get("risk_flags")) or []
-    stage = row.get("funnel_stage") or fn.DETECTED
-    out["funnel_stage"] = stage
-    out["funnel_meaning"] = fn.MEANING.get(stage, stage)
-    out["funnel_detail"] = row.get("funnel_detail")
-    out["funnel_rank"] = fn.rank(stage)
-    # §19: so the operator can tell interesting from tradable from actionable
-    # in one glance at the table.
-    out["actionability"] = row.get("actionability") or "NOT_CHECKED"
-    out["actionability_why"] = row.get("actionability_why")
-    return out
-
-
-@router.get("/deployments/stages")
-def deployments_stages(window: str = Query("24h"),
-                       authorization: str | None = Header(default=None)):
-    """§13. How far deployments get, and where they stop.
-
-    NOT `/deployments/funnel`, which already exists and answers a different
-    question -- that one counts detected / resolved / enriched / alerted plus
-    the reasons. This is the ORDERED stage walk, including the tradeability
-    and risk-gate stages that funnel predates. Registering a second route on
-    the same path would have shadowed it silently, since FastAPI takes the
-    first match and the two shapes are nothing alike.
-
-    Ordered, with the drop-off between adjacent stages, so "no alerts" reads
-    as a specific stage rather than as a mystery. Counted from stored rows,
-    so a restart does not zero it.
-    """
-    _auth(authorization)
-    from intel import deploy_funnel as fn
-    counts = deploy_store.funnel_counts(since=_deploy_since(window))
-    total = sum(counts.values()) or 0
-    stages, running = [], total
-    for stage in fn.ORDER:
-        stopped = counts.get(stage, 0)
-        stages.append({
-            "stage": stage, "meaning": fn.MEANING.get(stage, stage),
-            "reached": running, "stopped_here": stopped,
-            "pct_of_total": (round(running / total * 100, 1) if total else None),
-        })
-        running -= stopped
-    return {"window": window, "total": total, "stages": stages,
-            # §19: never call a provider failure a dismissal.
-            "note": ("`stopped_here` is where a deployment's progress ended. "
-                     "A stage that could not run is a coverage gap, not a "
-                     "decision about the token.")}
-
-
-@router.get("/deployments/alerts")
-def deployments_alerts(window: str = Query("24h"), trigger: str | None = None,
-                       limit: int = Query(100, le=500),
-                       chain: str | None = None,
-                       protocol: str | None = None,
-                       tradeability: str | None = None,
-                       risk: str | None = None,
-                       actionability: str | None = None,
-                       min_score: float | None = None,
-                       max_age: int | None = Query(None, ge=60),
-                       authorization: str | None = Header(default=None)):
-    """§28's Recent Alerts, and the source of the four dedicated views.
-
-    Part 29: the alerts table takes the same filters as Detected, applied to
-    the DEPLOYMENT through the same `_recent_where` -- it took the window and
-    trigger only, so choosing Solana on the Alerts tab changed nothing.
-    """
-    _auth(authorization)
-    since = _deploy_since(window)
-    # §15: one row per (deployment, trigger). Two chats receiving one finding
-    # is one alert delivered twice, not two alerts, and the flat table made it
-    # look like duplicate deployments.
-    rows = deploy_store.recent_alerts_grouped(
-        since=since, trigger=trigger, limit=limit, chain=chain,
-        protocol=protocol, tradeability=tradeability, risk=risk,
-        actionability=actionability, min_score=min_score, max_age=max_age)
-    query_service.fill_symbols(rows)
-    # §19: the ALERTS table shows tradeability and risk beside the signal, so
-    # a reader can see at a glance that a 98 sat on an unsellable token.
-    #
-    # One query for the page. This was one per row, so `limit=500` meant 500
-    # queries on a route the Deployment Intel tab loads on every open.
-    _with_verdicts(rows)
-    return {"window": window, "alerts": rows, "count": len(rows)}
-
-
-def _with_verdicts(rows: list) -> list:
-    """Tradeability, risk and actionability onto deployment alert rows.
-
-    One query for the page. It was one per row, so `limit=500` meant 500
-    queries. Shared with the Command Centre, whose deployment widget printed
-    NOT MEASURED in its verdict column for every row because its rows came
-    from the same store read and never had this step.
-    """
-    from data import engine
-    verdicts = deploy_store.verdicts_for(
-        [r.get("deployment_id") for r in rows])
-    for r in rows:
-        dep = verdicts.get(r.get("deployment_id")) or {}
-        r["tradeability_state"] = dep.get("tradeability") or "NOT_CHECKED"
-        r["risk_level"] = dep.get("risk_level") or "NOT_CHECKED"
-        r["risk_flags"] = engine.decode(dep.get("risk_flags")) or []
-        r["funnel_stage"] = dep.get("funnel_stage")
-        r["actionability"] = dep.get("actionability") or "NOT_CHECKED"
-        r["actionability_why"] = dep.get("actionability_why")
-    return rows
-
-
-@router.get("/deployments/launchpads")
-def deployments_launchpads(window: str = Query("24h"),
-                           authorization: str | None = Header(default=None)):
-    """Part H2: per launchpad, what the detector actually recorded.
-
-    The same section `/deployerstatus` shows, from the same function, so the
-    tab and the command cannot disagree. Stored rows only -- opening the tab
-    calls no provider. "all" reads the last 30 days: the view is about whether
-    detection is working, and a year of history does not answer that better.
-    """
-    _auth(authorization)
-    from services import deploy_status
-    secs = _DEPLOY_WINDOWS.get((window or "24h").lower(), 86400) or 2592000
-    # Part 42, and this one needed it more than most: `launchpads_view`
-    # runs three GROUP BY passes over `deployments` -- 820k rows -- and
-    # three surfaces ask for it. The tab polls on the active tier, the
-    # detail page asks for TWO windows on every open, and `/deployerstatus`
-    # reads the same thing again. Twenty seconds is under every one of
-    # those clocks, so nothing on screen is older than its own poll.
-    got = _cached(("launchpads-view", secs), 20,
-                  lambda: deploy_status.launchpads_view(window=secs)) or {}
-    return {"window": window, "window_seconds": secs,
-            "now": got.get("now") or int(time.time()),
-            "protocols": got.get("protocols") or [],
-            "unmatched_labels": got.get("unmatched_labels") or {},
-            "labels_read": got.get("labels_read") or 0}
-
-
-@router.get("/deployments/launchpads/{key}")
-def deployments_launchpad(key: str,
-                          authorization: str | None = Header(default=None)):
-    """Part 26/57: one launchpad -- evidence model, state, recent launches.
-
-    The state rows come from the same `launchpads_view` the tab and
-    `/deployerstatus` read, at two windows, so the three can never disagree.
-    Stored rows only; retired protocols are not served here.
-    """
-    _auth(authorization)
-    from intel import launchpads
-    from services import deploy_status
-    p = launchpads.get(key, include_retired=False)
-    if not p:
-        return {"ok": False, "reason": "not an active launchpad"}
-    views = {}
-    for label, secs in (("24h", 86400), ("7d", 604800)):
-        # Shared with the Launchpads tab, which has usually just built the
-        # 24h one. Narrowing the SQL to this protocol instead would be
-        # cheaper still and is deliberately not done: `_protocols` reads
-        # the per-chain detection lag to tell "this launchpad is quiet"
-        # from "the feed that would have seen it is down", and that answer
-        # needs every chain's rows. Part 28 says those two must never be
-        # printed as the same thing.
-        got = _cached(("launchpads-view", secs), 20,
-                      lambda s=secs: deploy_status.launchpads_view(window=s)) or {}
-        views[label] = next((r for r in got.get("protocols") or []
-                             if r.get("key") == key), None)
-    rows = deploy_store.recent(since=int(time.time()) - 604800,
-                               protocol=key, limit=50)
-    query_service.fill_symbols(rows)
-    return {
-        "ok": True, "key": key, "name": p.get("display_name"),
-        "chain": p.get("chain"), "type": p.get("protocol_type"),
-        "attribution": p.get("attribution_capability"),
-        "detection": p.get("detection_capability"),
-        "issues_through": p.get("issues_through"),
-        # How many programs identify it, never the programs' addresses as a
-        # claim beyond what the registry measured; `samples` says how many
-        # launches confirmed them.
-        "programs": list(p.get("programs") or []),
-        "samples": p.get("samples") or 0,
-        "notes": p.get("notes"),
-        "windows": views,
-        "recent": [_with_validation(r) for r in rows],
-        "note": ("Attribution is from the creation program or a provider "
-                 "label, never from a token's name, symbol or website."),
-    }
-
-
-@router.get("/deployments/rules")
-def deployments_rules(chat_id: int | None = None,
-                      authorization: str | None = Header(default=None)):
-    """§31. "What exactly causes RayTrack to send me a deployment alert?"
-
-    Derived from `deploy_settings` and the same trigger/threshold mapping the
-    disposition layer decides with, so the answer cannot describe a rule the
-    code does not follow. Change a threshold and the sentence changes.
-
-    With no chat_id it explains the first chat that has alerts on, falling
-    back to the defaults -- so the page says something useful before anybody
-    has configured anything.
-    """
-    _auth(authorization)
-    from services import deploy_explain
-    if chat_id is None:
-        live = deploy_settings.enabled_chats()
-        chat_id = live[0]["chat_id"] if live else 0
-    out = deploy_explain.rules(chat_id)
-    out["vocabulary"] = _deploy_vocabulary()
-    return out
-
-
-def _deploy_vocabulary() -> dict:
-    """Every internal code with the sentence a person reads (§1, §24, §26).
-
-    Served WITH the data rather than kept in TypeScript, for the reason every
-    other vocabulary here is: a code renamed in Python would otherwise keep
-    rendering its old label until somebody noticed.
-    """
-    from intel import deploy_disposition as _dd
-    from intel import deploy_resolution as _rs
-    return {
-        "disposition": {k: {"plain": v,
-                            "evaluable": k not in (
-                                _dd.NO_DEPLOYER, _dd.ENRICH_FAILED)}
-                        for k, v in _dd.PLAIN.items()},
-        "resolution": {k: {"plain": _rs.plain(k),
-                           "outlook": _rs.outlook(k),
-                           "evaluable": _rs.evaluable(k)}
-                       for k in _rs.MEANING},
-        "events": {
-            _rs.CREATION: "Confirmed creation — established as the "
-                          "transaction that made the token",
-            _rs.FIRST_MINT: "First mint observed — evidence, not yet a "
-                            "verdict",
-            _rs.POOL: "Pool discovery — a pool appeared; says nothing about "
-                      "when the token was made",
-            _rs.MULTI: "Seen by more than one feed",
-        },
-        "creation": {k: v for k, v in _rs.CREATION_MEANING.items()},
-    }
-
-
-@router.get("/deployments/funnel")
-def deployments_funnel(window: str = Query("24h"),
-                       chain: str | None = None,
-                       authorization: str | None = Header(default=None)):
-    """§B14. Why a quiet period was quiet, as counts rather than an inference.
-
-    Reads durable rows only -- no provider call is possible from this path,
-    which is §B20's rule for every dashboard endpoint.
-    """
-    _auth(authorization)
-    from intel import deploy_resolution as _rs
-    out = deploy_store.funnel(since=_deploy_since(window), chain=chain)
-    # The vocabulary travels WITH the counts, so the page never keeps its own
-    # copy of what each state means or which ones are coverage gaps.
-    out["states"] = {code: {"label": _rs.label(code),
-                            "evaluable": _rs.evaluable(code)}
-                     for code in _rs.MEANING}
-    out["window"] = window
-    return out
-
-
-@router.get("/deployments/detail/{chain}/{token}")
-def deployments_detail(chain: str, token: str,
-                       authorization: str | None = Header(default=None)):
-    """Part 26/60: one deployment -- evidence, pipeline, per-chat verdicts.
-
-    Where it stopped, in the pipeline's own order, from the stored row. Sends
-    nothing and calls no provider, like every other dashboard GET.
-    """
-    _auth(authorization)
-    from services import deploy_diag
-    return deploy_diag.explain_one(chain, token)
-
-
-@router.get("/deployments/rich")
-def deployments_rich(window: str = Query("24h"),
-                     limit: int = Query(50, le=200),
-                     only_alerted: bool = False, chain: str | None = None,
-                     authorization: str | None = Header(default=None)):
-    """§41: what are the notable wallets deploying right now.
-
-    Grouped in SQL rather than by walking alerts in Python -- one query
-    instead of one per deployer, which is the N+1 shape this codebase has
-    already paid for twice.
-    """
-    _auth(authorization)
-    return {"window": window,
-            # §7. Counted over the WINDOW, not over the rows this page
-            # happens to show -- a summary derived from a paginated list
-            # describes the page rather than the period.
-            "summary": deploy_store.deployer_summary_stats(
-                since=_deploy_since(window)),
-            "deployers": deploy_store.top_deployers(
-                since=_deploy_since(window), limit=limit,
-                only_alerted=only_alerted, chain=chain)}
-
-
-@router.get("/deployments/deployer/{chain}/{address}")
-def deployments_deployer(chain: str, address: str,
-                         authorization: str | None = Header(default=None)):
-    """§30's deployer detail: identity, history, and what we could not read."""
-    from audit import chains as _chains
-    _auth(authorization)
-    summary = deploy_store.deployer_summary(chain, address)
-    if not summary or not summary.get("deploys"):
-        raise HTTPException(404, "no deployments on record for that wallet")
-    history = deploy_store.prior_deployments(chain, address, limit=200)
-    ch = _chains.get(chain)
-    return {
-        "chain": chain, "address": address, "summary": summary,
-        "deployments": history,
-        # §38 and §30's "do not expose fake precision": the page says which
-        # signals this chain can never answer, rather than rendering them as
-        # empty and letting a reader assume we looked.
-        "unavailable": [] if ch.can(_chains.PORTFOLIO) else
-                       ["wallet worth", "funding trace", "wallet history"],
-    }
-
-
-@router.get("/deployments/export")
-def deployments_export(fmt: str = Query("txt"), window: str = Query("7d"),
-                       trigger: str | None = None,
-                       chain: str | None = None,
-                       protocol: str | None = None,
-                       tradeability: str | None = None,
-                       risk: str | None = None,
-                       actionability: str | None = None,
-                       min_score: float | None = None,
-                       max_age: int | None = Query(None, ge=60),
-                       limit: int = Query(2000, le=5000),
-                       authorization: str | None = Header(default=None)):
-    """§45. The export matches the filter -- a download that quietly returned
-    everything while the page showed a filtered view is a file that does not
-    say what the reader thinks it says.
-
-    Part 52: it took the window and trigger only, while the page it sits on
-    had grown chain, launchpad, tradeability, risk, actionability and signal
-    filters -- so a Solana-only, ACTIONABLE-only view downloaded every chain.
-    """
-    _auth(authorization)
-    rows = deploy_export.gather(since=_deploy_since(window), trigger=trigger,
-                                limit=limit, chain=chain, protocol=protocol,
-                                tradeability=tradeability, risk=risk,
-                                actionability=actionability,
-                                min_score=min_score, max_age=max_age)
-    out = deploy_export.render(fmt, rows)
-    if out is None:
-        raise HTTPException(400, f"fmt must be one of {deploy_export.FORMATS}")
-    body, media, filename = out
-    return Response(content=body, media_type=media, headers={
-        "Content-Disposition": f'attachment; filename="{filename}"'})
-
-
-# The §40 windows, in one place. A string the browser sends is never
-# interpolated into SQL -- it is mapped to a number here or rejected.
-_DEPLOY_WINDOWS = {"1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800,
-                   "30d": 2592000, "all": None}
-
-
-def _deploy_since(window: str) -> int | None:
-    secs = _DEPLOY_WINDOWS.get((window or "24h").lower(), 86400)
-    return None if secs is None else int(time.time()) - secs
-
-
-@router.get("/intel/deployments/diagnose")
-def intel_deploy_diagnose(limit: int = Query(100, le=200),
-                          chain: str | None = None,
-                          authorization: str | None = Header(default=None)):
-    """Why did these deployments not alert? §8.
-
-    Replays stored assessments against every enabled chat's CURRENT settings
-    and reports a disposition per candidate and per chat. It sends nothing and
-    re-enriches nothing, so it is free to call and cannot deliver a card by
-    accident -- which is what makes it usable for answering "why zero alerts"
-    without changing any threshold first (§10).
-    """
-    _auth(authorization)
-    from services import deploy_diag
-    return deploy_diag.explain(limit=limit, chain=chain)
-
-
-@router.get("/intel/deployments/queue")
-def intel_deploy_queue(authorization: str | None = Header(default=None)):
-    """The enrichment backlog: depth, oldest wait, and measured drain time."""
-    _auth(authorization)
-    from data import deploy_store
-    from services import deploy_worker
-    state = deploy_worker.health()
-    rate = float(state.get("throughput_per_pass") or 0)
-    # Arrivals as well as throughput: without it the estimate answers "how long
-    # if nothing else arrives", which read 311 minutes against a backlog that
-    # grew every one of those minutes.
-    arrivals = state.get("arrivals_per_pass")
-    per_min = 60.0 / max(1, deploy_worker.POLL_SECONDS)
-    return {"queue": deploy_store.queue_health(
-                throughput=rate * per_min,
-                arrivals=(float(arrivals) * per_min
-                          if arrivals is not None else None),
-                fresh_within=deploy_worker.STALE_AFTER),
-            "last_pass": {k: state.get(k) for k in
-                          ("detected", "stored", "touched", "enriched",
-                           "alerted", "queued", "failed", "send_attempts",
-                           "send_success", "send_failure", "arrivals_per_pass",
-                           "duplicate_suppressed", "dispositions",
-                           "chat_rejections", "per_chat", "last_pass_ts")}}

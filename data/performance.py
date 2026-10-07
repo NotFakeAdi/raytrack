@@ -103,8 +103,7 @@ async def measure_due(client, market_for, limit: int = BATCH) -> dict:
                                 liquidity_usd=m.get("liquidityUsd"),
                                 source="alert_performance",
                                 measure="market_cap" if mcap is not None
-                                else None,
-                                venue=m.get("dex"))
+                                else None)
     return out
 
 

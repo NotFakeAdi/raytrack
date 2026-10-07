@@ -5,7 +5,7 @@
 // way to tell "no BNB rows" from "BNB is not offered". Read once through the
 // shared live store, however many filters are on screen.
 //
-// The fallback is only for the moment before the vocabulary arrives (or if it
+// The fallback is only for the moment before the registry arrives (or if it
 // cannot be read): a filter that briefly offers the five supported chains is
 // better than one that offers none.
 
@@ -15,7 +15,7 @@ const FALLBACK = ["solana", "ethereum", "base", "bnb", "robinhood"];
 
 export default function ChainOptions() {
   const v = useLive<{ chains: { key: string; name: string }[] }>(
-    "/deployments/vocabulary",
+    "/chains",
     { interval: REFRESH.fixed },
   );
   const keys = v.data?.chains?.length

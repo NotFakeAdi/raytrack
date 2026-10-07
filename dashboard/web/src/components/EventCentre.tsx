@@ -23,7 +23,7 @@ interface Pipeline {
 interface Health {
   overall?: string;
   pipelines?: Pipeline[];
-  /** Conditions the server judged worth a bell: queue, launchpads, sends. */
+  /** Conditions the server judged worth a bell: queues, workers, sends. */
   events?: { id: string; tone: "bad" | "warn"; title: string; why: string; to: string }[];
   store?: { connected: boolean; backend?: string };
   db_error?: string | null;
@@ -78,7 +78,7 @@ function derive(h: Health | null): Event[] {
       tone: p.status === "BLOCKED" ? "bad" : "warn",
       title: `${p.name} ${p.status.toLowerCase()}`,
       why: p.why ?? "",
-      to: /deploy/i.test(p.name) ? "/admin/deployments" : "/admin/health",
+      to: "/admin/health",
     });
   }
   return out;

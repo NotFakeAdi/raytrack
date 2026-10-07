@@ -27,6 +27,14 @@ def is_chain(chain: str | None) -> bool:
 #
 # The names the domain already uses, so an event type and a card say the same
 # word. New types go here and nowhere else.
+#
+# TOKEN_CREATED, DEPLOYMENT, POOL_CREATED and POOL_UPDATED ARE RETIRED and
+# deliberately still here. Nothing emits them since the deployment pipeline
+# was removed, but stored `autonomous_events` rows and the disabled watcher
+# registry carry the words -- and a vocabulary that drops a word a stored
+# row uses makes that row unreadable. The same is true of the POOL and
+# DEPLOYMENT watcher kinds and the NEW_DEPLOYMENT / INTERESTING_DEPLOYER
+# reasons below. `engine.PROMOTES` is where they stopped being live.
 TOKEN_CREATED = "TOKEN_CREATED"
 DEPLOYMENT = "DEPLOYMENT"
 POOL_CREATED = "POOL_CREATED"
@@ -86,8 +94,19 @@ FUNDING_W = "FUNDING"
 CLUSTER = "CLUSTER"
 BEHAVIOR = "BEHAVIOR"
 PERFORMANCE = "PERFORMANCE"
-WATCHER_KINDS = (POOL, DEPLOYMENT_W, TOKEN, WALLET, FUNDING_W, CLUSTER,
-                 BEHAVIOR, PERFORMANCE)
+#: POOL and DEPLOYMENT_W are NOT here, and the constants above stay
+#: defined on purpose: the retired rows in `autonomous_watchers` still
+#: carry those words and have to render. This tuple is the LIVE
+#: vocabulary, and `engine.RUNNERS` must cover every kind in it -- a
+#: registered kind with nothing feeding it is the "checkbox that cannot
+#: fire" rule one level up, and a test asserts the two agree.
+WATCHER_KINDS = (TOKEN, WALLET, FUNDING_W, CLUSTER, BEHAVIOR, PERFORMANCE)
+
+#: Kinds that exist only in rows already on the volume. `ensure` accepts
+#: them so a retired row can be read back and re-declared as DISABLED;
+#: nothing may create a new ACTIVE one, because no runner feeds them.
+RETIRED_WATCHER_KINDS = (POOL, DEPLOYMENT_W)
+KNOWN_WATCHER_KINDS = WATCHER_KINDS + RETIRED_WATCHER_KINDS
 
 SCOPE_ALL = "ALL"
 SCOPE_LAUNCHPAD = "LAUNCHPAD"

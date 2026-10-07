@@ -41,22 +41,19 @@ yet**, and the Advanced view names the module each one comes from.
 
 **28 of the 40 categories have a producer today.** The other 12 are
 configurable and will not fire, and the screen says so rather than offering
-a switch that does nothing. Among them, three are deliberate refusals rather
+a switch that does nothing. Among them, two are deliberate refusals rather
 than gaps:
 
 - **Verified bundle** — the bundle detector never claims one, because no
   same-block proof source is read. A producer here would be the claim the
   code refuses to make.
-- **Deployment risk** — the risk verdict exists, and the deployment layer
-  deliberately does not send blocked launches. They are intelligence, not
-  an alert.
 - **Smart-money-like activity** — nothing emits it, and Nansen is off. A
   label is not a verdict.
 
-The rest are honest gaps: funding lineage, tradeability and risk changes
-have no change detector; alpha candidate is a filtered read of events other
-categories already carry; and the four learning categories are
-operator-driven lifecycle steps rather than events.
+The rest are honest gaps: funding lineage has no change detector; alpha
+candidate is a filtered read of events other categories already carry; and
+the four learning categories are operator-driven lifecycle steps rather
+than events.
 
 ### "Why did that not arrive?"
 
@@ -183,7 +180,7 @@ last.
 
 ## A warning worth reading before you turn routing on
 
-Wallet and deployment alerts **already reach Telegram** through the gate
+Wallet alerts **already reach Telegram** through the gate
 they have always used. Turning `OPS_ROUTING_ENABLED=1` with the Wallet or
 Deployments family set to IMMEDIATE means a room gets both: the card it
 has always had, and a second one from the routing layer.

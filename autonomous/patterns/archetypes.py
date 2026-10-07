@@ -128,36 +128,6 @@ def wallet_measures(chain: str, wallet: str, now: int) -> dict:
 
 
 @safe({})
-def deployer_measures(chain: str, deployer: str, now: int) -> dict:
-    d = norm_address(chain, deployer)
-    rows = engine.query(
-        "SELECT COALESCE(deployed_at, detected_at) AS ts FROM deployments "
-        "WHERE chain=? AND deployer=? ORDER BY ts ASC LIMIT ?",
-        (chain, d, MAX_ROWS)) or []
-    stamps = [int(r["ts"]) for r in rows if r.get("ts")]
-    if len(stamps) < c.MIN_ARCHETYPE_SAMPLE:
-        return {"sample": len(stamps), "state": c.INSUFFICIENT_DATA}
-    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
-    mid = _median(gaps) or 0
-    spread = ((_median([abs(g - mid) for g in gaps]) or 0) / float(mid)
-              if mid > 0 else None)
-    # `is_exchange` means the SOURCE is a named service, which is exactly
-    # the question here -- but it is asked as a column rather than trusted
-    # blindly, because rows written before the semantics were split can still
-    # carry the old either-end value until the reconciliation pass reaches
-    # them. `flags_at IS NOT NULL` is how a reconciled row says so.
-    funders = int(engine.scalar(
-        "SELECT COUNT(DISTINCT src) AS n FROM funding_edges WHERE chain=? "
-        "AND dst=? AND (is_exchange=0 OR flags_at IS NULL)",
-        (chain, d), default=0) or 0)
-    return {"state": c.COMPUTED, "sample": len(stamps),
-            "launches": len(stamps), "median_gap": mid,
-            "gap_spread": spread, "distinct_funders": funders,
-            "quiet_before_last": (stamps[-1] - stamps[-2]) if len(stamps) > 1
-            else None}
-
-
-@safe({})
 def token_measures(chain: str, token: str, now: int) -> dict:
     t = norm_address(chain, token)
     rows = engine.query(
@@ -233,15 +203,6 @@ def _grant(measures: dict, cuts: dict, entity_type: str) -> list:
             # Buys and sells the same few tokens in near-equal measure: the
             # shape of providing liquidity rather than taking a position.
             got.append((c.A_MM_LIKE, m["sell_ratio"]))
-    elif entity_type == c.E_DEPLOYER:
-        if high("launches"):
-            got.append((c.D_FREQUENT, m.get("launches")))
-        if low("gap_spread"):
-            got.append((c.D_STEADY_CADENCE, m.get("gap_spread")))
-        if high("quiet_before_last"):
-            got.append((c.D_REACTIVATED, m.get("quiet_before_last")))
-        if m.get("distinct_funders") == 1 and m.get("launches", 0) >= 3:
-            got.append((c.D_SERIAL_FUNDER, 1))
     elif entity_type == c.E_TOKEN:
         if high("early_share"):
             got.append((c.T_FAST_LAUNCH, m.get("early_share")))
@@ -264,7 +225,7 @@ def cutoffs(population: list, keys) -> dict:
 
     A cut is only produced when the distribution has a TAIL to cut. If most
     entities share a value -- every wallet trading the same size, every
-    deployer on the same cadence -- the ninetieth percentile equals the
+    token with the same spread -- the ninetieth percentile equals the
     middle, `value >= cut` is true of everybody, and the trait is granted to
     the entire population. Measured on the fixture: LARGE_ACCUMULATOR went to
     fifteen wallets out of fifteen, which is a label that distinguishes
@@ -309,21 +270,14 @@ def _store(chain, entity_type, entity_id, archetype, score, sample, quality,
 _MEASURE_KEYS = {
     c.E_WALLET: ("median_size", "median_lateness", "median_hold",
                  "sell_ratio", "gap_spread", "size_growth"),
-    c.E_DEPLOYER: ("launches", "median_gap", "gap_spread",
-                   "quiet_before_last"),
     c.E_TOKEN: ("buyers", "early_share", "liquidity_trend",
                 "liquidity_swing"),
 }
-_MEASURERS = {c.E_WALLET: wallet_measures, c.E_DEPLOYER: deployer_measures,
-              c.E_TOKEN: token_measures}
+_MEASURERS = {c.E_WALLET: wallet_measures, c.E_TOKEN: token_measures}
 _SUBJECTS = {
     c.E_WALLET: ("SELECT chain, wallet AS id, COUNT(*) AS n FROM trades "
                  "GROUP BY chain, wallet HAVING COUNT(*)>=? "
                  "ORDER BY COUNT(*) DESC LIMIT ?"),
-    c.E_DEPLOYER: ("SELECT chain, deployer AS id, COUNT(*) AS n FROM "
-                   "deployments WHERE deployer IS NOT NULL "
-                   "GROUP BY chain, deployer HAVING COUNT(*)>=? "
-                   "ORDER BY COUNT(*) DESC LIMIT ?"),
     c.E_TOKEN: ("SELECT chain, token AS id, COUNT(*) AS n FROM trades "
                 "GROUP BY chain, token HAVING COUNT(*)>=? "
                 "ORDER BY COUNT(*) DESC LIMIT ?"),

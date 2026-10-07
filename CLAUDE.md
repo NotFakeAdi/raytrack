@@ -9,8 +9,8 @@ objective (`RAYTRACK_PRODUCT_OBJECTIVE_VERSION`, on /health). A WALLET-FIRST
 alpha engine: track useful wallets, auto-watch the tokens they buy, measure
 outcomes, excavate winners' early buyers, promote the wallets that repeat.
 Chain-wide scanning, a second AI brain and KPI walls are what it is NOT. Also
-**`docs/RAYTRACK_3_STATUS.md`** (built / limited / blocked / not started)
-before product work; `RADAR_FIELDS.md` before radar filters.
+**`docs/RAYTRACK_3_STATUS.md`** before product work, and
+`docs/ARCHIVE_RADAR_AND_DEPLOYMENT_TRACKING.md` for the radar, retired `.383`.
 
 ## Working in this repo (the permanent default; prompts need not repeat it)
 
@@ -37,7 +37,7 @@ Context is the scarce resource. For every task, however it is phrased:
   then run the full suite once before committing.
 - **Details load on demand.** `.claude/rules/*.md` load automatically when you
   touch matching files: cards, evm-chains, solana-buys, market-data, data-store,
-  wallet-ledger, intel, services, deploy-intel, dashboard, tests, providers,
+  wallet-ledger, intel, services, dashboard, tests, providers,
   autonomous, learning, nansen, ops. Skills: `ship-release`,
   `verify-dashboard`, `postgres-check`. "CLAUDE.md records…" in a comment
   means this file plus the rules.

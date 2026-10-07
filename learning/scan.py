@@ -9,15 +9,15 @@ existed rather than reconstructed afterwards.
 Three design rules, each of which is a way this could quietly become
 dishonest:
 
-**Nine axes, never one score.** A single number cannot say "the wallets look
-strong and the deployer is unknown", and a reader handed one supplies the
-missing half themselves. Each axis carries its own state, its evidence, what
-it could not see, and the sample it rests on.
+**Several axes, never one score.** A single number cannot say "the wallets
+look strong and the funding is unknown", and a reader handed one supplies
+the missing half themselves. Each axis carries its own state, its evidence,
+what it could not see, and the sample it rests on.
 
 **Unknown is not adverse, and missing is not favourable.** A scan that could
-not read the deployer has an UNKNOWN deployer axis. It does not become a
-point against the token, and it does not quietly drop out of the average
-either -- it lowers coverage, which is printed.
+not read who funded the holders has an UNKNOWN funding axis. It does not
+become a point against the token, and it does not quietly drop out of the
+average either -- it lowers coverage, which is printed.
 
 **A thin sample cannot produce a strong reading.** Three usable wallets is
 three wallets. The headline is capped by coverage and by sample, so a scan
@@ -57,7 +57,7 @@ from . import contract as c
 # verdict v2 gave it -- asserted by a test rather than assumed. The version
 # still moves, because two readings with different evidence attached are two
 # readings and a report that pooled them would describe neither.
-ASSESSMENT_VERSION = 3
+ASSESSMENT_VERSION = 4
 
 # ------------------------------------------------------------ the verdicts --
 #
@@ -92,13 +92,12 @@ A_MARKET = "TOKEN_MARKET"
 A_LIQUIDITY = "LIQUIDITY"
 A_WALLETS = "WALLET_QUALITY"
 A_ENTRY = "EARLY_ENTRY"
-A_DEPLOYER = "DEPLOYER"
 A_FUNDING = "FUNDING"
 A_CLUSTER = "COORDINATION"
 A_RISK = "TRADEABILITY"
 A_COVERAGE = "DATA_COVERAGE"
 
-AXES = (A_MARKET, A_LIQUIDITY, A_WALLETS, A_ENTRY, A_DEPLOYER, A_FUNDING,
+AXES = (A_MARKET, A_LIQUIDITY, A_WALLETS, A_ENTRY, A_FUNDING,
         A_CLUSTER, A_RISK, A_COVERAGE)
 
 AXIS_ASKS = {
@@ -108,8 +107,6 @@ AXIS_ASKS = {
     A_WALLETS: "what this bot already knew about the wallets holding it",
     A_ENTRY: "whether the notable holders got in early, by the scan's own "
              "entry methodology",
-    A_DEPLOYER: "what had been shipped by this deployer before, as of the "
-                "scan",
     A_FUNDING: "who had paid the holders, and how directly",
     A_CLUSTER: "whether the holders were connected to each other by "
                "evidence this bot had already drawn",
@@ -145,7 +142,6 @@ AXIS_RECOVERY = {
     # only for rows written from `.212`. An older row is excluded rather
     # than dated from chain time, so these improve with new data and with
     # nothing else.
-    A_DEPLOYER: RECOVERY_FUTURE_ONLY,
     A_FUNDING: RECOVERY_FUTURE_ONLY,
     A_CLUSTER: RECOVERY_FUTURE_ONLY,
 }
@@ -384,26 +380,26 @@ def _wallet_axis(run: dict) -> Axis:
 def _entry_axis(run: dict, token_fam: dict | None = None) -> Axis:
     """How early the holders were, relative to what was knowable at T0.
 
-    THREE DIFFERENT CLOCKS, and conflating any two of them is the whole
-    difficulty:
+    TWO DIFFERENT CLOCKS, and conflating them is the whole difficulty:
 
-      * when the token launched on chain (`deployments.deployed_at`)
-      * when THIS BOT first recorded a trade in it
+      * when THIS BOT first recorded a trade in the token
       * when the holder entered, as the scan read it
 
-    A holder that entered before this bot had ever seen the token is early
-    against the chain and unmeasurable against the record, so the basis is
-    named on the axis rather than left for a reader to assume. When no
-    launch reference exists at all the answer is UNKNOWN -- an entry with
-    nothing to be early RELATIVE TO is not a percentile waiting to be
-    computed.
+    There is no third one any more: the launch record went with the
+    deployment-tracking subsystem, so the reference is a CEILING on the
+    token's age and never the launch itself. A holder that entered before
+    this bot had ever seen the token is unmeasurable against the record,
+    so the basis is named on the axis rather than left for a reader to
+    assume. When no reference exists at all the answer is UNKNOWN -- an
+    entry with nothing to be early RELATIVE TO is not a percentile
+    waiting to be computed.
     """
     rows = [w for w in (run.get("wallets") or []) if not w.get("excluded")]
     entries = [w for w in rows if (w.get("entry") or {}).get("entry_ts")]
     payload_ts = [int(w["entry"]["entry_ts"]) for w in entries]
 
-    # The reference: the token's launch if it is known, else the first trade
-    # this bot recorded. Named either way.
+    # The reference: the first trade this bot recorded. Named on the axis,
+    # because it is a ceiling on the age rather than the launch.
     fam = (token_fam or {}).get("payload") or {}
     launch = fam.get("launch_ts")
     basis = fam.get("age_basis") or "unknown"
@@ -477,25 +473,12 @@ def _entry_axis(run: dict, token_fam: dict | None = None) -> Axis:
                    f"{basis}")
 
 
-def _deployer_axis(fam: dict) -> Axis:
-    p = (fam or {}).get("payload") or {}
-    if not p.get("known"):
-        return Axis.make(A_DEPLOYER, AX_UNKNOWN,
-                         missing=[p.get("why") or "no deployer was resolved "
-                                                  "by the time of the scan"],
-                         provenance="learning/features.deployer")
-    n = p.get("prior_deployments")
-    ev = [f"{n} earlier deployment(s) on record by then"]
-    if p.get("days_since_last") is not None:
-        ev.append(f"the last was {p['days_since_last']:.0f} days before")
-    # A repeat deployer is a FACT, not a verdict. Serial launching is what
-    # a launchpad account does and also what a serial rugger does, and this
-    # layer cannot tell those apart from a count.
-    return Axis.make(
-        A_DEPLOYER, AX_NEUTRAL, evidence=ev, sample=n,
-        missing=[p.get("prior_outcomes_why")] if p.get("prior_outcomes")
-        is None else [],
-        figure=n, provenance="learning/features.deployer")
+# THERE IS NO DEPLOYER AXIS. It asked what this address had shipped
+# before, which was only ever answerable from the `deployments` table --
+# dropped with the deployment-tracking subsystem. Left in place it would
+# have read UNKNOWN on every scan for ever and taken a ninth of the
+# coverage figure down with it, which is a permanent gap dressed as a
+# measurement.
 
 
 def _funding_axis(holders: dict | None) -> Axis:
@@ -610,7 +593,6 @@ def assess(run: dict, families: dict | None = None,
         _liquidity_axis(ctx),
         _wallet_axis(run),
         _entry_axis(run, fams.get(c.F_TOKEN)),
-        _deployer_axis(fams.get(c.F_DEPLOYER)),
         _funding_axis(holders.get("funding")),
         _cluster_axis(holders.get("cluster"), run),
         _risk_axis(run, ctx),

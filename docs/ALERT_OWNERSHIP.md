@@ -23,7 +23,6 @@ would replace an old one, parity is proved BEFORE the switch, never after.
 | `DORMANT_REENTRY` | as above | Telegram alert rooms | **legacy wallet-alert** |
 | `LARGE_SELL` | judged sell (`hit kind 'sell'`) | Telegram alert rooms | **legacy wallet-alert** |
 | `CONVICTION` | top-up on a held position | Telegram alert rooms | **legacy wallet-alert** |
-| deployment categories | `deployintel` worker | Telegram | **legacy deployment** |
 | system / self-heal / QA | `ops/` | ops destinations | **ops** |
 
 Nothing in RayTrack 2.0 touches any of these. No category above gains a

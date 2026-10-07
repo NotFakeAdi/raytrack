@@ -130,9 +130,9 @@ export function FoundBecause({ chain, d }: {
           <span className="empty-title">No sighting is recorded for this wallet</span>
           <p className="muted">
             RayTrack has never seen this wallet on an alert or a scan. It may
-            have been reached by address, from a holder list, or from a
-            deployment — which is why the page below is mostly empty rather
-            than a judgement about the wallet.
+            have been reached by address or from a holder list — which is
+            why the page below is mostly empty rather than a judgement about
+            the wallet.
           </p>
         </div>
       </Panel>
@@ -1221,34 +1221,7 @@ export function Funding({ chain, f, r }: {
   );
 }
 
-// ----------------------------------------------------- deployments, alerts --
-
-export function Deployments({ chain, d }: { chain: string; d: Intel["deployments"] }) {
-  return (
-    <Panel title="Deployments" note={d.note}>
-      <Table
-        dense
-        head={["Token", "Role", "Launchpad", "Deployed", "Outcome", "Signal",
-               "Tradeability", "Risk", "Cards"]}
-        rows={(d.rows ?? []).map((r) => [
-          <TokenLink chain={chain} token={r.token} symbol={r.symbol} />,
-          (r.roles ?? []).length
-            ? (r.roles ?? []).map((role) => (
-                <span key={role}>{" "}<Badge tone="info">{role}</Badge></span>))
-            : <span className="muted">—</span>,
-          r.protocol ?? <span className="muted">not attributed</span>,
-          `${ago((r.deployed_at ?? r.detected_at) as number)} ago`,
-          r.disposition ?? <span className="muted">—</span>,
-          r.score != null ? r.score.toFixed(0) : <span className="muted">—</span>,
-          (r.tradeability ?? "not checked").replace(/_/g, " ").toLowerCase(),
-          r.risk_level ?? <span className="muted">not checked</span>,
-          num(r.alerts_sent),
-        ])}
-        empty="The deployment detector has never resolved this wallet as a deployer."
-      />
-    </Panel>
-  );
-}
+// ------------------------------------------------------------------ alerts --
 
 export function AlertHistory({ chain, a, from }: {
   chain: string; a: Intel["alerts"]; from?: string;
@@ -1358,7 +1331,7 @@ export function Activity({ chain, a, kind, onKind }: {
   return (
     <Panel
       title="Everything, on one clock"
-      note="Trades, transfers, funding, alerts and deployments together."
+      note="Trades, transfers, funding and alerts together."
       actions={
         <select value={kind} onChange={(e) => onKind(e.target.value)}
                 aria-label="Filter activity">

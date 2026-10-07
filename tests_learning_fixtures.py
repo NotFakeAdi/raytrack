@@ -87,10 +87,9 @@ def build(now=None, *, wallets=40, tokens=24, per_wallet=14):
     from autonomous import events as aev
 
     now = int(now or time.time())
-    made = {"trades": 0, "readings": 0, "events": 0, "deployments": 0,
-            "funding": 0}
+    made = {"trades": 0, "readings": 0, "events": 0, "funding": 0}
 
-    # Tokens: a launch, a market series, and a deployer.
+    # Tokens: a launch moment and a market series.
     #
     # `launched` is kept because the first version paired wallets with tokens
     # by arithmetic alone, and half the events referenced a token that had
@@ -107,15 +106,6 @@ def build(now=None, *, wallets=40, tokens=24, per_wallet=14):
         # history rather than like a fixture with a sign error.
         launch = now - (58 - (t % 50)) * DAY
         launched[t] = launch
-        deployer = addr("LD", t % 6)
-        repo.record_deployment = getattr(repo, "record_deployment", None)
-        dbe.execute(
-            "INSERT INTO deployments(chain,token,deployer,deployed_at,"
-            "detected_at,source,kind,liq_usd,stage) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
-            (CHAIN, token, deployer, launch, launch + 120, "fixture",
-             "pool_created", 30_000.0 + 1000 * t, "CONFIRMED"), write=True)
-        made["deployments"] += 1
         # Half the tokens rise, half fall -- so a classification target has
         # two classes rather than one, which is the difference between a
         # model and a constant.

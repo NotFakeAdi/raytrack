@@ -39,8 +39,6 @@ try:
     audit_cmd.record_scan = _wallet_discovery.record_scan
 except Exception:                                            # noqa: BLE001
     pass
-from services import deploy_status
-from services import deploy_settings
 from services import tracking_service
 import helpmenu
 import access
@@ -50,7 +48,6 @@ import notify
 import chatlist
 import dmusers
 import announce
-import deployintel_menu
 import broadcast
 import flaglist
 import flags
@@ -431,27 +428,6 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                               who=pressed_by)
         return
 
-    # §11: the status tabs EDIT the message rather than sending a new one.
-    # Five tabs sending five messages is the behaviour that makes a status
-    # command something people stop opening.
-    if data.startswith("a:ds:"):
-        parts = data.split(":")
-        page = parts[2] if len(parts) > 2 else "home"
-        if page == "m" and len(parts) > 3:
-            # A launchpad muted or unmuted for THIS chat, from the Launchpads
-            # page. Anyone here can, exactly as with every /deployintel
-            # button -- it is the same setting.
-            if parts[3] == "all":
-                deploy_settings.clear_protocols(chat_id,
-                                                updated_by=_from.get("id"))
-            else:
-                deploy_settings.mute_toggle(chat_id, parts[3],
-                                            updated_by=_from.get("id"))
-            page = "launchpads"
-        text, kb = _deployer_status_view(chat_id, page)
-        await _safe_edit_or_send(client, chat_id, mid, text, kb)
-        return
-
     # Audit buttons carry an "a:" prefix so the two keyboards cannot collide.
     if await audit_cmd.handle_callback(client, data, chat_id, mid, tg,
                                       _from.get('id'), who=pressed_by,
@@ -770,26 +746,6 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
         await _resync_if_changed(client, before)
         return
 
-    # Deployment intelligence settings. Its own prefix and its own module:
-    # §24 and §51 both say the existing alert cards must not change, and a
-    # settings menu that shared a parser with them is a change waiting to
-    # happen. `di|` was checked against every other prefix in this file.
-    if data.startswith(deployintel_menu.PREFIX):
-        if data == deployintel_menu.PREFIX + "recent":
-            await tg(client, "answerCallbackQuery",
-                     callback_query_id=cq.get("id"),
-                     text="Recent deployments are on the dashboard.",
-                     show_alert=False)
-            return
-        out = deployintel_menu.handle(
-            chat_id, data, uid=(cq.get("from") or {}).get("id"))
-        if out:
-            text, kb = out
-            await tg(client, "editMessageText", chat_id=chat_id,
-                     message_id=mid, text=text, parse_mode="HTML",
-                     disable_web_page_preview=True, reply_markup=kb)
-        return
-
     # Buttons on /walletalerts cards already sitting in chats. That command has
     # been folded into /trackedwallets, but a card someone scrolls back to
     # should still work rather than do nothing when tapped.
@@ -902,13 +858,13 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
 # construction, and `_EXTRA_KNOWN` is only for the ones that route but
 # are deliberately not in Telegram's "/" menu (aliases, admin verbs).
 _EXTRA_KNOWN = (
-    "home", "info", "holdercount", "dormantlist", "deploy", "deployments",
-    "radar", "cluster", "lock", "selftest", "announce", "usage",
+    "home", "info", "holdercount", "dormantlist",
+    "cluster", "lock", "selftest", "announce", "usage",
     "terminatebot", "lockdown",
     # Routed and NOT in the "/" menu. Checked against the previous
     # hand-written list rather than assumed: deriving the set is only
     # safe if nothing it used to contain quietly drops out.
-    "dexradar", "flags", "walletalerts", "testalert",
+    "flags", "walletalerts", "testalert",
 )
 
 
@@ -1041,167 +997,6 @@ async def _offer_watch(client: httpx.AsyncClient, chat: dict, text: str, mid) ->
     # Anything else -- a pool, a program, an address with nothing behind it --
     # gets no prompt. There is nothing useful to offer and a wrong guess is
     # worse than silence.
-
-
-def _dexradar_elsewhere() -> str:
-    return audit_render.dexradar_elsewhere()
-
-
-def _bound_group_label(names: list[str]) -> str:
-    """One name for several bounds on the same column.
-
-    `bound_labels()` names a two-sided bound "min dev holds" and "max dev
-    holds", which is right in a list of switches and wrong in a sentence
-    about the column neither of them can read. Both stems are the same
-    word, so they collapse to it.
-    """
-    stems = set()
-    for n in names:
-        head, _, rest = (n or "").partition(" ")
-        stems.add(rest if head in ("min", "max") and rest else n)
-    if len(stems) == 1 and len(names) > 1:
-        return f"{stems.pop()} (min and max)"
-    return " and ".join(names)
-
-
-def _dexradar_card() -> str:
-    """Gather the radar's state and hand it to the renderer.
-
-    THE READ HAPPENS HERE, not in `audit/render.py`, because `audit/`
-    imports nothing from `services/` -- the rule that lets the watcher run
-    with `services/` deleted. Every number the card prints arrives as an
-    argument.
-
-    Stored reads only. A Telegram command that reached a provider would
-    turn typing /dexradar into a bill, and the radar's whole design is
-    that its first stage costs nothing.
-
-    IT READS WHAT THE SWEEP READS, and for one release it did not. "Is
-    anything on" was answered from `presets()`, which deliberately
-    EXCLUDES the one filter `run_once` actually sweeps, so a configured
-    and running radar printed "No filter is switched on, so nothing is
-    being looked for" directly above two conditions it said could not
-    match -- one card contradicting itself. `run_once`'s docstring
-    records the identical split costing two releases on the dashboard;
-    this was the third screen still on the wrong side of it.
-    """
-    try:
-        from services import radar as R
-        live = R.active_filter()
-        # WHAT `passes` WILL ACTUALLY APPLY, not every box with a value
-        # in it. `filter_bounds` keeps a `min_` floor of zero, which
-        # `passes` skips because "at least 0 buys" asks nothing -- so a
-        # filter holding Buys 0 and Sells 0 printed "3 conditions" while
-        # constraining nothing, and listed both zeroes as conditions
-        # that could not match.
-        bounds = R.effective_bounds(live) if live else {}
-        funnel = R.funnel_counts()
-        state = {
-            "chains": R.chains(),
-            # The sweep runs the one filter the Controls edit; nothing
-            # about the saved copies decides this, so the card and the
-            # sweep cannot disagree again.
-            "filter_on": bool(bounds),
-            "conditions": len(bounds),
-            "saved": len(R.presets(enabled_only=False)),
-            # COUNTS, not page lengths, and SPLIT BY WHO FOUND IT. These
-            # were `len(candidates(..., limit=500))` and `len(..., 50)`,
-            # which print a cap as a total the moment the funnel fills --
-            # and one number counted a contract the owner typed in as a
-            # radar discovery, so a radar that had found exactly one
-            # token reported eighteen. `candidates()` says it in its own
-            # docstring: counting the second as the first flatters the
-            # radar with work it did not do.
-            "seen": funnel.get("considering") or 0,
-            "waiting": funnel.get("waiting") or 0,
-            "found": funnel.get("found") or 0,
-            "by_hand": funnel.get("by_hand") or 0,
-            "relinked": funnel.get("relinked") or 0,
-            # Off the row the sweep stamps. Read off `presets()` it was
-            # always 0, so the one line saying how big the universe was
-            # could never print.
-            "last_seen": int((live or {}).get("last_run_seen") or 0),
-            "last_run_ts": int((live or {}).get("last_run_ts") or 0),
-            # TWO LISTS, because they are two claims. One list ordered by
-            # time put four hand-typed addresses in the five slots and
-            # the radar's only find at the bottom, which reads as a radar
-            # that found four tokens by hand.
-            "recent": R.recent_escalated(5, sources=(R.SWEEP,)),
-            # MANUAL ONLY. With the watchlist mirror folded in, rows
-            # reading "already on the watchlist" appeared under a
-            # heading that said somebody had just added them.
-            "recent_hand": R.recent_escalated(3, sources=(R.MANUAL,)),
-        }
-        # THE WARNING THE CARD HAS ALWAYS BEEN ABLE TO PRINT, and never
-        # has. `audit_render.dexradar` renders "Filters that cannot match"
-        # from `state["unfireable"]`, and this caller -- the only one --
-        # never put the key there, so a radar silenced by a condition the
-        # feed cannot answer reported 0 escalated and said nothing about
-        # why. That is precisely the failure the owner hit with $www.
-        #
-        # Read the same way the Radar page reads it: the bounds set on the
-        # active filter that NO row in the universe carries a value for.
-        # Stored rows only -- `from_deployments` reads the launch feed, not
-        # a provider -- so /dexradar still costs nothing.
-        try:
-            if bounds:
-                rows = R.from_deployments(limit=200)
-                dead = R.unanswerable_bounds(bounds, rows)
-                labels = R.bound_labels()
-                # ONE LINE PER MISSING FIELD. `min_dev_pct` and
-                # `max_dev_pct` are two bounds on one column, so the card
-                # spent two of its three lines saying the same sentence
-                # about the same column twice. What is missing is the
-                # field, so the field is what is grouped on.
-                by_field: dict = {}
-                for k, field in sorted(dead.items()):
-                    by_field.setdefault(field, []).append(labels.get(k, k))
-                # SAID IN THE WORDS THE SCREEN USES, and blamed on the
-                # right thing. This printed "no launch in the feed
-                # carries dev_pct" -- a database column name, in the one
-                # block that exists to keep those off the screen, and a
-                # claim about the launch feed for a number the feed has
-                # never carried: the deployer's share is computed here
-                # from our own positions. It is also a sample, not the
-                # feed, so it says how many rows it looked at.
-                state["unfireable"] = [
-                    {"preset": _bound_group_label(names),
-                     "why": f"none of the {len(rows):,} newest has "
-                            f"{R.field_words(field)} on record"}
-                    for field, names in by_field.items()]
-                # NOT "set aside": these ARE applied, and nothing passes.
-                # A Meteora Launchpad under a Pump.fun-only gate kept the
-                # radar empty with nothing on this card saying so.
-                state["conflicts"] = R.gate_conflicts(bounds)
-                # WHY NOTHING IS BEING CONSIDERED, which is the question
-                # a zero raises and the card could not answer: "Considering
-                # -- 0" over a sweep reading two hundred launches reads as
-                # a dead radar when it is usually one bound doing all the
-                # rejecting. `passes` is pure arithmetic over rows already
-                # in hand -- the same rows, the same function the sweep
-                # uses -- so the answer costs nothing beyond this loop.
-                tally: dict = {}
-                for row in rows:
-                    ok, reason = R.passes(live, row)
-                    if not ok:
-                        tally[reason] = tally.get(reason, 0) + 1
-                if tally:
-                    top, n = max(tally.items(), key=lambda kv: kv[1])
-                    state["top_reject"] = {"why": top, "n": n,
-                                           "of": len(rows)}
-        except Exception:                                    # noqa: BLE001
-            # A card that could not work this out says nothing, rather
-            # than claiming every filter is fine.
-            pass
-        return audit_render.dexradar(state)
-    except Exception as e:                                   # noqa: BLE001
-        # A card that cannot be built says so. "No filters are on" would be
-        # a claim about the radar made from our own failure to read it.
-        return audit_render.fit([
-            "\U0001f4e1 <b>DEX Radar</b>",
-            "",
-            f"<i>Could not read the radar: {type(e).__name__}.</i>",
-        ])
 
 
 async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
@@ -1342,17 +1137,17 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                 t["tracking"] = {"tracking": False}
         # §4: one watch system, two views. `watch_service.start` already
         # syncs what this room typed into the engine's token watches; this
-        # closes the other direction, so what the RADAR found shows up
-        # where the operator actually looks. Read here rather than in
-        # `render`, which imports nothing from `data/`.
+        # closes the other direction, so what a TRACKED WALLET'S BUY opened
+        # shows up where the operator actually looks. Read here rather than
+        # in `render`, which imports nothing from `data/`.
         #
         # Home rooms only: the engine's watchlist is the product's, not a
         # per-chat list, and a room that redeemed a code never asked for it.
-        radar_rows = []
+        engine_rows = []
         if not config.CHAT_IDS or chat_id in config.CHAT_IDS:
             try:
                 from data import universe as _U
-                radar_rows = [
+                engine_rows = [
                     {"symbol": w.get("symbol"), "token": w.get("token"),
                      # THE ENUM STAYS AN ENUM HERE. `audit/render.py`
                      # owns the words; folding `reason` into `why` meant
@@ -1360,23 +1155,23 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                      "reason": w.get("reason"),
                      "why": w.get("last_note") or ""}
                     for w in (_U.watches(status="open", limit=40) or [])
-                    # MANUAL_WATCH BELONGS HERE TOO, now that a contract
-                    # put on the radar by hand is recorded as one rather
-                    # than as a radar discovery. Without it the fix would
-                    # have quietly emptied this list of everything the
-                    # owner added. The renderer already skips a token the
-                    # chat's own list above is showing.
+                    # MANUAL_WATCH BELONGS HERE TOO: a contract added by
+                    # hand is recorded as one. Without it this list would
+                    # quietly lose everything the owner added. RADAR_DISCOVERY
+                    # stays in the set after the radar's retirement because
+                    # watches opened by it are still open -- a retired source
+                    # is not a blank one, and a stored row must still render.
                     if w.get("reason") in (_U.RADAR_DISCOVERY,
                                            _U.TRACKED_WALLET_BUY,
                                            _U.MANUAL_WATCH)]
             except Exception as e:                           # noqa: BLE001
                 # A card that cannot read the engine says nothing about it.
                 # "Nothing found" would be a claim made from our own failure.
-                print("[watchlist] radar rows unavailable:",
+                print("[watchlist] engine rows unavailable:",
                       type(e).__name__, str(e)[:120])
         await reply(client, chat_id,
                     audit_render.watch_list(rows, watch.MAX_PER_CHAT,
-                                            radar=radar_rows), mid,
+                                            engine=engine_rows), mid,
                     markup=audit_render.watch_list_keyboard(rows))
         return
 
@@ -2538,43 +2333,9 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         text, kb = tracked.panel(chat_id, uid, where=_scope_title(chat_id, uid))
         await reply(client, chat_id, text, mid, markup=kb)
 
-    elif cmd in ("deployerstatus", "deploystatus", "feedstatus"):
-        # §10. NOT a wallet command despite the name, and not /health either:
-        # this answers "is the surveillance feed alive", which /health cannot
-        # because the number an operator reaches for there is the alert count
-        # -- and a collector catching four hundred launches an hour and
-        # alerting on none looks identical to one that has stopped.
-        #
-        # Reads stored rows only. A status command that probes its own
-        # dependencies is its own outage.
-        text, kb = _deployer_status_view(chat_id, "home")
-        await reply(client, chat_id, text, mid, markup=kb)
-
-    elif cmd in ("deployintel", "deploy", "deployments"):
-        # §21 asks for /deployintel specifically rather than /deployer, and
-        # the aliases exist because a name nobody can remember is a feature
-        # nobody uses. The panel is the whole command -- everything is
-        # changed by tapping, so there is no argument grammar to get wrong.
-        text, kb = deployintel_menu.panel(chat_id)
-        await reply(client, chat_id, text, mid, markup=kb)
-
     elif cmd in ("watch", "unwatch", "watchlist", "watcherlist", "watching", "watches",
                  "dormantlist", "dormants", "sleepers"):
         await _watch_command(client, cmd, args, chat, uid, mid)
-
-    elif cmd in ("dexradar", "radar"):
-        # HOME ROOMS ONLY. The radar is the product's own scanning state,
-        # not a per-room feature: a room that redeemed an access code was
-        # given the BOT, and showing it what the operator is hunting is a
-        # different thing from answering a /scan for them.
-        #
-        # `config.CHAT_IDS` is the same list the notification layer calls
-        # home (`ops/destinations.py` reads it as FROM_ENV), so the two
-        # cannot drift into disagreeing about which room is the home one.
-        if config.CHAT_IDS and chat_id not in config.CHAT_IDS:
-            await reply(client, chat_id, _dexradar_elsewhere(), mid)
-        else:
-            await reply(client, chat_id, _dexradar_card(), mid)
 
     elif cmd == "settings":
         # It passed store.current_settings() -- a dict -- as the chat id, so
@@ -3142,21 +2903,6 @@ async def _track_callback(client, parts, chat_id, mid, who=None) -> bool:
     await _safe_edit_or_send(client, chat_id, mid,
                              _track_form_text(d, chat_id), _track_keyboard(d))
     return True
-
-
-def _deployer_status_view(chat_id, page: str) -> tuple[str, dict]:
-    """/deployerstatus for one chat: the feed, plus what THIS chat mutes.
-
-    The snapshot is the same for every chat; the mute state is not, so it is
-    read here and handed to the renderer -- `audit/` imports no service.
-    """
-    snap = deploy_status.snapshot()
-    s = deploy_settings.get(chat_id)
-    alerts = deploy_settings.alerting(s)
-    return (audit_render.deployer_status(snap, page, alerts=alerts,
-                                         enabled=s.get("enabled")),
-            audit_render.deployer_status_keyboard(page, snap=snap,
-                                                  alerts=alerts))
 
 
 async def _safe_edit_or_send(client, chat_id, mid, text, markup) -> None:

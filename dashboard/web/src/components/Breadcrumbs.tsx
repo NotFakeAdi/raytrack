@@ -66,8 +66,8 @@ export function advance(stack: string[], here: string): string[] {
   return [...stack, here].slice(-STACK_MAX);
 }
 
-// A list is remembered per page AND per tab, so Back from a launchpad lands
-// on the Launchpads tab even if the Alerts tab was the last one visited.
+// A list is remembered per page AND per tab, so Back from a detail lands
+// on the tab it was opened from, not on whichever tab was last visited.
 const listKey = (path: string, tab?: string | null) => (tab ? `${path}?${tab}` : path);
 
 /** Remember the navigation stack and every list page's last URL. */
@@ -110,8 +110,8 @@ export function listUrl(path: string, tab?: string | null): string {
 
 // ---------------------------------------------------------- crumb names ----
 //
-// A detail page knows its own name (a ticker, a launchpad's display name)
-// only after it has loaded. It publishes it here, keyed by path, so the trail
+// A detail page knows its own name (a ticker, a wallet's label) only
+// after it has loaded. It publishes it here, keyed by path, so the trail
 // reads "Token ZCAT" instead of an address, without the shell fetching the
 // entity a second time.
 
@@ -179,7 +179,7 @@ export default function PageNav() {
     if (prevPlace?.page) {
       backTo = prev;
       // A detail the operator came from is named the way its own trail
-      // named it ("Launchpad Bags.fm"), not by its key.
+      // named it ("Token ZCAT"), not by its key.
       label = prevPlace.detail && names.get(p)
         ? `${prevPlace.detailKind} ${names.get(p)}`
         : backLabel(prevPlace);

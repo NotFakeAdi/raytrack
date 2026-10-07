@@ -6,7 +6,6 @@ paths:
   - "audit/quote.py"
   - "enrich.py"
   - "holders.py"
-  - "services/token_check.py"
 ---
 
 # Market data and caches

@@ -5,7 +5,11 @@ not, and what needs a person. Written to be the resume point: a later
 session should read this before starting anything in it.
 
 **Read first:** `RAYTRACK_OBJECTIVE.md` (what the product is for),
-`RADAR_FIELDS.md` (what the radar can and cannot filter on).
+**RETIRED IN `.383`: the DEX Radar and the deployment ("deploy intel")
+pipeline are both gone.** Every radar and deployment row below is HISTORY,
+kept because it records what was built and why; none of it is running.
+`docs/ARCHIVE_RADAR_AND_DEPLOYMENT_TRACKING.md` is the one live document
+about either.
 
 ---
 

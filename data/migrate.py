@@ -58,61 +58,6 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("cluster_members", "ADD COLUMN observed_at INT_"),
     ("funding_edges", "ADD COLUMN dst_is_service BOOL_"),
     ("funding_edges", "ADD COLUMN flags_at INT_"),
-    ("deployments", "ADD COLUMN status TEXT_"),
-    ("deployments", "ADD COLUMN priority REAL_"),
-    ("deployments", "ADD COLUMN priority_why JSON_"),
-    ("deployments", "ADD COLUMN attempts INT_"),
-    ("deployments", "ADD COLUMN last_attempt INT_"),
-    ("deployments", "ADD COLUMN last_error TEXT_"),
-    # SS4: the roles a single "deployer" was collapsing. `deployer` stays as
-    # the ECONOMIC actor -- the one the card names -- and these record what it
-    # was derived from, so a factory launch can say both things at once.
-    ("deployments", "ADD COLUMN initiator TEXT_"),
-    ("deployments", "ADD COLUMN creator TEXT_"),
-    ("deployments", "ADD COLUMN creator_source TEXT_"),
-    ("deployments", "ADD COLUMN deployer_role TEXT_"),
-    # Which feed saw it first, kept even when a second feed later updates the
-    # row -- SS38 wants one canonical record, and "we found this before it had
-    # a pool" is the fact that record would otherwise lose.
-    ("deployments", "ADD COLUMN first_source TEXT_"),
-    ("deployments", "ADD COLUMN sources JSON_"),
-    # v13: what the scorer concluded, for candidates that did NOT alert.
-    #
-    # `deploy_diag` replayed the verdict out of `deployment_alerts`, and that
-    # table has a row only for a deployment somebody was sent. So for every
-    # candidate the diagnostic exists to explain, `score` and `trigger` came
-    # back NULL and the answer was always INSUFFICIENT_EVIDENCE -- the tool
-    # built to say why nothing alerted could not see the reason. Stamped here
-    # at enrichment time instead, for every enriched row.
-    ("deployments", "ADD COLUMN disposition TEXT_"),
-    ("deployments", "ADD COLUMN disposition_why TEXT_"),
-    ("deployments", "ADD COLUMN score REAL_"),
-    ("deployments", "ADD COLUMN score_band TEXT_"),
-    ("deployments", "ADD COLUMN trigger_name TEXT_"),
-    ("deployments", "ADD COLUMN deployer_worth REAL_"),
-    ("deployments", "ADD COLUMN funding_usd REAL_"),
-    ("deployments", "ADD COLUMN dormancy_days REAL_"),
-    ("deployments", "ADD COLUMN assessed_at INT_"),
-    # v16: the token validation and risk result, stored beside the assessment
-    # rather than folded into it. A deployment whose alert is BLOCKED still
-    # keeps all of this -- the intelligence record and the actionable alert
-    # are separate products, and only the second one is gated.
-    ("deployments", "ADD COLUMN validation JSON_"),
-    ("deployments", "ADD COLUMN risk_level TEXT_"),
-    ("deployments", "ADD COLUMN risk_flags JSON_"),
-    ("deployments", "ADD COLUMN tradeability TEXT_"),
-    ("deployments", "ADD COLUMN funnel_stage TEXT_"),
-    ("deployments", "ADD COLUMN funnel_detail TEXT_"),
-    # The per-chat risk policy. Its own column so a chat that never opens the
-    # new menu keeps the conservative defaults rather than a NULL that reads
-    # as "allow everything".
-    ("deployintel_settings", "ADD COLUMN risk JSON_"),
-    # v18: §5. What RayTrack is telling you to DO -- separate from status,
-    # tradeability and risk, because "SIGNAL 98 · TRADEABLE: not checked" was
-    # accurate in every field and still told an operator nothing.
-    ("deployments", "ADD COLUMN actionability TEXT_"),
-    ("deployments", "ADD COLUMN actionability_code TEXT_"),
-    ("deployments", "ADD COLUMN actionability_why TEXT_"),
     # v17: §21. "QUALIFIED: 40" counted every wallet that was not EXCLUDED --
     # including the ones labelled INSUFFICIENT DATA, which are wallets nothing
     # could be established about. A low-sample wallet then sat in the same
@@ -141,54 +86,6 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("discovery_runs", "ADD COLUMN notable INT_"),
     ("discovery_runs", "ADD COLUMN enriched INT_"),
     ("discovery_runs", "ADD COLUMN not_notable INT_"),
-    # A2: facts the SOURCE already had, which enrichment must never have to
-    # rediscover. `deploy_block` was captured by the mint scan and thrown
-    # away on the way to the table -- so a candidate whose log window had
-    # closed had no block to fall back on either. `mint_to` and `mint_logs`
-    # are free from the log itself: the recipient of the first mint, and how
-    # many times this contract minted in the detection window, which is the
-    # only cheap signal separating a launch from an established token.
-    ("deployments", "ADD COLUMN deploy_block INT_"),
-    ("deployments", "ADD COLUMN mint_to TEXT_"),
-    ("deployments", "ADD COLUMN mint_logs INT_"),
-    # How many distinct transactions and blocks those mints came from. The
-    # free refutation: a creation happens in one transaction.
-    ("deployments", "ADD COLUMN mint_txs INT_"),
-    ("deployments", "ADD COLUMN mint_blocks INT_"),
-    # A5/A6: why the deployer is or is not known, as a state, plus when the
-    # chain stops being able to answer.
-    ("deployments", "ADD COLUMN resolution TEXT_"),
-    ("deployments", "ADD COLUMN resolution_detail TEXT_"),
-    ("deployments", "ADD COLUMN resolve_by INT_"),
-    # §A2/§A3. How many DISTINCT scan windows this contract has minted in.
-    # The free discriminator: launching is something a token does once,
-    # minting is something an established token does forever, so a second
-    # sighting is proof the first was not a creation -- and it costs a
-    # counter rather than a provider call.
-    ("deployments", "ADD COLUMN mint_windows INT_"),
-    ("deployments", "ADD COLUMN first_mint_tx TEXT_"),
-    ("deployments", "ADD COLUMN first_mint_block INT_"),
-    ("deployments", "ADD COLUMN first_mint_at INT_"),
-    # §A4: what we can actually say about creation, as a state.
-    ("deployments", "ADD COLUMN creation_state TEXT_"),
-    ("deployments", "ADD COLUMN creation_tx TEXT_"),
-    # Which launch platform, and on what evidence. Four columns rather than
-    # one, because "pump.fun" and "pump.fun, because the creation transaction
-    # ran their program" are different claims and a card that cannot tell
-    # them apart is guessing out loud. `protocol` is NULL when nothing
-    # established it -- never a guess from the token's name (§3).
-    ("deployintel_settings", "ADD COLUMN protocols JSON_"),
-    ("deployments", "ADD COLUMN protocol TEXT_"),
-    ("deployments", "ADD COLUMN protocol_confidence TEXT_"),
-    ("deployments", "ADD COLUMN protocol_method TEXT_"),
-    ("deployments", "ADD COLUMN protocol_evidence TEXT_"),
-    # §C2: two facts detection already had and threw away. The pool's venue
-    # comes free on every GeckoTerminal row; the provider's launchpad label
-    # is what the claim-time batch read returns. Stored RAW, so a label no
-    # registry entry recognises survives as evidence and can be counted --
-    # the count is how an unrecognised platform stops being invisible.
-    ("deployments", "ADD COLUMN venue TEXT_"),
-    ("deployments", "ADD COLUMN launchpad_label TEXT_"),
     # v6: the dormancy verdict, frozen at alert time. Added rather than
     # rebuilt, so a store that already holds alert_intel rows keeps them.
     ("alert_intel", "ADD COLUMN dormancy_confidence REAL_"),
@@ -316,58 +213,8 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # dataset a prediction belongs to once a model has been refitted.
     ("learning_predictions", "ADD COLUMN dataset_id INT_"),
     ("learning_predictions", "ADD COLUMN training_cutoff INT_"),
-    # How a candidate reached the radar. Existing rows were all swept,
-    # which is exactly what the default says, so the backfill is free.
-    ("radar_candidates", "ADD COLUMN source TEXT_ NOT NULL DEFAULT 'SWEEP'"),
-    # Two bounds the free universe can now answer. Nullable, so every
-    # preset that already exists keeps meaning exactly what it meant.
-    ("radar_presets", "ADD COLUMN max_holders INT_"),
-    ("radar_presets", "ADD COLUMN dev_sold BOOL_"),
-    # The activity bounds. Nullable, so every preset that already
-    # exists keeps meaning exactly what it meant.
-    ("radar_presets", "ADD COLUMN min_tx INT_"),
-    ("radar_presets", "ADD COLUMN max_tx INT_"),
-    ("radar_presets", "ADD COLUMN min_buys INT_"),
-    ("radar_presets", "ADD COLUMN max_buys INT_"),
-    ("radar_presets", "ADD COLUMN min_sells INT_"),
-    ("radar_presets", "ADD COLUMN max_sells INT_"),
-    ("radar_presets", "ADD COLUMN min_buy_ratio REAL_"),
-    ("radar_presets", "ADD COLUMN min_unique_buyers INT_"),
-    ("radar_presets", "ADD COLUMN max_unique_buyers INT_"),
-    ("radar_presets", "ADD COLUMN min_tracked_buyers INT_"),
-    ("radar_presets", "ADD COLUMN max_dev_pct REAL_"),
-    # The sweep's keyset over the thirty-day window; see the schema
-    # comment. Without it the sweep re-read the newest 200 for ever.
-    ("radar_presets", "ADD COLUMN dex_paid BOOL_"),
-    ("dex_pools", "ADD COLUMN buys_24h INT_"),
-    ("dex_pools", "ADD COLUMN sells_24h INT_"),
-    ("dex_pools", "ADD COLUMN buyers_24h INT_"),
-    ("dex_pools", "ADD COLUMN market_at INT_"),
-    ("radar_candidates", "ADD COLUMN evaluated_at INT_"),
-    ("radar_candidates", "ADD COLUMN watch_opened_at INT_"),
-    ("radar_presets", "ADD COLUMN cursor_ts INT_"),
-    ("radar_presets", "ADD COLUMN cursor_id INT_"),
-    # Already in the feed's own response; see the schema comment.
-    ("deployments", "ADD COLUMN vol24h_usd REAL_"),
-    ("deployments", "ADD COLUMN change24h_pct REAL_"),
-    ("radar_presets", "ADD COLUMN max_volume REAL_"),
-    ("radar_presets", "ADD COLUMN min_change_24h REAL_"),
-    ("radar_presets", "ADD COLUMN max_change_24h REAL_"),
     # market_cap or fdv; see the schema comment.
     ("token_performance_snapshots", "ADD COLUMN measure TEXT_"),
-    ("radar_presets", "ADD COLUMN min_dev_pct REAL_"),
-    ("radar_presets", "ADD COLUMN hide_risky BOOL_"),
-    # The Socials tab had no controls and one apology. These are what it
-    # takes to give it three. `socials_at` is the one that matters: it is
-    # how a reader tells "no X account" from "never read", which NULL in
-    # the three URL columns cannot do on its own.
-    ("deployments", "ADD COLUMN website TEXT_"),
-    ("deployments", "ADD COLUMN twitter TEXT_"),
-    ("deployments", "ADD COLUMN telegram TEXT_"),
-    ("deployments", "ADD COLUMN socials_at INT_"),
-    ("radar_presets", "ADD COLUMN has_twitter BOOL_"),
-    ("radar_presets", "ADD COLUMN has_telegram BOOL_"),
-    ("radar_presets", "ADD COLUMN has_website BOOL_"),
 ]
 
 

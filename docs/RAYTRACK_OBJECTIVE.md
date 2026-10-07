@@ -69,21 +69,27 @@ Consequences that are easy to get wrong:
   opaque score. "Why is this wallet tracked" must always be answerable with
   evidence: sample size, coverage, independent winners, recency.
 
-## 4. DEX Radar — secondary, and deliberately cheap
+## 4. DEX Radar — RETIRED (`.383`)
 
-Radar is the SECOND way a token can enter the system, and it is a funnel, not
-a scanner:
+The radar was the SECOND way a token could enter the system. It is gone:
+no worker, no route, no command, no tables. Chain-wide token monitoring is
+named in section 1 as a thing this product is NOT, and the radar was that
+with a funnel in front of it.
 
-```
-DEX UNIVERSE -> CHEAP FILTER -> CANDIDATE -> LIGHT OBSERVATION
-```
+`docs/ARCHIVE_RADAR_AND_DEPLOYMENT_TRACKING.md` holds its architecture and
+the measured numbers behind every threshold. The launch-tracking pipeline
+("deploy intel") was retired in the same release and for the same reason —
+its one table was 844MB of a 2,542MB store.
 
-Escalation to a real Token Watch happens only on evidence: a tracked wallet
-buys, several do, the market progresses meaningfully, or existing intelligence
-already says the subject matters.
+A token enters the system ONE way now: a tracked wallet buys it, or a
+person asks for it by hand.
 
-**Radar must never provider-spray.** A radar that costs a provider call per
-candidate has become the thing this design exists to avoid.
+**The rule the radar was built around outlives it: never provider-spray.**
+Anything that looks at many tokens must cost one call for the batch, not
+one call per token — a feed that spends a provider call per candidate
+costs more than everything else in this product combined. That is why the
+radar was cheap, and it is why nothing may replace it with something that
+is not.
 
 ## 5. Token Watch lifecycle
 
@@ -127,7 +133,7 @@ Retired wallets remain stored, searchable and restorable.
 the wallet-first path uses. Not a separate mechanism. When a tracked wallet
 later buys a manually watched CA, run the double-check: wallet identity and
 history, win rate, usual multiple, trader type, other tracked wallets, whale /
-freshie / dormant context, token history, early buyers, deployer, funding,
+freshie / dormant context, token history, early buyers, funding,
 clusters, Nansen when enabled, current market state — **through existing
 services, not by querying every provider separately.**
 

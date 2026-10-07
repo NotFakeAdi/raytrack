@@ -171,30 +171,6 @@ def wallet_cadence(chain: str, wallet: str, *, now: int | None = None) -> list:
 
 
 @safe([])
-def deployer_cadence(chain: str, deployer: str, *,
-                     now: int | None = None) -> list:
-    """A deployer launching far faster than it usually does."""
-    now = int(now or _now())
-    d = norm_address(chain, deployer)
-    rows = engine.query(
-        "SELECT COALESCE(deployed_at, detected_at) AS ts FROM deployments "
-        "WHERE chain=? AND deployer=? ORDER BY ts ASC LIMIT ?",
-        (chain, d, BASELINE_ROWS)) or []
-    stamps = [int(r["ts"]) for r in rows if r.get("ts")]
-    if len(stamps) < c.MIN_BASELINE_SAMPLE + 1:
-        return []
-    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
-    got = deviation(gaps[-1], gaps[:-1])
-    if got.get("state") != c.COMPUTED or got["deviation"] > -c.DEVIATION_SIGMA:
-        return []
-    why = (f"{gaps[-1] // 3600}h between launches against a usual "
-           f"{int(got['baseline']) // 3600}h over {got['sample']} earlier "
-           f"gaps")
-    made = _store(chain, c.E_DEPLOYER, d, c.AN_CADENCE, stamps[-1], got, why)
-    return [made] if made else []
-
-
-@safe([])
 def synchronised_entry(chain: str, token: str, *, window_s: int = 30,
                        now: int | None = None) -> list:
     """Several wallets entering one token inside a few seconds.
@@ -296,7 +272,7 @@ def sweep(*, limit: int = 40, since: int | None = None,
     """
     now = int(now or _now())
     since = int(since or (now - WINDOW_S))
-    out = {"found": 0, "entities": 0, "wallets": 0, "deployers": 0,
+    out = {"found": 0, "entities": 0, "wallets": 0,
            "tokens": 0, "state": c.COMPUTED, "since": since}
 
     wallets = engine.query(
@@ -310,17 +286,6 @@ def sweep(*, limit: int = 40, since: int | None = None,
                                         since=since, now=now) or [])
         out["found"] += len(wallet_cadence(row["chain"], row["wallet"],
                                            now=now) or [])
-
-    deployers = engine.query(
-        "SELECT chain, deployer, COUNT(*) AS n FROM deployments "
-        "WHERE deployer IS NOT NULL AND COALESCE(deployed_at, detected_at)>=? "
-        "GROUP BY chain, deployer ORDER BY COUNT(*) DESC LIMIT ?",
-        (since, max(1, int(limit // 2)))) or []
-    for row in deployers:
-        out["deployers"] += 1
-        out["entities"] += 1
-        out["found"] += len(deployer_cadence(row["chain"], row["deployer"],
-                                             now=now) or [])
 
     tokens = engine.query(
         "SELECT chain, token, COUNT(DISTINCT wallet) AS n FROM trades "

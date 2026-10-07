@@ -7,7 +7,7 @@
 // Why localStorage and not the server: none of this is intelligence. A saved
 // filter set is a preference about a screen, and putting it in the database
 // would mean a migration, an endpoint, an auth story and a sync bug, to
-// remember that somebody likes looking at Solana deployments. The brief allows
+// remember that somebody likes looking at Solana tokens. The brief allows
 // local persistence and that is the honest cost/benefit.
 //
 // Every accessor is wrapped. A private window, cleared site data, or a browser
@@ -21,7 +21,7 @@ const MAX_RECENT = 12;
 const MAX_PINNED = 40;
 const MAX_VIEWS = 40;
 
-export type EntityKind = "token" | "wallet" | "deployment" | "alert" | "launchpad";
+export type EntityKind = "token" | "wallet" | "alert";
 
 export interface Entity {
   kind: EntityKind;

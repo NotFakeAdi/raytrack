@@ -1,7 +1,7 @@
 """What the store already knows, read once per pass and shared.
 
 Every watcher in this package answers the same few questions -- how much is
-this wallet worth, how long was it quiet, has this deployer shipped before --
+this wallet worth, how long was it quiet, who funded it --
 and a pool investigation, a wallet event and a token event arriving from the
 same launch would otherwise each ask them separately. Section 25 of the brief
 calls that out by name, so the answers live here behind one coalescing cache
@@ -294,79 +294,6 @@ def category(facts: dict | None, *, position_usd=None, at_ts: int | None = None,
             c.UNKNOWN if unknown else c.S_OBSERVED),
         "unknowns": unknown,
     }
-
-
-# ------------------------------------------------------------- deployers ---
-
-@safe({})
-def deployer_histories(chain: str, addrs) -> dict:
-    """Every deployer on a page in ONE grouped read, warmed into the cache.
-
-    `deployer_history` below answers per address and memoises, which on a
-    page of two hundred deployments is still two queries per distinct
-    deployer. Measured on production, the first pass after a boot read 1,123
-    rows across eight sources and took 17.7 seconds -- on a store whose
-    volume is over a network, the query COUNT is the cost. One statement for
-    the page makes the per-row call a cache hit.
-    """
-    want = []
-    for a in addrs or []:
-        addr = norm_address(chain, a) if a else None
-        if addr and ("deployer", chain, addr) not in _CACHE and addr not in want:
-            want.append(addr)
-    for i in range(0, len(want), 200):
-        chunk = want[i:i + 200]
-        marks = ",".join("?" for _ in chunk)
-        rows = {r["deployer"]: r for r in engine.query(
-            f"SELECT deployer, COUNT(*) AS n, "
-            f"MIN(COALESCE(deployed_at, detected_at)) AS first_seen "
-            f"FROM deployments WHERE chain=? AND deployer IN ({marks}) "
-            f"GROUP BY deployer", (chain, *chunk)) or []}
-        for addr in chunk:
-            r = rows.get(addr) or {}
-            if len(_CACHE) < _CAP:
-                _CACHE[("deployer", chain, addr)] = {
-                    "prior": max(0, int(r.get("n") or 0) - 1),
-                    "first_seen": int(r["first_seen"]) if r.get("first_seen")
-                    else None,
-                    "state": c.S_OBSERVED,
-                    "why": "counted from the deployments this bot has "
-                           "recorded, which is a floor on what they have "
-                           "shipped",
-                }
-    return {}
-
-
-@safe({})
-def deployer_history(chain: str, deployer: str) -> dict:
-    """What this bot has recorded about a deployer's past, cheaply.
-
-    The count comes from `deployments`, which is the canonical record of what
-    was deployed -- never a second deployment store, and never a provider
-    call. `prior` of 0 means "nothing else of theirs is in our table", which is
-    not the same as "this is their first ever token", and `state` says so.
-    """
-    addr = norm_address(chain, deployer) if deployer else None
-    if not addr:
-        return {"state": c.UNKNOWN, "why": "the deployment names no deployer"}
-
-    def build():
-        n = engine.scalar(
-            "SELECT COUNT(*) AS n FROM deployments WHERE chain=? AND deployer=?",
-            (chain, addr), default=0) or 0
-        first = engine.scalar(
-            "SELECT MIN(COALESCE(deployed_at, detected_at)) AS t FROM "
-            "deployments WHERE chain=? AND deployer=?", (chain, addr))
-        return {
-            # Everything but the one being reported on.
-            "prior": max(0, int(n) - 1),
-            "first_seen": int(first) if first else None,
-            "state": c.S_OBSERVED,
-            "why": "counted from the deployments this bot has recorded, which "
-                   "is a floor on what they have shipped",
-        }
-
-    return _memo(("deployer", chain, addr), build)
 
 
 # ------------------------------------------------------------- services ---

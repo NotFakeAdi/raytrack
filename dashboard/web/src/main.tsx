@@ -1,12 +1,10 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { Link, Navigate, RouterProvider, createBrowserRouter } from "react-router-dom";
+import { Link, RouterProvider, createBrowserRouter } from "react-router-dom";
 import App from "./App";
 import Overview from "./pages/Overview";
 import Live from "./pages/Live";
 import WalletAlphaWatches from "./pages/WalletAlphaWatches";
-import Radar from "./pages/Radar";
-import RadarSettings from "./pages/RadarSettings";
 import Activity from "./pages/Activity";
 import Users from "./pages/Users";
 import UserDetail from "./pages/UserDetail";
@@ -17,9 +15,6 @@ import Tokens from "./pages/Tokens";
 import TokenDetail from "./pages/TokenDetail";
 import Wallets from "./pages/Wallets";
 import WalletDetail from "./pages/WalletDetail";
-import Deployments from "./pages/Deployments";
-import DeploymentDetail from "./pages/DeploymentDetail";
-import LaunchpadDetail from "./pages/LaunchpadDetail";
 import Discovery from "./pages/Discovery";
 import Scans from "./pages/Scans";
 import ScanDetail from "./pages/ScanDetail";
@@ -104,8 +99,6 @@ const router = createBrowserRouter([
       { index: true, element: <Overview /> },
       { path: "live", element: <Live /> },
       { path: "live-tokens", element: <WalletAlphaWatches /> },
-      { path: "radar", element: <Radar /> },
-      { path: "radar/settings", element: <RadarSettings /> },
       { path: "activity", element: <Activity /> },
       { path: "users", element: <Users /> },
       { path: "users/:id", element: <UserDetail /> },
@@ -117,12 +110,6 @@ const router = createBrowserRouter([
       { path: "wallets", element: <Wallets /> },
       { path: "wallets/:chain/:address", element: <WalletDetail /> },
       { path: "discovery", element: <Discovery /> },
-      { path: "deployments", element: <Deployments /> },
-      // Launchpads is a tab of Deployment Intel with its own sidebar entry.
-      // The route exists so /admin/launchpads is a real, shareable address.
-      { path: "launchpads", element: <Navigate to="/admin/deployments?tab=launchpads" replace /> },
-      { path: "deployments/launchpads/:key", element: <LaunchpadDetail /> },
-      { path: "deployments/:chain/:token", element: <DeploymentDetail /> },
       { path: "scans", element: <Scans /> },
       { path: "scans/detail", element: <ScanDetail /> },
       { path: "performance", element: <Performance /> },

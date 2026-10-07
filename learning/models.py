@@ -90,8 +90,6 @@ FEATURE_SPEC = {
     c.F_TOKEN: ("price_usd", "mcap_usd", "liquidity_usd", "volume24h_usd",
                 "age_s", "observed_wallets", "observed_buys",
                 "observed_buy_usd", "liquidity_to_mcap"),
-    c.F_DEPLOYER: ("prior_deployments", "days_since_last",
-                   "median_launch_liquidity_usd", "liquidity_sample"),
     c.F_FUNDING: ("edges", "from_named_service", "from_a_wallet",
                   "seconds_since_funding", "seconds_since_wallet_funding",
                   "median_funding_usd", "distinct_funders"),

@@ -243,11 +243,6 @@ def layer_states() -> dict:
           "bot; this store has no rows",
           {"funding_edges": rows("funding_edges")})
 
-    layer("deployer", 6, bool(rows("deployments")),
-          "deployments is written by the chain-wide deploy watcher on the "
-          "running bot; this store has no rows",
-          {"deployments": rows("deployments")})
-
     layer("relationships_clusters", 7, bool(rows("wallet_relationships")),
           "relationships are derived from stored trades and funding, both "
           "empty here",

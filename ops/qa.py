@@ -46,11 +46,14 @@ ROOT = RT.ROOT
 PAGES_DIR = os.path.join(ROOT, "dashboard", "web", "src", "pages")
 
 # §4's sidebar budget, DEFINED ONCE because it is asserted twice -- here and
-# in `tests.py`. The per-group cap moved 4 -> 5 when Live Tokens and DEX
-# Radar took rows in Monitor, and only one of the two hardcoded 4s was
-# changed: the suite went green while this audit warned about the very same
-# sidebar. Two places deciding one fact, exactly as the notes say.
-SIDEBAR_GROUPS = 5
+# in `tests.py`. The per-group cap moved 4 -> 5 when two pages took rows in
+# Monitor, and only one of the two hardcoded 4s was changed: the suite went
+# green while this audit warned about the very same sidebar. Two places
+# deciding one fact, exactly as the notes say.
+#: FOUR since `.383`: the Radar group went with the radar, leaving
+#: Home / Monitor / Intelligence / System. The guard this number exists
+#: for is the fifty-entry sidebar, and that is the per-group ratio below.
+SIDEBAR_GROUPS = 4
 SIDEBAR_PER_GROUP = 5
 
 # An injected async callable `(method, path) -> (status, body)` that reaches
@@ -102,8 +105,6 @@ CONTRACTS: dict = {
     "scans": {"purpose": "every scan that has been run, and by whom "
                          "(the discovery_runs ledger)",
               "primary": ["main table, main .empty"]},
-    "deployments": {"purpose": "the five-stage deployment pipeline",
-                    "primary": ["main table, main .panel, main .empty"]},
     "health": {"purpose": "what is working and what is not",
                "primary": ["main .panel"]},
     "ops": {"purpose": "workers, repairs and what the supervisor did",
@@ -395,8 +396,8 @@ def semantic() -> dict:
     for p in pages:
         # `tab_of`, the key `routes.pages()` actually produces. The camel
         # spelling is nav.ts's and matched nothing here, which reported
-        # Launchpads -- a redirect entry whose whole purpose is to have a
-        # real URL -- as a page nothing links to.
+        # every redirect entry -- whose whole purpose is to have a real
+        # URL -- as a page nothing links to.
         if p.get("primary") or p.get("tab_of") or p["path"] in in_ws:
             continue
         out["findings"].append(_finding(

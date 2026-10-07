@@ -1,7 +1,7 @@
 // Notifications: where each kind of signal is delivered.
 //
-// §6-§8 and §36. One screen instead of `/settings`, `/deployintel`, four
-// hidden environment variables and a guess. The question it exists to
+// §6-§8 and §36. One screen instead of `/settings`, four hidden
+// environment variables and a guess. The question it exists to
 // answer is the one that had no answer at all before: *where do whale
 // buys go, and why did that one not arrive?*
 //

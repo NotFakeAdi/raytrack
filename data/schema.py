@@ -45,12 +45,38 @@ SCHEMA_VERSION = 48
 DROPPED_TABLES = (
     # The investigation agent, deleted entire. It read what the bot had
     # already recorded and wrote a verdict nothing was allowed to act on:
-    # SHADOW was the only mode it ever ran in, no alert could read it, and
-    # the DEX radar replaced what it was for.
+    # SHADOW was the only mode it ever ran in and no alert could read it.
     "agent_evaluations",        # child rows first; SQLite does not care,
     "agent_evidence",           # but a reader following the FKs will
     "agent_tool_calls",
     "agent_investigations",
+
+    # DEPLOYMENT TRACKING, retired entire. Both detection feeds, all five
+    # pipeline stages, the per-chat settings and the alert ledger. The
+    # reason is on the volume: `deployments` was 844MB of a 2,542MB store
+    # at roughly 1.2M rows -- the largest table by a wide margin, on a
+    # plan billed by usage -- and chain-wide token monitoring is a thing
+    # `docs/RAYTRACK_OBJECTIVE.md` names as what this product is NOT.
+    #
+    # Child rows first, as above.
+    "deployment_alerts",
+    "deploy_cursors",
+    "deployintel_settings",
+    "deployments",
+
+    # THE DEX RADAR, retired with it, and for the same reason: a second
+    # way for a token to enter the system, secondary to the wallet-first
+    # loop by its own docstring, which never justified its surface.
+    #
+    # `docs/ARCHIVE_RADAR_AND_DEPLOYMENT_TRACKING.md` is what was kept:
+    # the architecture, the measured numbers behind every threshold, and
+    # the four source-gate corrections that came from production counts
+    # rather than from reading the code.
+    "radar_candidates",
+    "radar_presets",
+    "radar_chains",
+    "dex_pools",
+    "dex_paid",
 )
 
 
@@ -71,20 +97,6 @@ DROPPED_TABLES = (
 DROPPED_INDEXES = (
     "ix_funding_dst",           # superseded by ix_funding_dst_ts
     "ix_funding_src",           # superseded by ix_funding_src_ts
-    # AN EXACT DUPLICATE OF THE UNIQUE CONSTRAINT, on the largest table in
-    # the store. `deployments` declares `UNIQUE (chain, token)`, which
-    # SQLite backs with an index of its own, and this one indexed the same
-    # two columns in the same order -- 1.2M rows of 44-character Solana
-    # mints stored a second time for a plan no query can distinguish.
-    # Measured at roughly 84MB, and `deployments` is 844MB of a 2,542MB
-    # file to begin with.
-    #
-    # Verified on 120,000 seeded rows before removing it: the point lookup
-    # ALREADY preferred the constraint's index, the three-role MULTI-INDEX
-    # OR is untouched, and the `(chain, token) IN (...)` form -- the only
-    # read that used this one -- moves to the constraint index and stays a
-    # COVERING INDEX seek at the same 0.02ms.
-    "ix_deploy_token",          # superseded by UNIQUE (chain, token)
 )
 
 
@@ -1173,149 +1185,6 @@ CREATE TABLE IF NOT EXISTS intel_cursors (
   updated_at INT_ NOT NULL,
   PRIMARY KEY (chain, wallet, job)
 )"""
-
-# ------------------------------------------------------- deployment intel --
-#
-# One row per deployment the chain-wide feed showed us, whether or not it was
-# ever interesting. Storing the boring ones is the point: "has this wallet
-# ever deployed before" is answerable only from a record that kept the
-# deployments nobody alerted on, and a table holding only the alerts would
-# answer "first-ever deploy" wrong for every wallet whose earlier launches
-# were unremarkable.
-#
-# It is SEPARATE from `contracts`, which is a cache of what an explorer says
-# about a contract address. This is an event: a thing that happened at a time,
-# with a deployer attached and a data-quality verdict on that attachment.
-# Folding them together would make `checked_at` mean two things.
-TABLES["deployments"] = """
-CREATE TABLE IF NOT EXISTS deployments (
-  id            PK_,
-  chain         TEXT_ NOT NULL,
-  token         TEXT_ NOT NULL,
-  pool          TEXT_,
-  symbol        TEXT_,
-  name          TEXT_,
-  deployer      TEXT_,
-  deploy_tx     TEXT_,
-  deployed_at   INT_,
-  detected_at   INT_ NOT NULL,
-  source        TEXT_ NOT NULL,
-  kind          TEXT_,
-  deployer_via  TEXT_,
-  -- Nullable, and deliberately without a DEFAULT. NULL is "we have not
-  -- resolved this one", which is what lets COALESCE leave an earlier good
-  -- verdict alone when a later read fails. With NOT NULL DEFAULT 'unknown'
-  -- the re-read wrote the literal string, and the whole upsert then failed
-  -- the constraint -- so a provider having a bad minute stopped the row's
-  -- liquidity and market cap updating too. Readers treat NULL as unknown.
-  quality       TEXT_,
-  factory       TEXT_,
-  fdv_usd       REAL_,
-  liq_usd       REAL_,
-  -- FREE. GeckoTerminal's new_pools row carries `volume_usd.h24` and
-  -- `price_change_percentage.h24` in the SAME response that gives us
-  -- fdv and liquidity, and `_shape` discarded both -- so the radar's
-  -- volume bound could only ever answer "quiet (no volume_24h in the
-  -- listing)" and a price-change bound was written off as needing a
-  -- provider call per token. It needs no call at all. NULL where the
-  -- feed did not carry it, which `passes` treats as unknown.
-  vol24h_usd    REAL_,
-  change24h_pct REAL_,
-  -- NOT free, unlike the four above. The launch feed we sweep
-  -- (GeckoTerminal's new_pools) carries no socials at all; DexScreener's
-  -- pair row does, in `info`, and `audit/market` has parsed them for
-  -- years without anywhere to put them. So these are filled only by a
-  -- market read that actually happened -- a watch sweep or somebody
-  -- pressing "Read now" -- and are NULL on every row nobody has read.
-  --
-  -- `socials_at` IS THE POINT OF THIS GROUP. Without it, NULL in
-  -- `twitter` means both "this token has no X account" and "nobody has
-  -- ever looked", and a filter cannot tell those apart -- the "unknown
-  -- is not zero" rule, with a column per axis to get wrong. It holds
-  -- the time of the last SUCCESSFUL read, so NULL here is the only
-  -- thing that means unchecked, and a read that found nothing stamps
-  -- it while leaving the three URLs NULL.
-  website       TEXT_,
-  twitter       TEXT_,
-  telegram      TEXT_,
-  socials_at    INT_,
-  stage         INT_ NOT NULL DEFAULT 1,
-  excluded      TEXT_,
-  exclude_detail TEXT_,
-  UNIQUE (chain, token)
-)"""
-
-# One row per deployment we actually judged worth a card, frozen at alert
-# time. Separate from `deployments` for the same reason `alert_intel` is
-# separate from `alerts`: this holds what the scorer knew THEN, and must never
-# acquire a column that could name a future fact. The outcome of a deployment
-# belongs beside the token's performance, not here.
-# Where the chain-wide log scan got to, per chain.
-#
-# The mint feed reads a block RANGE, so it needs to remember where it stopped
-# or a restart either re-reads a day of blocks or skips whatever landed while
-# the process was down. §39 asks for restart recovery and this is the whole of
-# it: one row per chain, advanced only after the rows from that range are
-# committed, so a crash mid-range re-reads rather than loses.
-TABLES["deploy_cursors"] = """
-CREATE TABLE IF NOT EXISTS deploy_cursors (
-  chain       TEXT_ NOT NULL,
-  source      TEXT_ NOT NULL,
-  cursor_num  INT_,
-  cursor_ts   INT_,
-  updated_at  INT_ NOT NULL,
-  note        TEXT_,
-  PRIMARY KEY (chain, source)
-)"""
-
-TABLES["deployment_alerts"] = """
-CREATE TABLE IF NOT EXISTS deployment_alerts (
-  id             PK_,
-  deployment_id  INT_ NOT NULL,
-  chain          TEXT_ NOT NULL,
-  token          TEXT_ NOT NULL,
-  chat_id        INT_,
-  trigger        TEXT_ NOT NULL,
-  score          REAL_,
-  band           TEXT_,
-  deployer       TEXT_,
-  deployer_worth REAL_,
-  funder         TEXT_,
-  funder_worth   REAL_,
-  funding_usd    REAL_,
-  funding_gap_s  INT_,
-  dormancy_days  REAL_,
-  dormancy_conf  REAL_,
-  prior_deploys  INT_,
-  evidence       JSON_,
-  quality        TEXT_,
-  sent_at        INT_ NOT NULL,
-  message_id     INT_,
-  -- Chain leads the key even though `deployment_id` already implies it:
-  -- the schema's own test asserts that every key naming an address or a
-  -- token names a chain first, and this table names both. The rule is worth
-  -- more than the redundancy it costs -- weakening the guard so a new table
-  -- could pass is how the guard stops catching the next one.
-  UNIQUE (chain, deployment_id, chat_id, trigger)
-)"""
-
-# Settings are per chat, because two rooms watching the same chain want
-# different floors -- and because a global setting is a setting one person can
-# change for everybody. Defaults live in the service, not here: a DEFAULT in
-# DDL is a second place the number is written, and the two drift.
-TABLES["deployintel_settings"] = """
-CREATE TABLE IF NOT EXISTS deployintel_settings (
-  chat_id     INT_ NOT NULL,
-  enabled     BOOL_ NOT NULL DEFAULT 0,
-  chains      JSON_,
-  triggers    JSON_,
-  filters     JSON_,
-  thresholds  JSON_,
-  updated_at  INT_ NOT NULL,
-  updated_by  INT_,
-  PRIMARY KEY (chat_id)
-)"""
-
 # One row per (chat, reporting period) for the 24h wallet intelligence report.
 #
 # A row, rather than a timestamp in a JSON file, because the question "has this
@@ -1404,7 +1273,7 @@ CREATE TABLE IF NOT EXISTS wallet_backfills (
 # The autonomous subsystem's OWN tables, and only the facts nothing else owns.
 #
 # Everything this engine reasons about already has a canonical owner and is
-# read from it: deployments from `deployments`, wallet money from the ledger,
+# read from it: wallet money from the ledger,
 # funding from `funding_edges`, relationships from `wallet_relationships`,
 # market from the market services, alert outcomes from `alert_performance`.
 # What none of them holds is the engine's own working state -- what it has
@@ -2880,250 +2749,6 @@ CREATE TABLE IF NOT EXISTS discovery_queue (
   error        TEXT_,
   UNIQUE (chain, token)
 )"""
-
-# A saved DEX Radar filter.
-TABLES["radar_presets"] = """
-CREATE TABLE IF NOT EXISTS radar_presets (
-  id            PK_,
-  name          TEXT_ NOT NULL,
-  chain         TEXT_,
-  enabled       BOOL_ NOT NULL DEFAULT 1,
-  min_age_sec   INT_,
-  max_age_sec   INT_,
-  min_mc        REAL_,
-  max_mc        REAL_,
-  min_liquidity REAL_,
-  max_liquidity REAL_,
-  min_holders   INT_,
-  max_holders   INT_,
-  min_volume    REAL_,
-  max_volume    REAL_,
-  -- 24h price change as a PERCENT, signed: -40 is "down no more than
-  -- 40%", 20 is "up at least 20%". Free from the same feed row as the
-  -- volume above.
-  min_change_24h REAL_,
-  max_change_24h REAL_,
-  min_dev_pct   REAL_,
-  -- Tri-state like `dev_sold`: NULL is "do not care", 1 is "hide the
-  -- ones the validator flagged". `deployments.risk_level` is ours and
-  -- already on the row the radar reads, so this costs no call.
-  hide_risky    BOOL_,
-  -- Tri-state, same as the two above: NULL do not care, 1 must have
-  -- one, 0 must not. They read `deployments.twitter` and friends,
-  -- which are filled only by a market read that happened -- so a token
-  -- nobody has read is UNKNOWN on all three, not absent. `passes`
-  -- refuses an unknown for a `1` and the page prints the coverage
-  -- beside the controls, because a filter whose reach is a tenth of
-  -- the universe and does not say so is a filter that lies by omission.
-  has_twitter   BOOL_,
-  has_telegram  BOOL_,
-  has_website   BOOL_,
-  -- Has the DEPLOYER sold this token? Tri-state and nullable, which is
-  -- the whole point: NULL is "do not care", 0 is "only tokens the dev
-  -- is still holding", 1 is "only tokens the dev has dumped". A
-  -- BOOLEAN defaulted to 0 would silently turn every preset into the
-  -- second of those.
-  --
-  -- Answerable from our OWN tables: `deployments.deployer` is the
-  -- address and `trades` already holds its sells. No provider call,
-  -- which is why it may be a bound at all.
-  dev_sold      BOOL_,
-  -- ACTIVITY. Every one of these is answerable from `trades`, which
-  -- this bot writes for itself -- so they are bounds in the CHEAP
-  -- filter rather than a second stage. Volume and price change are
-  -- not here for exactly the opposite reason: they need a provider
-  -- call per token, which is the spray the funnel exists to prevent.
-  min_tx            INT_,
-  max_tx            INT_,
-  min_buys          INT_,
-  max_buys          INT_,
-  min_sells         INT_,
-  max_sells         INT_,
-  -- Buys per sell. A ratio rather than a difference: 40 buys and 20
-  -- sells is a different token from 22 and 2, and the difference
-  -- calls them the same.
-  min_buy_ratio     REAL_,
-  min_unique_buyers INT_,
-  max_unique_buyers INT_,
-  -- Wallets in OUR universe that bought it. The wallet-first engine
-  -- is the product; this is the radar asking it a question.
-  min_tracked_buyers INT_,
-  -- What the DEPLOYER still holds, as a percent of supply. From
-  -- `positions` and `tokens.supply`, both ours.
-  max_dev_pct       REAL_,
-  dex           TEXT_,
-  -- Did somebody PAY DexScreener for this token. Tri-state like
-  -- `dev_sold`: 1 only paid, 0 only unpaid, NULL do not care.
-  dex_paid      BOOL_,
-  token_type    TEXT_,
-  last_run_ts   INT_,
-  last_run_seen INT_,
-  -- WHERE THE SWEEP HAD READ UP TO. Without it every pass re-read the
-  -- newest 200 detections for ever, so the thirty-day window the radar
-  -- claims to judge was really "the newest 200, again" -- and a launch
-  -- that arrived while the sweep was busy was never looked at once.
-  -- A keyset over (detected_at, id), not an OFFSET: an offset into a
-  -- table that is being written to skips rows as it goes.
-  cursor_ts     INT_,
-  cursor_id     INT_,
-  created_at    INT_ NOT NULL,
-  updated_at    INT_ NOT NULL,
-  UNIQUE (name)
-)"""
-
-# What radar saw, and whether it was ever worth more than a look.
-#
-# The cheap half of the funnel. A row here costs nothing but a row; it becomes
-# a `token_watch` only on evidence, which is what keeps radar from being a
-# provider bill.
-# Which chains the radar may sweep at all.
-#
-# SEPARATE FROM A PRESET'S `chain`. A preset's chain says "this filter is
-# about Solana"; this says "do not look at BNB at all today", and it has to
-# outrank every preset or turning a chain off would mean editing each one
-# and remembering to put them all back. An ABSENT row means enabled: a new
-# chain is on by default, so adding one to `audit/chains.py` needs nothing
-# here, and the table only ever holds the exceptions.
-TABLES["radar_chains"] = """
-CREATE TABLE IF NOT EXISTS radar_chains (
-  chain      TEXT_ PRIMARY KEY,
-  enabled    BOOL_ NOT NULL DEFAULT 1,
-  updated_at INT_ NOT NULL
-)"""
-
-
-# Tokens that are ON the dex, from the lists that answer "what is being
-# traded" rather than "what was just made".
-#
-# `deployments` is the launch feed and can only ever hold what it caught
-# arriving -- it reads `new_pools`, which covers about thirty seconds of
-# Solana per page against fifty-five thousand new pools a day, and a pool
-# missed in a gap is missed for ever because that endpoint never shows it
-# again. This table is the other half: top-by-volume and trending, where
-# one page spans ages from hours to three years.
-#
-# They arrive PRICED -- the pool payload carries fdv, reserve, 24h volume
-# and the venue -- so unlike the paid feed these need no follow-up call
-# before the radar can judge them.
-TABLES["dex_pools"] = """
-CREATE TABLE IF NOT EXISTS dex_pools (
-  id              PK_,
-  chain           TEXT_ NOT NULL,
-  token           TEXT_ NOT NULL,
-  symbol          TEXT_,
-  venue           TEXT_,
-  -- FDV and market cap are different numbers and the feed carries both
-  -- separately, so they are stored separately: a threshold set against
-  -- one must not be silently applied to the other.
-  fdv_usd         REAL_,
-  mcap_usd        REAL_,
-  liq_usd         REAL_,
-  vol24h_usd      REAL_,
-  change24h_pct   REAL_,
-  -- Trade counts for the day, free in the same pool payload.
-  buys_24h        INT_,
-  sells_24h       INT_,
-  buyers_24h      INT_,
-  -- The POOL's age, which is the only age this source knows. Not a
-  -- deployment date and never presented as one.
-  pool_created_at INT_,
-  kind            TEXT_,
-  first_seen_at   INT_ NOT NULL,
-  last_seen_at    INT_ NOT NULL,
-  -- When the NUMBERS above were last read. Not `last_seen_at`: a market
-  -- read that only learns the venue bumps that one and carries no
-  -- liquidity, so "seen today" said nothing about how old the liquidity
-  -- was -- and the radar judged graduated tokens on launch-day numbers.
-  market_at       INT_,
-  UNIQUE (chain, token)
-)"""
-
-# Tokens somebody PAID DexScreener to put in front of people.
-#
-# NOT a launch feed and not a second deployments table. `deployments`
-# means "the chain made this and we saw it"; this means "somebody spent
-# money to be found", which is a claim about intent rather than about
-# origin, and the two are different enough that folding them would make
-# both unreadable. A token can be in one, the other, both or neither.
-#
-# It is the cheap half of "watch the dex": three list endpoints, no key,
-# no per-token lookup -- so it can run beside a radar whose first stage
-# spends nothing. What it is NOT is every token on the exchange; that is
-# a chain-wide scan, which the objective rules out.
-TABLES["dex_paid"] = """
-CREATE TABLE IF NOT EXISTS dex_paid (
-  id             PK_,
-  chain          TEXT_ NOT NULL,
-  token          TEXT_ NOT NULL,
-  -- profile | boost | boost_top. Different amounts of money and
-  -- different claims, so the one that was seen last is kept rather than
-  -- flattened into a boolean.
-  kind           TEXT_,
-  amount         REAL_,
-  total_amount   REAL_,
-  url            TEXT_,
-  icon           TEXT_,
-  description    TEXT_,
-  links          JSON_,
-  -- WRITTEN ONCE. "When did somebody start spending on this" is the
-  -- question this answers, and a re-read must not reset it to today.
-  first_paid_at  INT_ NOT NULL,
-  last_seen_at   INT_ NOT NULL,
-  UNIQUE (chain, token)
-)"""
-
-TABLES["radar_candidates"] = """
-CREATE TABLE IF NOT EXISTS radar_candidates (
-  id           PK_,
-  preset_id    INT_,
-  chain        TEXT_ NOT NULL,
-  token        TEXT_ NOT NULL,
-  symbol       TEXT_,
-  seen_at      INT_ NOT NULL,
-  mc           REAL_,
-  liquidity    REAL_,
-  holders      INT_,
-  volume_24h   REAL_,
-  age_sec      INT_,
-  dex          TEXT_,
-  -- SEEN | OBSERVING | ESCALATED | DROPPED
-  state        TEXT_ NOT NULL DEFAULT 'SEEN',
-  -- HOW IT GOT HERE: SWEEP | MANUAL | WATCHLIST. A token somebody
-  -- typed in and a token a preset found are different claims and the
-  -- page separates them, so the difference is a column rather than an
-  -- inference from `preset_id`.
-  --
-  -- NOTE THE SENTINELS, in `services/radar.py`: a MANUAL row carries
-  -- preset_id 0 and a WATCHLIST row -1, never NULL. `UNIQUE (chain,
-  -- token, preset_id)` holds this column, and two NULLs are DISTINCT
-  -- on both backends -- a nullable column in a unique key is a dedup
-  -- that is quietly off, which is the trap `data-store.md` records.
-  -- With NULL there, adding the same CA twice would insert twice.
-  source       TEXT_ NOT NULL DEFAULT 'SWEEP',
-  escalated_at INT_,
-  -- WHEN THE SECOND STAGE LAST LOOKED AT THIS ONE. Without it the
-  -- evaluator took the newest 200 by `seen_at` every pass, so a
-  -- backlog of more than 200 meant the older candidates were never
-  -- judged once -- they simply aged out three days later. Ordering
-  -- by this instead gives every candidate a turn, and a backlog
-  -- drains at a bounded rate rather than never.
-  evaluated_at INT_,
-  -- WHEN A LIVE WATCH WAS OPENED FOR IT. `escalate` writes the
-  -- engine's own `token_watches` row, which is what the dashboard
-  -- reads -- but the judges that alert on a whale DCA or a dormant
-  -- wallet re-entering run over `audit/watch.py`'s registry, and
-  -- nothing ever put a radar promotion into it. So the funnel
-  -- ended at a row in a table and no trade on a promoted token was
-  -- ever watched for. Stamped by the bridge so a promotion opens
-  -- its watch once and not on every pass.
-  watch_opened_at INT_,
-  escalate_why TEXT_,
-  dropped_why  TEXT_,
-  updated_at   INT_ NOT NULL,
-  UNIQUE (chain, token, preset_id)
-)"""
-
-
 INDEXES = [
     # RayTrack 2.0. Each serves a query the engine makes on every pass: the
     # activity worker asks "is this wallet tracked", the watch worker asks
@@ -3140,13 +2765,6 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_twe_watch ON token_watch_events(watch_id, ts)",
     "CREATE INDEX IF NOT EXISTS ix_winbuy_token ON winner_buyers(chain, token, buy_rank)",
     "CREATE INDEX IF NOT EXISTS ix_winbuy_wallet ON winner_buyers(chain, wallet)",
-    "CREATE INDEX IF NOT EXISTS ix_radarcand_state ON radar_candidates(state, seen_at)",
-    # "what has paid, newest first" -- the radar's own list, and
-    # the join it makes when marking a page of launches.
-    "CREATE INDEX IF NOT EXISTS ix_dexpaid_seen ON dex_paid(chain, first_paid_at)",
-    # "what is on this chain, busiest first" -- the one question
-    # the radar asks of it.
-    "CREATE INDEX IF NOT EXISTS ix_dexpools_vol ON dex_pools(chain, vol24h_usd)",
 
     # Operations. Each one serves a query the supervisor, the delivery
     # gate or the dashboard actually makes -- the routing resolver reads
@@ -3309,24 +2927,6 @@ INDEXES = [
     # SS18 is built on, and the reason a wallet page can show its own history.
     "CREATE INDEX IF NOT EXISTS ix_dwallet_wallet ON discovery_wallets(chain, wallet, observed_at)",
 
-    # "has this wallet deployed before, and when" -- asked once per candidate
-    # deployment, and the whole of first-ever and dormant classification rests
-    # on it. Without the index it is a scan of every deployment ever seen, on
-    # the latency path of an alert that is supposed to be fast.
-    "CREATE INDEX IF NOT EXISTS ix_deploy_deployer ON deployments(chain, deployer, deployed_at)",
-    # The feed's own dedupe check, on every polled pool, is served by the
-    # `UNIQUE (chain, token)` constraint's own index -- so the explicit
-    # copy that used to sit here was 1.2M rows indexed twice for a plan no
-    # query can tell apart. See DROPPED_INDEXES.
-    # The dashboard's recent list, and the 1h/6h/24h/7d/30d filters.
-    "CREATE INDEX IF NOT EXISTS ix_deploy_detected ON deployments(detected_at)",
-    # The enrichment queue is read on every pass as "highest priority, not
-    # yet enriched, not attempted too recently". Without this it is a scan
-    # of every deployment ever recorded, which grows without limit.
-    "CREATE INDEX IF NOT EXISTS ix_deploy_queue ON deployments(status, priority)",
-    "CREATE INDEX IF NOT EXISTS ix_deploy_attempt ON deployments(status, last_attempt)",
-    "CREATE INDEX IF NOT EXISTS ix_deployalert_sent ON deployment_alerts(sent_at)",
-    "CREATE INDEX IF NOT EXISTS ix_deployalert_deployer ON deployment_alerts(chain, deployer)",
 
     # The permanent wallet record. Every one of these answers a question the
     # dashboard asks on a list page, where an unindexed scan is the difference
@@ -3394,8 +2994,6 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_tx_signer ON transactions(chain, signer, ts)",
     # A deployer is four roles (SOURCE_OF_TRUTH: "The deployer is four roles").
     # The wallet page asks about all of them, and only `deployer` was indexed.
-    "CREATE INDEX IF NOT EXISTS ix_deploy_initiator ON deployments(chain, initiator)",
-    "CREATE INDEX IF NOT EXISTS ix_deploy_creator ON deployments(chain, creator)",
 
     # "WHICH CHAINS HAS THIS WALLET TRADED ON", which is the one question
     # that cannot name a chain -- finding the OTHER chains is the whole
@@ -3433,8 +3031,8 @@ INDEXES = [
     # every `WHERE chain=? AND wallet=?` read -- most of this file's. It
     # does NOT cover the two that matter on a polled page:
     #
-    #   * the token side (`WHERE chain=? AND token=?`), which the radar's
-    #     dev-holding check asks once per sweep;
+    #   * the token side (`WHERE chain=? AND token=?`), which every
+    #     per-token page asks;
     #   * the rankings, which filter `closed_ts >= ?` or `opened_ts >= ?`
     #     and GROUP BY (chain, wallet) -- a full aggregate of the table
     #     behind a window the page offers five of.
@@ -3450,8 +3048,6 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_users_seen ON users(last_seen)",
     # Dormancy is filtered on this and nothing covered it.
     "CREATE INDEX IF NOT EXISTS ix_alertintel_dormancy ON alert_intel(dormancy_confidence)",
-    # `deployment_alerts` is read by window on every Command Centre build.
-    "CREATE INDEX IF NOT EXISTS ix_deployalert_deployer ON deployment_alerts(chain, deployer)",
 
     # ------------------------------------------------- the home page's counts --
     # `wallet_intel.counts()` is on the Command Centre's path and ran five

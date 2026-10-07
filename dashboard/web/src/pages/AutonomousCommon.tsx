@@ -322,11 +322,16 @@ export function Svc({ name, status, why, foot }: {
  * Whatever an investigation or an event is ABOUT, as a link to the page that
  * owns it.
  *
- * The engine holds no token page, no wallet page and no deployment page of
- * its own, and it must not grow one: every subject here already has a page
- * elsewhere in this dashboard, and a second one would be the second opinion
- * the whole boundary exists to prevent. A pool has no page anywhere, so it is
- * shown as what it is -- an address -- rather than linked somewhere wrong.
+ * The engine holds no token page and no wallet page of its own, and it must
+ * not grow one: every subject here already has a page elsewhere in this
+ * dashboard, and a second one would be the second opinion the whole boundary
+ * exists to prevent. A pool has no page anywhere, so it is shown as what it
+ * is -- an address -- rather than linked somewhere wrong.
+ *
+ * A STORED DEPLOYMENT SUBJECT IS A TOKEN ADDRESS, and the deployment page it
+ * used to open no longer exists. Those rows are still in `autonomous_events`,
+ * so the word stays in the vocabulary and the link goes to the token page
+ * rather than to a route that would render "No page here".
  */
 export function Subject({ kind, id, chain, symbol }: {
   kind: string | null | undefined;
@@ -339,15 +344,9 @@ export function Subject({ kind, id, chain, symbol }: {
   const c = chain ?? "";
   if (k === "WALLET" && c)
     return <WalletLink chain={c} address={id} from="autonomous" />;
-  if ((k === "TOKEN" || k === "CONTRACT") && c)
+  if ((k === "TOKEN" || k === "CONTRACT" || k === "DEPLOYMENT") && c)
     return (
       <Link className="entity" to={`/admin/tokens/${c}/${id}`}>
-        {symbol ? `$${symbol}` : short(id, 8, 4)}
-      </Link>
-    );
-  if (k === "DEPLOYMENT" && c)
-    return (
-      <Link className="entity" to={`/admin/deployments/${c}/${id}`}>
         {symbol ? `$${symbol}` : short(id, 8, 4)}
       </Link>
     );

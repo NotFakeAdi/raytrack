@@ -231,26 +231,6 @@ def funding_before(cut: Cutoff, chain: str, wallet: str) -> dict:
     return out
 
 
-# ---------------------------------------------------------- the deployments --
-
-def deployments_before(cut: Cutoff, chain: str, deployer: str) -> dict:
-    """What this deployer had shipped by T0."""
-    out = {"rows": [], "state": c.UNKNOWN, "unplaceable": 0}
-    if not deployer:
-        return out
-    got = cut.rows(
-        "deployments", "token, deployed_at, detected_at, liq_usd, stage, source",
-        where="chain=? AND deployer=?",
-        params=(chain, norm_address(chain, deployer)),
-        order="COALESCE(deployed_at, detected_at) DESC", limit=200)
-    out["rows"] = [dict(r) for r in got.rows]
-    out["unplaceable"] = got.dropped_unplaceable
-    out["state"] = (c.UNAVAILABLE if not out["rows"]
-                    else c.PARTIAL if got.state != c.AVAILABLE
-                    else c.AVAILABLE)
-    return out
-
-
 # ------------------------------------------------------------ the graph ----
 
 def relationships_before(cut: Cutoff, chain: str, wallet: str) -> dict:

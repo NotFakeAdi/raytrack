@@ -127,7 +127,7 @@ async def stop(mint: str, chat_id) -> dict:
         datarecord.watch_closed(mint, chat_id, chain=chain)
     # AND CLOSE THE ENGINE'S WATCH, or the sync is one-way. `start` has
     # opened a `token_watches` row since section 12; stopping never closed
-    # one, so /unwatch left the token on the radar's watchlist for ever and
+    # one, so /unwatch left the token on the engine's watchlist for ever and
     # the two interfaces disagreed about what is being watched. An
     # asymmetric sync is worse than none: it looks correct until somebody
     # unwatches something.
@@ -261,16 +261,15 @@ def everything(chain: str | None = None, limit: int = 500) -> dict:
     * `audit/watch.py`'s registry (`watches.json` on the volume) is what
       `/watch`, the webhook and the status bar use.
     * `token_watches` is the wallet-first engine's, written by
-      `universe.open_watch` when the radar escalates or a tracked wallet
-      buys.
+      `universe.open_watch` when a tracked wallet buys.
 
     `/watch` has opened a row in both since section 12, but a watch
     started before that, or by the ENGINE alone, lives in exactly one.
-    So the Watches page (registry only) could not see a radar
-    escalation, and the radar could not see a manual watch -- each
+    So the Watches page (registry only) could not see a watch the engine
+    opened, and the engine could not see a manual watch -- each
     counting a different half and both calling it "watching".
 
-    This lives in `watch_service` rather than in `radar` because every
+    This lives in `watch_service`, and nowhere else, because every
     surface needs the same answer: CLAUDE.md's first trap is two places
     deciding one fact, and the fix it names is one function both callers
     read. Rows come back in the same shape `listing()` produces, so a

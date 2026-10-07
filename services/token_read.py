@@ -12,13 +12,13 @@ is STORED rather than returned and forgotten, so the tiles, the chart and
 every later read of the page see the same number instead of one that lived
 for the length of a response.
 
-Reported as: "when I am opening any token from tokens coming in dex radar I
-am not able to see any info ... is it possible when I click any token it
-loads on my request. there's no need to keep tracking it 24/7." Exactly
-right, and the two halves are separable: watching a token costs a provider
-call every sweep for as long as the watch lives; reading it once costs one
-call. A radar that surfaces a token nobody has ever sampled should be able
-to answer "what is it worth" without being asked to follow it around.
+Reported as: "when I am opening any token ... I am not able to see any
+info ... is it possible when I click any token it loads on my request.
+there's no need to keep tracking it 24/7." Exactly right, and the two
+halves are separable: watching a token costs a provider call every sweep
+for as long as the watch lives; reading it once costs one call. A page
+that surfaces a token nobody has ever sampled should be able to answer
+"what is it worth" without being asked to follow it around.
 
 WHAT IT DOES NOT DO. It does not open a watch, start tracking, or schedule
 anything. Nothing recurring begins here -- that is the whole point of the
@@ -221,22 +221,7 @@ async def read_now(chain: str, token: str, *, client=None,
                         mcap_usd=mcap, measure=measure,
                         liquidity_usd=m.get("liquidityUsd"),
                         volume24h=m.get("volume24h"),
-                        source=m.get("source") or "market index",
-                        # The venue that priced it, free. The radar's
-                        # source gate needs to know a token reached
-                        # Raydium and nothing was writing it down.
-                        venue=m.get("dex"))
-    # FREE, AND IT ARRIVED IN THIS RESPONSE. DexScreener's pair row
-    # carries the project's links in `info` and `audit/market` has parsed
-    # them for years with nowhere to put them -- so the radar's Socials
-    # tab held three controls it could not offer. This is the only place
-    # they can come from: the launch feed the radar sweeps has no socials
-    # at all, and a read PER TOKEN to collect them is the spray this
-    # product is built to avoid. So they are filled by the reads that
-    # were going to happen anyway, and the tab prints its own coverage
-    # rather than implying it covers everything.
-    from data import deploy_store as _ds
-    _ds.set_socials(chain, addr, m)
+                        source=m.get("source") or "market index")
 
     try:
         from data import engine as _engine
@@ -249,7 +234,7 @@ async def read_now(chain: str, token: str, *, client=None,
               type(e).__name__, str(e)[:120])
 
     # THE NAME CAME FREE WITH THE PRICE. `data/record.py` already upserts
-    # it after a scan, and a radar token with no `tokens` row reads as an
+    # it after a scan, and a token with no `tokens` row reads as an
     # unnamed contract on every page that mentions it -- half the empty
     # page the report is about. `upsert_token` COALESCEs every column, so
     # it can never blank a better value.

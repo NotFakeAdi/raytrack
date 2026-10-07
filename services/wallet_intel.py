@@ -1009,13 +1009,6 @@ def dossier(chain: str, wallet: str) -> dict:
     except Exception:                                        # noqa: BLE001
         out["tracked"] = None
 
-    # What this wallet has DEPLOYED, from the deployment record -- one read
-    # on (chain, deployer, deployed_at). Bounded, newest first.
-    out["deployments"] = engine.query(
-        "SELECT token, symbol, protocol, detected_at, deployed_at, status, "
-        "disposition, score, tradeability, risk_level FROM deployments "
-        "WHERE chain=? AND deployer=? ORDER BY deployed_at DESC LIMIT 20",
-        (chain, addr)) or []
     return out
 
 

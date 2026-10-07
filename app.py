@@ -55,7 +55,6 @@ from config import WEBHOOK_SECRET, TG_SECRET, CHAT_IDS
 
 client: httpx.AsyncClient | None = None
 _worker: asyncio.Task | None = None
-_deploy_worker: asyncio.Task | None = None
 _autonomous_worker: asyncio.Task | None = None
 _patterns_worker: asyncio.Task | None = None
 _dqueue_worker: asyncio.Task | None = None
@@ -79,7 +78,7 @@ _backfill_worker: asyncio.Task | None = None
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global client, _worker, _deploy_worker, _autonomous_worker
+    global client, _worker, _autonomous_worker
     global _patterns_worker, _learning_worker, _nansen_worker
     global _ops_worker, _backfill_worker, _alpha_worker, _dqueue_worker
     db.init()
@@ -154,13 +153,6 @@ async def lifespan(_: FastAPI):
     asyncio.create_task(_explain_addressing())
     asyncio.create_task(_recover_scans())
     _worker = asyncio.create_task(followup_worker())
-    # The handle is KEPT, like followup_worker's above. `create_task` returns a
-    # task the event loop holds only weakly once it is not scheduled, so a
-    # fire-and-forget loop can be collected mid-flight -- the asyncio docs say
-    # to save the reference for exactly this reason. It also means this one can
-    # be cancelled on shutdown instead of being torn down mid-pass, which is
-    # the common case here because a redeploy is how this process usually ends.
-    _deploy_worker = asyncio.create_task(deployintel_worker())
     # v35: bounded wallet-history backfills, one at a time, only for wallets
     # somebody asked about. Idle it is one indexed query every few seconds,
     # and a deploy with no provider keys runs every job to FAILED/UNAVAILABLE
@@ -228,8 +220,6 @@ async def lifespan(_: FastAPI):
         pass
     if _worker:
         _worker.cancel()
-    if _deploy_worker:
-        _deploy_worker.cancel()
     await client.aclose()
     db.close()
 
@@ -870,98 +860,29 @@ async def wallet_alpha_worker() -> None:
             p = watch_evaluator.evaluate_probation()
             if p.get("looked"):
                 print("[wallet-alpha] probation", p)
-            # Radar, on the same clock. It reads the deployments the bot
-            # already collected and spends nothing, so it costs a pass
-            # rather than a budget.
-            from services import radar as _radar
-            _radar.ensure_defaults()
-            rd = _radar.run_once()
-            if rd.get("matched") or rd.get("unfireable"):
-                print("[wallet-alpha] radar", rd)
-            # THE EXIT FROM THE FUNNEL. `run_once` promotes candidates
-            # into `token_watches`; this is what turns a promotion into a
-            # watch the judges actually sweep, and into a signal `ops/`
-            # can route. Without it the radar found tokens and nothing
-            # ever looked at a single trade on one.
+            # §16C/§16E over the WATCHED tokens. Both read rows this bot
+            # already wrote -- one indexed query per watched token, no
+            # provider call -- so they sit on this pass rather than
+            # earning a clock of their own.
             #
-            # After the sweep, because it opens watches for what that
-            # sweep just promoted, and bounded per pass -- each one
-            # resolves a pool and reads a market cap.
-            rw = await _radar.open_escalated_watches(client)
-            if rw.get("opened") or rw.get("failed"):
-                print("[wallet-alpha] radar watches", rw)
-            # §16E. Volume that HELD, over the watches that sweep just
-            # opened. Reads rows this bot already wrote -- one indexed
-            # query per watched token, no provider call -- so it sits on
-            # this pass rather than earning a clock of its own.
-            # WHERE THE STUCK TOKENS TRADE. The source gate needs origin
-            # AND a Raydium pool, and 638 tokens had the first and had
-            # never been asked about the second. Thirty per call, four
-            # calls a pass, newest-liquidity first.
+            # These two lived in `services/radar.py` until the radar was
+            # retired, and only because that is where they were written:
+            # neither has ever read a radar candidate. They walk
+            # `token_watches`, which is the wallet-first product.
+            from services import watch_passes as _passes
             try:
-                vn = await _radar.venue_pass(client)
-                if vn.get("answered"):
-                    print("[wallet-alpha] venues", vn)
-            except Exception as e:                           # noqa: BLE001
-                print("[wallet-alpha] venue pass failed",
-                      type(e).__name__, str(e)[:90])
-            # §16C. Wallets that bought a watched token together.
-            # Reads `trades` the webhook already wrote -- no provider
-            # call -- so it rides the same pass.
-            try:
-                cp = await _radar.coordination_pass()
+                cp = await _passes.coordination_pass()
                 if cp.get("groups"):
                     print("[wallet-alpha] coordination", cp)
             except Exception as e:                           # noqa: BLE001
                 print("[wallet-alpha] coordination failed",
                       type(e).__name__, str(e)[:90])
             try:
-                vp = await _radar.volume_pass()
+                vp = await _passes.volume_pass()
                 if vp.get("surging") or vp.get("sent"):
                     print("[wallet-alpha] volume", vp)
             except Exception as e:                           # noqa: BLE001
                 print("[wallet-alpha] volume pass failed",
-                      type(e).__name__, str(e)[:90])
-            # WHO PAID DEXSCREENER. Three list endpoints, no key, no
-            # per-token lookup -- the whole feed in one go, which is the
-            # only reason it can sit beside a radar whose first stage
-            # spends nothing. Asked for as "the main objective is to
-            # watch dex": a token somebody paid to be found is a token
-            # worth looking at even when the launch feed never caught it.
-            # EACH FEED IN ITS OWN TRY, like the passes above. They shared
-            # the pass's one handler, so anything raising before the
-            # top/trending read skipped it silently -- and that read is
-            # the radar's freshest market numbers.
-            try:
-                from services import dex_paid as _paid
-                dp = await _paid.poll(client)
-                if dp.get("written") or dp.get("failed"):
-                    print("[wallet-alpha] dex paid", dp)
-                # AND GIVE THEM A MARKET CAP. The paid feed reports who
-                # spent, never what the pool is worth, so without this
-                # they sit in the "unpriced" band where no size condition
-                # can reach them -- honest, and useless. One batched call
-                # per thirty tokens, only for the ones we have no fresh
-                # reading for.
-                dpp = await _paid.price(client)
-                if dpp.get("priced"):
-                    print("[wallet-alpha] dex paid priced", dpp)
-            except Exception as e:                           # noqa: BLE001
-                print("[wallet-alpha] dex paid failed",
-                      type(e).__name__, str(e)[:90])
-            # WHAT IS ACTUALLY TRADED, which the launch feed cannot see.
-            # On the ten-minute pass rather than the one-minute one:
-            # GeckoTerminal 429s past about thirty calls a minute and
-            # `deploy_feed` already spends eight of them, while a top-
-            # pools list does not change meaningfully in sixty seconds.
-            try:
-                from services import dex_seen as _seen
-                ds = await _seen.poll(client,
-                                      chains_on=_radar.enabled_chains())
-                if ds.get("written") or ds.get("failed"):
-                    print("[wallet-alpha] dex pools", ds)
-            except Exception as e:                           # noqa: BLE001
-                print("[wallet-alpha] dex pools failed",
                       type(e).__name__, str(e)[:90])
 
             # Say it out loud, LAST. Everything above is the useful work
@@ -1243,7 +1164,7 @@ async def refresh_watch_markets(client, market_for, *, now: float | None = None,
             w["chain"], w["mint"], price_usd=m.get("priceUsd"),
             mcap_usd=_cap, measure=_measure,
             liquidity_usd=m.get("liquidityUsd"), volume24h=m.get("volume24h"),
-            source=m.get("source") or "watch sweep", venue=m.get("dex"))
+            source=m.get("source") or "watch sweep")
         stored += 1
     return {"due": len(due), "stored": stored, "failed": failed}
 
@@ -1471,90 +1392,6 @@ async def run_wallet_tracking(send, limit: int = 25) -> dict:
             w, result=wallet_tracking.EVENT_TRIGGERED,
             config=verdict.get("config"), next_check_ts=nxt)
     return out
-
-
-async def deployintel_worker() -> None:
-    """Chain-wide deployment intelligence, once a minute.
-
-    THIS RUNS WHETHER OR NOT ANYBODY HAS ALERTS ON, and it opens an httpx
-    client every pass to do it. It used to say "costs nothing until somebody
-    turns it on -- a bot nobody has enabled it in never opens a client",
-    which was accurate before §7 separated collection from alerting and is
-    now the opposite of what the code does. The standing cost is ~13 provider
-    calls a minute for detection plus a small idle enrichment budget
-    (`IDLE_ENRICH_PER_POLL`), and it is deliberate: the deployment record is
-    the product, and it cannot be backfilled for an hour nobody was
-    listening.
-
-    `enabled_chats()` is still read every pass, but only to decide who gets
-    SENT to and how big the enrichment budget is -- never whether to collect.
-
-    A Helius client is opened only for the Solana wealth read, and only when
-    Solana is among the chains somebody selected: `SolanaAdapter` takes a
-    Helius client rather than an httpx one, and the portfolio call is the
-    only thing in this pipeline that needs it. With no chat asking for
-    Solana that stays closed even though Solana is still collected.
-    """
-    from services import deploy_settings, deploy_worker
-    await asyncio.sleep(25)                  # let the store migrate first
-    while True:
-        try:
-            # NOT gated on anyone having alerts enabled.
-            #
-            # This used to be `if chats:` -- so with /deployintel off in every
-            # room the whole pass was skipped, and the permanent deployment
-            # record grew a hole for exactly as long as nobody was listening.
-            # That record is what every later first-ever and dormancy verdict
-            # is built from and it cannot be reconstructed afterwards, which
-            # is why SS7 separates collection from alerting and SS41 Case H
-            # asks for the raw event either way. `pass_once` does its own
-            # gating: it always collects, and only sends where a chat asked.
-            chats = deploy_settings.enabled_chats()
-            wants_solana = any("solana" in c["settings"]["chains"]
-                               for c in chats)
-            hh = None
-            async with httpx.AsyncClient(
-                    timeout=httpx.Timeout(25.0, connect=8.0),
-                    transport=httpx.AsyncHTTPTransport(retries=1),
-                    headers={"accept": "application/json"}) as hc:
-                try:
-                    if wants_solana and os.getenv("HELIUS_API_KEY"):
-                        hh = Helius(os.getenv("HELIUS_API_KEY", ""))
-                        await hh.__aenter__()
-                    await deploy_worker.pass_once(
-                        hc, send=_send_deploy_card, helius=hh)
-                finally:
-                    if hh:
-                        await hh.__aexit__(None, None, None)
-        except Exception as e:
-            print("[deployintel]", type(e).__name__, str(e)[:140])
-        await asyncio.sleep(deploy_worker.POLL_SECONDS)
-
-
-async def _send_deploy_card(chat_id, text, keyboard):
-    """Send one deployment card. Returns the RAW Telegram response.
-
-    It used to unwrap the id here:
-
-        return ((r or {}).get("result") or {}).get("message_id")
-
-    On a refusal `tg()` returns {"ok": false, "description": ...} rather than
-    raising, so `result` is absent and this returned None -- which `_send_one`
-    read as a delivered card with no id. Every message Telegram rejected was
-    counted as an alert. Handing back the whole response keeps the `ok` flag
-    and the description, and the description is what lands in the alert row's
-    `send_error`.
-
-    Deliberately NOT routed through broadcast.py's approval gate. That gate
-    exists for things the bot says to rooms unasked; this is a subscription a
-    chat turned on itself, in the same class as a watch alert, and putting it
-    behind an owner approval would make a time-sensitive feed useless.
-    """
-    from commands import tg
-    async with httpx.AsyncClient(timeout=20.0) as c:
-        return await tg(c, "sendMessage", chat_id=chat_id, text=text,
-                        parse_mode="HTML", disable_web_page_preview=True,
-                        reply_markup=keyboard)
 
 
 async def _daily_reports() -> None:
@@ -2760,9 +2597,9 @@ async def _ops_send(kind: str, address: str, text: str, meta: dict):
     """The ONE place a routed message leaves this process.
 
     Returns Telegram's message id, or None. None is a real answer and is
-    treated as a failure by the caller: `_send_one` in the deployment
-    worker learned that the expensive way, counting a callback that
-    returned nothing as a delivered card.
+    treated as a failure by the caller. The retired deployment worker
+    learned that the expensive way, counting a callback that returned
+    nothing as a delivered card.
     """
     if kind == "DISCORD_CHANNEL":
         return None                  # the Discord mirror is not a sink yet
@@ -2854,17 +2691,8 @@ def _register_workers() -> None:
                 return True
         return ask
 
-    def _deploy_health():
-        try:
-            from services import deploy_worker as _dw
-            return _dw.health()
-        except Exception as e:                               # noqa: BLE001
-            return {"error": type(e).__name__}
-
     specs = [
         ("followup_worker", "_worker", followup_worker, None, True),
-        ("deploy_worker", "_deploy_worker", deployintel_worker,
-         _deploy_health, True),
         ("backfill_worker", "_backfill_worker", backfill_worker, None, False),
         ("autonomous_worker", "_autonomous_worker", autonomous_worker,
          _autonomous_health, False),
@@ -2918,9 +2746,9 @@ _PRODUCER_TASKS: set = set()
 def _spawn(coro) -> None:
     """Run a producer's async half from a synchronous hook.
 
-    The hooks fire from inside `data.record.watch_alert`, the deployment
-    worker and the assessor, none of which may be slowed down or taken
-    down by the notification layer. With no running loop -- a test, a
+    The hooks fire from inside `data.record.watch_alert` and the
+    assessor, neither of which may be slowed down or taken down by the
+    notification layer. With no running loop -- a test, a
     script -- the coroutine is closed rather than left pending, which
     keeps "nothing was routed" and "a coroutine was never awaited" from
     looking the same.
@@ -2960,18 +2788,12 @@ def _install_producers() -> None:
         datarecord.ON_ALERT = lambda hit, alert_id=None: _spawn(
             _prod.on_wallet_alert(hit, alert_id))
 
-    def _deploy():
-        from services import deploy_worker as _dw
-        _dw.ON_SENT = lambda alert, trigger, dep_id=None: _spawn(
-            _prod.on_deployment(alert, trigger, dep_id))
-
     def _assess():
         from learning import dataset as _ds
         _ds.ON_ASSESSED = lambda run, got: _spawn(
             _prod.on_assessment(run, got))
 
-    for what, fn in (("wallet", _wallet), ("deployment", _deploy),
-                     ("assessment", _assess)):
+    for what, fn in (("wallet", _wallet), ("assessment", _assess)):
         _try(what, fn)
 
 
@@ -3454,127 +3276,6 @@ def _health_doc():
     except Exception as e:
         state["market_cooldown"] = {"error": f"{type(e).__name__}"}
 
-    # The same thing for the RPC hosts deployer resolution uses. Measured
-    # 2026-09-11: 7,233 of 22,442 resolution attempts came back rate limited,
-    # and every one after the first in a window was a call we already knew
-    # would fail. `calls_skipped` is what the cooldown saved.
-    try:
-        from intel import deployer as _deployer
-        state["rpc_cooldown"] = _timed(_t, "rpc_cooldown", _deployer.rpc_health)
-        if state["rpc_cooldown"].get("cooling"):
-            for host, left in state["rpc_cooldown"]["cooling"].items():
-                missing.append(f"{host} cooling down for {left:.0f}s "
-                               f"(deployer resolution deferred, not failed)")
-    except Exception as e:
-        state["rpc_cooldown"] = {"error": f"{type(e).__name__}"}
-
-    try:
-        from services import deploy_settings, deploy_worker
-        from data import deploy_store
-        from services import deploy_mints
-        di = _timed(_t, "deployintel.worker", deploy_worker.health)
-        di["enabled_chats"] = len(_timed(_t, "deploy_settings.enabled_chats", lambda: deploy_settings.enabled_chats()))
-        # What each chain can ACTUALLY detect, measured rather than assumed.
-        # Two of five have no creation feed at all, and a health block that
-        # did not say so would let "no deployments on BNB" read as a quiet
-        # chain rather than as an absent capability.
-        # Explicit wording: three chains detect token CREATION, two only see
-        # a pool appear. §9 asks that nobody be able to mistake one for the
-        # other by reading this panel.
-        di["creation_coverage"] = _timed(_t, "deploy_mints.health", lambda: deploy_mints.health())
-        di["detection_model"] = {
-            "ethereum": "token creation (chain-wide log scan)",
-            "base": "token creation (chain-wide log scan)",
-            "robinhood": "token creation (chain-wide log scan)",
-            "solana": "POOL DISCOVERY ONLY - no verified native creation feed",
-            "bnb": "POOL DISCOVERY ONLY - no verified native creation feed",
-        }
-        # The queue, which is the difference between deferring work and
-        # discarding it. `waiting` climbing without `ENRICHED` moving is the
-        # shape of a budget that is too small, and it is invisible otherwise.
-        # The queue already comes back on the pass result with a measured
-        # throughput; recomputed here only when no pass has run yet.
-        di.setdefault("queue", _timed(_t, "deployintel.queue",
-                                      deploy_store.queue_health))
-        # Why nothing alerted, over the last hundred enriched candidates.
-        # §10: this is the thing that has to be readable BEFORE any threshold
-        # is touched, and it was not readable at all.
-        from services import deploy_diag
-        di["alert_diagnosis"] = _timed(_t, "deploy_diag.summary", lambda: deploy_diag.summary(limit=100))
-        # §13/§27: how far deployments get, and what the token validation
-        # actually managed. Both read from stored rows rather than from this
-        # process's counters, so a restart does not zero them.
-        di["funnel"] = _timed(_t, "deploy_store.funnel_counts", lambda: deploy_store.funnel_counts())
-        di["token_validation"] = {
-            "validated_last_pass": di.get("validated"),
-            "risk_blocked_last_pass": di.get("risk_blocked"),
-            # §21: whether the feed is quiet because nothing happened, or
-            # because everything interesting failed a gate.
-            "actionability_last_pass": di.get("actionability"),
-            "intelligence_only_last_pass": di.get("intel_only"),
-            "tradeability_last_pass": di.get("tradeability"),
-            "risk_levels_last_pass": di.get("risk_levels"),
-            # Said here because it is the most surprising fact about the
-            # feature and the one most likely to be read as a fault: four of
-            # five chains have no quote path, so tradeability can only ever
-            # reach VERIFIED on Solana.
-            "route_checks": {"solana": "buy and sell quotes",
-                             "ethereum": "unsupported", "base": "unsupported",
-                             "bnb": "unsupported", "robinhood": "unsupported"},
-            "lp_lock": "not establishable by this build on any chain",
-        }
-        # Public route: both per-room breakdowns are keyed by Telegram chat
-        # id. Nothing a probe reads needs WHICH room -- "room 1 stops on the
-        # chain, room 2 on the protocol" diagnoses exactly as well -- and a
-        # public endpoint has no business publishing private group ids. The
-        # admin API (`/intel/deployments/queue`) keeps the real keys.
-        di = _timed(_t, "deployintel.anonymise",
-                    lambda: _anonymise_rooms(di))
-        state["deployintel"] = di
-        # WHAT THE RADAR'S SOURCE GATE ADMITTED LAST PASS. The gate is
-        # strict by design -- Pump.fun origin AND Raydium presence, with
-        # unknown refused -- so it drops almost everything, and "the
-        # radar found nothing worth watching" and "the gate let nothing
-        # through to look at" are different failures that read
-        # identically from outside. This radar has been reported broken
-        # once for exactly that confusion, so the counts go where the
-        # only window is.
-        try:
-            from services import radar as _rdr
-            got = _rdr.last_gate()
-            if got:
-                state["radar_source_gate"] = got
-            # And what the venue pass -- the thing that CLEARS that
-            # backlog -- managed. It only printed when it answered
-            # something, so a failed or empty pass looked exactly like
-            # one that was never scheduled.
-            vgot = _rdr.last_venue()
-            if vgot:
-                state["radar_venue_pass"] = vgot
-            # And what the FILTER then did with what the gate let in.
-            # "159 admitted" over an empty radar said nothing about why.
-            sgot = _rdr.last_sweep()
-            if sgot:
-                state["radar_sweep"] = sgot
-        except Exception:                                    # noqa: BLE001
-            pass
-        # Collection no longer depends on anybody listening, so staleness is
-        # checked whether or not a chat has alerts on. It used to be gated on
-        # `enabled_chats`, which meant the one configuration where the feed is
-        # most likely to be quietly broken was the one nobody was watching.
-        if di.get("last_pass_ts"):
-            behind = int(time.time()) - int(di["last_pass_ts"])
-            if behind > 5 * deploy_worker.POLL_SECONDS:
-                missing.append(
-                    f"deployment feed has not run for {behind // 60}m")
-            elif di.get("detected") and not di.get("enriched"):
-                # Detecting but never enriching means every deployment is
-                # being dismissed before stage 3, which is a filter fault
-                # rather than a quiet chain.
-                missing.append("deployment feed detects but enriches nothing")
-    except Exception as e:
-        state["deployintel"] = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
-
     # Tracking, which is now the only recurring provider spend in the bot.
     #
     # SS27. The number that matters is `provider_calls`: if tracking is off
@@ -3623,32 +3324,6 @@ def _claude_health() -> dict:
         return claude.health()
     except Exception as e:
         return {"configured": False, "error": type(e).__name__}
-
-
-def _anonymise_rooms(di: dict) -> dict:
-    """The deployment block with chat ids replaced by "room N".
-
-    One numbering for both breakdowns, by sorted id, so "room 1" is the same
-    room in `per_chat` and in `alert_diagnosis.per_chat`. Returns new dicts
-    rather than editing in place: `deploy_worker.health()` is a shallow copy,
-    and its nested `per_chat` is the worker's own, which the admin route reads.
-    """
-    def _id(k) -> str:
-        return str(k).split(":", 1)[-1]
-
-    out = dict(di)
-    diag = out.get("alert_diagnosis")
-    blocks = [out.get("per_chat"),
-              diag.get("per_chat") if isinstance(diag, dict) else None]
-    ids = sorted({_id(k) for b in blocks if isinstance(b, dict) for k in b})
-    label = {cid: f"room {n}" for n, cid in enumerate(ids, 1)}
-    if isinstance(out.get("per_chat"), dict):
-        out["per_chat"] = {label[_id(k)]: v for k, v in out["per_chat"].items()}
-    if isinstance(diag, dict) and isinstance(diag.get("per_chat"), dict):
-        diag = dict(diag)
-        diag["per_chat"] = {label[_id(k)]: v for k, v in diag["per_chat"].items()}
-        out["alert_diagnosis"] = diag
-    return out
 
 
 def _api_health() -> dict:

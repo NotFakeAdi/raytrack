@@ -3,8 +3,8 @@
 The consolidation phase built the routing layer and then claimed, in
 `contract.CATEGORY_PRODUCER`, that nineteen categories were LIVE. They
 were not. Nothing outside `ops/` called `delivery.dispatch`, so every
-wallet, deployment and autonomous category was routeable and silent --
-the intelligence existed, and nothing carried it to the notification
+wallet and autonomous category was routeable and silent -- the
+intelligence existed, and nothing carried it to the notification
 layer. This module is that carrier, and `contract.CATEGORY_PRODUCER` is
 now derived from what is wired here rather than asserted by hand.
 
@@ -18,11 +18,10 @@ second delivery path, which is the thing this whole layer replaced.
 **Producers do not decide anything either.** Every function here is a
 TRANSLATION of a decision another layer already made and already
 recorded: a card the alert gate sent, a finding the autonomous engine
-handed to its sink, a deployment the deployment worker delivered, a
-verdict the scan assessor stored.
+handed to its sink, a verdict the scan assessor stored.
 None of them re-weighs evidence, and none of them fires on anything the
 existing system decided not to act on -- §17, and the reason
-DEPLOYMENT_RISK stays DECLARED below.
+VERIFIED_BUNDLE stays DECLARED below.
 
 **One fact, one dedup key, whichever producer saw it.** A whale buy can
 reach this module twice: once from the alert gate, immediately, and again
@@ -68,10 +67,9 @@ def signal(category: str, *, subject=None, chain=None, event=None,
     """§12's normalised event. Small on purpose.
 
     The whole internal object never crosses this line. A payload from the
-    autonomous engine carries its entire evidence dict, a deployment alert
-    carries every stage's verdict, and putting either into the
-    notification layer would make the ledger a copy of the store and the
-    card a dump of a provider response.
+    autonomous engine carries its entire evidence dict, and putting that
+    into the notification layer would make the ledger a copy of the store
+    and the card a dump of a provider response.
     """
     return {
         "category": category,
@@ -101,8 +99,8 @@ def signal(category: str, *, subject=None, chain=None, event=None,
 async def emit(sig: dict) -> dict:
     """Route one signal. Never raises into the thing that produced it.
 
-    A producer runs inside the alert path, the deployment worker or the
-    agent's pass. None of them may be taken down by the notification
+    A producer runs inside the alert path or the agent's pass. Neither
+    of them may be taken down by the notification
     layer, which is the same rule `data/` follows for the store: an
     exception in here would cost the card that caused it.
     """
@@ -239,7 +237,6 @@ _REASON_CATEGORY = {
     "KNOWN_WHALE": c.WHALE_BUY,
     "KNOWN_FRESHIE": c.FRESHIE_BUY,
     "DORMANT_REENTRY": c.DORMANT_REENTRY,
-    "NEW_DEPLOYMENT": c.NEW_DEPLOYMENT,
     "UNUSUAL_FUNDING": c.UNUSUAL_FUNDING,
     "LIQUIDITY_ANOMALY": c.LIQUIDITY_ANOMALY,
     "BEHAVIOR_CHANGE": c.BEHAVIOUR_CHANGE,
@@ -254,7 +251,7 @@ _REASON_CATEGORY = {
 
 # A reason with no category of its own still reaches a room, as the
 # general high-interest signal. NEW_POOL is the common one: a pool
-# opening is a real finding and is not a deployment, a buy or a cluster.
+# opening is a real finding and is not a buy or a cluster.
 _DEFAULT_REASON_CATEGORY = c.HIGH_INTEREST_SIGNAL
 
 
@@ -312,112 +309,7 @@ def autonomous(payload: dict) -> dict | None:
     )
 
 
-# ---------------------------------------------------------- deployments ----
-
-# The deployment layer's OWN trigger vocabulary
-# (`services/deploy_intel.py :: _trigger`), mapped to categories. No new
-# score and no new threshold: `rich_deploy` already means the deployer
-# cleared the chat's `min_wealth`, and `dormant_deploy` already means
-# `intel/deploy_history.py` classified it as a dormant repeat deployer.
-_TRIGGER_CATEGORY = {
-    "rich_deploy": c.HIGH_VALUE_DEPLOYER,
-    "dormant_deploy": c.DEPLOYER_REPETITION,
-    "first_deploy": c.NEW_DEPLOYMENT,
-    "funded_deploy": c.NEW_DEPLOYMENT,
-}
-
-
-def deployment(alert: dict, trigger: str | None,
-               deployment_id: int | None = None) -> dict | None:
-    """A deployment card the deployment worker actually delivered.
-
-    Fired after `funnel.SENT`, so it cannot report a launch the risk gate
-    blocked or the actionability gate held back. §17: this changes where
-    an existing alert can ALSO be routed, never what is alerted on.
-    """
-    token = alert.get("token") or alert.get("mint")
-    if not token:
-        return None
-    category = _TRIGGER_CATEGORY.get((trigger or "").lower(),
-                                     c.NEW_DEPLOYMENT)
-    worth = alert.get("deployer_worth")
-    return signal(
-        category,
-        subject=alert.get("symbol") or token,
-        chain=alert.get("chain"),
-        event=f"deployment:{deployment_id or token}",
-        source="services/deploy_worker.py after delivery",
-        reference_ts=alert.get("detected_at") or alert.get("sent_at"),
-        token=token, deployer=alert.get("deployer"),
-        metrics={"deployer worth": (f"${worth:,.0f}"
-                                    if isinstance(worth, (int, float))
-                                    else None),
-                 "score": alert.get("score"),
-                 "launchpad": alert.get("launchpad")},
-        assessment=alert.get("actionability", {}).get("label")
-        if isinstance(alert.get("actionability"), dict) else None,
-        why=[w for w in (
-            f"trigger: {trigger}" if trigger else None,
-            (f"tradeability: {alert.get('tradeability_state')}"
-             if alert.get("tradeability_state") else None),
-            (f"risk: {alert.get('risk_level')}"
-             if alert.get("risk_level") else None),
-        ) if w],
-        unknown=([] if alert.get("deployer") else
-                 ["the deployer could not be resolved, so nothing is "
-                  "claimed about who launched this"]),
-        context={"deployer": alert.get("deployer")},
-        coverage=alert.get("resolution") or None,
-    )
-
-
 # --------------------------------------------------- scan assessments ----
-
-def radar_promotion(cand: dict, *, watch_id=None,
-                    chats: list | None = None) -> dict | None:
-    """The launch funnel promoted a candidate to a live watch.
-
-    THE FUNNEL HAD NO EXIT. `services/radar.py` found tokens, held them
-    as candidates and escalated the ones the evidence justified -- and
-    then stopped, because nothing in this package had a producer for it.
-    A promotion wrote a row and reached nobody, which is the same shape
-    as the watcher that judged alerts nothing dispatched.
-
-    It carries WHY, because a promotion without its cause is the
-    provider-spray the funnel exists to prevent arriving one step later:
-    `escalate_why` is written by `evaluate_candidates` and is one of a
-    tracked wallet buying, several of them, or the market moving.
-    """
-    token = cand.get("token")
-    if not token:
-        return None
-    mc = cand.get("mc")
-    return signal(
-        c.RADAR_PROMOTION,
-        subject=cand.get("symbol") or token,
-        chain=cand.get("chain"),
-        event=f"radar:{cand.get('chain')}:{token}",
-        source="services/radar.py :: escalate",
-        reference_ts=cand.get("escalated_at") or cand.get("seen_at"),
-        token=token,
-        metrics={"market cap": (f"${mc:,.0f}"
-                               if isinstance(mc, (int, float)) and mc else None),
-                 "liquidity": (f"${cand['liquidity']:,.0f}"
-                               if isinstance(cand.get("liquidity"), (int, float))
-                               and cand.get("liquidity") else None),
-                 "venue": cand.get("dex"),
-                 "watch": watch_id,
-                 "rooms": len(chats or []) or None},
-        why=[w for w in (cand.get("escalate_why"),) if w],
-        # UNKNOWN IS SAID, NOT GUESSED. A candidate the launch feed never
-        # priced reaches here with no market cap, and a card that printed
-        # one anyway would be inventing the number the filter ran on.
-        unknown=([] if mc else
-                 ["no market cap is on record for this token, so nothing "
-                  "is claimed about what it is worth"]),
-        context={"source": cand.get("source")},
-    )
-
 
 def assessment(run: dict, got: dict) -> dict | None:
     """A stored scan assessment that reached FAVORABLE_EVIDENCE.
@@ -482,12 +374,6 @@ async def on_autonomous(payload: dict):
     return await _fire(autonomous(payload)) if _guard() else None
 
 
-async def on_deployment(alert: dict, trigger: str | None,
-                        deployment_id: int | None = None):
-    return await _fire(deployment(alert, trigger, deployment_id)) \
-        if _guard() else None
-
-
 async def on_assessment(run: dict, got: dict):
     return await _fire(assessment(run, got)) if _guard() else None
 
@@ -544,10 +430,6 @@ WIRED: dict = {
         "promotion, with the sample and winners behind it"),
     c.WALLET_RETIRED: (
         "wallet_alpha_alerts.lifecycle", "as WALLET_PROMOTED"),
-    c.RADAR_PROMOTION: (
-        "radar.open_escalated_watches",
-        "the launch funnel promoted a candidate and opened a live watch "
-        "for it, carrying the evidence that justified the promotion"),
     c.WHALE_BUY: ("wallet_alert + autonomous",
                   "audit/watch.py judges it, data.record.watch_alert "
                   "records it, and the engine's wallet runner raises it "
@@ -564,15 +446,6 @@ WIRED: dict = {
     c.STRONG_COORDINATION: ("autonomous",
                             "runners.cluster emits COORDINATED_ACTIVITY "
                             "at its 'strong' level"),
-    c.NEW_DEPLOYMENT: ("deployment + autonomous",
-                       "deploy_worker after funnel.SENT, and the engine's "
-                       "deployment runner"),
-    c.HIGH_VALUE_DEPLOYER: ("deployment",
-                            "the existing rich_deploy trigger: the "
-                            "deployer cleared the chat's min_wealth"),
-    c.DEPLOYER_REPETITION: ("deployment",
-                            "the existing dormant_deploy trigger, from "
-                            "intel/deploy_history.py's classification"),
     c.UNUSUAL_FUNDING: ("autonomous",
                         "runners.funding emits FUNDING and the engine "
                         "promotes it as R_UNUSUAL_FUNDING"),
@@ -631,22 +504,10 @@ NOT_WIRED: dict = {
         "deliberate. audit/coordination.py sets verified to 0 on every "
         "group and records `verified_why`, because no bundle-proof source "
         "is read. A producer here would be the claim the code refuses",
-    c.DEPLOYMENT_RISK:
-        "the risk verdict exists (intel/deploy_risk.py, surfaced as "
-        "actionability BLOCKED), and the deployment layer deliberately "
-        "does NOT send those -- they are intelligence, not an alert. "
-        "Wiring it would change what the product alerts on, which this "
-        "pass may not do",
     c.FUNDING_LINEAGE:
         "intel/funding.py is a query layer -- funders_of, chain_to_root, "
         "siblings. It has no threshold and emits no event, so there is no "
         "moment at which a lineage becomes news",
-    c.TRADEABILITY_CHANGE:
-        "tradeability is computed per read and no previous verdict is "
-        "stored to compare against, so a CHANGE cannot be detected",
-    c.RISK_CHANGE:
-        "as TRADEABILITY_CHANGE: a risk level is derived on each read, "
-        "with nothing kept to say it moved",
     c.ALPHA_CANDIDATE:
         "services/wallet_intel.py :: alpha is a filtered READ of events "
         "other producers already emit, not a producer of its own. Wiring "
@@ -786,7 +647,7 @@ def pipeline_health() -> dict:
     # NOT A STRICT CHAIN, and the first version of this assumed it was.
     # Production answered `IDLE -- the watcher has recorded nothing` while
     # 19 signals had reached the routing layer in the same 24 hours: the
-    # deployment worker and the engine sink dispatch WITHOUT going through
+    # engine sink and the scan assessor dispatch WITHOUT going through
     # `watch_events`, so an empty first stage says nothing about the rest.
     # Reading them in order hid the actionable failure behind a true but
     # irrelevant one.

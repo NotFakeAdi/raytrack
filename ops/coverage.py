@@ -36,10 +36,11 @@ STALE = "STALE"
 UNSUPPORTED = "UNSUPPORTED"
 
 # How recently something must have happened to count as ACTIVE. Per area,
-# because a pool watcher and a learning pass run on completely different
-# clocks and one ceiling over both would either cry wolf or say nothing.
+# because a chain's event feed and a learning pass run on completely
+# different clocks and one ceiling over both would either cry wolf or say
+# nothing.
 FRESH_S = {
-    "events": 3600, "deployments": 21600, "scans": 86400,
+    "events": 3600, "scans": 86400,
     "trades": 21600, "alerts": 86400, "investigations": 86400,
     "wallets": 86400, "funding": 172800, "relationships": 172800,
     "performance": 172800, "clusters": 172800, "behaviour": 172800,
@@ -93,25 +94,19 @@ def _state(area: str, last: int | None, *, enabled: bool = True,
 def by_chain(now: int | None = None) -> dict:
     """Per chain: is anything arriving, and from where?
 
-    EVM chains that are watch-and-price only (BNB, Robinhood) report
-    UNSUPPORTED for the things they genuinely cannot answer rather than
-    STALE -- "we are not watching deployments on BNB" and "our BNB
-    deployment watcher has stopped" are different sentences and a screen
-    that could not tell them apart would send somebody looking for a bug
-    that is a documented limitation.
+    A chain that genuinely cannot answer a question reports UNSUPPORTED
+    rather than STALE -- "we do not read this on BNB" and "our BNB reader
+    has stopped" are different sentences and a screen that could not tell
+    them apart would send somebody looking for a bug that is a documented
+    limitation.
     """
     now = int(now or _now())
     out = {}
     for ch in CHAINS:
-        deploy_supported = ch in ("solana", "ethereum", "base")
         out[ch] = {
             "events": _state("events",
                              _latest("autonomous_events", "observed_at",
                                      "chain=?", (ch,)), now=now),
-            "deployments": _state(
-                "deployments", _latest("deployments", "detected_at",
-                                       "chain=?", (ch,)),
-                supported=deploy_supported, now=now),
             "trades": _state("trades",
                              _latest("trades", "ts", "chain=?", (ch,)),
                              now=now),
@@ -136,14 +131,6 @@ def by_area(now: int | None = None) -> dict:
     except Exception:                                        # noqa: BLE001
         engine_on = False
     return {
-        # `event_type`, not `kind`: autonomous_events names the column
-        # after what it is, and `kind` is watch_events' spelling. The two
-        # were written a phase apart and a query written from memory
-        # rather than from the schema returned nothing at all.
-        "pool_watcher": _state(
-            "events", _latest("autonomous_events", "observed_at",
-                              "event_type LIKE ?", ("%POOL%",)),
-            enabled=engine_on, now=now),
         "engine_investigations": _state(
             "investigations", _latest("autonomous_investigations",
                                       "created_at"),

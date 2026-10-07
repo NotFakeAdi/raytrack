@@ -37,7 +37,6 @@ CADENCE = {
     "mine": c._int_env("PATTERNS_MINE_S", 6 * 3600),
     "archetypes:wallet": c._int_env("PATTERNS_ARCHETYPES_S", 12 * 3600),
     "archetypes:token": c._int_env("PATTERNS_ARCHETYPES_S", 12 * 3600),
-    "archetypes:deployer": c._int_env("PATTERNS_ARCHETYPES_S", 12 * 3600),
     "decay": c._int_env("PATTERNS_DECAY_S", 24 * 3600),
 }
 
@@ -131,8 +130,6 @@ JOBS = {
     "mine": _mine,
     "archetypes:wallet": lambda now: archetypes.refresh(c.E_WALLET, now=now),
     "archetypes:token": lambda now: archetypes.refresh(c.E_TOKEN, now=now),
-    "archetypes:deployer": lambda now: archetypes.refresh(c.E_DEPLOYER,
-                                                          now=now),
     "decay": lambda now: ledger.decay(now),
 }
 

@@ -1,4 +1,4 @@
-"""Deep stage: real holders, real deployers, and what recurs across the sample.
+"""Deep stage: real holders, and what recurs across the sample.
 
 Stage one (`solana_intel_eval.py`) validated the mints and read the market
 without spending a provider credit. This stage spends them, deliberately and
@@ -12,11 +12,9 @@ countably, through the CANONICAL paths:
                              than anybody holding the token.
   services.wallet_discovery  the canonical discovery pipeline: start_run,
                              analyse, finish_run. Not a second implementation.
-  intel.deployer.resolve     the canonical deployer resolver, which returns a
-                             reason rather than raising when it cannot say.
 
-Three Helius calls per token for holders plus the deployer walk. Every call
-is counted and reported; nothing is retried blindly.
+Three Helius calls per token for the holder read. Every call is counted and
+reported; nothing is retried blindly.
 
 The cross-token section is the reason this stage exists. Whether the same
 owners hold several of the supplied tokens is answerable from holder lists
@@ -34,7 +32,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-CALLS = {"helius": 0, "deployer": 0, "errors": 0}
+CALLS = {"helius": 0, "errors": 0}
 
 
 def _now() -> int:
@@ -92,28 +90,6 @@ async def holders_for(h, mint: str, supply: float | None) -> dict:
     }
 
 
-async def deployer_for(client, mint: str) -> dict:
-    from intel import deployer as D
-
-    try:
-        res = await D.resolve(client, "solana", mint)
-        CALLS["deployer"] += 1
-    except Exception as e:                                   # noqa: BLE001
-        CALLS["errors"] += 1
-        return {"state": "UNAVAILABLE", "why": type(e).__name__}
-    # `Resolution` IS a dict (it subclasses one so it stores and
-    # serialises), so `vars()` on it returns an empty instance dict and the
-    # whole reason for the verdict vanished -- every token reported a bare
-    # UNKNOWN with nothing behind it, which is the shape of a claim the
-    # data does not support.
-    d = dict(res)
-    return {"state": "AVAILABLE" if d.get("deployer") else "UNKNOWN",
-            **{k: v for k, v in d.items()
-               if k in ("deployer", "resolution", "reason", "quality",
-                        "tx", "deployed_at", "via", "calls", "creator",
-                        "creator_source", "role")}}
-
-
 def record(mint: str, holders: dict, symbol: str | None) -> int | None:
     """Put the read through the canonical discovery pipeline.
 
@@ -142,7 +118,6 @@ def record(mint: str, holders: dict, symbol: str | None) -> int | None:
 
 
 async def main(path: str) -> None:
-    import httpx
     from audit.helius import Helius
 
     with open(path, encoding="utf-8") as fh:
@@ -152,28 +127,25 @@ async def main(path: str) -> None:
 
     key = os.getenv("HELIUS_API_KEY") or ""
     if not key:
-        print("HELIUS_API_KEY is not set: the holder and deployer stages "
-              "cannot run and nothing will be invented for them", flush=True)
+        print("HELIUS_API_KEY is not set: the holder stage cannot run and "
+              "nothing will be invented for it", flush=True)
         return
 
     out = {}
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        async with Helius(key) as h:
-            for t in tokens:
-                mint = t["ca"]
-                sym = t.get("symbol") or mint[:6]
-                supply = (t.get("supply") or {}).get("on_chain")
-                print(f"  {sym:12s} {mint[:14]}…", flush=True)
-                hold = await holders_for(h, mint, supply)
-                dep = await deployer_for(client, mint)
-                run_id = record(mint, hold, t.get("symbol"))
-                out[mint] = {"holders": hold, "deployer": dep,
-                             "run_id": run_id, "symbol": t.get("symbol")}
-                print(f"    holders {hold['state']}"
-                      f"{' · ' + str(len(hold.get('holders') or [])) + ' wallets' if hold.get('holders') else ''}"
-                      f" · deployer {dep['state']}"
-                      f" · run {run_id}", flush=True)
-                await asyncio.sleep(0.4)
+    async with Helius(key) as h:
+        for t in tokens:
+            mint = t["ca"]
+            sym = t.get("symbol") or mint[:6]
+            supply = (t.get("supply") or {}).get("on_chain")
+            print(f"  {sym:12s} {mint[:14]}…", flush=True)
+            hold = await holders_for(h, mint, supply)
+            run_id = record(mint, hold, t.get("symbol"))
+            out[mint] = {"holders": hold, "run_id": run_id,
+                         "symbol": t.get("symbol")}
+            print(f"    holders {hold['state']}"
+                  f"{' · ' + str(len(hold.get('holders') or [])) + ' wallets' if hold.get('holders') else ''}"
+                  f" · run {run_id}", flush=True)
+            await asyncio.sleep(0.4)
 
     # ------------------------------------------------- cross-token (§11) --
     where: dict = {}
@@ -183,13 +155,6 @@ async def main(path: str) -> None:
                 {"token": mint, "pct": row["pct"], "rank": row["rank"]})
     shared = {w: hits for w, hits in where.items() if len(hits) > 1}
 
-    deployers: dict = {}
-    for mint, v in out.items():
-        d = (v["deployer"] or {}).get("deployer")
-        if d:
-            deployers.setdefault(d, []).append(mint)
-    shared_deployers = {d: ms for d, ms in deployers.items() if len(ms) > 1}
-
     cross = {
         "wallets_holding_more_than_one": len(shared),
         "wallets_seen": len(where),
@@ -197,8 +162,6 @@ async def main(path: str) -> None:
             ({"wallet": w, "tokens": len(hits), "detail": hits}
              for w, hits in shared.items()),
             key=lambda r: -r["tokens"])[:60],
-        "deployers_resolved": len(deployers),
-        "deployers_on_more_than_one": shared_deployers,
         "relationship_word": "OVERLAP",
         "why_not_stronger": (
             "two addresses appearing on two holder lists is COMMON ACTIVITY. "
@@ -223,8 +186,7 @@ async def main(path: str) -> None:
         json.dump(doc, fh, indent=1)
     print(f"\nprovider calls: {json.dumps(CALLS)}", flush=True)
     print(f"wallets seen {len(where)} · holding >1 of the sample "
-          f"{len(shared)} · deployers resolved {len(deployers)} "
-          f"· shared deployers {len(shared_deployers)}", flush=True)
+          f"{len(shared)}", flush=True)
     print(f"WROTE {root}/evaluation.json", flush=True)
 
 

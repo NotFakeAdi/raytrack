@@ -56,7 +56,7 @@ backticks exists.
 | `audit/wallet.py` | `/walletcheck` |
 | `broadcast.py` | Approval gate for anything sent unasked |
 | `alerts.py`, `notify.py`, `announce.py` | Delivery, home-group notices, release note |
-| `helpmenu.py`, `intro.py`, `tracked.py`, `flaglist.py`, `deployintel_menu.py` | `/help`, onboarding, `/trackedwallets`, flags, `/deployintel` |
+| `helpmenu.py`, `intro.py`, `tracked.py`, `flaglist.py` | `/help`, onboarding, `/trackedwallets`, flags |
 | `access.py`, `chatlist.py`, `dmusers.py`, `alertprefs.py`, `trackprefs.py` | Who may use the bot, per-chat preferences |
 | `personal.py` | Manual wallet tracking per (chat, user): the webhook set and the alert audience (`.154`) |
 | `alerts.deliver`, `db.notifications` | The gate every wallet alert goes through, and the ledger of what was sent or suppressed and why |
@@ -75,6 +75,7 @@ backticks exists.
 | `services/wallet_intel.py` | Leaderboard, dossier, candidate queue, alpha feed |
 | `services/wallet_perf.py` | Windows, profit capture, rankings, comparison, timeline |
 | `services/wallet_tracking.py`, `services/wallet_discovery.py`, `services/wallet_export.py` | Wallet tracking, contract → wallets, TXT/CSV/JSON |
+| `services/watch_passes.py` | The periodic checks over WATCHED tokens: volume regime and live coordination. Reads only |
 | `services/query_service.py` | Read-only questions both front ends ask |
 | `services/top_wallets.py` | Top Wallets: ledger P&L per period, sorted server-side over the whole set |
 | `services/wallet_dna.py` | Wallet DNA and behaviour change vs its own baseline (descriptive, no score) |
@@ -86,19 +87,6 @@ backticks exists.
 | `intel/style.py` | What kind of trader a wallet behaves like, when there is enough to say |
 | `intel/discovery.py` | How much a wallet has been worth to US |
 | `intel/` | Trades, features, scores, style, trust, discovery, funding, relations, connections, alpha, conviction |
-
-## Deployment intelligence
-
-| File | Owns |
-|---|---|
-| `services/deploy_intel.py` | The five stages: DETECT → FILTER → RESOLVE → ENRICH → SIGNAL (read its docstring) |
-| `services/deploy_worker.py` | The polling loop that sends what qualifies |
-| `services/deploy_feed.py`, `services/deploy_mints.py` | Detection: new pools (GeckoTerminal) and first mints (RPC) |
-| `intel/deployer.py`, `intel/deploy_resolution.py` | Who launched it, and how sure we are |
-| `intel/deploy_filter.py`, `intel/deploy_risk.py`, `intel/deploy_score.py`, `intel/deploy_priority.py`, `intel/deploy_funding.py`, `intel/deploy_history.py`, `intel/deploy_disposition.py`, `intel/deploy_funnel.py` | The stage logic |
-| `intel/launchpads.py` | Launch platform identification |
-| `services/deploy_settings.py`, `services/deploy_status.py`, `services/deploy_explain.py`, `services/deploy_diag.py`, `services/deploy_export.py` | Per-chat settings, health, "why no alert", dry run, export |
-| `data/deploy_store.py` | Deployment rows, alerts, queue |
 
 ## Operations (routing, supervision, self-repair, dashboard QA)
 
@@ -142,7 +130,7 @@ backticks exists.
 | `dashboard/api.py` | Admin API under `/admin/api`; fails closed without `ADMIN_API_TOKEN` |
 | `dashboard/web/src/lib/api.ts`, `dashboard/web/src/lib/refresh.tsx` | The only data access; the one live-data store (`useLive`) |
 | `dashboard/web/src/lib/nav.ts`, `dashboard/web/src/lib/urlstate.ts` | Page registry; URL state (`useUrlState`) |
-| `dashboard/web/src/pages/` | One file per page (`WalletDetail.tsx`, `Deployments.tsx`, `Overview.tsx`, ...) |
+| `dashboard/web/src/pages/` | One file per page (`WalletDetail.tsx`, `Overview.tsx`, `Tokens.tsx`, ...) |
 | `dashboard/web/src/components/` | Shared components (`WalletIntel.tsx`, `QuickView.tsx`, `DataTable.tsx`, ...) |
 | `dashboard/web/src/styles.css` | All styles. Put an override after the rule it overrides |
 | `dashboard/web/dist/` | Committed build output. Rebuild with `npm run build`; never read or grep it |
@@ -177,3 +165,11 @@ backticks exists.
 - **Find which test pins a bug:** grep a word from the report in `tests.py`.
 - **Find a page component:** check `dashboard/web/src/lib/nav.ts` (the
   `PAGES` registry), then open the named file.
+
+## Retired, with an archive rather than code
+
+`docs/ARCHIVE_RADAR_AND_DEPLOYMENT_TRACKING.md` is all that is left of the
+**DEX Radar** and the **deployment-tracking pipeline**, both removed in
+`.383`. It holds the architecture, the measured numbers behind every
+threshold, and the corrections that came from production counts rather than
+from reading the code. Read it before proposing to rebuild either.

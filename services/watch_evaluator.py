@@ -14,8 +14,7 @@ canonical data ahead of any provider call. So a pass:
   * and never asks about a watch it is about to archive for being quiet.
 
 An evaluation that costs a provider call per watch would make the watchlist
-a bill rather than an asset, which is the failure the radar funnel exists to
-avoid one layer up.
+a bill rather than an asset.
 
 WHAT IT WILL NOT DO. It does not extend forever. Section 9 is explicit --
 "do not repeatedly extend forever without a reason" -- so every extension

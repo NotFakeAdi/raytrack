@@ -27,44 +27,24 @@ def post() -> str:
     return "\n".join([
         "📣 <b>What's new in Phooka</b>", "",
 
-        "<b>🚀 Launch alerts — /deployintel</b>",
-        "Phooka now watches new token launches on Solana, Ethereum, Base, BNB "
-        "and Robinhood, and flags the ones where the wallet behind the launch "
-        "is worth a look: a rich deployer, a first-ever launch, a deployer "
-        "back after a long quiet spell, or a fresh wallet funded by a rich "
-        "one. It is off until you turn it on in your chat, and you pick the "
-        "chains, the triggers and the floors.", "",
+        "<b>🛑 Two features were removed</b>",
+        "DEX Radar and the launch feed are gone, with their commands: "
+        "/dexradar, /deployintel and /deployerstatus no longer exist, and "
+        "neither do their dashboard pages. They watched every new token on "
+        "chain, which is not what this bot is for — it follows "
+        "wallets. Nothing about tracked wallets, watches or alerts "
+        "changed.", "",
 
-        "<b>🎯 Which launchpad</b>",
-        "Solana launches are tagged with where they came from: Pump.fun, "
-        "Bonk.fun, Stonk.fun, Bags.fm, Boop.fun, Meteora DBC or Jupiter "
-        "Studio. Pick the ones you want in /deployintel, or mute one from "
-        "/deployerstatus. Muting one never silences the rest.", "",
-
-        "<b>📡 /deployerstatus</b>",
-        "Is the launch feed live right now? What each chain has seen in the "
-        "last hour, which launchpads are active and when the last alert went "
-        "out, in one message you can refresh.", "",
-
-        "<b>✅ Checked before it is sent</b>",
-        "Before a launch alert goes out, the bot checks whether the token can "
-        "actually be bought and sold, and flags the risks it can see. A strong "
-        "signal is never called safe, and anything it could not check says "
-        "<i>not checked</i> rather than guessing.", "",
+        "<b>📋 What you can no longer ask</b>",
+        "Who deployed a token, which launchpad it came from, and whether a "
+        "launch was tradeable are <b>not supported</b> any more — "
+        "those answers came from the feed that was removed. Tokens a "
+        "tracked wallet buys are still watched, priced and alerted on "
+        "exactly as before.", "",
 
         "<b>❓ Easier to find your way</b>",
         "/help is short again, and every command now shows up when you type "
-        "<b>/</b>, including /deployintel and /deployerstatus.", "",
-
-        "<b>📋 Straight about the gaps</b>",
-        "By default a launch is only sent when a real buy-and-sell route can "
-        "be verified, and today that is possible on Solana only. Launches on "
-        "the other chains are still recorded and counted, but not sent as "
-        "trade ideas.",
-        "Launchpads can only be identified on Solana. Stonk.fun and Jupiter "
-        "Studio are named from Jupiter's label, so when it has none they show "
-        "as the platform they run on. A route that exists now is not a "
-        "promise that an order will fill.", "",
+        "<b>/</b>.", "",
 
         "<i>Everything is in</i> <code>/help</code><i>. /scan, /price, "
         "/walletcheck and /watch work as before. The tracked wallets are still "

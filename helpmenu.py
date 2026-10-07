@@ -18,7 +18,7 @@ from audit.classify import DEFAULTS
 
 # The four jobs, in the order the home page names them.
 TOPICS = (("track", "📡 Tracking"), ("audit", "🔍 Auditing"),
-          ("watch", "👀 Watching"), ("deploy", "🚀 Deployments"))
+          ("watch", "👀 Watching"))
 
 # Every page /help can show. "admin" renders only for an admin; anyone else
 # asking for it gets home, so an old button cannot leak it.
@@ -138,12 +138,6 @@ def _watch() -> list[str]:
         "<b>/unwatch</b> &lt;ca&gt; — stop early",
         "<b>/watchlist</b> — what is on watch; set alerts per token, or "
         "Unwatch all",
-        # In the WATCHING section rather than a section of its own: the
-        # radar is how a token gets onto the watchlist without anybody
-        # pasting it, so it belongs beside the command that shows the
-        # result rather than filed under a heading nobody opens.
-        "<b>/dexradar</b> — what the radar is scanning for and what it has "
-        "promoted to a watch (home room only)",
         "<b>/dormantlist</b> — the dormant wallets that bought, longest "
         "asleep first",
         "<b>/dailyreport</b> — the last 24h across every token this room "
@@ -161,63 +155,6 @@ def _watch() -> list[str]:
         "Save.</i>",
         "<i>Solana, Ethereum and Base. BNB is not supported.</i>",
     ]
-
-
-def _deploy() -> list[str]:
-    # Built from the settings and the chain tables rather than typed out, so
-    # a trigger added or a chain gaining a creation feed cannot leave this
-    # page describing a system that no longer exists -- which is exactly how
-    # the last version came to say every launch is seen at its pool.
-    from audit import chains as _ch
-    from services import deploy_explain as _ex
-    from services import deploy_settings as _ds
-    try:
-        from services import deploy_mints as _dm
-        cov = _dm.COVERAGE or {}
-    except Exception:
-        cov = {}
-    feed = [c for c in _ch.ALL if c.can(_ch.DEPLOY_FEED)]
-    at_creation = [c.name for c in feed
-                   if (cov.get(c.key) or {}).get("creation") == "full"]
-    at_pool = [c.name for c in feed if c.name not in at_creation]
-    blind = [c.name for c in feed if not c.can(_ch.PORTFOLIO)]
-    d = _ds.defaults()["thresholds"]
-
-    L = [
-        "🚀 <b>DEPLOYMENTS</b> — who just launched",
-        "",
-        "New launches on every chain, the wallet behind each, and whether it "
-        "matters. OFF until you turn it on in this chat.",
-        "",
-        "<b>/deployintel</b> — turn it on; pick chains, triggers, launchpads",
-        "<b>/deployerstatus</b> — is the feed live; mute a launchpad's alerts",
-        "",
-        "<b>Triggers</b>",
-    ]
-    for key, name in _ds.TRIGGERS.items():
-        what = _ex.PREMISE.get(key)
-        L.append(f"<b>{html.escape(name)}</b>"
-                 + (f" — {html.escape(what)}" if what else ""))
-    seen = []
-    if at_creation:
-        seen.append(f"{', '.join(at_creation)}: seen at creation.")
-    if at_pool:
-        seen.append(f"{', '.join(at_pool)}: seen when a pool appears.")
-    L += [
-        "",
-        f"<b>Default floors</b> — wealth {_money(d['min_wealth'])} · "
-        f"funding {_money(d['min_funding'])} · dormant "
-        f"{int(d['dormant_days'])}d · signal {int(d['min_score'])}",
-        "<i>Exchanges, bridges, bots, market makers and arbitrage are "
-        "filtered out — stored, never deleted.</i>",
-        f"<i>{html.escape(' '.join(seen))}</i>" if seen else "",
-    ]
-    if blind:
-        L.append(f"<i>{html.escape(', '.join(blind))}: no explorer exists, "
-                 "so the wallet behind a launch cannot be read.</i>")
-    L.append("<i>Everything detected and dismissed, with downloads: the "
-             "dashboard's Deployment intel page.</i>")
-    return [line for i, line in enumerate(L) if line or L[i - 1]]
 
 
 def _wrap(words: list[str], width: int = 40) -> list[str]:
@@ -299,7 +236,7 @@ def panel(which: str, *, is_admin: bool = False) -> str:
     if which == "commands":
         return "\n".join(_commands(is_admin))
     build = {"track": _track, "audit": _audit, "watch": _watch,
-             "deploy": _deploy, "admin": _admin}
+             "admin": _admin}
     return "\n".join(build.get(which, _home)())
 
 

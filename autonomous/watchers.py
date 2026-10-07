@@ -11,7 +11,7 @@ outside `autonomous_watchers`.
 A watcher row is three things and nothing more: what to look at (kind, scope,
 chain, source), whether it may run (status), and where it got to (cursor,
 next_check, events_seen). It holds no market data, no wallet money and no
-deployment record -- those have owners, and a fourth copy of a deployment
+wallet record -- those have owners, and a fourth copy of a stored fact
 sitting in a watcher's `config` would be exactly the drift the boundary exists
 to prevent.
 
@@ -47,22 +47,11 @@ from .contract import (ACTIVE, DEGRADED, DISABLED, ERROR, EVENT_TYPES, PAUSED,
 # `seed_defaults` must never assume it owns those.
 SYS = "sys:"
 
-# The deployment watcher reads the deployments the pipeline already wrote. It
-# is a local read of the canonical table, never a second deployment store.
-DEPLOY_SOURCE = "deploy_store"
-
 # Priority is 1 (most urgent) to 9 (background) and `due()` orders ASC -- the
 # same direction as `wallet_backfills.priority`, so the two queues cannot be
 # read backwards by someone who has just looked at the other one.
 MIN_PRIORITY, MAX_PRIORITY = 1, 9
 DEFAULT_PRIORITY = 5
-
-# Cadences for the seeded watchers. Deployments are read out of our own table,
-# so the cadence is about how quickly a new row should be triaged rather than
-# about anybody's quota. The pool feed's cadence is not here: `pool_watcher`
-# owns that row and the poller upstream owns how often the feed changes.
-DEPLOY_COOLDOWN_S = 120
-DEPLOY_PRIORITY = 4
 
 # The phase-2 watchers, each over a table the bot ALREADY writes. Their
 # cadences are about how quickly a stored fact should be triaged and not about
@@ -110,17 +99,12 @@ DUE_LIMIT_MAX = 200
 COVERAGE = "coverage"
 CAPABILITY = "capability"
 
-# The exact sentence `seed_defaults` disables a watcher with, kept as a
-# constant because it is also the test for re-enabling one: a watcher turned
-# off by an OPERATOR must stay off when the capability comes back, and only a
-# watcher this module turned off may be turned back on by it.
-_COVERAGE_WHY = "the chain cannot serve the deploy feed"
-
-# The sentence the per-chain pool rows were retired with. Its own constant for
-# the same reason as the one above: a watcher turned off by this module and a
-# watcher turned off by an operator must stay distinguishable forever.
-_SUPERSEDED_WHY = ("the pool feed is swept for all five chains by one "
-                   "watcher, which is where its cursor lives")
+#: The sentence the pool and deployment watchers were retired with. Its own
+#: constant for the same reason as the one above: a watcher turned off by
+#: this module and a watcher turned off by an operator must stay
+#: distinguishable forever.
+_RETIRED_WHY = ("the deployment pipeline was retired, so the table this "
+                "watcher read no longer exists")
 
 _COLS = ("watcher_id", "name", "kind", "scope_type", "scope_id", "chain",
          "source", "venue", "event_types", "status", "config", "priority",
@@ -247,7 +231,12 @@ def ensure(watcher_id: str, *, name: str, kind: str, scope_type: str,
         return _no("a watcher needs an id")
     if not (name or "").strip():
         return _no("a watcher needs a name", watcher_id=wid)
-    if kind not in WATCHER_KINDS:
+    # KNOWN, not LIVE. A retired kind (POOL, DEPLOYMENT) still has rows
+    # on the volume and `seed_defaults` has to be able to read one back
+    # to disable it; refusing the kind outright would strand the row
+    # ACTIVE with nothing feeding it, which is the state the registry
+    # exists to make visible.
+    if kind not in contract.KNOWN_WATCHER_KINDS:
         return _no(f"unknown watcher kind: {kind}", watcher_id=wid)
     if scope_type not in SCOPE_TYPES:
         return _no(f"unknown scope type: {scope_type}", watcher_id=wid)
@@ -434,28 +423,6 @@ def touch(watcher_id: str, *, seen: int = 0, cursor: str | None = None,
 
 # --------------------------------------------------------------- seeding ---
 
-def _apply_coverage(row: dict, served: bool) -> None:
-    """Keep a watcher's status honest about what its source can serve.
-
-    A chain whose feed cannot be read gets a DISABLED row that says so rather
-    than no row at all. A missing row reads as "nobody has got to this chain
-    yet"; a DISABLED one with `coverage: UNAVAILABLE` reads as "this was
-    looked at and it cannot be answered", and those are different sentences.
-    `due()` is ACTIVE-only, so the row is a record and never a control.
-    """
-    wid = row.get("watcher_id")
-    status = row.get("status")
-    if not served:
-        if status != DISABLED:
-            disable(wid, _COVERAGE_WHY)
-    elif status == DISABLED and (
-            (row.get("config") or {}).get("_status_why") == _COVERAGE_WHY):
-        # Only a watcher THIS turned off is turned back on. One an operator
-        # disabled stays disabled, which is why the reason is compared exactly
-        # rather than the status alone.
-        resume(wid, "the chain serves the feed again")
-
-
 @safe(0)
 def seed_defaults() -> int:
     """Create the system watchers the engine starts with. Returns how many
@@ -469,47 +436,23 @@ def seed_defaults() -> int:
     rather than as a watcher quietly polling something that stopped answering.
     """
     created = 0
-    feed_chains = [c.key for c in chains.ALL if c.can(chains.DEPLOY_FEED)]
 
-    # The pool watcher declares its OWN row. It sweeps all five chains from
-    # one cursor over `deployments`, so one row is what it is -- and the five
-    # per-chain rows this used to seed were a watcher registry that did not
-    # describe the running system: nothing ran them, so they sat permanently
-    # due with an empty cursor, took a slot each in every pass's due page, and
-    # made `no_runner` count five watchers that were never missing a runner.
-    # They are retired here rather than deleted, because a row that says why
-    # it stopped is worth more than a row that vanished. Per-chain coverage is
-    # not lost with them: `pool_watcher.coverage()` computes it live from
-    # `audit/chains.py` and the mint scanner's measured numbers, which is a
-    # better answer than a note written at boot.
-    from . import pool_watcher
-    pool_watcher.ensure_watcher()
+    # THE POOL AND DEPLOYMENT WATCHERS ARE RETIRED, NOT DELETED. Both read
+    # `deployments`, which went with the deployment pipeline. They are
+    # disabled here rather than dropped because a row that says why it
+    # stopped is worth more than a row that vanished -- and because an
+    # operator looking for the launch feed should find a sentence, not a
+    # gap. Nothing re-enables them: `_RETIRED_WHY` is this module's own
+    # word, so a watcher an OPERATOR turned off stays distinguishable.
     for ch in chains.ALL:
-        legacy = get(f"{SYS}pool:{ch.key}")
-        if legacy and legacy.get("status") != DISABLED:
-            disable(f"{SYS}pool:{ch.key}", _SUPERSEDED_WHY)
-
-    got = ensure(
-        f"{SYS}deployments",
-        name="New deployments, all chains",
-        kind=contract.DEPLOYMENT_W,
-        scope_type=contract.SCOPE_ALL,
-        source=DEPLOY_SOURCE,
-        event_types=[contract.DEPLOYMENT],
-        priority=DEPLOY_PRIORITY,
-        cooldown_s=DEPLOY_COOLDOWN_S,
-        config={
-            COVERAGE: SUPPORTED if feed_chains else UNAVAILABLE,
-            CAPABILITY: chains.DEPLOY_FEED,
-            # The chains whose deployments actually reach the table this
-            # watcher reads. Named rather than assumed to be all five, so a
-            # chain missing from the list is visible as a gap.
-            "chains": feed_chains,
-            "reads": "deployments",
-        })
-    if (got or {}).get("ok"):
-        created += 1 if got.get("created") else 0
-        _apply_coverage(got, bool(feed_chains))
+        for wid in (f"{SYS}pool:{ch.key}",):
+            row = get(wid)
+            if row and row.get("status") != DISABLED:
+                disable(wid, _RETIRED_WHY)
+    for wid in (f"{SYS}pool", f"{SYS}deployments"):
+        row = get(wid)
+        if row and row.get("status") != DISABLED:
+            disable(wid, _RETIRED_WHY)
 
     # The phase-2 domains. Every one of them reads a table this bot writes
     # itself, so coverage is not a per-chain capability question the way the

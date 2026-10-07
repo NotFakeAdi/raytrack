@@ -7,7 +7,7 @@
 // leaves a workspace does so by editing `nav.ts` and nothing else.
 //
 // Each tab is a real Link to a real route. This is deliberately NOT a
-// `?tab=` control: those exist too (Deployment Intel has five), but they are
+// `?tab=` control: those exist too, but they are
 // one page switching its own content, and collapsing forty separate pages
 // into query parameters would have meant rewriting all forty. A tab here
 // navigates; a `?tab=` filters. Both end up in the URL, both are

@@ -2,8 +2,8 @@
 //
 // Part 6. Chain was a <select> on some pages, a segmented row on none, and
 // absent on others -- so "show me Robinhood" meant learning each page. The
-// chains come from the backend's own registry (the same read ChainOptions
-// makes, shared through the live store), and the choice lives in the URL
+// chains come from the backend's own registry (`/chains`, the same read
+// ChainOptions makes, shared through the live store), and the choice lives in the URL
 // under `chain`, which every list endpoint already filters on server side.
 // Changing it drops the page offset: page 4 of Solana is not a place in BNB.
 
@@ -13,7 +13,7 @@ import { useUrlState } from "../lib/urlstate";
 const FALLBACK = ["solana", "ethereum", "base", "bnb", "robinhood"];
 
 export function useChains(): string[] {
-  const v = useLive<{ chains: { key: string }[] }>("/deployments/vocabulary",
+  const v = useLive<{ chains: { key: string }[] }>("/chains",
                                                    { interval: REFRESH.fixed });
   return v.data?.chains?.length ? v.data.chains.map((c) => c.key) : FALLBACK;
 }

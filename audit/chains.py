@@ -57,35 +57,21 @@ WALLET_AGE = "wallet_age"         # when the wallet was created  -> FRESH
 PORTFOLIO = "portfolio"           # priced holdings              -> WHALE
 HOLDERS = "holders"               # the holder list              -> /scan
 RECORDS = "records"               # a cross-token trading record
-DEPLOY_FEED = "deploy_feed"       # new deployments, chain-wide  -> deployintel
-DEPLOYER = "deployer"             # who launched a given token   -> deployintel
 
 # Everything a fully readable chain can do. Solana, Ethereum and Base have all
 # of it today.
 FULL = frozenset({PRICES, BUYS, TOKEN_META, NATIVE_BALANCE, WALLET_HISTORY,
-                  WALLET_AGE, PORTFOLIO, HOLDERS, RECORDS,
-                  DEPLOY_FEED, DEPLOYER})
+                  WALLET_AGE, PORTFOLIO, HOLDERS, RECORDS})
 
 # What a chain with a working RPC and a price index can do, and no more. No
 # explorer means no wallet history, so no dormancy, no age, no holder list and
 # no priced portfolio -- two of the three signals an alert exists to report.
 #
-# DEPLOY_FEED and DEPLOYER are in here, which is the one place this tier is
-# richer than it looks. Both were measured on 2026-09-10 against BNB and
-# Robinhood, neither of which has an explorer at all:
-#
-#   feed      GeckoTerminal /networks/{net}/new_pools answered on all five
-#             chains, 20 pools a page, 10-164ms.
-#   deployer  the token's oldest log in a bounded block range, then that
-#             transaction's `from`. Three RPC calls, ~600-750ms, and it needs
-#             no index -- which is why it reaches chains Blockscout does not.
-#
-# So a chain can name a deployer while still being unable to say anything
-# about that deployer's wallet. That is not a contradiction and the cards have
-# to survive it: on BNB and Robinhood the deployment is visible and the
-# WEALTH and DORMANCY of whoever made it are not.
-RPC_ONLY = frozenset({PRICES, BUYS, TOKEN_META, NATIVE_BALANCE,
-                      DEPLOY_FEED, DEPLOYER})
+# DEPLOY_FEED and DEPLOYER used to sit in this tier -- the one place it was
+# richer than it looks, because both reached BNB and Robinhood without an
+# explorer. Both went with the deployment pipeline in `.383`; the chains
+# they described are unchanged.
+RPC_ONLY = frozenset({PRICES, BUYS, TOKEN_META, NATIVE_BALANCE})
 
 # Which capability each user-visible signal needs. Read by anything deciding
 # whether it may look, so the mapping lives in one place instead of being

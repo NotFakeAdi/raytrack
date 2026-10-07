@@ -506,10 +506,17 @@ def emergency_drop_checkpoints(force: bool = False) -> dict:
 #
 #     wallet_profiles, wallet_clusters, wallet_relationships, patterns,
 #     pattern_observations, trades, positions, alerts, alert_intel,
-#     deployments, tokens, watch_targets, tracking, token_watches
+#     tokens, watch_targets, tracking, token_watches
 #
 # Those are small, they are read by things that still run, and several of
 # them are the product.
+#
+# `deployments` USED TO BE ON THAT LIST and is not any more. It is not
+# emptied here either: the whole deployment pipeline was retired, so the
+# table has no reader left at all and is DROPPED by `drop_retired_tables`
+# above -- `schema.DROPPED_TABLES` names it. A DROP unlinks a page tree
+# instead of journalling 1.2M rows, which is the only shape of deletion a
+# store this close to full can complete. 844MB of a 2,542MB file.
 
 RETIRED_TABLES = (
     "learning_outcomes",

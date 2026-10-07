@@ -11,7 +11,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 
 interface Hit {
-  kind: "token" | "wallet" | "user" | "alert" | "scan" | "deployment" | "launchpad";
+  kind: "token" | "wallet" | "user" | "alert" | "scan";
   chain: string | null;
   id: string | number;
   label: string;
@@ -26,16 +26,12 @@ const KIND_TITLE: Record<string, string> = {
   user: "Users",
   alert: "Alerts",
   scan: "Scans",
-  deployment: "Deployments",
-  launchpad: "Launchpads",
 };
 
 // Exported: the command palette routes the same hits the same way.
 export function hitHref(h: Hit): string {
   switch (h.kind) {
     case "token":
-    // A deployment is a token; its page is the token page.
-    case "deployment":
       return `/admin/tokens/${h.chain}/${h.id}`;
     case "wallet":
       return `/admin/wallets/${h.chain}/${h.id}?from=search`;
@@ -53,8 +49,6 @@ export function hitHref(h: Hit): string {
     }
     case "user":
       return `/admin/users/${h.id}`;
-    case "launchpad":
-      return `/admin/deployments/launchpads/${h.id}`;
     default:
       return "/admin/";
   }
@@ -129,7 +123,7 @@ export default function SearchBox() {
     <div className="search" ref={box}>
       <input
         value={q}
-        placeholder="Search token, symbol, CA, wallet, deployment, alert…"
+        placeholder="Search token, symbol, CA, wallet, alert…"
         aria-label="Search"
         onChange={(e) => setQ(e.target.value)}
         onFocus={() => hits.length && setOpen(true)}

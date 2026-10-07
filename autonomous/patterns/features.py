@@ -376,16 +376,6 @@ def sequence_predicates(chain: str, wallet: str | None, token: str | None,
         elif int(prior) >= 50:
             p.add("heavily_traded_wallet")
 
-        if token:
-            # Did this wallet deploy something before? A deployer buying into
-            # a launch is a different story from a trader doing it.
-            deployed = engine.scalar(
-                "SELECT COUNT(*) AS n FROM deployments WHERE chain=? AND "
-                "deployer=? AND COALESCE(deployed_at, detected_at)<?",
-                (chain, w, at), default=0) or 0
-            if int(deployed) > 0:
-                p.add("wallet_has_deployed_before")
-
     if token:
         t = norm_address(chain, token)
         first = engine.scalar(

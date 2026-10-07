@@ -11,8 +11,8 @@ API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/"
 # The single source of truth for the command menu -- the list Telegram offers
 # when someone types "/". app.py publishes this on boot, so a redeploy is
 # enough. It drifted from the router twice: /check, /mute and /unmute stayed
-# in the autocomplete after they were removed, and /deployintel,
-# /deployerstatus and /dormantlist all worked without ever appearing in it --
+# in the autocomplete after they were removed, and /dormantlist
+# worked without ever appearing in it --
 # a command nobody can find is a command nobody uses.
 #
 # Short descriptions: Telegram shows one line, and a phone cuts it.
@@ -38,10 +38,6 @@ COMMANDS = [
     ("watchlist",      "tokens on watch here"),
     ("dormantlist",    "dormant wallets that bought a watched token"),
     ("dailyreport",    "the last 24h across the tokens this room tracks"),
-
-    # New launches.
-    ("deployintel",    "launch alerts: on/off, chains, launchpads"),
-    ("deployerstatus", "is the launch feed live; mute launchpads"),
 
     # The tracked wallets.
     ("trackedwallets", "your own tracked wallets: tracking, alerts"),
@@ -99,7 +95,6 @@ SECTIONS = (
     ("Ask it something", ("price", "scan", "walletcheck", "holders")),
     ("Watch a token", ("watch", "unwatch", "watchlist", "dormantlist",
                        "dailyreport")),
-    ("New launches", ("deployintel", "deployerstatus")),
     ("Wallets & intelligence", ("walletalpha", "trackedwallets", "status",
                                 "wallet",
                                 "settings", "set", "add", "remove", "flag",

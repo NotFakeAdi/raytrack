@@ -63,26 +63,6 @@ export const GLOSSARY: Record<string, Term> = {
     caveat: "One previous deployment is a low number however long the gap looks.",
   },
 
-  // ---- deployment intel ----
-  "Token Creation": {
-    what: "We established that a specific transaction created this token.",
-  },
-  "First Mint Observed": {
-    what: "We saw the token mint from the zero address. That is what a launch looks like — and also what an established token does every time it mints.",
-    caveat: "Evidence, not a verdict. Most of these turn out to be existing tokens.",
-  },
-  "Pool Discovery": {
-    what: "A pool appeared for this token. It says the token is now tradeable; it says nothing about when the token was made.",
-  },
-  "Provider Rate Limited": {
-    what: "A data provider refused us for asking too often. Nothing was concluded about the deployment.",
-    caveat: "Not a rejection — the candidate comes back.",
-  },
-  "History Too Deep": {
-    what: "The chain will not serve history that far back any more, so the creation can no longer be reached.",
-    caveat: "Permanent for this deployment. Ethereum serves about thirteen minutes of it.",
-  },
-
   // ---- lifecycle ----
   Watching: {
     what: "Tell me when a wallet trips a signal on this token.",

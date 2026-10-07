@@ -9,9 +9,11 @@ market, and "3 wallets buying" means three we know of.
 without a score are counted as unscored, never as not-smart: unexamined is
 not the same as examined and found wanting.
 
-Early-buyer timing is measured from the token's DEPLOYMENT when RayTrack
-knows it, otherwise from the first trade it recorded -- and the payload names
-which, because "bought in the first 5 minutes" means something different
+Early-buyer timing is measured from the first trade RayTrack recorded, unless
+a caller hands `early_cohorts` a launch time it knows from elsewhere
+(`launch_ts`, optional -- RayTrack stopped recording token launches itself, so
+nothing in the product supplies one today). The payload names which reference
+it used, because "bought in the first 5 minutes" means something different
 against each.
 """
 from __future__ import annotations

@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.386",
+        "headline": "DEX Radar and launch tracking are retired",
+        "fixed": [
+            "<b>Both have been removed from the product entirely.</b> No "
+            "worker starts them, no page serves them, no command reaches "
+            "them, and their tables are dropped. They were chain-wide "
+            "token monitoring, which is the one thing this bot is "
+            "deliberately not: it is wallet-first.",
+            "<b>The launch record alone was 844MB of a 2,542MB store</b> "
+            "— the largest table by a wide margin, on a plan billed "
+            "by usage, holding 1.2M rows nothing read. Dropping it and "
+            "the radar's five tables is the biggest reduction this "
+            "store has had.",
+            "<b>Gone from Telegram:</b> /dexradar, /deployintel and "
+            "/deployerstatus, and the Deployments section of /help. "
+            "<b>Gone from the dashboard:</b> the Radar and Deployments "
+            "pages and everything under them.",
+            "<b>Nothing wallet-first was touched.</b> Tracked wallets, "
+            "the watchlist, discovery, the ledger, alerts and every "
+            "wallet page work exactly as before. The two checks that "
+            "watch your tokens for volume surges and coordinated buying "
+            "only lived in the radar's file by accident — they "
+            "moved rather than went.",
+            "<b>A watch the radar opened still reads as one.</b> Those "
+            "watches are still open and still say where they came from; "
+            "a retired source is not a blank one.",
+        ],
+    },
+    {
         "version": "2026.09.25.385",
         "headline": "Every coin the radar lets in is now checked against your filter",
         "fixed": [

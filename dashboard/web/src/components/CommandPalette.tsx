@@ -27,8 +27,6 @@ const KIND_GROUP: Record<Hit["kind"], string> = {
   token: "Tokens",
   wallet: "Wallets",
   alert: "Alerts",
-  deployment: "Deployments",
-  launchpad: "Launchpads",
   scan: "Scans",
   user: "Users",
 };
@@ -173,7 +171,7 @@ export default function CommandPalette() {
           <input
             ref={input}
             value={q}
-            placeholder={hint ?? "Jump to a page, or paste a token, wallet, symbol, deployment…"}
+            placeholder={hint ?? "Jump to a page, or paste a token, wallet, symbol, alert…"}
             aria-label="Command palette search"
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {

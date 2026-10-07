@@ -324,12 +324,10 @@ def system() -> dict:
 # investigate, it is a chain with no explorer, and an operator who cannot
 # tell those apart will chase the wrong thing every time.
 #
-# Read from the capability table and the creation scanner's own coverage
-# rather than restated, because a second description of what a chain can do
-# is the thing that goes stale.
+# Read from the capability table rather than restated, because a second
+# description of what a chain can do is the thing that goes stale.
 
 FULL = "FULL"
-POOL_ONLY = "POOL ONLY"
 UNSUPPORTED = "UNSUPPORTED"
 
 
@@ -337,15 +335,8 @@ def chains_matrix() -> dict:
     """Per chain, per signal: what we can actually answer."""
     from audit import chains as ch
 
-    try:
-        from services.deploy_mints import COVERAGE as MINT_COVERAGE
-    except Exception:
-        MINT_COVERAGE = {}
-
     rows = []
     for c in ch.ALL:
-        creation = (MINT_COVERAGE.get(c.key) or {})
-        can_create = creation.get("creation") == "full"
         rows.append({
             "chain": c.key,
             "name": c.name,
@@ -359,31 +350,22 @@ def chains_matrix() -> dict:
                 "Whale (portfolio)": FULL if c.can(ch.PORTFOLIO)
                                      else UNSUPPORTED,
                 "Holder lists": FULL if c.can(ch.HOLDERS) else UNSUPPORTED,
-                "Deployment detection": (FULL if can_create else POOL_ONLY
-                                         if c.can(ch.DEPLOY_FEED)
-                                         else UNSUPPORTED),
-                "Deployer resolution": FULL if c.can(ch.DEPLOYER)
-                                       else UNSUPPORTED,
             },
             # The sentence that stops UNSUPPORTED reading as a bug.
-            "why": creation.get("note") or (
-                None if c.can(ch.WALLET_HISTORY) else
-                "no block explorer serves this chain, so nothing about a "
-                "wallet's history can be read here"),
+            "why": (None if c.can(ch.WALLET_HISTORY) else
+                    "no block explorer serves this chain, so nothing about a "
+                    "wallet's history can be read here"),
         })
     return {
         "chains": rows,
         "legend": {
             FULL: "We can answer this on this chain.",
-            POOL_ONLY: "Seen only once a pool exists — the launch itself is "
-                       "not visible here.",
             UNSUPPORTED: "No free source can answer this on this chain. Not a "
                          "fault, and not something waiting to be fixed.",
         },
         "signals": ["Market data", "Buy detection", "Wallet history",
                     "Dormancy", "Fresh wallets", "Whale (portfolio)",
-                    "Holder lists", "Deployment detection",
-                    "Deployer resolution"],
+                    "Holder lists"],
     }
 
 
@@ -468,118 +450,5 @@ def pipelines(state: dict) -> list[dict]:
         add("Wallet history", HEALTHY, exp)
     else:
         add("Wallet history", UNSUPPORTED_P, "no explorer configured")
-
-    # --- deployment intelligence ------------------------------------------
-    di = state.get("deployintel") or {}
-    q = di.get("queue") or {}
-    if not di.get("last_pass_ts"):
-        add("Deployment collection", DEGRADED, "no pass has completed yet")
-    elif di.get("errors"):
-        add("Deployment collection", DEGRADED,
-            f"{len(di['errors'])} feed(s) reporting an error", di["errors"])
-    else:
-        add("Deployment collection", HEALTHY,
-            f"{di.get('detected', 0)} detected last pass")
-
-    res = q.get("resolution") or {}
-    solved = res.get("DEPLOYER_RESOLVED", 0)
-    total = sum(res.values()) or 0
-    if not total:
-        add("Deployer resolution", DEGRADED, "nothing resolved yet")
-    elif solved / total < 0.5:
-        add("Deployer resolution", DEGRADED,
-            f"only {solved}/{total} deployments could be attributed", res)
-    else:
-        add("Deployer resolution", HEALTHY,
-            f"{solved}/{total} deployments attributed")
-    # Which Solana endpoint answered, so a Helius outage or a spent allowance
-    # is visible here rather than only as a slower queue.
-    rpc = state.get("rpc_cooldown") or {}
-    use = rpc.get("solana_rpc_use") or {}
-    if out and out[-1]["name"] == "Deployer resolution" and any(use.values()):
-        out[-1]["why"] += (
-            f" · Solana: Helius {use.get('helius', 0)}, public "
-            f"{use.get('public', 0)}, fell back {use.get('fallback', 0)}, "
-            f"over allowance {use.get('over_budget', 0)} since restart")
-        out[-1]["detail"] = {"resolution": res, "solana_rpc": rpc}
-
-    # --- funding -----------------------------------------------------------
-    fund = di.get("funding") or {}
-    traced = fund.get("traced") or 0
-    blind = fund.get("not_searched") or 0
-    if not di.get("last_pass_ts"):
-        pass                            # the collection row already says so
-    elif not traced:
-        add("Funding", HEALTHY,
-            "no candidate reached the funding trace last pass — it runs only "
-            "on deployments with a named deployer", fund)
-    elif blind * 2 > traced:
-        add("Funding", DEGRADED,
-            f"{blind} of {traced} funding traces could not be completed — "
-            f"that is a provider gap, not a finding that nobody funded them",
-            fund)
-    else:
-        add("Funding", HEALTHY,
-            f"{traced} traced: {fund.get('found', 0)} funder found, "
-            f"{fund.get('no_funder', 0)} none, {blind} could not be read",
-            fund)
-
-    growth = q.get("growing_per_min")
-    if growth is not None and growth > 0:
-        add("Enrichment queue", DEGRADED,
-            f"{q.get('waiting', 0):,} waiting and growing by "
-            f"{growth:.0f}/min — candidates over 24h old are retired "
-            f"unexamined", q.get("drain_note"))
-    elif q.get("waiting") is not None:
-        add("Enrichment queue", HEALTHY,
-            f"{q.get('waiting', 0):,} waiting, keeping up")
-
-    # --- token validation --------------------------------------------------
-    #
-    # §27. UNSUPPORTED is the honest state for four of the five chains and it
-    # is NOT a fault: no EVM chain in this build has a quote path, so
-    # tradeability there can never reach VERIFIED. An operator who cannot tell
-    # that from an outage chases the wrong thing, which is the whole reason
-    # this row exists rather than a silent absence.
-    tvs = di.get("token_validation") or {}
-    trade = di.get("tradeability") or {}
-    validated = di.get("validated")
-    if validated is None:
-        add("Token validation", UNSUPPORTED_P,
-            "no candidate reached the risk gate last pass, so nothing was "
-            "checked")
-    elif not validated:
-        add("Token validation", HEALTHY,
-            "nothing needed checking last pass — validation runs only on "
-            "candidates that would otherwise be sent")
-    else:
-        unsupported = trade.get("UNSUPPORTED", 0)
-        unavailable = trade.get("PROVIDER_UNAVAILABLE", 0)
-        verified = trade.get("BUYABLE_SELLABLE_VERIFIED", 0)
-        blocked = di.get("risk_blocked") or 0
-        if unavailable:
-            add("Token validation", DEGRADED,
-                f"{unavailable} of {validated} could not be quoted — "
-                f"a coverage gap, not a verdict about the token",
-                trade)
-        else:
-            add("Token validation", HEALTHY,
-                f"{validated} checked, {verified} verified both ways, "
-                f"{unsupported} on chains with no quote path, "
-                f"{blocked} blocked by the risk gate", trade)
-
-    # LP is its own row because it is permanently unavailable and that has to
-    # be visible rather than inferred from its absence everywhere else.
-    if tvs.get("lp_lock"):
-        add("LP lock status", UNSUPPORTED_P, str(tvs["lp_lock"]),
-            "reported UNKNOWN, which is not the same as unlocked")
-
-    # --- telegram ----------------------------------------------------------
-    fails = di.get("send_failure") or 0
-    if fails:
-        add("Telegram", DEGRADED, f"{fails} send(s) refused last pass",
-            di.get("send_failure_reasons"))
-    else:
-        add("Telegram", HEALTHY, "no refused sends last pass")
 
     return out

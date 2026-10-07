@@ -100,8 +100,11 @@ def dna(chain: str, wallet: str) -> dict:
         "funding": {"edges": len(fund),
                     "from_exchange": sum(1 for f in fund if f.get("is_exchange")),
                     "first": fund[0] if fund else None},
-        "launchpads": _line(None, 0, "", "launchpad per token is not joined to "
-                            "trades yet"),
+        # Kept as an explicit "insufficient" line rather than dropped: the
+        # page has a slot for it, and a blank slot reads as "this wallet
+        # used no launchpad" when the truth is RayTrack records none.
+        "launchpads": _line(None, 0, "", "RayTrack does not record which "
+                            "launchpad a token came from"),
         "note": "Descriptive fingerprint from recorded trades, beside the entry "
                 "and exit behaviour above. No score; every line carries its "
                 "sample.",

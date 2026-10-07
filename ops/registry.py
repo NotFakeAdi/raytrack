@@ -165,8 +165,8 @@ def observe(name: str) -> dict:
 
     # A subsystem's health block is a FOREIGN SHAPE. Nine of them were
     # written by nine different phases and they do not agree about what
-    # `errors` is: most keep a counter, `services/deploy_worker.py` keeps
-    # a dict of reasons. The registry's row says these are numbers, so it
+    # `errors` is: most keep a counter, and at least one has kept a dict
+    # of reasons. The registry's row says these are numbers, so it
     # is the registry's job to make them numbers -- passing a dict through
     # put an object into a `<td>` and the whole Operations page rendered
     # its error boundary instead.
@@ -196,7 +196,7 @@ def observe(name: str) -> dict:
 # hours, and one ceiling over both would either miss the first or cry wolf
 # about the second.
 STALE_AFTER = {
-    "followup_worker": 900, "deploy_worker": 1800, "backfill_worker": 1800,
+    "followup_worker": 900, "backfill_worker": 1800,
     "autonomous_worker": 1800, "patterns_worker": 7200,
     "learning_worker": 7200, "nansen_worker": 7200,
     "ops_worker": 900,

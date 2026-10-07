@@ -46,7 +46,7 @@ SECTIONS = (
     "positions", "outcomes", "tokens", "trades", "activity", "freshie",
     "dormant", "inflows", "behaviour", "funding", "relationships",
     "alerts", "coverage", "dna", "behaviour_change",
-    "leader_follower",
+    "leader_follower", "quality",
 )
 
 # Bounds. One wallet, opened deliberately, may be expensive; it may not be
@@ -666,24 +666,30 @@ def discovery(chain: str, addr: str, source: str | None = None) -> dict:
 
 # ------------------------------------------------------------- the sections --
 
-@safe({})
-def profile(chain: str, addr: str, book: dict, port: dict) -> dict:
-    row = engine.one("SELECT * FROM wallets WHERE chain=? AND address=?",
-                     (chain, addr)) or {}
-    status = registry.status_of(chain, addr) or {}
-    watcher = registry.get_watcher(chain, addr)
-    tracked = None
+def tracked_of(chain: str, addr: str) -> dict | None:
+    """Whether the webhook streams this wallet, and since when. Shared by the
+    page and the batched Top Wallets coverage so both judge a period from the
+    same start."""
     try:
         import store as _tracked
         t = _tracked.get(addr) if chain == "solana" else None
         # `added_ts` is what store.py writes. Reading `added` -- which
         # three call sites did -- returns None, and here that silently
         # shortens every period this wallet can be judged over.
-        tracked = ({"tier": t.get("tier"),
-                    "added": t.get("added_ts") or t.get("added")}
-                   if t else None)
+        return ({"tier": t.get("tier"),
+                 "added": t.get("added_ts") or t.get("added")}
+                if t else None)
     except Exception:                                        # noqa: BLE001
-        tracked = None
+        return None
+
+
+@safe({})
+def profile(chain: str, addr: str, book: dict, port: dict) -> dict:
+    row = engine.one("SELECT * FROM wallets WHERE chain=? AND address=?",
+                     (chain, addr)) or {}
+    status = registry.status_of(chain, addr) or {}
+    watcher = registry.get_watcher(chain, addr)
+    tracked = tracked_of(chain, addr)
 
     first_tx = row.get("first_tx_ts") or port.get("first_tx_ts")
     now = _now()
@@ -759,6 +765,29 @@ def _observed_from(prof: dict, book: dict) -> int | None:
              (book.get("totals") or {}).get("first_trade_ts"), bf_start]
     known = [int(c) for c in cands if c]
     return min(known) if known else None
+
+
+@safe({})
+def quality(chain: str, addr: str, book: dict, prof: dict, port: dict,
+            hz: dict | None = None) -> dict:
+    """The wallet's verdicts -- evidence, trader quality, concerns,
+    characteristics, behaviour, signal quality, data confidence -- from the
+    ledger book this page ALREADY built. No second ledger read and no
+    arithmetic here: `wallet_ledger.horizons` produces the figures and
+    `wallet_quality.assess` compares them, so this section and the
+    performance panel cannot disagree about one number.
+    """
+    from services import wallet_quality as _wq
+    hz = hz or ledger.horizons(book, observed_from=_observed_from(prof, book),
+                               history_complete=history_complete(prof))
+    ctx = _wq.context_for(chain, addr, prof=prof, port=port)
+    ctx["coverage_mode"] = prof.get("coverage_mode")
+    ctx["history_complete"] = history_complete(prof)
+    got = _wq.assess(book, hz, ctx)
+    got["observed_from"] = _observed_from(prof, book)
+    got["coverage_mode"] = prof.get("coverage_mode")
+    got["history_complete"] = history_complete(prof)
+    return got
 
 
 def financials(book: dict, port: dict, reported: dict | None,
@@ -1752,11 +1781,14 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
             "source": canon.get("source"), "counts": canon.get("counts"),
             "unrealised_usd": canon.get("unrealised_usd"),
             "value_usd": canon.get("valued_total_usd")}
+    # ONE horizon table for the performance panel and the quality verdicts,
+    # so the two cannot describe one wallet from two computations.
+    hz = (ledger.horizons(book, observed_from=_observed_from(prof, book),
+                          history_complete=history_complete(prof))
+          if ("performance" in want or "quality" in want) else {})
     if "performance" in want:
         out["performance"] = {
-            "horizons": ledger.horizons(
-                book, observed_from=_observed_from(prof, book),
-                history_complete=history_complete(prof)),
+            "horizons": hz,
             "observed_from": _observed_from(prof, book),
             "available": list(ledger.HORIZONS),
             "series": ledger.series(book),
@@ -1817,6 +1849,8 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
     if "leader_follower" in want:
         from services import signal_review as _sr
         out["leader_follower"] = _sr.leader_follower(chain, addr)
+    if "quality" in want:
+        out["quality"] = quality(chain, addr, book, prof, port, hz=hz)
     if "funding" in want:
         out["funding"] = funding(chain, addr)
     if "relationships" in want:

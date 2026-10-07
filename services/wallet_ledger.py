@@ -63,8 +63,28 @@ PRICE_USABLE = 24 * 3600
 
 # Ceilings. A wallet page is one wallet opened deliberately, so it may be
 # expensive -- it may not be unbounded.
-MAX_TRADES = 5000
+#
+# MAX_TRADES WAS 5000 AND IT SILENTLY BROKE EVERY RECENT WINDOW of the
+# busiest wallets. `load` reads OLDEST first (average cost replays from the
+# beginning), so the cap dropped the NEWEST trades: a wallet with 7,000
+# trades had a 7D, a 30D and an open-position list computed from trades
+# months old, with nothing on the page saying so. Neither truncation is
+# honest -- dropping the oldest corrupts every cost basis, dropping the
+# newest corrupts every window ending now -- so the ledger now reads
+# EVERYTHING, in keyset pages of LOAD_PAGE. The ceiling below is only a
+# backstop against a machine with millions of swaps; past it the book is
+# marked `truncated` and `horizons` REFUSES every window (each one ends now,
+# so each one is missing the newest trades) rather than answering wrong.
+MAX_TRADES = 50_000
+LOAD_PAGE = 5000
 MAX_TOKENS = 400
+
+# The count-based window: the last N COMPLETED positions, whenever they
+# closed. A wallet that trades twice a month and one that trades twice an
+# hour are compared on the same number of decisions rather than the same
+# number of days. Kept apart from HORIZONS because every reader of HORIZONS
+# does arithmetic on its seconds.
+COUNT_WINDOWS: dict[str, int] = {"last100": 100}
 
 # The states this module reports, in the vocabulary the dashboard already
 # uses (`lib/ui.tsx`). Served rather than restated so a filter cannot drift.
@@ -222,23 +242,55 @@ def derived_mcap(price: float | None, supply: float | None):
 
 # ---------------------------------------------------------------- the ledger --
 
-@safe({"trades": [], "truncated": False})
-def load(chain: str, wallet: str, *, limit: int = MAX_TRADES) -> dict:
-    """Every recorded trade for one wallet, OLDEST first.
+_TRADE_COLS = ("id, tx_hash, token, side, qty, usd, price_usd, quote_symbol, "
+               "ts, venue, source, mcap_usd, liq_usd, market_ts, "
+               "market_basis, slot, usd_basis")
+
+
+@safe({"trades": [], "truncated": False, "truncated_after_ts": None})
+def load(chain: str, wallet: str, *, limit: int | None = None,
+         page: int | None = None) -> dict:
+    """Every recorded trade for one wallet, OLDEST first, read in pages.
 
     Oldest first is not a preference. Average-cost accounting replays from the
     beginning, so a page of the NEWEST trades would compute every position
-    against a cost basis that never existed. When the cap is hit it is the
-    newest trades that are dropped, and `truncated` says so.
+    against a cost basis that never existed.
+
+    It is read WHOLE, in keyset pages on (ts, id), because the old single
+    `LIMIT 5000` dropped the newest trades without anybody reading the flag
+    (see MAX_TRADES). Only past the `limit` backstop is anything left out,
+    and then `truncated` is set together with `truncated_after_ts` -- the
+    last moment the book can speak for -- which `horizons` uses to refuse
+    every window that runs past it.
     """
+    # Read at CALL time, not bound as defaults at import: a ceiling a test or
+    # an operator moves must move for every reader, `ledgers` included.
+    limit = MAX_TRADES if limit is None else int(limit)
+    page = max(1, LOAD_PAGE if page is None else int(page))
     addr = norm_address(chain, wallet)
-    rows = engine.query(
-        "SELECT id, tx_hash, token, side, qty, usd, price_usd, quote_symbol, "
-        "ts, venue, source, mcap_usd, liq_usd, market_ts, market_basis, slot, "
-        "usd_basis FROM trades WHERE chain=? AND wallet=? "
-        "ORDER BY ts ASC, id ASC LIMIT ?", (chain, addr, limit + 1)) or []
+    rows: list = []
+    last_ts, last_id = None, None
+    while len(rows) <= limit:
+        want = min(page, limit + 1 - len(rows))
+        if last_ts is None:
+            got = engine.query(
+                f"SELECT {_TRADE_COLS} FROM trades WHERE chain=? AND wallet=? "
+                f"ORDER BY ts ASC, id ASC LIMIT ?", (chain, addr, want)) or []
+        else:
+            got = engine.query(
+                f"SELECT {_TRADE_COLS} FROM trades WHERE chain=? AND wallet=? "
+                f"AND (ts > ? OR (ts = ? AND id > ?)) "
+                f"ORDER BY ts ASC, id ASC LIMIT ?",
+                (chain, addr, last_ts, last_ts, last_id, want)) or []
+        rows.extend(got)
+        if len(got) < want:
+            break
+        last_ts, last_id = got[-1]["ts"], got[-1]["id"]
     truncated = len(rows) > limit
-    return {"trades": rows[:limit], "truncated": truncated}
+    kept = rows[:limit]
+    return {"trades": kept, "truncated": truncated,
+            "truncated_after_ts": (kept[-1]["ts"] if truncated and kept
+                                   else None)}
 
 
 def _price_of(trade: dict) -> float | None:
@@ -333,14 +385,17 @@ def ledgers(chain: str, wallets: list, *, held: dict | None = None) -> dict:
             rows = by_wallet.get(r["wallet"])
             if rows is None:
                 continue
-            # THE SAME CAP PER WALLET as `load`, and the same meaning: it
-            # is the NEWEST trades that are dropped, so a replay never runs
-            # against a cost basis that never existed.
+            # THE SAME BACKSTOP PER WALLET as `load`, and the same meaning:
+            # past it the NEWEST trades are dropped (a replay never runs
+            # against a cost basis that never existed) and the book is
+            # marked, so `horizons` refuses the windows that run past it.
             if len(rows) >= MAX_TRADES:
                 truncated[r["wallet"]] = True
                 continue
             rows.append(r)
 
+    cut_after = {a: (by_wallet[a][-1]["ts"] if truncated[a] and by_wallet[a]
+                     else None) for a in addrs}
     tokens = list(dict.fromkeys(
         t["token"] for rows in by_wallet.values() for t in rows))
 
@@ -360,6 +415,7 @@ def ledgers(chain: str, wallets: list, *, held: dict | None = None) -> dict:
         syms.update(symbols(chain, part) or {})
 
     pre = {"trades": by_wallet, "truncated": truncated,
+           "truncated_after_ts": cut_after,
            "market": market, "symbols": syms}
     return {a: ledger(chain, a, held=held, prefetch=pre) for a in addrs}
 
@@ -398,7 +454,9 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None,
     if "trades" in pre:
         trades = pre["trades"].get(addr) or []
         got = {"trades": trades, "truncated": bool(
-            pre.get("truncated", {}).get(addr))}
+            pre.get("truncated", {}).get(addr)),
+            "truncated_after_ts": (pre.get("truncated_after_ts") or {}).get(
+                addr)}
     else:
         got = load(chain, addr)
         trades = got["trades"]
@@ -540,6 +598,7 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None,
         "chain": chain, "wallet": addr, "now": now,
         "books": books, "events": events,
         "trades": trades, "truncated": got["truncated"],
+        "truncated_after_ts": got.get("truncated_after_ts"),
         "market": market, "symbols": syms,
         "totals": {
             "value_usd": sum(b["value_usd"] for b in valued) if valued else None,
@@ -573,6 +632,222 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None,
     }
 
 
+# ------------------------------------------------------- completed positions --
+
+def closed_positions(book: dict) -> dict:
+    """Every COMPLETED position -- one round trip, flat to flat -- from the
+    replay already computed. No new accounting: each figure is a sum of the
+    `realised_here` the replay produced, so a position here and the same
+    sells in the horizon table are one arithmetic.
+
+    Why round trips rather than the per-token book: a token bought, sold out,
+    and bought again months later is two decisions, and folding them into one
+    "position" let one lucky re-entry hide a loss (or the reverse). A trade
+    sequence opens a position at the first buy into an empty bag and closes
+    it at the sell that empties it, by the same dust rule `Position.is_open`
+    uses.
+
+    THE NAMES ARE DELIBERATE. This codebase already says "win" for three
+    different things -- a sell that realised a profit (`winning_trades`), a
+    token that reached 2x after an alert (`wallet_evaluator`), and an alert
+    that went up (`wallet_perf`). Everything here is a POSITION: a
+    `winning_position` is a completed round trip whose realised result is
+    positive, and nothing else.
+
+    A position is GRADED only when its result is fully known: it had a priced
+    buy and every sell in it realised a figure. A sell nobody could price
+    still takes its cost out of the bag (`intel/positions.py`) and realises
+    UNKNOWN -- so a position containing one is `partial`, counted, and never
+    graded on the part that happened to be priced. A sell from a bag opened
+    before the visible history (`orphan_exits`) is not a position at all:
+    there is no entry to measure it against.
+    """
+    rows: list = []
+    orphans = 0
+    for token, b in (book.get("books") or {}).items():
+        cyc = None
+        bought_total = 0.0
+        for e in b.get("events") or []:
+            if e["side"] == "buy":
+                bought_total += e["qty"] or 0.0
+                if cyc is None:
+                    cyc = {"token": token, "symbol": b.get("symbol"),
+                           "opened_ts": e.get("ts"), "cost_usd": 0.0,
+                           "buys": 0, "priced_buys": 0, "sells": 0,
+                           "proceeds_usd": 0.0, "realised": [],
+                           "ungraded_sells": 0}
+                cyc["buys"] += 1
+                if e.get("usd") is not None:
+                    cyc["cost_usd"] += e["usd"]
+                    cyc["priced_buys"] += 1
+            elif e["side"] == "sell":
+                if cyc is None:
+                    orphans += 1
+                    continue
+                cyc["sells"] += 1
+                if e.get("usd") is not None:
+                    cyc["proceeds_usd"] += e["usd"]
+                if e.get("realised_here") is None:
+                    cyc["ungraded_sells"] += 1
+                else:
+                    cyc["realised"].append(e["realised_here"])
+                if (e.get("qty_after") or 0.0) <= max(1e-9,
+                                                      bought_total * 1e-9):
+                    rows.append(_finish_position(cyc, e.get("ts")))
+                    cyc = None
+    rows.sort(key=lambda r: (r["closed_ts"] or 0, r["token"]))
+    return {"rows": rows, "orphan_exits": orphans}
+
+
+def _finish_position(c: dict, closed_ts) -> dict:
+    graded = bool(c["sells"] and not c["ungraded_sells"] and c["cost_usd"] > 0
+                  and c["realised"])
+    realised = sum(c["realised"]) if graded else None
+    return {
+        "token": c["token"], "symbol": c["symbol"],
+        "opened_ts": c["opened_ts"], "closed_ts": closed_ts,
+        "hold_seconds": (max(0, closed_ts - c["opened_ts"])
+                         if closed_ts and c["opened_ts"] else None),
+        "buys": c["buys"], "sells": c["sells"],
+        "cost_usd": c["cost_usd"] if c["priced_buys"] else None,
+        "proceeds_usd": c["proceeds_usd"] or None,
+        "cost_coverage": (c["priced_buys"] / c["buys"]) if c["buys"] else None,
+        "graded": graded,
+        "state": ("measured" if graded else
+                  "partial" if c["realised"] else "unknown"),
+        "why": ("" if graded else
+                "no buy in this position carried a cost, so its result is "
+                "unknown — never zero"
+                if not c["priced_buys"] else
+                "a sell in this position could not be priced — its cost still "
+                "left the bag, its result did not arrive — so the position is "
+                "known only in part and is not graded"),
+        "realised_usd": realised,
+        # Over the priced cost that went in. A bag bought partly in trades
+        # nobody could price realises over the priced share only (v36), so
+        # this is the return on the money that is actually accounted for.
+        "return_pct": (100.0 * realised / c["cost_usd"]) if graded else None,
+    }
+
+
+def _mean(values: list) -> float | None:
+    return (sum(values) / len(values)) if values else None
+
+
+def _position_stats(positions: list) -> dict:
+    """Per-POSITION statistics over a set of completed positions.
+
+    Pure, and only over GRADED positions for anything about money: an
+    ungraded position is counted (`ungraded_positions`) so a reader can see
+    how much of the record the figures leave out, and never folded in as a
+    zero. Every ratio that has no denominator is None with no fallback --
+    a profit factor with no losing position is UNDEFINED, not infinite and
+    not zero, and the note beside it says so.
+    """
+    graded = [p for p in positions if p["graded"]]
+    pnl = [p["realised_usd"] for p in graded]
+    rets = [p["return_pct"] for p in graded]
+    wins = [v for v in pnl if v > 0]
+    losses = [v for v in pnl if v < 0]
+    win_rets = [p["return_pct"] for p in graded if p["realised_usd"] > 0]
+    loss_rets = [p["return_pct"] for p in graded if p["realised_usd"] < 0]
+    total = sum(pnl) if pnl else None
+    holds = [p["hold_seconds"] for p in positions
+             if p.get("hold_seconds") is not None]
+
+    # Drawdown on the CUMULATIVE REALISED series, in the order the positions
+    # closed, starting from zero so an opening loss is a drawdown too. As a
+    # share of the capital those positions put in, because the series has no
+    # equity base to be a percentage of -- the ledger records trades, not a
+    # balance history -- and a drawdown in dollars alone ranks every small
+    # wallet as the steadiest.
+    cum = peak = dd = 0.0
+    streak = longest = 0
+    for p in graded:                    # already in close order
+        cum += p["realised_usd"]
+        peak = max(peak, cum)
+        dd = max(dd, peak - cum)
+        if p["realised_usd"] < 0:
+            streak += 1
+            longest = max(longest, streak)
+        else:
+            streak = 0
+    capital = sum(p["cost_usd"] or 0.0 for p in graded)
+
+    by_token: dict = {}
+    for p in graded:
+        by_token[p["token"]] = by_token.get(p["token"], 0.0) + p["realised_usd"]
+    profitable = sum(1 for v in by_token.values() if v > 0)
+    ranked = sorted(pnl, reverse=True)
+    best = ranked[0] if ranked else None
+
+    return {
+        "closed_positions": len(positions),
+        "graded_positions": len(graded),
+        "ungraded_positions": len(positions) - len(graded),
+        "winning_positions": len(wins),
+        "losing_positions": len(losses),
+        "breakeven_positions": len(graded) - len(wins) - len(losses),
+        "position_win_rate": (round(100.0 * len(wins) / len(graded), 1)
+                              if graded else None),
+        "realised_positions_usd": total,
+        "graded_cost_usd": capital or None,
+        # Return on the capital the graded positions put in -- the ROI the
+        # positions themselves earned, never mixed with unrealised value.
+        "graded_roi_pct": (round(100.0 * total / capital, 1)
+                           if graded and capital else None),
+        "profit_factor": (round(sum(wins) / abs(sum(losses)), 2)
+                          if losses else None),
+        "profit_factor_note": (
+            None if losses else
+            "no graded position yet" if not graded else
+            "no losing position — undefined, not infinite"),
+        "expectancy_usd": _mean(pnl),
+        "expectancy_pct": _mean(rets),
+        "avg_win_usd": _mean(wins), "median_win_usd": _median(wins),
+        "avg_loss_usd": _mean(losses), "median_loss_usd": _median(losses),
+        "avg_win_pct": _mean(win_rets), "median_win_pct": _median(win_rets),
+        "avg_loss_pct": _mean(loss_rets), "median_loss_pct": _median(loss_rets),
+        "max_gain_pct": max(win_rets) if win_rets else None,
+        "max_loss_pct": min(loss_rets) if loss_rets else None,
+        "avg_return_pct": _mean(rets), "median_return_pct": _median(rets),
+        "max_drawdown_usd": dd if graded else None,
+        "max_drawdown_pct_of_capital": (round(100.0 * dd / capital, 1)
+                                        if graded and capital else None),
+        "longest_loss_streak": longest if graded else None,
+        "avg_hold_seconds": _mean(holds),
+        "median_hold_seconds": _median(holds),
+        "min_hold_seconds": min(holds) if holds else None,
+        "max_hold_seconds": max(holds) if holds else None,
+        "graded_tokens": len(by_token),
+        "profitable_tokens": profitable if by_token else None,
+        "profitable_tokens_pct": (round(100.0 * profitable / len(by_token), 1)
+                                  if by_token else None),
+        # What is left when the luckiest trade is taken away. Undefined when
+        # nothing would be left: "excluding its only position, it made $0"
+        # is a claim about positions that do not exist.
+        "pnl_excl_best_usd": (total - best) if len(graded) > 1 else None,
+        "pnl_excl_top3_usd": ((total - sum(ranked[:3])) if len(graded) > 3
+                              else None),
+        # The best position's share of the realised total. Only meaningful
+        # while both are profits: a best trade of +$50 against a total of
+        # -$400 is not "12% dependence", it is a losing wallet.
+        "outlier_share_pct": (round(100.0 * best / total, 1)
+                              if (total and total > 0 and best and best > 0)
+                              else None),
+        "best_position": (_pos_ref(max(graded, key=lambda p: p["realised_usd"]))
+                          if graded else None),
+        "worst_position": (_pos_ref(min(graded, key=lambda p: p["realised_usd"]))
+                           if graded else None),
+    }
+
+
+def _pos_ref(p: dict) -> dict:
+    return {"token": p["token"], "symbol": p.get("symbol"),
+            "usd": p["realised_usd"], "return_pct": p["return_pct"],
+            "closed_ts": p["closed_ts"]}
+
+
 # ------------------------------------------------------------- the horizons --
 
 def horizons(book: dict, wanted=None, observed_from: int | None = None,
@@ -600,15 +875,39 @@ def horizons(book: dict, wanted=None, observed_from: int | None = None,
     not an age bound), there is nothing before `observed_from` to miss: a
     four-day-old wallet's 60 days ARE its four days, fully seen. Refusing the
     figure then would call complete evidence insufficient.
+
+    Beside the trade figures, every window carries the PER-POSITION record
+    (`_position_stats`): completed positions that CLOSED inside it. And one
+    window is counted rather than dated -- `last100`, the last hundred
+    completed positions -- refused the same way when fewer exist, because
+    37 positions under a "last 100" label is the 60D-answered-with-30D
+    substitution wearing a count instead of a date.
+
+    A TRUNCATED book (more trades than the MAX_TRADES backstop) is missing
+    its NEWEST trades, and every window here ends now -- so every window is
+    refused, figures and all, with the reason. Answering from the older
+    trades is exactly the silent wrong answer the old 5,000 cap produced.
     """
     now = book.get("now") or _now()
     events = book.get("events") or []
     books = book.get("books") or {}
     first = observed_from or (book.get("totals") or {}).get("first_trade_ts")
+    closed = closed_positions(book)["rows"]
     out: dict = {}
 
-    for name in (wanted or HORIZONS):
-        cut = cutoff(name, now)
+    for name in (wanted or (*HORIZONS, *COUNT_WINDOWS)):
+        count = COUNT_WINDOWS.get(name)
+        if count:
+            # The last N by CLOSE time; the trade figures beside them span
+            # from the oldest of those positions' first buys, so the window
+            # is the same kind of slice as a dated one.
+            in_window = closed[-count:]
+            cut = (min((p["opened_ts"] or 0) for p in in_window)
+                   if in_window else now + 1)
+        else:
+            cut = cutoff(name, now)
+            in_window = [p for p in closed
+                         if cut is None or (p["closed_ts"] or 0) >= cut]
         rows = [e for e in events if cut is None or (e.get("ts") or 0) >= cut]
         sells = [e for e in rows if e["side"] == "sell"]
         buys = [e for e in rows if e["side"] == "buy"]
@@ -638,10 +937,30 @@ def horizons(book: dict, wanted=None, observed_from: int | None = None,
         worst = min(graded, key=lambda e: e["realised_here"], default=None)
 
         days_held = None if not first else max(0.0, (now - first) / DAY)
-        wanted_days = (HORIZONS[name] / DAY) if HORIZONS[name] else None
+        wanted_days = (None if count else
+                       (HORIZONS[name] / DAY) if HORIZONS[name] else None)
         covers = True
-        if not rows:
+        if book.get("truncated"):
+            state, covers = "insufficient", False
+            cut_at = book.get("truncated_after_ts")
+            why = (f"{name.upper()} unavailable — RayTrack holds more than "
+                   f"{MAX_TRADES:,} trades for this wallet and read the oldest "
+                   f"{MAX_TRADES:,}"
+                   + (f" (to {time.strftime('%Y-%m-%d', time.gmtime(cut_at))})"
+                      if cut_at else "")
+                   + ", so every period ending now is missing its newest "
+                     "trades. Nothing is shown rather than a wrong figure.")
+        elif not rows:
             state, why = "not_measured", "no recorded trade in this period"
+        elif count and len(in_window) < count and history_complete:
+            state, why = "measured", (
+                f"the wallet's whole history was read — it has completed "
+                f"{len(in_window)} positions, so this window covers all of them")
+        elif count and len(in_window) < count:
+            state, covers = "insufficient", False
+            why = (f"{name.upper()} unavailable — RayTrack has seen this wallet "
+                   f"complete {len(in_window)} positions, not {count}. The "
+                   f"figures shown cover those {len(in_window)}.")
         elif history_complete and wanted_days and days_held is not None \
                 and days_held < wanted_days:
             state, why = "measured", (
@@ -660,11 +979,13 @@ def horizons(book: dict, wanted=None, observed_from: int | None = None,
         else:
             state, why = "measured", ""
 
-        out[name] = {
+        row = {
             "horizon": name, "since_ts": cut, "state": state, "why": why,
             "covers_full_period": covers,
+            "truncated": bool(book.get("truncated")),
             "days_covered": None if days_held is None else round(days_held, 1),
             "days_requested": wanted_days,
+            "positions_requested": count,
             "realised_usd": realised,
             "realised_state": ("not_measured" if not sells else
                                "measured" if len(realised_rows) == len(sells)
@@ -708,7 +1029,17 @@ def horizons(book: dict, wanted=None, observed_from: int | None = None,
             "turnover": None,
             "turnover_note": ("not measured — turnover needs a capital base, "
                               "and no balance history is recorded"),
+            **_position_stats(in_window),
         }
+        if row["truncated"]:
+            # Refused means refused: every figure is withheld, not just
+            # relabelled, so no reader can sort or sum a wrong number.
+            keep = {"horizon", "since_ts", "state", "why", "covers_full_period",
+                    "truncated", "days_covered", "days_requested",
+                    "positions_requested", "turnover_note",
+                    "profit_factor_note"}
+            row = {k: (v if k in keep else None) for k, v in row.items()}
+        out[name] = row
     return out
 
 

@@ -1801,6 +1801,7 @@ def top_wallets_export(fmt: str = Query("xlsx"), chain: str | None = None,
                        order_dir: str = "desc",
                        measured_only: int = 1,
                        include_partial: int = 0,
+                       evidence_gate: int = 1, include_excluded: int = 0,
                        limit: int = Query(5000, le=5000),
                        authorization: str | None = Header(default=None)):
     """§11. The same reader the page uses, so the file IS the page.
@@ -1820,7 +1821,10 @@ def top_wallets_export(fmt: str = Query("xlsx"), chain: str | None = None,
     out = wallet_export.render("top", fmt, wallet_export.gather_top(
         chain=chain, period=period, limit=limit, min_sample=min_sample,
         order_by=order_by, order_dir=order_dir,
-        measured_only=(not include_partial) and bool(measured_only)))
+        measured_only=(not include_partial) and bool(measured_only),
+        # The page's own filters, so the file is the page (see above).
+        evidence_gate=bool(evidence_gate),
+        include_excluded=bool(include_excluded)))
     if out is None:
         raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
     body, media, filename = out
@@ -1899,6 +1903,7 @@ def intel_export(fmt: str = Query("txt"), chain: str | None = None,
                  since_ts: int | None = None, until_ts: int | None = None,
                  limit: int = Query(5000, le=5000),
                  min_worth: float | None = None, tracked: int = 0,
+                 verdicts: int = 1,
                  authorization: str | None = Header(default=None)):
     """Export the observed wallet database, filtered exactly like the list.
 
@@ -1906,6 +1911,11 @@ def intel_export(fmt: str = Query("txt"), chain: str | None = None,
     end in `wallet_intel.leaderboard`. §25: if the screen says 42 wallets
     match, the file has those 42 -- not the 42 that survived a second filter
     written in Python over one page of results.
+
+    `verdicts` (on by default) adds the ledger's columns -- behaviour,
+    evidence, trader quality, profit factor, expectancy, drawdown, recent
+    form, signal quality, confidence -- through the batched path Top Wallets
+    reads; `verdicts=0` is the old, lighter file.
     """
     _auth(authorization)
     out = wallet_export.render("wallets", fmt, wallet_export.gather_wallets(
@@ -1914,7 +1924,8 @@ def intel_export(fmt: str = Query("txt"), chain: str | None = None,
         min_signal=min_signal, min_discovery=min_discovery, max_bot=max_bot,
         exclude_bots=bool(exclude_bots), quality=quality, order_by=order_by,
         since_ts=since_ts, until_ts=until_ts, limit=limit,
-        min_worth=min_worth, tracked=bool(tracked) or None))
+        min_worth=min_worth, tracked=bool(tracked) or None,
+        verdicts=bool(verdicts)))
     if out is None:
         raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
     body, media, filename = out
@@ -2003,15 +2014,22 @@ def intel_top_wallets(chain: str | None = None, period: str = "30d",
                       order_by: str = "total_pnl_usd", order_dir: str = "desc",
                       limit: int = Query(50, le=200), offset: int = Query(0, ge=0),
                       include_partial: int = 0,
+                      evidence_gate: int = 1, include_excluded: int = 0,
                       authorization: str | None = Header(default=None)):
     """Top Wallets (Part 44): ledger P&L per period, sorted server-side over
-    the whole filtered set. See services/top_wallets.py for the universe."""
+    the whole filtered set. See services/top_wallets.py for the universe.
+
+    `evidence_gate=0` is the raw sort (by default tested wallets lead, so a
+    tiny sample cannot outrank them); `include_excluded=1` lists the
+    exchanges and machinery the ranking leaves out, with their reason."""
     _auth(authorization)
     from services import top_wallets as _tw
     return _tw.top_wallets(chain=chain or None, period=period,
                            min_sample=min_sample, order_by=order_by,
                            order_dir=order_dir, limit=limit, offset=offset,
-                           measured_only=not include_partial)
+                           measured_only=not include_partial,
+                           evidence_gate=bool(evidence_gate),
+                           include_excluded=bool(include_excluded))
 
 
 @router.get("/intel/rankings")

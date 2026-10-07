@@ -170,7 +170,8 @@ EXPORT_WINDOWS = ("30d", "90d", "6m", "1y")
 
 
 @safe({"rows": [], "meta": {}})
-def gather_wallets(*, limit: int = MAX_ROWS, **filters) -> dict:
+def gather_wallets(*, limit: int = MAX_ROWS, verdicts: bool = False,
+                   **filters) -> dict:
     """The global export: every observed wallet matching the filters.
 
     §25, and it is the whole reason this function takes `**filters` and passes
@@ -215,9 +216,18 @@ def gather_wallets(*, limit: int = MAX_ROWS, **filters) -> dict:
             r["positions"] = positions.get(a)
             r["scores"] = scores.get(a) or {}
             r["performance"] = {w: wins[w].get(a) for w in EXPORT_WINDOWS}
+        if verdicts:
+            # The ledger verdicts, through the SAME batched path Top Wallets
+            # reads (`wallet_quality.iter_wallets`): a constant handful of
+            # reads per hundred wallets, never one per row.
+            got = verdicts_bulk(ch, addrs)
+            for r in rows:
+                if r["chain"] == ch:
+                    r["verdicts"] = got.get(norm_address(ch, r["address"]))
 
     return {"rows": rows,
             "meta": {**{k: keep.get(k) for k in wallet_intel.FILTER_KEYS},
+                     "verdicts": bool(verdicts),
                      "wallets": len(rows), "total_matching": total,
                      "complete": total is not None and len(rows) >= total,
                      "capped_at": MAX_ROWS if len(rows) >= MAX_ROWS else None,
@@ -482,7 +492,117 @@ def _flatten(r: dict) -> dict:
         out[f"{w}_win_rate"] = q.get("win_rate")
         out[f"{w}_avg_roi"] = q.get("avg_roi")
         out[f"{w}_peak_roi"] = q.get("peak_roi")
+    out.update(r.get("verdicts") or {})
     return out
+
+
+# ------------------------------------------------ the ledger's verdicts --
+#
+# The columns the owner asked every wallet export to carry: where the wallet
+# came from, what it is, how it trades and how far the record can be
+# trusted. Each one is the ledger's figure or `wallet_quality`'s verdict,
+# copied -- an export that recomputed a profit factor would be a second
+# formula, and the file and the page would drift (`audit/worth.py`'s rule).
+# Lifetime figures are prefixed `life_` so they never collide with the
+# alert-window columns beside them.
+
+VERDICT_COLUMNS = [
+    ("source", "source"), ("universe_status", "universe status"),
+    ("characteristics", "category"), ("behaviour", "behaviour"),
+    ("evidence_state", "evidence"), ("trader_quality", "trader quality"),
+    ("concerns", "concerns"),
+    ("life_trades", "trades"), ("life_tokens", "tokens"),
+    ("life_closed_positions", "closed positions"),
+    ("life_position_win_rate", "position win rate %"),
+    ("life_pnl_usd", "PnL $"), ("life_roi_pct", "ROI % (graded positions)"),
+    ("life_profit_factor", "profit factor"),
+    ("life_expectancy_usd", "expectancy $/position"),
+    ("life_max_drawdown_pct", "max drawdown % of capital"),
+    ("life_max_gain_pct", "max gain %"), ("life_max_loss_pct", "max loss %"),
+    ("life_median_hold_hours", "median hold (h)"),
+    ("form_90d", "recent form (90d)"), ("form_90d_usd", "90d realised $"),
+    ("signal_quality", "signal quality"), ("data_confidence", "confidence"),
+]
+
+
+def _joined(v):
+    """A list as one readable cell; None stays None (an empty cell)."""
+    if isinstance(v, (list, tuple)):
+        return "; ".join(str(x) for x in v) if v else None
+    return v
+
+
+def _hours(seconds):
+    return None if seconds is None else round(float(seconds) / 3600.0, 2)
+
+
+def verdict_fields(got: dict, universe: dict | None = None) -> dict:
+    """One wallet's verdict columns, from a `wallet_quality.iter_wallets`
+    entry. Unknown stays None so the cell is empty, never a zero."""
+    q = got.get("quality") or {}
+    life = (got.get("horizons") or {}).get("all") or {}
+    t = (got.get("book") or {}).get("totals") or {}
+    u = universe or {}
+    return {
+        "source": u.get("source"), "universe_status": u.get("status"),
+        "characteristics": _joined(q.get("characteristics")),
+        "behaviour": q.get("behaviour"),
+        "evidence_state": q.get("evidence_state"),
+        "trader_quality": q.get("trader_quality"),
+        "concerns": _joined(q.get("concerns")),
+        "life_trades": t.get("trades"),
+        "life_tokens": t.get("tokens"),
+        "life_closed_positions": life.get("closed_positions"),
+        "life_position_win_rate": life.get("position_win_rate"),
+        "life_pnl_usd": life.get("total_pnl_usd"),
+        "life_roi_pct": life.get("graded_roi_pct"),
+        "life_profit_factor": life.get("profit_factor"),
+        "life_expectancy_usd": life.get("expectancy_usd"),
+        "life_max_drawdown_pct": life.get("max_drawdown_pct_of_capital"),
+        "life_max_gain_pct": life.get("max_gain_pct"),
+        "life_max_loss_pct": life.get("max_loss_pct"),
+        "life_median_hold_hours": _hours(life.get("median_hold_seconds")),
+        "form_90d": (q.get("form_90d") or {}).get("state"),
+        "form_90d_usd": (q.get("form_90d") or {}).get("realised_usd"),
+        "signal_quality": q.get("signal_quality"),
+        "data_confidence": q.get("data_confidence"),
+    }
+
+
+@safe({})
+def _universe_bulk(chain: str, addrs: list) -> dict:
+    """Where each wallet came from and its universe status, one query per
+    chunk -- `wallet_universe.source` (manual / import / discovery / ...)."""
+    out: dict = {}
+    for chunk, marks in _in_chunks(addrs):
+        for r in engine.query(
+                f"SELECT address, source, status FROM wallet_universe "
+                f"WHERE chain=? AND address IN ({marks})",
+                (chain, *chunk)) or []:
+            out[r["address"]] = {"source": r.get("source"),
+                                 "status": r.get("status")}
+    return out
+
+
+@safe({})
+def verdicts_bulk(chain: str, addrs: list) -> dict:
+    """{address: verdict columns} for many wallets, batched."""
+    from services import wallet_quality as _wq
+    uni = _universe_bulk(chain, addrs)
+    return {a: verdict_fields(got, uni.get(a))
+            for a, got in _wq.iter_wallets(chain, addrs)}
+
+
+@safe({})
+def _wallet_quality(chain: str, wallet: str) -> dict:
+    """One wallet's quality section, built exactly as its page builds it
+    (`wallet_terminal.quality` over `book_for` and `profile`), so the
+    exported verdict is the one on screen."""
+    from services import wallet_terminal as _wt
+    addr = norm_address(chain, wallet)
+    book, port = _wt.book_for(chain, addr)
+    prof = _wt.profile(chain, addr, book, port)
+    return _wt.quality(chain, addr, book, prof, port)
 
 
 def _csv(rows: list, columns: list) -> str:
@@ -509,9 +629,15 @@ def token_csv(bundle: dict) -> str:
     return _csv(bundle.get("rows") or [], TOKEN_COLUMNS)
 
 
+def _wallet_columns(bundle: dict) -> list:
+    return WALLET_COLUMNS + (VERDICT_COLUMNS
+                             if (bundle.get("meta") or {}).get("verdicts")
+                             else [])
+
+
 def wallets_csv(bundle: dict) -> str:
     return _csv([_flatten(r) for r in bundle.get("rows") or []],
-                WALLET_COLUMNS)
+                _wallet_columns(bundle))
 
 
 # ------------------------------------------------------------------ JSON
@@ -533,6 +659,7 @@ def gather_wallet(chain: str, wallet: str) -> dict:
     likely to be checked against.
     """
     d = wallet_intel.dossier(chain, wallet) or {}
+    d["quality"] = _wallet_quality(chain, d.get("address") or wallet)
     return {"rows": [d], "meta": {
         "chain": chain, "wallet": d.get("address") or wallet,
         "status": (d.get("status") or {}).get("status"),
@@ -652,6 +779,29 @@ def wallet_txt(bundle: dict) -> str:
     if not rel:
         L.append("  no non-exchange relationship recorded")
     L.append("")
+
+    q = d.get("quality") or {}
+    if q:
+        life = ((q.get("recency") or {}).get("all") or {})
+        L += ["QUALITY (from RayTrack's ledger)", "-" * 40,
+              f"  evidence:        {q.get('evidence_state')}",
+              f"  trader quality:  {q.get('trader_quality')}",
+              f"  behaviour:       {q.get('behaviour')}",
+              f"  signal quality:  {q.get('signal_quality')}",
+              f"  data confidence: {q.get('data_confidence')}",
+              f"  characteristics: "
+              f"{', '.join(q.get('characteristics') or []) or 'none'}",
+              f"  concerns:        {', '.join(q.get('concerns') or []) or 'none'}",
+              f"  closed positions {_num(life.get('graded_positions'))} graded "
+              f"of {_num(life.get('closed_positions'))}, expectancy "
+              f"{_money(life.get('expectancy_usd'))}/position, profit factor "
+              f"{_num(life.get('profit_factor'))}"]
+        for b in q.get("why_notable") or []:
+            L.append(f"  + {b}")
+        for m in ((q.get("why_not") or {}).get("evidence") or {}).get(
+                "missing") or []:
+            L.append(f"  - needs {m}")
+        L.append("")
 
     L += ["TIMELINE (most recent first)", "-" * 40]
     for e in (d.get("timeline") or [])[:40]:
@@ -1375,7 +1525,7 @@ def gather_behaviour(limit: int = MAX_ROWS) -> dict:
 
 def wallets_xlsx(bundle: dict) -> bytes:
     return _xlsx([_flatten(r) for r in bundle.get("rows") or []],
-                 WALLET_COLUMNS, "Wallets")
+                 _wallet_columns(bundle), "Wallets")
 
 
 def dormant_xlsx(bundle: dict) -> bytes:
@@ -1405,13 +1555,48 @@ def wallet_one_xlsx(bundle: dict) -> bytes:
 # here: if the screen says 42 match, the file has those 42, because both
 # ends call one reader rather than one of them re-filtering in Python.
 
+# The Top Wallets file. It printed `wins`, `median_roi`, `best_roi` and
+# `worst_roi` -- keys no Top Wallets row has ever carried, so four columns
+# were empty in every file -- and labelled the TOTAL (realised + unrealised)
+# "realised PnL $". Every key below is one the page's own rows carry.
 TOP_COLUMNS = [
-    ("chain", "chain"), ("wallet", "wallet"), ("period", "period"),
-    ("trades", "trades"), ("wins", "wins"), ("win_rate", "win rate"),
-    ("total_pnl_usd", "realised PnL $"), ("median_roi", "median ROI"),
-    ("best_roi", "best ROI"), ("worst_roi", "worst ROI"),
-    ("state", "measurement state"),
+    ("chain", "chain"), ("wallet", "address"), ("period", "period"),
+    ("state", "measurement state"), ("source", "source"),
+    ("universe_status", "universe status"),
+    ("characteristics", "category"), ("behaviour", "behaviour"),
+    ("evidence_state", "evidence"), ("trader_quality", "trader quality"),
+    ("concerns", "concerns"),
+    ("trades", "trades"), ("tokens", "tokens"),
+    ("closed_positions", "closed positions"),
+    ("position_win_rate", "position win rate %"),
+    ("win_rate", "sell win rate %"),
+    ("total_pnl_usd", "PnL $ (realised + unrealised)"),
+    ("realised_usd", "realised PnL $"), ("roi_pct", "ROI %"),
+    ("profit_factor", "profit factor"),
+    ("expectancy_usd", "expectancy $/position"),
+    ("expectancy_pct", "expectancy %/position"),
+    ("max_drawdown_usd", "max drawdown $"),
+    ("max_drawdown_pct_of_capital", "max drawdown % of capital"),
+    ("max_gain_pct", "max gain %"), ("max_loss_pct", "max loss %"),
+    ("median_hold_hours", "median hold (h)"),
+    ("outlier_share_pct", "best position % of PnL"),
+    ("form_90d", "recent form (90d)"), ("form_90d_usd", "90d realised $"),
+    ("signal_quality", "signal quality"), ("data_confidence", "confidence"),
+    ("observed_from_ts", "observed from"),
+    ("history_complete", "history complete"),
 ]
+
+
+def _flatten_top(r: dict, universe: dict | None = None) -> dict:
+    out = dict(r)
+    u = universe or {}
+    out["source"] = u.get("source")
+    out["universe_status"] = u.get("status")
+    out["characteristics"] = _joined(r.get("characteristics"))
+    out["concerns"] = _joined(r.get("concerns"))
+    out["median_hold_hours"] = _hours(r.get("median_hold_seconds"))
+    out["observed_from_ts"] = r.get("observed_from")
+    return out
 
 CANDIDATE_COLUMNS = [
     ("chain", "chain"), ("wallet", "wallet"), ("tab", "stage"),
@@ -1429,8 +1614,17 @@ def gather_top(*, chain=None, period="30d", limit: int = MAX_ROWS,
     got = TW.top_wallets(chain=chain, period=period, limit=int(limit),
                          **{k: v for k, v in filters.items()
                             if k in ("min_sample", "order_by", "order_dir",
-                                     "measured_only")}) or {}
+                                     "measured_only", "evidence_gate",
+                                     "include_excluded")}) or {}
     rows = got.get("rows") or got.get("wallets") or []
+    by_chain: dict = {}
+    for r in rows:
+        by_chain.setdefault(r.get("chain"), []).append(r.get("wallet"))
+    uni = {ch: _universe_bulk(ch, addrs) for ch, addrs in by_chain.items()}
+    # Copies, flattened for a flat file: the page's cached rows are shared
+    # with every other reader and must not be rewritten by an export.
+    rows = [_flatten_top(r, (uni.get(r.get("chain")) or {}).get(r.get("wallet")))
+            for r in rows]
     for r in rows:
         r.setdefault("period", period)
     return {"rows": rows, "meta": {"kind": "top", "chain": chain,

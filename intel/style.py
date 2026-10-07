@@ -236,9 +236,117 @@ def classify(stats: dict) -> dict:
 
     styles.sort(key=lambda s: {"high": 0, "medium": 1, "low": 2}[s.confidence])
     return {"styles": [s.as_dict() for s in styles],
+            "behaviour": behaviour(stats),
             "unavailable": unavailable,
             # Said out loud so an empty badge row is never read as "this wallet
             # has no style" when it means "we could not decide".
             "note": ("No style could be decided from what is recorded."
                      if not styles else
                      "Descriptive only - a style is not a verdict on skill.")}
+
+
+# ----------------------------------------------------------- one behaviour --
+#
+# THERE WERE TWO VOCABULARIES for one question. `classify` above returns
+# multi-label styles ("Quick flipper", "Long holder", "Accumulation") and
+# `services/wallet_evaluator._trader_type` wrote a single label into
+# `wallet_metrics.trader_type` from different thresholds (SCALPER under an
+# hour, LONG_HOLD over seven days, MICROCAP_SPECIALIST, ...). The same
+# wallet could be a "Long holder" on its page and MOMENTUM in the metrics
+# table, and neither knew the other existed. `behaviour` is now the ONE
+# decider of the single label; both callers read it, and the bands are the
+# thresholds the codebase already used rather than new numbers:
+#
+#   SCALPER    median hold under an hour     (the evaluator's SCALPER line)
+#   MOMENTUM   an hour to a day              (in and out inside a session)
+#   SWING      a day to two weeks
+#   POSITION   two weeks or more             (`classify`'s "Long holder")
+#   ACCUMULATOR / DISTRIBUTOR  one side outnumbers the other 3:1 over 8+
+#              trades on that side           (`classify`'s accumulation rule)
+#   SNIPER     only on repeated, stored evidence -- a sniper label on
+#              several distinct tokens. Launch timing is not in the ledger,
+#              so it is never inferred from hold times alone.
+#   MIXED      enough evidence, and no band holds most of it
+#   UNKNOWN    not enough evidence. Never a class from one trade.
+
+BEHAVIOURS = ("SCALPER", "SWING", "MOMENTUM", "POSITION", "ACCUMULATOR",
+              "DISTRIBUTOR", "SNIPER", "MIXED", "UNKNOWN")
+
+BEHAVIOUR_MINIMUMS = {
+    "hold": MINIMUMS["quick_flipper"],      # completed positions
+    "flow": MINIMUMS["accumulation"],       # trades on the heavy side
+    "sniper": 3,                            # distinct tokens labelled sniper
+}
+
+# (label, upper bound in seconds). The last band is open-ended.
+_HOLD_BANDS = (("SCALPER", HOUR), ("MOMENTUM", DAY), ("SWING", 14 * DAY),
+               ("POSITION", None))
+# A band has to hold at least this share of the completed positions to name
+# the wallet. Below it the wallet does several things, and naming one of
+# them would be picking a favourite.
+DOMINANT_SHARE = 0.5
+
+
+def _band(seconds: float) -> str:
+    for label, upper in _HOLD_BANDS:
+        if upper is None or seconds < upper:
+            return label
+    return "POSITION"
+
+
+def behaviour(stats: dict) -> dict:
+    """The ONE behaviour label, with its evidence and what was missing.
+
+    Descriptive, never a verdict on skill -- a SCALPER is not worse than a
+    POSITION trader. Every rule checks its minimum before any arithmetic,
+    and a label that cannot be decided is UNKNOWN with the reason, never a
+    guess from whatever evidence happens to exist.
+
+    `stats`: buys, sells, closed_positions, median_hold_seconds, optionally
+    `holds` (every completed position's hold, for the dominance check),
+    `hold_basis` (what the hold figure is a median OF), and
+    `sniper_tokens` (distinct tokens a stored classification called a snipe).
+    """
+    buys = stats.get("buys") or 0
+    sells = stats.get("sells") or 0
+    closed = stats.get("closed_positions") or 0
+    hold = stats.get("median_hold_seconds")
+    holds = [h for h in (stats.get("holds") or []) if h is not None]
+    basis = stats.get("hold_basis") or "median hold of completed positions"
+    sniper = stats.get("sniper_tokens") or 0
+    unavailable: list = []
+
+    def out(label, evidence):
+        return {"label": label, "evidence": evidence,
+                "unavailable": unavailable, "vocabulary": list(BEHAVIOURS),
+                "note": "Descriptive only - a behaviour is not a verdict on "
+                        "skill."}
+
+    if sniper >= BEHAVIOUR_MINIMUMS["sniper"]:
+        return out("SNIPER", [f"a stored classification called {sniper} "
+                              f"distinct entries a snipe"])
+
+    if buys >= BEHAVIOUR_MINIMUMS["flow"] and (sells == 0 or buys / sells >= 3):
+        return out("ACCUMULATOR", [f"{buys} buys against {sells} sells",
+                                   "buys outnumber sells at least three to one"])
+    if sells >= BEHAVIOUR_MINIMUMS["flow"] and (buys == 0 or sells / buys >= 3):
+        return out("DISTRIBUTOR", [f"{sells} sells against {buys} buys",
+                                   "sells outnumber buys at least three to one"])
+
+    if hold is None or closed < BEHAVIOUR_MINIMUMS["hold"]:
+        unavailable.append(
+            f"holding behaviour (needs {BEHAVIOUR_MINIMUMS['hold']} completed "
+            f"positions; have {closed})")
+        return out("UNKNOWN", [])
+
+    label = _band(float(hold))
+    evidence = [f"{basis}: {_human(hold)} across {closed} completed positions"]
+    if len(holds) >= BEHAVIOUR_MINIMUMS["hold"]:
+        share = sum(1 for h in holds if _band(float(h)) == label) / len(holds)
+        if share < DOMINANT_SHARE:
+            return out("MIXED", evidence + [
+                f"only {share * 100:.0f}% of completed positions fall in the "
+                f"{label.lower()} band, so no single behaviour describes it"])
+        evidence.append(f"{share * 100:.0f}% of completed positions are in "
+                        f"that band")
+    return out(label, evidence)

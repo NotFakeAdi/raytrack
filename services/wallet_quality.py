@@ -1,0 +1,973 @@
+"""What a wallet's record is worth, in separate verdicts that each say why.
+
+The ledger (`services/wallet_ledger.py`) turns trades into money and the
+per-position record (`horizons`, `closed_positions`). This module reads that
+record and decides nothing about money itself: it compares the ledger's own
+figures against the documented constants below and returns VERDICTS, each
+with the evidence it rests on and what is missing for the next one.
+
+WHY SEVERAL VERDICTS AND NO SCORE. The reports this exists for:
+
+  * a wallet with two trades and +800% sat above a wallet with forty-odd
+    completed positions, positive expectancy and a dozen profitable tokens,
+    because every list sorted on P&L or win rate alone;
+  * a whale badge and a quality judgement were read as one claim ("big, so
+    good"), and a dormant wallet was read as a bad one.
+
+So wealth, trading quality, signal quality, activity and data confidence are
+SEPARATE FIELDS, and nothing here folds them into one number: a 60 meaning
+"rich, untested" and a 60 meaning "tested, small" are different wallets, and
+one number cannot say which (`intel.md`, "a single axis is not a score").
+
+THE RULES IT KEEPS:
+
+  * Evidence gates come FIRST. `evidence_state` is a ladder of minimums --
+    completed positions, distinct tokens, days of history, data confidence --
+    and the upper rungs also require positive expectancy and low outlier
+    dependence, so a tiny lucky sample cannot climb past a large good one.
+  * Unknown is not zero. A figure the ledger could not produce (None) fails
+    a gate that needs it; it is never read as 0 and never as a pass.
+  * Characteristics never imply quality. WHALE, RICH, DORMANT and FRESHIE
+    describe the wallet; `trader_quality` never reads them.
+  * DORMANT WALLETS ARE NEVER DELETED OR RETIRED by anything here (section
+    21). This module classifies; it writes nothing at all.
+  * No provider call, ever. `assess` is pure over its inputs; the loaders
+    (`context_for`, `contexts_for`) read the store and nothing else.
+"""
+from __future__ import annotations
+
+import time
+
+from data import engine
+from data.models import norm_address
+from data.repo import measured_sql, safe
+from services import wallet_ledger as wl
+
+DAY = 86400
+
+# ------------------------------------------------------------ vocabulary --
+
+EVIDENCE_STATES = ("NEW", "INSUFFICIENT", "EARLY_EVIDENCE", "MEASURED",
+                   "CONSISTENT", "PROVEN", "NOTABLE")
+TRADER_QUALITY = ("UNPROVEN", "PROMISING", "CONSISTENT", "PROVEN",
+                  "EXCEPTIONAL")
+CONCERNS = ("POOR", "INCONSISTENT", "DETERIORATING", "ONE_HIT",
+            "OUTLIER_DEPENDENT", "LOW_CONFIDENCE", "HIGH_DRAWDOWN")
+CHARACTERISTICS = ("DORMANT", "FRESHIE", "WHALE", "RICH")
+SIGNAL_QUALITY = ("UNPROVEN", "WEAK", "USEFUL", "STRONG", "HIGH_VALUE")
+DATA_CONFIDENCE = ("INSUFFICIENT", "PARTIAL", "MEASURED", "VERIFIED")
+
+EVIDENCE_RANK = {s: i for i, s in enumerate(EVIDENCE_STATES)}
+QUALITY_RANK = {s: i for i, s in enumerate(TRADER_QUALITY)}
+SIGNAL_RANK = {s: i for i, s in enumerate(SIGNAL_QUALITY)}
+CONFIDENCE_RANK = {s: i for i, s in enumerate(DATA_CONFIDENCE)}
+
+#: The rung a wallet must reach before a ranking may put it above wallets
+#: that have not. Below it the sample is too small to outrank anybody.
+RANKING_GATE = "MEASURED"
+
+# ------------------------------------------------------------- constants --
+#
+# Every threshold, in one place, so raising one is a visible product
+# decision rather than an edit buried in a rule. "positions" means GRADED
+# completed positions (a round trip whose result is fully known); "tokens"
+# means distinct tokens with a graded position; "days" is how long RayTrack
+# has been able to see the wallet (the lifetime window's `days_covered`).
+
+EVIDENCE_GATES: dict[str, dict] = {
+    "EARLY_EVIDENCE": {"positions": 5, "tokens": 3},
+    "MEASURED": {"positions": 15, "tokens": 5, "days": 30,
+                 "confidence": "PARTIAL"},
+    "CONSISTENT": {"positions": 25, "tokens": 8, "days": 60,
+                   "confidence": "PARTIAL", "expectancy_positive": True,
+                   "profit_factor": 1.3, "outlier_max": 50.0},
+    "PROVEN": {"positions": 40, "tokens": 12, "days": 90,
+               "confidence": "MEASURED", "expectancy_positive": True,
+               "profit_factor": 1.5, "outlier_max": 40.0},
+    "NOTABLE": {"positions": 60, "tokens": 20, "days": 120,
+                "confidence": "MEASURED", "expectancy_positive": True,
+                "profit_factor": 2.0, "outlier_max": 25.0,
+                "profitable_tokens_pct": 55.0},
+}
+
+QUALITY_GATES: dict[str, dict] = {
+    "PROMISING": {"evidence": "EARLY_EVIDENCE", "expectancy_positive": True,
+                  "profit_factor": 1.2, "form_not_negative": True},
+    "CONSISTENT": {"evidence": "MEASURED", "expectancy_positive": True,
+                   "profit_factor": 1.5, "profitable_tokens_pct": 50.0,
+                   "outlier_max": 50.0, "form_positive": True},
+    "PROVEN": {"evidence": "PROVEN", "expectancy_positive": True,
+               "profit_factor": 1.8, "profitable_tokens_pct": 55.0,
+               "outlier_max": 40.0, "drawdown_max": 60.0,
+               "form_positive": True},
+    "EXCEPTIONAL": {"evidence": "NOTABLE", "expectancy_positive": True,
+                    "profit_factor": 2.5, "profitable_tokens_pct": 60.0,
+                    "outlier_max": 25.0, "drawdown_max": 40.0,
+                    "form_positive": True},
+}
+
+#: 90-day form needs this many graded positions closed in the 90 days to be
+#: a form at all. Fewer is QUIET -- no recent evidence -- never "bad".
+FORM_MIN_POSITIONS = 3
+
+#: A concern needs a sample before it is a finding. One losing trade is not
+#: a POOR wallet; it is a wallet with one losing trade.
+CONCERN_MIN_POSITIONS = 5
+#: Best position's share of the realised total at or above which the
+#: record leans on one trade.
+OUTLIER_DEPENDENT_PCT = 50.0
+#: Drawdown on the cumulative realised series, as a share of the capital
+#: the graded positions put in.
+HIGH_DRAWDOWN_PCT = 50.0
+#: A run of consecutive losing positions this long is inconsistency even
+#: inside an overall profit.
+INCONSISTENT_LOSS_STREAK = 8
+
+#: Measured alert outcomes, one per watch event, before signal quality says
+#: anything. Each rung's floor on events, positive-outcome rate (share of
+#: events whose final measured move was up) and median move.
+SIGNAL_MIN_EVENTS = 5
+SIGNAL_GATES: dict[str, dict] = {
+    "USEFUL": {"events": SIGNAL_MIN_EVENTS, "positive_rate": 40.0,
+               "median_pct": 0.0},
+    "STRONG": {"events": 10, "positive_rate": 55.0, "median_pct": 10.0},
+    "HIGH_VALUE": {"events": 20, "positive_rate": 60.0, "median_pct": 25.0},
+}
+
+#: Data confidence: the share of trades carrying a price, and the share of
+#: completed positions whose result is fully known.
+CONFIDENCE_MEASURED_SHARE = 0.7
+CONFIDENCE_VERIFIED_SHARE = 0.9
+
+# Labels the scanners attach that mean "this address is not a trader".
+# The infrastructure set is wallet_discovery's, imported rather than
+# re-listed; the automation words are the ones its exclusion codes name.
+_AUTOMATION_LABELS = {"bot", "mev", "arbitrage", "arb", "machine"}
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def _fmt_usd(v: float | None) -> str:
+    if v is None:
+        return "unknown"
+    sign = "+" if v > 0 else "-" if v < 0 else ""
+    a = abs(v)
+    if a >= 1_000_000:
+        return f"{sign}${a / 1_000_000:.1f}M"
+    if a >= 1_000:
+        return f"{sign}${a / 1_000:.1f}K"
+    return f"{sign}${a:,.0f}"
+
+
+# ------------------------------------------------------- data confidence --
+
+def data_confidence(book: dict, life: dict, coverage: dict) -> dict:
+    """How far the ledger's own record can be trusted, from how it was read.
+
+    `coverage`: coverage_mode (tracked / backfilled / alerted_buys_only),
+    history_complete, truncated. A tracked wallet sees every sell but not
+    what came before tracking; a backfill that reached the wallet's first
+    transaction sees all of it; an alerted-buys-only wallet's sells are
+    invisible, so its completed positions are whatever few happened to be
+    seen and its record is PARTIAL at best.
+    """
+    t = book.get("totals") or {}
+    trades = t.get("trades") or 0
+    priced = t.get("priced_trades") or 0
+    closed = life.get("closed_positions") or 0
+    graded = life.get("graded_positions") or 0
+    mode = coverage.get("coverage_mode")
+    why: list = []
+    if book.get("truncated") or coverage.get("truncated"):
+        return {"state": "INSUFFICIENT", "why": [
+            f"more than {wl.MAX_TRADES:,} trades are recorded and only the "
+            f"oldest were read, so no period ending now can be measured"]}
+    if not trades:
+        return {"state": "INSUFFICIENT",
+                "why": ["no recorded trade for this wallet"]}
+    if not closed:
+        return {"state": "INSUFFICIENT",
+                "why": [f"{trades} recorded trades and no completed position "
+                        f"yet, so there is no result to measure"]}
+    priced_share = priced / trades
+    graded_share = graded / closed
+    why.append(f"{priced} of {trades} trades carry a price "
+               f"({priced_share * 100:.0f}%)")
+    why.append(f"{graded} of {closed} completed positions have a fully known "
+               f"result ({graded_share * 100:.0f}%)")
+    if mode == "alerted_buys_only":
+        why.append("RayTrack sees only this wallet's alerted buys, never its "
+                   "sells, so its record is what happened to be seen")
+        return {"state": "PARTIAL", "why": why}
+    if (priced_share < CONFIDENCE_MEASURED_SHARE
+            or graded_share < CONFIDENCE_MEASURED_SHARE):
+        why.append(f"under {CONFIDENCE_MEASURED_SHARE * 100:.0f}% on one of "
+                   f"those, so the record is partial")
+        return {"state": "PARTIAL", "why": why}
+    if (coverage.get("history_complete")
+            and priced_share >= CONFIDENCE_VERIFIED_SHARE
+            and graded_share >= CONFIDENCE_VERIFIED_SHARE):
+        why.append("the history backfill read this wallet's whole history")
+        return {"state": "VERIFIED", "why": why}
+    why.append("every sell in the covered period is visible"
+               if mode in ("tracked", "backfilled") else
+               "coverage mode not recorded")
+    if not coverage.get("history_complete"):
+        why.append("history before RayTrack's view of it is not read, so it "
+                   "is MEASURED, not VERIFIED")
+    return {"state": "MEASURED", "why": why}
+
+
+# --------------------------------------------------------------- gates --
+
+def _pf_ok(life: dict, need: float) -> bool:
+    """Profit factor at or above `need` -- or undefined because there is no
+    losing position at all among graded ones, which is the strongest case
+    rather than a missing one. None with nothing graded fails."""
+    pf = life.get("profit_factor")
+    if pf is not None:
+        return pf >= need
+    return bool(life.get("graded_positions")) and not life.get(
+        "losing_positions")
+
+
+def _check(req: dict, life: dict, conf: str, form: str,
+           evidence: str | None = None) -> list:
+    """The unmet requirements of one rung, as sentences. Empty means met."""
+    miss: list = []
+    g = life.get("graded_positions") or 0
+    tok = life.get("graded_tokens") or 0
+    days = life.get("days_covered")
+    if "evidence" in req and EVIDENCE_RANK.get(evidence or "NEW", 0) < \
+            EVIDENCE_RANK[req["evidence"]]:
+        miss.append(f"evidence {req['evidence']} (have {evidence})")
+    if "positions" in req and g < req["positions"]:
+        miss.append(f"{req['positions']} graded completed positions (have {g})")
+    if "tokens" in req and tok < req["tokens"]:
+        miss.append(f"{req['tokens']} distinct tokens with a graded position "
+                    f"(have {tok})")
+    if "days" in req and (days is None or days < req["days"]):
+        miss.append(f"{req['days']} days of visible history (have "
+                    f"{'unknown' if days is None else f'{days:.0f}'})")
+    if "confidence" in req and CONFIDENCE_RANK[conf] < \
+            CONFIDENCE_RANK[req["confidence"]]:
+        miss.append(f"data confidence {req['confidence']} (have {conf})")
+    if req.get("expectancy_positive"):
+        e = life.get("expectancy_usd")
+        if e is None or e <= 0:
+            miss.append(f"positive expectancy (have {_fmt_usd(e)}/position)")
+    if "profit_factor" in req and not _pf_ok(life, req["profit_factor"]):
+        pf = life.get("profit_factor")
+        miss.append(f"profit factor {req['profit_factor']} (have "
+                    f"{'undefined' if pf is None else pf})")
+    if "outlier_max" in req:
+        o = life.get("outlier_share_pct")
+        if o is None or o >= req["outlier_max"]:
+            miss.append(f"best position under {req['outlier_max']:.0f}% of "
+                        f"realised PnL (have "
+                        f"{'not measurable' if o is None else f'{o:.0f}%'})")
+    if "profitable_tokens_pct" in req:
+        p = life.get("profitable_tokens_pct")
+        if p is None or p < req["profitable_tokens_pct"]:
+            miss.append(f"profitable on {req['profitable_tokens_pct']:.0f}% of "
+                        f"tokens (have {'unknown' if p is None else f'{p:.0f}%'})")
+    if "drawdown_max" in req:
+        d = life.get("max_drawdown_pct_of_capital")
+        if d is None or d > req["drawdown_max"]:
+            miss.append(f"drawdown at most {req['drawdown_max']:.0f}% of "
+                        f"capital (have {'unknown' if d is None else f'{d:.0f}%'})")
+    if req.get("form_positive") and form != "POSITIVE":
+        miss.append(f"positive 90-day form (have {form})")
+    if req.get("form_not_negative") and form == "NEGATIVE":
+        miss.append("90-day form not negative (it is NEGATIVE)")
+    return miss
+
+
+def evidence_state(life: dict, conf: str, *, refused: str | None = None
+                   ) -> dict:
+    """How much the record can bear, as a ladder of minimums.
+
+    NEW is "nothing completed to judge"; INSUFFICIENT is "something, but under
+    the first rung". Every rung above lists what it needs, and `why_not` is
+    the next rung's unmet list -- so the page can say exactly what a wallet
+    is missing rather than that it is "low".
+    """
+    if refused:
+        return {"state": "INSUFFICIENT", "why": [refused],
+                "why_not": [refused], "next": "EARLY_EVIDENCE"}
+    if not life.get("closed_positions"):
+        return {"state": "NEW",
+                "why": ["no completed position recorded yet"],
+                "why_not": _check(EVIDENCE_GATES["EARLY_EVIDENCE"], life, conf,
+                                  "QUIET"),
+                "next": "EARLY_EVIDENCE"}
+    state = "INSUFFICIENT"
+    why = [f"{life.get('graded_positions') or 0} graded of "
+           f"{life.get('closed_positions')} completed positions"]
+    nxt, why_not = None, []
+    for rung in ("EARLY_EVIDENCE", "MEASURED", "CONSISTENT", "PROVEN",
+                 "NOTABLE"):
+        miss = _check(EVIDENCE_GATES[rung], life, conf, "QUIET")
+        if miss:
+            nxt, why_not = rung, miss
+            break
+        state = rung
+    return {"state": state, "why": why, "why_not": why_not, "next": nxt}
+
+
+def form_90d(hz: dict) -> dict:
+    """The 90-day form: POSITIVE / NEGATIVE / FLAT / QUIET / UNKNOWN.
+
+    Primary for trader quality, because a wallet is followed for what it is
+    doing now. A 90D the ledger refuses (seen for fewer days, truncated) is
+    UNKNOWN -- never read from a shorter window.
+    """
+    h = hz.get("90d") or {}
+    if h.get("state") != "measured":
+        return {"state": "UNKNOWN",
+                "why": h.get("why") or "no 90-day figure"}
+    g = h.get("graded_positions") or 0
+    if g < FORM_MIN_POSITIONS:
+        return {"state": "QUIET",
+                "why": f"{g} graded positions closed in 90 days — fewer than "
+                       f"{FORM_MIN_POSITIONS}, so there is no recent form"}
+    r = h.get("realised_positions_usd")
+    e = h.get("expectancy_usd")
+    if r is not None and r > 0 and e is not None and e > 0:
+        st = "POSITIVE"
+    elif r is not None and r < 0:
+        st = "NEGATIVE"
+    else:
+        st = "FLAT"
+    return {"state": st,
+            "why": f"{g} positions closed in 90 days, realised "
+                   f"{_fmt_usd(r)}, expectancy {_fmt_usd(e)}/position",
+            "realised_usd": r, "expectancy_usd": e, "graded_positions": g}
+
+
+def concerns(life: dict, hz: dict, conf: str, form: str) -> list:
+    """Multi-label: every concern the record supports, each with its number.
+
+    A concern needs CONCERN_MIN_POSITIONS graded positions except ONE_HIT,
+    which is precisely the small-sample case: one profitable position IS a
+    one-hit record, and saying so is the point.
+    """
+    out: list = []
+    g = life.get("graded_positions") or 0
+    total = life.get("realised_positions_usd")
+    e = life.get("expectancy_usd")
+
+    def add(code, why):
+        out.append({"code": code, "why": why})
+
+    if g >= CONCERN_MIN_POSITIONS and e is not None and e <= 0:
+        add("POOR", f"expectancy {_fmt_usd(e)}/position over {g} graded "
+                    f"positions"
+                    + (f" despite a {life['position_win_rate']:.0f}% position "
+                       f"win rate" if (life.get("position_win_rate") or 0) >= 50
+                       else ""))
+    if total is not None and total > 0:
+        if g == 1:
+            add("ONE_HIT", "the whole realised profit is one completed position")
+        elif life.get("pnl_excl_best_usd") is not None \
+                and life["pnl_excl_best_usd"] <= 0:
+            add("ONE_HIT", f"without its best position the record is "
+                           f"{_fmt_usd(life['pnl_excl_best_usd'])}")
+    o = life.get("outlier_share_pct")
+    if g >= 2 and o is not None and o >= OUTLIER_DEPENDENT_PCT:
+        add("OUTLIER_DEPENDENT", f"best position is {o:.0f}% of realised PnL")
+    elif g > 3 and life.get("pnl_excl_top3_usd") is not None \
+            and total is not None and total > 0 \
+            and life["pnl_excl_top3_usd"] <= 0:
+        add("OUTLIER_DEPENDENT",
+            f"without its three best positions the record is "
+            f"{_fmt_usd(life['pnl_excl_top3_usd'])}")
+    if e is not None and e > 0 and total is not None and total > 0 \
+            and form == "NEGATIVE":
+        h = hz.get("90d") or {}
+        add("DETERIORATING", f"lifetime expectancy {_fmt_usd(e)}/position, "
+                             f"but the last 90 days realised "
+                             f"{_fmt_usd(h.get('realised_positions_usd'))}")
+    else:
+        signs = []
+        for w in ("30d", "90d", "180d", "1y"):
+            h = hz.get(w) or {}
+            r = h.get("realised_positions_usd")
+            if h.get("state") == "measured" and r is not None and \
+                    (h.get("graded_positions") or 0) >= FORM_MIN_POSITIONS:
+                signs.append((w, r))
+        pos = [w for w, r in signs if r > 0]
+        neg = [w for w, r in signs if r < 0]
+        streak = life.get("longest_loss_streak") or 0
+        if pos and neg:
+            add("INCONSISTENT", f"profitable over {', '.join(pos)} and losing "
+                                f"over {', '.join(neg)}")
+        elif g >= CONCERN_MIN_POSITIONS and streak >= INCONSISTENT_LOSS_STREAK:
+            add("INCONSISTENT", f"{streak} losing positions in a row")
+    if conf in ("INSUFFICIENT", "PARTIAL"):
+        add("LOW_CONFIDENCE", f"data confidence is {conf}")
+    d = life.get("max_drawdown_pct_of_capital")
+    if g >= CONCERN_MIN_POSITIONS and d is not None and d >= HIGH_DRAWDOWN_PCT:
+        add("HIGH_DRAWDOWN", f"realised drawdown reached {d:.0f}% of the "
+                             f"capital its graded positions put in "
+                             f"({_fmt_usd(-(life.get('max_drawdown_usd') or 0))})")
+    return out
+
+
+def trader_quality(life: dict, evidence: str, conf: str, form: str,
+                   flags: list) -> dict:
+    """UNPROVEN / PROMISING / CONSISTENT / PROVEN / EXCEPTIONAL.
+
+    90-day form is primary (CONSISTENT and above need it POSITIVE), lifetime
+    is context (expectancy, profit factor, profitable-token share, outlier
+    dependence, drawdown). One-hit and outlier-dependent records are capped
+    at PROMISING EXPLICITLY, with the reason: a single trade carrying the
+    whole result is exactly the record that looks best on a P&L sort.
+    """
+    if conf == "INSUFFICIENT":
+        return {"state": "UNPROVEN", "why": ["data confidence is INSUFFICIENT"],
+                "why_not": ["a measurable record"], "next": "PROMISING"}
+    state, nxt, why_not = "UNPROVEN", None, []
+    for rung in ("PROMISING", "CONSISTENT", "PROVEN", "EXCEPTIONAL"):
+        miss = _check(QUALITY_GATES[rung], life, conf, form, evidence)
+        if miss:
+            nxt, why_not = rung, miss
+            break
+        state = rung
+    why: list = [f"90-day form {form}", f"evidence {evidence}"]
+    capped = [c["code"] for c in flags
+              if c["code"] in ("ONE_HIT", "OUTLIER_DEPENDENT")]
+    if capped and QUALITY_RANK[state] > QUALITY_RANK["PROMISING"]:
+        state = "PROMISING"
+        nxt = "CONSISTENT"
+        why_not = [f"no {c} concern" for c in capped] + why_not
+        why.append(f"capped at PROMISING: {', '.join(capped)}")
+    elif capped and state == "PROMISING":
+        why.append(f"held at PROMISING by {', '.join(capped)}")
+        why_not = [f"no {c} concern" for c in capped] + why_not
+    return {"state": state, "why": why, "why_not": why_not, "next": nxt}
+
+
+# --------------------------------------------------------- signal quality --
+
+def signal_quality(outcomes: list) -> dict:
+    """How the bot's alerts on this wallet turned out, one per watch event.
+
+    `outcomes` is one final measured move (%) per WATCH EVENT -- an alert is
+    one row per chat, so three rooms receiving one event are one signal, and
+    counting three would triple every wallet's sample (`contexts_for` does
+    the dedupe). Measured means `repo.measured_sql()`: the writer stores
+    'ok', and five readers once filtered a 'done' nothing writes.
+    """
+    vals = [float(v) for v in outcomes if v is not None]
+    n = len(vals)
+    if n < SIGNAL_MIN_EVENTS:
+        return {"state": "UNPROVEN", "events": n,
+                "why": [f"{n} measured alert outcomes — under "
+                        f"{SIGNAL_MIN_EVENTS}, too few to judge"],
+                "positive_outcome_rate": None, "median_outcome_pct": None}
+    pos = sum(1 for v in vals if v > 0)
+    rate = round(100.0 * pos / n, 1)
+    med = wl._median(vals)
+    state = "WEAK"
+    for rung in ("USEFUL", "STRONG", "HIGH_VALUE"):
+        g = SIGNAL_GATES[rung]
+        # USEFUL needs the median strictly above zero: a signal whose typical
+        # outcome is flat is not useful however often it ticks up.
+        med_ok = med is not None and (med > g["median_pct"] if rung == "USEFUL"
+                                      else med >= g["median_pct"])
+        if n >= g["events"] and rate >= g["positive_rate"] and med_ok:
+            state = rung
+        else:
+            break
+    return {"state": state, "events": n, "positive_outcome_rate": rate,
+            "median_outcome_pct": med,
+            "why": [f"{n} measured alert outcomes (one per watch event)",
+                    f"{rate:.0f}% moved up after the alert",
+                    f"median move {med:+.1f}%"]}
+
+
+# ---------------------------------------------------------- infrastructure --
+
+def infrastructure(ctx: dict) -> dict:
+    """Exchanges, routers, pools and machinery: kept in the store, left out
+    of every ranking, with the reason. Excluding is not deleting."""
+    labels = {str(x).lower() for x in (ctx.get("labels") or [])}
+    try:
+        from services.wallet_discovery import INFRA_LABELS
+    except Exception:                                        # noqa: BLE001
+        INFRA_LABELS = {"exchange", "pool", "program", "router", "contract",
+                        "lp", "burn", "team", "mm"}
+    if ctx.get("is_service"):
+        return {"excluded_from_rankings": True, "kind": "exchange",
+                "why": "a known exchange or service address"}
+    if labels & {"exchange", "cex"}:
+        return {"excluded_from_rankings": True, "kind": "exchange",
+                "why": "labelled as an exchange address"}
+    hit = sorted(labels & set(INFRA_LABELS))
+    if hit:
+        return {"excluded_from_rankings": True, "kind": "infrastructure",
+                "why": f"labelled `{hit[0]}` — infrastructure, not a trader"}
+    hit = sorted(labels & _AUTOMATION_LABELS)
+    if hit:
+        return {"excluded_from_rankings": True, "kind": "machinery",
+                "why": f"labelled `{hit[0]}` — automated execution"}
+    machine = _machine_txs()
+    if ctx.get("tx_count_exact") and (ctx.get("tx_count") or 0) >= machine:
+        return {"excluded_from_rankings": True, "kind": "machinery",
+                "why": f"{ctx['tx_count']:,} transactions (exact) — past the "
+                       f"{machine:,} machinery line"}
+    return {"excluded_from_rankings": False, "kind": None, "why": None}
+
+
+def _machine_txs() -> int:
+    # The judge's own line (`WATCH_MACHINE_TXS`), read from where it lives so
+    # the two cannot disagree. Only an EXACT count can cross it -- a floor
+    # past 50,000 is unknown, not machinery (`evm-chains.md`).
+    try:
+        from audit.watch import MACHINE_TXS
+        return int(MACHINE_TXS)
+    except Exception:                                        # noqa: BLE001
+        return 50_000
+
+
+# --------------------------------------------------------- characteristics --
+
+def characteristics(ctx: dict, trade_ts: list, now: int) -> list:
+    """DORMANT, FRESHIE and ONE size tier (WHALE or RICH). The ONE decider.
+
+    Every threshold is one the codebase already uses: the size tier is
+    `wallet_discovery.size_tier` itself (whale $100K+, rich $20K+, from the
+    largest KNOWN figure -- an unknown value is never read as small); fresh
+    is `audit.classify` (freshAgeDays, freshMaxTx); dormant is
+    `intel.dormancy.assess` -- this wallet's silence against its OWN rhythm,
+    never a fixed threshold -- or a stored dormancy label from the alert
+    judge or a scan. None of them says anything about quality.
+    """
+    out: list = []
+    labels = {str(x).lower() for x in (ctx.get("labels") or [])}
+
+    # --- dormant ---------------------------------------------------------
+    dormant_why = None
+    if trade_ts:
+        try:
+            from intel import dormancy as _d
+            a = _d.assess(trade_ts, now)
+            if a.get("classification") == _d.DORMANT:
+                dormant_why = (f"quiet now against its own trading rhythm "
+                               f"({a.get('headline') or 'dormant'}), from "
+                               f"recorded trades")
+        except Exception:                                    # noqa: BLE001
+            dormant_why = None
+    if not dormant_why and labels & {"dormant", "dormant_7d", "dormant_10d"}:
+        dormant_why = ("a stored dormancy label: the alert judge or a scan saw "
+                       "it buy after a long silence")
+    if dormant_why:
+        out.append({"label": "DORMANT", "why": dormant_why})
+
+    # --- freshie ---------------------------------------------------------
+    fresh_why = None
+    if labels & {"fresh", "freshie"}:
+        fresh_why = "a stored fresh-wallet label from the alert judge or a scan"
+    else:
+        try:
+            from audit.classify import DEFAULTS
+            first_tx, first_buy = ctx.get("first_tx_ts"), ctx.get("first_buy_ts")
+            if (ctx.get("first_tx_exact") and first_tx and first_buy
+                    and 0 <= first_buy - first_tx <= DEFAULTS["freshAgeDays"] * DAY
+                    and ctx.get("tx_count") is not None
+                    and ctx["tx_count"] < DEFAULTS["freshMaxTx"]):
+                fresh_why = (f"first buy {(first_buy - first_tx) / DAY:.1f} days "
+                             f"after its first transaction, "
+                             f"{ctx['tx_count']} transactions in all")
+        except Exception:                                    # noqa: BLE001
+            fresh_why = None
+    if fresh_why:
+        out.append({"label": "FRESHIE", "why": fresh_why})
+
+    # --- size tier -------------------------------------------------------
+    tier = _size_tier(ctx)
+    if tier:
+        out.append({"label": tier[0].upper(),
+                    "why": f"{_fmt_usd(tier[2])} {tier[1]}"
+                           + (" (a floor)" if ctx.get("worth_kind") == "floor"
+                              else "")})
+    return out
+
+
+def _size_tier(ctx: dict):
+    try:
+        from services.wallet_discovery import size_tier
+    except Exception:                                        # noqa: BLE001
+        return None
+    return size_tier({"scan": {"worth_usd": ctx.get("worth_usd"),
+                               "stable_usd": ctx.get("stable_usd")}})
+
+
+# ---------------------------------------------------------------- assess --
+
+def _recency(hz: dict) -> dict:
+    out = {}
+    for w in ("7d", "30d", "90d", "180d", "1y", "all", "last100"):
+        h = hz.get(w)
+        if not h:
+            continue
+        out[w] = {k: h.get(k) for k in (
+            "state", "why", "closed_positions", "graded_positions",
+            "realised_positions_usd", "expectancy_usd", "position_win_rate",
+            "profit_factor", "max_drawdown_pct_of_capital")}
+    return out
+
+
+def _why_notable(life: dict, form: dict, sig: dict) -> list:
+    """The positive evidence, as the bullets a reader can check."""
+    out: list = []
+    g = life.get("graded_positions") or 0
+    if g:
+        out.append(f"{g} closed positions")
+    e = life.get("expectancy_usd")
+    if e is not None and e > 0 and g >= CONCERN_MIN_POSITIONS:
+        out.append(f"positive expectancy {_fmt_usd(e)}/trade")
+    pf = life.get("profit_factor")
+    if pf is not None and pf > 1 and g >= CONCERN_MIN_POSITIONS:
+        out.append(f"profit factor {pf:.1f}")
+    elif pf is None and g >= CONCERN_MIN_POSITIONS \
+            and not life.get("losing_positions"):
+        out.append(f"no losing position in {g}")
+    if life.get("graded_tokens") and life.get("profitable_tokens") \
+            and (life.get("profitable_tokens_pct") or 0) >= 50:
+        out.append(f"profitable on {life['profitable_tokens']} of "
+                   f"{life['graded_tokens']} tokens")
+    o = life.get("outlier_share_pct")
+    if o is not None and o < 25 and g >= CONCERN_MIN_POSITIONS:
+        out.append(f"low outlier dependence (best trade {o:.0f}% of PnL)")
+    if form.get("state") == "POSITIVE":
+        out.append("90-day form positive")
+    if sig.get("state") in ("STRONG", "HIGH_VALUE"):
+        out.append(f"alerts on it moved up {sig['positive_outcome_rate']:.0f}% "
+                   f"of the time over {sig['events']} events")
+    return out
+
+
+def assess(book: dict, hz: dict, ctx: dict | None = None, *,
+           now: int | None = None) -> dict:
+    """Every verdict for one wallet, from its ledger book, its horizons and
+    the stored context. Pure: no read, no write, no provider.
+
+    `hz` must be `wallet_ledger.horizons` with the coverage the caller knows
+    (observed_from, history_complete) -- this module never re-derives a
+    figure the ledger produced.
+    """
+    ctx = ctx or {}
+    now = int(now or book.get("now") or _now())
+    life = dict(hz.get("all") or {})
+    coverage = {"coverage_mode": ctx.get("coverage_mode"),
+                "history_complete": bool(ctx.get("history_complete")),
+                "truncated": bool(book.get("truncated"))}
+    conf = data_confidence(book, life, coverage)
+    refused = (life.get("why") if life.get("truncated") else None)
+    ev = evidence_state(life, conf["state"], refused=refused)
+    form = form_90d(hz)
+    flags = concerns(life, hz, conf["state"], form["state"])
+    tq = trader_quality(life, ev["state"], conf["state"], form["state"], flags)
+    sig = signal_quality(ctx.get("signal_outcomes") or [])
+    trades = book.get("trades") or []
+    trade_ts = [t["ts"] for t in trades if t.get("ts")]
+    first_buy = next((t["ts"] for t in trades if t.get("side") == "buy"), None)
+    chars = characteristics({**ctx, "first_buy_ts": first_buy}, trade_ts, now)
+    closed = wl.closed_positions(book)
+    try:
+        from intel import style as _style
+        beh = _style.behaviour({
+            "buys": (book.get("totals") or {}).get("buys"),
+            "sells": (book.get("totals") or {}).get("sells"),
+            "closed_positions": len(closed["rows"]),
+            "median_hold_seconds": life.get("median_hold_seconds"),
+            "holds": [p["hold_seconds"] for p in closed["rows"]],
+            "sniper_tokens": ctx.get("sniper_tokens") or 0,
+        })
+    except Exception:                                        # noqa: BLE001
+        beh = {"label": "UNKNOWN", "evidence": [], "unavailable": []}
+    infra = infrastructure(ctx)
+    last_ts = trade_ts[-1] if trade_ts else None
+    tier = next((c for c in chars if c["label"] in ("WHALE", "RICH")), None)
+
+    return {
+        "evidence_state": ev["state"],
+        "evidence": ev,
+        "trader_quality": tq["state"],
+        "quality": tq,
+        "concerns": [c["code"] for c in flags],
+        "concern_detail": flags,
+        "characteristics": [c["label"] for c in chars],
+        "characteristic_detail": chars,
+        "behaviour": beh.get("label"),
+        "behaviour_detail": beh,
+        "signal_quality": sig["state"],
+        "signal": sig,
+        "data_confidence": conf["state"],
+        "confidence": conf,
+        "infrastructure": infra,
+        "excluded_from_rankings": bool(infra["excluded_from_rankings"]),
+        "ranking_gate_passed": (EVIDENCE_RANK[ev["state"]]
+                                >= EVIDENCE_RANK[RANKING_GATE]),
+        "form_90d": form,
+        # The five axes kept apart on purpose: no field below is derived from
+        # another, and none of them is a score.
+        "wealth": {"tier": tier["label"] if tier else None,
+                   "worth_usd": ctx.get("worth_usd"),
+                   "stable_usd": ctx.get("stable_usd"),
+                   "basis": ctx.get("worth_kind"),
+                   "why": tier["why"] if tier else
+                   ("no known figure reaches the rich line ($20K)"
+                    if ctx.get("worth_usd") is not None
+                    else "worth not read — unknown, not small")},
+        "activity": {
+            "last_trade_ts": last_ts,
+            "days_since_last_trade": (round((now - last_ts) / DAY, 1)
+                                      if last_ts else None),
+            "trades_by_window": {w: ((hz.get(w) or {}).get("buys") or 0)
+                                 + ((hz.get(w) or {}).get("sells") or 0)
+                                 for w in ("7d", "30d", "90d")
+                                 if w in hz},
+            "dormant": "DORMANT" in [c["label"] for c in chars],
+            # Section 21, said where it applies: a quiet wallet is classified.
+            "note": "Dormant wallets are classified, never deleted or retired.",
+        },
+        "recency": _recency(hz),
+        "outlier_adjusted": {
+            "realised_usd": life.get("realised_positions_usd"),
+            "excl_best_usd": life.get("pnl_excl_best_usd"),
+            "excl_top3_usd": life.get("pnl_excl_top3_usd"),
+            "outlier_share_pct": life.get("outlier_share_pct"),
+            "best_position": life.get("best_position"),
+        },
+        "why_notable": _why_notable(life, form, sig),
+        "why_not": {"evidence": {"next": ev.get("next"),
+                                 "missing": ev.get("why_not") or []},
+                    "quality": {"next": tq.get("next"),
+                                "missing": tq.get("why_not") or []}},
+        "orphan_exits": closed["orphan_exits"],
+        "vocabulary": {"evidence_states": list(EVIDENCE_STATES),
+                       "trader_quality": list(TRADER_QUALITY),
+                       "concerns": list(CONCERNS),
+                       "characteristics": list(CHARACTERISTICS),
+                       "signal_quality": list(SIGNAL_QUALITY),
+                       "data_confidence": list(DATA_CONFIDENCE)},
+    }
+
+
+# ----------------------------------------------------------------- loaders --
+
+def _decode_labels(raw) -> list:
+    got = engine.decode(raw) if isinstance(raw, str) else raw
+    if isinstance(got, dict):
+        got = list(got)
+    return [str(x) for x in (got or []) if x]
+
+
+def _wallet_rows(chain: str, addrs: list) -> dict:
+    out: dict = {}
+    for i in range(0, len(addrs), 200):
+        part = addrs[i:i + 200]
+        marks = ",".join("?" for _ in part)
+        for r in engine.query(
+                f"SELECT * FROM wallets WHERE chain=? AND address IN ({marks})",
+                (chain, *part)) or []:
+            out[r.get("address")] = r
+    return out
+
+
+@safe({})
+def contexts_for(chain: str, wallets: list, *,
+                 wallet_rows: dict | None = None) -> dict:
+    """The stored, non-ledger facts quality needs, for many wallets in a
+    handful of reads -- never one query per wallet (the N+1 top wallets
+    had). Store only: no provider is asked anything.
+
+    Signal outcomes are DEDUPED PER WATCH EVENT: `record_alert` writes one
+    `alerts` row per chat, so an event three rooms received is three rows
+    with one `watch_event_id`, and it is one signal. Each event keeps the
+    LONGEST measured horizon (its outcome, not its first checkpoint).
+    """
+    addrs = list(dict.fromkeys(norm_address(chain, w) for w in wallets if w))
+    out: dict = {a: {"labels": [], "signal_outcomes": [], "sniper_tokens": 0}
+                 for a in addrs}
+    if not addrs:
+        return out
+    events: dict = {a: {} for a in addrs}
+    alert_key: dict = {}
+    sniper: dict = {a: set() for a in addrs}
+    for i in range(0, len(addrs), 200):
+        part = addrs[i:i + 200]
+        marks = ",".join("?" for _ in part)
+        for r in engine.query(
+                f"SELECT aw.wallet, aw.labels, a.id, a.watch_event_id, a.token, "
+                f"a.triggered_at FROM alert_wallets aw JOIN alerts a "
+                f"ON a.id = aw.alert_id WHERE aw.chain=? AND aw.wallet IN "
+                f"({marks})", (chain, *part)) or []:
+            w = r["wallet"]
+            if w not in out:
+                continue
+            labels = _decode_labels(r.get("labels"))
+            out[w]["labels"].extend(labels)
+            if any("snip" in str(x).lower() for x in labels):
+                sniper[w].add(r.get("token"))
+            key = (("e", r["watch_event_id"]) if r.get("watch_event_id")
+                   is not None else ("a", r.get("token"), r.get("triggered_at")))
+            alert_key[r["id"]] = (w, key)
+            events[w].setdefault(key, None)
+        for r in engine.query(
+                f"SELECT wallet, label FROM wallet_classifications WHERE "
+                f"chain=? AND wallet IN ({marks})", (chain, *part)) or []:
+            if r["wallet"] in out and r.get("label"):
+                out[r["wallet"]]["labels"].append(str(r["label"]))
+    rows = wallet_rows if wallet_rows is not None else _wallet_rows(chain, addrs)
+    for a, r in rows.items():
+        if a not in out:
+            continue
+        out[a].update({
+            "worth_usd": r.get("worth_usd"),
+            "worth_kind": r.get("worth_kind"),
+            "first_tx_ts": r.get("first_tx_ts"),
+            "first_tx_exact": bool(r.get("tx_count_exact")),
+            "tx_count": r.get("tx_count"),
+            "tx_count_exact": bool(r.get("tx_count_exact")),
+        })
+
+    ids = list(alert_key)
+    best: dict = {}
+    for i in range(0, len(ids), 400):
+        part = ids[i:i + 400]
+        marks = ",".join("?" for _ in part)
+        for r in engine.query(
+                f"SELECT alert_id, horizon, pct_change, due_ts FROM "
+                f"alert_performance WHERE alert_id IN ({marks}) AND "
+                f"{measured_sql()} AND pct_change IS NOT NULL",
+                tuple(part)) or []:
+            w, key = alert_key[r["alert_id"]]
+            cur = best.get((w, key))
+            if cur is None or (r.get("due_ts") or 0) > (cur.get("due_ts") or 0):
+                best[(w, key)] = r
+    for (w, key), r in best.items():
+        out[w]["signal_outcomes"].append(r["pct_change"])
+    for a in addrs:
+        out[a]["signal_events"] = len(events[a])
+        out[a]["sniper_tokens"] = len({t for t in sniper[a] if t})
+        try:
+            from audit.known_services import is_service
+            out[a]["is_service"] = bool(is_service(chain, a))
+        except Exception:                                    # noqa: BLE001
+            out[a]["is_service"] = False
+        out[a]["labels"] = list(dict.fromkeys(out[a]["labels"]))
+    return out
+
+
+@safe({})
+def coverage_for(chain: str, addrs: list, books: dict, *,
+                 wallet_rows: dict | None = None) -> dict:
+    """observed_from / history_complete / coverage_mode for a batch, decided
+    by the wallet page's OWN functions (`wallet_terminal._observed_from`,
+    `history_complete`) over the same three facts its profile reads -- the
+    wallet row, the tracked set and the backfill job -- in two queries for
+    the whole batch rather than three per wallet.
+
+    Without it Top Wallets judged every period from the wallet's first
+    TRADE: a wallet streamed for thirty days that traded on day four had no
+    30D there while its own page had one.
+    """
+    from services import wallet_terminal as wt
+    try:
+        from services import wallet_backfill as bf
+    except Exception:                                        # noqa: BLE001
+        bf = None
+    marks = ",".join("?" for _ in addrs)
+    rows = (wallet_rows if wallet_rows is not None
+            else _wallet_rows(chain, addrs))
+    jobs = ({r["wallet"]: r for r in engine.query(
+        f"SELECT * FROM wallet_backfills WHERE chain=? AND wallet IN ({marks})",
+        (chain, *addrs)) or []} if bf else {})
+    out = {}
+    for a in addrs:
+        row = rows.get(a) or {}
+        job = jobs.get(a)
+        backfill = None
+        if job:
+            detail = engine.decode(job.get("detail")) or {}
+            backfill = {"coverage_start_ts": bf.coverage_start(
+                            {**job, "detail": detail}),
+                        "reached_start": bool(job.get("reached_start")),
+                        "age_bounded": bool(detail.get("age_bounded")),
+                        "stopped": detail.get("stopped")}
+        tracked = wt.tracked_of(chain, a)
+        prof = {"coverage_mode": (
+                    wt.COVERAGE_TRACKED if tracked else
+                    wt.COVERAGE_BACKFILLED
+                    if (backfill or {}).get("coverage_start_ts")
+                    else wt.COVERAGE_ALERTS),
+                "backfill": backfill, "tracked": tracked,
+                "first_observed": (row.get("first_observed_ts")
+                                   or row.get("first_seen"))}
+        out[a] = {"observed_from": wt._observed_from(prof, books.get(a) or {}),
+                  "history_complete": wt.history_complete(prof),
+                  "coverage_mode": prof["coverage_mode"]}
+    return out
+
+
+#: Wallets per batched pass. `wallet_ledger.ledgers` answers a batch in a
+#: handful of reads; the per-wallet loop it replaced made five each.
+BATCH = 100
+
+
+def iter_wallets(chain: str, wallets: list, *, now: int | None = None):
+    """(address, {"book", "horizons", "quality", "coverage"}) for many
+    wallets, a batch at a time.
+
+    The ONE batched path from stored trades to verdicts: Top Wallets and the
+    wallet exports both consume it, so a wallet's evidence state in the file
+    is the one on the page. A generator so a five-thousand-row export holds
+    one batch of books in memory, not all of them.
+    """
+    addrs = list(dict.fromkeys(norm_address(chain, w) for w in wallets if w))
+    for i in range(0, len(addrs), BATCH):
+        part = addrs[i:i + BATCH]
+        books = wl.ledgers(chain, part) or {}
+        rows = _wallet_rows(chain, part)
+        cov = coverage_for(chain, part, books, wallet_rows=rows) or {}
+        ctxs = contexts_for(chain, part, wallet_rows=rows) or {}
+        for a in part:
+            book = books.get(a)
+            if not book:
+                continue
+            c = cov.get(a) or {}
+            hz = wl.horizons(book, observed_from=c.get("observed_from"),
+                             history_complete=bool(c.get("history_complete")))
+            yield a, {"book": book, "horizons": hz, "coverage": c,
+                      "quality": assess(book, hz, {**(ctxs.get(a) or {}), **c},
+                                        now=now)}
+
+
+def context_for(chain: str, wallet: str, *, prof: dict | None = None,
+                port: dict | None = None) -> dict:
+    """One wallet's context, with the page's own profile and portfolio when
+    the caller already read them (the wallet terminal does), so the page's
+    figures and these verdicts come from the same reads."""
+    addr = norm_address(chain, wallet)
+    ctx = dict((contexts_for(chain, [addr]) or {}).get(addr) or {})
+    prof = prof or {}
+    port = port or {}
+    if port.get("usd_total") is not None:
+        ctx["worth_usd"], ctx["worth_kind"] = port["usd_total"], "exact"
+    elif ctx.get("worth_usd") is None and port.get("floor_usd") is not None:
+        ctx["worth_usd"], ctx["worth_kind"] = port["floor_usd"], "floor"
+    if port.get("stable_usd") is not None:
+        ctx["stable_usd"] = port["stable_usd"]
+    for k_ctx, k_prof in (("first_tx_ts", "first_tx_ts"),
+                          ("tx_count", "tx_count")):
+        if ctx.get(k_ctx) is None and prof.get(k_prof) is not None:
+            ctx[k_ctx] = prof[k_prof]
+    if prof.get("tx_count_exact"):
+        ctx["tx_count_exact"] = ctx["first_tx_exact"] = True
+    return ctx

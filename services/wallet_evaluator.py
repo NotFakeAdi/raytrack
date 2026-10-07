@@ -184,7 +184,8 @@ def _measure(chain: str, address: str, cutoff: int) -> dict:
         "sample": measurable,
         "coverage": (measurable / len(per_token)) if per_token else None,
         "trader_type": _trader_type(len(buys), len(sells), holds, multiples,
-                                    entry_mcs),
+                                    entry_mcs,
+                                    closed=_closed_tokens(buys, sells)),
         "specialization": {},
     }
 
@@ -211,27 +212,45 @@ def _hold_times(buys: list[dict], sells: list[dict]) -> int | None:
     return int(sum(spans) / len(spans)) if spans else None
 
 
+def _closed_tokens(buys: list[dict], sells: list[dict]) -> int:
+    """Tokens with both a buy and a later sell -- the sample `_hold_times`
+    averaged over, so the behaviour floor counts the same things."""
+    first_buy: dict[str, int] = {}
+    for r in buys:
+        tok, ts = r["token"], r.get("ts")
+        if ts and (tok not in first_buy or ts < first_buy[tok]):
+            first_buy[tok] = ts
+    return len({r["token"] for r in sells
+                if r["token"] in first_buy and r.get("ts")})
+
+
 def _trader_type(buys: int, sells: int, hold: int | None,
-                 multiples: list, entry_mcs: list) -> str:
+                 multiples: list, entry_mcs: list,
+                 closed: int | None = None) -> str:
     """A description of observed behaviour, never a verdict.
 
     Section 25: derived from what the wallet did, and UNKNOWN when there is
     not enough to say. A label invented from four trades is the kind of
     confident-sounding noise this product is supposed to refuse.
+
+    THE LABEL IS `intel.style.behaviour`'s. This function had its own
+    vocabulary (LONG_HOLD, MICROCAP_SPECIALIST, HIGH_CONVICTION, and a
+    MOMENTUM that meant "none of the above"), so `wallet_metrics.trader_type`
+    and the wallet page described one wallet in two languages that could
+    contradict each other. The evidence floor below is this pass's own -- it
+    counts buys, not completed positions -- and everything past it is the
+    one decider. `multiples` and `entry_mcs` are kept in the signature for
+    callers; a market-cap band is not a behaviour.
     """
     if buys < 5:
         return "UNKNOWN"
-    if hold is not None and hold < 3600:
-        return "SCALPER"
-    if hold is not None and hold > 7 * 86400:
-        return "LONG_HOLD"
-    if entry_mcs and (sum(entry_mcs) / len(entry_mcs)) < 250_000:
-        return "MICROCAP_SPECIALIST"
-    if buys and sells and buys > sells * 3:
-        return "HIGH_CONVICTION"
-    if buys > 50:
-        return "HIGH_FREQUENCY"
-    return "MOMENTUM"
+    from intel import style as _style
+    return _style.behaviour({
+        "buys": buys, "sells": sells,
+        "closed_positions": closed,
+        "median_hold_seconds": hold,
+        "hold_basis": "mean first buy to first sell, per token",
+    })["label"]
 
 
 def evaluate_due(limit: int = 50, now: int | None = None) -> dict:

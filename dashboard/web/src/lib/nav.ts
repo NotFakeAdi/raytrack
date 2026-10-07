@@ -195,6 +195,12 @@ export const PAGES: PageDef[] = [
   { path: "alpha", title: "Alpha", icon: "sparkles", group: "Intelligence",
     primary: true,
     keywords: ["alpha feed", "events", "interesting", "high value"] },
+  // A token's best HISTORICAL traders (section 6), sold out or holding --
+  // not its holders. Its runs are also in Scan History, as TOPTRADERS.
+  { path: "top-traders", title: "Top Traders", icon: "trophy",
+    group: "Intelligence", primary: true,
+    keywords: ["toptraders", "best traders", "historical", "pnl", "token",
+               "sold", "early buyers", "winners"] },
 
   // ------------------------------------------------------------- System --
   { path: "health", title: "Health", icon: "heart", group: "System",

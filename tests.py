@@ -36803,6 +36803,426 @@ def test_an_alert_with_no_verdict_reads_exactly_as_before():
           (True, False))
 
 
+# --- /toptraders: a token's best HISTORICAL traders (master spec section 6) --
+
+_TT_MINT = "TopTr4d3rsMint" + "x" * 30
+_TT_POOL = "Poo1Authority" + "z" * 31
+_TT_MSOL = "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So"
+_TT_BINANCE = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+
+
+def _tt_wallet(i: int) -> str:
+    alpha = "abcdefghijkmnopqrstuvwxyz"
+    return "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJos" + (
+        alpha[i // 25 % 25] + alpha[i % 25] + "QQ")
+
+
+def _tt_tx(sig, ts, wallet, side, qty, *, sol=0.0, pay_mint=None,
+           pay_qty=0.0, mint=_TT_MINT):
+    """One Helius enhanced transaction of the shape the webhook gets: the
+    wallet is the fee payer, the pool is the counterparty, and the net
+    balance changes say where each side ENDED UP."""
+    raw = lambda q: {"tokenAmount": str(int(round(q * 1e6))), "decimals": 6}
+    sign = 1 if side == "buy" else -1
+    tt = [{"fromUserAccount": _TT_POOL if side == "buy" else wallet,
+           "toUserAccount": wallet if side == "buy" else _TT_POOL,
+           "mint": mint, "tokenAmount": qty}]
+    if pay_mint:
+        tt.append({"fromUserAccount": wallet if side == "buy" else _TT_POOL,
+                   "toUserAccount": _TT_POOL if side == "buy" else wallet,
+                   "mint": pay_mint, "tokenAmount": pay_qty})
+    lamports = int(round(sol * 1e9))
+    return {
+        "signature": sig, "timestamp": ts, "slot": ts, "type": "SWAP",
+        "source": "RAYDIUM", "feePayer": wallet, "tokenTransfers": tt,
+        "nativeTransfers": [], "transactionError": None,
+        "accountData": [
+            {"account": wallet,
+             "nativeBalanceChange": (-lamports if side == "buy" else lamports)
+             if sol else -5000,
+             "tokenBalanceChanges": [{"userAccount": wallet, "mint": mint,
+                                      "rawTokenAmount": raw(sign * qty)}]},
+            {"account": _TT_POOL,
+             "nativeBalanceChange": (lamports if side == "buy" else -lamports),
+             "tokenBalanceChanges": [{"userAccount": _TT_POOL, "mint": mint,
+                                      "rawTokenAmount": raw(-sign * qty)}]},
+        ]}
+
+
+def _tt_history():
+    """A token's history: winners, a loser, an unpriced buyer, an exchange,
+    and 35 small winners so the candidate pool overflows. Newest first,
+    like getSignaturesForAddress. SOL is $100 at every hour."""
+    A, B, C, E = (_tt_wallet(i) for i in (900, 901, 902, 903))
+    t0 = 1_760_000_000
+    txs = [
+        _tt_tx("sA1", t0 + 10, A, "buy", 1000, sol=1.0),       # $100 in
+        _tt_tx("sA2", t0 + 7200, A, "sell", 1000, sol=3.0),    # $300 out: sold out
+        _tt_tx("sB1", t0 + 20, B, "buy", 1000, sol=2.0),       # $200 in
+        _tt_tx("sB2", t0 + 7300, B, "sell", 500, sol=1.5),     # +$50, still holds 500
+        # Paid in mSOL, which this bot holds no price for: UNPRICED, not $0.
+        _tt_tx("sC1", t0 + 30, C, "buy", 1000, pay_mint=_TT_MSOL, pay_qty=9.0),
+        _tt_tx("sC2", t0 + 7400, C, "sell", 1000, sol=5.0),
+        _tt_tx("sD1", t0 + 40, _TT_BINANCE, "buy", 1000, sol=1.0),
+        _tt_tx("sD2", t0 + 7500, _TT_BINANCE, "sell", 1000, sol=50.0),
+        _tt_tx("sE1", t0 + 50, E, "buy", 1000, sol=2.0),
+        _tt_tx("sE2", t0 + 7600, E, "sell", 1000, sol=1.0),    # -$100
+    ]
+    for i in range(35):
+        w = _tt_wallet(i)
+        txs.append(_tt_tx(f"sW{i}a", t0 + 100 + i, w, "buy", 10, sol=1.0))
+        txs.append(_tt_tx(f"sW{i}b", t0 + 8000 + i, w, "sell", 10,
+                          sol=1.0 + (i + 1) * 0.01))            # +$1..+$35
+    txs.sort(key=lambda t: -t["timestamp"])
+    return txs, {"A": A, "B": B, "C": C, "E": E}
+
+
+def _tt_stub(txs, *, more=False, calls=None):
+    """Stub the Helius walk and the hourly SOL price. Returns restore()."""
+    from providers import solana_history as sh, prices as pp
+    from providers.core import Result, OK as ROK
+    calls = calls if calls is not None else {}
+    by_sig = {t["signature"]: t for t in txs}
+    saved = (sh.signature_block, sh.parse_page, pp.native_prices)
+
+    async def sig_block(addr, *, before=None, limit=1000):
+        calls["sig"] = calls.get("sig", 0) + 1
+        if before:
+            return Result(ROK, {"sigs": [], "more": False}, provider="helius")
+        return Result(ROK, {"sigs": [{"signature": t["signature"],
+                                      "blockTime": t["timestamp"], "err": None}
+                                     for t in txs], "more": more},
+                      provider="helius")
+
+    async def parse(sigs):
+        calls["parse"] = calls.get("parse", 0) + 1
+        return Result(ROK, {"txs": [by_sig[s] for s in sigs if s in by_sig]},
+                      provider="helius")
+
+    async def prices(chain, timestamps):
+        calls["price"] = calls.get("price", 0) + 1
+        return {int(t): 100.0 for t in timestamps}
+
+    sh.signature_block, sh.parse_page, pp.native_prices = sig_block, parse, prices
+
+    def restore():
+        sh.signature_block, sh.parse_page, pp.native_prices = saved
+    return restore
+
+
+def _tt_run():
+    """A fresh store, the stubbed history, one finished run."""
+    import asyncio
+    from services import top_traders as tt
+    _fresh_store().setup()
+    tt._ACTIVE.clear()
+    txs, who = _tt_history()
+    calls: dict = {}
+    restore = _tt_stub(txs, calls=calls)
+    try:
+        res = asyncio.run(tt.run("solana", _TT_MINT, source="TELEGRAM"))
+    finally:
+        restore()
+    return res, who, calls
+
+
+def test_top_traders_rank_by_realised_pnl_and_keep_the_sold_out_winner():
+    """/toptraders is NOT the holder list: the best trader of a token often
+    sold. Ranked by realised P&L on this token, from the token's own walked
+    history -- the wallet that sold out at 3x leads, ahead of one still
+    holding; an unpriced buy realises UNKNOWN (never ranked as $0 or as
+    $500 of 'profit'), an exchange is left out, and the pool holds exactly
+    30 candidates however many traders there were."""
+    os.environ.pop("HELIUS_API_KEY", None)
+    res, who, calls = _tt_run()
+    rows = res.get("rows") or []
+    check("the run finished", (res.get("status"), res.get("state")),
+          ("done", "OK"))
+    check("exactly 30 candidates, from 38 measured traders",
+          (len(rows), res.get("measured")), (30, 38))
+    check("the sold-out 3x trader leads",
+          (rows[0]["wallet"], rows[0]["realised_usd"], rows[0]["status"],
+           rows[0]["still_holding"], rows[0]["return_pct"]),
+          (who["A"], 200.0, "sold_out", False, 200.0))
+    check("the partial seller still holding is second",
+          (rows[1]["wallet"], rows[1]["realised_usd"], rows[1]["status"]),
+          (who["B"], 50.0, "holding"))
+    pnl = [r["realised_usd"] for r in rows]
+    check("ranked by realised P&L, descending", pnl, sorted(pnl, reverse=True))
+    check("ranks are 1..30", [r["rank"] for r in rows], list(range(1, 31)))
+    wallets = {r["wallet"] for r in rows}
+    check("the unpriced buyer is not ranked (no $0, no $500 'profit')",
+          who["C"] in wallets, False)
+    check("and is counted as unmeasured, not dropped silently",
+          res.get("unmeasured"), 1)
+    check("the exchange is excluded from the ranking",
+          (_TT_BINANCE in wallets, res.get("excluded_count")), (False, 1))
+    check("the loser is past the cut, not ranked above a winner",
+          who["E"] in wallets, False)
+    cov = res.get("coverage") or {}
+    check("coverage says what was read",
+          (cov.get("signatures_seen"), cov.get("transactions_read"),
+           cov.get("complete"), cov.get("reached_start"),
+           cov.get("unpriced_trades")), (80, 80, True, True, 1))
+    check("one signature call, one parse call per 100, one price read",
+          (calls.get("sig"), calls.get("parse"), calls.get("price")),
+          (1, 1, 1))
+
+    # The arithmetic itself, on the unpriced buyer: its sale's proceeds are
+    # unbacked, not profit.
+    from services import top_traders as tt
+    c = tt.trader_stats(who["C"], [
+        {"side": "buy", "qty": 1000, "usd": None, "ts": 1, "tx_hash": "c1"},
+        {"side": "sell", "qty": 1000, "usd": 500.0, "ts": 2, "tx_hash": "c2"},
+    ], _TT_MINT)
+    check("an unpriced bag sold realises unknown, its proceeds unbacked",
+          (c["realised_usd"], c["unbacked_proceeds_usd"], c["confidence"]),
+          (None, 500.0, "partly_priced"))
+
+
+def test_every_top_trader_candidate_enters_the_discovery_pipeline():
+    """The 30 are a candidate POOL, not 30 good wallets: each goes through
+    the same pipeline as /scan and Discovery -- a sighting with source
+    TOP_TRADERS and its performance on this token, a discovery_runs row
+    that Scan History lists, and a history read at the discovery priority
+    (the queue cap is the backfill's own)."""
+    os.environ.pop("HELIUS_API_KEY", None)
+    res, who, _ = _tt_run()
+    from data import engine
+    from services import top_traders as tt, wallet_discovery as wd
+    run_id = res["run_id"]
+    obs = engine.query("SELECT wallet, evidence FROM wallet_observations "
+                       "WHERE source='TOP_TRADERS' AND token=?", (_TT_MINT,))
+    check("every candidate is observed with source TOP_TRADERS",
+          sorted(o["wallet"] for o in obs),
+          sorted(r["wallet"] for r in res["rows"]))
+    ev = engine.decode(next(o["evidence"] for o in obs
+                            if o["wallet"] == who["A"]))
+    check("the sighting carries its run, role and performance on the token",
+          (ev.get("run_id"), ev.get("role"), ev.get("scan_source"),
+           ev.get("realised_usd"), ev.get("rank")),
+          (run_id, "trader", "TOPTRADERS", 200.0, 1))
+    jobs = engine.query("SELECT wallet, priority, requested_by, state FROM "
+                        "wallet_backfills WHERE chain='solana'")
+    check("every candidate is queued for its full history",
+          sorted(j["wallet"] for j in jobs),
+          sorted(r["wallet"] for r in res["rows"]))
+    check("at the discovery priority, as a discovery read",
+          {(j["priority"], j["requested_by"], j["state"]) for j in jobs},
+          {(wd.DISCOVERY_BACKFILL_PRIORITY, "discovery", "QUEUED")})
+    check("and the run says how many were queued", res.get("queued"), 30)
+    page = wd.runs_page(source=tt.RUN_SOURCE, order="desc")
+    check("the run is in the scan ledger under TOPTRADERS",
+          [(r["id"], r["source"], r["status"], r["qualified"])
+           for r in page["rows"]], [(run_id, "TOPTRADERS", "done", 30)])
+
+    # Asked again within the half hour: shown from the store, no walk.
+    import asyncio
+    calls: dict = {}
+    restore = _tt_stub([], calls=calls)
+    try:
+        again = asyncio.run(tt.run("solana", _TT_MINT, source="TELEGRAM"))
+    finally:
+        restore()
+    check("a second ask reuses the stored run and spends nothing",
+          (again.get("run_id"), again.get("reused"), calls), (run_id, True, {}))
+
+    # EVM: refused with the reason, never a list.
+    st = tt.start("base", "0x" + "ab" * 20)
+    check("an EVM chain is UNSUPPORTED, with why",
+          (st["state"], "96 blocks" in (st.get("why") or "")),
+          (tt.UNSUPPORTED, True))
+
+
+def test_a_partial_top_traders_walk_says_it_is_partial():
+    """A busy token's history does not fit the per-request budget. The walk
+    reads the newest slice AND the earliest slice it reached, and the
+    coverage says the walk was partial -- a wallet in the unread middle is
+    absent, not unprofitable. A provider that refuses before anything was
+    read is its own state, never an empty list."""
+    import asyncio
+    from services import top_traders as tt
+    from providers import solana_history as sh
+    from providers.core import Result
+    txs, _ = _tt_history()
+    os.environ["TOPTRADERS_SIG_CALLS"] = "1"
+    os.environ["TOPTRADERS_NEWEST_PAGES"] = "1"
+    os.environ["TOPTRADERS_EARLIEST_PAGES"] = "1"
+    restore = _tt_stub(txs, more=True)
+    real_parse = sh.parse_page
+    sizes = []
+
+    async def small_pages(sigs):
+        sizes.append(len(sigs))
+        return await real_parse(sigs)
+    tt.PARSE_CHUNK = 30
+    sh.parse_page = small_pages
+    try:
+        walk = asyncio.run(tt.walk_solana(_TT_MINT))
+    finally:
+        restore()
+        tt.PARSE_CHUNK = 100
+        for k in ("TOPTRADERS_SIG_CALLS", "TOPTRADERS_NEWEST_PAGES",
+                  "TOPTRADERS_EARLIEST_PAGES"):
+            os.environ.pop(k, None)
+    cov = walk["coverage"]
+    check("newest and earliest slices read, 30 each",
+          ([s["which"] for s in cov["slices"]], sizes),
+          (["newest", "earliest"], [30, 30]))
+    check("the earliest slice holds the oldest signatures",
+          cov["slices"][1]["from_ts"], min(t["timestamp"] for t in txs))
+    check("partial, with the unread middle and older history named",
+          (cov["complete"], cov["more_history"], cov["unread_transactions"]),
+          (False, True, 20))
+
+    async def refused(addr, *, before=None, limit=1000):
+        return Result("RATE_LIMITED", provider="helius", why="429 Too Many")
+    saved = sh.signature_block
+    sh.signature_block = refused
+    try:
+        walk = asyncio.run(tt.walk_solana(_TT_MINT))
+    finally:
+        sh.signature_block = saved
+    check("a refusal before anything was read is the provider's state",
+          (walk["state"], walk["txs"]), ("RATE_LIMITED", []))
+
+
+@_restores_admin_env
+def test_the_top_traders_get_route_never_calls_a_provider():
+    """POST /toptraders/runs starts a walk and returns a run id at once;
+    GET /toptraders/runs/{id} reads the stored run -- every provider is
+    rigged to fail the test if a GET reaches one."""
+    import asyncio
+    from services import top_traders as tt
+    from providers import solana_history as sh, prices as pp
+    os.environ.pop("HELIUS_API_KEY", None)
+    client, H = _admin_client("toptraders.db")
+    tt._ACTIVE.clear()
+    txs, who = _tt_history()
+    spawned = []
+    tt.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        r = client.post("/admin/api/toptraders/runs", headers=H,
+                        json={"token": _TT_MINT})
+        body = r.json()
+        check("the POST answers with a run id before any walk",
+              (r.status_code, bool(body.get("run_id")), body.get("reused"),
+               len(spawned)), (200, True, False, 1))
+        restore = _tt_stub(txs)
+        try:
+            asyncio.run(spawned[0])            # the background walk, finished
+        finally:
+            restore()
+        calls = {"n": 0}
+
+        async def boom(*a, **k):
+            calls["n"] += 1
+            raise AssertionError("a GET reached a provider")
+        saved = (sh.signature_block, sh.parse_page, pp.native_prices)
+        sh.signature_block = sh.parse_page = pp.native_prices = boom
+        try:
+            got = client.get(f"/admin/api/toptraders/runs/{body['run_id']}",
+                             headers=H)
+            listed = client.get("/admin/api/toptraders/runs", headers=H)
+            csv_ = client.get(f"/admin/api/toptraders/runs/{body['run_id']}"
+                              f"/export?fmt=csv", headers=H)
+        finally:
+            sh.signature_block, sh.parse_page, pp.native_prices = saved
+        g = got.json()
+        check("the GET returns the stored 30 with no provider call",
+              (got.status_code, len(g.get("rows") or []), calls["n"]),
+              (200, 30, 0))
+        check("each row carries the quality fields (unknown until its "
+              "ledger has trades)",
+              all("in_ledger" in x and "backfill_state" in x
+                  for x in g["rows"]), True)
+        check("the runs list names it",
+              [x["id"] for x in listed.json().get("runs") or []],
+              [body["run_id"]])
+        check("the CSV export has a header and 30 rows, blanks for unknown",
+              (csv_.status_code, csv_.text.count("\n"),
+               csv_.text.splitlines()[0].startswith("rank,wallet")),
+              (200, 31, True))
+        bad = client.post("/admin/api/toptraders/runs", headers=H,
+                          json={"token": "0x" + "cd" * 20, "chain": "ethereum"})
+        check("an EVM token is refused with its reason",
+              (bad.status_code, "96 blocks" in bad.text), (422, True))
+        missing = client.get("/admin/api/toptraders/runs/999999", headers=H)
+        check("an unknown run is a 404", missing.status_code, 404)
+    finally:
+        tt.SPAWN = None
+        tt._ACTIVE.clear()
+
+
+def test_toptraders_answers_in_telegram_and_pages_the_stored_run():
+    """/toptraders <ca> through the REAL command router: a token walked in
+    the last half hour is shown from the store at once, the keyboard pages
+    the 30 by run id (re-read, never re-walked), an EVM address gets the
+    reason, and a new walk replies with progress and is edited into the
+    card when it finishes."""
+    import asyncio
+    import commands
+    from services import top_traders as tt
+    os.environ.pop("HELIUS_API_KEY", None)
+    res, who, _ = _tt_run()
+    run_id = res["run_id"]
+    say, press, sent, restore = _tg_room()
+    G = {"id": -100555001, "type": "supergroup", "title": "Room"}
+    try:
+        out = say(G, {"id": 77}, f"/toptraders {_TT_MINT}")
+        card = out[0]["text"]
+        check("the stored run is shown: ranked by realised P&L on the token",
+              ("TOP TRADERS" in card, "RANKED 1–10 OF 30" in card,
+               "this token only" in card, "COVERAGE" in card),
+              (True, True, True, True))
+        # Their ledgers are empty until the queued backfills run: the engine
+        # calls an empty book NEW, which is not a finding to print.
+        check("no evidence word for a wallet the ledger has nothing on",
+              " · new</i>" in card, False)
+        btns = [b.get("callback_data") for row in
+                (out[0]["markup"] or {}).get("inline_keyboard", []) for b in row]
+        check("three page buttons keyed by the run",
+              btns, [f"ttr|{run_id}|0", f"ttr|{run_id}|1", f"ttr|{run_id}|2"])
+        page3 = press(G, {"id": 88}, f"ttr|{run_id}|2")[0]["text"]
+        check("the third page is ranks 21-30",
+              ("RANKED 21–30 OF 30" in page3, "\n21. " in page3), (True, True))
+        evm = say(G, {"id": 77}, "/toptraders 0x" + "ef" * 20)[0]["text"]
+        check("an EVM address is answered with the reason, not a list",
+              ("Not available on this chain" in evm, "96 blocks" in evm),
+              (True, True))
+
+        # A new walk: the progress message is edited into the card.
+        edits = []
+
+        async def fake_tg(c, method, **kw):
+            edits.append((method, kw.get("message_id"), kw.get("text")))
+            return {"ok": True}
+        saved_tg = commands.tg
+        commands.tg = fake_tg
+        tt._ACTIVE.clear()
+        other = "Another" + "x" * 37
+        txs = [dict(t, tokenTransfers=[dict(x, mint=other)
+                                       if x["mint"] == _TT_MINT else x
+                                       for x in t["tokenTransfers"]],
+                    accountData=[dict(a, tokenBalanceChanges=[
+                        dict(b, mint=other) for b in a["tokenBalanceChanges"]])
+                        for a in t["accountData"]])
+               for t in _tt_history()[0]]
+        stub = _tt_stub(txs)
+        try:
+            asyncio.run(commands._toptraders_finish(
+                None, G["id"], 41, "solana", other, {"telegram_id": 77}))
+        finally:
+            stub()
+            commands.tg = saved_tg
+        check("the progress message is edited into the finished card",
+              (edits[0][0], edits[0][1], "RANKED 1–10 OF 30" in edits[0][2]),
+              ("editMessageText", 41, True))
+    finally:
+        restore()
+        tt._ACTIVE.clear()
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

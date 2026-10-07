@@ -4355,6 +4355,190 @@ def top_wallets_keyboard(periods, current: str) -> dict:
     return {"inline_keyboard": fit_rows(btns)}
 
 
+# /toptraders: rows per page. The service stores up to 30; a card shows ten.
+TOP_TRADERS_PAGE = 10
+
+
+def _tt_head(res: dict) -> list[str]:
+    chain = res.get("chain") or "solana"
+    token = res.get("token") or ""
+    if chain not in chains.BY_KEY:
+        return ["🏅 <b>TOP TRADERS</b>", f"<code>{esc(token)}</code>"]
+    sym = res.get("symbol") or _short_addr(token)
+    return [f"🏅 <b>TOP TRADERS</b> · "
+            f"{token_link({'symbol': sym, 'mint': token}, chain)} · "
+            f"<i>{esc(chains.get(chain).name)}</i>",
+            f"<code>{esc(token)}</code>"]
+
+
+def top_traders_progress(token: str, chain: str, budget: dict | None = None) -> str:
+    """What /toptraders says at once, before the walk (edited when done)."""
+    b = budget or {}
+    pages = (b.get("newest_pages") or 0) + (b.get("earliest_pages") or 0)
+    return "\n".join(_tt_head({"token": token, "chain": chain}) + [
+        "",
+        "⏳ <b>Reading this token's trade history…</b>",
+        "<i>Up to "
+        + (f"{b['signature_calls'] * (b.get('signature_block') or 1000):,} "
+           if b.get("signature_calls") else "")
+        + "signatures, then the newest and the earliest transactions"
+        + (f" ({pages * (b.get('page') or 100):,} at most)" if pages else "")
+        + ". This message updates when it is done — usually under a "
+          "minute.</i>"])
+
+
+def _tt_coverage(cov: dict) -> list[str]:
+    """The walk's coverage, said as what was read -- never as the token's
+    whole history unless the walk reached its first trade."""
+    if not cov:
+        return []
+    rows = []
+    seen = cov.get("signatures_seen") or 0
+    read = cov.get("transactions_read") or 0
+    rows.append(kv("Read", f"{read:,} of {seen:,}" if seen else "0",
+                   "transactions"))
+    if cov.get("oldest_ts") and cov.get("newest_ts"):
+        rows.append(kv("Span", f"{_day(cov['oldest_ts'])} → "
+                               f"{_day(cov['newest_ts'])}",
+                       "of the signatures walked"))
+    if cov.get("complete"):
+        rows.append(kv("Walk", "complete",
+                       "reached the first trade; every transaction read"))
+    else:
+        bits = []
+        if cov.get("more_history"):
+            bits.append("older history not reached")
+        if cov.get("unread_transactions"):
+            bits.append(f"{cov['unread_transactions']:,} in between not read")
+        if cov.get("stopped"):
+            bits.append("stopped: " + esc(str(cov["stopped"])[:80]))
+        rows.append(kv("Walk", "partial", "; ".join(bits)))
+    if cov.get("trades") is not None:
+        tail = (f"{cov['unpriced_trades']:,} unpriced"
+                if cov.get("unpriced_trades") else "all priced")
+        rows.append(kv("Trades", f"{cov['trades']:,} by "
+                                 f"{cov.get('traders') or 0:,} wallets", tail))
+    return rows
+
+
+def _tt_row(r: dict, chain: str) -> str:
+    """One trader: P&L on this token leads, then return, then the facts.
+    One element, so fit() drops a whole trader and never half of one."""
+    pnl = r.get("realised_usd")
+    line = (f"{r.get('rank')}. {_addr_link(chain, r.get('wallet') or '')} · "
+            + (f"<b>{signed(pnl)}</b>" if pnl is not None
+               else miss("not measured")))
+    if r.get("return_pct") is not None:
+        line += f" · {moved(r['return_pct'])}"
+    bits = [f"{r.get('trades') or 0} trades "
+            f"({r.get('buys') or 0}b/{r.get('sells') or 0}s)"]
+    if r.get("still_holding"):
+        bits.append("still holding")
+    elif r.get("hold_seconds") is not None:
+        bits.append(f"held {_hold(r['hold_seconds'])} · sold out")
+    elif r.get("status") == "sold_out":
+        bits.append("sold out")
+    if r.get("confidence") and r["confidence"] != "all_priced":
+        bits.append(f"{r.get('priced_trades') or 0} of {r.get('trades') or 0} "
+                    f"priced")
+    if r.get("unbacked_sells"):
+        bits.append("bought before the window read")
+    word = _quality_word(r) if r.get("in_ledger") else None
+    if word:
+        bits.append(word)
+    return line + "\n    <i>" + " · ".join(bits) + "</i>"
+
+
+def top_traders_card(res: dict, page: int = 0) -> str:
+    """/toptraders: `services.top_traders.result(...)` as a card.
+
+    Ranked by realised P&L ON THIS TOKEN, and said so on the card: the
+    ranking is not the wallet's quality, and the 30 are a candidate pool,
+    not thirty good wallets. A wallet's evidence word appears only when its
+    own ledger has one. Every figure is a field the service returned.
+    """
+    res = res or {}
+    chain = res.get("chain") or "solana"
+    L = _tt_head(res)
+    state = res.get("state")
+    rows = res.get("rows") or []
+    if state in ("UNSUPPORTED", "BUSY", "FAILED", "UNAVAILABLE",
+                 "RATE_LIMITED") and not rows:
+        word = {"UNSUPPORTED": "Not available on this chain",
+                "BUSY": "Another walk is running",
+                "UNAVAILABLE": "History provider not configured",
+                "RATE_LIMITED": "History provider is rate-limiting"}.get(
+                    state, "The walk failed")
+        L += ["", f"⚠️ <b>{esc(word)}</b>",
+              miss(str(res.get("why") or "no reason was recorded")),
+              miss("A failed read is not a finding: nothing is said about "
+                   "who traded this token.")]
+        return fit(L)
+    if res.get("status") in ("running", "stalled") and not rows:
+        L += ["", miss("Still reading — this card updates when it is done."
+                       if res["status"] == "running" else
+                       "This walk stopped without finishing; ask again.")]
+        return fit(L)
+    cov = section("📜", "COVERAGE", _tt_coverage(res.get("coverage") or {}))
+    if cov:
+        L.append(cov)
+    total = len(rows)
+    pages = max(1, -(-total // TOP_TRADERS_PAGE))
+    page = max(0, min(int(page or 0), pages - 1))
+    part = rows[page * TOP_TRADERS_PAGE:(page + 1) * TOP_TRADERS_PAGE]
+    if not part:
+        L += ["", miss("No wallet has a realised result on this token in "
+                       "what was read" + (
+                           f" ({res['unmeasured']} traded without a priced "
+                           f"sale)" if res.get("unmeasured") else "") + ".")]
+    else:
+        a = page * TOP_TRADERS_PAGE + 1
+        L += ["", sec("🏅", f"RANKED {a}–{a + len(part) - 1} OF {total}",
+                      "realised P&L on this token, USD")]
+        L += [_tt_row(r, chain) for r in part]
+    notes = [
+        "Ranked by realised P&amp;L on <b>this token only</b> — not the "
+        "wallet's quality. The "
+        f"{res.get('candidate_cap') or 30} are candidates for the wallet "
+        "pipeline, not that many good wallets; a quality word comes from the "
+        "wallet's own ledger.",
+        "A trade is credited to the transaction's fee payer. Exchanges, "
+        "routers and pool authorities are left out"
+        + (f" ({res['excluded_count']})" if res.get("excluded_count") else "")
+        + ".",
+        "Realised P&amp;L counts priced trades only: a payment in a token "
+        "with no price is unpriced, never $0.",
+        "Holding or sold out is within the transactions read.",
+    ]
+    cv = res.get("coverage") or {}
+    if cv and not cv.get("complete"):
+        notes.append("Partial walk: a wallet whose trades fell outside what "
+                     "was read is absent, not unprofitable.")
+    if res.get("queued") is not None and total:
+        notes.append(f"{res['queued']} of {total} queued for a full history "
+                     "read.")
+    L.append(folded(notes, "How this is ranked"))
+    return fit(L)
+
+
+def top_traders_keyboard(run_id, page: int, total: int) -> dict | None:
+    """Page through the stored candidates. The run id travels, not the
+    token: the page is read from the stored run, never walked again."""
+    pages = -(-int(total or 0) // TOP_TRADERS_PAGE)
+    if pages <= 1 or run_id is None:
+        return None
+    btns = []
+    for p in range(pages):
+        data = f"ttr|{run_id}|{p}"
+        if not fits_callback(data):
+            continue
+        a = p * TOP_TRADERS_PAGE + 1
+        b = min(total, (p + 1) * TOP_TRADERS_PAGE)
+        btns.append({"text": ("✅ " if p == page else "") + f"{a}–{b}",
+                     "callback_data": data})
+    return {"inline_keyboard": fit_rows(btns)} if btns else None
+
+
 def wallet_chain_ask(address: str) -> str:
     """Which chain did you mean? Asked, never guessed.
 

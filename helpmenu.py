@@ -120,6 +120,8 @@ def _wallets() -> list[str]:
         "buying, and new wallets found from winners",
         "<b>/walletcheck</b> &lt;address&gt; — net worth, holdings, win rate, "
         "best and worst trades, read live",
+        "<b>/toptraders</b> &lt;ca&gt; — the token's best past traders by "
+        "profit on it, sold out or still holding",
         "",
         "<b>Flags</b>",
         f"<b>/flag</b> &lt;address&gt; {html.escape(_flag_kinds())} — say what "

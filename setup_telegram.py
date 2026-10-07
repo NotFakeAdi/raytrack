@@ -37,6 +37,7 @@ COMMANDS = [
     # Wallets worth following.
     ("walletalpha",    "followed wallets, what they buy, new finds"),
     ("walletcheck",    "a wallet read live: /walletcheck <address>"),
+    ("toptraders",     "a token's best past traders: /toptraders <ca>"),
     ("flag",           "label a wallet: /flag <address> kol|bot|mm"),
     ("unflag",         "remove a label: /unflag <address>"),
     ("flaglist",       "every flagged wallet, with buttons"),
@@ -99,7 +100,7 @@ ADMIN_COMMANDS = [
 SECTIONS = (
     ("Your wallets", ("trackedwallets", "add", "remove", "wallet", "status",
                       "settings", "set")),
-    ("Find wallets", ("walletalpha", "walletcheck", "flag",
+    ("Find wallets", ("walletalpha", "walletcheck", "toptraders", "flag",
                       "unflag", "flaglist")),
     ("Check a token", ("price", "scan", "holders", "bundle", "cluster")),
     ("Watch a token", ("watch", "unwatch", "watchlist", "dormantlist",

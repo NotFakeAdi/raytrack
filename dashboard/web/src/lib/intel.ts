@@ -28,6 +28,8 @@ export const SOURCES = [
   // under this source, and it was missing here -- so the Sources filter
   // could not select the largest single origin of wallets in the store.
   "WALLET_DISCOVERY",
+  // /toptraders candidates: the best historical traders of one token.
+  "TOP_TRADERS",
   "SCAN",
   "DCA",
   "CLUSTER",

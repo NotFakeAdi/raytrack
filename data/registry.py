@@ -39,8 +39,8 @@ from .repo import safe
 # "SCAN" was listed while nothing wrote it. SCAN stays, as the name older
 # rows and older filters may carry; nothing new is written under it.
 WALLET_DISCOVERY = "WALLET_DISCOVERY"
-SOURCES = ("WATCH_ALERT", WALLET_DISCOVERY, "SCAN", "DCA", "CLUSTER",
-           "MANUAL", "TRACKING")
+SOURCES = ("WATCH_ALERT", WALLET_DISCOVERY, "TOP_TRADERS", "SCAN", "DCA",
+           "CLUSTER", "MANUAL", "TRACKING")
 LEGACY_SOURCES = ("SCAN",)
 
 # Where a wallet stands. The order is the workflow, and it is one direction by

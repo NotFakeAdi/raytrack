@@ -128,6 +128,14 @@ def set_wallet_status(chain: str, address: str, to_status: str, *,
     ch, addr = _key(chain, address)
     if not addr or to_status not in WALLET_STATES:
         return False
+    # Spec section 21: a DORMANT wallet is never retired by the machine.
+    # The probation judge already holds them; this is the floor under every
+    # other automated caller, present or future. An operator (any actor
+    # other than "system") can still decide otherwise, and it is recorded.
+    if to_status == RETIRED and actor == "system":
+        from . import registry
+        if registry.known_dormant(ch, [addr]):
+            return False
     now = _now()
     row = engine.one(
         "SELECT status FROM wallet_universe WHERE chain=? AND address=?",
@@ -686,19 +694,30 @@ def put_candidate(chain: str, address: str, **fields) -> None:
     if not addr:
         return
     now = _now()
+    # ONLY WHAT THE CALLER PASSED IS UPDATED. Every column used to be
+    # overwritten from `excluded`, so a second producer that knows less --
+    # Discovery's "seen in N distinct scanned tokens" knows no winners and
+    # no sample -- would have blanked the winner appearances and zeroed the
+    # sample an excavation had measured, which is a failed read written over
+    # a good one. `trader_type` keeps its COALESCE as before, and
+    # `found_via_token` is the FIRST token that found the wallet, never moved.
+    sets = []
+    for col in ("winner_appearances", "early_entries", "win_rate",
+                "usual_multiple", "token_types", "sample", "coverage",
+                "found_reason"):
+        if col in fields:
+            sets.append(f"{col}=excluded.{col}")
+    sets.append("trader_type=COALESCE(excluded.trader_type, "
+                "wallet_candidates.trader_type)")
+    sets.append("found_via_token=COALESCE(wallet_candidates.found_via_token, "
+                "excluded.found_via_token)")
+    sets.append("updated_at=excluded.updated_at")
     engine.execute(
         "INSERT INTO wallet_candidates(chain,address,state,found_via_token,"
         "found_reason,winner_appearances,early_entries,win_rate,"
         "usual_multiple,trader_type,token_types,sample,coverage,created_at,"
         "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT (chain,address) DO UPDATE SET "
-        "winner_appearances=excluded.winner_appearances, "
-        "early_entries=excluded.early_entries, win_rate=excluded.win_rate, "
-        "usual_multiple=excluded.usual_multiple, "
-        "trader_type=COALESCE(excluded.trader_type, "
-        "wallet_candidates.trader_type), "
-        "token_types=excluded.token_types, sample=excluded.sample, "
-        "coverage=excluded.coverage, updated_at=excluded.updated_at",
+        "ON CONFLICT (chain,address) DO UPDATE SET " + ", ".join(sets),
         (ch, addr, fields.get("state") or "PENDING",
          fields.get("found_via_token"), fields.get("found_reason"),
          engine.encode(fields.get("winner_appearances") or []),

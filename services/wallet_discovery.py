@@ -875,15 +875,136 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
     # sense an alert is -- it is why RayTrack knows this wallet -- so the
     # qualified ones enter the registry and outlive the token being unwatched
     # (SS23, SS47).
+    #
+    # WITH ITS PROVENANCE. These rows used to carry the token and a score and
+    # nothing else: no run, no Telegram-or-dashboard, no category, no labels
+    # -- so a sighting could not be joined back to the run that made it, and
+    # "seen as a dormant whale on a Telegram /scan" was unanswerable from the
+    # one table built to answer it. `evidence` carries it (the observation
+    # schema has no columns for it and is not this module's to change).
+    run_row = _run_provenance(run_id)
     for r in rows:
         if r.get("excluded"):
             continue
-        registry.observe(chain, r["wallet"], source="WALLET_DISCOVERY",
+        registry.observe(chain, r["wallet"], source=registry.WALLET_DISCOVERY,
                          token=token, symbol=symbol,
                          signal_score=r.get("alpha_quality"),
                          worth_usd=(r.get("performance") or {}).get("worth_usd"),
-                         token_context=token_context or {})
-    return {"run_id": run_id, "counts": counts, "stages": stages, "rows": rows}
+                         token_context=token_context or {},
+                         evidence=discovery_provenance(r, run_id, run_row))
+    # After the sightings above, so this run's own token is one of the N.
+    repeat = _propose_repeat_discoveries(chain, token, rows)
+    return {"run_id": run_id, "counts": counts, "stages": stages, "rows": rows,
+            "repeat_candidates": repeat}
+
+
+@safe({})
+def _run_provenance(run_id: int) -> dict:
+    """Who asked for the run, read once per run rather than per wallet."""
+    return engine.one(
+        "SELECT COALESCE(source,'DASHBOARD') AS source, telegram_id, chat_id, "
+        "chat_type FROM discovery_runs WHERE id=?", (run_id,)) or {}
+
+
+def discovery_provenance(row: dict, run_id: int, run_row: dict | None) -> dict:
+    """What a Discovery sighting carries so it stays joinable to its run.
+
+    `run_id` is the join; `scan_source` (TELEGRAM / DASHBOARD) and the chat
+    say who asked; `category`, `groups`, `cohorts` and `selected_because`
+    say what the wallet was taken for; `labels` are the scanner's own; and
+    `position_usd`/`share_pct`/`rank` are the token context AT THE SCAN --
+    the holding, never the wallet's entry. `label` is the alpha verdict.
+    Nothing is defaulted: a missing value is absent, not zero.
+    """
+    tm = row.get("token_metrics") or {}
+    cat = tm.get("category") or category_of(row.get("cohorts"), tm)
+    out = {"run_id": run_id,
+           "scan_source": (run_row or {}).get("source"),
+           "telegram_id": (run_row or {}).get("telegram_id"),
+           "chat_id": (run_row or {}).get("chat_id"),
+           "category": cat,
+           "groups": groups_of(cat),
+           "cohorts": list(row.get("cohorts") or []),
+           "selected_because": list(row.get("selected_because")
+                                    or row.get("notable_because") or []),
+           "labels": list(row.get("labels") or []),
+           "label": row.get("label"),
+           "rank": row.get("rank"),
+           "position_usd": tm.get("usd"),
+           "share_pct": tm.get("share_pct"),
+           "holder_rank": tm.get("rank")}
+    return {k: v for k, v in out.items() if v not in (None, [], "")}
+
+
+#: Seen as a top wallet in this many DIFFERENT scanned tokens and the wallet
+#: becomes a candidate (a proposal, never a tracked wallet -- section 22).
+#: Tokens, not sightings: rescanning one token proves nothing new about the
+#: wallet. `DISCOVERY_CANDIDATE_TOKENS` changes it without a deploy.
+DISCOVERY_CANDIDATE_TOKENS = 3
+
+
+def discovery_candidate_tokens() -> int:
+    try:
+        v = int(os.environ.get("DISCOVERY_CANDIDATE_TOKENS") or
+                DISCOVERY_CANDIDATE_TOKENS)
+        return v if v >= 2 else DISCOVERY_CANDIDATE_TOKENS
+    except ValueError:
+        return DISCOVERY_CANDIDATE_TOKENS
+
+
+@safe(0)
+def _propose_repeat_discoveries(chain: str, token: str, rows: list) -> int:
+    """Repeated discovery across different tokens builds a candidate.
+
+    Discovery recorded every sighting and nothing ever read them together:
+    a wallet found as a top holder in five unrelated tokens was exactly as
+    unknown to the candidate queue as one found once. Two batched reads
+    for the whole run (the evidence, then who is already a candidate or in
+    the universe), then one write per wallet that crosses the line.
+
+    What the candidate does NOT carry is as important: no `early_entries`
+    and no `sample`. Those mean "early in winners" and "measured trades"
+    and promotion reads them (`wallet_import.promote_ready`); a scan proves
+    neither, so this candidate waits for a human or for real measurements
+    rather than promoting itself on scan sightings.
+    """
+    from data import universe as U
+    kept = [r["wallet"] for r in rows if not r.get("excluded")]
+    if not kept:
+        return 0
+    need = discovery_candidate_tokens()
+    ev = registry.discovery_evidence(chain, kept)
+    ripe = {w: e for w, e in ev.items() if e["tokens"] >= need}
+    if not ripe:
+        return 0
+    marks = ",".join("?" for _ in ripe)
+    taken = {r["address"]: r for r in engine.query(
+        f"SELECT address, found_reason FROM wallet_candidates "
+        f"WHERE chain=? AND address IN ({marks})", (chain, *ripe)) or []}
+    ours = {r["address"] for r in engine.query(
+        f"SELECT address FROM wallet_universe WHERE chain=? "
+        f"AND address IN ({marks})", (chain, *ripe)) or []}
+    n = 0
+    for w, e in ripe.items():
+        if w in ours:
+            continue                      # already in the universe
+        prior = taken.get(w)
+        # A candidate proposed for a stronger reason (early in winners)
+        # keeps it; only one this rule made is refreshed with the new count.
+        if prior and not str(prior.get("found_reason") or "").startswith(
+                REPEAT_REASON_PREFIX):
+            continue
+        runs = sorted({x for v in e["by_token"].values() for x in v})
+        reason = (f"{REPEAT_REASON_PREFIX} {e['tokens']} distinct scanned "
+                  f"tokens ({e['runs']} runs"
+                  + (f": #{', #'.join(str(x) for x in runs[-8:])}" if runs
+                     else "") + ")")
+        U.put_candidate(chain, w, found_via_token=token, found_reason=reason)
+        n += 1
+    return n
+
+
+REPEAT_REASON_PREFIX = "seen in"
 
 
 def _queue_history(chain: str, run_id: int, rows: list) -> int:
@@ -902,13 +1023,21 @@ def _queue_history(chain: str, run_id: int, rows: list) -> int:
         sc = tm.get("scan") or {}
         return max(float(tm.get("usd") or 0), float(sc.get("worth_usd") or 0))
 
+    def dormant(r):
+        # Said here, not looked up: this runs BEFORE the run's sightings
+        # are written, so the registry does not know yet what this run saw.
+        tm = r.get("token_metrics") or {}
+        cat = tm.get("category") or category_of(r.get("cohorts"), tm)
+        return "dormant" in groups_of(cat)
+
     n = 0
     for r in sorted(kept, key=size, reverse=True)[:discovery_backfill_cap()]:
         try:
             got = _bf.request(chain, r["wallet"],
                               priority=DISCOVERY_BACKFILL_PRIORITY,
                               reason=f"discovery run #{run_id}",
-                              requested_by="discovery")
+                              requested_by="discovery",
+                              dormant=dormant(r) or None)
             if got.get("state") in (_bf.QUEUED, _bf.RUNNING):
                 n += 1
         except Exception:                                    # noqa: BLE001

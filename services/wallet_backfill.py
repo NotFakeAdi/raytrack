@@ -126,6 +126,48 @@ def discovery_max_total_pages() -> int:
     return _int_env("DISCOVERY_BACKFILL_MAX_PAGES", 9)
 
 
+# DORMANT WALLETS GET THE DEEPEST HISTORY THE BUDGET ALLOWS (spec section
+# 21). A dormant wallet's whole point is what it did BEFORE it went quiet,
+# and nine pages (900 Solana transactions) of a wallet that last traded
+# eight months ago often stops short of the trades that made it worth
+# watching. So a dormant read, at the same background priority:
+#
+#   * goes first among background reads of its kind (`next_job`), after
+#     never-read wallets (first reads still beat resumes);
+#   * reads DORMANT_PASS_PAGES a pass (5, against Discovery's 3);
+#   * resumes up to `dormant_max_total_pages()` (30 = ~3,000 Solana
+#     transactions, against Discovery's 9), whoever queued it;
+#   * may queue past BACKGROUND_QUEUE_CAP, up to twice it.
+#
+# WHAT DOES NOT CHANGE: the hourly Helius allowance. Every dormant page is
+# still a background page, counted against `solana_background_pages_per_hour`
+# (40 pages ~ 48 Helius calls an hour) and the FIRST_READ_RESERVE inside it.
+# Helius answers ~35% of the shared key's calls with a rate limit on a bad
+# hour, and the same key carries the webhooks, so the priority moves WHICH
+# wallet gets the hour's pages, never how many there are. A 30-page dormant
+# read costs ~36 Helius calls over its life, spread over at least an hour.
+DORMANT_REASON = "dormant"        # `reason` prefix that marks a dormant read
+DORMANT_PASS_PAGES = 5
+
+
+def dormant_max_total_pages() -> int:
+    return _int_env("DORMANT_BACKFILL_MAX_PAGES", 30)
+
+
+def is_dormant_job(job: dict | None) -> bool:
+    return str((job or {}).get("reason") or "").startswith(DORMANT_REASON)
+
+
+def pass_pages(job: dict) -> int:
+    """Pages one background pass may read for this job, before the hour's
+    room and `max_pages()` cut it further (the worker applies both)."""
+    if is_dormant_job(job):
+        return DORMANT_PASS_PAGES
+    if job.get("requested_by") == "discovery":
+        return DISCOVERY_PASS_PAGES
+    return max_pages()
+
+
 _bg_pages: list = []              # (ts, pages) of background Solana reads
 
 
@@ -309,13 +351,17 @@ def coverage_start(row: dict | None) -> int | None:
 @safe({"state": FAILED, "why": "the store would not take the request"})
 def request(chain: str, wallet: str, *, priority: int = 5,
             reason: str | None = None, requested_by: str | None = None,
-            force: bool = False) -> dict:
+            force: bool = False, dormant: bool | None = None) -> dict:
     """Queue (or re-prioritise) a backfill. Returns the job's status.
 
     Asking again never creates a second job. A queued job is raised to the
     more urgent priority; a finished one is re-queued only when it is older
     than REFRESH_AFTER (or `force`), so pressing the button twice costs one
     backfill, not two.
+
+    `dormant` marks a dormant wallet's read (see DORMANT_REASON). None asks
+    the registry, for background requests only -- a caller that already
+    knows (a Discovery run, before its sightings are written) says so.
     """
     chain = (chain or "").lower()
     if chain not in CHAINS:
@@ -325,6 +371,21 @@ def request(chain: str, wallet: str, *, priority: int = 5,
         return {"state": FAILED, "why": "no wallet address"}
     now = _now()
     row = get(chain, addr)
+    if dormant is None and int(priority) >= 3:
+        try:
+            from data import registry as _reg
+            dormant = bool(_reg.known_dormant(chain, [addr]))
+        except Exception:                                    # noqa: BLE001
+            dormant = False
+    # The mark survives a later request that does not know (a re-queue by
+    # a sweep, an investigation): dormancy is permanent, the reason text
+    # is just where it is kept.
+    if dormant or is_dormant_job(row):
+        dormant = True
+        reason = str(reason or (row or {}).get("reason") or "history")
+        if not reason.startswith(DORMANT_REASON):
+            reason = f"{DORMANT_REASON}: {reason}"
+    cap = BACKGROUND_QUEUE_CAP * (2 if dormant else 1)
     # THE CAP LIVES HERE, SO EVERY PRODUCER OBEYS IT.
     #
     # Gating the sweeps one at a time left the one that is not a sweep:
@@ -341,7 +402,7 @@ def request(chain: str, wallet: str, *, priority: int = 5,
     # evaporated would leave the page saying "queued" about a job that
     # does not exist, which is the failure this whole change is about.
     if (not row and int(priority) >= 3 and not force
-            and queued_background() >= BACKGROUND_QUEUE_CAP):
+            and queued_background() >= cap):
         return {"state": NOT_QUEUED, "chain": chain, "wallet": addr,
                 "why": (f"{queued_background()} background reads are "
                         f"already waiting; this one is not queued yet")}
@@ -375,7 +436,7 @@ def request(chain: str, wallet: str, *, priority: int = 5,
     # opening a wallet does, and is the whole point of keeping room.
     if (int(priority) >= 3 and not force
             and state in (COMPLETE, PARTIAL, FAILED)
-            and queued_background() >= BACKGROUND_QUEUE_CAP):
+            and queued_background() >= cap):
         return {**status(chain, addr), "requeued": False,
                 "why": (f"{queued_background()} background reads are "
                         f"already waiting; this one keeps what it has")}
@@ -405,10 +466,15 @@ def next_job(now: int | None = None) -> dict | None:
         # A first read before a resume at the same priority: on .186's first
         # boot, 36 old partial reads took the hour's whole allowance and the
         # run somebody had just scanned waited behind them.
+        # Then a dormant wallet before an ordinary one (section 21: they
+        # get the deepest history the hour allows). `reason` is TEXT on
+        # both backends, so a prefix LIKE is portable; `detail` is JSONB
+        # on Postgres and could not carry the mark.
         "ORDER BY priority ASC, CASE WHEN state=? THEN 1 ELSE 0 END ASC, "
+        "CASE WHEN reason LIKE ? THEN 0 ELSE 1 END ASC, "
         "requested_ts ASC LIMIT 1",
         (QUEUED, now, FAILED, RATE_LIMITED, MAX_ATTEMPTS, now, RUNNING,
-         now - STALE_RUNNING, PARTIAL, now, PARTIAL))
+         now - STALE_RUNNING, PARTIAL, now, PARTIAL, DORMANT_REASON + "%"))
 
 
 def _claim(chain: str, addr: str, now: int) -> bool:
@@ -1075,27 +1141,167 @@ async def _solscan_pages(row: dict, budget: int, priority: int = 5):
         before = floor - 1
 
 
+def _alchemy_block(item: dict) -> int:
+    try:
+        return int(item.get("blockNum") or "0x0", 16)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _alchemy_cursor(raw) -> dict | None:
+    """The stored Alchemy checkpoint, or None for "start at the newest".
+
+    Rows written before pagination hold the literal "more", which names no
+    place in history; reading it as a fresh start re-reads the newest page
+    once (idempotent writes make that harmless) and then pages properly.
+    """
+    if not raw:
+        return None
+    try:
+        c = engine.decode(raw) if not isinstance(raw, dict) else raw
+    except Exception:
+        return None
+    if not isinstance(c, dict) or not isinstance(c.get("dirs"), dict):
+        return None
+    return c
+
+
 async def _alchemy_pages(chain: str, row: dict, budget: int,
                          priority: int = 5):
-    """One page each way. Alchemy is a fallback; it does not continue."""
+    """Pages by `pageKey`, both directions held in step by BLOCK.
+
+    THE BUG THIS REPLACES: it read the newest 1,000 transfers each way,
+    stored the literal cursor "more", and on resume ignored it -- so every
+    resume paid for the same newest page and a wallet with deeper history
+    sat PARTIAL forever, re-reading itself. `alchemy.transfers` always
+    took a `page_key`; nothing passed one.
+
+    Alchemy filters one side per request, so "from" and "to" page
+    independently and cover different stretches of time. Pairing a page
+    of each as it came would split a swap whose two legs fell on different
+    sides of a boundary into a lone transfer out and a lone transfer in --
+    the failure `_etherscan_pages` aligns against. So a page only releases
+    transfers ABOVE the floor both unfinished lists fully cover; the rest
+    wait in a buffer, and only the direction that limits the window is
+    fetched next.
+
+    The cursor is JSON: per direction, the page key to fetch again (the
+    oldest page with transfers not yet released, else the next page) and
+    whether it is finished, plus `below`, the floor already released. A
+    resume refetches from those keys and drops everything above `below`.
+    It ends (cursor None) only when both directions are finished and the
+    buffers are drained -- the clean stop the old code never reached.
+    """
     from providers import alchemy, evm_pairing
     wallet = row["wallet"]
-    items = []
-    more = False
-    for direction in ("from", "to"):
-        r = await alchemy.transfers(chain, wallet, direction=direction,
-                                    priority=priority)
-        if not r.ok:
-            yield {"error": r}
+    start, phase, saved = None, "old", None
+    if (row.get("newest_ref") and row.get("reached_start")
+            and row.get("newest_block")):
+        # Everything inside the bound was read: only what is newer.
+        start, phase = int(row["newest_block"]) + 1, "new"
+    else:
+        saved = _alchemy_cursor(row.get("cursor"))
+    below = (saved or {}).get("below")
+    dirs = {}
+    for d in ("from", "to"):
+        s = ((saved or {}).get("dirs") or {}).get(d) or {}
+        # `again`: this key re-reads a page part of which an earlier pass
+        # already released, so its transfers above `below` are dropped.
+        # A plain next-page key is never filtered: its transfers were
+        # never released, whatever block they sit at.
+        dirs[d] = {"next": s.get("key"), "done": bool(s.get("done")),
+                   "again": bool(s.get("again")) and below is not None,
+                   "buf": []}            # [(block, item, key that fetched it)]
+
+    def floor():
+        lows = [min(b for b, _, _ in st["buf"]) for st in dirs.values()
+                if not st["done"] and st["buf"]]
+        return max(lows) if lows else None
+
+    def cursor():
+        if all(st["done"] and not st["buf"] for st in dirs.values()):
+            return None
+        out = {}
+        for d, st in dirs.items():
+            if st["buf"]:
+                out[d] = {"key": st["buf"][0][2], "done": False,
+                          "again": True}
+            else:
+                out[d] = {"key": st["next"], "done": st["done"]}
+        return engine.encode({"below": f, "dirs": out})
+
+    pages, f = 0, below
+    top = {"ts": None, "block": None, "hash": None}   # a "new" pass's newest
+    while pages < budget:
+        cut = floor()
+        want = [d for d, st in dirs.items() if not st["done"] and (
+            not st["buf"] or min(b for b, _, _ in st["buf"]) == cut)]
+        for direction in want:
+            st = dirs[direction]
+            used = st["next"]
+            r = await alchemy.transfers(chain, wallet, direction=direction,
+                                        page_key=used, from_block=start,
+                                        priority=priority)
+            if not r.ok:
+                yield {"error": r}
+                return
+            for x in r.data.get("items") or []:
+                b = _alchemy_block(x)
+                if st["again"] and b > int(below):
+                    continue              # released by an earlier pass
+                st["buf"].append((b, x, used))
+            st["again"] = False
+            st["next"] = r.data.get("next")
+            # A key handed back unchanged would page forever.
+            if not st["next"] or st["next"] == used:
+                st["done"], st["next"] = True, None
+        pages += 1
+        # Released: everything if every list is finished, else what lies
+        # above the floor all unfinished lists cover.
+        unfinished = [st for st in dirs.values() if not st["done"]]
+        if unfinished and any(not st["buf"] for st in unfinished):
+            f_now = None                  # a list with nothing bounds nothing
+            release = []
+        else:
+            f_now = floor()
+            release = []
+            for st in dirs.values():
+                keep = []
+                for entry in st["buf"]:
+                    if f_now is None or entry[0] > f_now:
+                        release.append(entry[1])
+                    else:
+                        keep.append(entry)
+                st["buf"] = keep
+        if f_now is not None:
+            f = f_now
+        moves = alchemy.as_moves(chain, wallet, release)
+        read = evm_pairing.pair(chain, wallet, moves, source="alchemy")
+        nxt = cursor()
+        page = {"read": read, "oldest": read.get("oldest_ts"),
+                "newest": read.get("newest_ts"),
+                "newest_sig": None, "newest_block": None,
+                "cursor": nxt, "phase": phase, "seen": len(moves)}
+        best = max(moves, key=lambda m: m.get("block") or 0, default=None)
+        if best:
+            page["newest_sig"] = best.get("hash")
+            page["newest_block"] = best.get("block")
+        if phase == "new":
+            # Only the LAST page of an incremental pass may move the
+            # checkpoint: one that ran out of pages halfway and still
+            # advanced `newest_block` would skip the stretch it never read.
+            if best and (top["block"] is None or (best.get("block") or 0)
+                         > top["block"]):
+                top = {"ts": read.get("newest_ts"),
+                       "block": best.get("block"), "hash": best.get("hash")}
+            if nxt:
+                page.update(newest=None, newest_sig=None, newest_block=None)
+            else:
+                page.update(newest=top["ts"], newest_sig=top["hash"],
+                            newest_block=top["block"])
+        yield page
+        if not nxt:
             return
-        items += r.data.get("items") or []
-        more = more or bool(r.data.get("next"))
-    moves = alchemy.as_moves(chain, wallet, items)
-    read = evm_pairing.pair(chain, wallet, moves, source="alchemy")
-    yield {"read": read, "oldest": read.get("oldest_ts"),
-           "newest": read.get("newest_ts"),
-           "newest_sig": None, "cursor": "more" if more else None,
-           "phase": "old", "seen": len(moves)}
 
 
 def _pages_for(provider: str, chain: str, row: dict, budget: int, prices_for,
@@ -1301,6 +1507,18 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
         if not seen:
             detail["more_history"] = "unavailable"
             detail["resume"] = "stopped: the last pass read nothing new"
+        elif is_dormant_job(row) and priority > RESUME_UP_TO_PRIORITY:
+            # A dormant wallet reads deeper than a Discovery one, whoever
+            # queued it (DORMANT_REASON); the hourly allowance still paces it.
+            detail["dormant_depth"] = dormant_max_total_pages()
+            if total_pages >= dormant_max_total_pages():
+                detail["more_history"] = "exists"
+                detail["resume"] = (f"stopped at the {dormant_max_total_pages()}-page "
+                                    "ceiling for a dormant wallet; opening it reads further")
+            else:
+                resume_at = now + RESUME_AFTER
+                detail["more_history"] = "exists"
+                detail["resume"] = "continues automatically (dormant: read deepest)"
         elif row.get("requested_by") == "discovery" and priority > RESUME_UP_TO_PRIORITY:
             # A Discovery top wallet keeps reading, older each pass, until its
             # history covers the longest record window (the age bound) or it
@@ -1480,9 +1698,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
             if (job.get("chain") == "solana" and not skip
                     and int(job.get("priority") or 5) >= 3):
                 pages = max(1, min(background_room(), max_pages(),
-                                   DISCOVERY_PASS_PAGES
-                                   if job.get("requested_by") == "discovery"
-                                   else max_pages()))
+                                   pass_pages(job)))
             elif skip:
                 # Not Helius pages, so not the Helius allowance. Zerion's own
                 # daily budget and its reserve are what bound this.

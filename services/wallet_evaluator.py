@@ -77,13 +77,40 @@ def _measure(chain: str, address: str, cutoff: int) -> dict:
     toward coverage, and dropping it would flatter the win rate by hiding
     every token that was never interesting enough to watch.
     """
+    # EACH WALLET IS JUDGED FROM ITS OWN ENTRY. This measured every buyer
+    # from the watch's `first_mc` -- the cap when the FIRST tracked wallet
+    # bought -- so a wallet that bought at 5x that cap was credited with the
+    # whole run before it arrived, and one with no opening cap on the watch
+    # (most of them) was unmeasurable: the probation sample sat near zero
+    # and nothing was ever promoted. `token_watch_wallets.first_buy_mc` is
+    # the wallet's own first buy and is written once (`join_watch`).
+    #
+    # The watch's opening cap and peak still count, but ONLY for the wallet
+    # the watch opened on (`first_tracked_wallet`): for that wallet they are
+    # its entry and its after-entry peak. For anyone else the watch's peak
+    # may have come before they bought, so their peak is read from the
+    # market snapshots taken AT OR AFTER their own first buy.
     rows = engine.query(
         "SELECT t.token AS token, t.side AS side, t.usd AS usd, t.ts AS ts, "
-        "w.first_mc AS first_mc, w.peak_mc AS peak_mc, w.milestone AS ms "
+        "ww.first_buy_mc AS entry_mc, ww.first_buy_ts AS entry_ts, "
+        "CASE WHEN w.first_tracked_wallet=t.wallet THEN w.first_mc END "
+        "AS opened_mc, "
+        "CASE WHEN w.first_tracked_wallet=t.wallet THEN w.peak_mc END "
+        "AS opened_peak "
         "FROM trades t LEFT JOIN token_watches w "
         "ON w.chain=t.chain AND w.token=t.token "
+        "LEFT JOIN token_watch_wallets ww ON ww.chain=t.chain "
+        "AND ww.token=t.token AND ww.wallet=t.wallet "
         "WHERE t.chain=? AND t.wallet=? AND t.ts>=?",
         (chain, address, int(cutoff))) or []
+    # The highest cap seen since each token's own first buy, one read.
+    after = {r["token"]: r["peak"] for r in engine.query(
+        "SELECT s.token AS token, MAX(s.mcap_usd) AS peak "
+        "FROM token_performance_snapshots s JOIN token_watch_wallets ww "
+        "ON ww.chain=s.chain AND ww.token=s.token AND ww.wallet=? "
+        "WHERE s.chain=? AND ww.first_buy_ts IS NOT NULL "
+        "AND s.ts>=ww.first_buy_ts AND s.mcap_usd IS NOT NULL "
+        "GROUP BY s.token", (address, chain)) or []}
 
     buys = [r for r in rows if (r.get("side") or "").lower() == "buy"]
     sells = [r for r in rows if (r.get("side") or "").lower() == "sell"]
@@ -97,10 +124,13 @@ def _measure(chain: str, address: str, cutoff: int) -> dict:
         tok = r["token"]
         cur = per_token.setdefault(tok, {"first_mc": None, "peak_mc": None,
                                          "entry_mc": None, "ts": r.get("ts")})
-        if r.get("first_mc") is not None:
-            cur["first_mc"] = r["first_mc"]
-        if r.get("peak_mc") is not None:
-            cur["peak_mc"] = max(cur["peak_mc"] or 0, r["peak_mc"])
+        base = r.get("entry_mc") if r.get("entry_mc") is not None \
+            else r.get("opened_mc")
+        if base is not None:
+            cur["first_mc"] = base
+        for p in (r.get("opened_peak"), after.get(tok)):
+            if p is not None:
+                cur["peak_mc"] = max(cur["peak_mc"] or 0, p)
         if cur["ts"] is None or (r.get("ts") or 0) < cur["ts"]:
             cur["ts"] = r.get("ts")
 

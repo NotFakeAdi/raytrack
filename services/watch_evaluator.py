@@ -75,6 +75,39 @@ async def evaluate_due(market_for=None, limit: int = 100,
     return out
 
 
+def market_numbers(reading: dict | None) -> tuple:
+    """(market cap, liquidity, 24h volume) from a `market_for` reading.
+
+    THE KEYS `market_for` ACTUALLY RETURNS. This read `mcap` and
+    `liquidity`, which no index here produces -- DexScreener, Jupiter and
+    GeckoTerminal all answer `marketCap` and `liquidityUsd` -- so every
+    reading in production was None, `update_market` never ran, no watch
+    ever reached a milestone, `peak_mc` stayed at the opening cap, and the
+    probation sample built on it was empty. The test stubbed the same
+    wrong keys, which is "when a test seeds a value, check the writer
+    produces it" arriving through a fixture again.
+
+    Market cap first and FDV only in its absence -- the order every other
+    reader uses, so two screens cannot value one token differently.
+    """
+    r = reading or {}
+
+    def num(v, *, positive=False):
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return None              # missing or unreadable: unknown, not 0
+        if f < 0 or (positive and f == 0):
+            return None
+        return f
+
+    # A cap of 0 is no cap: an index that could not value the token.
+    mc = num(r.get("marketCap"), positive=True)
+    if mc is None:
+        mc = num(r.get("fdv"), positive=True)
+    return mc, num(r.get("liquidityUsd")), num(r.get("volume24h"))
+
+
 async def _evaluate_one(w: dict, market_for, t: int, out: dict) -> None:
     wid = int(w["id"])
     chain, token = w.get("chain"), w.get("token")
@@ -112,7 +145,8 @@ async def _evaluate_one(w: dict, market_for, t: int, out: dict) -> None:
             reading = {}
 
     moved = {}
-    if reading.get("mcap") is not None:
+    mc, liq, vol = market_numbers(reading)
+    if mc is not None:
         # `holders` IS NOT PASSED, and that is the honest version of
         # what was already happening: `audit/market` carries no holder
         # count -- no index this bot reads reports one -- so
@@ -121,9 +155,8 @@ async def _evaluate_one(w: dict, market_for, t: int, out: dict) -> None:
         # nothing. A holder list costs a read per token, which is the
         # spray the funnel exists to prevent; it comes from a SCAN, and
         # the dashboard offers one where the column is empty.
-        moved = U.update_market(
-            wid, mc=reading.get("mcap"), liquidity=reading.get("liquidity"),
-            volume_24h=reading.get("volume24h")) or {}
+        moved = U.update_market(wid, mc=mc, liquidity=liq,
+                                volume_24h=vol) or {}
         if moved.get("new_milestone"):
             out["milestones"] += 1
 
@@ -165,8 +198,25 @@ def evaluate_probation(now: int | None = None, limit: int = 50) -> dict:
     observed, which is the only way the sample ever grows.
     """
     t = int(now or _now())
-    out = {"looked": 0, "promoted": 0, "retired": 0, "held": 0}
-    for w in U.due_probation(now=t, limit=limit) or []:
+    out = {"looked": 0, "promoted": 0, "retired": 0, "held": 0,
+           "dormant_kept": 0, "decisions": []}
+    due = U.due_probation(now=t, limit=limit) or []
+    # Who among them is dormant, in one read per chain rather than per
+    # wallet. A failed read is an EMPTY answer here, and that is safe only
+    # because the guard below also refuses retirement on an inadequate
+    # sample -- it is not a finding that nobody is dormant.
+    dormant: dict = {}
+    by_chain: dict = {}
+    for w in due:
+        by_chain.setdefault(w.get("chain"), []).append(w.get("address"))
+    for ch, addrs in by_chain.items():
+        try:
+            from data import registry as _reg
+            for a, why in (_reg.known_dormant(ch, addrs) or {}).items():
+                dormant[(ch, a)] = why
+        except Exception as e:                               # noqa: BLE001
+            print("[probation] dormancy unreadable", type(e).__name__)
+    for w in due:
         out["looked"] += 1
         chain, addr = w.get("chain"), w.get("address")
         m = U.metrics(chain, addr, "all") or {}
@@ -186,19 +236,50 @@ def evaluate_probation(now: int | None = None, limit: int = 50) -> dict:
         # MULTIPLE INDEPENDENT winners, not one big one. A single 100x is a
         # story; two separate winners are evidence.
         if winners >= MIN_WINNERS and hits >= MIN_HITS:
-            U.set_wallet_status(
-                chain, addr, U.PROMOTED,
-                why=f"{winners} independent winners over {sample} trades",
-                evidence={"sample": sample, "winners": winners,
-                          "hits_2x": hits,
-                          "win_rate": m.get("win_rate")})
+            why = f"{winners} independent winners over {sample} trades"
+            ev = {"sample": sample, "winners": winners, "hits_2x": hits,
+                  "win_rate": m.get("win_rate")}
+            U.set_wallet_status(chain, addr, U.PROMOTED, why=why, evidence=ev)
             out["promoted"] += 1
-        elif winners == 0:
+            out["decisions"].append({"chain": chain, "address": addr,
+                                     "to_status": U.PROMOTED, "why": why,
+                                     "evidence": ev})
+        elif winners == 0 and (chain, addr) in dormant:
+            # SPEC SECTION 21: DORMANT WALLETS ARE PERMANENT. Good or bad
+            # they stay, classified -- a dormant wallet with no winner is
+            # still the population the product exists to study, and a
+            # retired one stops being streamed, so its next waking would be
+            # missed. Held on probation with the reason written down, never
+            # RETIRED, never deleted.
             U.set_wallet_status(
-                chain, addr, U.RETIRED,
-                why=f"no winner in {sample} trades",
-                evidence={"sample": sample, "win_rate": m.get("win_rate")})
+                chain, addr, U.PROBATION,
+                why=(f"dormant wallet kept: no winner in {sample} trades, "
+                     f"but dormant wallets are never retired "
+                     f"({dormant[(chain, addr)]})"),
+                evidence={"sample": sample, "winners": 0, "dormant": True,
+                          "dormant_why": dormant[(chain, addr)]})
+            out["dormant_kept"] += 1
+            out["held"] += 1
+        elif winners == 0 and sample < MIN_RETIRE_SAMPLE:
+            # Retiring stops the stream, so it needs more behind it than
+            # holding does. Now that winners are measured from each wallet's
+            # own entry, samples are non-zero for the first time; a
+            # threshold sized for promotion would retire wallets on eight
+            # unlucky trades.
+            U.set_wallet_status(
+                chain, addr, U.PROBATION,
+                why=(f"no winner in {sample} trades -- under the "
+                     f"{MIN_RETIRE_SAMPLE} a retirement needs"),
+                evidence={"sample": sample, "winners": 0})
+            out["held"] += 1
+        elif winners == 0:
+            why = f"no winner in {sample} trades"
+            ev = {"sample": sample, "win_rate": m.get("win_rate")}
+            U.set_wallet_status(chain, addr, U.RETIRED, why=why, evidence=ev)
             out["retired"] += 1
+            out["decisions"].append({"chain": chain, "address": addr,
+                                     "to_status": U.RETIRED, "why": why,
+                                     "evidence": ev})
         else:
             U.set_wallet_status(
                 chain, addr, U.PROBATION,
@@ -211,6 +292,11 @@ def evaluate_probation(now: int | None = None, limit: int = 50) -> dict:
 #: A decision needs this many observed trades behind it. Below it the honest
 #: answer is "not yet", and section 20 says so outright.
 MIN_SAMPLE = 8
+#: Retirement needs this many. More than a promotion: a promoted wallet that
+#: was a fluke costs some noise, a retired one that was not costs every
+#: alert it would have produced. Never applies to a dormant wallet, which
+#: is not retired at any sample (section 21).
+MIN_RETIRE_SAMPLE = 12
 #: Independent winning tokens, not one winner counted twice.
 MIN_WINNERS = 2
 #: And at least this many 2x-or-better outcomes, so "winner" is not one

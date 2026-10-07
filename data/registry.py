@@ -31,7 +31,17 @@ from .repo import safe
 # What put a wallet in front of us. Not the alert type -- an alert has one of
 # those and a scan does not, and "why do we know this wallet" has to be
 # answerable for both.
-SOURCES = ("WATCH_ALERT", "SCAN", "DCA", "CLUSTER", "MANUAL", "TRACKING")
+#
+# WALLET_DISCOVERY is what a scan actually writes (`wallet_discovery.analyse`,
+# for a Telegram /scan and a dashboard run alike -- which one is in the
+# observation's evidence, `scan_source`, beside its `run_id`). It was
+# missing from this list while being the commonest source in the table, and
+# "SCAN" was listed while nothing wrote it. SCAN stays, as the name older
+# rows and older filters may carry; nothing new is written under it.
+WALLET_DISCOVERY = "WALLET_DISCOVERY"
+SOURCES = ("WATCH_ALERT", WALLET_DISCOVERY, "SCAN", "DCA", "CLUSTER",
+           "MANUAL", "TRACKING")
+LEGACY_SOURCES = ("SCAN",)
 
 # Where a wallet stands. The order is the workflow, and it is one direction by
 # convention rather than by constraint: a wallet can be sent back to OBSERVED
@@ -110,7 +120,10 @@ def observe(chain: str, wallet: str, *, source: str, token: str | None = None,
          1 if _is_fresh(alert_type, labels) else 0))
 
     _touch_registry(chain, addr, ts)
-    refresh_rollups(chain, addr)
+    # A sighting with no alert type cannot change the wallet's alert types,
+    # so the second aggregate is skipped for it -- every discovery row is
+    # one, and a 50-holder run paid for 100 aggregates where 50 answer.
+    refresh_rollups(chain, addr, types=bool(alert_type))
     return obs_id
 
 
@@ -171,8 +184,25 @@ def _touch_registry(chain: str, addr: str, ts: int) -> None:
 
 # ---------------------------------------------------------------- rollups
 
+#: One unit of discovery EVIDENCE, as SQL. An alert is evidence on its own
+#: (each alert is a separate event, even on one token); a sighting without
+#: an alert -- a scan -- is evidence once per TOKEN, however many times the
+#: token is rescanned.
+#:
+#: `discovery_count` was COUNT(*), so scanning one token ten times made a
+#: wallet look ten times as discovered as one found once in each of two
+#: different tokens -- the opposite of what the number is read for. The
+#: sightings themselves stay append-only (`sightings` below); only what is
+#: COUNTED AS EVIDENCE changed. CAST, not a bare `'a' || alert_id`: an
+#: integer concatenated to text is the kind of thing only one backend lets
+#: past.
+EVIDENCE_KEY_SQL = ("CASE WHEN alert_id IS NOT NULL "
+                    "THEN 'a' || CAST(alert_id AS TEXT) "
+                    "ELSE 't' || COALESCE(token, '') END")
+
+
 @safe(None)
-def refresh_rollups(chain: str, wallet: str) -> dict | None:
+def refresh_rollups(chain: str, wallet: str, *, types: bool = True) -> dict | None:
     """Recompute one wallet's counters from its observations.
 
     A cache of a GROUP BY, written on the wallet row. The alternative is a
@@ -180,11 +210,13 @@ def refresh_rollups(chain: str, wallet: str) -> dict | None:
     to forbid and which turns a page into a timeout at a few thousand rows.
 
     Cheap by design: one aggregate over an index the observations already
-    carry, and it runs on write rather than on read.
+    carry, and it runs on write rather than on read. `types=False` skips the
+    second (the distinct alert types) for a sighting that has none to add.
     """
     addr = norm_address(chain, wallet)
     row = engine.one(
         "SELECT COUNT(*) AS n, "
+        f"COUNT(DISTINCT {EVIDENCE_KEY_SQL}) AS evidence, "
         "COUNT(DISTINCT token) AS tokens, "
         "COUNT(DISTINCT alert_id) AS alerts, "
         "MIN(observed_at) AS first_ts, MAX(observed_at) AS last_ts, "
@@ -195,22 +227,126 @@ def refresh_rollups(chain: str, wallet: str) -> dict | None:
     if not row:
         return None
 
-    kinds = engine.query(
-        "SELECT DISTINCT alert_type FROM wallet_observations "
-        "WHERE chain=? AND wallet=? AND alert_type IS NOT NULL",
-        (chain, addr)) or []
-    types = sorted({r["alert_type"] for r in kinds if r.get("alert_type")})
+    out = {"observations": row["n"], "evidence": row["evidence"],
+           "tokens": row["tokens"], "alerts": row["alerts"]}
+    if types:
+        kinds = engine.query(
+            "SELECT DISTINCT alert_type FROM wallet_observations "
+            "WHERE chain=? AND wallet=? AND alert_type IS NOT NULL",
+            (chain, addr)) or []
+        out["alert_types"] = sorted({r["alert_type"] for r in kinds
+                                     if r.get("alert_type")})
+        type_sql, type_arg = "alert_types=?", engine.encode(out["alert_types"])
+    else:
+        type_sql, type_arg = "alert_types=COALESCE(alert_types, ?)", \
+            engine.encode([])
 
     engine.execute(
         "UPDATE wallets SET discovery_count=?, unique_tokens=?, "
-        "unique_alerts=?, alert_types=?, first_observed_ts=?, "
+        f"unique_alerts=?, {type_sql}, first_observed_ts=?, "
         "last_observed_ts=?, best_signal=?, avg_signal=?, observed_capital=? "
         "WHERE chain=? AND address=?",
-        (row["n"], row["tokens"], row["alerts"], engine.encode(types),
+        (row["evidence"], row["tokens"], row["alerts"], type_arg,
          row["first_ts"], row["last_ts"], row["best"], row["avg_sig"],
          row["capital"], chain, addr), write=True)
-    return {"observations": row["n"], "tokens": row["tokens"],
-            "alerts": row["alerts"], "alert_types": types}
+    return out
+
+
+@safe({})
+def discovery_evidence(chain: str, wallets: list, *,
+                       limit: int = 5000) -> dict:
+    """{wallet: {"tokens", "runs", "sightings", "by_token": {token: [run]}}}
+    over each wallet's WALLET_DISCOVERY sightings, in ONE read.
+
+    The rule "seen in N distinct scanned tokens" reads `tokens`; `runs` and
+    `by_token` say how many separate runs saw it on each, so a token scanned
+    five times reads as one token seen in five runs rather than as five
+    discoveries. Run ids live in the observation's evidence (JSON, which
+    Postgres stores as JSONB and no LIKE can read), so they are decoded
+    here rather than counted in SQL. Bounded by `limit` rows.
+    """
+    addrs = sorted({norm_address(chain, w) for w in wallets or [] if w})
+    if not addrs:
+        return {}
+    marks = ",".join("?" for _ in addrs)
+    rows = engine.query(
+        f"SELECT wallet, token, evidence FROM wallet_observations "
+        f"WHERE chain=? AND source=? AND wallet IN ({marks}) "
+        f"ORDER BY observed_at DESC LIMIT ?",
+        (chain, WALLET_DISCOVERY, *addrs, int(limit))) or []
+    out: dict = {}
+    for r in rows:
+        d = out.setdefault(r["wallet"], {"tokens": 0, "runs": 0,
+                                         "sightings": 0, "by_token": {}})
+        d["sightings"] += 1
+        runs = d["by_token"].setdefault(r.get("token") or "", [])
+        run = (engine.decode(r.get("evidence")) or {}).get("run_id")
+        if run is not None and run not in runs:
+            runs.append(run)
+    for d in out.values():
+        d["tokens"] = sum(1 for t in d["by_token"] if t)
+        d["runs"] = len({x for v in d["by_token"].values() for x in v})
+    return out
+
+
+#: Words that mark a sighting as one of a DORMANT wallet: the judges' alert
+#: type and tags ("dormant"), and Discovery's category ("dormant_whale"...).
+_DORMANT = "dormant"
+
+
+@safe({})
+def known_dormant(chain: str, wallets: list, *, limit: int = 5000) -> dict:
+    """{wallet: why} for every wallet RayTrack has ever called dormant.
+
+    Spec section 21: dormant wallets are permanent -- good or bad they stay,
+    classified -- so anything that retires, deletes or deprioritises a
+    wallet asks this first. ONE function, because the probation judge and
+    the history backfill both need the answer and two copies of "is this a
+    dormant wallet" would drift (CLAUDE.md, "two places deciding one fact").
+
+    Generous on purpose: wrongly keeping a wallet costs a row; wrongly
+    retiring a dormant one breaks the rule. The evidence, any of:
+      * a sighting whose alert type names dormancy (the judge's verdict);
+      * a Discovery sighting whose category or groups name it;
+      * a tracked buy tagged dormant at the time (`token_watch_wallets`).
+    JSON columns are decoded here, never LIKE'd -- they are JSONB on
+    Postgres, where LIKE is an error.
+    """
+    addrs = sorted({norm_address(chain, w) for w in wallets or [] if w})
+    if not addrs:
+        return {}
+    marks = ",".join("?" for _ in addrs)
+    out: dict = {}
+    for r in engine.query(
+            f"SELECT wallet, alert_type, source, evidence "
+            f"FROM wallet_observations WHERE chain=? AND wallet IN ({marks}) "
+            f"AND (alert_type IS NOT NULL OR source=?) "
+            f"ORDER BY observed_at DESC LIMIT ?",
+            (chain, *addrs, WALLET_DISCOVERY, int(limit))) or []:
+        w = r["wallet"]
+        if w in out:
+            continue
+        if _DORMANT in str(r.get("alert_type") or "").lower():
+            out[w] = f"a {r['alert_type']} alert named it"
+            continue
+        if r.get("source") == WALLET_DISCOVERY:
+            ev = engine.decode(r.get("evidence")) or {}
+            cat = str(ev.get("category") or "")
+            if _DORMANT in cat or _DORMANT in (ev.get("groups") or []):
+                out[w] = (f"Discovery run #{ev.get('run_id')} classed it "
+                          f"{cat or 'dormant'}")
+    rest = [a for a in addrs if a not in out]
+    if rest:
+        marks = ",".join("?" for _ in rest)
+        for r in engine.query(
+                f"SELECT wallet, token, tags FROM token_watch_wallets "
+                f"WHERE chain=? AND wallet IN ({marks}) AND tags IS NOT NULL "
+                f"LIMIT ?", (chain, *rest, int(limit))) or []:
+            if r["wallet"] in out:
+                continue
+            if _DORMANT in (engine.decode(r.get("tags")) or []):
+                out[r["wallet"]] = "it bought a watched token while dormant"
+    return out
 
 
 @safe(0)

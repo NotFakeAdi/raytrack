@@ -32,6 +32,7 @@ import { ScoreChip } from "../components/DataTable";
 import { previousPath, useCrumbName } from "../components/Breadcrumbs";
 import { ExportMenu, StatusControl, WatcherControl } from "../components/WalletActions";
 import { WalletTrackPanel } from "../components/WalletTrackPanel";
+import { QualityPanel, WalletCharts, WalletMetrics } from "../components/WalletQuality";
 import { PinButton } from "../components/Workspace";
 import { Meter } from "../lib/charts";
 import { Term } from "../lib/glossary";
@@ -59,6 +60,11 @@ const SECTIONS: [string, string][] = [
   ["performance", "P&L"],
   ["holdings", "Top holdings"],
   ["results", "Wins & losses"],
+  // Added BELOW the owner's sections, never between them: the layout above
+  // is pinned (test_the_wallet_page_keeps_the_layout_the_owner_chose).
+  ["quality", "Why it matters"],
+  ["metrics", "Performance"],
+  ["charts", "Charts"],
   ["details", "Details"],
 ];
 
@@ -329,6 +335,23 @@ export default function WalletDetail() {
             <section id="results">
               <Outcomes chain={w.chain} o={w.outcomes} order={outcomeOrder}
                         onOrder={setOutcomeOrder} address={w.address} />
+            </section>
+
+            {/* The quality engine (.387), from the SAME request -- the
+                terminal's `quality` section and the horizon table the P&L
+                panel above reads, so no new clock and no second figure.
+                Separate verdicts, never one score; every one opens to its
+                evidence and to what the next rung still needs. */}
+            <section id="quality">
+              <QualityPanel q={w.quality} generatedAt={w.generated_at} />
+            </section>
+
+            <section id="metrics">
+              <WalletMetrics p={w.performance} q={w.quality} />
+            </section>
+
+            <section id="charts">
+              <WalletCharts p={w.performance} positions={w.positions} />
             </section>
 
             <section id="details">

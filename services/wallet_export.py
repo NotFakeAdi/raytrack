@@ -110,16 +110,63 @@ def _pct(v) -> str:
 
 # --------------------------------------------------------------- gathering
 
+def _pos(r: dict, k: str):
+    return (r.get("position") or {}).get(k)
+
+
+def _tagged(word: str):
+    return lambda r: (any(word in str(x) for x in (r.get("labels") or []))
+                      or any(word in str(x) for x in (r.get("alert_types") or [])))
+
+
+def _desc(get):
+    """Largest first, a missing value as -1 -- the SPA's `?? -1`, so the
+    file's order is the panel's order."""
+    return lambda r: -(get(r) if get(r) is not None else -1)
+
+
+#: The token panel's twelve views (`components/TokenWallets.tsx` VIEWS),
+#: as (filter, sort key). THE EXPORT IGNORED THE VIEW: the panel offers
+#: "Biggest sellers" or "Whale" and the download always gave every wallet in
+#: first-seen order. Mirrored key for key -- a test holds the two lists equal.
+TOKEN_VIEWS: dict = {
+    "all": (None, None),
+    "top_signal": (None, _desc(lambda r: r.get("best_signal"))),
+    "top_quality": (None, _desc(lambda r: r.get("discovery_value"))),
+    "top_holders": (None, _desc(lambda r: r.get("worth_usd"))),
+    "biggest_buyers": (None, _desc(lambda r: r.get("bought_usd"))),
+    "biggest_sellers": (lambda r: (_pos(r, "sells") or 0) > 0,
+                        lambda r: -(_pos(r, "sells") or 0)),
+    "profit_takers": (lambda r: (_pos(r, "realised_usd") or 0) != 0,
+                      lambda r: -(_pos(r, "realised_usd") or 0)),
+    "accumulation": (lambda r: (_pos(r, "buys") or 0) > 1,
+                     lambda r: -((_pos(r, "buys") or 0) - (_pos(r, "sells") or 0))),
+    "smart_money": (_tagged("smart"), None),
+    "fresh": (_tagged("fresh"), None),
+    "whale": (_tagged("whale"), None),
+    "dormant": (_tagged("dormant"), None),
+}
+
+
 @safe({"rows": [], "meta": {}})
-def gather_token(chain: str, token: str, *, limit: int = MAX_ROWS) -> dict:
-    """Every wallet one token taught us about, fully dressed.
+def gather_token(chain: str, token: str, *, limit: int = MAX_ROWS,
+                 view: str | None = None) -> dict:
+    """Every wallet one token taught us about, fully dressed -- through the
+    view the panel is showing (`TOKEN_VIEWS`), over the WHOLE set rather
+    than the 300 rows the panel loads.
 
     Built on `wallet_intel.token_wallets`, which batches the registry and
     position reads, so a five-hundred-wallet token is a handful of queries
     rather than fifteen hundred.
     """
     addr = norm_address(chain, token)
+    view = view if view in TOKEN_VIEWS else "all"
     rows = wallet_intel.token_wallets(chain, addr, limit=min(limit, MAX_ROWS))
+    keep, order = TOKEN_VIEWS[view]
+    if keep:
+        rows = [r for r in rows if keep(r)]
+    if order:
+        rows = sorted(rows, key=order)
     tok = engine.one("SELECT * FROM tokens WHERE chain=? AND address=?",
                      (chain, addr)) or {}
     span = engine.one(
@@ -156,6 +203,7 @@ def gather_token(chain: str, token: str, *, limit: int = MAX_ROWS) -> dict:
     return {"rows": rows,
             "meta": {"chain": chain, "token": addr,
                      "symbol": tok.get("symbol"), "name": tok.get("name"),
+                     "view": view,
                      "observed_wallets": len(rows),
                      "first_observed": span.get("first_ts"),
                      "last_observed": span.get("last_ts"),
@@ -190,9 +238,16 @@ def gather_wallets(*, limit: int = MAX_ROWS, verdicts: bool = False,
     """
     keep = {k: v for k, v in filters.items()
             if k in wallet_intel.FILTER_KEYS and v is not None}
+    # THE DIRECTION TRAVELS WITH THE ORDER. The list sorts `order_dir`
+    # ascending or descending; the export took only `order_by`, so a
+    # screen sorted oldest-first downloaded newest-first -- the same rows
+    # in the opposite order, which is a different file.
+    order_dir = "asc" if str(filters.get("order_dir") or "").lower() == "asc" \
+        else "desc"
     got = wallet_intel.leaderboard(limit=min(limit, MAX_ROWS),
                                    order_by=filters.get("order_by")
-                                   or wallet_intel.DEFAULT_ORDER, **keep)
+                                   or wallet_intel.DEFAULT_ORDER,
+                                   order_dir=order_dir, **keep)
     rows = got.get("rows") or []
     total = got.get("total")
 
@@ -227,6 +282,8 @@ def gather_wallets(*, limit: int = MAX_ROWS, verdicts: bool = False,
 
     return {"rows": rows,
             "meta": {**{k: keep.get(k) for k in wallet_intel.FILTER_KEYS},
+                     "order_by": filters.get("order_by")
+                     or wallet_intel.DEFAULT_ORDER, "order_dir": order_dir,
                      "verdicts": bool(verdicts),
                      "wallets": len(rows), "total_matching": total,
                      "complete": total is not None and len(rows) >= total,
@@ -276,7 +333,9 @@ def token_txt(bundle: dict) -> str:
          f"NAME:             {m.get('name') or 'unknown'}",
          f"CA:               {m.get('token')}",
          f"CHAIN:            {(m.get('chain') or '').title()}",
-         f"OBSERVED WALLETS: {m.get('observed_wallets')}",
+         f"OBSERVED WALLETS: {m.get('observed_wallets')}"
+         + (f" (view: {m['view'].replace('_', ' ')})"
+            if m.get("view") and m["view"] != "all" else ""),
          f"OBSERVATION:      {_day(m.get('first_observed'))} "
          f"to {_day(m.get('last_observed'))}",
          f"SIGHTINGS:        {m.get('sightings') or 0} "
@@ -852,10 +911,30 @@ def gather_dormant(*, limit: int = MAX_ROWS, **filters) -> dict:
     """
     from services import dormant
 
+    # The direction, like the Wallets export: the page sorts both ways and
+    # the file took only the column.
+    order_dir = "asc" if str(filters.pop("order_dir", "") or "").lower() == "asc" \
+        else "desc"
     got = dormant.listing(limit=min(limit, MAX_ROWS),
                           order_by=filters.pop("order_by", None)
-                          or dormant.DEFAULT_ORDER, **filters)
+                          or dormant.DEFAULT_ORDER, order_dir=order_dir,
+                          **filters)
     rows = got.get("rows") or []
+    # Section 21: every sighting carries its wallet's side of the Good /
+    # Bad split and the evidence that decided it -- read from the same
+    # cached build the Dormant page's split tabs show.
+    try:
+        sides = dormant.split_index(filters.get("chain") or None)
+    except Exception:                                        # noqa: BLE001
+        sides = {}
+    for r in rows:
+        s = sides.get((r.get("chain"), r.get("wallet")))
+        if s:
+            r["split_side"] = s.get("side")
+            r["split_verdict"] = s.get("verdict")
+            r["split_why"] = _joined(s.get("decided_by"))
+            r["evidence_state"] = s.get("evidence_state")
+            r["trader_quality"] = s.get("trader_quality")
 
     by_chain: dict = {}
     for r in rows:
@@ -953,7 +1032,7 @@ def gather_dormant(*, limit: int = MAX_ROWS, **filters) -> dict:
                      "total_matching": got.get("total"),
                      "complete": got.get("total") is not None
                      and len(rows) >= got.get("total"),
-                     "order_by": got.get("order_by"),
+                     "order_by": got.get("order_by"), "order_dir": order_dir,
                      "verified_from": got.get("verified_from"),
                      "capped_at": MAX_ROWS if len(rows) >= MAX_ROWS else None,
                      "generated_at": int(time.time())}}
@@ -1124,6 +1203,9 @@ DORMANT_COLUMNS = [
     ("_first_ca", "first_ca_we_hold"),
     ("_sources", "discovery_source"), ("_connections", "connections"),
     ("wallet_data_quality", "data_quality"),
+    ("split_side", "dormant_split"), ("split_verdict", "split_verdict"),
+    ("split_why", "split_decided_by"), ("evidence_state", "evidence"),
+    ("trader_quality", "trader_quality"),
 ]
 
 
@@ -1216,6 +1298,33 @@ def ranking_columns(kind: str) -> list:
             + [(k, label) for k, label in _ranking_extras(kind)])
 
 
+@safe({"rows": [], "meta": {}})
+def gather_ranking(kind: str, *, limit: int = MAX_ROWS, **filters) -> dict:
+    """One ranking, the WHOLE ranking up to the ceiling -- and a file that
+    says when it stopped.
+
+    The download asked for 200 rows and the route capped it at 500, so a
+    ranking with 1,400 qualifying wallets came back as its top 200 with
+    nothing in the file saying there were more. One row past the ceiling is
+    asked for, so "truncated" is a fact the query established rather than a
+    guess from a round number.
+    """
+    cap = max(1, min(int(limit), MAX_ROWS))
+    got = wallet_perf.ranking(kind, limit=cap + 1, **filters) or {}
+    rows = list(got.get("rows") or [])
+    truncated = len(rows) > cap
+    # The quality engine's verdicts beside each ranked wallet (section 36),
+    # batched -- the ranking's own columns stay exactly the ranking's.
+    rows = _attach_verdicts(rows[:cap])
+    meta = {**(got.get("meta") or {}), "kind": kind, "verdicts": True,
+            "wallets": len(rows), "truncated": truncated,
+            "complete": not truncated,
+            "capped_at": cap if truncated else None,
+            **{k: v for k, v in filters.items() if v is not None},
+            "generated_at": int(time.time())}
+    return {"rows": rows, "meta": meta}
+
+
 def ranking_txt(bundle: dict) -> str:
     """One ranking as a readable file.
 
@@ -1234,7 +1343,10 @@ def ranking_txt(bundle: dict) -> str:
     out = [f"RAYTRACK -- {m.get('title') or m.get('kind') or 'ranking'}",
            head,
            f"floor: {m.get('floor_note') or 'not stated'}",
-           f"rows: {len(rows)}",
+           f"rows: {len(rows)}"
+           + (f" -- TRUNCATED at {m['capped_at']}: more wallets qualify; "
+              "narrow the filters for the complete set"
+              if m.get("truncated") else ""),
            f"generated: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}",
            ""]
     for i, r in enumerate(rows, 1):
@@ -1267,15 +1379,19 @@ def ranking_csv(bundle: dict) -> str:
     # was last seen; the file carried three of those and left the rest to
     # be re-derived by hand.
     kind = str(m.get("kind") or "")
+    extra = list(_ranking_extras(kind))
+    if m.get("verdicts"):
+        have = {k for k, _ in extra}
+        extra += [(k, label) for k, label in VERDICT_COLUMNS if k not in have]
     w.writerow(["rank", "chain", "wallet", m.get("kind") or "value", "sample"]
-               + [label for _k, label in _ranking_extras(kind)])
+               + [label for _k, label in extra])
     for i, r in enumerate(rows, 1):
         # Empty, never 0. A wallet with too little history to judge did not
         # score nothing, and a spreadsheet will happily average a zero.
         w.writerow([i, r.get("chain"), r.get("wallet"),
                     "" if r.get("metric") is None else r.get("metric"),
                     "" if r.get("sample") is None else r.get("sample")]
-                   + [_blank(r.get(k)) for k, _label in _ranking_extras(kind)])
+                   + [_blank(r.get(k)) for k, _label in extra])
     return buf.getvalue()
 
 
@@ -1309,8 +1425,40 @@ def _xlsx_ready() -> bool:
         return False
 
 
-def _xlsx(rows: list, columns: list, sheet: str = "RayTrack") -> bytes:
-    """One sheet, typed cells, a frozen header and filters on.
+def _about(meta: dict | None) -> list:
+    """The file's own header, as (label, value) rows for an About sheet.
+
+    A spreadsheet has no title line, so a truncated or filtered XLSX looked
+    exactly like a complete, unfiltered one -- the Rankings file stopped at
+    200 rows and nothing in it said so. Every scalar in the bundle's meta
+    goes here: the filters that produced it, how many rows matched, how many
+    are in the file, and whether that is all of them.
+    """
+    m = dict(meta or {})
+    out: list = []
+    total, rows = m.get("total_matching"), m.get("wallets", m.get("count"))
+    if m.get("truncated") or m.get("capped_at"):
+        out.append(("COMPLETE", "NO -- truncated at "
+                    f"{m.get('capped_at') or rows} rows; narrow the filters "
+                    "for the complete set"))
+    elif total is not None and rows is not None:
+        out.append(("COMPLETE", "yes" if rows >= total else
+                    f"NO -- {rows} of {total} matching rows"))
+    elif m.get("truncated") is False:
+        out.append(("COMPLETE", "yes -- every matching row"))
+    for k, v in m.items():
+        if v is None or isinstance(v, (dict, list, tuple, set)):
+            continue
+        if k.endswith("_at") and isinstance(v, (int, float)) and v > 1e9:
+            v = _stamp(v)
+        out.append((k.replace("_", " "), v))
+    return out
+
+
+def _xlsx(rows: list, columns: list, sheet: str = "RayTrack",
+          about: list | None = None) -> bytes:
+    """One sheet, typed cells, a frozen header and filters on -- and, when
+    the caller has one, an About sheet saying what the file holds.
 
     `write_only` streams rather than building a whole workbook in memory:
     these exports are the full filtered dataset, not a page of it, and the
@@ -1350,13 +1498,27 @@ def _xlsx(rows: list, columns: list, sheet: str = "RayTrack") -> bytes:
         for i, (_key, label) in enumerate(columns, start=1):
             ws.column_dimensions[get_column_letter(i)].width = \
                 min(42, max(11, len(str(label)) + 3))
+    if about:
+        info = wb.create_sheet("About")
+        info.append(["RayTrack export", sheet])
+        info["A1"].font = Font(bold=True)
+        info.append(["rows in this file", len(rows)])
+        for label, value in about:
+            if isinstance(value, bool):
+                value = "yes" if value else "no"
+            info.append([str(label),
+                         value if isinstance(value, (int, float, str))
+                         else str(value)])
+        info.column_dimensions["A"].width = 26
+        info.column_dimensions["B"].width = 80
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
 
 def token_xlsx(bundle: dict) -> bytes:
-    return _xlsx(bundle.get("rows") or [], TOKEN_COLUMNS, "Token wallets")
+    return _xlsx(bundle.get("rows") or [], TOKEN_COLUMNS, "Token wallets",
+                 _about(bundle.get("meta")))
 
 
 # ------------------------------------------------- compare and behaviour --
@@ -1525,18 +1687,25 @@ def gather_behaviour(limit: int = MAX_ROWS) -> dict:
 
 def wallets_xlsx(bundle: dict) -> bytes:
     return _xlsx([_flatten(r) for r in bundle.get("rows") or []],
-                 _wallet_columns(bundle), "Wallets")
+                 _wallet_columns(bundle), "Wallets", _about(bundle.get("meta")))
 
 
 def dormant_xlsx(bundle: dict) -> bytes:
-    return _xlsx([_flatten(r) for r in bundle.get("rows") or []],
-                 WALLET_COLUMNS, "Dormant")
+    """THE DORMANT COLUMNS, not the Wallets page's. It used `WALLET_COLUMNS`
+    -- whose address key is `address` while a sighting keys it `wallet` --
+    so the XLSX named no wallet, no gap and no confidence: the Rankings bug
+    (`RANKING_EXTRAS`' comment) a second time. The CSV was always right."""
+    return _xlsx([_flatten_dormant(r) for r in bundle.get("rows") or []],
+                 DORMANT_COLUMNS, "Dormant", _about(bundle.get("meta")))
 
 
 def ranking_xlsx(bundle: dict) -> bytes:
-    kind = str((bundle.get("meta") or {}).get("kind") or "")
+    m = bundle.get("meta") or {}
+    kind = str(m.get("kind") or "")
+    cols = ranking_columns(kind)
     return _xlsx([_flatten(r) for r in bundle.get("rows") or []],
-                 ranking_columns(kind), "Ranking")
+                 _plus_verdicts(cols) if m.get("verdicts") else cols,
+                 "Ranking", _about(m))
 
 
 def wallet_one_xlsx(bundle: dict) -> bytes:
@@ -1582,6 +1751,14 @@ TOP_COLUMNS = [
     ("outlier_share_pct", "best position % of PnL"),
     ("form_90d", "recent form (90d)"), ("form_90d_usd", "90d realised $"),
     ("signal_quality", "signal quality"), ("data_confidence", "confidence"),
+    # The WHY beside each verdict, so the file is as checkable as the page:
+    # what earned the wallet its place, and what the next rung still needs.
+    ("why_notable", "why notable"),
+    ("evidence_next", "next evidence level"),
+    ("evidence_missing", "missing for next level"),
+    ("ranking_gate_passed", "passed evidence gate"),
+    ("excluded_from_rankings", "infrastructure (excluded)"),
+    ("exclusion_reason", "exclusion reason"),
     ("observed_from_ts", "observed from"),
     ("history_complete", "history complete"),
 ]
@@ -1594,6 +1771,8 @@ def _flatten_top(r: dict, universe: dict | None = None) -> dict:
     out["universe_status"] = u.get("status")
     out["characteristics"] = _joined(r.get("characteristics"))
     out["concerns"] = _joined(r.get("concerns"))
+    out["why_notable"] = _joined(r.get("why_notable"))
+    out["evidence_missing"] = _joined(r.get("evidence_missing"))
     out["median_hold_hours"] = _hours(r.get("median_hold_seconds"))
     out["observed_from_ts"] = r.get("observed_from")
     return out
@@ -1627,19 +1806,218 @@ def gather_top(*, chain=None, period="30d", limit: int = MAX_ROWS,
             for r in rows]
     for r in rows:
         r.setdefault("period", period)
-    return {"rows": rows, "meta": {"kind": "top", "chain": chain,
-                                   "period": period, "count": len(rows)}}
+    total = got.get("total")
+    return {"rows": rows, "meta": {
+        "kind": "top", "chain": chain, "period": period, "count": len(rows),
+        "wallets": len(rows), "total_matching": total,
+        "complete": total is not None and len(rows) >= total,
+        "capped_at": int(limit) if total is not None and total > len(rows)
+        else None,
+        **{k: filters.get(k) for k in ("min_sample", "order_by", "order_dir",
+                                       "measured_only", "evidence_gate",
+                                       "include_excluded")},
+        "universe": (got.get("universe") or {}).get("note"),
+        "generated_at": int(time.time())}}
+
+
+def _plus_verdicts(base: list) -> list:
+    """`base` then the verdict columns it does not already carry -- a
+    watcher row has its own `source`, and two columns read from one key
+    would print it twice under two meanings."""
+    have = {k for k, _ in base}
+    return list(base) + [(k, label) for k, label in VERDICT_COLUMNS
+                         if k not in have]
+
+
+def _attach_verdicts(rows: list, addr_key: str = "wallet") -> list:
+    """Copies of `rows` with the ledger verdicts beside each, batched per
+    chain through `verdicts_bulk` (never a read per row). A key the row
+    already has is kept: the export adds the verdicts, it does not rewrite
+    what the page's reader said."""
+    out = [dict(r) for r in rows]
+    by_chain: dict = {}
+    for r in out:
+        if r.get("chain") and r.get(addr_key):
+            by_chain.setdefault(r["chain"], []).append(r[addr_key])
+    for ch, addrs in by_chain.items():
+        got = verdicts_bulk(ch, addrs) or {}
+        for r in out:
+            if r.get("chain") != ch or not r.get(addr_key):
+                continue
+            for k, v in (got.get(norm_address(ch, r[addr_key])) or {}).items():
+                r.setdefault(k, v)
+    return out
 
 
 @safe({"rows": [], "meta": {}})
 def gather_candidates(*, tab=None, chain=None, limit: int = MAX_ROWS,
                       **_ignored) -> dict:
-    """Promotion candidates, with the evidence each was surfaced on."""
+    """Promotion candidates, with the evidence each was surfaced on -- and
+    the quality engine's verdicts as columns (section 36)."""
     rows = wallet_intel.candidates(limit=int(limit), tab=tab,
                                    chain=chain) or []
-    return {"rows": list(rows),
+    rows = _attach_verdicts(list(rows))
+    return {"rows": rows,
             "meta": {"kind": "candidates", "tab": tab, "chain": chain,
-                     "count": len(rows)}}
+                     "count": len(rows),
+                     "capped_at": int(limit) if len(rows) >= int(limit) else None,
+                     "generated_at": int(time.time())}}
+
+
+#: The Wallets page's DEFAULT view -- the top wallets Discovery kept -- had
+#: no export at all: the menu exported the other view, so the file somebody
+#: downloaded from the screen they opened described different wallets.
+DISCOVERED_COLUMNS = [
+    ("chain", "chain"), ("wallet", "wallet"),
+    ("category", "discovery category"), ("because", "kept because"), ("found_on_token", "found on token"),
+    ("found_on_symbol", "found on symbol"), ("found_ts", "found"),
+    ("runs", "scans seen in"), ("worth_usd", "worth $ at scan"),
+    ("position_usd", "holding $ at scan"), ("stable_usd", "stables $ at scan"),
+    ("trades", "recorded trades"), ("last_trade_ts", "last trade"),
+    ("realised_usd", "realised PnL $"), ("open_positions", "open positions"),
+    ("history", "history read"),
+]
+
+
+@safe({"rows": [], "meta": {}})
+def gather_discovered(*, chain=None, order: str = "recent",
+                      limit: int = MAX_ROWS, **_ignored) -> dict:
+    """Every top wallet Discovery kept, through the page's own reader
+    (`wallet_discovery.discovered_wallets`) in the page's own order, with
+    the quality engine's verdicts as columns."""
+    from services import wallet_discovery as _wd
+    cap = max(1, min(int(limit), MAX_ROWS))
+    got = _wd.discovered_wallets(chain=chain or None, order=order or "recent",
+                                 limit=cap, offset=0) or {}
+    rows = []
+    for r in got.get("rows") or []:
+        x = dict(r)
+        x["found_on_token"] = (r.get("found_on") or {}).get("token")
+        x["found_on_symbol"] = (r.get("found_on") or {}).get("symbol")
+        x.pop("found_on", None)
+        x["found_ts"] = r.get("found_at")
+        x["categories"] = _joined(r.get("categories"))
+        rows.append(x)
+    rows = _attach_verdicts(rows)
+    total = got.get("total")
+    return {"rows": rows, "meta": {
+        "kind": "discovered", "chain": chain, "order": order,
+        "wallets": len(rows), "total_matching": total,
+        "complete": total is not None and len(rows) >= total,
+        "capped_at": cap if total is not None and total > len(rows) else None,
+        "generated_at": int(time.time())}}
+
+
+def discovered_csv(bundle: dict) -> str:
+    return _csv(bundle.get("rows") or [], _plus_verdicts(DISCOVERED_COLUMNS))
+
+
+def discovered_xlsx(bundle: dict) -> bytes:
+    return _xlsx(bundle.get("rows") or [], _plus_verdicts(DISCOVERED_COLUMNS),
+                 "Discovered wallets", _about(bundle.get("meta")))
+
+
+#: Section 21's split, as a file: every dormant wallet on its side, with the
+#: evidence that put it there.
+DORMANT_SPLIT_COLUMNS = [
+    ("chain", "chain"), ("wallet", "wallet"), ("side", "side"),
+    ("verdict", "verdict"), ("decided_by", "decided by"),
+    ("missing", "missing to decide"),
+    ("sightings", "dormant re-entries"), ("graded", "graded re-entries"),
+    ("median_pct", "median re-entry outcome %"),
+    ("positive_rate", "share positive"), ("cohort", "re-entry cohort"),
+    ("longest_gap_days", "longest gap (days)"),
+    ("best_confidence", "best dormancy confidence"),
+    ("capital_usd", "re-entry capital $"),
+    ("last_sighting_ts", "last re-entry"),
+    ("evidence_state", "evidence"), ("trader_quality", "trader quality"),
+    ("concerns", "concerns"), ("characteristics", "category"),
+    ("behaviour", "behaviour"), ("data_confidence", "confidence"),
+    ("closed_positions", "closed positions"),
+    ("realised_usd", "realised PnL $ (closed positions)"),
+    ("profit_factor", "profit factor"), ("why_notable", "why notable"),
+    ("last_trade_ts", "last trade"),
+]
+
+
+@safe({"rows": [], "meta": {}})
+def gather_dormant_split(*, chain=None, side: str | None = None,
+                         limit: int = MAX_ROWS, **_ignored) -> dict:
+    """One side of the split -- or both, when `side` is not given."""
+    from services import dormant as _dm
+    cap = max(1, min(int(limit), MAX_ROWS))
+    sides = [side] if side in _dm.SPLIT_SIDES else list(_dm.SPLIT_SIDES)
+    rows, counts, got = [], {}, {}
+    for s in sides:
+        got = _dm.split(chain=chain or None, side=s, limit=cap, offset=0) or {}
+        counts = got.get("counts") or counts
+        for r in got.get("rows") or []:
+            x = dict(r)
+            for k in ("decided_by", "missing", "concerns", "characteristics",
+                      "why_notable"):
+                x[k] = _joined(r.get(k))
+            rows.append(x)
+    rows = rows[:cap]
+    total = sum(counts.get(s, 0) for s in sides)
+    return {"rows": rows, "meta": {
+        "kind": "dormant_split", "chain": chain, "side": side or "both",
+        "wallets": len(rows), "total_matching": total,
+        "complete": len(rows) >= total,
+        "capped_at": cap if total > len(rows) else None,
+        "unexamined": got.get("unexamined"),
+        "rule": " | ".join(f"{k}: {v}" for k, v in (got.get("rule") or {}).items()),
+        "generated_at": int(time.time())}}
+
+
+#: The Best / Good / Bad re-entry cohorts -- the one dormant tab that had no
+#: export.
+DORMANT_COHORT_COLUMNS = [
+    ("chain", "chain"), ("wallet", "wallet"), ("cohort", "cohort"),
+    ("rule", "rule"), ("reentries", "re-entries"), ("graded", "graded"),
+    ("median_pct", "median outcome %"), ("mean_pct", "mean outcome %"),
+    ("positive_rate", "share positive"), ("best_pct", "best %"),
+    ("worst_pct", "worst %"), ("capital_usd", "re-entry capital $"),
+    ("capital_known", "re-entries priced"), ("last_ts", "last re-entry"),
+]
+
+
+@safe({"rows": [], "meta": {}})
+def gather_dormant_cohorts(*, chain=None, cohort: str = "all",
+                           horizon: str = "24h", limit: int = MAX_ROWS,
+                           **_ignored) -> dict:
+    """The cohort tab's whole list, through the tab's own reader, with the
+    quality verdicts beside each wallet."""
+    from services import dormant as _dm
+    cap = max(1, min(int(limit), MAX_ROWS))
+    got = _dm.cohorts(chain=chain or None, cohort=cohort, horizon=horizon,
+                      limit=cap, offset=0) or {}
+    rows = _attach_verdicts(list(got.get("rows") or []))
+    total = got.get("total")
+    return {"rows": rows, "meta": {
+        "kind": "dormant_cohorts", "chain": chain, "cohort": got.get("cohort"),
+        "horizon": got.get("horizon"), "wallets": len(rows),
+        "total_matching": total,
+        "complete": total is not None and len(rows) >= total,
+        "capped_at": cap if total is not None and total > len(rows) else None,
+        "note": got.get("note"), "generated_at": int(time.time())}}
+
+
+def dormant_cohorts_csv(bundle: dict) -> str:
+    return _csv(bundle.get("rows") or [], _plus_verdicts(DORMANT_COHORT_COLUMNS))
+
+
+def dormant_cohorts_xlsx(bundle: dict) -> bytes:
+    return _xlsx(bundle.get("rows") or [], _plus_verdicts(DORMANT_COHORT_COLUMNS),
+                 "Dormant cohorts", _about(bundle.get("meta")))
+
+
+def dormant_split_csv(bundle: dict) -> str:
+    return _csv(bundle.get("rows") or [], DORMANT_SPLIT_COLUMNS)
+
+
+def dormant_split_xlsx(bundle: dict) -> bytes:
+    return _xlsx(bundle.get("rows") or [], DORMANT_SPLIT_COLUMNS,
+                 "Dormant split", _about(bundle.get("meta")))
 
 
 WATCHER_COLUMNS = [
@@ -1654,18 +2032,20 @@ WATCHER_COLUMNS = [
 def gather_watchers(*, status="active", chain=None, **_ignored) -> dict:
     """The wallets being monitored, through the page's own reader."""
     from data import registry
-    rows = registry.watchers(status=status, chain=chain) or []
-    return {"rows": list(rows),
+    rows = _attach_verdicts(list(registry.watchers(status=status, chain=chain)
+                                 or []))
+    return {"rows": rows,
             "meta": {"kind": "watchers", "status": status, "chain": chain,
-                     "count": len(rows)}}
+                     "count": len(rows), "generated_at": int(time.time())}}
 
 
 def watchers_csv(bundle: dict) -> str:
-    return _csv(bundle.get("rows") or [], WATCHER_COLUMNS)
+    return _csv(bundle.get("rows") or [], _plus_verdicts(WATCHER_COLUMNS))
 
 
 def watchers_xlsx(bundle: dict) -> bytes:
-    return _xlsx(bundle.get("rows") or [], WATCHER_COLUMNS, "Watchers")
+    return _xlsx(bundle.get("rows") or [], _plus_verdicts(WATCHER_COLUMNS),
+                 "Watchers", _about(bundle.get("meta")))
 
 
 def top_csv(bundle: dict) -> str:
@@ -1673,15 +2053,17 @@ def top_csv(bundle: dict) -> str:
 
 
 def top_xlsx(bundle: dict) -> bytes:
-    return _xlsx(bundle.get("rows") or [], TOP_COLUMNS, "Top wallets")
+    return _xlsx(bundle.get("rows") or [], TOP_COLUMNS, "Top wallets",
+                 _about(bundle.get("meta")))
 
 
 def candidates_csv(bundle: dict) -> str:
-    return _csv(bundle.get("rows") or [], CANDIDATE_COLUMNS)
+    return _csv(bundle.get("rows") or [], _plus_verdicts(CANDIDATE_COLUMNS))
 
 
 def candidates_xlsx(bundle: dict) -> bytes:
-    return _xlsx(bundle.get("rows") or [], CANDIDATE_COLUMNS, "Candidates")
+    return _xlsx(bundle.get("rows") or [], _plus_verdicts(CANDIDATE_COLUMNS),
+                 "Candidates", _about(bundle.get("meta")))
 
 
 #: XLSX is offered only where `openpyxl` is importable. Advertising a
@@ -1705,7 +2087,9 @@ def render(kind: str, fmt: str, bundle: dict) -> tuple[str, str, str] | None:
     m = bundle.get("meta") or {}
     day = time.strftime("%Y%m%d", time.gmtime())
     if kind == "token":
-        stem = f"raytrack-{m.get('symbol') or 'token'}-wallets-{day}"
+        view = m.get("view")
+        stem = (f"raytrack-{m.get('symbol') or 'token'}-wallets"
+                + (f"-{view}" if view and view != "all" else "") + f"-{day}")
         body = {"txt": token_txt, "csv": token_csv, "json": as_json,
                 "xlsx": token_xlsx}[fmt](bundle)
     elif kind == "dormant":
@@ -1742,6 +2126,19 @@ def render(kind: str, fmt: str, bundle: dict) -> tuple[str, str, str] | None:
         stem = f"raytrack-behaviour-{day}"
         body = {"txt": behaviour_csv, "csv": behaviour_csv,
                 "json": as_json, "xlsx": behaviour_xlsx}[fmt](bundle)
+    elif kind == "discovered":
+        stem = f"raytrack-discovered-wallets-{m.get('chain') or 'all'}-{day}"
+        body = {"txt": discovered_csv, "csv": discovered_csv,
+                "json": as_json, "xlsx": discovered_xlsx}[fmt](bundle)
+    elif kind == "dormant_cohorts":
+        stem = (f"raytrack-dormant-cohort-{m.get('cohort') or 'all'}-"
+                f"{m.get('horizon') or '24h'}-{day}")
+        body = {"txt": dormant_cohorts_csv, "csv": dormant_cohorts_csv,
+                "json": as_json, "xlsx": dormant_cohorts_xlsx}[fmt](bundle)
+    elif kind == "dormant_split":
+        stem = f"raytrack-dormant-{m.get('side') or 'both'}-{day}"
+        body = {"txt": dormant_split_csv, "csv": dormant_split_csv,
+                "json": as_json, "xlsx": dormant_split_xlsx}[fmt](bundle)
     else:
         stem = f"raytrack-wallets-{m.get('status') or 'all'}-{day}"
         body = {"txt": wallets_txt, "csv": wallets_csv,

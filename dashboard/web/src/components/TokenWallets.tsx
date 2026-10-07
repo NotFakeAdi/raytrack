@@ -285,8 +285,8 @@ export function TokenWallets({ chain, token }: { chain: string; token: string })
     <Panel
       title="Wallet intelligence"
       note="Read from the permanent record, not from the watch — this keeps answering after the token is unwatched."
-      actions={<ExportMenu label="Export wallets"
-                           run={(f) => exportToken(chain, token, f)} />}
+      actions={<ExportMenu label={view === "all" ? "Export wallets" : `Export ${spec.label.toLowerCase()}`}
+                           run={(f) => exportToken(chain, token, f, view)} />}
     >
       <div className="filters wrap">
         {VIEWS.map((v) => {

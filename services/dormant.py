@@ -371,14 +371,17 @@ def _classify(graded: int, median: float | None, positive: float | None
     return "mixed", "neither consistently good nor consistently bad"
 
 
-def cohorts(*, chain: str | None = None, cohort: str = "all",
-            horizon: str = "24h", limit: int = 50, offset: int = 0) -> dict:
-    cohort = cohort if cohort in COHORTS else "all"
-    horizon = horizon if horizon in COHORT_HORIZONS else "24h"
+def _cohort_rows(chain: str | None, horizon: str) -> list:
+    """One row per dormant wallet with its graded re-entries and cohort.
+
+    Shared by `cohorts` and `split`, so the re-entry half of the Good /
+    Bad split is the cohort the Best/Good/Bad tabs already show -- one
+    reading of the same outcomes, not two.
+    """
     clause, args = _where({"chain": chain} if chain else {})
     rows = engine.query(
         f"SELECT o.chain, o.wallet, o.alert_id, o.buy_usd, o.observed_at, "
-        f"p.pct_change {_JOINS}"
+        f"i.gap_sec, i.dormancy_confidence, p.pct_change {_JOINS}"
         f"LEFT JOIN alert_performance p ON p.alert_id = o.alert_id "
         f"AND p.horizon = ? AND p.pct_change IS NOT NULL "
         f"WHERE {clause}", tuple([horizon] + list(args))) or []
@@ -387,7 +390,7 @@ def cohorts(*, chain: str | None = None, cohort: str = "all",
         w = by.setdefault((r["chain"], r["wallet"]), {
             "chain": r["chain"], "wallet": r["wallet"], "reentries": 0,
             "capital_usd": 0.0, "capital_known": 0, "outcomes": [],
-            "last_ts": 0})
+            "last_ts": 0, "longest_gap_sec": None, "best_confidence": None})
         w["reentries"] += 1
         if r.get("buy_usd") is not None:
             w["capital_usd"] += float(r["buy_usd"])
@@ -395,6 +398,11 @@ def cohorts(*, chain: str | None = None, cohort: str = "all",
         if r.get("pct_change") is not None:
             w["outcomes"].append(float(r["pct_change"]))
         w["last_ts"] = max(w["last_ts"], int(r.get("observed_at") or 0))
+        if r.get("gap_sec") is not None:
+            w["longest_gap_sec"] = max(w["longest_gap_sec"] or 0, r["gap_sec"])
+        if r.get("dormancy_confidence") is not None:
+            w["best_confidence"] = max(w["best_confidence"] or 0,
+                                       r["dormancy_confidence"])
     out = []
     for w in by.values():
         o = w.pop("outcomes")
@@ -410,6 +418,14 @@ def cohorts(*, chain: str | None = None, cohort: str = "all",
                     "best_pct": max(o) if o else None,
                     "worst_pct": min(o) if o else None,
                     "cohort": kind, "rule": rule})
+    return out
+
+
+def cohorts(*, chain: str | None = None, cohort: str = "all",
+            horizon: str = "24h", limit: int = 50, offset: int = 0) -> dict:
+    cohort = cohort if cohort in COHORTS else "all"
+    horizon = horizon if horizon in COHORT_HORIZONS else "24h"
+    out = _cohort_rows(chain, horizon)
     counts = {k: sum(1 for x in out if x["cohort"] == k)
               for k in ("best", "good", "bad", "mixed", "insufficient")}
     picked = out if cohort == "all" else [x for x in out if x["cohort"] == cohort]
@@ -426,3 +442,222 @@ def cohorts(*, chain: str | None = None, cohort: str = "all",
                      f"realised P&L). Classified only with {COHORT_MIN}+ "
                      "graded re-entries. A system watch -- not anybody's "
                      "tracked wallets.")}
+
+
+# -------------------------------------------------------------- the split --
+#
+# Section 21: GOOD / PROVEN dormants against BAD / UNPROVEN dormants. A
+# CLASSIFICATION of every wallet RayTrack ever judged dormant, never a
+# filter that removes one: every dormant wallet is on exactly one side, the
+# store keeps all of them, and there is no delete. Two independent bodies of
+# evidence decide it, and each row names which one did:
+#
+#   * what its re-entries were followed by -- the cohort above, from graded
+#     re-entry alerts (a market outcome after the wake-up), and
+#   * what the ledger says it IS as a trader -- `wallet_quality`'s trader
+#     quality and concerns, read through the one batched path Top Wallets
+#     and the exports use (`iter_wallets`), so the verdict here is the one on
+#     the wallet's own page.
+#
+# PROVEN needs one of them to say good and neither to say bad. Evidence that
+# disagrees is CONFLICTING, never averaged into a side it does not support;
+# no evidence either way is UNPROVEN, with what would prove it.
+
+SPLIT_SIDES = ("proven", "unproven")
+SPLIT_VERDICTS = ("PROVEN", "BAD", "CONFLICTING", "UNPROVEN")
+#: Trader-quality verdicts that count as the ledger saying "good". PROMISING
+#: is not proof -- it is the rung below it.
+SPLIT_GOOD_QUALITY = ("CONSISTENT", "PROVEN", "EXCEPTIONAL")
+SPLIT_HORIZON = "24h"
+#: Wallets examined per build, most recently sighted first. The ledger half
+#: replays every examined wallet's trades (batched); past this the payload
+#: says how many were left unexamined rather than pretending they were.
+SPLIT_CAP = 2000
+SPLIT_TTL = 600
+_split_cache: dict = {}
+
+
+def _split_decide(c: dict, q: dict | None) -> dict:
+    """One wallet's side, verdict and the evidence lines that decided it."""
+    decided, missing = [], []
+    good_re = c.get("cohort") in ("best", "good")
+    bad_re = c.get("cohort") == "bad"
+    graded = c.get("graded") or 0
+    if c.get("median_pct") is not None and graded >= COHORT_MIN:
+        decided.append(
+            f"re-entries: {graded} graded at {SPLIT_HORIZON}, median "
+            f"{c['median_pct']:+.0f}%, {100.0 * (c.get('positive_rate') or 0):.0f}% "
+            f"positive -> {c['cohort']}")
+    else:
+        missing.append(f"{graded} of {COHORT_MIN} graded re-entries needed to "
+                       f"judge its wake-ups")
+    good_ledger = bad_ledger = False
+    if q:
+        tq, ev = q.get("trader_quality"), q.get("evidence_state")
+        conc = q.get("concerns") or []
+        good_ledger = tq in SPLIT_GOOD_QUALITY
+        bad_ledger = "POOR" in conc
+        decided.append(f"ledger: evidence {ev}, trader quality {tq}"
+                       + (f", concerns {', '.join(conc)}" if conc else ""))
+        if not good_ledger and not bad_ledger:
+            nxt = (q.get("why_not") or {}).get("quality") or {}
+            if nxt.get("next"):
+                need = "; ".join((nxt.get("missing") or [])[:3])
+                missing.append(f"ledger: {nxt['next']} needs "
+                               + (need or "more closed positions"))
+    else:
+        missing.append("no recorded trades in the ledger to judge it as a trader")
+    good, bad = good_re or good_ledger, bad_re or bad_ledger
+    if good and not bad:
+        side, verdict = "proven", "PROVEN"
+    elif bad and not good:
+        side, verdict = "unproven", "BAD"
+    elif good and bad:
+        side, verdict = "unproven", "CONFLICTING"
+    else:
+        side, verdict = "unproven", "UNPROVEN"
+    # What is missing is said only where it is the answer: a BAD or a
+    # CONFLICTING wallet is decided, just not in its favour.
+    return {"side": side, "verdict": verdict, "decided_by": decided,
+            "missing": missing if verdict == "UNPROVEN" else []}
+
+
+def _split_build(chain: str | None) -> dict:
+    now = _now()
+    base = _cohort_rows(chain, SPLIT_HORIZON)
+    base.sort(key=lambda x: -(x.get("last_ts") or 0))
+    examined, skipped = base[:SPLIT_CAP], base[SPLIT_CAP:]
+    verdicts: dict = {}
+    by_chain: dict = {}
+    for c in examined:
+        by_chain.setdefault(c["chain"], []).append(c["wallet"])
+    try:
+        from services import wallet_quality as _wq
+        for ch, addrs in by_chain.items():
+            for addr, got in _wq.iter_wallets(ch, addrs, now=now):
+                q = got["quality"]
+                life = (got.get("horizons") or {}).get("all") or {}
+                verdicts[(ch, addr)] = {
+                    "evidence_state": q["evidence_state"],
+                    "trader_quality": q["trader_quality"],
+                    "concerns": q["concerns"],
+                    "characteristics": q["characteristics"],
+                    "behaviour": q["behaviour"],
+                    "data_confidence": q["data_confidence"],
+                    "why_not": q["why_not"],
+                    "why_notable": q["why_notable"],
+                    "closed_positions": life.get("graded_positions"),
+                    "realised_usd": life.get("realised_positions_usd"),
+                    "profit_factor": life.get("profit_factor"),
+                    "last_trade_ts": (q.get("activity") or {}).get("last_trade_ts"),
+                }
+    except Exception:                                        # noqa: BLE001
+        # The ledger half failed to read: every row keeps its re-entry
+        # evidence and says the ledger could not be read -- never "no trades".
+        verdicts = None
+    rows = []
+    for c in examined:
+        q = None if verdicts is None else verdicts.get(
+            (c["chain"], norm_address(c["chain"], c["wallet"])))
+        d = _split_decide(c, q)
+        if verdicts is None:
+            d["missing"] = [m for m in d["missing"]
+                            if not m.startswith("no recorded trades")]
+            d["decided_by"].append("ledger: could not be read this time")
+        rows.append({
+            "chain": c["chain"], "wallet": c["wallet"],
+            **d,
+            "sightings": c["reentries"], "graded": c["graded"],
+            "median_pct": c["median_pct"], "positive_rate": c["positive_rate"],
+            "cohort": c["cohort"], "last_sighting_ts": c["last_ts"],
+            "longest_gap_days": (round(c["longest_gap_sec"] / DAY, 1)
+                                 if c.get("longest_gap_sec") else None),
+            "best_confidence": c.get("best_confidence"),
+            "capital_usd": c["capital_usd"],
+            **{k: (q or {}).get(k) for k in (
+                "evidence_state", "trader_quality", "concerns",
+                "characteristics", "behaviour", "data_confidence",
+                "why_notable", "closed_positions", "realised_usd",
+                "profit_factor", "last_trade_ts")},
+        })
+    return {"rows": rows, "built_at": now, "examined": len(examined),
+            "unexamined": len(skipped), "ledger_read": verdicts is not None}
+
+
+def _split_order(r: dict):
+    # Proven: strongest trader verdict first, then the best wake-ups.
+    # Unproven: BAD first (the finding), then CONFLICTING, then the wallets
+    # that simply have no evidence yet, most recent first.
+    from services import wallet_quality as _wq
+    if r["side"] == "proven":
+        return (0, -_wq.QUALITY_RANK.get(r.get("trader_quality") or "", -1),
+                -(r.get("median_pct") if r.get("median_pct") is not None
+                  else -1e9), -(r.get("last_sighting_ts") or 0))
+    return (SPLIT_VERDICTS.index(r["verdict"]), 0, 0,
+            -(r.get("last_sighting_ts") or 0))
+
+
+def split(*, chain: str | None = None, side: str = "proven",
+          limit: int = 50, offset: int = 0) -> dict:
+    """Every dormant wallet, on one side of the Good / Bad line, with why.
+
+    The counts cover BOTH sides over the whole examined set, so the two tabs
+    always add up to every dormant wallet examined.
+    """
+    side = side if side in SPLIT_SIDES else "proven"
+    key = chain or ""
+    hit = _split_cache.get(key)
+    if not hit or time.time() - hit[0] > SPLIT_TTL:
+        hit = (time.time(), _split_build(chain))
+        _split_cache[key] = hit
+    built = hit[1]
+    rows = sorted((r for r in built["rows"] if r["side"] == side),
+                  key=_split_order)
+    # The two SIDES, and the three verdicts the unproven side holds. Named
+    # apart -- `unproven` the side and UNPROVEN the verdict are not one
+    # number, and keying both by the lower-cased word counted them twice.
+    counts = {"proven": 0, "unproven": 0, "bad": 0, "conflicting": 0,
+              "no_evidence": 0}
+    for r in built["rows"]:
+        counts[r["side"]] += 1
+        if r["verdict"] == "BAD":
+            counts["bad"] += 1
+        elif r["verdict"] == "CONFLICTING":
+            counts["conflicting"] += 1
+        elif r["verdict"] == "UNPROVEN":
+            counts["no_evidence"] += 1
+    return {
+        "rows": rows[offset:offset + limit], "total": len(rows),
+        "side": side, "counts": counts,
+        "examined": built["examined"], "unexamined": built["unexamined"],
+        "ledger_read": built["ledger_read"], "built_at": built["built_at"],
+        "rule": {
+            "proven": ("Its re-entries were followed by gains (cohort best or "
+                       f"good, {COHORT_MIN}+ graded at {SPLIT_HORIZON}) OR its "
+                       "ledger trader quality is "
+                       + "/".join(SPLIT_GOOD_QUALITY)
+                       + " -- and neither body of evidence says bad."),
+            "bad": ("Its re-entries mostly lost (cohort bad) or the ledger "
+                    "flags it POOR, and nothing says good."),
+            "conflicting": "One body of evidence says good, the other bad.",
+            "unproven": "Not enough of either to decide yet.",
+        },
+        "note": ("A classification, not a filter: every dormant wallet stays "
+                 "listed on one side or the other, and none is ever deleted "
+                 "or retired. "
+                 + (f"{built['unexamined']} older dormant wallets were not "
+                    f"examined in this pass (the {SPLIT_CAP} most recently "
+                    "sighted were)." if built["unexamined"] else "")),
+    }
+
+
+def split_index(chain: str | None = None) -> dict:
+    """{(chain, wallet): split row} over the whole examined set -- for the
+    exports, which annotate every sighting with its wallet's side."""
+    split(chain=chain, limit=0)
+    built = (_split_cache.get(chain or "") or (0, {"rows": []}))[1]
+    return {(r["chain"], r["wallet"]): r for r in built["rows"]}
+
+
+def clear_split_cache() -> None:
+    _split_cache.clear()

@@ -130,6 +130,99 @@ export interface HorizonRow {
   max_position_cost_usd: number | null;
   turnover: number | null;
   turnover_note: string;
+  // Per-POSITION figures (`wallet_ledger._position_stats`), the ones the
+  // quality engine compares. Optional: an older response has none.
+  closed_positions?: number;
+  graded_positions?: number;
+  winning_positions?: number;
+  losing_positions?: number;
+  position_win_rate?: number | null;
+  realised_positions_usd?: number | null;
+  graded_cost_usd?: number | null;
+  graded_roi_pct?: number | null;
+  profit_factor?: number | null;
+  profit_factor_note?: string | null;
+  expectancy_usd?: number | null;
+  expectancy_pct?: number | null;
+  median_return_pct?: number | null;
+  max_gain_pct?: number | null;
+  max_loss_pct?: number | null;
+  max_drawdown_usd?: number | null;
+  max_drawdown_pct_of_capital?: number | null;
+  longest_loss_streak?: number | null;
+  median_hold_seconds?: number | null;
+  graded_tokens?: number;
+  profitable_tokens?: number | null;
+  profitable_tokens_pct?: number | null;
+  pnl_excl_best_usd?: number | null;
+  pnl_excl_top3_usd?: number | null;
+  outlier_share_pct?: number | null;
+  best_position?: PositionRef | null;
+  worst_position?: PositionRef | null;
+}
+
+export interface PositionRef {
+  token: string; symbol: string | null; usd: number;
+  return_pct: number | null; closed_ts: number | null;
+}
+
+/** A rung on one of the quality engine's ladders, with its reasons. */
+export interface QualityRung {
+  state: string;
+  why: string[];
+  why_not: string[];
+  next: string | null;
+}
+
+/**
+ * `services/wallet_quality.assess`, as the wallet terminal serves it in its
+ * `quality` section. Separate verdicts on purpose -- evidence, trader
+ * quality, concerns, characteristics, behaviour, signal, confidence -- and
+ * nothing here blends them into one number.
+ */
+export interface WalletQuality {
+  evidence_state: string;
+  evidence: QualityRung;
+  trader_quality: string;
+  quality: QualityRung;
+  concerns: string[];
+  concern_detail: { code: string; why: string }[];
+  characteristics: string[];
+  characteristic_detail: { label: string; why: string }[];
+  behaviour: string | null;
+  behaviour_detail: { label: string; evidence?: string[]; unavailable?: string[] };
+  signal_quality: string;
+  signal: { state: string; events: number; why: string[];
+            positive_outcome_rate: number | null;
+            median_outcome_pct: number | null };
+  data_confidence: string;
+  confidence: { state: string; why: string[] };
+  infrastructure: { excluded_from_rankings: boolean; kind: string | null;
+                    why: string | null };
+  excluded_from_rankings: boolean;
+  ranking_gate_passed: boolean;
+  form_90d: { state: string; why: string; realised_usd?: number | null;
+              expectancy_usd?: number | null };
+  wealth: { tier: string | null; worth_usd: number | null; basis: string | null;
+            why: string };
+  activity: { last_trade_ts: number | null; days_since_last_trade: number | null;
+              dormant: boolean; note: string };
+  recency: Record<string, {
+    state: string; why: string; closed_positions?: number;
+    graded_positions?: number; realised_positions_usd?: number | null;
+    expectancy_usd?: number | null; position_win_rate?: number | null;
+    profit_factor?: number | null; max_drawdown_pct_of_capital?: number | null;
+  }>;
+  outlier_adjusted: { realised_usd: number | null; excl_best_usd: number | null;
+                      excl_top3_usd: number | null;
+                      outlier_share_pct: number | null;
+                      best_position: PositionRef | null };
+  why_notable: string[];
+  why_not: { evidence: { next: string | null; missing: string[] };
+             quality: { next: string | null; missing: string[] } };
+  observed_from?: number | null;
+  coverage_mode?: string | null;
+  history_complete?: boolean;
 }
 
 export interface Holding {
@@ -483,6 +576,9 @@ export interface Intel {
   };
   vocabulary: Record<string, string[]>;
   methodology: Record<string, string>;
+  /** The quality engine's verdicts (.387). Optional: the section can fail
+   *  on its own (`@safe({})`), and then it is `{}` -- said, not invented. */
+  quality?: Partial<WalletQuality>;
 }
 
 /** The quick-view shape: a different question, not a smaller document. */

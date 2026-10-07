@@ -1799,10 +1799,18 @@ def intel_token_wallets(chain: str, token: str, limit: int = Query(200, le=500),
 @router.get("/intel/tokens/{chain}/{token}/export")
 def intel_token_export(chain: str, token: str, fmt: str = Query("txt"),
                        limit: int = Query(5000, le=5000),
+                       view: str | None = None,
                        authorization: str | None = Header(default=None)):
+    """The token's wallets, through the VIEW the panel is showing (Biggest
+    sellers, Whale, ...) over the whole set -- it ignored the view and
+    always sent every wallet in first-seen order."""
     _auth(authorization)
+    if view and view not in wallet_export.TOKEN_VIEWS:
+        raise HTTPException(400, f"view must be one of "
+                                 f"{list(wallet_export.TOKEN_VIEWS)}")
     out = wallet_export.render(
-        "token", fmt, wallet_export.gather_token(chain, token, limit=limit))
+        "token", fmt, wallet_export.gather_token(chain, token, limit=limit,
+                                                 view=view))
     if out is None:
         raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
     body, media, filename = out
@@ -1932,6 +1940,7 @@ def intel_export(fmt: str = Query("txt"), chain: str | None = None,
                  exclude_bots: int = 1,
                  quality: str | None = None,
                  order_by: str = Query("discovery"),
+                 order_dir: str = Query("desc"),
                  since_ts: int | None = None, until_ts: int | None = None,
                  limit: int = Query(5000, le=5000),
                  min_worth: float | None = None, tracked: int = 0,
@@ -1955,6 +1964,9 @@ def intel_export(fmt: str = Query("txt"), chain: str | None = None,
         min_observations=min_observations, min_tokens=min_tokens,
         min_signal=min_signal, min_discovery=min_discovery, max_bot=max_bot,
         exclude_bots=bool(exclude_bots), quality=quality, order_by=order_by,
+        # The list sorts both ways; the file took only the column, so a
+        # screen sorted ascending downloaded descending (section 36 audit).
+        order_dir=ordering.direction(order_dir),
         since_ts=since_ts, until_ts=until_ts, limit=limit,
         min_worth=min_worth, tracked=bool(tracked) or None,
         verdicts=bool(verdicts)))
@@ -2062,6 +2074,19 @@ def intel_top_wallets(chain: str | None = None, period: str = "30d",
                            measured_only=not include_partial,
                            evidence_gate=bool(evidence_gate),
                            include_excluded=bool(include_excluded))
+
+
+@router.get("/intel/top-wallets/overview")
+def intel_wallets_overview(chain: str | None = None,
+                           authorization: str | None = Header(default=None)):
+    """The Wallets overview tiles: wallets per evidence state and per
+    characteristic (observed, measured, proven, notable, dormant, freshies,
+    whales, rich), counted on the server from the quality engine -- never by
+    a page that fetched every row. Stored reads only, cached; each half says
+    what it examined, and a partial universe is labelled a floor."""
+    _auth(authorization)
+    from services import wallet_overview as _wo
+    return _wo.overview(chain=chain or None)
 
 
 @router.get("/intel/rankings")
@@ -2213,7 +2238,8 @@ async def intel_ranking_price(kind: str, chain: str | None = None,
 @router.get("/intel/rankings/{kind}/export")
 def intel_ranking_export(kind: str, fmt: str = Query("txt"),
                          chain: str | None = None,
-                         limit: int = Query(200, le=500), window: str = "all",
+                         limit: int = Query(5000, ge=1, le=5000),
+                         window: str = "all",
                          include_bots: int = 0,
                          min_sample: int | None = Query(None, ge=1, le=1000),
                          authorization: str | None = Header(default=None)):
@@ -2235,15 +2261,24 @@ def intel_ranking_export(kind: str, fmt: str = Query("txt"),
     # sample floor and the export ignored it, so a file downloaded from a
     # screen showing eleven rows came back with two hundred -- "an export
     # takes the page's whole filter set", and this one took four of five.
-    bundle = wallet_perf.ranking(kind, chain=chain, limit=limit, window=window,
-                                 exclude_bots=not include_bots,
-                                 min_sample=min_sample)
+    #
+    # AND THE WHOLE RANKING, NOT ITS TOP 200. The page asked for 200 and this
+    # route capped at 500, with nothing in the file saying it had stopped.
+    # `gather_ranking` reads one row past the ceiling, so the file -- and the
+    # header below -- says TRUNCATED only when more wallets really qualify.
+    bundle = wallet_export.gather_ranking(kind, chain=chain, limit=limit,
+                                          window=window,
+                                          exclude_bots=not include_bots,
+                                          min_sample=min_sample)
     out = wallet_export.render("ranking", fmt, bundle)
     if out is None:
         raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
     body, media, filename = out
+    meta = bundle.get("meta") or {}
     return Response(content=body, media_type=media, headers={
-        "Content-Disposition": f'attachment; filename="{filename}"'})
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "X-RayTrack-Rows": str(meta.get("wallets") or 0),
+        "X-RayTrack-Truncated": "1" if meta.get("truncated") else "0"})
 
 
 @router.post("/intel/compare")
@@ -2460,6 +2495,7 @@ def intel_dormant_highlights(chain: str | None = None,
 def intel_dormant_export(fmt: str = Query("txt"),
                          limit: int = Query(5000, le=5000),
                          order_by: str = Query("confidence"),
+                         order_dir: str = Query("desc"),
                          chain: str | None = None, token: str | None = None,
                          wallet: str | None = None,
                          min_confidence: float | None = None,
@@ -2485,7 +2521,64 @@ def intel_dormant_export(fmt: str = Query("txt"),
                          classification, verified_only, exclude_bots,
                          since_ts, until_ts)
     out = wallet_export.render("dormant", fmt, wallet_export.gather_dormant(
-        limit=limit, order_by=order_by, **f))
+        limit=limit, order_by=order_by,
+        order_dir=ordering.direction(order_dir), **f))
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/intel/dormant/cohorts/export")
+def intel_dormant_cohorts_export(fmt: str = Query("xlsx"), cohort: str = "all",
+                                 chain: str | None = None, horizon: str = "24h",
+                                 limit: int = Query(5000, ge=1, le=5000),
+                                 authorization: str | None = Header(default=None)):
+    """The Best / Good / Bad tab as a file -- the whole cohort at the
+    horizon on screen, not the visible page. It had no export at all."""
+    _auth(authorization)
+    out = wallet_export.render("dormant_cohorts", fmt,
+                               wallet_export.gather_dormant_cohorts(
+                                   chain=chain, cohort=cohort, horizon=horizon,
+                                   limit=limit))
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/intel/dormant/split")
+def intel_dormant_split(side: str = "proven", chain: str | None = None,
+                        limit: int = Query(50, ge=1, le=200),
+                        offset: int = Query(0, ge=0),
+                        authorization: str | None = Header(default=None)):
+    """Section 21: Good / Proven dormants against Bad / Unproven dormants,
+    each row with the evidence that decided its side. A classification of
+    EVERY dormant wallet -- both sides together are all of them, and none
+    is ever deleted or retired. Stored reads only, cached."""
+    _auth(authorization)
+    if side not in dormant.SPLIT_SIDES:
+        raise HTTPException(400, f"side must be one of {list(dormant.SPLIT_SIDES)}")
+    return dormant.split(chain=chain or None, side=side, limit=limit,
+                         offset=offset)
+
+
+@router.get("/intel/dormant/split/export")
+def intel_dormant_split_export(fmt: str = Query("xlsx"),
+                               side: str | None = None,
+                               chain: str | None = None,
+                               limit: int = Query(5000, ge=1, le=5000),
+                               authorization: str | None = Header(default=None)):
+    """The split as a file: the side on screen (or both), every wallet on
+    it, with the evidence columns -- not the visible page."""
+    _auth(authorization)
+    if side and side not in dormant.SPLIT_SIDES:
+        raise HTTPException(400, f"side must be one of {list(dormant.SPLIT_SIDES)}")
+    out = wallet_export.render("dormant_split", fmt,
+                               wallet_export.gather_dormant_split(
+                                   chain=chain, side=side, limit=limit))
     if out is None:
         raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
     body, media, filename = out
@@ -2613,6 +2706,26 @@ def discovery_wallets(chain: str | None = None, order: str = "recent",
     _auth(authorization)
     return wallet_discovery.discovered_wallets(chain=chain or None, order=order,
                                                limit=limit, offset=offset)
+
+
+@router.get("/discovery/wallets/export")
+def discovery_wallets_export(fmt: str = Query("xlsx"),
+                             chain: str | None = None, order: str = "recent",
+                             limit: int = Query(5000, ge=1, le=5000),
+                             authorization: str | None = Header(default=None)):
+    """The Wallets page's DEFAULT view as a file. It had no export: the menu
+    on that page exported the other view, so the download described
+    different wallets from the screen it was pressed on. Same reader, same
+    chain and order, every row (not the page), with the quality verdicts."""
+    _auth(authorization)
+    out = wallet_export.render("discovered", fmt,
+                               wallet_export.gather_discovered(
+                                   chain=chain, order=order, limit=limit))
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @router.get("/discovery/contracts")

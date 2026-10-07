@@ -76,6 +76,18 @@ async def multiple_wallets(watch: dict) -> dict:
     # beside it, from ONE batched read over every participant -- this runs
     # on the wallet-alpha clock, never on the watch-alert path.
     crowd = _crowd(watch.get("chain"), [w.get("wallet") for w in every], n)
+    # THE CROWD IS COUNTED IN OPINIONS, NOT ADDRESSES (section 26). Two
+    # wallets one private funder set up are one operator, and a card
+    # announcing that "multiple wallets" agree would be the exact claim the
+    # brief forbids. The wording already said "1 independent"; the trigger
+    # now agrees with it. Safe against a failed lookup: `_crowd` falls back
+    # to every wallet independent, because no link evidence is not evidence
+    # of a link.
+    if (crowd.get("independent") or 0) < CROWD:
+        return {"state": "SKIPPED",
+                "why": f"{n} wallet(s), but {crowd.get('independent')} "
+                       f"independent -- linked wallets are one operator, "
+                       f"not a crowd"}
     lines = [f"<b>MULTIPLE TRACKED WALLETS</b> — {name}",
              "",
              f"{crowd['words']} · "

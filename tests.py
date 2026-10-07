@@ -38187,6 +38187,68 @@ def test_wallet_and_walletcheck_show_the_stored_verdict():
            "not assessed" in dead_card), (False, False, False))
 
 
+
+def test_two_wallets_one_funder_set_up_are_not_announced_as_a_crowd():
+    """Section 26: the MULTIPLE TRACKED WALLETS card counted addresses.
+
+    Its wording learned to say "2 tracked wallets (1 independent -- 2 share a
+    funder)", but the trigger still fired on the raw count, so a pair one
+    private funder set up was announced as wallets agreeing -- the exact
+    claim the brief forbids. The trigger now counts opinions. A FAILED
+    operator lookup must not suppress a real crowd: no link evidence is not
+    evidence of a link, so it falls back to every wallet independent.
+    """
+    import asyncio
+    from services import wallet_alpha_alerts as A
+    sent = []
+
+    async def fake_dispatch(cat, **kw):
+        sent.append((cat, kw))
+        return {"state": "SENT"}
+
+    saved = (A.DEL.dispatch, A._crowd, A.U.watch_wallets)
+    watch = {"chain": "solana", "token": "T" + "t" * 43, "symbol": "PAIR",
+             "tracked_wallets": 2, "tracked_capital_usd": 9000.0,
+             "first_mc": 100000.0, "latest_mc": 150000.0}
+    pair = [{"wallet": "W1" + "a" * 40, "first_buy_usd": 4500.0,
+             "first_buy_mc": 100000.0},
+            {"wallet": "W2" + "b" * 40, "first_buy_usd": 4500.0,
+             "first_buy_mc": 100000.0}]
+    try:
+        A.DEL.dispatch = fake_dispatch
+        A.U.watch_wallets = lambda chain, token: pair
+
+        A._crowd = lambda chain, wallets, n, noun="tracked wallet": {
+            "wallets": 2, "independent": 1, "linked_groups": [["W1", "W2"]],
+            "note": "2 share a funder", "words": "<b>2</b> tracked wallets"}
+        got = asyncio.run(A.multiple_wallets(watch))
+        check("a funder-linked pair is not a crowd", got["state"], "SKIPPED")
+        check("and says why in those words", "one operator" in got["why"], True)
+        check("nothing was sent", sent, [])
+
+        A._crowd = lambda chain, wallets, n, noun="tracked wallet": {
+            "wallets": 2, "independent": 2, "linked_groups": [], "note": None,
+            "words": "<b>2</b> tracked wallets"}
+        got = asyncio.run(A.multiple_wallets(watch))
+        check("two independent wallets still make a crowd",
+              (got["state"], len(sent)), ("SENT", 1))
+
+        # The REAL fallback, with the lookup failing.
+        A._crowd = saved[1]
+        import services.token_intel as TI
+        real_crowd = TI.crowd
+        TI.crowd = lambda chain, wallets: (_ for _ in ()).throw(
+            RuntimeError("operators unreadable"))
+        try:
+            sent.clear()
+            got = asyncio.run(A.multiple_wallets(watch))
+        finally:
+            TI.crowd = real_crowd
+        check("a failed lookup does not suppress a real crowd",
+              (got["state"], len(sent)), ("SENT", 1))
+    finally:
+        A.DEL.dispatch, A._crowd, A.U.watch_wallets = saved
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

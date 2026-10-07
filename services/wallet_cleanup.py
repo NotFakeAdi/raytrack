@@ -1,0 +1,537 @@
+"""The wallet population cleanup: classify everyone, change nothing until
+a person applies it, and never delete.
+
+THE ASK (section 33). ~2,600 wallets had accumulated -- tested traders,
+one-trade tourists, exchanges, linked sub-wallets -- and every ranking read
+all of them. This puts each wallet in ONE class with the reason:
+
+    notable / proven / measured   the evidence ladder reached that rung
+    poor                          enough graded positions, expectancy <= 0
+    recent                        too new to judge (first seen < RECENT_DAYS)
+    insufficient                  not enough record to judge -- UNKNOWN,
+                                  never read as poor
+    infrastructure                exchange / router / machinery
+    linked                        a member of an operator group that is not
+                                  the member the group is counted through
+
+TWO STEPS, AND ONLY THE SECOND CHANGES ANYTHING. `preview` classifies the
+whole population and stores the class, the reason and the PROPOSED flag on
+`wallet_classes`, plus a run row with counts per class and examples. It
+never writes `ranking_flag`. `apply` takes the newest preview -- refusing a
+stale or superseded one -- and changes ONLY the ACTIVE / EXCLUDED ranking
+flag, recording who ran it. Nothing here deletes a wallet, a trade or an
+observation; an EXCLUDED wallet is still in the store, still on its page,
+and back in the rankings the day a preview proposes ACTIVE again.
+
+DORMANT WALLETS ARE NEVER EXCLUDED OR CHANGED BY THIS (section 21, which
+overrides cleanup). Dormant is the quality engine's characteristic OR
+`registry.known_dormant` (generous on purpose: wrongly keeping a wallet
+costs a row). A dormant wallet is classified like any other so the counts
+are honest, but its proposed flag is NULL and `apply` skips it by
+construction (`dormant=0` is in the UPDATE's WHERE).
+
+BOUNDED AND CHUNKED. The quality engine's batched path
+(`wallet_quality.iter_wallets`, 100 wallets per batch) does the reading;
+each batch is followed by a short pause so the single store lock is handed
+to the webhook and the workers between batches. The dashboard route runs it
+on a thread and returns at once; the run row says how far it got.
+
+No provider call, ever: every input is a stored row.
+"""
+from __future__ import annotations
+
+import threading
+import time
+
+from data import engine
+from data import retention as _retention
+from data.models import norm_address
+from data.repo import safe
+
+DERIVATION_VERSION = 1
+
+CLASSES = ("notable", "proven", "measured", "poor", "recent",
+           "insufficient", "infrastructure", "linked")
+#: The classes a preview proposes to leave out of rankings. `insufficient`
+#: and `recent` are NOT here: missing history is not negative performance.
+EXCLUDE_CLASSES = ("infrastructure", "poor", "linked")
+ACTIVE, EXCLUDED = "ACTIVE", "EXCLUDED"
+
+#: First seen this recently and not yet measured: too new to judge.
+RECENT_DAYS = 14
+#: The population's ceiling. Production is ~2,600; past this the run says
+#: it was capped rather than silently classifying a sample.
+MAX_POPULATION = 20000
+#: Pause between batches, so 2,600 wallets do not hold the one lock.
+CHUNK_PAUSE_S = 0.05
+#: A preview older than this is refused by apply: the population moved.
+PREVIEW_TTL_S = 24 * 3600
+EXAMPLES_PER_CLASS = 5
+#: Runs kept (`data/retention.prune_cleanup_runs`).
+RUNS_KEEP = _retention.CLEANUP_RUNS_KEEP
+
+_lock = threading.Lock()
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+# ------------------------------------------------------------ population --
+
+def population(limit: int = MAX_POPULATION) -> tuple[dict, bool]:
+    """{chain: [address, ...]} -- every wallet the registry knows plus every
+    wallet with a recorded trade -- and whether the cap cut it short."""
+    out: dict = {}
+    n = 0
+    capped = False
+    for sql in ("SELECT chain, address AS wallet FROM wallets "
+                "ORDER BY last_seen DESC LIMIT ?",
+                "SELECT chain, wallet FROM trades GROUP BY chain, wallet "
+                "ORDER BY MAX(ts) DESC LIMIT ?"):
+        for r in engine.query(sql, (int(limit) + 1,)) or []:
+            if not r.get("chain") or not r.get("wallet"):
+                continue
+            a = norm_address(r["chain"], r["wallet"])
+            bucket = out.setdefault(r["chain"], {})
+            if a in bucket:
+                continue
+            if n >= limit:
+                capped = True
+                break
+            bucket[a] = True
+            n += 1
+    return {c: list(v) for c, v in out.items()}, capped
+
+
+def _first_sightings(chain: str, part: list) -> dict:
+    """{wallet: (source, evidence, observed_at)} -- the FIRST observation of
+    each wallet in the batch, which is what discovery is credited to."""
+    marks = ",".join("?" for _ in part)
+    rows = engine.query(
+        f"SELECT o.id, o.wallet, o.source, o.evidence, o.observed_at "
+        f"FROM wallet_observations o JOIN (SELECT wallet, MIN(observed_at) "
+        f"AS t FROM wallet_observations WHERE chain=? AND wallet IN ({marks}) "
+        f"GROUP BY wallet) f ON f.wallet=o.wallet AND f.t=o.observed_at "
+        f"WHERE o.chain=? ORDER BY o.id", (chain, *part, chain)) or []
+    out: dict = {}
+    for r in rows:
+        if r["wallet"] not in out:
+            out[r["wallet"]] = (r.get("source"),
+                                engine.decode(r.get("evidence")) or {},
+                                r.get("observed_at"))
+    return out
+
+
+def _strong_plays(chain: str, part: list) -> dict:
+    """{wallet: distinct strong-play tokens}. A strong play is a watched
+    token that reached a milestone (2x+) or closed a WINNER, or a token
+    winner archaeology recorded the wallet as an early buyer of."""
+    marks = ",".join("?" for _ in part)
+    seen: dict = {}
+    for r in engine.query(
+            f"SELECT w.wallet, w.token FROM token_watch_wallets w JOIN "
+            f"token_watches t ON t.chain=w.chain AND t.token=w.token "
+            f"WHERE w.chain=? AND w.wallet IN ({marks}) AND "
+            f"(t.milestone IS NOT NULL OR t.outcome=?)",
+            (chain, *part, "WINNER")) or []:
+        seen.setdefault(r["wallet"], set()).add(r["token"])
+    for r in engine.query(
+            f"SELECT wallet, token FROM winner_buyers WHERE chain=? AND "
+            f"wallet IN ({marks})", (chain, *part)) or []:
+        seen.setdefault(r["wallet"], set()).add(r["token"])
+    return {w: len(t) for w, t in seen.items()}
+
+
+def _first_seen_rows(chain: str, part: list) -> dict:
+    marks = ",".join("?" for _ in part)
+    return {r["address"]: (r.get("first_observed_ts") or r.get("first_seen"))
+            for r in engine.query(
+                f"SELECT address, first_seen, first_observed_ts FROM wallets "
+                f"WHERE chain=? AND address IN ({marks})", (chain, *part)) or []}
+
+
+# --------------------------------------------------------- classification --
+
+def classify(q: dict | None, *, dormant: bool, linked_through: str | None,
+             first_seen: int | None, now: int) -> tuple[str, str]:
+    """(class, reason) for one wallet. Pure.
+
+    `q` is `wallet_quality.assess` output, or None when the wallet has no
+    recorded trades (no ledger to judge). Precedence: infrastructure, then
+    linked, then the evidence ladder, then poor, then too-new, then
+    insufficient -- each reason names the evidence it rests on.
+    """
+    from services import wallet_quality as wq
+    if q and q.get("excluded_from_rankings"):
+        return "infrastructure", ((q.get("infrastructure") or {}).get("why")
+                                  or "infrastructure, not a trader")
+    if linked_through:
+        return "linked", linked_through
+    ev = (q or {}).get("evidence_state")
+    rank = wq.EVIDENCE_RANK.get(ev or "NEW", 0)
+    why_good = "; ".join(((q or {}).get("why_notable") or [])[:3])
+    if ev == "NOTABLE":
+        return "notable", f"evidence NOTABLE: {why_good or 'top rung'}"
+    if ev == "PROVEN":
+        return "proven", f"evidence PROVEN: {why_good or 'proven rung'}"
+    poor = next((c for c in ((q or {}).get("concern_detail") or [])
+                 if c.get("code") == "POOR"), None)
+    if poor:
+        return "poor", f"POOR: {poor.get('why')}"
+    if rank >= wq.EVIDENCE_RANK[wq.RANKING_GATE]:
+        return "measured", f"evidence {ev}: {why_good or 'measured rung'}"
+    if first_seen and now - int(first_seen) < RECENT_DAYS * 86400:
+        days = (now - int(first_seen)) / 86400
+        return "recent", (f"first seen {days:.0f} days ago -- too new to "
+                          f"judge, not judged poor")
+    if q is None:
+        return "insufficient", ("no recorded trades -- its record is "
+                                "unknown, not poor")
+    missing = (((q.get("why_not") or {}).get("evidence") or {})
+               .get("missing") or [])[:2]
+    return "insufficient", (f"evidence {ev or 'NEW'}"
+                            + (f": {'; '.join(missing)}" if missing else "")
+                            + " -- unknown, not poor")
+
+
+def _proposed(cls: str, dormant: bool) -> str | None:
+    if dormant:
+        return None              # section 21: never changed by cleanup
+    return EXCLUDED if cls in EXCLUDE_CLASSES else ACTIVE
+
+
+def _representatives(summ: dict, ops: dict) -> dict:
+    """{wallet: reason} for every linked member that is NOT the one its
+    group is counted through. The representative is the member with the
+    most evidence (rung, then graded positions), ties by address."""
+    from services import wallet_quality as wq
+    members: dict = {}
+    for key, op in ops.items():
+        members.setdefault(op["operator_id"], []).append(key)
+    out: dict = {}
+    for op_id, keys in members.items():
+        if len(keys) < 2:
+            continue
+
+        def order(k):
+            s = summ.get(k) or {}
+            return (-wq.EVIDENCE_RANK.get(s.get("evidence_state") or "NEW", 0),
+                    -(s.get("graded_positions") or 0), k[1])
+        rep = min(keys, key=order)
+        st = ops[rep]["strength"]
+        for k in keys:
+            if k != rep:
+                out[k] = (f"linked to {len(keys) - 1} other wallet(s) "
+                          f"({op_id}, {st}); counted once, through "
+                          f"{rep[1][:10]}...")
+    return out
+
+
+def _classify_population(run_id: int, now: int) -> dict:
+    from data import registry
+    from services import discovery_effectiveness as de
+    from services import operators, wallet_quality as wq
+    # The `linked` class reads operator assignments; bring them up to date
+    # first (a no-op when no evidence moved since the last pass).
+    operators.derive()
+    pop, capped = population()
+    summ: dict = {}
+    ops: dict = {}
+    for chain, addrs in pop.items():
+        for i in range(0, len(addrs), wq.BATCH):
+            part = addrs[i:i + wq.BATCH]
+            quality = {}
+            for a, got in wq.iter_wallets(chain, part, now=now):
+                # An empty book is no record, not a NEW record: without a
+                # trade there is nothing for a verdict to rest on, and the
+                # wallet is counted as unknown rather than judged.
+                if (got.get("book") or {}).get("trades"):
+                    quality[a] = got["quality"]
+            dormant = registry.known_dormant(chain, part) or {}
+            firsts = _first_sightings(chain, part)
+            seen = _first_seen_rows(chain, part)
+            plays = _strong_plays(chain, part)
+            for a, op in (operators.assignments(chain, part) or {}).items():
+                ops[(chain, a)] = op
+            for a in part:
+                q = quality.get(a)
+                d_why = None
+                if q and "DORMANT" in (q.get("characteristics") or []):
+                    d_why = next((c["why"] for c in
+                                  q.get("characteristic_detail") or []
+                                  if c.get("label") == "DORMANT"), "dormant")
+                d_why = d_why or dormant.get(a)
+                src, ev, first_at = firsts.get(a) or (None, {}, None)
+                summ[(chain, a)] = {
+                    "q": q, "dormant": bool(d_why), "dormant_why": d_why,
+                    "evidence_state": (q or {}).get("evidence_state"),
+                    "trader_quality": (q or {}).get("trader_quality"),
+                    "signal_quality": (q or {}).get("signal_quality"),
+                    "expectancy_usd": (((q or {}).get("recency") or {})
+                                       .get("all") or {}).get("expectancy_usd"),
+                    "graded_positions": (((q or {}).get("recency") or {})
+                                         .get("all") or {}).get(
+                                             "graded_positions"),
+                    "strong_plays": plays.get(a, 0),
+                    "first_source": de.source_of(src, ev) if src else None,
+                    "first_seen_at": first_at or seen.get(a),
+                }
+            if CHUNK_PAUSE_S:
+                time.sleep(CHUNK_PAUSE_S)
+
+    linked = _representatives(summ, ops)
+    rows, counts, examples = [], {c: 0 for c in CLASSES}, {c: [] for c in CLASSES}
+    changes = {"to_exclude": 0, "to_activate": 0, "unchanged": 0,
+               "dormant_protected": 0}
+    current = _current_flags(list(summ))
+    for (chain, a), s in summ.items():
+        cls, why = classify(s["q"], dormant=s["dormant"],
+                            linked_through=linked.get((chain, a)),
+                            first_seen=s["first_seen_at"], now=now)
+        prop = _proposed(cls, s["dormant"])
+        counts[cls] += 1
+        if len(examples[cls]) < EXAMPLES_PER_CLASS:
+            examples[cls].append({"chain": chain, "wallet": a, "reason": why,
+                                  "dormant": s["dormant"]})
+        cur = current.get((chain, a)) or ACTIVE
+        if prop is None:
+            changes["dormant_protected"] += 1
+        elif prop == cur:
+            changes["unchanged"] += 1
+        elif prop == EXCLUDED:
+            changes["to_exclude"] += 1
+        else:
+            changes["to_activate"] += 1
+        ev = s["evidence_state"]
+        sig = s["signal_quality"]
+        rows.append((chain, a, cls, why[:300], run_id, now,
+                     1 if s["dormant"] else 0,
+                     (s["dormant_why"] or None) and str(s["dormant_why"])[:200],
+                     (ops.get((chain, a)) or {}).get("operator_id"),
+                     ev, wq.EVIDENCE_RANK.get(ev) if ev else None,
+                     s["trader_quality"], sig,
+                     wq.SIGNAL_RANK.get(sig) if sig else None,
+                     s["expectancy_usd"], s["graded_positions"],
+                     s["strong_plays"], s["first_source"], s["first_seen_at"],
+                     prop, DERIVATION_VERSION))
+    for i in range(0, len(rows), 200):
+        # The classification fields are REPLACED, not COALESCEd: each is
+        # this run's computed answer, and an unknown it computed (None) is
+        # the truth now. The provenance is COALESCEd, and `ranking_flag`
+        # is not in this statement at all -- a preview cannot change one.
+        engine.executemany(
+            "INSERT INTO wallet_classes(chain,wallet,class,reason,run_id,"
+            "classified_at,dormant,dormant_why,operator_id,evidence_state,"
+            "evidence_rank,trader_quality,signal_quality,signal_rank,"
+            "expectancy_usd,graded_positions,strong_plays,first_source,"
+            "first_seen_at,proposed_flag,derivation_version) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT (chain,wallet) DO UPDATE SET class=excluded.class, "
+            "reason=excluded.reason, run_id=excluded.run_id, "
+            "classified_at=excluded.classified_at, dormant=excluded.dormant, "
+            "dormant_why=excluded.dormant_why, "
+            "operator_id=excluded.operator_id, "
+            "evidence_state=excluded.evidence_state, "
+            "evidence_rank=excluded.evidence_rank, "
+            "trader_quality=excluded.trader_quality, "
+            "signal_quality=excluded.signal_quality, "
+            "signal_rank=excluded.signal_rank, "
+            "expectancy_usd=excluded.expectancy_usd, "
+            "graded_positions=excluded.graded_positions, "
+            "strong_plays=excluded.strong_plays, "
+            "first_source=COALESCE(wallet_classes.first_source, "
+            "excluded.first_source), "
+            "first_seen_at=COALESCE(wallet_classes.first_seen_at, "
+            "excluded.first_seen_at), "
+            "proposed_flag=excluded.proposed_flag, "
+            "derivation_version=excluded.derivation_version",
+            rows[i:i + 200])
+        if CHUNK_PAUSE_S:
+            time.sleep(CHUNK_PAUSE_S)
+    return {"population": len(summ), "capped": capped,
+            "classified": len(rows), "counts": counts,
+            "examples": examples, "changes": changes}
+
+
+def _current_flags(keys: list) -> dict:
+    by: dict = {}
+    for chain, a in keys:
+        by.setdefault(chain, []).append(a)
+    out: dict = {}
+    for chain, addrs in by.items():
+        for i in range(0, len(addrs), 200):
+            part = addrs[i:i + 200]
+            marks = ",".join("?" for _ in part)
+            for r in engine.query(
+                    f"SELECT wallet, ranking_flag FROM wallet_classes WHERE "
+                    f"chain=? AND wallet IN ({marks})", (chain, *part)) or []:
+                out[(chain, r["wallet"])] = r.get("ranking_flag")
+    return out
+
+
+# ------------------------------------------------------------------ runs --
+
+def _run_row(run_id: int) -> dict | None:
+    r = engine.one("SELECT * FROM wallet_cleanup_runs WHERE id=?", (run_id,))
+    if not r:
+        return None
+    for k in ("counts", "examples", "changes", "applied"):
+        r[k] = engine.decode(r.get(k))
+    return r
+
+
+def _execute_preview(run_id: int) -> None:
+    now = _now()
+    try:
+        got = _classify_population(run_id, now)
+        engine.execute(
+            "UPDATE wallet_cleanup_runs SET state=?, finished_at=?, "
+            "population=?, classified=?, counts=?, examples=?, changes=?, "
+            "error=? WHERE id=?",
+            ("previewed", _now(), got["population"], got["classified"],
+             engine.encode(got["counts"]), engine.encode(got["examples"]),
+             engine.encode({**got["changes"], "capped": got["capped"]}),
+             None, run_id), write=True)
+    except Exception as e:                                   # noqa: BLE001
+        engine.execute(
+            "UPDATE wallet_cleanup_runs SET state=?, finished_at=?, error=? "
+            "WHERE id=?", ("failed", _now(),
+                           f"{type(e).__name__}: {str(e)[:160]}", run_id),
+            write=True)
+    finally:
+        if _lock.locked():
+            _lock.release()
+
+
+def preview(by: str | None = None, *, wait: bool = True) -> dict:
+    """Classify the whole population and store a preview. Changes no flag.
+
+    One run at a time: a second request while one is running gets the
+    running one back rather than a second pass over the same wallets.
+    `wait=False` runs on a thread (the dashboard route); the run row says
+    when it finished.
+    """
+    if not _lock.acquire(blocking=False):
+        return {"ok": False, "why": "a cleanup run is already in progress",
+                "run": last_run()}
+    try:
+        run_id = engine.returning_id(
+            "INSERT INTO wallet_cleanup_runs(state,created_at,created_by,"
+            "derivation_version) VALUES(?,?,?,?)",
+            ("running", _now(), (by or "dashboard")[:80], DERIVATION_VERSION))
+    except Exception:
+        _lock.release()
+        raise
+    if not run_id:
+        _lock.release()
+        return {"ok": False, "why": "the store did not accept a run row"}
+    if wait:
+        _execute_preview(run_id)
+    else:
+        threading.Thread(target=_execute_preview, args=(run_id,),
+                         daemon=True, name="wallet-cleanup").start()
+    return {"ok": True, "run": _run_row(run_id)}
+
+
+def apply(run_id: int | None = None, by: str | None = None) -> dict:
+    """Apply the NEWEST preview: change ACTIVE/EXCLUDED flags, nothing else.
+
+    Refused when the preview is not the newest run, not finished, already
+    applied, or older than PREVIEW_TTL_S -- applying a stale picture of the
+    population would change flags nobody was shown. Dormant wallets are
+    skipped in the statement itself (`dormant=0`), and no row is deleted.
+    """
+    latest = engine.one("SELECT id FROM wallet_cleanup_runs "
+                        "ORDER BY id DESC LIMIT 1")
+    if not latest:
+        return {"ok": False, "why": "no preview has been run"}
+    rid = int(run_id or latest["id"])
+    run = _run_row(rid)
+    if not run:
+        return {"ok": False, "why": f"no cleanup run #{rid}"}
+    if rid != int(latest["id"]):
+        return {"ok": False, "why": f"run #{rid} is not the newest preview "
+                                    f"(#{latest['id']}); preview again"}
+    if run["state"] != "previewed":
+        return {"ok": False, "why": f"run #{rid} is {run['state']}, not a "
+                                    f"finished preview"}
+    if _now() - int(run.get("finished_at") or 0) > PREVIEW_TTL_S:
+        return {"ok": False, "why": f"run #{rid} is older than "
+                                    f"{PREVIEW_TTL_S // 3600}h; preview again"}
+    if not _lock.acquire(blocking=False):
+        return {"ok": False, "why": "a cleanup run is in progress"}
+    try:
+        now = _now()
+        who = (by or "dashboard")[:80]
+        rows = engine.query(
+            "SELECT chain, wallet, proposed_flag, ranking_flag FROM "
+            "wallet_classes WHERE run_id=? AND dormant=0 AND "
+            "proposed_flag IS NOT NULL", (rid,)) or []
+        todo = [r for r in rows
+                if (r.get("ranking_flag") or ACTIVE) != r["proposed_flag"]]
+        done = {"excluded": 0, "activated": 0}
+        for i in range(0, len(todo), 200):
+            part = todo[i:i + 200]
+            engine.executemany(
+                "UPDATE wallet_classes SET ranking_flag=?, flag_changed_at=?, "
+                "flag_changed_by=?, flag_run_id=? WHERE chain=? AND wallet=? "
+                "AND run_id=? AND dormant=0",
+                [(r["proposed_flag"], now, who, rid, r["chain"], r["wallet"],
+                  rid) for r in part])
+            for r in part:
+                done["excluded" if r["proposed_flag"] == EXCLUDED
+                     else "activated"] += 1
+            if CHUNK_PAUSE_S:
+                time.sleep(CHUNK_PAUSE_S)
+        done["unchanged"] = len(rows) - len(todo)
+        engine.execute(
+            "UPDATE wallet_cleanup_runs SET state=?, applied_at=?, "
+            "applied_by=?, applied=? WHERE id=?",
+            ("applied", now, who, engine.encode(done), rid), write=True)
+    finally:
+        _lock.release()
+    try:
+        from services import top_wallets
+        top_wallets.clear_cache()   # the flag is read at build time
+    except Exception:                                        # noqa: BLE001
+        pass
+    return {"ok": True, "run": _run_row(rid), "applied": done}
+
+
+@safe(None)
+def last_run() -> dict | None:
+    r = engine.one("SELECT id FROM wallet_cleanup_runs ORDER BY id DESC "
+                   "LIMIT 1")
+    return _run_row(int(r["id"])) if r else None
+
+
+@safe({})
+def wallets(*, run_id: int | None = None, cls: str | None = None,
+            limit: int = 100, offset: int = 0) -> dict:
+    """One run's classified wallets, optionally one class. Store reads."""
+    where, args = ["1=1"], []
+    if run_id:
+        where.append("run_id=?")
+        args.append(int(run_id))
+    if cls and cls in CLASSES:
+        where.append("class=?")
+        args.append(cls)
+    w = " AND ".join(where)
+    total = int(engine.scalar(f"SELECT COUNT(*) AS n FROM wallet_classes "
+                              f"WHERE {w}", tuple(args), default=0) or 0)
+    rows = engine.query(
+        f"SELECT chain, wallet, class, reason, dormant, operator_id, "
+        f"evidence_state, proposed_flag, ranking_flag, classified_at, "
+        f"flag_changed_at, flag_changed_by FROM wallet_classes WHERE {w} "
+        f"ORDER BY class, wallet LIMIT ? OFFSET ?",
+        tuple(args + [int(limit), int(offset)])) or []
+    return {"rows": rows, "total": total, "classes": list(CLASSES)}
+
+
+def vocabulary() -> dict:
+    return {"classes": list(CLASSES), "exclude_classes": list(EXCLUDE_CLASSES),
+            "recent_days": RECENT_DAYS, "preview_ttl_s": PREVIEW_TTL_S,
+            "note": ("Apply changes only the ACTIVE/EXCLUDED ranking flag. "
+                     "No wallet is deleted, and dormant wallets are never "
+                     "excluded or changed.")}

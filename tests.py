@@ -37223,6 +37223,391 @@ def test_toptraders_answers_in_telegram_and_pages_the_stored_run():
         tt._ACTIVE.clear()
 
 
+# ------------------------------------- operators, discovery, cleanup --
+
+_BINANCE_SOL = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+
+
+def _op_fund(src, dst, sig, ts, chain="solana"):
+    from data import repo
+    repo.record_funding(chain, {"src": src, "dst": dst, "sig": sig, "ts": ts,
+                                "usd": 150.0})
+
+
+def test_an_exchange_funded_pair_is_not_an_operator_but_a_private_funder_is():
+    """Twenty wallets funded by one private address read as twenty
+    independent opinions. A shared NON-SERVICE funder now groups them, with
+    POSSIBLE/LIKELY and never 'verified' -- and a shared exchange hot wallet
+    groups nobody, because an exchange is not a relationship. Coordinated
+    buying on its own does not link (snipers co-enter without being
+    related); with a shared funder beside it the group is LIKELY."""
+    import time as _t
+    from data import engine
+    from services import operators as ops
+    _fresh_store()
+    now = int(_t.time())
+    F = "PrivFunder" + "f" * 34
+    a, b = "LinkedA" + "a" * 37, "LinkedB" + "b" * 37
+    x, y = "CexKidX" + "x" * 37, "CexKidY" + "y" * 37
+    _op_fund(F, a, "s1", now - 900)
+    _op_fund(F, b, "s2", now - 800)
+    _op_fund(_BINANCE_SOL, x, "s3", now - 700)
+    _op_fund(_BINANCE_SOL, y, "s4", now - 600)
+    got = ops.derive(now=now)
+    check("a pass ran and wrote the private pair", (got["skipped"],
+          got["wallets"]), (False, 2))
+    pa, pb = ops.assignments("solana", [a, b, x, y]).get(a), \
+        ops.assignments("solana", [a, b]).get(b)
+    check("the privately funded pair is one operator",
+          bool(pa) and pa["operator_id"] == (pb or {}).get("operator_id"), True)
+    check("one family of evidence is POSSIBLE, not LIKELY", pa["strength"],
+          "POSSIBLE")
+    check("the exchange-funded pair is NOT linked",
+          sorted(ops.assignments("solana", [x, y])), [])
+    grp = ops.of_wallet("solana", a)
+    check("the group says why, and never claims ownership",
+          ("funded by" in grp["summary"], "verified" in grp["note"].lower()
+           and "never verified" in grp["note"].lower()), (True, True))
+    check("nothing anywhere says the group is verified",
+          "VERIFIED" in ops.STRENGTHS, False)
+    check("an unchanged store is not re-derived", ops.derive()["skipped"], True)
+    check("and a forced pass rewrites nothing unchanged",
+          ops.derive(force=True)["written"], 0)
+
+    # Coordinated buys alone: three wallets buying together on three tokens.
+    c1, c2, c3 = ("CoordC1" + "1" * 37, "CoordC2" + "2" * 37,
+                  "CoordC3" + "3" * 37)
+    for n, tok in enumerate(("CT1", "CT2", "CT3")):
+        for k, w in enumerate((c1, c2, c3)):
+            _q_trade(w, tok, "buy", 1500.0, now - 3600 * (n + 1) + k * 5,
+                     n * 10 + k)
+    ops.derive(force=True)
+    check("coordinated buying alone links nobody",
+          sorted(ops.assignments("solana", [c1, c2, c3])), [])
+    # ...and with a shared private funder beside it, two families: LIKELY.
+    G = "CoordFunder" + "g" * 33
+    for k, w in enumerate((c1, c2, c3)):
+        _op_fund(G, w, f"g{k}", now - 100 + k)
+    ops.derive(force=True)
+    got = ops.assignments("solana", [c1, c2, c3])
+    check("funding plus coordination is LIKELY",
+          sorted({v["strength"] for v in got.values()}), ["LIKELY"])
+    check("all three are one group", len({v["operator_id"]
+                                          for v in got.values()}), 1)
+    check("the stored row carries its derivation version and stamp",
+          engine.one("SELECT derivation_version, computed_at FROM "
+                     "wallet_operators WHERE wallet=?", (c1,))
+          ["derivation_version"], ops.DERIVATION_VERSION)
+
+
+def test_a_linked_group_counts_once_in_top_wallets():
+    """'20 linked wallets agree' must not read as 20 independent wallets.
+    Top Wallets carries `operator_id` on every row and, by default, keeps
+    the best-placed member of a group with the others named on it; the
+    summary counts independent entities. The raw list is still there."""
+    import time as _t
+    from services import operators as ops, top_wallets as tw
+    _fresh_store()
+    tw.clear_cache()
+    now = int(_t.time())
+    a, b, solo = ("TwLinkA" + "a" * 37, "TwLinkB" + "b" * 37,
+                  "TwSolo" + "s" * 38)
+    for w in (a, b, solo):
+        _q_consistent(w, now, n=6)
+    F = "TwFunder" + "f" * 36
+    _op_fund(F, a, "t1", now - 500)
+    _op_fund(F, b, "t2", now - 400)
+    ops.derive(now=now)
+    got = tw.top_wallets(period="all", min_sample=1)
+    wallets = [r["wallet"] for r in got["rows"]]
+    check("the linked pair is one row", len([w for w in wallets
+                                            if w in (a, b)]), 1)
+    kept = next(r for r in got["rows"] if r["wallet"] in (a, b))
+    other = b if kept["wallet"] == a else a
+    check("the other member is named on it, not dropped",
+          kept["linked_in_view"], [other])
+    check("rows carry the operator id", bool(kept["operator_id"]), True)
+    check("the summary counts independent entities",
+          (got["summary"]["wallets"], got["operators"]["collapsed_wallets"]),
+          (2, 1))
+    raw = tw.top_wallets(period="all", min_sample=1, dedupe_operators=False)
+    check("the raw list still has all three", raw["summary"]["wallets"], 3)
+    check("and the cached rows were not mutated by the grouping",
+          "linked_in_view" in raw["rows"][0], False)
+    tw.clear_cache()
+
+
+def test_discovery_effectiveness_counts_each_source_from_stored_verdicts():
+    """Section 27: for wallets first found by /scan, Discovery, /toptraders
+    and alerts, how many later proved out -- per source and period, from
+    the quality engine's verdicts (copied by the classification run), never
+    a second judgement. A wallet with no recorded trades is UNKNOWN, not a
+    miss, and a later sighting never re-credits the discovery."""
+    import time as _t
+    from data import engine, registry
+    from services import discovery_effectiveness as de, wallet_cleanup as wc
+    _fresh_store()
+    wc.CHUNK_PAUSE_S = 0
+    now = int(_t.time())
+    s1, d1, a1, t1 = ("DeScan" + "1" * 38, "DeDisc" + "1" * 38,
+                      "DeAlrt" + "1" * 38, "DeTopT" + "1" * 38)
+    registry.observe("solana", s1, source=registry.WALLET_DISCOVERY,
+                     token="TokS", evidence={"run_id": 1,
+                                             "scan_source": "TELEGRAM"},
+                     observed_at=now - 20 * 86400)
+    registry.observe("solana", s1, source="WATCH_ALERT", token="TokS2",
+                     alert_type="whale", observed_at=now - 86400)
+    registry.observe("solana", d1, source=registry.WALLET_DISCOVERY,
+                     token="TokD", evidence={"run_id": 2,
+                                             "scan_source": "DASHBOARD"},
+                     observed_at=now - 3 * 86400)
+    registry.observe("solana", a1, source="WATCH_ALERT", token="TokA",
+                     alert_type="whale", observed_at=now - 40 * 86400)
+    registry.observe("solana", t1, source="TOP_TRADERS", token="TokT",
+                     observed_at=now - 60 * 86400)
+    _q_consistent(s1, now)
+    _q_wallet(a1, [(f"AP{i}", 1000.0, 500.0, 30 - i, 29 - i)
+                   for i in range(6)], now)
+    for tok in ("Win1", "Win2"):
+        engine.execute(
+            "INSERT INTO winner_buyers(chain,token,buy_rank,wallet,found_at) "
+            "VALUES(?,?,?,?,?)", ("solana", tok, 1, s1, now), write=True)
+    check("the source mapping reads the writer's provenance",
+          [de.source_of("WALLET_DISCOVERY", {"scan_source": "TELEGRAM"}),
+           de.source_of("WALLET_DISCOVERY", {}),
+           de.source_of("WATCH_ALERT", None), de.source_of("TOP_TRADERS", {}),
+           de.source_of("TRACKING", {})],
+          ["SCAN", "DISCOVERY", "ALERT", "TOP_TRADERS", "OTHER"])
+    before = de.report()
+    check("with nothing classified it says so", before["as_of"], None)
+    wc.preview(by="tester", wait=True)
+    rep = de.report()
+    rows = {r["source"]: r for r in rep["periods"]["all"]}
+    check("the /scan wallet measured, positive and a repeat on strong plays",
+          (rows["SCAN"]["discovered"], rows["SCAN"]["measured_or_better"],
+           rows["SCAN"]["positive_expectancy"],
+           rows["SCAN"]["repeat_strong_plays"]), (1, 1, 1, 1))
+    check("the later alert sighting did not re-credit it",
+          rows["ALERT"]["discovered"], 1)
+    check("the alert's losing wallet is not positive",
+          (rows["ALERT"]["with_record"], rows["ALERT"]["positive_expectancy"]),
+          (1, 0))
+    check("a Discovery wallet with no trades is unknown, not a miss",
+          (rows["DISCOVERY"]["without_record"],
+           rows["DISCOVERY"]["pct_of_with_record"]["measured"]), (1, None))
+    check("/toptraders is its own source", rows["TOP_TRADERS"]["discovered"], 1)
+    week = {r["source"]: r for r in rep["periods"]["7d"]}
+    check("the period is the period of FIRST discovery",
+          (week["SCAN"]["discovered"], week["DISCOVERY"]["discovered"]),
+          (0, 1))
+    wc.CHUNK_PAUSE_S = 0.05
+
+
+def test_cleanup_preview_changes_no_flag_and_apply_changes_only_the_flag():
+    """Section 33: classify the whole population with a reason, show counts
+    and examples BEFORE anything changes; apply changes only the
+    ACTIVE/EXCLUDED ranking flag, records who ran it, refuses a stale
+    preview, and Top Wallets then leaves the excluded wallet out (counted,
+    with the reason) without deleting anything."""
+    import time as _t
+    from data import engine
+    from services import top_wallets as tw, wallet_cleanup as wc
+    _fresh_store()
+    tw.clear_cache()
+    wc.CHUNK_PAUSE_S = 0
+    now = int(_t.time())
+    good, poor = "ClGood" + "g" * 38, "ClPoor" + "p" * 38
+    _q_consistent(good, now)
+    # Still trading on its usual five-day rhythm, so it is NOT dormant --
+    # a dormant one is protected from the flag (its own test below).
+    _q_wallet(poor, [(f"CP{i}", 1000.0, 400.0, 35.5 - i * 5, 35 - i * 5)
+                     for i in range(8)], now)
+    got = wc.preview(by="alice", wait=True)
+    run = got["run"]
+    check("the preview finished and says who asked",
+          (run["state"], run["created_by"]), ("previewed", "alice"))
+    check("counts per class", (run["counts"]["measured"],
+                               run["counts"]["poor"]), (1, 1))
+    check("with examples and their reasons",
+          run["examples"]["poor"][0]["reason"].startswith("POOR"), True)
+    check("and the change it would make", run["changes"]["to_exclude"], 1)
+    check("a preview writes no ranking flag", engine.scalar(
+        "SELECT COUNT(*) AS n FROM wallet_classes WHERE ranking_flag IS NOT "
+        "NULL", default=-1), 0)
+    check("Top Wallets is unchanged by a preview",
+          poor in [r["wallet"] for r in tw.top_wallets(
+              period="all", min_sample=1, evidence_gate=False)["rows"]], True)
+
+    trades = engine.scalar("SELECT COUNT(*) AS n FROM trades", default=0)
+    done = wc.apply(by="bob")
+    check("apply excluded exactly the poor wallet", done["applied"],
+          {"excluded": 1, "activated": 0, "unchanged": 1})
+    row = engine.one("SELECT ranking_flag, flag_changed_by FROM wallet_classes "
+                     "WHERE wallet=?", (poor,))
+    check("and recorded who", (row["ranking_flag"], row["flag_changed_by"]),
+          ("EXCLUDED", "bob"))
+    check("nothing was deleted", engine.scalar(
+        "SELECT COUNT(*) AS n FROM trades", default=0), trades)
+    shown = tw.top_wallets(period="all", min_sample=1, evidence_gate=False)
+    check("Top Wallets leaves it out and counts it",
+          (poor in [r["wallet"] for r in shown["rows"]],
+           shown["universe"]["excluded_by_cleanup"]), (False, 1))
+    check("applying the same preview twice is refused",
+          wc.apply(by="bob")["ok"], False)
+    wc.preview(by="alice", wait=True)
+    old = engine.scalar("SELECT MIN(id) AS n FROM wallet_cleanup_runs")
+    check("a superseded preview is refused",
+          wc.apply(run_id=old, by="bob")["ok"], False)
+    src = open("services/wallet_cleanup.py", encoding="utf-8").read()
+    check("the cleanup issues no DELETE at all",
+          "DELETE FROM" in src.upper(), False)
+    wc.CHUNK_PAUSE_S = 0.05
+    tw.clear_cache()
+
+
+def test_cleanup_never_touches_a_dormant_wallet_and_never_deletes():
+    """Section 21 overrides cleanup: a dormant wallet -- even one whose
+    record is poor -- is classified honestly but never excluded or changed,
+    and no wallet row is ever removed by a preview or an apply."""
+    import time as _t
+    from data import engine, registry
+    from services import wallet_cleanup as wc
+    _fresh_store()
+    wc.CHUNK_PAUSE_S = 0
+    now = int(_t.time())
+    sleepy = "ClDorm" + "d" * 38
+    registry.observe("solana", sleepy, source="WATCH_ALERT", token="TokZ",
+                     alert_type="dormant", observed_at=now - 100 * 86400)
+    _q_wallet(sleepy, [(f"DZ{i}", 1000.0, 300.0, 90 - i * 5, 89 - i * 5)
+                       for i in range(7)], now)
+    wallets_before = engine.scalar("SELECT COUNT(*) AS n FROM wallets")
+    run = wc.preview(by="alice", wait=True)["run"]
+    row = engine.one("SELECT class, dormant, proposed_flag FROM wallet_classes "
+                     "WHERE wallet=?", (sleepy,))
+    check("classified honestly as poor, and marked dormant",
+          (row["class"], row["dormant"]), ("poor", 1))
+    check("with no proposed flag at all", row["proposed_flag"], None)
+    check("the preview counts it as protected",
+          run["changes"]["dormant_protected"], 1)
+    got = wc.apply(by="bob")
+    check("apply changes nothing for it", got["applied"]["excluded"], 0)
+    check("its flag was never written", engine.scalar(
+        "SELECT ranking_flag FROM wallet_classes WHERE wallet=?", (sleepy,)),
+        None)
+    check("and no wallet row was removed",
+          engine.scalar("SELECT COUNT(*) AS n FROM wallets"), wallets_before)
+    wc.CHUNK_PAUSE_S = 0.05
+
+
+def test_the_operator_table_is_bounded():
+    """A new table grows with the graph, so it gets its bound the day it is
+    created (data-store.md): the pass stops adding groups at MAX_ROWS, and
+    `retention.prune_operator_assignments` (called from `run_all`) trims
+    to the ceiling by key -- never by a timestamp a whole pass shares."""
+    import time as _t
+    from data import engine, retention
+    from services import operators as ops
+    _fresh_store()
+    now = int(_t.time())
+    for k in range(3):
+        f = f"BndFund{k}" + "f" * 35
+        for j in range(2):
+            _op_fund(f, f"BndKid{k}{j}" + "k" * 36, f"b{k}{j}", now - k)
+    saved = ops.MAX_ROWS
+    try:
+        ops.MAX_ROWS = 4
+        got = ops.derive(force=True, now=now)
+        check("the pass stops at the ceiling", got["wallets"], 4)
+        check("and says so", got["reads"].get("row_cap_reached"), True)
+    finally:
+        ops.MAX_ROWS = saved
+    check("retention trims by key to the bound",
+          (retention.prune_operator_assignments(max_rows=2),
+           engine.scalar("SELECT COUNT(*) AS n FROM wallet_operators")), (2, 2))
+    check("run_all carries the bound",
+          {"operator_assignments", "cleanup_runs"}
+          <= set(retention.run_all()), True)
+    check("every per-pass read is bounded",
+          all(isinstance(v, int) and v > 0 for v in (
+              ops.MAX_FUNDERS_PER_PASS, ops.MAX_RELATIONSHIPS_PER_PASS,
+              ops.MAX_CLUSTERS_PER_PASS, ops.COORD_TOKENS_PER_PASS,
+              ops.MAX_GROUP)), True)
+
+
+@_restores_admin_env
+def test_the_operator_cleanup_and_discovery_routes_answer_and_record_who():
+    """The admin API: operators and discovery effectiveness are GETs over
+    stored rows; the cleanup preview and apply are POSTs that record who ran
+    them, and an apply nobody previewed is refused rather than guessed."""
+    import time as _t
+    from services import wallet_cleanup as wc
+    client, head = _admin_client("opsclean.db")
+    wc.CHUNK_PAUSE_S = 0
+    now = int(_t.time())
+    _op_fund("RtFund" + "f" * 38, "RtKidA" + "a" * 38, "r1", now)
+    _op_fund("RtFund" + "f" * 38, "RtKidB" + "b" * 38, "r2", now)
+    for n, w in enumerate(("RtKidA" + "a" * 38, "RtKidB" + "b" * 38)):
+        _q_trade(w, "RtTok", "buy", 100.0, now - 100, n)
+    refused = client.post("/admin/api/intel/cleanup/apply", headers=head,
+                          json={"by": "carol"})
+    check("apply with no preview is refused", refused.status_code, 409)
+    r = client.post("/admin/api/intel/operators/recompute", headers=head)
+    check("a recompute runs", (r.status_code, r.json()["wallets"]), (200, 2))
+    g = client.get("/admin/api/intel/operators", headers=head).json()
+    check("the operator list shows the group", g["total"], 1)
+    op = g["rows"][0]["operator_id"]
+    d = client.get(f"/admin/api/intel/operators/group/{op}", headers=head)
+    check("and its detail", d.status_code, 200)
+    w = client.get("/admin/api/intel/operators/wallet", headers=head,
+                   params={"chain": "solana", "address": "RtKidA" + "a" * 38})
+    check("and a wallet's group", w.json()["group"]["operator_id"], op)
+    p = client.post("/admin/api/intel/cleanup/preview", headers=head,
+                    json={"by": "carol", "wait": True})
+    check("a preview records who asked", p.json()["run"]["created_by"], "carol")
+    last = client.get("/admin/api/intel/cleanup/last", headers=head).json()
+    check("the last run is readable", last["run"]["state"], "previewed")
+    a = client.post("/admin/api/intel/cleanup/apply", headers=head,
+                    json={"by": "dave"})
+    check("an apply records who ran it",
+          (a.status_code, a.json()["run"]["applied_by"]), (200, "dave"))
+    e = client.get("/admin/api/intel/discovery-effectiveness", headers=head)
+    check("discovery effectiveness answers", (e.status_code,
+                                              "periods" in e.json()),
+          (200, True))
+    cw = client.get("/admin/api/intel/cleanup/wallets", headers=head)
+    check("the classified wallets are listable", cw.json()["total"], 2)
+    wc.CHUNK_PAUSE_S = 0.05
+
+
+def test_pgcheck_seeds_through_the_real_writers_and_sweeps_every_router():
+    """When the pattern fixtures were deleted in .387, pgcheck fell from 54
+    routes / 440 statements to 5 / 39 -- a Postgres check of almost
+    nothing that still printed PARSED. Its fixture is now written by the
+    surviving writers (ingest_trade, record_funding, record_flow,
+    record_alert, record_scan, tracking, watches) and the sweep drives every
+    GET on all four admin routers. The fixture is asserted by its ROWS, the
+    sweep by what it iterates."""
+    import inspect
+    import time as _t
+    import pgcheck
+    from data import engine
+    _fresh_store()
+    pgcheck.build_fixture(int(_t.time()))
+    for table in ("trades", "positions", "funding_edges", "token_transfers",
+                  "alerts", "alert_wallets", "alert_performance",
+                  "discovery_runs", "discovery_wallets", "tracking",
+                  "token_watches", "wallet_observations"):
+        check(f"the fixture writes {table}", (engine.scalar(
+            f"SELECT COUNT(*) AS n FROM {table}", default=0) or 0) > 0, True)
+    src = inspect.getsource(pgcheck.exercise)
+    for router in ("dapi.router", "ops_router", "nansen_router",
+                   "product_router"):
+        check(f"the sweep includes {router}", router in src, True)
+    for path in ("operators.derive", "wallet_cleanup.preview",
+                 "wallet_cleanup.apply", "discovery_effectiveness.report"):
+        check(f"and drives {path}", path in src, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

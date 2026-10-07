@@ -46,25 +46,149 @@ def _spy(dbe):
         setattr(dbe, name, wrapper)
 
 
-def exercise(now: int) -> dict:
-    """Drive every path whose SQL this script exists to check.
+#: The fixture's identities. Solana spellings (never folded), so the same
+#: strings reach every reader unchanged.
+W1 = "PgWa11etA" + "a" * 35          # a consistent trader
+W2 = "PgWa11etB" + "b" * 35          # its privately funded sibling
+W3 = "PgWa11etC" + "c" * 35          # a losing trader
+TOK = "PgT0ken" + "t" * 37
+TOK2 = "PgT0kenB" + "u" * 36
+FUNDER = "Pg1Funder" + "f" * 35
+BINANCE = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
 
-    The autonomous engine, the pattern layer and the learning layer were the
-    bulk of this once; all three were retired (docs/ARCHIVE_AUTONOMOUS_AND_
-    LEARNING.md). What is left is the data foundation they sat on, the job
-    cursors that outlived them, and the optional Nansen layer.
+
+def _guard_sockets() -> None:
+    """Loopback only. A GET route is never supposed to call a provider; if
+    one does, this run fails loudly instead of spending a key or hanging.
+    The same guard `conftest.py` puts round pytest."""
+    import ipaddress
+    import socket
+
+    real = socket.socket.connect
+
+    def guard(self, address, *a, **kw):
+        if isinstance(address, tuple) and address:
+            host = str(address[0])
+            try:
+                local = ipaddress.ip_address(host).is_loopback
+            except ValueError:
+                local = host in ("localhost",)
+            if not local:
+                raise OSError(f"pgcheck: outbound connection to {host} refused")
+        return real(self, address, *a, **kw)
+    socket.socket.connect = guard
+
+
+def build_fixture(now: int) -> dict:
+    """A small store written through the SURVIVING write paths -- the real
+    writers, not hand INSERTs, so the statements captured are the ones
+    production issues. Returns the ids the route sweep fills paths with.
+
+    Before `.387` this was `tests_patterns_fixtures` and the learning
+    fixtures; both went with the layers they served, and the sweep fell
+    from 54 routes to 5. Everything below is a writer the product still
+    calls.
     """
-    from data import cursors, repo
+    from data import engine as dbe, registry, repo, universe
+    from data.models import Trade
+    day = 86400
 
-    out = {"routes": 0, "route_errors": []}
+    # Trades: two consistent traders and a losing one, through the one
+    # ingest path (positions are rebuilt by it).
+    for w, win in ((W1, 1.3), (W2, 1.25), (W3, 0.6)):
+        for i in range(8):
+            tok = f"PgPos{i}" + "p" * 35
+            opened = now - (60 - i * 7) * day
+            repo.ingest_trade(Trade(chain="solana", tx_hash=f"{w[:9]}-b{i}",
+                                    wallet=w, token=tok, side="buy", qty=100.0,
+                                    usd=1000.0, price_usd=10.0, ts=opened,
+                                    source="pgcheck"))
+            repo.ingest_trade(Trade(chain="solana", tx_hash=f"{w[:9]}-s{i}",
+                                    wallet=w, token=tok, side="sell",
+                                    qty=100.0, usd=1000.0 * win,
+                                    price_usd=10.0 * win, ts=opened + day,
+                                    source="pgcheck"))
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"{w[:9]}-tok",
+                                wallet=w, token=TOK, side="buy", qty=50.0,
+                                usd=900.0, price_usd=18.0, ts=now - 3600,
+                                source="pgcheck"))
 
-    # The foundation writers.
-    binance = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
-    repo.record_funding("solana", {"src": "Pg1Funder" + "f" * 35,
-                                   "dst": "Pg1Ch1ld" + "c" * 36,
-                                   "sig": "pg1", "ts": now, "usd": 100})
-    repo.record_funding("solana", {"src": binance, "dst": "Pg2Ch1ld" + "c" * 36,
-                                   "sig": "pg2", "ts": now, "usd": 100})
+    # Funding: a private funder of two (an operator group), an exchange.
+    repo.record_funding("solana", {"src": FUNDER, "dst": W1, "sig": "pg1",
+                                   "ts": now - 90 * day, "usd": 100})
+    repo.record_funding("solana", {"src": FUNDER, "dst": W2, "sig": "pg2",
+                                   "ts": now - 90 * day, "usd": 100})
+    repo.record_funding("solana", {"src": BINANCE, "dst": W3, "sig": "pg3",
+                                   "ts": now - 90 * day, "usd": 100})
+    repo.record_flow("solana", {"token": TOK, "sig": "pgflow", "wallet": W1,
+                                "direction": "in", "counterparty": W2,
+                                "qty": 5.0, "ts": now - day,
+                                "kind": "transfer_in", "source": "pgcheck"})
+
+    # An alert, its wallets, an outcome, and the sightings it writes.
+    ev = repo.record_watch_event("solana", TOK, W1, "whale",
+                                 labels=["whale"], buy_usd=900.0,
+                                 tx_hash="pgev", ts=now - 3600)
+    alert = repo.record_alert(
+        "solana", TOK, "whale", symbol="PGT", watch_event_id=ev,
+        trigger_price=18.0, trigger_mcap=500_000.0,
+        wallets=[{"wallet": W1, "labels": ["whale"], "buy_usd": 900.0,
+                  "worth_usd": 150_000.0, "worth_kind": "exact"}],
+        chat_id=-1, message_id=1)
+    if alert:
+        for h, _sec in (repo.perf_horizons() or ())[:2]:
+            repo.record_performance(alert, h, price_usd=20.0,
+                                    mcap_usd=550_000.0, trigger_price=18.0,
+                                    trigger_mcap=500_000.0)
+    registry.observe("solana", W3, source="WATCH_ALERT", token=TOK2,
+                     alert_type="dormant", observed_at=now - 30 * day)
+    registry.set_status("solana", W1, "INTERESTING", reason="pgcheck",
+                        by="pgcheck")
+    registry.add_watcher("solana", W1, reason="pgcheck", by="pgcheck")
+
+    # A discovery run (a Telegram /scan), through the real recorder.
+    from services import wallet_discovery as wd
+    wd.record_scan({
+        "token": {"chain": "solana", "mint": TOK2, "symbol": "PG2"},
+        "market": {"marketCap": 500_000.0, "liquidityUsd": 40_000.0,
+                   "priceUsd": 0.05},
+        "stats": {"uniqueOwners": 6, "apiCalls": 2},
+        "holders": [{"owner": w, "rank": i + 1, "positionUsd": 25_000.0,
+                     "usdTotal": 140_000.0, "usdKnown": True, "txCount": 20,
+                     "buys": 8, "sells": 3, "entryMcap": 100_000.0,
+                     "entryTs": now - day, "entryHow": "buy", "notable": True}
+                    for i, w in enumerate((W1, W2, W3))]},
+        source="TELEGRAM", identity={"telegram_id": 1, "chat_id": -1})
+
+    # Tracking a token in a room, and a wallet-bought token watch.
+    from services import tracking_service
+    tracking_service.enable(-1, "solana", TOK, symbol="PGT", created_by=1)
+    watch = universe.open_watch("solana", TOK, reason="TRACKED_WALLET_BUY",
+                                symbol="PGT", first_wallet=W1, mc=500_000.0)
+    if watch:
+        universe.join_watch(watch, "solana", TOK, W1, usd=900.0,
+                            mc=500_000.0, ts=now - 3600, tags=["whale"])
+    universe.upsert_wallet("solana", W1, source="discovery")
+    repo.record_command("scan", telegram_id=1, chat_id=-1)
+    repo.record_activity(1, "command", chat_id=-1)
+
+    return {
+        "alert_id": alert or dbe.scalar("SELECT MIN(id) AS n FROM alerts",
+                                        default=1) or 1,
+        "run_id": dbe.scalar("SELECT MIN(id) AS n FROM discovery_runs",
+                             default=1) or 1,
+        "tracking_id": dbe.scalar("SELECT MIN(id) AS n FROM tracking",
+                                  default=1) or 1,
+    }
+
+
+def exercise(now: int) -> dict:
+    """Drive every path whose SQL this script exists to check: the fixture
+    writers, the derivation passes, and every GET on every admin router."""
+    from data import cursors, engine as dbe, repo, retention
+
+    out = {"routes": 0, "route_errors": [], "route_status": {}}
+    ids = build_fixture(now)
     repo.reconcile_funding_flags(0, 500)
 
     from services import wallet_intel
@@ -80,6 +204,20 @@ def exercise(now: int) -> dict:
     cursors.advance("pgcheck", ts=now, row_id=1, state={"ok": 1})
     cursors.cursor("pgcheck")
 
+    # Operators, the cleanup and discovery effectiveness: every write path
+    # of the three tables and the reads over them.
+    from services import discovery_effectiveness, operators, wallet_cleanup
+    operators.derive(force=True, now=now)
+    operators.independent_count("solana", [W1, W2, W3])
+    wallet_cleanup.CHUNK_PAUSE_S = 0
+    wallet_cleanup.preview(by="pgcheck", wait=True)
+    wallet_cleanup.apply(by="pgcheck")
+    wallet_cleanup.wallets(cls="linked")
+    discovery_effectiveness.report()
+    retention.prune_operator_assignments()
+    retention.prune_cleanup_runs()
+    retention.prune_expired_cache()
+
     # The optional layer, so its SQL is captured too. It is OFF in
     # production and its READS still have to parse on Postgres.
     from nansen import facts as nfacts, gate as ngate, reconcile as nrec
@@ -87,36 +225,65 @@ def exercise(now: int) -> dict:
     nfacts.call_summary(24)
     nfacts.health()
     nrec.report(limit=5)
-    nrec.wallet("solana", "A1phaWa11et00" + "a" * 30)
+    nrec.wallet("solana", W1)
     ngate.spend_today()
     nworker.health()
     asyncio.run(nworker.pass_once())
 
-    # Every GET on the Nansen router, plus the moved foundation read.
+    # EVERY GET on every admin router, paths filled from the fixture. The
+    # common query parameters are appended to every URL: FastAPI ignores
+    # the ones a route does not take, and a route that needs one answers
+    # with SQL instead of a 422.
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from dashboard import api as dapi
     from dashboard.nansen_api import router as nansen_router
-    from dashboard.api import router as admin_router
+    from dashboard.ops_api import router as ops_router
+    from dashboard.product_api import router as product_router
 
     app = FastAPI()
-    app.include_router(nansen_router)
-    app.include_router(admin_router)
-    client = TestClient(app)
+    routers = (dapi.router, ops_router, nansen_router, product_router)
+    for r in routers:
+        app.include_router(r)
+    client = TestClient(app, raise_server_exceptions=False)
     head = {"Authorization": f"Bearer {os.environ['ADMIN_API_TOKEN']}"}
-    urls = []
-    for route in nansen_router.routes:
-        path = getattr(route, "path", "")
-        if "POST" in getattr(route, "methods", set()) or "{" in path:
-            continue
-        if path.endswith("/nansen/subject"):
-            path += "?chain=solana&address=A1phaWa11et00" + "a" * 30
-        urls.append(path)
-    urls.append("/admin/api/intel/foundation")
-    for url in urls:
-        got = client.get(url, headers=head)
-        out["routes"] += 1
-        if got.status_code >= 500:
-            out["route_errors"].append(f"{url} -> {got.status_code}")
+    op_id = dbe.scalar("SELECT MIN(operator_id) AS n FROM wallet_operators",
+                       default="op_none") or "op_none"
+    try:
+        from services import wallet_perf
+        kinds = [k.get("kind") or k.get("key") for k in
+                 (wallet_perf.rankings_available() or []) if isinstance(k, dict)]
+        kind = next((k for k in kinds if k), "consistency")
+    except Exception:                                        # noqa: BLE001
+        kind = "consistency"
+    fill = {"{alert_id}": str(ids["alert_id"]), "{run_id}": str(ids["run_id"]),
+            "{chain}": "solana", "{address}": W1, "{token}": TOK,
+            "{mint}": TOK, "{tracking_id}": str(ids["tracking_id"]),
+            "{telegram_id}": "1", "{operator_id}": op_id, "{kind}": kind}
+    common = (f"chain=solana&address={W1}&token={TOK}&wallet={W1}"
+              f"&chat_id=-1&category=WHALE_BUY")
+    # `kinds` means a ranking on one route and an event filter on others,
+    # so it is given only where it is the ranking's.
+    extra = {"/admin/api/intel/rankings/top": f"&kinds={kind}"}
+    seen = set()
+    for r in routers:
+        for route in r.routes:
+            if "GET" not in getattr(route, "methods", set()):
+                continue
+            url = route.path
+            for k, v in fill.items():
+                url = url.replace(k, v)
+            if "{" in url or url in seen:
+                continue
+            seen.add(url)
+            dapi._RESPONSE_CACHE.clear()
+            got = client.get(f"{url}?{common}{extra.get(url, '')}",
+                             headers=head)
+            out["routes"] += 1
+            out["route_status"][got.status_code] = \
+                out["route_status"].get(got.status_code, 0) + 1
+            if got.status_code >= 500:
+                out["route_errors"].append(f"{url} -> {got.status_code}")
     return out
 
 
@@ -133,6 +300,14 @@ def main() -> int:
         return 2
 
     os.environ.setdefault("ADMIN_API_TOKEN", "pgcheck-local-only")
+    # No provider is asked anything: the keys are cleared and every
+    # non-loopback socket is refused for the whole run.
+    for key in ("HELIUS_API_KEY", "GMGN_API_KEY", "TELEGRAM_BOT_TOKEN",
+                "ZERION_API_KEY", "ALCHEMY_API_KEY", "COINGECKO_API_KEY",
+                "ETHERSCAN_API_KEY", "SOLSCAN_API_KEY", "NANSEN_API_KEY"):
+        os.environ.pop(key, None)
+    os.environ["NANSEN_ENABLED"] = "0"
+    _guard_sockets()
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
     from data import engine as dbe, store as ds
@@ -155,7 +330,8 @@ def main() -> int:
     else:
         print(f"PARSED only. The statements ran on {backend}; what is checked "
               f"against PostgreSQL is their GRAMMAR, not their execution.")
-    print(f"  routes exercised: {got['routes']}")
+    print(f"  routes exercised: {got['routes']}  (status codes: "
+          f"{dict(sorted(got['route_status'].items()))})")
     for err in got["route_errors"]:
         print(f"  ROUTE ERROR: {err}")
     print(f"  distinct statements captured: {len(SEEN)}")

@@ -117,6 +117,64 @@ def prune_forward_returns(keep: int = FORWARD_KEEP_PER_WALLET,
     return removed
 
 
+#: The ceilings for the operator and cleanup tables. Here, not in the
+#: services that write them, because `data/` imports nothing from above it;
+#: `services/operators.MAX_ROWS` and `wallet_cleanup.RUNS_KEEP` read these.
+OPERATOR_MAX_ROWS = 20000
+CLEANUP_RUNS_KEEP = 100
+
+
+@safe(0)
+def prune_operator_assignments(max_rows: int | None = None) -> int:
+    """Keep `wallet_operators` under its ceiling, oldest assignments first.
+
+    One row per grouped wallet, so it grows with the graph rather than per
+    event -- but a graph is exactly the thing that can grow without anyone
+    noticing, and this table is new. The derivation already removes rows
+    for wallets no longer linked; this is the backstop. Dropping an
+    assignment unlinks a wallet in the rankings until the next pass; it
+    never touches the wallet.
+    """
+    if max_rows is None:
+        max_rows = OPERATOR_MAX_ROWS
+    n = int(engine.scalar("SELECT COUNT(*) AS n FROM wallet_operators",
+                          default=0) or 0)
+    extra = n - int(max_rows)
+    if extra <= 0:
+        return 0
+    # The exact oldest rows, by key -- not `computed_at <= cut`: a pass
+    # stamps its whole batch with one timestamp, so a cut by time alone
+    # could take every row written by the newest pass.
+    rows = engine.query(
+        "SELECT chain, wallet FROM wallet_operators "
+        "ORDER BY computed_at ASC, chain, wallet LIMIT ?",
+        (min(extra, 50000),)) or []
+    for i in range(0, len(rows), 500):
+        engine.executemany(
+            "DELETE FROM wallet_operators WHERE chain=? AND wallet=?",
+            [(r["chain"], r["wallet"]) for r in rows[i:i + 500]])
+    return len(rows)
+
+
+@safe(0)
+def prune_cleanup_runs(keep: int | None = None) -> int:
+    """Keep the newest cleanup runs. A run row is written per click; the
+    per-wallet classification lives on `wallet_classes` (one row per
+    wallet) and does not depend on old run rows."""
+    if keep is None:
+        keep = CLEANUP_RUNS_KEEP
+    cut = engine.scalar(
+        "SELECT id FROM wallet_cleanup_runs ORDER BY id DESC LIMIT 1 OFFSET ?",
+        (int(keep),), default=None)
+    if cut is None:
+        return 0
+    n = int(engine.scalar("SELECT COUNT(*) AS n FROM wallet_cleanup_runs "
+                          "WHERE id <= ?", (int(cut),), default=0) or 0)
+    engine.execute("DELETE FROM wallet_cleanup_runs WHERE id <= ?",
+                   (int(cut),), write=True)
+    return n
+
+
 def drop_retired_tables() -> list:
     """Remove the tables a deleted subsystem left behind.
 
@@ -204,6 +262,8 @@ def run_all() -> dict:
             "api_usage": usage.prune(),
             "expired_cache": prune_expired_cache(),
             "forward_returns": prune_forward_returns(),
+            "operator_assignments": prune_operator_assignments(),
+            "cleanup_runs": prune_cleanup_runs(),
             # LAST, AND IT IS THE ONLY STEP THAT RETURNS BYTES TO THE
             # VOLUME. Everything above frees PAGES, which SQLite keeps for
             # its own reuse; the file itself never shrinks by a single

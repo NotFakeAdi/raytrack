@@ -225,6 +225,23 @@ def recipients(address: str, ts: int | None = None) -> list[dict]:
     return list(out.values())
 
 
+def names_of(address: str) -> list[str]:
+    """Every name somebody gave this wallet in their own list, distinct,
+    oldest list first -- the names only, never whose list or which chat.
+
+    For the owner's wallet page (section 37's identity): a name a member
+    chose is that member's label and is never made canonical
+    (`data/nicknames` is), so the page shows it as "tracked as", beside the
+    nickname rather than instead of it."""
+    addr = norm(address)
+    out: list[str] = []
+    for own in list(_db.values()):
+        n = ((own or {}).get(addr) or {}).get("name")
+        if n and n not in out:
+            out.append(n)
+    return out
+
+
 def still_wants(r: dict, address: str) -> bool:
     """The final recheck, one step before the send: is the entry that made
     this recipient still there, still alerting, and the same activation?"""

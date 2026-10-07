@@ -12,6 +12,8 @@ import { ApiError, api } from "./api";
 import { Freshness, useAgeSeconds } from "./refresh";
 import { useReveal, useScrollFade } from "./motion";
 import { useSecondTick } from "./ticker";
+import { useNickname } from "./nicknames";
+import { NicknameEditor } from "../components/NicknameEditor";
 
 export function num(v: number | null | undefined, digits = 0): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
@@ -267,22 +269,42 @@ export function TokenLink({
  * claim a context the store does not hold. Omitting it is safe: the page
  * falls back to inferring the previous page, and then to the wallet's own
  * first sighting.
+ *
+ * And it carries the wallet's NICKNAME (section 38): every list that shows a
+ * wallet through here -- Wallets, rankings, candidates, Discovery, Top
+ * Traders, watchers, dormant, compare -- shows the one name from
+ * `lib/nicknames`, read once per session, with the short address kept
+ * beside it and the full one in the tooltip, because the address is the
+ * identity and a name is only a label. The pencil adds or edits it in
+ * place; `edit={false}` drops the pencil where a cell is too dense for one.
  */
 export function WalletLink({
   chain,
   address,
   from,
+  edit = true,
 }: {
   chain: string;
   address: string;
   from?: string | null;
+  edit?: boolean;
 }) {
   const href = `/admin/wallets/${chain}/${address}`;
+  const name = useNickname(address);
   return (
-    <Link className="entity mono"
-          to={from ? `${href}?from=${encodeURIComponent(from)}` : href}>
-      {short(address, 6, 4)}
-    </Link>
+    <span className="wallet-link">
+      <Link className={name ? "entity named" : "entity mono"}
+            title={name ? `${name} · ${address}` : address}
+            to={from ? `${href}?from=${encodeURIComponent(from)}` : href}>
+        {name ? (
+          <>
+            <span className="wl-name">{name}</span>{" "}
+            <span className="wl-addr mono">{short(address, 4, 4)}</span>
+          </>
+        ) : short(address, 6, 4)}
+      </Link>
+      {edit && <NicknameEditor address={address} />}
+    </span>
   );
 }
 

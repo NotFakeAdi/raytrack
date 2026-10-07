@@ -990,6 +990,8 @@ def scan_changes(diff: dict) -> list[str]:
 
 def _diff_row(kind: str, c: dict) -> str:
     who = f"<code>{esc((c.get('owner') or '')[:12])}…</code>"
+    if name := nickname(c.get("owner")):
+        who = f"<b>{esc(name)}</b> {who}"
     if kind == "new":
         bits = [money(c["usd"])] if c.get("usd") is not None else []
         if c.get("pct"):
@@ -1316,10 +1318,53 @@ def _wallet_lines(wallets: list[str], cap: int = 8) -> list[str]:
     return out
 
 
+# Section 38: a wallet's ONE nickname (`data/nicknames`), installed here by
+# commands.py at import as `data.nicknames.get`, for the reason
+# `audit.command.stored_record` is: `audit/` imports nothing from `data/`.
+# The store's map is held in process, so a card on the alert path costs no
+# query. Left None (tests, a store that will not open), every card prints
+# exactly what it printed before names existed -- an absent name is never
+# "Unnamed" and never a guess.
+NICKNAME = None
+
+
+def nickname(address) -> str | None:
+    """The wallet's nickname, or None. Never raises into a card."""
+    fn = NICKNAME
+    if fn is None or not address:
+        return None
+    try:
+        n = fn(str(address))
+    except Exception:                                        # noqa: BLE001
+        return None
+    n = " ".join(str(n or "").split())
+    return n or None
+
+
+def _who(a) -> str:
+    """A wallet in running text: 'Name (7xKXtg…sAsU)' when it has a
+    nickname -- the short address stays, because the address is the
+    identity and a name is only a label -- else the short address."""
+    short_ = esc(_short_addr(a))
+    name = nickname(a)
+    return f"<b>{esc(name)}</b> ({short_})" if name else short_
+
+
+def _name_line(a) -> str | None:
+    """'🏷 Name' on a line of its own above a full address, or None."""
+    name = nickname(a)
+    return f"🏷 <b>{esc(name)}</b>" if name else None
+
+
 def _addr_link(chain: str, a: str) -> str:
     """A short address that opens the wallet's page: the full 44 characters
-    wrapped onto two lines on a phone and a card of them was mostly address."""
-    return f'<a href="{_link(chain, "address", a)}">{esc(_short_addr(a))}</a>'
+    wrapped onto two lines on a phone and a card of them was mostly address.
+
+    Named, it leads with the nickname and keeps the short address as the
+    link (section 38); unnamed, it is exactly the link it always was."""
+    link = f'<a href="{_link(chain, "address", a)}">{esc(_short_addr(a))}</a>'
+    name = nickname(a)
+    return f"<b>{esc(name)}</b> ({link})" if name else link
 
 
 def coordination_card(c: dict, token: dict, which: str, i: int) -> str:
@@ -1541,6 +1586,10 @@ def wallet(h: dict, index: int, total: int) -> str:
     rank = h.get("rank")
     head = f"<b>#{rank}</b>" if rank is not None else "<b>This wallet</b>"
     L.append(f"{head} · <b>{esc(' · '.join(tiers))}</b>" if tiers else head)
+    # The nickname (section 38) on its own line, so the address line below
+    # stays the bare address a tap copies.
+    if named := _name_line(h.get("owner")):
+        L.append(named)
     # Full address, alone, in a code span. Telegram makes those tap-to-copy, and
     # a truncated one copies as "FZ8p…eBeZ" — useless the moment you paste it.
     L += [f"<code>{esc(h.get('owner') or 'address not recorded')}</code>"]
@@ -1776,6 +1825,8 @@ def _condensed(h: dict) -> str:
     _r = h.get("rank")
     L.append((f"<b>#{_r}</b>  " if _r is not None else "")
              + esc(" · ".join(tiers)))
+    if named := _name_line(h.get("owner")):
+        L.append(named)
     L.append(f"<code>{esc(h.get('owner') or '?')}</code>")
 
     # Said, not dashed: a bare "—" read as "holds nothing" when it meant
@@ -1888,6 +1939,8 @@ def _check_head(r: dict, brief: bool = True) -> list[str]:
         tiers = [tag] + [t for t in tiers if t not in tag]
     L = [f"🪪 <b>WALLET</b> · {esc(' · '.join(tiers))}" if tiers else "🪪 <b>WALLET</b>",
          f"<code>{esc(r.get('address') or 'address not recorded')}</code>"]
+    if named := _name_line(r.get("address")):
+        L.insert(1, named)
     if not brief:
         return L
     # Identity only. Every figure that was on this line is also the headline of
@@ -2696,7 +2749,8 @@ def dormant_card(symbol, mint: str, rows: list[dict],
         for why in (r.get("why") or [])[:2]:
             if why and not why.startswith("wallet holds"):
                 line.append(f"<i>“{esc(why)}”</i>")
-        line.append(f"<code>{esc(r['wallet'])}</code>")
+        line.append((f"{named} " if (named := _name_line(r["wallet"])) else "")
+                    + f"<code>{esc(r['wallet'])}</code>")
         # Measured before it is added, not trimmed after. `fit` is the safety
         # net that stops a broken card reaching Telegram; counting here is what
         # lets the card say honestly how many wallets it left out, because by
@@ -4982,7 +5036,9 @@ def wallet_track_update(sub: dict, events: list) -> str:
     when it was working as built.
     """
     addr = str(sub.get("wallet") or "")
-    L = [f"👤 <b>{esc(_short_addr(addr))}</b> — wallet update"]
+    name = nickname(addr)
+    L = [(f"👤 <b>{esc(name)}</b> ({esc(_short_addr(addr))})" if name
+          else f"👤 <b>{esc(_short_addr(addr))}</b>") + " — wallet update"]
     if addr:
         L.append(f"<code>{esc(addr)}</code>")
     L.append(RULE)
@@ -5122,7 +5178,7 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
             verb = "bought" if e["side"] == "buy" else (
                 "exited" if e["kind"] == "exit" else "sold")
             amount = e.get("usd")
-        act = f"{esc(_short_addr(e.get('wallet')))} {verb}"
+        act = f"{_who(e.get('wallet'))} {verb}"
         if amount:
             act += f" <b>{money(amount)}</b>"
         if e["kind"] == "cross" and e.get("limit"):

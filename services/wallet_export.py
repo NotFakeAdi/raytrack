@@ -349,7 +349,7 @@ def token_txt(bundle: dict) -> str:
     for i, r in enumerate(rows, 1):
         pos = r.get("position") or {}
         L += ["", f"WALLET #{i}", "-" * 40, "",
-              f"Address:          {r.get('wallet')}",
+              f"Address:          {r.get('wallet')}"] + _nick_line(r) + [
               f"Status:           {r.get('status') or 'OBSERVED'}",
               f"Wallet Quality:   {r.get('quality') or 'unknown'}",
               f"Discovery Value:  {_num(r.get('discovery_value'))}",
@@ -420,7 +420,7 @@ def wallets_txt(bundle: dict) -> str:
 
     for i, r in enumerate(rows, 1):
         L += ["", f"WALLET #{i}", "-" * 40,
-              f"Address:          {r.get('address')}",
+              f"Address:          {r.get('address')}"] + _nick_line(r) + [
               f"Chain:            {r.get('chain')}",
               f"Status:           {r.get('status')}",
               f"Discovery Value:  {_num(r.get('discovery_value'))}",
@@ -664,12 +664,82 @@ def _wallet_quality(chain: str, wallet: str) -> dict:
     return _wt.quality(chain, addr, book, prof, port)
 
 
+# ---------------------------------------------------------------- nicknames
+#
+# Section 38: "Nickname must appear consistently" -- and a file is where a
+# wallet is read longest. Every wallet export carries the wallet's nickname
+# from the ONE store (`data/nicknames`, an in-process map: no query), so the
+# file names a wallet exactly as the cards and the dashboard do. One lookup
+# per file, never per row. A wallet nobody named has an EMPTY cell -- not
+# its address repeated and not a guess -- and the address stays the
+# identity column beside it.
+
+#: The keys an export row carries its wallet's address under, preferred first.
+_ADDRESS_KEYS = ("address", "wallet", "owner")
+
+
+def _row_address(r: dict):
+    return next((r.get(k) for k in _ADDRESS_KEYS if r.get(k)), None)
+
+
+def _names_for(addrs) -> dict:
+    """{address: nickname} for the named ones; {} if the store is absent."""
+    try:
+        from data import nicknames
+        return nicknames.many([a for a in addrs if a])
+    except Exception:                                        # noqa: BLE001
+        return {}
+
+
+def with_nicknames(bundle: dict) -> dict:
+    """The bundle with `nickname` on every row that names a wallet (None
+    when unnamed), from ONE `nicknames.many`. A copy: bundles can sit in a
+    response cache, and a name changed after it was built must not stick."""
+    rows = bundle.get("rows")
+    if not isinstance(rows, list) or not rows:
+        return bundle
+    meta = dict(bundle.get("meta") or {})
+    names = _names_for([_row_address(r) for r in rows if isinstance(r, dict)]
+                       + [meta.get("wallet")])
+    out = [({**r, "nickname": names.get(_row_address(r))}
+            if isinstance(r, dict) and _row_address(r) else r) for r in rows]
+    if meta.get("wallet"):
+        # One wallet's file names it in its header too.
+        meta["nickname"] = names.get(meta["wallet"])
+    return {**bundle, "rows": out, "meta": meta}
+
+
+def _named(rows: list, columns: list) -> tuple[list, list]:
+    """(rows, columns) with a `nickname` column straight after the wallet's
+    address. Every CSV and XLSX writer goes through here, so a new export
+    (Top Traders, plays) carries the name without remembering to."""
+    keys = [k for k, _ in columns]
+    at = next((i for i, k in enumerate(keys) if k in _ADDRESS_KEYS), None)
+    if at is None or "nickname" in keys:
+        return rows, columns
+    key = keys[at]
+    need = [r.get(key) for r in rows if "nickname" not in r]
+    names = _names_for(need) if need else {}
+    rows = [r if "nickname" in r else {**r, "nickname": names.get(r.get(key))}
+            for r in rows]
+    return rows, (list(columns[:at + 1]) + [("nickname", "nickname")]
+                  + list(columns[at + 1:]))
+
+
+def _nick_line(r: dict, label: str = "Nickname:", width: int = 18) -> list:
+    """A TXT line naming the wallet, only when it has a name, aligned with
+    the address line above it."""
+    n = (r or {}).get("nickname")
+    return [label.ljust(width) + str(n)] if n else []
+
+
 def _csv(rows: list, columns: list) -> str:
     """CSV with EMPTY cells for unknown, not zero.
 
     A spreadsheet sums a column; a zero that meant "not read" becomes part of a
     total somebody acts on. Blank cannot be summed by accident.
     """
+    rows, columns = _named(rows, columns)
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow([label for _key, label in columns])
@@ -736,7 +806,8 @@ def wallet_txt(bundle: dict) -> str:
     cap = d.get("profit_capture") or {}
 
     L = ["RAYTRACK WALLET DOSSIER", "=" * 38, "",
-         f"WALLET:      {m.get('wallet')}",
+         f"WALLET:      {m.get('wallet')}"] + _nick_line(
+             m, "NICKNAME:", 13) + [
          f"CHAIN:       {(m.get('chain') or '').title()}",
          f"STATUS:      {m.get('status') or 'OBSERVED'}",
          f"GENERATED:   {_stamp(m.get('generated_at'))}", "",
@@ -1093,7 +1164,8 @@ def dormant_txt(bundle: dict) -> str:
         conf = r.get("dormancy_confidence")
 
         L += ["", "-" * 40, f"#{i}", "",
-              f"Wallet:              {r.get('wallet')}",
+              f"Wallet:              {r.get('wallet')}"] + _nick_line(
+                  r, width=21) + [
               f"Chain:               {(r.get('chain') or '').title()}",
               f"Status:              {r.get('status')}",
               f"Token that woke it:  ${r.get('symbol') or '?'}  ({r.get('token')})",
@@ -1358,7 +1430,8 @@ def ranking_txt(bundle: dict) -> str:
         # hand-built rows with a `value` key -- seeding a field the writer
         # does not produce, which is the one thing tests.md says not to do.
         value = r.get("metric")
-        out.append(f"{i:>3}. {r.get('wallet') or '?'}  [{r.get('chain') or '?'}]")
+        out.append(f"{i:>3}. {r.get('wallet') or '?'}  [{r.get('chain') or '?'}]"
+                   + (f"  {r['nickname']}" if r.get("nickname") else ""))
         # "not enough evidence" rather than a blank or a zero: the whole point
         # of the sample floor is that those are different answers.
         out.append(f"     {m.get('title') or 'value'}: "
@@ -1383,12 +1456,20 @@ def ranking_csv(bundle: dict) -> str:
     if m.get("verdicts"):
         have = {k for k, _ in extra}
         extra += [(k, label) for k, label in VERDICT_COLUMNS if k not in have]
-    w.writerow(["rank", "chain", "wallet", m.get("kind") or "value", "sample"]
+    # Its own writer, so the nickname is placed here by hand (section 38):
+    # beside the wallet like every other export. `render` has already put
+    # it on the rows; a direct caller gets one lookup for the file.
+    names = ({} if all("nickname" in r for r in rows)
+             else _names_for([r.get("wallet") for r in rows]))
+    w.writerow(["rank", "chain", "wallet", "nickname",
+                m.get("kind") or "value", "sample"]
                + [label for _k, label in extra])
     for i, r in enumerate(rows, 1):
         # Empty, never 0. A wallet with too little history to judge did not
         # score nothing, and a spreadsheet will happily average a zero.
         w.writerow([i, r.get("chain"), r.get("wallet"),
+                    (r.get("nickname") if "nickname" in r
+                     else names.get(r.get("wallet"))) or "",
                     "" if r.get("metric") is None else r.get("metric"),
                     "" if r.get("sample") is None else r.get("sample")]
                    + [_blank(r.get(k)) for k, _label in extra])
@@ -1468,6 +1549,7 @@ def _xlsx(rows: list, columns: list, sheet: str = "RayTrack",
     from openpyxl.styles import Font
     from openpyxl.utils import get_column_letter
 
+    rows, columns = _named(rows, columns)
     wb = Workbook()
     ws = wb.active
     ws.title = sheet[:31] or "RayTrack"
@@ -2097,6 +2179,9 @@ def render(kind: str, fmt: str, bundle: dict) -> tuple[str, str, str] | None:
     fmt = (fmt or "txt").lower()
     if fmt not in FORMATS:
         return None
+    # Section 38: every format names the wallets (TXT and JSON read the
+    # rows' `nickname`; CSV and XLSX get the column from `_named`).
+    bundle = with_nicknames(bundle)
     m = bundle.get("meta") or {}
     day = time.strftime("%Y%m%d", time.gmtime())
     if kind == "token":

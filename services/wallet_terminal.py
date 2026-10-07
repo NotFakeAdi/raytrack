@@ -683,6 +683,28 @@ def tracked_of(chain: str, addr: str) -> dict | None:
         return None
 
 
+def _nickname(addr: str) -> str | None:
+    """The wallet's nickname, or None (never a guess, never "")."""
+    try:
+        from data import nicknames
+        return nicknames.get(addr)
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def _tracked_as(addr: str) -> list[dict]:
+    """The names people saved this wallet under in their own lists, as
+    labels with source 'tracked as'. A member's name is never canonical;
+    this is where the owner sees it."""
+    try:
+        import personal
+        return [{"label": n, "source": "tracked as", "confidence": None,
+                 "first_seen": None, "last_seen": None}
+                for n in personal.names_of(addr)]
+    except Exception:                                        # noqa: BLE001
+        return []
+
+
 @safe({})
 def profile(chain: str, addr: str, book: dict, port: dict) -> dict:
     row = engine.one("SELECT * FROM wallets WHERE chain=? AND address=?",
@@ -736,10 +758,16 @@ def profile(chain: str, addr: str, book: dict, port: dict) -> dict:
         "unique_tokens": row.get("unique_tokens"),
         "observed_capital": row.get("observed_capital"),
         "data_quality": row.get("data_quality"),
-        "labels": engine.query(
+        # Section 38: the ONE nickname (`data/nicknames`, in process), so
+        # the header names the wallet the way every card and list does.
+        "nickname": _nickname(addr),
+        # The names people gave it in their own lists LEAD the labels: the
+        # header shows four, and a person's name for a wallet is the label
+        # an operator recognises first. Section 37's identity.
+        "labels": _tracked_as(addr) + (engine.query(
             "SELECT label, source, confidence, first_seen, last_seen FROM "
             "wallet_classifications WHERE chain=? AND wallet=? "
-            "ORDER BY last_seen DESC LIMIT 20", (chain, addr)) or [],
+            "ORDER BY last_seen DESC LIMIT 20", (chain, addr)) or []),
         "chain_support": caps,
         "ledger_trades": (book.get("totals") or {}).get("trades"),
     }

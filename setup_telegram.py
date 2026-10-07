@@ -78,6 +78,7 @@ ADMIN_COMMANDS = [
     ("list",           "the system wallet registry: /list a | /list b"),
     ("top",            "registry wallets by profit"),
     ("topwallets",     "best measured wallets: /topwallets 30d"),
+    ("nick",           "name a wallet everywhere: /nick <wallet> <name>"),
     # Operations. Admin-scoped, so a trading room is never offered them.
     #
     # `/alerts` is NOT here: it has been an alias for /trackedwallets since

@@ -40,6 +40,13 @@ def setup(verbose: bool = False, import_legacy: bool = False) -> dict:
         _setup_result = {"errors": [f"{type(e).__name__}: {redact(e)[:160]}"],
                          "backend": engine.backend()}
         print("[data] setup failed:", type(e).__name__, redact(e)[:160])
+    # The nickname map is read on the alert path, which must add no query:
+    # load it once here, at boot, so no card ever pays for the first read.
+    try:
+        from data import nicknames
+        nicknames.all_names()
+    except Exception:                                        # noqa: BLE001
+        pass
     _setup_done = True
     return _setup_result
 

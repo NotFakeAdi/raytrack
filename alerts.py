@@ -11,7 +11,7 @@ Formatting rules learned from live use:
 import html, sys, time, httpx
 from config import TELEGRAM_TOKEN, CHAT_IDS
 from audit.render import (fit, money as _r_money, token_price as _r_price,
-                          _ticker, verdict_name, verdict_glance)
+                          _ticker, verdict_name, verdict_glance, nickname)
 import enrich, store
 import db
 import alertprefs
@@ -284,6 +284,16 @@ def _mc_at(price: float, tok: dict) -> float | None:
         return None
 
 
+def _named(wallet: str) -> str:
+    """'Name · ' before a wallet's address when it has the ONE nickname
+    (section 38, `audit.render.nickname`: an in-process map, so the card
+    adds no query), else nothing. The recipient's own /add name is the
+    per-recipient header `deliver` adds; this is the name every room
+    reads."""
+    n = nickname(wallet)
+    return f"<b>{html.escape(n)}</b> · " if n else ""
+
+
 def _quoted(rows: list[str]) -> str:
     rows = [r for r in rows if r]
     return ("<blockquote>" + "\n".join(rows) + "</blockquote>") if rows else ""
@@ -456,7 +466,7 @@ def buy_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
     why = (_verdict_rows(v, f"bought {sym}", f"woke and bought {sym}")
            + record_rows(rec))
     out = [head,
-           f"👤 <b>Buyer</b>  <code>{wallet}</code>",
+           f"👤 <b>Buyer</b>  {_named(wallet)}<code>{wallet}</code>",
            f"🪙 <b>CA</b>  <code>{tok['mint']}</code>",
            action,
            _quoted(box),
@@ -516,7 +526,7 @@ def sell_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
                 + (f" · {html.escape(venue)}" if venue else ""))
     why = _verdict_rows(v, f"sold {sym}") + record_rows(rec)
     out = [head,
-           f"👤 <b>Seller</b>  <code>{wallet}</code>",
+           f"👤 <b>Seller</b>  {_named(wallet)}<code>{wallet}</code>",
            f"🪙 <b>CA</b>  <code>{tok['mint']}</code>",
            action,
            _quoted(box),
@@ -546,7 +556,7 @@ def cluster(members: list[dict], tok: dict, sol_px: float,
     for i, m in enumerate(members[:8], 1):
         a = m["wallet"]
         rows.append(f"{i}. {_paid(m['sol'] * sol_px, m['sol'])} · "
-                    f"{_ago(m['ts'])} · "
+                    f"{_ago(m['ts'])} · {_named(a)}"
                     f'<a href="https://gmgn.ai/sol/address/{a}">{a[:6]}…{a[-4:]}</a>')
     if n > 8:
         rows.append(f"<i>…and {n - 8} more</i>")

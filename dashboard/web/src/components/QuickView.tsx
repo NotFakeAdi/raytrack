@@ -20,6 +20,8 @@ import { exportToken, exportWallet, type Status } from "../lib/intel";
 import { intelPath, walletHref, type QuickIntel } from "../lib/walletintel";
 import { ExportMenu, StatusControl } from "./WalletActions";
 import { PinButton } from "./Workspace";
+import { NicknameEditor } from "./NicknameEditor";
+import { useNickname } from "../lib/nicknames";
 import {
   Badge, Chain, Copy, DataState, Field, WalletLink, ago, explorer, num,
   short, usd,
@@ -151,6 +153,8 @@ function WalletBody({ chain, address }: { chain: string; address: string }) {
   const live = useLive<QuickIntel>(
     intelPath(chain, address, from, { view: "quick" }),
     { interval: REFRESH.steady });
+  // Before the early returns: a hook must run on every render.
+  const nick = useNickname(address);
   const w = live.data;
   if (!w) return <Pending error={live.error} />;
   if (!w.ok) return <p className="muted">{w.reason ?? "Nothing stored for this wallet."}</p>;
@@ -162,7 +166,10 @@ function WalletBody({ chain, address }: { chain: string; address: string }) {
   return (
     <>
       <div className="addr small">
-        <Chain chain={chain} /> <code>{short(address, 8, 6)}</code> <Copy value={address} />
+        <Chain chain={chain} />{" "}
+        {nick && <><b className="wl-name">{nick}</b>{" "}</>}
+        <code>{short(address, 8, 6)}</code> <Copy value={address} />{" "}
+        <NicknameEditor address={address} showLabel />
       </div>
       {found ? (
         <div className="peek-found">

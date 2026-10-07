@@ -86,6 +86,22 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
             "quality": None}
         out["quality"] = quality
 
+        # 2a. The wallet's STORED quality verdict (section 46), for the
+        #     event headline. ONE primary-key read of `wallet_verdicts`, which
+        #     the wallet-alpha clock wrote; never `wallet_quality.assess` and
+        #     never a ledger here -- building a verdict replays every trade.
+        #     No row -> no key, and the card reads exactly as before.
+        if _ready():
+            try:
+                from data import wallet_verdicts as _wv
+                v = (_wv.for_alert(chain, [wallet]) or {})
+                from data.models import norm_address as _na
+                got = v.get(_na(chain, wallet))
+                if got:
+                    out["verdict"] = got
+            except Exception as e:
+                print("[enrich verdict]", type(e).__name__, str(e)[:80])
+
         # 2b. Was the wallet actually asleep, or is this how it trades?
         #
         # The most important check in the alert path. A fixed threshold cannot

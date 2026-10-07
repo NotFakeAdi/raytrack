@@ -36206,6 +36206,355 @@ def test_a_producer_defines_no_threshold_and_a_card_never_says_safe():
         check(f"the card never says {word!r}", word in text.lower(), False)
 
 
+# --- the quality verdict on alerts (section 46) ------------------------------
+
+def _verdict_wallet_trades(W, now, n=6, start=0):
+    """Round trips through the real trade writer, so a book exists."""
+    from types import SimpleNamespace as NS
+    from data import repo
+    for i in range(start, start + n):
+        tok = f"VTok{i}" + "v" * 36
+        repo.record_trade(NS(chain="solana", tx_hash=f"vb{i}", wallet=W,
+                             token=tok, side="buy", qty=10, usd=100.0,
+                             price_usd=10.0, quote_symbol="SOL",
+                             ts=now - (40 - i) * 86400, venue="pump",
+                             source="test"))
+        repo.record_trade(NS(chain="solana", tx_hash=f"vs{i}", wallet=W,
+                             token=tok, side="sell", qty=10, usd=160.0,
+                             price_usd=16.0, quote_symbol="SOL",
+                             ts=now - (39 - i) * 86400, venue="pump",
+                             source="test"))
+
+
+def _stored_verdict(chain="solana", wallet="VerdictW" + "q" * 36, **over):
+    """A verdict written by the real writer and read back by the alert read,
+    in the shape `wallet_quality.assess` returns -- never hand-built."""
+    from data import wallet_verdicts as V
+    q = {"evidence_state": "PROVEN", "trader_quality": "PROVEN",
+         "signal_quality": "USEFUL", "data_confidence": "VERIFIED",
+         "characteristics": ["DORMANT", "WHALE"], "concerns": [],
+         "behaviour": "SWING TRADER",
+         "why_notable": ["44 closed positions", "profit factor 2.1"]}
+    kw = {"realised_usd": 42_600.0, "realised_state": "measured",
+          "graded_positions": 44,
+          "coverage": {"coverage_mode": "backfilled", "history_complete": True}}
+    for k in list(over):
+        if k in kw:
+            kw[k] = over.pop(k)
+    q.update(over)
+    check("the verdict writer accepted the row",
+          V.put(chain, wallet, q, evidence_mark="88:1", **kw), True)
+    return V.for_alert(chain, [wallet])[wallet]
+
+
+def test_the_evaluator_stores_each_measured_wallets_quality_verdict():
+    """Section 46 needs a verdict on the alert, and the alert path may not
+    build one (`intel.md`). So the wallet-alpha clock -- `evaluate_due` --
+    stores `wallet_quality.assess` per wallet; asserted through the CALL the
+    worker makes, against what `assess` itself says of the same wallet."""
+    import time as _t
+    from data import engine, universe as U, wallet_verdicts as V
+    from services import wallet_evaluator as WE, wallet_quality as Q
+    _fresh_store()
+    now = int(_t.time())
+    W = "EvalVerdict" + "e" * 33
+    U.upsert_wallet("solana", W)
+    _verdict_wallet_trades(W, now)
+
+    out = WE.evaluate_due(now=now)
+    check("the pass assessed the wallet it measured",
+          (out["measured"], out["verdicts"]["assessed"]), (1, 1))
+    row = engine.one("SELECT * FROM wallet_verdicts WHERE chain=? AND wallet=?",
+                     ("solana", W)) or {}
+    want = dict(Q.iter_wallets("solana", [W], now=now))[W]["quality"]
+    check("the stored verdict is assess()'s, field by field",
+          (row.get("evidence_state"), row.get("trader_quality"),
+           row.get("signal_quality"), row.get("data_confidence")),
+          (want["evidence_state"], want["trader_quality"],
+           want["signal_quality"], want["data_confidence"]))
+    check("characteristics and concerns are stored apart from quality",
+          (engine.decode(row["characteristics"]), engine.decode(row["concerns"])),
+          (want["characteristics"], want["concerns"]))
+    check("with the evidence it was reached over and the rule version",
+          (row.get("evidence_mark"), row.get("quality_version")),
+          (f"12:{now - 34 * 86400}", V.VERSION))
+    check("and its lifetime realised PnL, in USD", row.get("realised_usd"), 360.0)
+    check("stamped when it was assessed", row.get("assessed_at"), now)
+
+
+def test_a_verdict_is_refreshed_only_on_new_evidence_or_ttl():
+    """A pass with nothing new costs one GROUP BY and no ledger replay; new
+    trades, an expired TTL or a new rule version re-assess. And a dormant
+    wallet is re-classified, never deleted or retired (section 21)."""
+    import time as _t
+    from data import engine, universe as U, wallet_verdicts as V
+    from services import wallet_evaluator as WE, wallet_quality as Q
+    _fresh_store()
+    now = int(_t.time())
+    W = "Refresh" + "r" * 37
+    U.upsert_wallet("solana", W)
+    _verdict_wallet_trades(W, now)
+    status_sql = ("SELECT status FROM wallet_universe WHERE chain=? AND "
+                  "address=?", ("solana", W))
+    status = engine.scalar(*status_sql, default=None)
+    pair = [("solana", W)]
+
+    first = WE.refresh_verdicts(pair, now=now)
+    check("a wallet never assessed is assessed", first["reasons"], {"new": 1})
+
+    calls = {"n": 0}
+    real = Q.iter_wallets
+
+    def counting(*a, **kw):
+        calls["n"] += 1
+        return real(*a, **kw)
+    Q.iter_wallets = counting
+    try:
+        again = WE.refresh_verdicts(pair, now=now + 60)
+        check("nothing new inside the TTL: no re-assessment, no ledger read",
+              (again["assessed"], again["fresh"], calls["n"]), (0, 1, 0))
+    finally:
+        Q.iter_wallets = real
+
+    _verdict_wallet_trades(W, now, n=1, start=50)
+    newer = WE.refresh_verdicts(pair, now=now + 120)
+    check("a new trade is new evidence", newer["reasons"], {"new_evidence": 1})
+
+    late = WE.refresh_verdicts(pair, now=now + 120 + V.TTL_SEC)
+    check("an expired TTL re-assesses with no new trade", late["reasons"],
+          {"ttl": 1})
+
+    old = V.VERSION
+    V.VERSION = old + 1
+    try:
+        bumped = WE.refresh_verdicts(pair, now=now + 180 + V.TTL_SEC)
+        check("a new rule version re-assesses", bumped["reasons"],
+              {"version": 1})
+    finally:
+        V.VERSION = old
+
+    capped = WE.refresh_verdicts(pair, now=now + 10 * V.TTL_SEC, limit=0)
+    check("bounded per pass: over the budget waits, keeping its verdict",
+          (capped["assessed"], capped["deferred"]), (0, 1))
+
+    # Dormancy is a classification: whatever the verdict, the wallet stays.
+    check("the wallet is still in the universe",
+          engine.scalar("SELECT COUNT(*) FROM wallet_universe WHERE "
+                        "chain=? AND address=?", ("solana", W), default=0), 1)
+    check("with its status untouched",
+          engine.scalar(*status_sql, default=None), status)
+    check("and its verdict row is kept",
+          engine.scalar("SELECT COUNT(*) FROM wallet_verdicts WHERE "
+                        "chain=? AND wallet=?", ("solana", W), default=0), 1)
+    import inspect
+    src = inspect.getsource(WE.refresh_verdicts) + inspect.getsource(V)
+    check("nothing in the verdict path deletes or retires a wallet",
+          any(w in src for w in ("DELETE FROM", "RETIRED", "retire_wallet")),
+          False)
+
+
+def test_the_alert_path_reads_the_verdict_in_one_batched_query():
+    """`intel.md`: the alert path reads and never builds, and a test counts
+    its queries. The verdict costs exactly ONE extra round trip -- a
+    primary-key read of `wallet_verdicts` -- and never `assess` or a ledger.
+    The ordinary-alert budget in
+    test_the_alert_path_does_not_go_and_read_a_blockchain (<= 3) still
+    holds: 2 before verdicts, 3 with this read."""
+    from ai import enrich
+    from data import engine
+    from services import wallet_ledger as WL, wallet_quality as Q
+    import alerts
+    _fresh_store()
+    hit = _hit(labels=["fresh"], buyUsd=260.0, mcap=9_000_000,
+               token={"mcap": 9_000_000, "liquidity": 2_000_000,
+                      "volume24h": 800_000})
+    _stored_verdict(chain="base", wallet=hit["owner"])
+
+    seen = []
+    forbidden = {"n": 0}
+    real_q = engine.query
+    saved = {"ledger": WL.ledger, "ledgers": WL.ledgers, "assess": Q.assess}
+
+    def counting(sql, *a, **kw):
+        seen.append(str(sql))
+        return real_q(sql, *a, **kw)
+
+    def refuse(*a, **kw):
+        forbidden["n"] += 1
+        raise AssertionError("the alert path built a verdict")
+    engine.query = counting
+    WL.ledger = WL.ledgers = Q.assess = refuse
+    try:
+        intel = enrich.for_alert(hit)
+        v_reads = [s for s in seen if "wallet_verdicts" in s]
+        check("the alert reads the verdict table exactly once", len(v_reads), 1)
+        check("batched: one IN-list read, not one per wallet",
+              "IN (" in v_reads[0], True)
+        check(f"an ordinary alert stays within budget ({len(seen)} reads)",
+              len(seen) <= 3, True)
+        check("the verdict rides in the payload",
+              (intel.get("verdict") or {}).get("trader_quality"), "PROVEN")
+
+        seen.clear()
+        alerts.buy_card("VerdictW" + "q" * 36,
+                        {"mint": "M" * 44, "symbol": "TOK", "price_usd": 1.0},
+                        1.0, 150.0, 150.0, "", {}, 0.0, None, 150.0,
+                        record=None)
+        check("a tracked wallet's card reads it once too",
+              len([s for s in seen if "wallet_verdicts" in s]), 1)
+        check("and neither path built a verdict or read a ledger",
+              forbidden["n"], 0)
+    finally:
+        engine.query = real_q
+        WL.ledger, WL.ledgers, Q.assess = (saved["ledger"], saved["ledgers"],
+                                           saved["assess"])
+
+
+def test_a_good_dormant_buy_is_named_only_for_a_good_dormant_wallet():
+    """Section 46: 'GOOD DORMANT BUY' for a dormant wallet whose record is
+    CONSISTENT or better, 'PROVEN WALLET BUY' for the same quality awake --
+    and a dormant wallet with a poor record is never called good, nor a
+    whale good for being a whale."""
+    from audit import render
+    _fresh_store()
+    good = _stored_verdict()
+    card = render.watch_alert({**_hit(), "intel": {"verdict": good}})
+    first = card.split("\n")[0]
+    check("a proven dormant wallet's buy is GOOD DORMANT BUY",
+          "GOOD DORMANT BUY" in first, True)
+    check("the WHY line says what happened",
+          "Proven dormant wallet re-entered a watched token." in card, True)
+    check("the other badges stay, WHALE beside it", "WHALE" in first, True)
+
+    awake = render.watch_alert({**_hit(labels=["whale"]),
+                                "intel": {"verdict": good}})
+    check("the same wallet, not dormant, is PROVEN WALLET BUY",
+          ("PROVEN WALLET BUY" in awake.split("\n")[0], "GOOD DORMANT" in awake),
+          (True, False))
+
+    # The historical check refuted the dormancy: not dormant on the card.
+    refuted = render.watch_alert({**_hit(), "intel": {
+        "verdict": good, "dormancy": {"classification": "regular",
+                                      "headline": "RE-ENTRY"}}})
+    check("a dormancy the history refuted is not called GOOD DORMANT",
+          ("GOOD DORMANT" in refuted, "PROVEN WALLET BUY" in refuted),
+          (False, True))
+
+    bad = _stored_verdict(wallet="BadDormant" + "b" * 34,
+                          trader_quality="UNPROVEN", concerns=["POOR"],
+                          evidence_state="MEASURED")
+    poor = render.watch_alert({**_hit(), "intel": {"verdict": bad}})
+    check("a bad dormant is not called good", "GOOD" in poor, False)
+    check("it keeps today's dormant headline",
+          poor.split("\n")[0], render.watch_alert(_hit()).split("\n")[0])
+    check("its verdict is in the fold, said as it is", "UNPROVEN" in poor, True)
+
+    vetoed = _stored_verdict(wallet="Vetoed" + "p" * 38,
+                             trader_quality="CONSISTENT", concerns=["POOR"])
+    check("a POOR concern vetoes even a good rung",
+          "GOOD DORMANT" in render.watch_alert({**_hit(),
+                                                "intel": {"verdict": vetoed}}),
+          False)
+
+    whale = _stored_verdict(wallet="JustWhale" + "w" * 35,
+                            trader_quality="PROMISING",
+                            characteristics=["WHALE", "RICH"])
+    big = render.watch_alert({**_hit(labels=["whale"]),
+                              "intel": {"verdict": whale}})
+    check("a whale is not good for being a whale",
+          any(w in big.split("\n")[0] for w in ("WALLET BUY", "GOOD")), False)
+
+    dca = render.watch_dca({**_hit(kind="dca", nth=3),
+                            "intel": {"verdict": good}})
+    check("a top-up by the same wallet is named too",
+          "GOOD DORMANT ADD" in dca.split("\n")[0], True)
+
+
+def test_verified_pnl_is_said_only_when_coverage_supports_it():
+    """'Verified historical PnL' needs data confidence VERIFIED, or MEASURED
+    over the wallet's whole history, with every sell priced. Otherwise it is
+    the PnL RayTrack recorded, with what that covers -- and an unmeasured
+    figure is not printed at all, never as $0."""
+    from audit import render
+    _fresh_store()
+    v = _stored_verdict()
+    check("VERIFIED coverage earns the word",
+          render.verdict_pnl_line(v), "Verified historical PnL: <b>+$42.6k</b>")
+    tracked = _stored_verdict(wallet="Tracked" + "t" * 37,
+                              data_confidence="MEASURED",
+                              coverage={"coverage_mode": "tracked",
+                                        "history_complete": False})
+    line = render.verdict_pnl_line(tracked)
+    check("MEASURED since tracking is recorded, not verified",
+          ("Verified" in line, line.startswith("Recorded PnL: <b>+$42.6k</b>"),
+           "since tracking began" in line, "44 closed positions" in line),
+          (False, True, True, True))
+    whole = _stored_verdict(wallet="Whole" + "h" * 39,
+                            data_confidence="MEASURED")
+    check("MEASURED over the whole history is verified",
+          render.verdict_pnl_line(whole).startswith("Verified"), True)
+    partial = _stored_verdict(wallet="Partial" + "p" * 37,
+                              realised_state="partial")
+    check("unpriced sells take the word away even at VERIFIED",
+          ("Verified" in render.verdict_pnl_line(partial),
+           "some sells unpriced" in render.verdict_pnl_line(partial)),
+          (False, True))
+    unknown = _stored_verdict(wallet="NoPnl" + "n" * 39, realised_usd=None)
+    check("an unmeasured PnL is not a line", render.verdict_pnl_line(unknown),
+          None)
+    card = render.watch_alert({**_hit(), "intel": {"verdict": unknown}})
+    check("and the card never prints it as $0",
+          ("$0" in card, "GOOD DORMANT BUY" in card), (False, True))
+    on_card = render.watch_alert({**_hit(), "intel": {"verdict": tracked}})
+    check("the glance carries the recorded line, not a verified one",
+          ("Recorded PnL" in on_card, "Verified historical" in on_card),
+          (True, False))
+
+
+def test_an_alert_with_no_verdict_reads_exactly_as_before():
+    """A wallet nobody assessed gets no quality word, and a verdict that is
+    not good never changes the headline or the glance -- only the fold."""
+    from audit import render
+    import alerts
+    _fresh_store()
+    hit = _hit()
+    plain = render.watch_alert(hit)
+    check("no verdict key, None, or an empty one: one card",
+          (render.watch_alert({**hit, "intel": {"verdict": None}}),
+           render.watch_alert({**hit, "intel": {"verdict": {}}})),
+          (plain, plain))
+    dca = _hit(kind="dca", nth=3)
+    check("the top-up card likewise",
+          render.watch_dca({**dca, "intel": {"verdict": None}}),
+          render.watch_dca(dca))
+    unproven = _stored_verdict(wallet="Unproven" + "u" * 36,
+                               trader_quality="UNPROVEN",
+                               evidence_state="INSUFFICIENT")
+    meh = render.watch_alert({**hit, "intel": {"verdict": unproven}})
+    head = plain.split("<blockquote expandable>")[0]
+    check("a verdict that earns no name leaves everything above the fold",
+          meh.split("<blockquote expandable>")[0], head)
+
+    tok = {"mint": "M" * 44, "symbol": "TOK", "price_usd": 1.0}
+    args = ("VerdictW" + "q" * 36, tok, 1.0, 150.0, 150.0, "", {}, 0.0, None,
+            150.0)
+    base = alerts.buy_card(*args, record=None, verdict=None)
+    check("a tracked wallet's buy with no verdict is unchanged",
+          alerts.buy_card(*args, record=None, verdict=unproven), base)
+    check("its headline is today's", base.split("\n")[0].startswith(
+        "🟢 <b>BUY $TOK</b>"), True)
+    good = _stored_verdict()
+    named = alerts.buy_card(*args, record=None, verdict=good)
+    check("a good dormant tracked wallet is named on its buy",
+          ("GOOD DORMANT BUY" in named.split("\n")[0],
+           "Verified historical PnL" in named,
+           "woke and bought $TOK" in named), (True, True, True))
+    sold = alerts.sell_card(*args, record=None, verdict=good)
+    check("its sell is a PROVEN WALLET SELL, never GOOD DORMANT",
+          ("PROVEN WALLET SELL" in sold.split("\n")[0], "DORMANT" in sold),
+          (True, False))
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -1,0 +1,211 @@
+"""Each measured wallet's stored quality verdict, for the alert path to READ.
+
+`services/wallet_quality.assess` decides what a wallet's record is worth, but
+it needs the wallet's whole ledger book and horizons, and building those is a
+replay of every trade the wallet has. That is exactly what the alert path must
+never do (`intel.md`: "the alert path reads and never builds; a test counts
+its queries"). So the wallet-alpha clock (`services/wallet_evaluator`) runs
+`assess` off the alert path and stores the verdict here, one row per (chain,
+wallet), and an alert costs ONE indexed read of this table for the wallets it
+names (`for_alert`).
+
+WHAT A ROW IS. One assessment, whole. The verdict fields are replaced
+together on every refresh (`excluded.x`, not `COALESCE(excluded.x, x)`):
+a row holding the trader quality of one assessment beside the realised PnL of
+an older one would be a verdict nobody ever reached. A failed read never gets
+here -- the evaluator writes only what `assess` returned over a book it read.
+
+WHEN IT IS REFRESHED (`stale`), and nothing else triggers it:
+  * NEW EVIDENCE -- the wallet's recorded trades changed since the verdict
+    (`evidence_marks`: trade count and newest trade time, one GROUP BY read);
+    a backfill inserting OLDER trades moves the count even when it does not
+    move the newest time;
+  * TTL -- `TTL_SEC` after `assessed_at`. Some of a verdict moves with no new
+    trade: dormancy is silence measured against the clock, signal quality
+    moves as alert outcomes are graded, worth moves the size tier. A day is
+    the wallet-alpha clock's own cadence;
+  * VERSION -- `VERSION` differs, so a change to the quality rules re-assesses
+    every wallet instead of leaving old verdicts in their old vocabulary.
+
+BOUNDED: one row per wallet the evaluator measured, upserted -- it grows with
+the wallet universe, never per event, so it needs no bound in
+`data/retention.py`. Dormant wallets keep their row: a quiet wallet is
+classified, never deleted or retired (section 21).
+"""
+from __future__ import annotations
+
+import time
+
+from data import engine
+from data.models import norm_address
+from data.repo import safe
+
+#: Bump when `services/wallet_quality`'s rules or this row's meaning change:
+#: every stored verdict then reads as stale and is re-assessed.
+VERSION = 1
+
+#: A verdict older than this is re-assessed even with no new trade.
+TTL_SEC = 86400
+
+#: The columns `for_alert` returns -- the card's whole need, nothing more.
+ALERT_COLUMNS = ("wallet", "evidence_state", "trader_quality",
+                 "signal_quality", "data_confidence", "characteristics",
+                 "concerns", "behaviour", "why", "realised_usd",
+                 "realised_state", "graded_positions", "coverage_mode",
+                 "history_complete", "assessed_at", "quality_version")
+
+#: Addresses per IN-list. An alert names one wallet (a cluster a handful),
+#: so this only bounds a caller handing over a whole pass.
+_CHUNK = 200
+
+
+def _addrs(chain: str, wallets) -> list:
+    return list(dict.fromkeys(norm_address(chain, w) for w in (wallets or [])
+                              if w))
+
+
+def _decode_list(raw) -> list:
+    got = engine.decode(raw) if isinstance(raw, str) else raw
+    return [str(x) for x in (got or []) if x] if isinstance(got, list) else []
+
+
+def why_line(q: dict) -> str | None:
+    """The short reason a verdict stands, from `assess`'s own bullets.
+
+    The first three `why_notable` bullets -- checkable figures (closed
+    positions, profit factor, profitable tokens), never an adjective. None
+    when the record holds no positive evidence: an empty reason is not
+    printed as one.
+    """
+    bits = [str(b) for b in (q.get("why_notable") or []) if b][:3]
+    return "; ".join(bits) or None
+
+
+@safe(False)
+def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
+        realised_usd: float | None = None, realised_state: str | None = None,
+        graded_positions: int | None = None, coverage: dict | None = None,
+        now: int | None = None) -> bool:
+    """Store one wallet's verdict, replacing the previous one whole."""
+    ch = (chain or "").strip().lower()
+    addr = norm_address(ch, wallet)
+    cov = coverage or {}
+    t = int(now or time.time())
+    return engine.execute(
+        "INSERT INTO wallet_verdicts(chain,wallet,evidence_state,"
+        "trader_quality,signal_quality,data_confidence,characteristics,"
+        "concerns,behaviour,why,realised_usd,realised_state,graded_positions,"
+        "coverage_mode,history_complete,evidence_mark,quality_version,"
+        "assessed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain, wallet) DO UPDATE SET "
+        "evidence_state=excluded.evidence_state, "
+        "trader_quality=excluded.trader_quality, "
+        "signal_quality=excluded.signal_quality, "
+        "data_confidence=excluded.data_confidence, "
+        "characteristics=excluded.characteristics, "
+        "concerns=excluded.concerns, behaviour=excluded.behaviour, "
+        "why=excluded.why, realised_usd=excluded.realised_usd, "
+        "realised_state=excluded.realised_state, "
+        "graded_positions=excluded.graded_positions, "
+        "coverage_mode=excluded.coverage_mode, "
+        "history_complete=excluded.history_complete, "
+        "evidence_mark=excluded.evidence_mark, "
+        "quality_version=excluded.quality_version, "
+        "assessed_at=excluded.assessed_at",
+        (ch, addr, q.get("evidence_state"), q.get("trader_quality"),
+         q.get("signal_quality"), q.get("data_confidence"),
+         engine.encode(list(q.get("characteristics") or [])),
+         engine.encode(list(q.get("concerns") or [])),
+         q.get("behaviour"), why_line(q),
+         None if realised_usd is None else float(realised_usd),
+         realised_state,
+         None if graded_positions is None else int(graded_positions),
+         cov.get("coverage_mode"), 1 if cov.get("history_complete") else 0,
+         evidence_mark, VERSION, t), write=True)
+
+
+@safe({})
+def for_alert(chain: str, wallets) -> dict:
+    """{wallet: verdict} for the wallets one alert names. ONE indexed read.
+
+    The primary key (chain, wallet) answers it; no ledger, no `assess`, no
+    provider. A wallet with no row is simply absent, and the card then reads
+    exactly as it did before verdicts existed -- no quality word is invented
+    for a wallet nobody assessed.
+    """
+    ch = (chain or "").strip().lower()
+    addrs = _addrs(ch, wallets)
+    out: dict = {}
+    for i in range(0, len(addrs), _CHUNK):
+        part = addrs[i:i + _CHUNK]
+        marks = ",".join("?" for _ in part)
+        for r in engine.query(
+                f"SELECT {','.join(ALERT_COLUMNS)} FROM wallet_verdicts "
+                f"WHERE chain=? AND wallet IN ({marks})", (ch, *part)) or []:
+            row = dict(r)
+            row["characteristics"] = _decode_list(row.get("characteristics"))
+            row["concerns"] = _decode_list(row.get("concerns"))
+            row["history_complete"] = bool(row.get("history_complete"))
+            out[row["wallet"]] = row
+    return out
+
+
+@safe({})
+def stored_marks(chain: str, wallets) -> dict:
+    """{wallet: (evidence_mark, quality_version, assessed_at)}, one read."""
+    ch = (chain or "").strip().lower()
+    addrs = _addrs(ch, wallets)
+    out: dict = {}
+    for i in range(0, len(addrs), _CHUNK):
+        part = addrs[i:i + _CHUNK]
+        marks = ",".join("?" for _ in part)
+        for r in engine.query(
+                f"SELECT wallet, evidence_mark, quality_version, assessed_at "
+                f"FROM wallet_verdicts WHERE chain=? AND wallet IN ({marks})",
+                (ch, *part)) or []:
+            out[r["wallet"]] = (r.get("evidence_mark"),
+                                r.get("quality_version"), r.get("assessed_at"))
+    return out
+
+
+@safe({})
+def evidence_marks(chain: str, wallets) -> dict:
+    """{wallet: "count:newest_ts"} from the recorded trades, one GROUP BY.
+
+    The fingerprint of the evidence a verdict was reached over. A wallet with
+    no trade is absent (no evidence, nothing to assess).
+    """
+    ch = (chain or "").strip().lower()
+    addrs = _addrs(ch, wallets)
+    out: dict = {}
+    for i in range(0, len(addrs), _CHUNK):
+        part = addrs[i:i + _CHUNK]
+        marks = ",".join("?" for _ in part)
+        for r in engine.query(
+                f"SELECT wallet, COUNT(*) AS n, MAX(ts) AS newest FROM trades "
+                f"WHERE chain=? AND wallet IN ({marks}) GROUP BY wallet",
+                (ch, *part)) or []:
+            out[r["wallet"]] = f"{int(r.get('n') or 0)}:{int(r.get('newest') or 0)}"
+    return out
+
+
+def stale(chain: str, wallets, *, now: int | None = None) -> dict:
+    """{wallet: (reason, evidence_mark)} for the wallets whose verdict must
+    be (re)assessed: never assessed, new evidence, TTL expired, or an older
+    VERSION. Wallets with no recorded trade are left out -- there is nothing
+    to assess, and a verdict over nothing would be a claim from no data."""
+    t = int(now or time.time())
+    ev = evidence_marks(chain, wallets) or {}
+    have = stored_marks(chain, list(ev)) or {}
+    out: dict = {}
+    for w, mark in ev.items():
+        cur = have.get(w)
+        if cur is None:
+            out[w] = ("new", mark)
+        elif cur[1] != VERSION:
+            out[w] = ("version", mark)
+        elif cur[0] != mark:
+            out[w] = ("new_evidence", mark)
+        elif t - int(cur[2] or 0) >= TTL_SEC:
+            out[w] = ("ttl", mark)
+    return out

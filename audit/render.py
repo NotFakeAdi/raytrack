@@ -2836,6 +2836,16 @@ def watch_dca(hit: dict) -> str:
     # and both used to render as "added to".
     head = conv.get("headline") or "➕ ADD"
     chain = hit.get("chain")
+    # A good stored verdict names the add, as it names a first buy (see
+    # verdict_name). The DCA path does not reclassify dormancy, so DORMANT
+    # here is the judge's badge as printed beside it.
+    verdict = intel.get("verdict") or None
+    dormant = any(t.upper() in _DORMANT_BADGES for t in tiers)
+    named = verdict_name(verdict, dormant=dormant, event="ADD")
+    if named:
+        rest = [t for t in tiers if t != "NOTABLE"
+                and not ("DORMANT" in named and t.upper() in _DORMANT_BADGES)]
+        tiers = [named] + rest
     L = [f"{head} · <b>{esc(' · '.join(tiers))}</b> · "
          f'<a href="{_link(chain, "chart", hit.get("mint"))}">'
          f"<b>{esc(_ticker(hit.get('symbol')))}</b></a>"]
@@ -2864,10 +2874,13 @@ def watch_dca(hit: dict) -> str:
         glance.append(line)
     if len(hit.get("clips") or []) > 1:
         glance.append(_clips(hit["clips"]))
+    glance += verdict_glance(verdict, dormant=dormant,
+                             action="added to a watched token")
     glance.append(_score_glance(intel))
     L.append(quoted([g for g in glance if g]) if any(glance) else "")
 
-    detail = (_position_change_block(intel) + _significance_block(intel)
+    detail = (verdict_detail(verdict)
+              + _position_change_block(intel) + _significance_block(intel)
               + _wallet_block(intel) + _secondary_score(intel)
               + _why_conviction(intel) + _legs_block(hit, intel)
               + _connections_block(intel) + _history_block(intel))
@@ -2985,6 +2998,134 @@ def _alert_details(title: str, blocks_: list, buyer: str | None) -> str:
 
 
 ALERT_DETAIL_ROOM = 2600
+
+
+# ---------------------------------------------------------------------------
+# The wallet's stored quality verdict on its alert (section 46).
+#
+# The verdict arrives in the payload (`intel["verdict"]` for a watch alert,
+# an argument for a tracked wallet's buy/sell), read from
+# `data.wallet_verdicts` in one primary-key lookup; the wallet-alpha clock
+# built it off the alert path. This file never decides quality: it only
+# chooses words for what `services/wallet_quality` already decided.
+#
+# THREE RULES:
+#   * No verdict -> nothing changes. A quality word for a wallet nobody
+#     assessed is a claim from no data.
+#   * Only a GOOD trader quality names the event. UNPROVEN and PROMISING are
+#     verdicts, but "PROMISING WALLET BUY" on every five-trade wallet is the
+#     spam that gets a group muted; they go in the fold.
+#   * Characteristics never imply quality. DORMANT here is the alert's own
+#     dormancy badge (after the historical check), and it only says WHEN the
+#     wallet woke -- "GOOD" comes from trader_quality alone, so a dormant
+#     wallet with a poor record is never called good, and a whale is not
+#     good for being a whale.
+# ---------------------------------------------------------------------------
+
+_GOOD_QUALITY = ("CONSISTENT", "PROVEN", "EXCEPTIONAL")
+
+
+def _verdict_good(v: dict | None) -> bool:
+    v = v or {}
+    # POOR vetoes even a good rung: the ladder and the concerns are separate
+    # verdicts, and a card naming a wallet good over a POOR flag would be
+    # printing the one that agrees with the headline.
+    return (v.get("trader_quality") in _GOOD_QUALITY
+            and "POOR" not in (v.get("concerns") or []))
+
+
+def verdict_name(v: dict | None, *, dormant: bool, event: str = "BUY") -> str | None:
+    """The event headline a verdict earns, or None to leave it as it was.
+
+    GOOD DORMANT BUY -- a dormant wallet whose record is CONSISTENT or better
+    woke up and bought. PROVEN WALLET BUY (or CONSISTENT / EXCEPTIONAL) -- the
+    same quality, not dormant. Anything else: None."""
+    if not _verdict_good(v):
+        return None
+    if dormant and event in ("BUY", "ADD"):
+        return f"GOOD DORMANT {event}"
+    return f"{v['trader_quality']} WALLET {event}"
+
+
+def verdict_pnl_line(v: dict | None) -> str | None:
+    """Its lifetime realised PnL, with the word the coverage earns.
+
+    "Verified" only when the ledger's coverage supports it: data confidence
+    VERIFIED, or MEASURED over a history read back to the wallet's first
+    transaction -- AND every sell in it priced. Otherwise it is the PnL
+    RayTrack RECORDED, with what that covers beside it. None when no figure
+    was measured: unknown is not zero, and is not printed as $0."""
+    v = v or {}
+    r = v.get("realised_usd")
+    if r is None:
+        return None
+    amt = f"{'+' if r >= 0 else '−'}{money(abs(r))}"
+    conf = v.get("data_confidence")
+    complete = v.get("realised_state") == "measured"
+    if complete and (conf == "VERIFIED"
+                     or (conf == "MEASURED" and v.get("history_complete"))):
+        return f"Verified historical PnL: <b>{amt}</b>"
+    cover = []
+    if conf:
+        cover.append(f"{conf.lower()} data")
+    cover.append({"tracked": "since tracking began",
+                  "backfilled": "over the backfilled window",
+                  "alerted_buys_only": "alerted buys only, sells unseen"}.get(
+        v.get("coverage_mode") or "", "coverage not recorded"))
+    if v.get("graded_positions"):
+        n = int(v["graded_positions"])
+        cover.append(f"{n} closed position{'' if n == 1 else 's'}")
+    if not complete:
+        cover.append("some sells unpriced")
+    return f"Recorded PnL: <b>{amt}</b> <i>({esc(', '.join(cover))})</i>"
+
+
+def verdict_why(v: dict | None, *, dormant: bool, action: str) -> str | None:
+    """WHY, in one line: "Proven dormant wallet re-entered a watched token."
+    plus the checkable figures the verdict rests on. None unless good."""
+    if not _verdict_good(v):
+        return None
+    who = f"{v['trader_quality'].capitalize()} {'dormant ' if dormant else ''}wallet"
+    # Not 💡: the glance's own "Why" (the judge's reasons) already wears it,
+    # and this line is a different statement -- the wallet's record.
+    line = f"🏅 {esc(who)} {esc(action)}."
+    if v.get("why"):
+        line += f" <i>{esc(v['why'])}</i>"
+    return line
+
+
+def verdict_glance(v: dict | None, *, dormant: bool, action: str) -> list[str]:
+    """The glance rows a GOOD verdict adds (PnL, then WHY); [] otherwise, so
+    an alert without one is exactly as short as it was."""
+    if not _verdict_good(v):
+        return []
+    return [x for x in (verdict_pnl_line(v),
+                        verdict_why(v, dormant=dormant, action=action)) if x]
+
+
+def verdict_detail(v: dict | None) -> list[str]:
+    """Every verdict, for the folded details -- including the ones that do
+    not earn a headline. Characteristics are labelled as what they are."""
+    v = v or {}
+    if not v.get("trader_quality"):
+        return []
+    rows = ["", "🧾 <b>RAYTRACK VERDICT</b>",
+            f"Trader quality <b>{esc(v['trader_quality'])}</b> · evidence "
+            f"<b>{esc(v.get('evidence_state') or '—')}</b> · data "
+            f"<b>{esc(v.get('data_confidence') or '—')}</b>"]
+    if v.get("signal_quality"):
+        rows.append(f"Signal quality <b>{esc(v['signal_quality'])}</b>")
+    if v.get("concerns"):
+        rows.append("Concerns: <b>" + esc(", ".join(v["concerns"])) + "</b>")
+    if v.get("characteristics"):
+        rows.append("Characteristics: " + esc(", ".join(v["characteristics"]))
+                    + " <i>(what the wallet is, not how good)</i>")
+    if (pnl := verdict_pnl_line(v)) and not _verdict_good(v):
+        rows.append(pnl)
+    if v.get("assessed_at"):
+        age = max(0, time.time() - int(v["assessed_at"]))
+        rows.append(f"<i>Assessed {_left(age)} ago</i>")
+    return rows
 
 
 # The badge text a dormant label produces today. Swapped for the assessment's
@@ -3800,9 +3941,21 @@ def watch_alert(hit: dict) -> str:
             else "🐋" if "WHALE" in joined
             else "🟢" if "FRESH" in joined else "🚨")
     chain = hit.get("chain")
-    L = [f"{icon} <b>{esc(' · '.join(tiers))}</b> {verb} "
-         f'<a href="{_link(chain, "chart", hit.get("mint"))}">'
-         f"<b>{esc(_ticker(hit.get('symbol')))}</b></a>"]
+    # The stored quality verdict names the event when it is a good one
+    # (section 46). DORMANT is the badge that SURVIVED _reclassify, so a
+    # wallet the historical check called a re-entry is not "dormant" here.
+    verdict = intel.get("verdict") or None
+    dormant = any(t.upper() in _DORMANT_BADGES for t in tiers)
+    named = verdict_name(verdict, dormant=dormant, event="BUY")
+    chart_link = (f'<a href="{_link(chain, "chart", hit.get("mint"))}">'
+                  f"<b>{esc(_ticker(hit.get('symbol')))}</b></a>")
+    if named:
+        rest = [t for t in tiers
+                if not ("DORMANT" in named and t.upper() in _DORMANT_BADGES)]
+        L = [f"{icon} <b>{esc(named)}</b> · {chart_link}"
+             + (f" · <b>{esc(' · '.join(rest))}</b>" if rest else "")]
+    else:
+        L = [f"{icon} <b>{esc(' · '.join(tiers))}</b> {verb} {chart_link}"]
 
     # The headline: how much, at what market cap. Both, because "$4k in" reads
     # very differently at a $200k cap than at $40m.
@@ -3884,6 +4037,8 @@ def watch_alert(hit: dict) -> str:
     # states, not two: a wallet that holds nothing is not one that could not
     # be read, and one that sold out an hour ago is the most interesting.
     glance.append(worth_line(read))
+    glance += verdict_glance(verdict, dormant=dormant, action=(
+        "re-entered a watched token" if dormant else "bought a watched token"))
     glance.append(_score_glance(intel))
     # WHY IT MATTERS, above the fold (§46). Every element of the order was on
     # this card except that one, which sat inside the folded details -- so
@@ -3898,7 +4053,8 @@ def watch_alert(hit: dict) -> str:
     # normally spends its time, how significant the buy is, who the buyer is,
     # the score's working, its 30-day record, its position here and what else
     # it holds. Each block renders nothing when its data did not arrive.
-    detail = (_why_this_one(hit) + _activity_block(intel) + _significance_block(intel)
+    detail = (_why_this_one(hit) + verdict_detail(verdict)
+              + _activity_block(intel) + _significance_block(intel)
               + _wallet_block(intel) + _freshness_block(intel)
               + _connections_block(intel) + _history_block(intel)
               + _secondary_score(intel) + _why_scored(intel))

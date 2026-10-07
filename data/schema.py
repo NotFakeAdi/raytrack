@@ -1757,6 +1757,40 @@ CREATE TABLE IF NOT EXISTS wallet_metrics (
   PRIMARY KEY (chain, address, span)
 )"""
 
+# Each measured wallet's stored quality verdict (`data/wallet_verdicts.py`).
+#
+# Written by the wallet-alpha clock (`services/wallet_evaluator`), READ by the
+# alert path in one primary-key lookup -- so an alert can name a proven wallet
+# without replaying its ledger. The verdicts are kept as separate columns,
+# never a score (`services/wallet_quality`). One row per wallet, upserted:
+# it grows with the universe, not per event. Dormant wallets keep theirs.
+TABLES["wallet_verdicts"] = """
+CREATE TABLE IF NOT EXISTS wallet_verdicts (
+  chain             TEXT_ NOT NULL,
+  wallet            TEXT_ NOT NULL,
+  evidence_state    TEXT_,
+  trader_quality    TEXT_,
+  signal_quality    TEXT_,
+  data_confidence   TEXT_,
+  characteristics   JSON_,
+  concerns          JSON_,
+  behaviour         TEXT_,
+  why               TEXT_,
+  -- Lifetime realised PnL in USD as the ledger measured it; NULL when it
+  -- could not be (unknown, not zero). realised_state says how complete.
+  realised_usd      REAL_,
+  realised_state    TEXT_,
+  graded_positions  INT_,
+  coverage_mode     TEXT_,
+  history_complete  BOOL_ NOT NULL DEFAULT 0,
+  -- "trade count:newest trade ts" the verdict was reached over; a different
+  -- mark is new evidence and the next pass re-assesses.
+  evidence_mark     TEXT_,
+  quality_version   INT_ NOT NULL,
+  assessed_at       INT_ NOT NULL,
+  PRIMARY KEY (chain, wallet)
+)"""
+
 # Every state change a wallet makes, with the evidence that caused it.
 #
 # Append-only. "Why is this wallet promoted" must be answerable months later,
@@ -1948,6 +1982,8 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wuniverse_status ON wallet_universe(status, chain)",
     "CREATE INDEX IF NOT EXISTS ix_wuniverse_probation ON wallet_universe(status, probation_until)",
     "CREATE INDEX IF NOT EXISTS ix_wmetrics_span ON wallet_metrics(span, computed_at)",
+    # The evaluator's TTL sweep and the dashboard's "how old are verdicts".
+    "CREATE INDEX IF NOT EXISTS ix_wverdicts_assessed ON wallet_verdicts(assessed_at)",
     "CREATE INDEX IF NOT EXISTS ix_wlifecycle_wallet ON wallet_lifecycle_events(chain, address, ts)",
     "CREATE INDEX IF NOT EXISTS ix_wcand_state ON wallet_candidates(state, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_twatch_status ON token_watches(status, expires_at)",

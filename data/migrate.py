@@ -180,6 +180,9 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("daily_reports", "ADD COLUMN pinned_message_id INT_"),
     # market_cap or fdv; see the schema comment.
     ("token_performance_snapshots", "ADD COLUMN measure TEXT_"),
+    # One excavation per winner; see the schema comment.
+    ("token_watches", "ADD COLUMN excavated_at INT_"),
+    ("token_watches", "ADD COLUMN excavation TEXT_"),
 ]
 
 

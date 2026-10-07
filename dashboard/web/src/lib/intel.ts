@@ -30,6 +30,8 @@ export const SOURCES = [
   "WALLET_DISCOVERY",
   // /toptraders candidates: the best historical traders of one token.
   "TOP_TRADERS",
+  // Early buyers of a 5x+ winner who were early in another winner too.
+  "WINNER_EXCAVATION",
   "SCAN",
   "DCA",
   "CLUSTER",

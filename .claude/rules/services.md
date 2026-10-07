@@ -147,3 +147,16 @@ Market data on every surface goes through `services/market_state.describe`:
 CURRENT (young and complete) / PARTIAL / STALE / UNAVAILABLE, with age,
 source and missing fields. Never decide "LIVE" from age alone, and keep the
 watch's own state (`watch_state`) apart from `market_state`.
+
+### Winner excavation (`.394`)
+
+`wallet_import.excavation_pass` runs on the wallet-alpha clock: a watch at
+5x+ with liquidity >= $25K and cap >= $100K is dug ONCE
+(`token_watches.excavation`), one per pass, through `top_traders.walk_solana`
+with `newest=0`, `earliest=1`, `pause_s=0.5` (<= 31 Helius calls at <= 2/s).
+Solana reads the LAUNCH first, never `trades`: stored buyers are mostly our
+own tracked wallets that bought later, and `record_buyers` keeps the lowest
+rank, so a stored-first pass would stamp them #1 for good. A walk that did
+not reach the first signature is PARTIAL and records nothing; a refused one
+retries after 6h. Every buyer is evidence (`winner_buyers`); only wallets
+early in ANOTHER winner become candidates (`propose_from_winners`).

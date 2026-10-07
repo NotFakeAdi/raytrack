@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.394",
+        "headline": "Winning coins now bring in new wallets on their own",
+        "added": [
+            "<b>When a watched coin reaches 5x</b> — on a real pool, $25K+ "
+            "liquidity and a $100K+ market cap — RayTrack now reads its "
+            "launch and records its first 50 buyers. This was the one step "
+            "of the wallet loop that was built and never switched on.",
+            "<b>A buyer who was early in another winner too becomes a "
+            "candidate wallet</b>, and its history is queued to be read. "
+            "Being first once is not enough — somebody is always first.",
+            "<b>It is gentle on the data key:</b> one coin at a time, at "
+            "most 31 calls each, paced to two a second, and each coin is "
+            "dug once. /health shows what the last dig found.",
+        ],
+        "known": [
+            "Solana only. A very busy coin whose launch is more than 30,000 "
+            "transactions back is marked partial and its first buyers are "
+            "not guessed.",
+        ],
+    },
+    {
         "version": "2026.09.25.393",
         "headline": "Alerts reach the home group now — the sender itself was broken",
         "fixed": [

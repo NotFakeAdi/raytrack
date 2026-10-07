@@ -153,7 +153,10 @@ def supported(chain: str) -> tuple[bool, str | None]:
 
 # ------------------------------------------------------------------- walk --
 
-async def walk_solana(mint: str) -> dict:
+async def walk_solana(mint: str, *, newest: int | None = None,
+                      earliest: int | None = None,
+                      sig_budget: int | None = None,
+                      pause_s: float = 0.0) -> dict:
     """The mint's history, bounded: {"state", "why", "txs", "coverage"}.
 
     Signatures first (cheap: 1,000 per call), then the enhanced parse of
@@ -161,15 +164,24 @@ async def walk_solana(mint: str) -> dict:
     was read and says where it stopped; a failure before anything was read
     is the provider's state (UNAVAILABLE with no key, RATE_LIMITED, FAILED)
     -- never an empty list, which would read as "nobody traded it".
+
+    `newest` / `earliest` / `sig_budget` override the page budgets (the
+    winner excavation wants the launch only), and `pause_s` is slept
+    between consecutive provider calls: each call opens its own 4-rps
+    client, so nothing else spaces calls ACROSS them.
     """
     from providers import solana_history
-    budget = sig_calls()
+    budget = sig_calls() if sig_budget is None else int(sig_budget)
+    n_newest = newest_pages() if newest is None else int(newest)
+    n_earliest = earliest_pages() if earliest is None else int(earliest)
     sigs: list = []
     calls = 0
     before = None
     more = True
     fail_state, stopped = None, None
     while more and calls < budget:
+        if calls and pause_s:
+            await asyncio.sleep(pause_s)
         r = await solana_history.signature_block(mint, before=before,
                                                  limit=SIG_BLOCK)
         calls += 1
@@ -188,9 +200,9 @@ async def walk_solana(mint: str) -> dict:
             if s.get("signature") and not s.get("err")]
     times = {s["signature"]: s.get("blockTime") for s in sigs
              if s.get("signature")}
-    newest = live[:newest_pages() * PARSE_CHUNK]
+    newest = live[:n_newest * PARSE_CHUNK]
     earliest = live[max(len(newest),
-                        len(live) - earliest_pages() * PARSE_CHUNK):]
+                        len(live) - n_earliest * PARSE_CHUNK):]
     slices: list = []
     txs: list = []
     parse_calls = 0
@@ -201,6 +213,8 @@ async def walk_solana(mint: str) -> dict:
         read_here = 0
         for i in range(0, len(part), PARSE_CHUNK):
             chunk = part[i:i + PARSE_CHUNK]
+            if pause_s:
+                await asyncio.sleep(pause_s)
             pr = await solana_history.parse_page(chunk)
             parse_calls += 1
             if not pr.ok:
@@ -220,7 +234,8 @@ async def walk_solana(mint: str) -> dict:
             break
     parsed = sum(s["signatures"] for s in slices)
     cov = _coverage(sigs, calls, budget, reached_start, slices, parse_calls,
-                    parsed, stopped, more)
+                    parsed, stopped, more,
+                    parse_budget=n_newest + n_earliest)
     # Something read is a result, with the stop recorded in the coverage.
     # Nothing read after a failure is the provider's state -- never an empty
     # list. Nothing read because the mint has no signatures is an honest
@@ -232,7 +247,7 @@ async def walk_solana(mint: str) -> dict:
 
 
 def _coverage(sigs, calls, budget, reached_start, slices, parse_calls,
-              parsed, stopped, more) -> dict:
+              parsed, stopped, more, parse_budget=None) -> dict:
     times = [s.get("blockTime") for s in sigs if s.get("blockTime")]
     live = sum(1 for s in sigs if not s.get("err"))
     return {
@@ -243,7 +258,8 @@ def _coverage(sigs, calls, budget, reached_start, slices, parse_calls,
         "reached_start": bool(reached_start),
         "more_history": bool(more) and not reached_start,
         "parse_calls": parse_calls,
-        "parse_budget": newest_pages() + earliest_pages(),
+        "parse_budget": (newest_pages() + earliest_pages()
+                         if parse_budget is None else parse_budget),
         "transactions_read": parsed,
         "unread_transactions": max(0, live - parsed),
         "newest_ts": max(times) if times else None,

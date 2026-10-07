@@ -9591,6 +9591,164 @@ def test_the_outcome_filter_means_the_column_on_screen():
           "horizon" in inspect.signature(api.alerts).parameters, True)
 
 
+def test_a_winner_is_excavated_once_and_repeat_early_buyers_become_candidates():
+    """The loop's growth step was built and never called.
+
+    `excavate`, `propose_from_winners` and `promote_ready` had no caller
+    outside the tests, so a token that went 10x produced no candidate
+    wallet. The pass now digs each 5x+ winner (liquidity >= $25K, cap >=
+    $100K) once: the launch's first 50 buyers from the mint's own history,
+    paced to <= 2 Helius calls a second, recorded as evidence -- and the
+    buyers who were early in ANOTHER winner too become candidates.
+    """
+    import asyncio
+    import os
+    import tempfile
+    import time as _t
+    keep = os.environ.get("DATA_DIR")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    try:
+        import importlib
+        import config as _cfg
+        importlib.reload(_cfg)
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate
+        importlib.reload(migrate)
+        migrate.migrate()
+        from services import wallet_import as WI
+        importlib.reload(WI)
+        from services import top_traders as TT
+        from data import registry
+
+        now = int(_t.time())
+
+        def watch(tok, milestone, mc, liq):
+            e.execute(
+                "INSERT INTO token_watches(chain,token,reason,status,"
+                "started_at,milestone,milestone_at,latest_mc,"
+                "current_liquidity,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                ("solana", tok, "TRACKED_WALLET_BUY", "WATCHING", now - 7200,
+                 milestone, now - 60, mc, liq, now, now), write=True)
+        win = "Win" + "w" * 37 + "pump"
+        thin = "Thn" + "t" * 37 + "pump"
+        small = "Sml" + "s" * 37 + "pump"
+        watch(win, "5x", 300_000.0, 50_000.0)
+        watch(thin, "5x", 300_000.0, 9_000.0)        # a dust pool's "5x"
+        watch(small, "2x", 300_000.0, 50_000.0)      # not a winner yet
+        check("only a confirmed 5x on a real pool is due",
+              [w["token"] for w in WI.due_winners(10, now=now)], [win])
+
+        buyers = ["B%02d" % i + "b" * 39 for i in range(60)]
+        # One of them was early in an EARLIER winner too.
+        old = "Old" + "o" * 37 + "pump"
+        watch(old, "10x", 900_000.0, 80_000.0)
+        e.execute("UPDATE token_watches SET excavation='OK' WHERE token=?",
+                  (old,), write=True)
+        from data import universe as U
+        U.record_buyers("solana", old, [{"wallet": buyers[3], "rank": 7,
+                                         "source": "helius"}])
+
+        walks = []
+
+        async def fake_walk(mint, **kw):
+            walks.append((mint, kw))
+            return {"state": TT.OK, "why": None, "txs": [{"x": 1}],
+                    "coverage": {"reached_start": True, "provider_calls": 3,
+                                 "signatures_seen": 900}}
+        real_walk, real_legs = TT.walk_solana, TT.legs_of
+        TT.walk_solana = fake_walk
+        TT.legs_of = lambda txs, mint: [
+            {"wallet": w, "side": "buy", "ts": now - 5000 + i}
+            for i, w in reversed(list(enumerate(buyers)))]
+        try:
+            asyncio.run(WI.excavation_pass(now=now))
+        finally:
+            TT.walk_solana, TT.legs_of = real_walk, real_legs
+        check("one walk, for the launch only, paced",
+              [(m, k.get("newest"), k.get("pause_s")) for m, k in walks],
+              [(win, 0, WI.EXCAVATE_PAUSE_S)])
+        rows = e.query("SELECT wallet, buy_rank, source FROM winner_buyers "
+                       "WHERE token=? ORDER BY buy_rank", (win,)) or []
+        check("its first 50 buyers are recorded, in launch order",
+              (len(rows), rows[0]["wallet"], rows[-1]["wallet"],
+               {r["source"] for r in rows}),
+              (50, buyers[0], buyers[49], {"helius"}))
+        cand = e.query("SELECT address, found_reason FROM wallet_candidates")
+        check("only the buyer early in another winner becomes a candidate",
+              [(c["address"], WI.SOURCE in c["found_reason"]) for c in cand],
+              [(buyers[3], True)])
+        check("and is observed under the excavation's own source",
+              [o.get("source") for o in
+               registry.observations("solana", buyers[3]) or []],
+              [WI.SOURCE])
+        check("the winner is marked done", (e.one(
+            "SELECT excavation FROM token_watches WHERE token=?",
+            (win,)) or {}).get("excavation"), "OK")
+        check("so it is never dug twice", WI.due_winners(10, now=now), [])
+
+        # A refused walk is retried after the window, not every pass, and
+        # nothing is recorded from our own trade table in its place.
+        late = "Lat" + "l" * 37 + "pump"
+        watch(late, "5x", 300_000.0, 50_000.0)
+
+        async def refused(mint, **kw):
+            return {"state": "RATE_LIMITED", "why": "429", "txs": [],
+                    "coverage": {"provider_calls": 1}}
+        TT.walk_solana = refused
+        try:
+            asyncio.run(WI.excavation_pass(now=now))
+        finally:
+            TT.walk_solana = real_walk
+        check("a refused walk records no buyers",
+              e.scalar("SELECT COUNT(*) AS n FROM winner_buyers WHERE token=?",
+                       (late,), default=0), 0)
+        check("and is retried only after the window",
+              ([w["token"] for w in WI.due_winners(10, now=now + 60)],
+               [w["token"] for w in WI.due_winners(
+                   10, now=now + WI.EXCAVATE_RETRY_S + 60)]),
+              ([], [late]))
+
+        # THE PACE IS REAL: the walk sleeps between consecutive calls.
+        from providers import solana_history as SH
+        from providers.core import OK as _OK, Result
+        sleeps = []
+
+        async def fake_sleep(s):
+            sleeps.append(s)
+        blocks = iter([[{"signature": f"s{i}"} for i in range(1000)],
+                       [{"signature": "z1"}]])
+
+        async def sig_block(mint, before=None, limit=1000):
+            got = next(blocks)
+            return Result(_OK, {"sigs": got, "more": len(got) >= limit})
+
+        async def parse_page(chunk):
+            return Result(_OK, {"txs": []})
+        real = (SH.signature_block, SH.parse_page, TT.asyncio.sleep)
+        SH.signature_block, SH.parse_page = sig_block, parse_page
+        TT.asyncio.sleep = fake_sleep
+        try:
+            cov = asyncio.run(TT.walk_solana(
+                "M" * 40, newest=0, earliest=1, sig_budget=5,
+                pause_s=0.5))["coverage"]
+        finally:
+            SH.signature_block, SH.parse_page, TT.asyncio.sleep = real
+        check("every call after the first waits half a second",
+              (cov["provider_calls"], sleeps), (3, [0.5, 0.5]))
+    finally:
+        if keep is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = keep
+        import importlib
+        import config as _cfg2
+        importlib.reload(_cfg2)
+        from data import engine as e2
+        importlib.reload(e2)
+
+
 def test_import_says_exactly_what_it_refused():
     """Section 5. An import of four hundred wallets is fed from a paste
     box, so malformed lines are the NORMAL case, not the exception.

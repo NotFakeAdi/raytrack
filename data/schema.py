@@ -2022,6 +2022,11 @@ CREATE TABLE IF NOT EXISTS token_watches (
   -- Set once the watch closes: WINNER | FADED | ARCHIVED_QUIET | UNKNOWN
   outcome           TEXT_,
   chat_id           INT_,
+  -- When this winner's first buyers were last dug for, and how it went
+  -- (OK | PARTIAL | FAILED | RATE_LIMITED | UNSUPPORTED): one excavation
+  -- per winner, retried only after a failure.
+  excavated_at      INT_,
+  excavation        TEXT_,
   created_at        INT_ NOT NULL,
   updated_at        INT_ NOT NULL,
   UNIQUE (chain, token)

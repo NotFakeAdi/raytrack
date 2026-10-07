@@ -829,6 +829,19 @@ async def wallet_alpha_worker() -> None:
             r = await watch_evaluator.evaluate_due(market_for=market_for)
             if r.get("looked"):
                 print("[wallet-alpha] watches", r)
+            # THE GROWTH STEP. A watch that just reached 5x+ is a winner;
+            # dig its first buyers and propose the ones that were early in
+            # another winner too. One winner a pass, paced to <= 2 Helius
+            # calls a second, once per token. Its own try: a failed dig
+            # must not cost the measurement and probation below.
+            try:
+                from services import wallet_import as _wi
+                ex = await _wi.excavation_pass()
+                if ex.get("looked"):
+                    print("[wallet-alpha] excavation", ex)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] excavation failed",
+                      type(e).__name__, str(e)[:90])
             # Measure BEFORE judging. Probation reads these metrics, so a
             # pass that decided first would decide on yesterday's numbers --
             # or, on the first run, on none at all.
@@ -3007,6 +3020,10 @@ def _health_doc():
         # How far scoring every known wallet has got, and how fast history
         # is being read for the ones with nothing to judge yet.
         "wallet_scoring": _timed(_t, "wallet_scoring", _wallet_scoring),
+        # The last winner excavation: winners looked at, buyers recorded,
+        # candidates proposed, Helius calls spent, and how each one ended.
+        "winner_excavation": _timed(_t, "winner_excavation",
+                                    _winner_excavation),
         "claude":      _timed(_t, "claude", _claude_health),
         "api":         _timed(_t, "api", _api_health),
         # v35 providers and the backfill queue. Configured-or-not and states
@@ -3117,6 +3134,15 @@ def _health_doc():
     return {"ok": not missing, "wallets": a + b, "a_tier": a, "b_tier": b,
             "muted_min": _timed(_t, "store.muted", lambda: store.muted()), "pending_followups": _timed(_t, "db.pending_followups", lambda: db.pending_followups()),
             "state": state, "config": cfg, "missing": missing}
+
+
+def _winner_excavation() -> dict:
+    """The last excavation pass, from memory: no store read on /health."""
+    try:
+        from services import wallet_import as _wi
+        return _wi.last_pass() or {"looked": 0, "why": "no pass has run yet"}
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
 
 
 def _wallet_scoring() -> dict:

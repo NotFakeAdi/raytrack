@@ -40,6 +40,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ApiError, api } from "./api";
+import { useSecondTick } from "./ticker";
 
 export type Freshness = "loading" | "live" | "stale" | "error" | "empty";
 
@@ -492,13 +493,13 @@ export function useLive<T>(path: string, opts: LiveOptions = {}): Live<T> {
   }, [version, path, skip, reload]);
 }
 
-/** Seconds since a successful read, ticking once a second for the label. */
+/** Seconds since a successful read, ticking once a second for the label.
+ *
+ *  On the ONE shared tick (`ticker.ts`), not a timer per label: every
+ *  panel's freshness strip and every Command Centre instrument had its own
+ *  `setInterval`, each waking React on its own inside the same second. */
 export function useAgeSeconds(updatedAt: number | null): number | null {
-  const [, force] = useState(0);
-  useEffect(() => {
-    const t = window.setInterval(() => force((n) => n + 1), 1000);
-    return () => window.clearInterval(t);
-  }, []);
+  useSecondTick();
   if (!updatedAt) return null;
   return Math.max(0, Math.floor((Date.now() - updatedAt) / 1000));
 }

@@ -40726,6 +40726,216 @@ def test_a_failed_read_returns_an_empty_value_not_a_type():
     check("and a value default is still returned as that value",
           RP.safe(7)(lambda: 1 / 0)(), 7)
 
+
+def _css_code():
+    """styles.css with its comments removed -- the rules explain what they
+    replaced, and a search over the raw file finds the explanation."""
+    import io
+    import re
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    return re.sub(r"/[*].*?[*]/", "", css, flags=re.S)
+
+
+def test_the_dashboard_moves_once_and_holds_still_for_reduced_motion():
+    """§37/§38/§44 of the master spec, and the audit's three leaks.
+
+    The audit found motion decided in three separate places, each of which
+    ignored `prefers-reduced-motion`: the `.empty.skeleton` pulse behind
+    `Loading`, the `.stat.linked` hover lift, and the wallet page's
+    `jump()`, a hard-coded smooth scroll. The fix is one page transition
+    from one wrapper, one IntersectionObserver for every reveal, and a
+    global guard LAST in the stylesheet so nothing written later outranks
+    it."""
+    import re
+
+    app = _tsx_code("dashboard/web/src/App.tsx")
+    # 1. ONE WRAPPER, KEYED BY THE PATH (not the search: a filter chip is
+    #    the same page, and replaying the entrance would read as a reload).
+    check("the routed outlet is wrapped once, keyed by the path",
+          bool(re.search(r'<div className="route-view" key=\{loc\.pathname\}>\s*'
+                         r'<Outlet />\s*</div>', app)), True)
+    css = _css_code()
+    rv = re.search(r"^\.route-view \{([^}]*)\}", css, re.M)
+    check("the wrapper animates", bool(rv and "animation: route-in" in rv.group(1)), True)
+    # No fill: a transform left on the wrapper would make it the containing
+    # block for every `position: fixed` scrim inside the page.
+    check("and leaves nothing transformed when it ends",
+          bool(rv) and not re.search(r"\b(both|forwards)\b", rv.group(1)), True)
+    # GPU-friendly: every new keyframe moves opacity and transform only.
+    for name in ("route-in", "reveal-in", "pop-in", "veil-in", "palette-in"):
+        body = re.search(r"@keyframes " + name + r"\s*\{((?:[^{}]|\{[^{}]*\})*)\}", css)
+        props = set(re.findall(r"([a-z-]+)\s*:", body.group(1))) if body else {"missing"}
+        check(f"@keyframes {name} moves only opacity/transform ({sorted(props)})",
+              props <= {"opacity", "transform"} and bool(props), True)
+
+    # 2. ONE OBSERVER, and every element let go the moment it is shown.
+    motion = _tsx_code("dashboard/web/src/lib/motion.ts")
+    check("one IntersectionObserver for the whole app",
+          motion.count("new IntersectionObserver("), 1)
+    check("each element is unobserved once revealed", "io?.unobserve(el)" in motion, True)
+    check("and the reveal is skipped outright under reduced motion",
+          "if (reducedMotion() || typeof IntersectionObserver" in motion, True)
+    # THE CALL, not the helper: the shared Panel and Stat really attach it.
+    ui = _tsx_code("dashboard/web/src/lib/ui.tsx")
+    check("every Panel reveals", '<section className="panel" ref={reveal}>' in ui, True)
+    check("every Stat reveals", '<div className="stat" ref={reveal}>' in ui
+          and '<Link className="stat linked" to={to} ref={reveal}>' in ui, True)
+    # NEVER a table row or a long list: a hundred rows animating is the jank
+    # this exists to avoid, and a row fading in reads as a row that changed.
+    table_fn = ui[ui.index("export function Table("):ui.index("export function Loading(")]
+    check("the shared Table does not reveal its rows", "useReveal" in table_fn, False)
+    for f in ("components/DataTable.tsx", "components/ActivityFeed.tsx",
+              "components/TokenWallets.tsx"):
+        check(f"{f} reveals nothing row by row",
+              "useReveal" in _tsx_code(f"dashboard/web/src/{f}"), False)
+
+    # 3. THE GUARD IS LAST, and it covers all three leaks.
+    medias = list(re.finditer(r"@media[^{]*\{", css))
+    last = medias[-1]
+    guard = css[last.start():]
+    check("the last media block in the stylesheet is the reduced-motion guard",
+          "prefers-reduced-motion: reduce" in last.group(0), True)
+    check("which finishes every animation and transition at once",
+          "animation-duration: 0.01ms !important" in guard
+          and "transition-duration: 0.01ms !important" in guard
+          and "scroll-behavior: auto !important" in guard, True)
+    check("and holds the linked stat still on hover (leak 2)",
+          ".stat.linked:hover" in guard and "transform: none" in guard, True)
+    check("the pulsing Loading placeholder is gone (leak 1)",
+          ".empty.skeleton" in css, False)
+    import os
+    leftovers = []
+    smooth = []
+    for root, _d, files in os.walk("dashboard/web/src"):
+        for f in files:
+            if f.endswith((".tsx", ".ts")):
+                code = _tsx_code(os.path.join(root, f))
+                if 'className="empty skeleton"' in code:
+                    leftovers.append(f)
+                if 'behavior: "smooth"' in code:
+                    smooth.append(f)
+    check("and nothing still renders it", leftovers, [])
+    check("Loading draws the shaped skeleton instead",
+          "return <Skeleton rows={rows} />;" in ui, True)
+    wallet = _tsx_code("dashboard/web/src/pages/WalletDetail.tsx")
+    check("the wallet page's section jump asks first (leak 3)",
+          'scrollIntoView({ behavior: scrollBehavior(), block: "start" })' in wallet, True)
+    check("and no page hard-codes a smooth scroll any more", smooth, [])
+    check("scrollBehavior is a jump under reduced motion",
+          'return reducedMotion() ? "auto" : "smooth";' in motion, True)
+
+
+def test_one_timer_ticks_every_age_label():
+    """Every freshness strip (`useAgeSeconds`) and every watch card's
+    `Countdown` started its own one-second `setInterval`: a watchboard of
+    forty cards and ten panels ran fifty timers, each waking React on its
+    own inside the same second. One shared tick now, which React batches
+    into one render -- and it is a re-render signal, never a data clock."""
+    ticker = _tsx_code("dashboard/web/src/lib/ticker.ts")
+    check("the ticker owns exactly one interval", ticker.count("setInterval("), 1)
+    check("and fetches nothing", "api" in ticker.replace("useSyncExternalStore", ""), False)
+    check("and skips beats nobody can see", "document.hidden" in ticker, True)
+    check("and stops when the last label goes", "listeners.size === 0" in ticker, True)
+
+    refresh = _tsx_code("dashboard/web/src/lib/refresh.tsx")
+    age = refresh[refresh.index("export function useAgeSeconds("):]
+    age = age[:age.index("\n}\n")]
+    check("useAgeSeconds rides the shared tick", "useSecondTick();" in age, True)
+    check("and has no timer of its own", "setInterval" in age, False)
+    ui = _tsx_code("dashboard/web/src/lib/ui.tsx")
+    cd = ui[ui.index("export function Countdown("):]
+    cd = cd[:cd.index("\n}\n")]
+    check("Countdown rides the shared tick", "useSecondTick();" in cd, True)
+    check("and has no timer of its own", "setInterval" in cd, False)
+    bar = _tsx_code("dashboard/web/src/components/StatusBar.tsx")
+    check("the status bar clock is on the same beat",
+          "useSecondTick();" in bar and "setInterval" not in bar, True)
+
+
+def test_a_failed_refresh_says_stale_on_the_pages_that_hid_it():
+    """The live store keeps the last good answer when a refresh fails --
+    STALE, never zeros -- and `Body` goes on rendering it. On a page with no
+    freshness strip nothing said so: the audit named the wallet page, an
+    alert, Activity's provider table and Discovery, where a figure from
+    twenty minutes ago looked exactly like one from now. Discovery's ledger
+    was worse: its read swallowed failures, so a ledger that never loaded
+    said "Nothing scanned yet" -- a finding made from our own failure."""
+    import re
+    ui = _tsx_code("dashboard/web/src/lib/ui.tsx")
+    note = ui[ui.index("export function StaleNote("):]
+    note = note[:note.index("\n}\n")]
+    check("the note shows only stale reads",
+          'reads.filter((r) => r.state === "stale")' in note
+          and "if (!stale.length) return null;" in note, True)
+    check("names its age from the last GOOD read, never a zero for unknown",
+          "its age is not known" in note and "updatedAt" in note, True)
+    check("and offers one retry, with the raw error behind a disclosure",
+          "Retry" in note and "<summary>Technical details</summary>" in note, True)
+
+    # THE CALL on each page the audit named, with the reads that page shows.
+    for page, reads in (
+            ("WalletDetail.tsx", ("...d }", "...dossier }", "...track }")),
+            ("AlertDetail.tsx", ("...live }", "...out }")),
+            ("Activity.tsx", ("...live }",)),
+            ("Discovery.tsx", ("...queue }", "state: recentState"))):
+        code = _tsx_code(f"dashboard/web/src/pages/{page}")
+        check(f"{page} says STALE above what it kept", "<StaleNote reads={[" in code, True)
+        for r in reads:
+            check(f"{page} passes {r.strip(' }')}", r in code, True)
+
+    disc = _tsx_code("dashboard/web/src/pages/Discovery.tsx")
+    contracts = disc[disc.index("/discovery/contracts?limit="):]
+    contracts = contracts[:contracts.index("}, [recentOffset]);")]
+    check("Discovery's ledger read no longer swallows its failure",
+          ".catch(() => undefined)" in contracts, False)
+    check("a failure after a good read is stale, before one is an error",
+          'if (r.error) return r.at === null ? "error" : "stale";' in disc, True)
+    # The empty sentence is reachable only once a read has succeeded.
+    check("loading is a skeleton and a first failure an error, never the empty claim",
+          bool(re.search(r'recentState === "loading" \? <Skeleton rows=\{5\} />'
+                         r' : recentState === "error" \?', disc)), True)
+    check("and a new run's first failure is not called stale on the old run's clock",
+          "setWalletsRead({ at: null, error: null }); }, [run?.id]);" in disc, True)
+
+
+def test_tab_strips_scroll_instead_of_wrapping_and_focus_stays_visible():
+    """§42/§43: `.tabs` wrapped -- eight providers broke into three ragged
+    lines at 375 with the lit segment wherever it fell -- and the workspace
+    strip's comment promised an edge fade nothing drew. And three focus
+    rings were missing: the panel info tip's `:focus { outline: none }`, and
+    every ring inside a box that clips (a scrolling strip, a menu with
+    `overflow: hidden`) was cut off outside it."""
+    import re
+    css = _css_code()
+    tabs = re.search(r"^\.tabs \{([^}]*)\}", css, re.M).group(1)
+    check("a tab strip does not wrap", "flex-wrap: nowrap" in tabs
+          and "flex-wrap: wrap" not in tabs, True)
+    check("it scrolls inside itself, never the page",
+          "overflow-x: auto" in tabs and "max-width: 100%" in tabs, True)
+    check("a filter group lets it be narrower than its options",
+          bool(re.search(r"^\.filter-group \{[^}]*min-width: 0", css, re.M)), True)
+    for edge in ("end", "start", "both"):
+        check(f"the {edge} fade is drawn",
+              f'[data-fade="{edge}"]' in css and "mask-image" in css, True)
+    # THE CALL: every shared strip measures itself.
+    for f in ("lib/ui.tsx", "components/Segmented.tsx", "components/ChainTabs.tsx",
+              "components/WorkspaceTabs.tsx"):
+        code = _tsx_code(f"dashboard/web/src/{f}")
+        check(f"{f} attaches the scroll fade",
+              "useScrollFade" in code and "ref={fade}" in code, True)
+    motion = _tsx_code("dashboard/web/src/lib/motion.ts")
+    check("and the lit tab starts in view", 'querySelector<HTMLElement>(".active")' in motion,
+          True)
+
+    check("the info tip keeps its keyboard ring",
+          bool(re.search(r"\.note-tip:focus \{[^}]*outline: none", css)), False)
+    check("rings inside clipping boxes are drawn inside the control",
+          ".tabs button:focus-visible" in css and ".ws-tabs a:focus-visible" in css
+          and "outline-offset: -2px" in css, True)
+    check("and a pressed button moves by `translate`, never `transform`",
+          "button:active:not(:disabled) { translate: 0 1px; }" in css, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

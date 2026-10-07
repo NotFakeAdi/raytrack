@@ -12,6 +12,7 @@ import {
 import { PinButton } from "../components/Workspace";
 import { useVisit } from "../lib/workspace";
 import { useLive } from "../lib/refresh";
+import { scrollBehavior } from "../lib/motion";
 import { usePeek } from "../components/QuickView";
 import { useUrlState } from "../lib/urlstate";
 import { useCrumbName } from "../components/Breadcrumbs";
@@ -428,7 +429,7 @@ export default function TokenDetail() {
                 <button onClick={() => {
                   setTab("overview");
                   window.setTimeout(() => document.getElementById("tracking")
-                    ?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+                    ?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }), 50);
                 }}>Track</button>
                 <Link className="button-link" to={`/admin/alerts?q=${encodeURIComponent(d.token)}&range=all`}>
                   Alerts · {num(d.alert_count)}

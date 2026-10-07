@@ -23,8 +23,8 @@ import { useCrumbName } from "../components/Breadcrumbs";
 import { usePeek } from "../components/QuickView";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Copy, Field, Freshly, Metric, Panel, Table, WalletLink,
-  ago, explorer, num, pct, price, short, stamp, usd,
+  Badge, Body, Chain, Copy, Field, Freshly, Metric, Panel, Skeleton, Table,
+  WalletLink, ago, explorer, num, pct, price, short, stamp, usd,
 } from "../lib/ui";
 import {
   API, AUTO, Cost, DataFlag, Decision, InvestigationState, NextCheck, Subject,
@@ -540,7 +540,7 @@ export default function AutonomousInvestigation() {
                       file is unknown from here, not empty.
                     </p>
                   ) : !rel.data ? (
-                    <p className="empty skeleton">Loading…</p>
+                    <Skeleton rows={3} />
                   ) : rel.data.rows.length ? (
                     <>
                       <Table

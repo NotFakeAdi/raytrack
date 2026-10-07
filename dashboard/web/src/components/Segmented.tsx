@@ -13,6 +13,7 @@
 // can only ever return nothing.
 
 import { useUrlState } from "../lib/urlstate";
+import { useScrollFade } from "../lib/motion";
 
 export type SegOption = [value: string, label: string, disabledWhy?: string];
 
@@ -29,10 +30,13 @@ export function Segmented({
   options: SegOption[];
   title?: string;
 }) {
+  // Eight providers in one row ran off a phone; the row scrolls now, and
+  // the fade says which side has more.
+  const fade = useScrollFade<HTMLSpanElement>();
   return (
     <span className="filter-group" title={title}>
       {label && <label>{label}</label>}
-      <span className="tabs" role="tablist" aria-label={label}>
+      <span className="tabs" ref={fade} role="tablist" aria-label={label}>
         {options.map(([v, text, why]) => (
           <button
             key={v || "all"}

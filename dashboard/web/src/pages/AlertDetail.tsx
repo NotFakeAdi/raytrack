@@ -16,6 +16,7 @@ import {
   Field,
   Panel,
   Signal,
+  StaleNote,
   Stat,
   Table,
   WalletLink,
@@ -116,6 +117,14 @@ export default function AlertDetail() {
   const out = useLive<Outcome>(`/alerts/${id}/outcome`, { interval: REFRESH.slow });
 
   return (
+    <>
+    {/* The outcome re-reads every few minutes and the page has no
+        freshness strip, so a failed re-read left the wallet's follow-up
+        looking current. Said only when it happens. */}
+    <StaleNote reads={[
+      { what: "the alert", ...live },
+      { what: "the wallet outcome", ...out },
+    ]} />
     <Body live={live}>
       {(d) => {
         const a = d.alert;
@@ -477,5 +486,6 @@ export default function AlertDetail() {
         );
       }}
     </Body>
+    </>
   );
 }

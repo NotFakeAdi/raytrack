@@ -10,6 +10,7 @@
 import { Link } from "react-router-dom";
 import type { Freshness } from "../lib/refresh";
 import { useAgeSeconds } from "../lib/refresh";
+import { useReveal } from "../lib/motion";
 import { Icon, type IconName } from "../lib/icons";
 
 export interface Trend {
@@ -87,8 +88,11 @@ export default function Kpi({
   live: { state: Freshness; updatedAt: number | null };
   invert?: boolean;
 }) {
+  // The five instruments arrive as one ripple. A data attribute, so this
+  // adds no class and changes nothing about the owner's layout.
+  const reveal = useReveal<HTMLAnchorElement>();
   return (
-    <Link to={to} className={`kpi ${tone ? `tone-${tone}` : ""}`}>
+    <Link to={to} ref={reveal} className={`kpi ${tone ? `tone-${tone}` : ""}`}>
       <div className="kpi-top">
         <span className="kpi-icon"><Icon name={icon} size={16} /></span>
         <span className="kpi-label">{label}</span>

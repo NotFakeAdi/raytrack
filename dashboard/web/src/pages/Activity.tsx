@@ -12,7 +12,7 @@ import ChainTabs from "../components/ChainTabs";
 import ClearFilters from "../components/ClearFilters";
 import { useUrlState } from "../lib/urlstate";
 import { Segmented } from "../components/Segmented";
-import { Badge, Panel, Table, ago, num } from "../lib/ui";
+import { Badge, Panel, StaleNote, Table, ago, num } from "../lib/ui";
 
 const KINDS: [string, string][] = [
   ["alert", "wallet alerts"], ["signal", "watch signals"],
@@ -136,6 +136,11 @@ export default function Activity() {
         <ClearFilters keys={FILTER_KEYS} />
        </div>
       </div>
+
+      {/* The feed below says STALE in its own strip; the provider table and
+          the disabled-filter reasons come from the SAME read and said
+          nothing, so a failed refresh left them looking current. */}
+      <StaleNote reads={[{ what: "the activity read", ...live }]} />
 
       {/* And if a combination was already in the URL when the page opened,
           say so rather than showing an empty feed that reads as a quiet

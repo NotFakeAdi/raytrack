@@ -44,12 +44,13 @@ import {
 } from "../components/WalletIntel";
 import { api } from "../lib/api";
 import { useLive } from "../lib/refresh";
+import { scrollBehavior } from "../lib/motion";
 import { useUrlState } from "../lib/urlstate";
 import { useVisit } from "../lib/workspace";
 import { inferFrom, intelPath, type Intel } from "../lib/walletintel";
 import {
-  Action, Badge, Body, Chain, Copy, Panel, Stat, Table, ago, explorer, num,
-  short, stamp,
+  Action, Badge, Body, Chain, Copy, Panel, StaleNote, Stat, Table, ago, explorer,
+  num, short, stamp,
 } from "../lib/ui";
 
 const SECTIONS: [string, string][] = [
@@ -65,8 +66,11 @@ const SHOWN_SCORES = ["smart_money", "trader", "bot", "whale", "kol_like",
                       "sniper", "machine", "arbitrage", "investor",
                       "market_maker"];
 
+// A glide only for a viewer who has not asked for less motion. This was a
+// hard-coded "smooth", the one scroll on the dashboard that ignored
+// `prefers-reduced-motion`.
 function jump(id: string) {
-  document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  document.getElementById(id)?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
 }
 
 /**
@@ -175,6 +179,15 @@ export default function WalletDetail() {
 
 
   return (
+    <>
+    {/* Only when a refresh FAILED. This page has no freshness strip, so a
+        wallet document from before the failure looked current. Above the
+        page rather than inside it: the layout under it is the owner's. */}
+    <StaleNote reads={[
+      { what: "the wallet document", ...d },
+      { what: "its scores and lifecycle", ...dossier },
+      { what: "its tracking settings", ...track },
+    ]} />
     <Body live={d} rows={10}>
       {(w) => {
         if (!w.ok) {
@@ -491,6 +504,7 @@ export default function WalletDetail() {
         );
       }}
     </Body>
+    </>
   );
 }
 

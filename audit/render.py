@@ -4277,7 +4277,20 @@ def _quality_word(r: dict) -> str | None:
     """An evidence or quality word for a /topwallets row, ONLY when the row
     carries one. top_wallets is being extended with quality fields elsewhere,
     so each name is read defensively; a row without one shows nothing rather
-    than a word nobody measured."""
+    than a word nobody measured.
+
+    THE ENGINE'S OWN NAMES FIRST. `services/wallet_quality` emits
+    `trader_quality` and `evidence_state`; the guessed names below were
+    written before it existed and matched none of them, so every row
+    printed no verdict at all. Quality leads when it has been earned;
+    an UNPROVEN wallet says how far its evidence got instead, because
+    "unproven" alone does not tell a new wallet from a measured one."""
+    tq = r.get("trader_quality")
+    ev = r.get("evidence_state")
+    if isinstance(tq, str) and tq and tq != "UNPROVEN":
+        return esc(tq.replace("_", " ").lower())
+    if isinstance(ev, str) and ev:
+        return esc(ev.replace("_", " ").lower())
     for k in ("evidence", "evidence_label", "evidence_level", "quality",
               "quality_label", "quality_band", "confidence"):
         v = r.get(k)

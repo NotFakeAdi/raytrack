@@ -24,6 +24,10 @@ export type Window = (typeof WINDOWS)[number];
 
 export const SOURCES = [
   "WATCH_ALERT",
+  // Every wallet a /scan or a dashboard Discovery run surfaces is observed
+  // under this source, and it was missing here -- so the Sources filter
+  // could not select the largest single origin of wallets in the store.
+  "WALLET_DISCOVERY",
   "SCAN",
   "DCA",
   "CLUSTER",

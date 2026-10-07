@@ -40935,13 +40935,16 @@ def test_help_names_no_retired_system_and_no_false_dm_promise():
     check("and refused to everybody else", "topwallets" in commands.ADMIN_ONLY,
           True)
     admin_page = helpmenu.panel("admin", is_admin=True)
-    check("documented on the admin page with its real periods",
-          "/topwallets</b> [30d|60d" in admin_page, True)
+    # THE PERIODS ARE THE SERVICE'S, NEVER A COPY. This asserted "30d|60d"
+    # and "no 7d" while top_wallets had no 7d; the quality engine added 7d
+    # and last100 (spec section 9), and the help line followed by itself --
+    # which is the property worth pinning, not the old list.
+    from services import top_wallets as _tw
+    check("documented on the admin page with exactly the service's periods",
+          "/topwallets</b> [" + "|".join(_tw.PERIODS) + "]" in admin_page, True)
     check("and on no page a normal user sees",
           "/topwallets" in " ".join(helpmenu.panel(w, is_admin=False)
                                     for w in helpmenu.PAGES), False)
-    check("7d is offered nowhere, because top_wallets has no 7d",
-          "7d" in admin_page.split("/topwallets")[1][:40].lower(), False)
     check("the setup intro names no retired system either",
           bool(retired.search(re.sub(r"<[^>]+>", "", intro.GREETING))), False)
     check("the published bot description no longer describes A/B tiers",
@@ -41185,7 +41188,6 @@ def test_topwallets_lists_measured_wallets_with_the_periods_it_offers():
         datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
         check("the switch offers exactly the service's periods",
               datas, [f"tpw|{p}" for p in tw.PERIODS])
-        check("and no 7d", any("7d" in d for d in datas), False)
         check("every row of buttons packs evenly (fit_rows)",
               kb["inline_keyboard"],
               commands.audit_render.fit_rows(

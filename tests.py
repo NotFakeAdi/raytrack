@@ -36206,6 +36206,254 @@ def test_a_producer_defines_no_threshold_and_a_card_never_says_safe():
         check(f"the card never says {word!r}", word in text.lower(), False)
 
 
+def test_forward_returns_take_the_nearest_snapshot_in_tolerance_and_a_gap_is_unknown():
+    """Forward returns after a wallet's buy are read from STORED snapshots
+    only. A horizon is the nearest snapshot within its tolerance; with
+    samples either side of a gap and none inside the tolerance it is
+    UNKNOWN with the reason -- never 0 and never interpolated. MFE, MAE,
+    time to peak, the first +20% move and followability on a known series."""
+    from services import forward_returns as fr
+    T = 1_700_000_000
+    snaps = [(T, 9.9),                     # AT the buy: not a forward sample
+             (T + 290, 1.1),               # +5m (10s off, inside ±2m)
+             (T + 700, 1.25),              # inside +15m's ±5m, but farther
+             (T + 1020, 1.3),              # +15m: nearest (2m off)
+             (T + 4200, 2.0),              # +1h (10m off, inside ±15m)
+             (T + 10800, 3.0),             # 3h and 5h: either side of +4h,
+             (T + 18000, 0.8),             # each an hour off -- a gap
+             (T + 86400 - 3000, 0.5)]      # +24h (50m off, inside ±3h)
+    m = fr.measure(1.0, T, snaps)
+    r = m["returns"]
+    check("+5m, +15m (nearest), +1h and +24h are read",
+          (r["5m"], r["15m"], r["1h"], r["24h"]), (10.0, 30.0, 100.0, -50.0))
+    check("+30m has nothing in tolerance: UNKNOWN, not 0", r["30m"], None)
+    check("and says how far the nearest sample was",
+          "nearest 13m away" in m["unknown"]["30m"], True)
+    check("+4h sits in a gap between two samples: UNKNOWN, not interpolated",
+          (r["4h"], "±40m" in m["unknown"]["4h"]), (None, True))
+    check("coverage counts the horizons actually measured", m["coverage"], 4)
+    check("sampled MFE, MAE and time to peak",
+          (m["mfe_pct"], m["mae_pct"], m["time_to_peak_sec"]),
+          (200.0, -50.0, 10800))
+    check("the first +20% move is the first sample showing it",
+          m["time_to_move_sec"], 700)
+    check("+1m follow has no sample within ±1m: unknown with a reason",
+          (m["follow"]["1m"], "follow_1m" in m["unknown"]), (None, True))
+    check("followability is the share of the move still ahead",
+          (m["follow"]["5m"], m["follow"]["15m"]), (0.95, 0.85))
+    empty = fr.measure(1.0, T, [(T - 60, 1.0)])
+    check("no sample after the buy: every figure unknown, nothing zero",
+          (empty["coverage"], empty["mfe_pct"], empty["mae_pct"],
+           set(empty["returns"].values())), (0, None, None, {None}))
+    check("with the reason", empty["unknown"]["24h"],
+          "no snapshot of this token after the buy")
+    flat = fr.measure(1.0, T, [(T + 300, 0.9), (T + 3600, 0.95)])
+    check("never above the entry: MAE measured, nothing to follow",
+          (flat["mae_pct"], flat["follow"]["5m"]), (-10.0, None))
+
+
+def test_peak_capture_divides_on_the_wallets_own_entry_and_is_unknown_without_a_peak():
+    """The audit found 'profit capture' divided exit ROI over the cost basis
+    by peak ROI over the ALERT trigger price -- two entries in one ratio.
+    Peak capture is (exit - entry) / (sampled peak - entry), both from the
+    wallet's own entry, and only when a sampled peak exists while held."""
+    from services import forward_returns as fr
+    T = 1_700_000_000
+    trades = [{"id": 1, "side": "buy", "qty": 100.0, "price_usd": 1.0, "ts": T},
+              {"id": 2, "side": "sell", "qty": 50.0, "price_usd": 2.0,
+               "ts": T + 3600},
+              {"id": 3, "side": "sell", "qty": 50.0, "price_usd": 3.0,
+               "ts": T + 7200}]
+    trip = fr.round_trip(trades, 1)
+    check("the round trip closes on the last exit",
+          (trip["state"], trip["close_ts"]), ("closed", T + 7200))
+    cap = fr.peak_capture(1.0, 1, T, trip, 4.0)
+    check("exit 2.5 against a 4.0 peak from a 1.0 entry is half the move",
+          (cap["state"], cap["value"], cap["exit_price_usd"]),
+          ("MEASURED", 0.5, 2.5))
+    none = fr.peak_capture(1.0, 1, T, trip, None)
+    check("no sampled peak while held: UNKNOWN, never a number",
+          (none["state"], none["value"]), ("NO_PEAK", None))
+    check("a sampled peak below the exit is raised to it, never >100%",
+          fr.peak_capture(1.0, 1, T, trip, 2.0)["value"], 1.0)
+    low = [dict(t, price_usd=0.8) if t["side"] == "sell" else t
+           for t in trades]
+    check("nothing above the entry: the ratio is undefined, not 0",
+          fr.peak_capture(1.0, 1, T, fr.round_trip(low, 1), 0.9)["state"],
+          "NO_UPSIDE")
+    check("a position still open has no capture yet",
+          fr.peak_capture(1.0, 1, T, fr.round_trip(trades[:2], 1), 4.0)
+          ["state"], "OPEN")
+    unpriced = [dict(t, price_usd=None) if t["id"] == 3 else t for t in trades]
+    check("an exit with no price: UNPRICED",
+          fr.peak_capture(1.0, 1, T, fr.round_trip(unpriced, 1), 4.0)
+          ["state"], "UNPRICED")
+    noqty = [dict(t, qty=None) if t["id"] == 2 else t for t in trades]
+    check("a trade with no quantity makes the trip unknowable",
+          fr.round_trip(noqty, 1)["state"], "UNKNOWN_QTY")
+
+
+def test_forward_pass_measures_matured_buys_resumes_and_is_read_in_one_query():
+    """The pass reads matured buys from its cursor (an immature one stops
+    it), stores one row per buy, never re-measures what it has done, and
+    refreshes the wallet's aggregate -- which the quality engine and the
+    wallet page read with ONE query, never a recomputation. It runs on the
+    snapshot clock: `snapshot_pass` calls it."""
+    import asyncio
+    import time as _t
+    from data import cursors, engine, repo
+    from data.models import Trade
+    from services import forward_returns as fr
+    from services import wallet_quality as wq
+    from services import watch_passes as WP
+    _fresh_store()
+    now = int(_t.time())
+    T0 = now - 2 * 86400
+    W, A, B, C = "Fwd" + "1" * 40, "TokA" + "2" * 40, "TokB" + "3" * 40, \
+        "TokC" + "4" * 40
+
+    def trade(tx, tok, side, qty, price, ts):
+        repo.record_trade(Trade(chain="solana", tx_hash=tx, wallet=W,
+                                token=tok, side=side, qty=qty,
+                                usd=qty * price, price_usd=price, ts=ts,
+                                source="webhook"))
+    trade("a1", A, "buy", 100.0, 1.0, T0)
+    trade("b1", B, "buy", 10.0, 5.0, T0 + 60)
+    trade("a2", A, "buy", 100.0, 1.2, T0 + 600)      # same episode as a1
+    trade("as", A, "sell", 200.0, 2.5, T0 + 7200)
+    trade("c1", C, "buy", 10.0, 1.0, now - 3600)     # not matured
+    for ts, p in ((T0 + 300, 1.1), (T0 + 3600, 4.0), (T0 + 86400, 2.0)):
+        engine.execute("INSERT INTO token_performance_snapshots(chain,token,"
+                       "ts,price_usd,source) VALUES(?,?,?,?,?)",
+                       ("solana", A, ts, p, "geckoterminal"), write=True)
+    out = asyncio.run(WP.snapshot_pass(client=object(), now=now,
+                                       batch=lambda *a: {}))
+    got = out.get("forward") or {}
+    check("snapshot_pass runs the forward pass",
+          (got.get("measured"), got.get("immature"), got.get("error")),
+          (3, True, None))
+    rows = {r["tx_hash"]: r for r in engine.query(
+        "SELECT * FROM buy_forward_returns")}
+    check("one row per matured buy, none for the immature one",
+          sorted(rows), ["a1", "a2", "b1"])
+    check("the a1 row: +5m read, capture on the wallet's own entry",
+          (rows["a1"]["ret_5m_pct"], rows["a1"]["capture_state"],
+           rows["a1"]["peak_capture"]), (10.0, "MEASURED", 0.5))
+    check("a buy with no samples stores UNKNOWN with a reason, not 0",
+          (rows["b1"]["ret_24h_pct"], rows["b1"]["coverage"],
+           bool((engine.decode(rows["b1"]["unknown"]) or {}).get("24h"))),
+          (None, 0, True))
+    a2_id = engine.scalar("SELECT id FROM trades WHERE tx_hash='a2'")
+    check("the cursor stops at the last matured buy",
+          cursors.cursor(fr.JOB)["cursor_id"], a2_id)
+    again = fr.forward_pass(now=now)
+    check("a second pass resumes: nothing re-measured",
+          (again["measured"], engine.scalar(
+              "SELECT COUNT(*) FROM buy_forward_returns")), (0, 3))
+    later = fr.forward_pass(now=now + 2 * 86400)
+    check("once it matures, the waiting buy is measured", later["measured"], 1)
+
+    token = engine.begin_request()
+    stats = fr.wallet_stats("solana", W)
+    n, _ms = engine.end_request(token)
+    check("the per-wallet aggregate is one read", n, 1)
+    check("four buys, three episodes (a2 is a1's ladder)",
+          (stats["buys"], stats["episodes"]), (4, 3))
+    check("medians carry their sample size",
+          (stats["horizons"]["5m"]["median_pct"], stats["horizons"]["5m"]["n"],
+           stats["peak_capture"]["median"], stats["peak_capture"]["n"]),
+          (10.0, 1, 0.5, 1))
+    ctx = wq.contexts_for("solana", [W])[W]
+    check("the quality engine reads the stored aggregate",
+          ctx["forward"]["episodes"], 3)
+    sig = wq.signal_quality(ctx["signal_outcomes"], forward=ctx["forward"])
+    check("three episodes is under the forward floor: UNPROVEN",
+          sig["forward"]["state"], "UNPROVEN")
+
+
+def test_forward_signal_is_sample_gated_and_the_lower_ladder_wins():
+    """Forward-return evidence climbs its own ladder, gated on episodes with a
+    measured +24h. Beside alert outcomes the LOWER verdict stands (the two
+    overlap; the better one would count the same luck twice), and a
+    forward-led STRONG must not crash the 'why notable' bullets, which used
+    to format the alert rate unconditionally."""
+    from services import wallet_quality as wq
+    fwd = {"buys": 30, "episodes": 25,
+           "hit_rate_24h": {"pct": 60.0, "n": 25},
+           "hit_rate_1h": {"pct": 52.0, "n": 25},
+           "horizons": {"24h": {"median_pct": 15.0, "n": 25}}}
+    sig = wq.signal_quality([], forward=fwd)
+    check("forward alone: STRONG, and says so",
+          (sig["state"], sig["basis"]), ("STRONG", "forward"))
+    check("the alert fields stay the alerts' own",
+          (sig["events"], sig["positive_outcome_rate"]), (0, None))
+    both = wq.signal_quality([-5.0] * 6, forward=fwd)
+    check("beside a sampled WEAK alert record, WEAK stands",
+          (both["state"], both["basis"]), ("WEAK", "both"))
+    thin = dict(fwd, hit_rate_24h={"pct": 90.0, "n": 9})
+    check("nine episodes is under the floor whatever the rate",
+          wq.signal_quality([], forward=thin)["state"], "UNPROVEN")
+    check("never measured is UNPROVEN, not WEAK",
+          wq.signal_quality([], forward=None)["state"], "UNPROVEN")
+    bullets = wq._why_notable({}, {}, sig)
+    check("a forward-led STRONG explains itself without the alert rate",
+          any("up 24h later 60%" in b for b in bullets), True)
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "services", "wallet_quality.py"),
+               encoding="utf-8").read()
+    body = src[src.index("def assess("):src.index("# ---", src.index("def assess("))]
+    check("assess hands the stored forward aggregate to signal_quality",
+          'forward=ctx.get("forward")' in body, True)
+
+
+def test_forward_retention_keeps_each_wallets_newest_rows_and_pending_captures():
+    """`buy_forward_returns` grows once per buy, and a backfill can hand one
+    wallet thousands of old buys. The bound is per wallet, newest first --
+    the exact rows the aggregate reads -- and an OPEN capture still awaiting
+    its re-check is never trimmed. An age cut would have erased a dormant
+    wallet's evidence."""
+    import time as _t
+    from data import engine, retention
+    from services import forward_returns as fr
+    _fresh_store()
+    now = int(_t.time())
+    keep_was = retention.FORWARD_KEEP_PER_WALLET
+
+    def put(wallet, i, ts, state):
+        buy = {"chain": "solana", "wallet": wallet, "token": f"Tk{i}" + "9" * 40,
+               "tx_hash": f"{wallet[:4]}{i}", "id": i, "ts": ts,
+               "price_usd": 1.0, "usd": 10.0}
+        m = fr.measure(1.0, ts, [(ts + 3600, 1.5)])
+        cap = {"state": state, "value": 0.5 if state == "MEASURED" else None,
+               "exit_price_usd": None, "why": None}
+        fr._store(buy, m, cap, now)
+    W1, W2 = "Keep" + "1" * 40, "Few" + "2" * 40
+    put(W1, 0, now - 10 * 86400, "OPEN")             # oldest, but pending
+    for i in range(1, 8):
+        put(W1, i, now - 9 * 86400 + i * 3600, "MEASURED")
+    for i in range(20, 23):
+        put(W2, i, now - 400 * 86400 + i, "MEASURED")
+    try:
+        retention.FORWARD_KEEP_PER_WALLET = 5
+        before = fr.refresh_stats("solana", W1, now=now)
+        removed = retention.prune_forward_returns(keep=5)
+        after = fr.refresh_stats("solana", W1, now=now)
+    finally:
+        retention.FORWARD_KEEP_PER_WALLET = keep_was
+    left = {r["trade_id"] for r in engine.query(
+        "SELECT trade_id FROM buy_forward_returns WHERE wallet=?", (W1,))}
+    check("the three oldest settled rows go", (removed, sorted(left)),
+          (2, [0, 3, 4, 5, 6, 7]))
+    check("the pending OPEN capture survives its rank", 0 in left, True)
+    check("a small, old wallet keeps everything",
+          engine.scalar("SELECT COUNT(*) FROM buy_forward_returns "
+                        "WHERE wallet=?", (W2,)), 3)
+    check("the reader sees the same aggregate before and after",
+          before, after)
+    check("run_all includes the bound",
+          "forward_returns" in (retention.run_all() or {}), True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

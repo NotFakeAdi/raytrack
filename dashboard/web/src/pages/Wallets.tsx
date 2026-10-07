@@ -259,6 +259,9 @@ export default function Wallets() {
   // already follows.
   const counts = useLive<{ wallets: number; scored: number; watchers: number;
                            bots: number; discovered_24h: number;
+                           assessed?: number; with_trades?: number;
+                           measured_plus?: number;
+                           history_never_read?: number | null;
                            status: Record<string, number> }>(
     "/intel/counts", { interval: 120, skip: view !== "all" });
 
@@ -564,8 +567,18 @@ export default function Wallets() {
               to="/admin/watchers" hint="under ongoing watch" />
         <Stat label="Interesting" big value={num(counts.data ? (st.INTERESTING ?? 0) : null)}
               to="/admin/wallets?status=INTERESTING" hint="flagged by a person" />
-        <Stat label="Scored" big value={num(counts.data?.scored)}
-              hint="have a discovery value — needs 3 sightings" />
+        {/* THE QUALITY ENGINE'S COVERAGE. This tile counted the older
+            discovery value ("needs 3 sightings") under the word SCORED, so
+            it read as wallets scored while almost none had a verdict. A
+            wallet with no recorded trade has nothing to judge until its
+            history is read, which the hint says rather than hides. */}
+        <Stat label="Assessed" big value={num(counts.data?.assessed ?? null)}
+              to="/admin/top-wallets"
+              hint={counts.data?.assessed == null
+                ? "not measured yet"
+                : `${num(counts.data?.measured_plus ?? null)} measured or better · `
+                  + `${num(counts.data?.with_trades ?? null)} have trades · `
+                  + `${num(counts.data?.history_never_read ?? null)} SOL awaiting history`} />
         <Stat label="Machines" big value={num(counts.data?.bots)}
               hint="60+ on automation, hidden by default" />
       </div>

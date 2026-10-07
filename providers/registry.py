@@ -86,7 +86,10 @@ OPTIONAL = {
 
 
 def helius_configured() -> bool:
-    return bool((os.environ.get("HELIUS_API_KEY") or "").strip())
+    """Can a Solana history read run? Either key will do: history reads
+    prefer HELIUS_BACKFILL_API_KEY and fall back to the webhook's key."""
+    return bool((os.environ.get("HELIUS_API_KEY") or "").strip()
+                or (os.environ.get("HELIUS_BACKFILL_API_KEY") or "").strip())
 
 
 def configured(name: str) -> bool:
@@ -104,7 +107,8 @@ def plan(chain: str, kind: str) -> list[dict]:
         usable = configured(name)
         why = None
         if not usable:
-            why = ("HELIUS_API_KEY is not set" if name == "helius"
+            why = ("neither HELIUS_BACKFILL_API_KEY nor HELIUS_API_KEY is set"
+                   if name == "helius"
                    else f"{' or '.join(p.env)} is not set")
         elif name == "etherscan" and not etherscan.supports(chain):
             usable, why = False, "the free Etherscan plan does not serve this chain"
@@ -127,8 +131,14 @@ def status() -> dict:
     # the page whose columns are calls, quota and remaining. The one
     # provider this bot genuinely meters was the one with nothing in those
     # columns, while `usage.py` has been counting its credits all along.
+    dedicated = bool((os.environ.get("HELIUS_BACKFILL_API_KEY") or "").strip())
     helius = {"provider": "helius", "configured": helius_configured(),
-              "env": ["HELIUS_API_KEY"],
+              "env": ["HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY"],
+              # Which key history reads spend -- a NAME, never a value. The
+              # numbers below are the webhook key's month only; history calls
+              # on their own key are metered as `helius_backfill`.
+              "history_key": ("HELIUS_BACKFILL_API_KEY" if dedicated
+                              else "HELIUS_API_KEY (shared with the webhook)"),
               "state": "ok" if helius_configured() else "unavailable"}
     try:
         import usage as _usage

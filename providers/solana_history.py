@@ -20,15 +20,47 @@ from .core import FAILED, OK, RATE_LIMITED, UNAVAILABLE, Result
 MAX_SIGNATURES = 1000
 
 
+#: History reads' own Helius key. Optional.
+#:
+#: WHY A SECOND KEY. Every history page is two Helius calls, and on one key
+#: they spent the budget the wallet WEBHOOKS run on -- so background reads were
+#: held to 40 pages an hour while that key was already answering about a third
+#: of its calls with a 429, and reading every known wallet's history would have
+#: taken weeks. On a key of its own, a backfill that runs out of rate or credit
+#: pauses the backfill and nothing else: no alert waits behind it.
+#:
+#: NOT A REPLACEMENT for HELIUS_API_KEY. The webhook is registered on that
+#: key's Helius account; swapping it would point webhook management at a
+#: different account. Unset, history reads use HELIUS_API_KEY as before.
+BACKFILL_KEY_ENV = "HELIUS_BACKFILL_API_KEY"
+
+
+def dedicated() -> bool:
+    """True when history reads have a key of their own."""
+    return bool((os.environ.get(BACKFILL_KEY_ENV) or "").strip())
+
+
 def _key() -> str:
-    return (os.environ.get("HELIUS_API_KEY") or "").strip()
+    return ((os.environ.get(BACKFILL_KEY_ENV) or "").strip()
+            or (os.environ.get("HELIUS_API_KEY") or "").strip())
+
+
+def _meter() -> str:
+    """The usage book these calls belong to (see audit/helius.Helius)."""
+    return "helius_backfill" if dedicated() else "helius"
+
+
+_NO_KEY = f"neither {BACKFILL_KEY_ENV} nor HELIUS_API_KEY is set"
 
 
 def _fail(e: Exception) -> Result:
     msg = str(e)
-    k = _key()
-    if k:
-        msg = msg.replace(k, "***")
+    # BOTH keys, not just the one in use: an error string can quote a URL
+    # built from either, and a key in a log line is a key leaked.
+    for k in {(os.environ.get(BACKFILL_KEY_ENV) or "").strip(),
+              (os.environ.get("HELIUS_API_KEY") or "").strip()}:
+        if k:
+            msg = msg.replace(k, "***")
     state = RATE_LIMITED if "429" in msg else FAILED
     return Result(state, provider="helius", why=msg[:200])
 
@@ -58,11 +90,11 @@ async def signature_block(wallet: str, *, before: str | None = None,
     """
     if not _key():
         return Result(UNAVAILABLE, provider="helius",
-                      why="HELIUS_API_KEY is not set")
+                      why=_NO_KEY)
     from audit.helius import Helius
     want = max(1, min(limit, MAX_SIGNATURES))
     try:
-        async with Helius(_key(), rps=4) as h:
+        async with Helius(_key(), rps=4, meter=_meter()) as h:
             sigs = await h.get_signatures(wallet, limit=want, before=before)
     except Exception as e:                                   # noqa: BLE001
         return _fail(e)
@@ -79,13 +111,13 @@ async def parse_page(signatures: list) -> Result:
     """
     if not _key():
         return Result(UNAVAILABLE, provider="helius",
-                      why="HELIUS_API_KEY is not set")
+                      why=_NO_KEY)
     live = [s for s in (signatures or []) if s]
     if not live:
         return Result(OK, {"txs": []}, provider="helius")
     from audit.helius import Helius
     try:
-        async with Helius(_key(), rps=4) as h:
+        async with Helius(_key(), rps=4, meter=_meter()) as h:
             txs = await h.parse_transactions(live)
     except Exception as e:                                   # noqa: BLE001
         return _fail(e)
@@ -97,10 +129,10 @@ async def history_page(wallet: str, *, before: str | None = None,
     """{"txs": parsed, newest first, "next": cursor for the next older page}."""
     if not _key():
         return Result(UNAVAILABLE, provider="helius",
-                      why="HELIUS_API_KEY is not set")
+                      why=_NO_KEY)
     from audit.helius import Helius
     try:
-        async with Helius(_key(), rps=4) as h:
+        async with Helius(_key(), rps=4, meter=_meter()) as h:
             sigs = await h.get_signatures(
                 wallet, limit=max(1, min(limit, MAX_SIGNATURES)), before=before)
             if not sigs:
@@ -144,10 +176,10 @@ async def assets(mints: list) -> Result:
         return Result(OK, {}, provider="helius")
     if not _key():
         return Result(UNAVAILABLE, provider="helius",
-                      why="HELIUS_API_KEY is not set")
+                      why=_NO_KEY)
     from audit.helius import Helius
     try:
-        async with Helius(_key(), rps=4) as h:
+        async with Helius(_key(), rps=4, meter=_meter()) as h:
             res = await h.rpc("getAssetBatch", {"ids": ids}) or []
     except Exception as e:                                   # noqa: BLE001
         return _fail(e)
@@ -174,10 +206,10 @@ async def holdings(wallet: str) -> Result:
     """Every fungible position plus SOL, priced by Helius DAS. One call."""
     if not _key():
         return Result(UNAVAILABLE, provider="helius",
-                      why="HELIUS_API_KEY is not set")
+                      why=_NO_KEY)
     from audit.helius import Helius
     try:
-        async with Helius(_key(), rps=4) as h:
+        async with Helius(_key(), rps=4, meter=_meter()) as h:
             res = await h.search_fungible(wallet) or {}
     except Exception as e:                                   # noqa: BLE001
         return _fail(e)

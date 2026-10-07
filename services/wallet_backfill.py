@@ -102,6 +102,10 @@ FIRST_READ_RESERVE = 12           # pages an hour kept for never-read wallets
 HELD_BACK_RETRY = 180             # how soon a held-back job asks again
 
 
+#: The background allowance when history reads have their own Helius key.
+DEDICATED_PAGES_PER_HOUR = 120
+
+
 def solana_background_pages_per_hour() -> int:
     """Helius history pages an hour for reads nobody is waiting on (priority
     3 and below). Each page is two Helius calls: signatures, then parse.
@@ -116,8 +120,18 @@ def solana_background_pages_per_hour() -> int:
     Lower it with BACKFILL_SOLANA_PAGES_PER_HOUR (no deploy needed) if the
     429 count on /health climbs: the same key carries the wallet webhooks,
     and an alert missed costs more than a history page delayed.
+
+    WITH A KEY OF ITS OWN (HELIUS_BACKFILL_API_KEY) the reason for 40 is
+    gone: history pages no longer spend the webhook's key, so a burst can only
+    slow the backfill. 120 then -- three times the shared rate, ~240 Helius
+    calls an hour on that key -- which reads every never-read wallet in days
+    rather than weeks. Still a ceiling, and still overridden by the env var:
+    a key on a small plan that runs out of credit pauses the backfill (the
+    provider reports RATE_LIMITED/FAILED on /health), it does not loop.
     """
-    return _int_env("BACKFILL_SOLANA_PAGES_PER_HOUR", 40)
+    from providers import solana_history as _sh
+    default = DEDICATED_PAGES_PER_HOUR if _sh.dedicated() else 40
+    return _int_env("BACKFILL_SOLANA_PAGES_PER_HOUR", default)
 
 
 def discovery_max_total_pages() -> int:
@@ -165,6 +179,8 @@ def pass_pages(job: dict) -> int:
         return DORMANT_PASS_PAGES
     if job.get("requested_by") == "discovery":
         return DISCOVERY_PASS_PAGES
+    if job.get("requested_by") == "registry":
+        return REGISTRY_PASS_PAGES
     return max_pages()
 
 
@@ -196,6 +212,67 @@ def _queued_discovery() -> int:
     return engine.scalar(
         "SELECT COUNT(*) FROM wallet_backfills WHERE state=? AND "
         "requested_by='discovery'", (QUEUED,), default=0) or 0
+
+
+# EVERY KNOWN SOLANA WALLET IS READ ONCE. Asked as "have you scored all sol
+# wallets? If not do it": the quality engine can only judge a wallet whose
+# trades it holds, and until now history was read for Discovery's top wallets
+# (`history_sweep`), investigations and tracked wallets -- so most of the
+# registry had never been read and could never be assessed.
+#
+# BELOW DISCOVERY, ON PURPOSE. Priority 4, so what a scan just found is read
+# before the backlog, and queued only while the background line is under
+# HALF its cap: the cap refuses new background jobs once full, and a registry
+# backlog that filled it would block the wallets a run is waiting on.
+#
+# BREADTH BEFORE DEPTH. REGISTRY_PASS_PAGES (3 pages, ~300 Solana
+# transactions) a wallet, one pass: enough for a first verdict on hundreds of
+# wallets instead of a deep read of a few. A wallet worth more is opened
+# (priority 1) or is dormant (deeper by its own rule) or proves itself.
+# Every page is still a background page under the hourly allowance.
+REGISTRY_SWEEP_EVERY = 10 * 60
+REGISTRY_SWEEP_BATCH = 12
+REGISTRY_PRIORITY = 4
+REGISTRY_PASS_PAGES = 3
+REGISTRY_REASON = "registry sweep: every known wallet is read once"
+
+
+def registry_sweep(limit: int = REGISTRY_SWEEP_BATCH) -> int:
+    """Queue never-read Solana registry wallets, most valuable first.
+
+    Returns how many were queued. Exchanges and other services are skipped
+    -- an exchange is not a trader, and its history is the one read that
+    would cost the most and tell us the least.
+    """
+    room = BACKGROUND_QUEUE_CAP // 2
+    if queued_background() >= room:
+        return 0
+    try:
+        from audit.known_services import is_service as _svc
+    except Exception:                                        # noqa: BLE001
+        _svc = None
+    # A wide window: services sit at the top of a worth ordering and are
+    # skipped without a row, so a narrow one could be all services.
+    rows = engine.query(
+        "SELECT w.address AS address FROM wallets w "
+        "LEFT JOIN wallet_backfills b ON b.chain=w.chain AND b.wallet=w.address "
+        "WHERE w.chain='solana' AND b.wallet IS NULL "
+        "ORDER BY COALESCE(w.worth_usd, 0) DESC, "
+        "COALESCE(w.discovery_count, 0) DESC, COALESCE(w.last_seen, 0) DESC "
+        "LIMIT ?", (max(1, int(limit)) * 10,)) or []
+    n = 0
+    for r in rows:
+        if n >= limit or queued_background() >= room:
+            break
+        addr = r.get("address")
+        if not addr or (_svc and _svc("solana", addr)):
+            continue
+        got = request("solana", addr, priority=REGISTRY_PRIORITY,
+                      reason=REGISTRY_REASON, requested_by="registry")
+        if got.get("state") == NOT_QUEUED:
+            break
+        n += 1
+    return n
 
 
 def _held_back(job: dict) -> bool:
@@ -1587,6 +1664,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     last_describe = 0.0
     last_profile = 0.0
     last_discovery = 0.0
+    last_registry = 0.0
     try:
         if n := await supply_catchup():
             print(f"[backfill] recorded supply for {n} tokens")
@@ -1628,6 +1706,15 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                     print(f"[backfill] discovery sweep queued {queued}")
             except Exception as e:                           # noqa: BLE001
                 print("[backfill discovery sweep]", type(e).__name__, str(e)[:100])
+        # Then the rest of the registry, below Discovery and under half the
+        # cap (see registry_sweep), so every known Solana wallet is read once.
+        if time.time() - last_registry >= REGISTRY_SWEEP_EVERY:
+            last_registry = time.time()
+            try:
+                if queued := registry_sweep():
+                    print(f"[backfill] registry sweep queued {queued}")
+            except Exception as e:                           # noqa: BLE001
+                print("[backfill registry sweep]", type(e).__name__, str(e)[:100])
         job = None
         try:
             job = next_job()

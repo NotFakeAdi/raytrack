@@ -956,8 +956,10 @@ def test_helius_usage_is_counted_not_guessed():
     from audit import helius
     check("every Helius call is metered",
           "usage.record(" in inspect.getsource(helius.Helius._post), True)
+    # `if not attempt` opens the guard; since the history key it also says
+    # which key's book the call belongs to, so match the opening only.
     check("but a retry is not counted twice",
-          "if not attempt:" in inspect.getsource(helius.Helius._post), True)
+          "if not attempt" in inspect.getsource(helius.Helius._post), True)
     import app
     check("webhook deliveries are counted too",
           'usage.record("webhookEvent"' in inspect.getsource(app), True)
@@ -38531,6 +38533,203 @@ def test_a_revealed_section_can_never_stay_invisible_on_screen():
     check("and printing never hides a section",
           "@media print" in css and "[data-reveal] { opacity: 1 !important"
           in css, True)
+
+
+def test_every_registry_wallet_with_trades_gets_a_verdict_not_only_the_universe():
+    """Reported with a screenshot of SCORED 1,028 of OBSERVED 2,659: "have you
+    scored all sol wallets? If not do it".
+
+    The answer was no. The quality engine's only caller, `evaluate_due`,
+    reads `wallet_universe` -- which nothing in production writes -- so stored
+    verdicts covered almost none of the registry, while the tile counted the
+    older discovery value. `sweep_verdicts` walks the REGISTRY: every wallet
+    with a recorded trade, never-assessed first, Solana first. A wallet with
+    no trade gets no verdict (a verdict over nothing is a claim from no data);
+    its history is queued instead.
+    """
+    import io
+    import time as _t
+    from data import engine, repo
+    from data.models import Trade
+    from services import wallet_evaluator as WE
+    _fresh_store()
+    now = int(_t.time())
+    sol = ["Sweep" + c * 39 for c in "ABC"]
+    eth = "0x" + "ee" * 20
+    quiet = "Sweep" + "Q" * 39
+    for w in sol + [quiet]:
+        repo.upsert_wallet("solana", w)
+    repo.upsert_wallet("ethereum", eth)
+    n = 0
+    for w, chain in [(x, "solana") for x in sol] + [(eth, "ethereum")]:
+        for i in range(3):
+            n += 1
+            repo.ingest_trade(Trade(chain=chain, tx_hash=f"sw{n}", wallet=w,
+                                    token="T" + "t" * 40, side="buy",
+                                    qty=10.0, usd=100.0, price_usd=10.0,
+                                    ts=now - 86400 * (10 - i), source="webhook"))
+    check("nothing is in the wallet universe, like production",
+          engine.scalar("SELECT COUNT(*) FROM wallet_universe", default=0), 0)
+    WE._progress.update(at=0.0, value=None)
+    got = WE.sweep_verdicts(now=now)
+    stored = {r["wallet"] for r in engine.query(
+        "SELECT wallet FROM wallet_verdicts") or []}
+    check("every registry wallet with trades now has a verdict",
+          set(sol + [eth]) <= stored, True)
+    check("a wallet with no recorded trade does not", quiet in stored, False)
+    check("and the pass says what it assessed", got.get("assessed"), 4)
+    again = WE.sweep_verdicts(now=now + 60)
+    check("a second pass inside the TTL re-assesses nothing",
+          again.get("assessed"), 0)
+
+    prog = WE.scoring_progress(now=now + 61)
+    check("progress counts the registry, its traders and its verdicts",
+          (prog["wallets"], prog["with_trades"], prog["assessed"]), (5, 4, 4))
+    check("Solana is counted apart",
+          (prog["solana"]["wallets"], prog["solana"]["assessed"]), (4, 3))
+    check("a never-read Solana wallet is counted as awaiting history",
+          prog["solana"]["history_never_read"], 4)
+
+    src = io.open("app.py", encoding="utf-8").read()
+    check("the worker runs the sweep, off the event loop",
+          "asyncio.to_thread(wallet_evaluator.sweep_verdicts)" in src, True)
+    check("/health reports the progress", '"wallet_scoring"' in src, True)
+    tsx = io.open("dashboard/web/src/pages/Wallets.tsx", encoding="utf-8").read()
+    check("the Wallets tile counts verdicts, not the old discovery value",
+          ('label="Assessed"' in tsx,
+           'hint="have a discovery value — needs 3 sightings"' in tsx),
+          (True, False))
+
+
+def test_every_never_read_solana_wallet_is_queued_below_discovery():
+    """History for the whole registry, without crowding out a fresh scan.
+
+    Until now history was read for Discovery's top wallets, investigations
+    and tracked wallets only, so most registry wallets could never be judged.
+    `registry_sweep` queues the rest -- priority 4, BELOW Discovery's 3, and
+    only while the background line is under half its cap, because a full cap
+    refuses new background jobs and the registry backlog must never be what
+    blocks the wallets a run just found. Exchanges are not traders and are
+    skipped.
+    """
+    import io
+    from data import engine, repo
+    from services import wallet_backfill as BF
+    _fresh_store()
+    exchange = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"   # Binance
+    rich = ["Reg" + c * 41 for c in "ABCDEF"]
+    for i, w in enumerate(rich):
+        repo.upsert_wallet("solana", w, worth_usd=1000.0 * (i + 1))
+    repo.upsert_wallet("ethereum", "0x" + "ab" * 20, worth_usd=1e9)
+    repo.upsert_wallet("solana", exchange, worth_usd=1e12)
+    already = "Reg" + "Z" * 41
+    repo.upsert_wallet("solana", already, worth_usd=5e6)
+    BF.request("solana", already, priority=1, reason="opened")
+
+    got = BF.registry_sweep(limit=4)
+    rows = {r["wallet"]: r for r in engine.query(
+        "SELECT wallet, priority, requested_by FROM wallet_backfills") or []}
+    others = {w: r for w, r in rows.items() if w != already}
+    check("it queued the batch it was given", got, 4)
+    check("the most valuable first", rich[-1] in rows and rich[0] not in rows,
+          True)
+    check("below Discovery", {r["priority"] for r in others.values()},
+          {BF.REGISTRY_PRIORITY})
+    check("and says who asked", {r["requested_by"] for r in others.values()},
+          {"registry"})
+    check("a wallet already read or queued is left alone",
+          rows[already]["priority"], 1)
+    check("Solana only -- the EVM providers have daily quotas",
+          any(w.startswith("0x") for w in rows), False)
+    check("an exchange is never queued", exchange in rows, False)
+    check("one bounded pass of three pages a wallet",
+          BF.pass_pages({"requested_by": "registry", "reason": BF.REGISTRY_REASON}),
+          3)
+
+    # HALF THE CAP IS DISCOVERY'S.
+    saved = BF.queued_background
+    BF.queued_background = lambda: BF.BACKGROUND_QUEUE_CAP // 2
+    try:
+        check("nothing is queued once the line is half full",
+              BF.registry_sweep(limit=4), 0)
+    finally:
+        BF.queued_background = saved
+    src = io.open("services/wallet_backfill.py", encoding="utf-8").read()
+    check("the worker runs it on its own clock",
+          "if queued := registry_sweep():" in src, True)
+
+
+def test_history_reads_can_run_on_their_own_helius_key():
+    """Every history page is two Helius calls, and they spent the key the
+    wallet WEBHOOKS run on -- held to 40 pages an hour while that key answered
+    about a third of its calls with a 429. HELIUS_BACKFILL_API_KEY gives
+    history reads a key of their own: the webhook is untouched, the
+    allowance can rise, and running that key dry pauses only the backfill.
+    It is NOT a replacement for HELIUS_API_KEY (the webhook is registered on
+    that key's account), and unset, nothing changes.
+    """
+    import io
+    import os
+    from providers import solana_history as SH, registry as PR
+    from services import wallet_backfill as BF
+    from audit import redact
+    keep = {k: os.environ.get(k) for k in
+            ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY",
+             "BACKFILL_SOLANA_PAGES_PER_HOUR")}
+    try:
+        os.environ.pop("BACKFILL_SOLANA_PAGES_PER_HOUR", None)
+        os.environ["HELIUS_API_KEY"] = "main-key-for-the-webhook-0001"
+        os.environ.pop("HELIUS_BACKFILL_API_KEY", None)
+        check("unset, history reads use the webhook's key",
+              (SH._key(), SH.dedicated(), SH._meter()),
+              ("main-key-for-the-webhook-0001", False, "helius"))
+        check("and keep the shared allowance",
+              BF.solana_background_pages_per_hour(), 40)
+
+        os.environ["HELIUS_BACKFILL_API_KEY"] = "history-key-of-its-own-0002"
+        check("set, history reads spend their own key",
+              (SH._key(), SH.dedicated()),
+              ("history-key-of-its-own-0002", True))
+        check("metered in their own book, not the webhook key's month",
+              SH._meter(), "helius_backfill")
+        check("with the dedicated allowance",
+              BF.solana_background_pages_per_hour(), BF.DEDICATED_PAGES_PER_HOUR)
+        os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = "60"
+        check("which the env var still overrides",
+              BF.solana_background_pages_per_hour(), 60)
+
+        err = SH._fail(RuntimeError(
+            "429 at https://x/?api-key=history-key-of-its-own-0002 and "
+            "main-key-for-the-webhook-0001"))
+        check("an error string never carries either key",
+              ("history-key" in err.why, "main-key" in err.why), (False, False))
+        check("and a 429 reads as rate limited, not failed",
+              err.state, SH.RATE_LIMITED)
+        check("the log scrubber knows the new key's name",
+              "HELIUS_BACKFILL_API_KEY" in redact.SECRET_ENV, True)
+
+        os.environ.pop("HELIUS_API_KEY", None)
+        check("history is still available on the backfill key alone",
+              PR.helius_configured(), True)
+        row = next(p for p in PR.status()["providers"]
+                   if p.get("provider") == "helius")
+        check("status names which key history spends -- a name, never a value",
+              (row["history_key"], "history-key" in str(row)),
+              ("HELIUS_BACKFILL_API_KEY", False))
+    finally:
+        for k, v in keep.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    from audit.helius import Helius
+    h = Helius("k" * 20, meter="helius_backfill")
+    check("the client carries the book it spends from", h.meter,
+          "helius_backfill")
+    src = io.open("audit/helius.py", encoding="utf-8").read()
+    check("and only the main key's calls reach the monthly plan counter",
+          'if not attempt and self.meter == "helius":' in src, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

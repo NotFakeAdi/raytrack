@@ -47,7 +47,8 @@ def redact(x) -> str:
 # URLs are otherwise left intact -- a log line that loses its host and path is
 # a log line nobody can debug from.
 
-SECRET_ENV = ("TELEGRAM_BOT_TOKEN", "HELIUS_API_KEY", "GMGN_API_KEY",
+SECRET_ENV = ("TELEGRAM_BOT_TOKEN", "HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY",
+              "GMGN_API_KEY",
               "ADMIN_API_TOKEN", "WEBHOOK_AUTH", "WEBHOOK_SECRET",
               "HELIUS_WEBHOOK_SECRET",
               "TELEGRAM_WEBHOOK_SECRET", "ANTHROPIC_API_KEY",

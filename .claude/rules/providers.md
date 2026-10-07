@@ -89,7 +89,8 @@ first boot 36 old partials took the hour and the new run waited.
 
 **The Helius allowance is what makes that safe.** Background Solana reads
 (priority >= 3) get `BACKFILL_SOLANA_PAGES_PER_HOUR` pages an hour (default
-20; each page is a signatures call plus an enhanced parse). Past it the job
+40 on the shared key, 120 with `HELIUS_BACKFILL_API_KEY`; each page is a
+signatures call plus an enhanced parse). Past it the job
 waits (`next_run_ts`, which QUEUED rows now honour) and anything more urgent
 runs first; investigations and tracked wallets are never held back. Raise the
 allowance only after checking Helius's 429 count on /health.
@@ -113,15 +114,30 @@ GMGN's 30 days (30D window ONLY), this token's realised and open P&L at the
 scan -- as separate, labelled fields; they are never summed into the
 ledger's totals.
 
-## The Helius deployer budget
+## History reads can have their own Helius key
 
-`HELIUS_DEPLOYER_CALLS_PER_HOUR` (default 300) caps what Solana deployer
-resolution spends on the Helius key; past it, lookups fall back to the public
-RPC, and `0` turns Helius off for that path entirely.
+`HELIUS_BACKFILL_API_KEY` (optional). Every history read -- the backfill and
+`/toptraders` -- goes through `providers/solana_history._key()`, which prefers
+it and falls back to `HELIUS_API_KEY`. Alerts and the webhook use
+`audit/helius.py` directly and never touch it. With it set:
 
-**The same key carries the wallet webhooks.** Raising this spends the budget
-that keeps alerts arriving, so check Helius's 429 count on `/health` first --
-a deployer lookup that costs a webhook delivery is a bad trade in every case.
+- history calls are metered as `helius_backfill`, and only the main key's
+  calls reach the monthly counter set against `HELIUS_MONTHLY_CREDITS`;
+- the background allowance defaults to `DEDICATED_PAGES_PER_HOUR` (120)
+  instead of 40, still overridden by `BACKFILL_SOLANA_PAGES_PER_HOUR`;
+- running that key dry pauses the backfill and nothing else.
+
+**Never swap it in as `HELIUS_API_KEY`.** The webhook is registered on the
+main key's Helius account. Both names are in `audit/redact.SECRET_ENV`.
+
+**Every known Solana wallet is read once** (`registry_sweep`): never-read
+registry wallets, most valuable first, priority 4 (below Discovery's 3),
+`REGISTRY_PASS_PAGES` (3) in one pass, and only while the background queue
+is under HALF its cap -- a full cap refuses new background jobs, and the
+backlog must never be what blocks the wallets a scan just found.
+Exchanges are skipped. `wallet_evaluator.sweep_verdicts` then gives every
+registry wallet with a recorded trade a stored verdict; `/health`
+`wallet_scoring` reports both.
 
 A test that touches Solana resolution must set or clear `HELIUS_API_KEY`
 itself; inheriting the developer's real key makes it a live call.

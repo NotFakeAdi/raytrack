@@ -1503,6 +1503,22 @@ def counts() -> dict:
     out["suggested"] = _candidate_count(None, "suggested")
     out["discovered_24h"] = row.get("discovered_24h") or 0
     out["observations_24h"] = row.get("observations_24h") or 0
+    # THE QUALITY ENGINE'S COVERAGE, beside the older discovery value. The
+    # Wallets page tile was labelled SCORED and counted `discovery_value`
+    # (it needs 3 sightings), so it read as "1,028 wallets scored" while the
+    # quality engine's verdicts covered almost none of them. Cached counts
+    # from the evaluator; absent, not zero, when they could not be read.
+    try:
+        from services import wallet_evaluator as _we
+        prog = _we.scoring_progress() or {}
+        if "assessed" in prog:
+            out["assessed"] = prog["assessed"]
+            out["with_trades"] = prog["with_trades"]
+            out["measured_plus"] = prog["measured_plus"]
+            out["history_never_read"] = (prog.get("solana") or {}).get(
+                "history_never_read")
+    except Exception:                                        # noqa: BLE001
+        pass
     # The last stage of the lifecycle: wallets the Telegram bot follows and
     # alerts on. A different store from the registry -- the tracked-wallet
     # list the webhook streams -- so it is read from there, and reported as

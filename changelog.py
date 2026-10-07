@@ -16,6 +16,33 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.391",
+        "headline": "Every known wallet is now being scored, not just a few",
+        "fixed": [
+            "<b>Most wallets were never scored.</b> The wallet verdicts only "
+            "covered a list nothing was adding to, and the SCORED tile "
+            "counted an older measure. Every wallet RayTrack knows that has "
+            "recorded trades now gets a verdict, a batch at a time, oldest "
+            "first. The tile is now ASSESSED and says how many are measured "
+            "or better and how many are still waiting.",
+            "<b>Wallets nobody had looked at had no history to judge.</b> "
+            "Every known Solana wallet is now queued to have its history "
+            "read once, most valuable first — after the wallets your "
+            "scans find, never instead of them.",
+        ],
+        "added": [
+            "<b>History reads can use their own Helius key.</b> With "
+            "HELIUS_BACKFILL_API_KEY set, reading wallet history no longer "
+            "competes with live alerts for the same key, and runs three "
+            "times faster.",
+        ],
+        "known": [
+            "A wallet is only judged on the trades RayTrack has read, so "
+            "until its history is read it shows as awaiting history rather "
+            "than with a verdict.",
+        ],
+    },
+    {
         "version": "2026.09.25.390",
         "headline": "Dashboard sections can no longer get stuck invisible",
         "fixed": [

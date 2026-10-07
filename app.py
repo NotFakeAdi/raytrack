@@ -836,6 +836,17 @@ async def wallet_alpha_worker() -> None:
             m = wallet_evaluator.evaluate_due()
             if m.get("measured"):
                 print("[wallet-alpha] measured", m)
+            # EVERY KNOWN WALLET, not only the (unwritten) wallet universe:
+            # each registry wallet with a recorded trade gets a stored
+            # verdict, never-assessed first. In a thread, because a batch
+            # replays ledgers and the event loop also carries the webhook.
+            try:
+                sv = await asyncio.to_thread(wallet_evaluator.sweep_verdicts)
+                if sv.get("assessed"):
+                    print("[wallet-alpha] verdict sweep", sv)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] verdict sweep failed",
+                      type(e).__name__, str(e)[:90])
             p = watch_evaluator.evaluate_probation()
             if p.get("looked"):
                 print("[wallet-alpha] probation", p)
@@ -2987,6 +2998,9 @@ def _health_doc():
         # db.py's own file, apart from the durable store: its size, the pages
         # `prune` emptied and whether they are being handed back.
         "legacy_db":   _timed(_t, "legacy_db", db.disk),
+        # How far scoring every known wallet has got, and how fast history
+        # is being read for the ones with nothing to judge yet.
+        "wallet_scoring": _timed(_t, "wallet_scoring", _wallet_scoring),
         "claude":      _timed(_t, "claude", _claude_health),
         "api":         _timed(_t, "api", _api_health),
         # v35 providers and the backfill queue. Configured-or-not and states
@@ -3097,6 +3111,15 @@ def _health_doc():
     return {"ok": not missing, "wallets": a + b, "a_tier": a, "b_tier": b,
             "muted_min": _timed(_t, "store.muted", lambda: store.muted()), "pending_followups": _timed(_t, "db.pending_followups", lambda: db.pending_followups()),
             "state": state, "config": cfg, "missing": missing}
+
+
+def _wallet_scoring() -> dict:
+    """Scoring progress for /health. Counts only, cached for two minutes."""
+    try:
+        from services import wallet_evaluator
+        return wallet_evaluator.scoring_progress()
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
 
 
 def _claude_health() -> dict:

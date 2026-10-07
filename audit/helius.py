@@ -25,10 +25,16 @@ class HeliusError(RuntimeError):
 
 
 class Helius:
-    def __init__(self, api_key: str, *, rps: float = 8.0, timeout: float = 30.0):
+    def __init__(self, api_key: str, *, rps: float = 8.0, timeout: float = 30.0,
+                 meter: str = "helius"):
         if not api_key:
             raise HeliusError("HELIUS_API_KEY is not set")
         self.api_key = api_key
+        # WHICH KEY'S BOOK THIS CLIENT SPENDS FROM. History reads can run on
+        # their own key (HELIUS_BACKFILL_API_KEY), and counting those credits
+        # into the main key's month made its "remaining" figure wrong for the
+        # one key whose budget keeps alerts arriving.
+        self.meter = meter
         self.rpc_url = f"{RPC_HOST}/?api-key={api_key}"
         self.min_interval = 1.0 / rps
         self.timeout = timeout
@@ -70,7 +76,7 @@ class Helius:
         the ones an estimated cost can eventually be attached to."""
         try:
             from data import usage as _usage
-            _usage.record("helius", method, chain="solana", ok=ok,
+            _usage.record(self.meter, method, chain="solana", ok=ok,
                           latency_ms=ms, status=status, retries=retries,
                           rate_limited=str(status) == "429")
         except Exception:
@@ -79,9 +85,11 @@ class Helius:
     async def _post(self, url: str, body: dict, attempt: int = 0) -> dict:
         await self._throttle()
         self.calls += 1
-        if not attempt:
+        if not attempt and self.meter == "helius":
             # Only the first try: a retry is the same work, and counting it
-            # twice would make a bad network look like heavy usage.
+            # twice would make a bad network look like heavy usage. And only
+            # the MAIN key's calls: this monthly book is set against
+            # HELIUS_MONTHLY_CREDITS, which is that key's plan.
             try:
                 usage.record(body.get("method") or "parseTransactions")
             except Exception:

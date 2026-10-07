@@ -342,3 +342,120 @@ def refresh_verdicts(pairs, now: int | None = None,
                 out["assessed"] += 1
                 out["reasons"][reason] = out["reasons"].get(reason, 0) + 1
     return out
+
+
+# ------------------------------------------------------- the whole registry --
+#
+# EVERY KNOWN WALLET GETS A VERDICT, not only the wallet universe. Asked as
+# "have you scored all sol wallets? If not do it", and the honest answer was
+# no: `evaluate_due` reads `wallet_universe`, which nothing in production
+# writes, so the quality engine's stored verdicts covered almost none of the
+# ~2,600 wallets the registry holds while the Wallets page's SCORED tile
+# counted the older discovery value.
+#
+# Only wallets with a RECORDED TRADE are candidates: `wallet_verdicts.stale`
+# leaves the rest out, because a verdict over no data is a claim from nothing
+# -- they get one once `wallet_backfill.registry_sweep` has read their
+# history. Never-assessed first, Solana first among those, then the oldest
+# verdicts, so the pass works through the backlog and then keeps it fresh.
+SWEEP_VERDICTS = 150
+SWEEP_CANDIDATES = 600
+
+
+def sweep_verdicts(limit: int = SWEEP_VERDICTS,
+                   now: int | None = None) -> dict:
+    """(Re)assess registry wallets with trades whose verdict is due."""
+    rows = engine.query(
+        "SELECT w.chain AS chain, w.address AS address FROM wallets w "
+        "LEFT JOIN wallet_verdicts v "
+        "ON v.chain=w.chain AND v.wallet=w.address "
+        "WHERE EXISTS (SELECT 1 FROM trades t "
+        "              WHERE t.chain=w.chain AND t.wallet=w.address) "
+        "ORDER BY CASE WHEN v.assessed_at IS NULL THEN 0 ELSE 1 END, "
+        "CASE WHEN w.chain='solana' THEN 0 ELSE 1 END, "
+        "COALESCE(v.assessed_at, 0) "
+        "LIMIT ?", (SWEEP_CANDIDATES,)) or []
+    out = refresh_verdicts([(r["chain"], r["address"]) for r in rows],
+                           now=now, limit=limit)
+    out["candidates"] = len(rows)
+    return out
+
+
+#: How long the progress counts are reused. /health and the Wallets page both
+#: ask, and the counts move by at most a pass's worth every ten minutes.
+PROGRESS_TTL = 120
+_progress: dict = {"at": 0.0, "value": None}
+
+
+def scoring_progress(now: float | None = None) -> dict:
+    """How far scoring every known wallet has got. Small tables, one pass.
+
+    `with_trades` is the ceiling the quality engine can reach today: a wallet
+    with no recorded trade has nothing to judge until its history is read,
+    which is what `history` counts for Solana.
+    """
+    t = float(now or time.time())
+    if _progress["value"] is not None and t - _progress["at"] < PROGRESS_TTL:
+        return _progress["value"]
+    has_trades = ("EXISTS (SELECT 1 FROM trades t "
+                  "WHERE t.chain=w.chain AND t.wallet=w.address)")
+    row = engine.one(
+        "SELECT "
+        "(SELECT COUNT(*) FROM wallets) AS wallets, "
+        "(SELECT COUNT(*) FROM wallets WHERE chain='solana') AS solana, "
+        f"(SELECT COUNT(*) FROM wallets w WHERE {has_trades}) AS with_trades, "
+        f"(SELECT COUNT(*) FROM wallets w WHERE w.chain='solana' "
+        f" AND {has_trades}) AS solana_with_trades, "
+        "(SELECT COUNT(*) FROM wallets w JOIN wallet_verdicts v "
+        " ON v.chain=w.chain AND v.wallet=w.address) AS assessed, "
+        "(SELECT COUNT(*) FROM wallets w JOIN wallet_verdicts v "
+        " ON v.chain=w.chain AND v.wallet=w.address "
+        " WHERE w.chain='solana') AS solana_assessed, "
+        "(SELECT COUNT(*) FROM wallets w JOIN wallet_backfills b "
+        " ON b.chain=w.chain AND b.wallet=w.address "
+        " WHERE w.chain='solana' AND b.state IN ('COMPLETE','PARTIAL')) "
+        " AS solana_history_read, "
+        "(SELECT COUNT(*) FROM wallets w JOIN wallet_backfills b "
+        " ON b.chain=w.chain AND b.wallet=w.address "
+        " WHERE w.chain='solana' AND b.state IN ('QUEUED','RUNNING')) "
+        " AS solana_history_queued") or {}
+    if not row:
+        # A failed read is not a zero: say it could not be read.
+        return {"state": "UNAVAILABLE", "why": "the counts could not be read"}
+    by_evidence = {r["evidence_state"]: int(r["n"] or 0) for r in engine.query(
+        "SELECT v.evidence_state AS evidence_state, COUNT(*) AS n "
+        "FROM wallet_verdicts v JOIN wallets w "
+        "ON w.chain=v.chain AND w.address=v.wallet "
+        "GROUP BY v.evidence_state") or [] if r.get("evidence_state")}
+    sol = int(row.get("solana") or 0)
+    read = int(row.get("solana_history_read") or 0)
+    queued = int(row.get("solana_history_queued") or 0)
+    try:
+        from services import wallet_backfill as _bf
+        from providers import solana_history as _sh
+        pages = _bf.solana_background_pages_per_hour()
+        key = "dedicated" if _sh.dedicated() else "shared with the webhook"
+    except Exception:                                        # noqa: BLE001
+        pages, key = None, None
+    measured_plus = sum(by_evidence.get(k, 0) for k in
+                        ("MEASURED", "CONSISTENT", "PROVEN", "NOTABLE"))
+    value = {
+        "wallets": int(row.get("wallets") or 0),
+        "with_trades": int(row.get("with_trades") or 0),
+        "assessed": int(row.get("assessed") or 0),
+        "measured_plus": measured_plus,
+        "by_evidence": by_evidence,
+        "solana": {
+            "wallets": sol,
+            "with_trades": int(row.get("solana_with_trades") or 0),
+            "assessed": int(row.get("solana_assessed") or 0),
+            "history_read": read,
+            "history_queued": queued,
+            "history_never_read": max(0, sol - read - queued),
+        },
+        "history_pages_per_hour": pages,
+        "history_key": key,
+    }
+    _progress.update(at=t, value=value)
+    return value
+

@@ -418,7 +418,22 @@ def scoring_progress(now: float | None = None) -> dict:
         "(SELECT COUNT(*) FROM wallets w JOIN wallet_backfills b "
         " ON b.chain=w.chain AND b.wallet=w.address "
         " WHERE w.chain='solana' AND b.state IN ('QUEUED','RUNNING')) "
-        " AS solana_history_queued") or {}
+        " AS solana_history_queued, "
+        # THE OBSERVED SET -- what the Wallets page counts and the history
+        # sweep reads. The registry also holds tens of thousands of
+        # counterparties seen in passing; they are counted, not chased.
+        "(SELECT COUNT(*) FROM wallets WHERE discovery_count > 0) AS observed, "
+        f"(SELECT COUNT(*) FROM wallets w WHERE w.discovery_count > 0 "
+        f" AND {has_trades}) AS observed_with_trades, "
+        "(SELECT COUNT(*) FROM wallets w JOIN wallet_verdicts v "
+        " ON v.chain=w.chain AND v.wallet=w.address "
+        " WHERE w.discovery_count > 0) AS observed_assessed, "
+        "(SELECT COUNT(*) FROM wallets WHERE chain='solana' "
+        " AND discovery_count > 0) AS observed_solana, "
+        "(SELECT COUNT(*) FROM wallets w LEFT JOIN wallet_backfills b "
+        " ON b.chain=w.chain AND b.wallet=w.address "
+        " WHERE w.chain='solana' AND w.discovery_count > 0 "
+        " AND b.wallet IS NULL) AS observed_solana_never_read") or {}
     if not row:
         # A failed read is not a zero: say it could not be read.
         return {"state": "UNAVAILABLE", "why": "the counts could not be read"}
@@ -452,6 +467,13 @@ def scoring_progress(now: float | None = None) -> dict:
             "history_read": read,
             "history_queued": queued,
             "history_never_read": max(0, sol - read - queued),
+        },
+        "observed": {
+            "wallets": int(row.get("observed") or 0),
+            "with_trades": int(row.get("observed_with_trades") or 0),
+            "assessed": int(row.get("observed_assessed") or 0),
+            "solana": int(row.get("observed_solana") or 0),
+            "solana_never_read": int(row.get("observed_solana_never_read") or 0),
         },
         "history_pages_per_hour": pages,
         "history_key": key,

@@ -1515,8 +1515,10 @@ def counts() -> dict:
             out["assessed"] = prog["assessed"]
             out["with_trades"] = prog["with_trades"]
             out["measured_plus"] = prog["measured_plus"]
-            out["history_never_read"] = (prog.get("solana") or {}).get(
-                "history_never_read")
+            # The OBSERVED Solana wallets still to be read -- the set the
+            # history sweep works through, not the counterparties beside it.
+            out["history_never_read"] = (prog.get("observed") or {}).get(
+                "solana_never_read")
     except Exception:                                        # noqa: BLE001
         pass
     # The last stage of the lifecycle: wallets the Telegram bot follows and

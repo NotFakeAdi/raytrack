@@ -38589,6 +38589,8 @@ def test_every_registry_wallet_with_trades_gets_a_verdict_not_only_the_universe(
           (prog["solana"]["wallets"], prog["solana"]["assessed"]), (4, 3))
     check("a never-read Solana wallet is counted as awaiting history",
           prog["solana"]["history_never_read"], 4)
+    check("the OBSERVED set is counted apart from the registry",
+          prog["observed"]["wallets"], 0)
 
     src = io.open("app.py", encoding="utf-8").read()
     check("the worker runs the sweep, off the event loop",
@@ -38613,17 +38615,28 @@ def test_every_never_read_solana_wallet_is_queued_below_discovery():
     skipped.
     """
     import io
-    from data import engine, repo
+    from data import engine, registry, repo
     from services import wallet_backfill as BF
     _fresh_store()
+
+    def seen(chain, w, worth):
+        # OBSERVED through the real writer: a sighting sets discovery_count.
+        registry.observe(chain, w, source="WALLET_DISCOVERY",
+                         token="Tok" + "t" * 40, worth_usd=worth)
+        repo.upsert_wallet(chain, w, worth_usd=worth)
+
     exchange = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"   # Binance
     rich = ["Reg" + c * 41 for c in "ABCDEF"]
     for i, w in enumerate(rich):
-        repo.upsert_wallet("solana", w, worth_usd=1000.0 * (i + 1))
-    repo.upsert_wallet("ethereum", "0x" + "ab" * 20, worth_usd=1e9)
-    repo.upsert_wallet("solana", exchange, worth_usd=1e12)
+        seen("solana", w, 1000.0 * (i + 1))
+    seen("ethereum", "0x" + "ab" * 20, 1e9)
+    seen("solana", exchange, 1e12)
+    # A COUNTERPARTY: in the registry, richer than all of them, never seen in
+    # a scan or an alert. Production holds ~39,000 of these.
+    passer = "Pass" + "P" * 40
+    repo.upsert_wallet("solana", passer, worth_usd=1e10)
     already = "Reg" + "Z" * 41
-    repo.upsert_wallet("solana", already, worth_usd=5e6)
+    seen("solana", already, 5e6)
     BF.request("solana", already, priority=1, reason="opened")
 
     got = BF.registry_sweep(limit=4)
@@ -38642,6 +38655,8 @@ def test_every_never_read_solana_wallet_is_queued_below_discovery():
     check("Solana only -- the EVM providers have daily quotas",
           any(w.startswith("0x") for w in rows), False)
     check("an exchange is never queued", exchange in rows, False)
+    check("a counterparty nobody observed is never chased, however rich",
+          passer in rows, False)
     check("one bounded pass of three pages a wallet",
           BF.pass_pages({"requested_by": "registry", "reason": BF.REGISTRY_REASON}),
           3)

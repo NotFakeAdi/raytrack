@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.392",
+        "headline": "History is read for the wallets you have seen, not every address in passing",
+        "fixed": [
+            "<b>The history reader was about to work through 16,000 "
+            "addresses nobody had looked at.</b> RayTrack records every "
+            "funder and counterparty it passes — about 42,000 wallets "
+            "— and only ~2,700 of them were ever seen in a scan or an "
+            "alert. History is now read for those observed wallets only, so "
+            "the ones you care about are reached in days instead of weeks.",
+        ],
+    },
+    {
         "version": "2026.09.25.391",
         "headline": "Every known wallet is now being scored, not just a few",
         "fixed": [

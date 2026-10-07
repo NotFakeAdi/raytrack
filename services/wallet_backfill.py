@@ -238,7 +238,14 @@ REGISTRY_REASON = "registry sweep: every known wallet is read once"
 
 
 def registry_sweep(limit: int = REGISTRY_SWEEP_BATCH) -> int:
-    """Queue never-read Solana registry wallets, most valuable first.
+    """Queue never-read OBSERVED Solana wallets, most valuable first.
+
+    OBSERVED, not every registry row. Measured on production after the first
+    deploy: the `wallets` table holds 41,973 rows (17,547 Solana), and all but
+    ~2,659 are counterparties and funders recorded in passing -- never seen in
+    a scan or an alert. Reading 15,955 of those would have spent weeks of the
+    history budget on wallets nobody looked at. `discovery_count > 0` is the
+    set the Wallets page calls OBSERVED, and the one the owner asked about.
 
     Returns how many were queued. Exchanges and other services are skipped
     -- an exchange is not a trader, and its history is the one read that
@@ -257,6 +264,7 @@ def registry_sweep(limit: int = REGISTRY_SWEEP_BATCH) -> int:
         "SELECT w.address AS address FROM wallets w "
         "LEFT JOIN wallet_backfills b ON b.chain=w.chain AND b.wallet=w.address "
         "WHERE w.chain='solana' AND b.wallet IS NULL "
+        "AND w.discovery_count > 0 "
         "ORDER BY COALESCE(w.worth_usd, 0) DESC, "
         "COALESCE(w.discovery_count, 0) DESC, COALESCE(w.last_seen, 0) DESC "
         "LIMIT ?", (max(1, int(limit)) * 10,)) or []

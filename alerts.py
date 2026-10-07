@@ -11,7 +11,7 @@ Formatting rules learned from live use:
 import html, sys, time, httpx
 from config import TELEGRAM_TOKEN, CHAT_IDS
 from audit.render import (fit, money as _r_money, token_price as _r_price,
-                          _ticker)
+                          _ticker, verdict_name, verdict_glance)
 import enrich, store
 import db
 import alertprefs
@@ -357,6 +357,48 @@ def record_rows(rec: dict | None) -> list[str]:
     return ["📒 <b>RayTrack record</b> — " + " · ".join(bits)]
 
 
+def stored_verdict(wallet: str, chain: str = "solana") -> dict | None:
+    """The wallet's STORED quality verdict, for the event headline (§46).
+
+    One primary-key read of `wallet_verdicts` (`data.wallet_verdicts
+    .for_alert`), which the wallet-alpha clock wrote off this path. Never
+    `wallet_quality.assess` and never a ledger replay here: building a
+    verdict walks every trade the wallet has, and this runs before a send.
+    None when there is no row or the store cannot be read -- and the card
+    then reads exactly as it did before verdicts existed.
+    """
+    try:
+        from data import store as _ds, wallet_verdicts as _wv
+        if not _ds.ready():
+            return None
+        return (_wv.for_alert(chain, [wallet]) or {}).get(wallet) or None
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def _verdict_head(verdict: dict | None, event: str, esym: str) -> str | None:
+    """`🟢 <b>PROVEN WALLET BUY</b> · <b>$SYM</b>` when the verdict earns a
+    name, else None. A tracked wallet carries no dormancy badge, so DORMANT
+    here is the stored characteristic: the wallet was quiet against its own
+    rhythm when last assessed, and this trade is it waking."""
+    dormant = "DORMANT" in ((verdict or {}).get("characteristics") or [])
+    named = verdict_name(verdict, dormant=dormant, event=event)
+    if not named:
+        return None
+    icon = "🟢" if event == "BUY" else "🔴"
+    return f"{icon} <b>{html.escape(named)}</b> · <b>{esym}</b>"
+
+
+def _verdict_rows(verdict: dict | None, action: str,
+                  dormant_action: str | None = None) -> list[str]:
+    # Dormancy is said only of an entry (the caller passes `dormant_action`
+    # for those alone), matching the headline verdict_name gives a sell.
+    dormant = dormant_action is not None and "DORMANT" in (
+        (verdict or {}).get("characteristics") or [])
+    return verdict_glance(verdict, dormant=dormant,
+                          action=dormant_action if dormant else action)
+
+
 def _quoted_titled(title: str, rows: list[str]) -> str:
     rows = [r for r in rows if r]
     return _quoted([title] + rows) if rows else ""
@@ -364,7 +406,8 @@ def _quoted_titled(title: str, rows: list[str]) -> str:
 
 def buy_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
              venue: str, pos: dict, held: float, seen_ts: int | None,
-             sol_px: float, record: dict | None | bool = False) -> str:
+             sol_px: float, record: dict | None | bool = False,
+             verdict: dict | None | bool = False) -> str:
     """A tracked wallet's buy, in the order a reader needs it (§46):
     WHAT HAPPENED (one headline: bought, which token, how much), WHO, TOKEN,
     the ACTION and SIZE with its entry MC, the CONTEXT (market, what it holds
@@ -374,7 +417,9 @@ def buy_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
     wallet") under the headline, never above it, so the event is the first
     thing on the screen. Ends with `fit()` at ALERT_CAP, leaving the header
     and the notice room. `record` is `ledger_record(wallet)`; left out, it is
-    read here.
+    read here. `verdict` is `stored_verdict(wallet)`, likewise: a GOOD one
+    names the headline and opens WHY IT MATTERS, anything else changes
+    nothing.
     """
     sym = _ticker(tok.get("symbol"))
     esym = html.escape(sym)
@@ -404,18 +449,25 @@ def buy_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
             box.append(f"Avg {fmt_price(avg_usd)} over {pos['buys']} buys "
                        f"({delta:+.1f}%) <i>watched only</i>")
     rec = ledger_record(wallet) if record is False else record
+    v = stored_verdict(wallet) if verdict is False else verdict
+    if named := _verdict_head(v, "BUY", esym):
+        head = (f"{named} · {_paid(usd, sol)}"
+                + (f" · {html.escape(venue)}" if venue else ""))
+    why = (_verdict_rows(v, f"bought {sym}", f"woke and bought {sym}")
+           + record_rows(rec))
     out = [head,
            f"👤 <b>Buyer</b>  <code>{wallet}</code>",
            f"🪙 <b>CA</b>  <code>{tok['mint']}</code>",
            action,
            _quoted(box),
-           _quoted_titled("💡 <b>WHY IT MATTERS</b>", record_rows(rec))]
+           _quoted_titled("💡 <b>WHY IT MATTERS</b>", why)]
     return fit([x for x in out if x], cap=ALERT_CAP)
 
 
 def sell_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
               venue: str, pos: dict, held: float, seen_ts: int | None,
-              sol_px: float, record: dict | None | bool = False) -> str:
+              sol_px: float, record: dict | None | bool = False,
+              verdict: dict | None | bool = False) -> str:
     """A tracked wallet's sell, in the same order as the buy: WHAT HAPPENED,
     WHO, TOKEN, ACTION and SIZE at the exit MC, CONTEXT (its P&L on the
     position RayTrack watched it open, what it still holds, the market) and
@@ -457,12 +509,18 @@ def sell_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
     if mkt:
         box.append(mkt[:1].upper() + mkt[1:])
     rec = ledger_record(wallet) if record is False else record
+    # A sell is never "GOOD DORMANT": verdict_name keeps that for an entry.
+    v = stored_verdict(wallet) if verdict is False else verdict
+    if named := _verdict_head(v, "SELL", esym):
+        head = (f"{named} · {_paid(usd, sol)}"
+                + (f" · {html.escape(venue)}" if venue else ""))
+    why = _verdict_rows(v, f"sold {sym}") + record_rows(rec)
     out = [head,
            f"👤 <b>Seller</b>  <code>{wallet}</code>",
            f"🪙 <b>CA</b>  <code>{tok['mint']}</code>",
            action,
            _quoted(box),
-           _quoted_titled("💡 <b>WHY IT MATTERS</b>", record_rows(rec))]
+           _quoted_titled("💡 <b>WHY IT MATTERS</b>", why)]
     return fit([x for x in out if x], cap=ALERT_CAP)
 
 

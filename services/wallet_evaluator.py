@@ -278,4 +278,67 @@ def evaluate_due(limit: int = 50, now: int | None = None) -> dict:
         except Exception as e:                               # noqa: BLE001
             out["errors"] += 1
             print("[wallet eval]", type(e).__name__, str(e)[:120])
+    try:
+        out["verdicts"] = refresh_verdicts(
+            [(r["chain"], r["address"]) for r in rows], now=t)
+    except Exception as e:                                   # noqa: BLE001
+        # The measurement above stands on its own; a verdict that could not
+        # be refreshed keeps its last row (and its assessed_at says how old).
+        out["verdicts"] = {"error": type(e).__name__}
+        print("[wallet verdicts]", type(e).__name__, str(e)[:120])
+    return out
+
+
+#: Verdicts (re)assessed per pass, at most. `assess` needs the wallet's book,
+#: so this is the pass's ledger budget; the rest wait for the next pass and
+#: keep their previous verdict meanwhile.
+VERDICT_LIMIT = 100
+
+
+def refresh_verdicts(pairs, now: int | None = None,
+                     limit: int = VERDICT_LIMIT) -> dict:
+    """Store `wallet_quality.assess` for each wallet whose verdict is stale.
+
+    THIS is where a verdict is built, so the alert path never has to: an
+    alert reads the stored row in one primary-key lookup
+    (`data.wallet_verdicts.for_alert`). Stale means never assessed, NEW
+    EVIDENCE (the wallet's recorded trades changed), the TTL expired, or the
+    verdict was reached under an older rule version -- see
+    `data/wallet_verdicts.py`. A wallet with nothing new inside the TTL costs
+    one GROUP BY row and no ledger replay.
+
+    Books are read through `wallet_quality.iter_wallets`, which chunks them
+    through `wallet_ledger.ledgers` (a batch in a handful of reads), never one
+    ledger per wallet. Nothing here deletes or retires anything: a dormant
+    wallet is re-classified and keeps its row.
+    """
+    from data import wallet_verdicts as V
+    from services import wallet_quality as Q
+    t = int(now or _now())
+    by_chain: dict[str, list] = {}
+    for ch, addr in pairs or []:
+        ch = (ch or "").strip().lower()
+        if ch and addr:
+            by_chain.setdefault(ch, []).append(addr)
+    out = {"assessed": 0, "fresh": 0, "deferred": 0, "reasons": {}}
+    budget = max(0, int(limit))
+    for ch, addrs in by_chain.items():
+        due = V.stale(ch, addrs, now=t) or {}
+        out["fresh"] += len(set(addrs)) - len(due)
+        todo = list(due)[:budget]
+        out["deferred"] += len(due) - len(todo)
+        budget -= len(todo)
+        if not todo:
+            continue
+        for addr, got in Q.iter_wallets(ch, todo, now=t):
+            q = got.get("quality") or {}
+            life = (got.get("horizons") or {}).get("all") or {}
+            reason, mark = due.get(addr, ("new", None))
+            if V.put(ch, addr, q, evidence_mark=mark,
+                     realised_usd=life.get("realised_usd"),
+                     realised_state=life.get("realised_state"),
+                     graded_positions=life.get("graded_positions"),
+                     coverage=got.get("coverage") or {}, now=t):
+                out["assessed"] += 1
+                out["reasons"][reason] = out["reasons"].get(reason, 0) + 1
     return out

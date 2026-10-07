@@ -38,7 +38,7 @@ Context is the scarce resource. For every task, however it is phrased:
 - **Details load on demand.** `.claude/rules/*.md` load automatically when you
   touch matching files: cards, evm-chains, solana-buys, market-data, data-store,
   wallet-ledger, intel, services, dashboard, tests, providers,
-  autonomous, learning, nansen, ops. Skills: `ship-release`,
+  nansen, ops. Skills: `ship-release`,
   `verify-dashboard`, `postgres-check`. "CLAUDE.md records…" in a comment
   means this file plus the rules.
 - **Keep this file at 200 lines or fewer** (a test enforces it). A new trap
@@ -88,7 +88,6 @@ Full map: `docs/CLAUDE_PROJECT_MAP.md`. The files everything touches:
 | `providers/`, `services/wallet_backfill.py` | Optional Zerion/Alchemy/CoinGecko/Etherscan/Solscan; bounded history backfill |
 | `data/` | The durable store. `data/repo.py` is the only writer |
 | `dashboard/web` | The admin SPA. **`dist/` is committed**: rebuild it or it is not deployed |
-| `learning/` | Point-in-time examples, outcomes, shadow models, and the promotion lifecycle. ACTIVE means ACTIVE_SHADOW; no alert reads one |
 | `nansen/` | Optional paid enrichment. OFF unless `NANSEN_ENABLED=1`; never the source of truth |
 | `ops/` | Notification routing, worker supervision, bounded self-repair, dashboard QA. OFF unless `OPS_ENABLED=1`. `docs/OPERATOR_GUIDE.md` |
 | `tests.py` / `changelog.py` | One test per shipped bug / release notes and the version string |
@@ -97,8 +96,8 @@ Full map: `docs/CLAUDE_PROJECT_MAP.md`. The files everything touches:
 
 `data/` (durable store), `intel/` (trades → positions → features → scores),
 `services/` (ONE implementation per operation, shared by Telegram and web),
-`ai/`, `dashboard/` (fails closed without `ADMIN_API_TOKEN`), `autonomous/`,
-`learning/` and `nansen/` are additive. **`audit/` imports none of them**, so
+`ai/`, `dashboard/` (fails closed without `ADMIN_API_TOKEN`) and `nansen/`
+are additive. **`audit/` imports none of them**, so
 the watcher runs with any deleted, reaching services through a hook. Nothing in `data/` is
 awaited by anything deciding an alert, and every writer is wrapped. `/watch
 CA` and a dashboard button both end in `watch_service.start`;

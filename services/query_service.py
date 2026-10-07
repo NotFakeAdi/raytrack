@@ -431,10 +431,10 @@ _NO_INTEL_KINDS = {
                    "not about wallets that bought — so there is no wallet "
                    "scoring snapshot to show. The pipeline that sent these "
                    "has been retired; the alert itself is unaffected"),
-    "autonomous": ("an engine alert carries the investigation's own reasoning "
-                   "rather than the watch scorer's — the wallet snapshot "
-                   "belongs to the watch path and this did not come through "
-                   "it. Its evidence is on the investigation"),
+    "autonomous": ("an engine alert carried its investigation's own "
+                   "reasoning rather than the watch scorer's, so there is "
+                   "no wallet scoring snapshot to show. The engine that sent "
+                   "these has been retired; the alert itself is unaffected"),
 }
 
 

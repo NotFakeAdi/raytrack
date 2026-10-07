@@ -16,6 +16,58 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.387",
+        "headline": "Wallets are judged on evidence now, not on one lucky trade",
+        "fixed": [
+            "<b>/status showed every user's tracked wallets as “your "
+            "list”.</b> It now counts only your own, in a group as well "
+            "as in DM.",
+            "<b>The busiest wallets were missing their newest trades.</b> "
+            "The ledger read a wallet's first 5,000 trades and silently "
+            "dropped the rest, so recent results were wrong exactly for the "
+            "most active wallets. It now reads every trade.",
+            "<b>/wallet</b> read a list nothing has written to in months "
+            "and reported in SOL. It now reads the same ledger as "
+            "/walletcheck and the dashboard, in dollars.",
+            "<b>/help</b> no longer lists retired features, and no longer "
+            "claims that alerts from a group list arrive in your DMs — "
+            "they arrive in the group.",
+        ],
+        "added": [
+            "<b>Every wallet now has an evidence level</b> — new, "
+            "insufficient, early, measured, consistent, proven, notable "
+            "— and a trading quality, a signal quality, a data "
+            "confidence and its characteristics (dormant, freshie, whale, "
+            "rich), kept separate rather than blended into one score. Each "
+            "comes with the reasons behind it.",
+            "<b>A two-trade +800% wallet can no longer outrank a proven "
+            "one.</b> Rankings apply the evidence level first, and one-hit "
+            "wonders, outlier-dependent and deteriorating wallets are "
+            "flagged as such.",
+            "<b>Profit factor, expectancy, drawdown, loss streaks, median "
+            "win and loss, holding times, profitable-token share, and P&amp;L "
+            "with the best trade and the top three taken out</b> — per "
+            "window, now including 7 days and the last 100 trades.",
+            "<b>Wallet alert cards</b> lead with what happened and end with "
+            "why it matters.",
+            "<b>The dashboard</b> moves between pages smoothly, says when "
+            "what you are looking at is out of date, and works on a phone.",
+        ],
+        "removed": [
+            "The old investigation engine and the learning pages: Engine, "
+            "Patterns, Learning, Model Lab, Case Lab and Scan Intelligence "
+            "are gone. Data Foundation moved to Providers.",
+        ],
+        "notes": [
+            "Dormant wallets are never removed, whatever they score — "
+            "they are classified and kept.",
+        ],
+        "known": [
+            "Signal quality needs measured alert outcomes, so most wallets "
+            "read UNPROVEN on it until they have some.",
+        ],
+    },
+    {
         "version": "2026.09.25.386",
         "headline": "DEX Radar and launch tracking are retired",
         "fixed": [

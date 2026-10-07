@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.390",
+        "headline": "Dashboard sections can no longer get stuck invisible",
+        "fixed": [
+            "<b>A dashboard section could stay invisible.</b> Sections fade "
+            "in as they scroll into view, and one the browser failed to "
+            "report stayed hidden with its content underneath. Anything on "
+            "screen now appears within a second regardless, and sections "
+            "further down still fade in when you reach them.",
+        ],
+    },
+    {
         "version": "2026.09.25.389",
         "headline": "Linked wallets count once, and the wallet clean-up is on the dashboard",
         "added": [

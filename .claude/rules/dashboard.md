@@ -31,7 +31,6 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/components/CommandPalette.tsx` | Ctrl/Cmd+K. Pages locally, entities from `/search`; routes hits with `hitHref` from `SearchBox.tsx` |
 | `src/components/ErrorBoundary.tsx` | Route-level boundaries: one failed page shows "what failed / retry", the shell survives |
 | `src/components/EventCentre.tsx` | The bell. Derived from `/health` (already polled by the status bar), read/clear kept in localStorage |
-| `src/lib/launchpads.ts` | LIVE / PARTIAL / NOT DETECTED / UNVERIFIED / ERROR, shared by the Launchpads tab and the Command Centre |
 | `src/lib/ui.tsx` | Shared pieces. `num`/`usd`/`pct` return a dash for null, and only for null |
 | `src/lib/intel.ts` | Wallet-intelligence shapes, the status/window vocabulary, and the export helpers |
 | `src/components/DataTable.tsx` | Sortable/paginated table + `ScoreChip` (a number with its reasoning on hover) |
@@ -40,25 +39,24 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/components/WalletActions.tsx` | Every per-wallet control. §29: no decorative buttons |
 | `src/components/WalletTrackPanel.tsx` | The wallet tracking form, built from `/intel/tracking/vocabulary` |
 | `src/components/TokenWallets.tsx` | A token's observed wallets, twelve views over one batched fetch |
-| `src/components/QuickView.tsx` | Slide-over quick views for token, wallet, alert, deployment and launchpad. Mounted ONCE in `App.tsx`; any page opens one with `usePeek()` → `?peek=kind:chain:id`. Stored reads only |
+| `src/components/QuickView.tsx` | Slide-over quick views for token, wallet and alert. Mounted ONCE in `App.tsx`; any page opens one with `usePeek()` → `?peek=kind:chain:id`. Stored reads only |
 | `src/components/ChainTabs.tsx` | ALL · SOLANA · ETHEREUM · BASE · BNB · ROBINHOOD, from the backend's registry, bound to `chain` in the URL (or controlled) |
 | `src/components/ClearFilters.tsx` | Active filters as removable chips plus Clear all; each removal also drops `offset`/`page` |
 | `src/components/Pager.tsx` | "1–100 of 3,654" with first/previous/next/last, for endpoints that return `total` |
-| `src/pages/DeploymentDetail.tsx` | `/admin/deployments/:chain/:token`: evidence, the pipeline trail with the FIRST stopping reason, per-chat verdicts, cards (`/deployments/detail`) |
-| `src/pages/LaunchpadDetail.tsx` | `/admin/deployments/launchpads/:key`: state at 24h and 7d, how it is identified, recent launches |
 | `src/lib/icons.tsx` | The stroke icon set and the RayTrack mark. Nav icons are named here, not typed as glyphs |
-| `src/lib/verdicts.tsx` | `Tradeable` / `RiskCell` / `Actionable` and their tone tables. Every page showing a verdict imports these |
 | `src/components/Kpi.tsx` | The Command Centre instrument: value, `TrendChip` against the previous window, `Spark`, age, link |
 | `src/components/Segmented.tsx` | A labelled segmented filter; `UrlSegmented` binds one to a URL key. Options can be disabled with a reason |
 | `src/components/WatchButton.tsx` | Start a watch from a token page, in a room from `/rooms` (never a typed chat id) |
+| `src/components/WalletQuality.tsx` | The quality engine's verdicts as separate chips, each with its WHY. Never one score |
+| `src/lib/motion.ts` | `useReveal` (one IntersectionObserver, plus the on-screen safety net), `useScrollFade`, and the reduced-motion switch |
 
-The shell (`App.tsx`, 2026-09-17 redesign): the RayTrack mark is a router
-`Link` home with `aria-label="RayTrack Command Centre"`; the sidebar is six
-groups (Home, Deployments, Market, Wallets, Analytics, System) and collapses
-to an icon rail; `PageNav` (in `Breadcrumbs.tsx`) renders the Home-first
+The shell (`App.tsx`): the RayTrack mark is a router `Link` home with
+`aria-label="RayTrack Command Centre"`; the sidebar is four groups (Home,
+Monitor, Intelligence, System) and collapses to an icon rail; `PageNav` (in `Breadcrumbs.tsx`) renders the Home-first
 trail and, on a detail page, a real **Back** button. A registry entry with
-`tabOf` (Launchpads) is a tab of another page: its route redirects, and
-`isActive` lights it instead of the owning page. A detail page names itself
+`tabOf` is a tab of another page: its route redirects, and `isActive` lights
+it instead of the owning page (no page declares one today; the machinery
+stays for the next). A detail page names itself
 in the trail with `useCrumbName`.
 
 ### Frontend traps
@@ -202,6 +200,14 @@ paths with index.html and a 200, and now returns a JSON 404. A 401 from any
 call goes through `lib/api.ts :: unauthorised()`, which drops the token once
 and sends the app back to the gate. Never mount the shell on an unchecked
 token, and never let each panel surface its own 401.
+
+**Scroll reveal hides content until it is shown -- so it must never be the
+only way content becomes visible.** `data-reveal="wait"` is `opacity: 0`. In
+a hidden browser pane no observer callback is delivered, and all 18 sections
+of a wallet page stayed invisible with their text in the DOM. `motion.ts`
+keeps a safety net: anything ON SCREEN in a VISIBLE document that is still
+waiting after 900ms is revealed. When a sweep in a hidden pane reports
+`opacity: 0`, check `document.visibilityState` before calling it a bug.
 
 To verify a UI change in a real browser, use the `verify-dashboard`
 skill (seeded store, stubbed workers, QA-only token).

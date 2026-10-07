@@ -95,7 +95,48 @@ export function useReveal<T extends HTMLElement = HTMLElement>(): (el: T | null)
     if (reducedMotion() || typeof IntersectionObserver === "undefined") return;
     el.dataset.reveal = "wait";
     observer().observe(el);
+    scheduleSafety();
   }, []);
+}
+
+// THE SAFETY NET. `data-reveal="wait"` is `opacity: 0`, so an element the
+// observer never reports would stay INVISIBLE -- its text in the DOM and
+// nothing on screen. Measured in a hidden browser pane: all 18 sections of a
+// wallet page stayed at opacity 0, because no callback is delivered to a
+// hidden document. In a visible tab the observer does fire; this exists so
+// that "missed one callback" can never mean "the page is blank".
+//
+// ONE shared timer, not one per element, and it only reveals what is ON
+// SCREEN in a VISIBLE document -- so content below the fold still fades in
+// when scrolled to, and a background tab is left for the observer to handle
+// when it is shown again.
+const SAFETY_MS = 900;
+let safetyTimer: number | null = null;
+
+function revealIfOnScreen(): void {
+  safetyTimer = null;
+  if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+  const h = window.innerHeight || document.documentElement.clientHeight;
+  document.querySelectorAll<HTMLElement>('[data-reveal="wait"]').forEach((el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.bottom > 0 && r.top < h) {
+      io?.unobserve(el);
+      el.dataset.reveal = "in";
+    }
+  });
+}
+
+function scheduleSafety(): void {
+  if (safetyTimer !== null || typeof window === "undefined") return;
+  safetyTimer = window.setTimeout(revealIfOnScreen, SAFETY_MS);
+}
+
+if (typeof document !== "undefined") {
+  // A tab brought back to the front gets the same check, after the observer
+  // has had its chance.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") scheduleSafety();
+  });
 }
 
 // ------------------------------------------------------------ scroll fade --

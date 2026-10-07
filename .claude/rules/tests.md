@@ -54,9 +54,11 @@ and alert audience come from `personal`. A test that touches it uses
 `_personal_sandbox()` so it never writes the real file. `wallet_status` has no
 TRACKED status; Candidates' Tracked tab and its count come from `_tracked_rows`.
 
-**An export takes the page's whole filter set.** `/deployments/export` passes
-every list filter to `deploy_store.recent_alerts(**filters)`, which reuses
-`_recent_where`. A new filter on Deployment Intel goes to the export too.
+**An export takes the page's whole filter set, and the WHOLE matching set.**
+The Wallets export dropped `order_dir`, so the file always came back sorted
+descending whatever the page showed, and the Rankings export stopped at 200
+rows without saying so. A new filter or sort on a list page goes to its
+export too, and an export writes every matching row, not the visible page.
 
 **A name a function was never handed fails only on the path that runs.**
 `audit.command._run_inner` used `user_id`, `who` and `scan_began` without

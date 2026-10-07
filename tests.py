@@ -38504,6 +38504,34 @@ def test_a_page_path_parameter_is_a_parameter_not_the_end_of_the_path():
           qa._path_of("/toptraders/runs/${runId}/export?fmt=${fmt}"),
           "/toptraders/runs/{}/export")
 
+
+def test_a_revealed_section_can_never_stay_invisible_on_screen():
+    """Scroll reveal hides content (`data-reveal="wait"` is opacity 0) until
+    the observer reports it, so a missed callback meant a BLANK section with
+    its text in the DOM. Measured in a hidden browser pane: all 18 sections
+    of a wallet page stayed at opacity 0. The safety net reveals anything on
+    screen in a visible document that is still waiting -- and leaves content
+    below the fold to fade in when it is scrolled to.
+    """
+    import io
+    src = io.open("dashboard/web/src/lib/motion.ts", encoding="utf-8").read()
+    body = src.split("export function useReveal")[1].split("// THE SAFETY NET")[0]
+    check("every observed element schedules the safety check",
+          "scheduleSafety()" in body, True)
+    net = src.split("// THE SAFETY NET")[1]
+    check("it only acts in a visible document",
+          'document.visibilityState !== "visible"' in net, True)
+    check("and only on what is on screen",
+          "r.bottom > 0 && r.top < h" in net, True)
+    check("with ONE shared timer, not one per element",
+          "if (safetyTimer !== null" in net, True)
+    check("a tab brought back to the front is checked too",
+          '"visibilitychange"' in net, True)
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    check("and printing never hides a section",
+          "@media print" in css and "[data-reveal] { opacity: 1 !important"
+          in css, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -65,7 +65,10 @@ SORTABLE = ("total_pnl_usd", "realised_usd", "unrealised_usd", "roi_pct",
             # one categorical verdict -- never a blend).
             "closed_positions", "position_win_rate", "profit_factor",
             "expectancy_usd", "form_90d_usd", "consistency",
-            "signal_quality", "lowest_drawdown")
+            "signal_quality", "lowest_drawdown",
+            # What the token did after the wallet's own buys (stored
+            # forward returns). Unmeasured sorts last, like every column.
+            "fwd_hit_rate_24h", "fwd_median_24h_pct")
 
 # The period figures copied onto each row from `wallet_ledger.horizons`.
 _POSITION_FIELDS = (
@@ -208,6 +211,13 @@ def _rows_for(c: dict, got: dict, capital: dict, by_period: dict,
     t = book.get("totals") or {}
     form = q["form_90d"]
     link = link or {}
+    # FORWARD RETURNS ride on the signal verdict the batch already built
+    # (`assess` -> `signal_quality` -> `forward_signal`, from the
+    # `stats_for` read `contexts_for` makes per 200 wallets): zero reads
+    # here, so the build's pinned query count does not move. None is
+    # never measured -- unknown, sorted last, never a zero.
+    fwd = (q.get("signal") or {}).get("forward") or {}
+    follow = fwd.get("followability") or {}
     wallet_fields = {
         "operator_id": link.get("operator_id"),
         "operator_strength": link.get("operator_strength"),
@@ -236,6 +246,16 @@ def _rows_for(c: dict, got: dict, capital: dict, by_period: dict,
         # answered from a shorter window.
         "form_90d_usd": form.get("realised_usd"),
         "why_notable": q["why_notable"],
+        # Scalars, not a nested dict: the export writes rows as columns.
+        "fwd_episodes": fwd.get("episodes") or 0,
+        "fwd_state": fwd.get("state"),
+        "fwd_hit_rate_24h": fwd.get("hit_rate_24h"),
+        "fwd_median_24h_pct": fwd.get("median_24h_pct"),
+        "fwd_hit_rate_1h": fwd.get("hit_rate_1h"),
+        "fwd_median_mfe_pct": fwd.get("median_mfe_pct"),
+        "fwd_median_mae_pct": fwd.get("median_mae_pct"),
+        "fwd_median_peak_capture": fwd.get("median_peak_capture"),
+        "fwd_follow_5m": follow.get("5m"),
     }
     if q["excluded_from_rankings"]:
         excluded.append({"chain": c["chain"], "wallet": c["wallet"],

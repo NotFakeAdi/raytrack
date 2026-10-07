@@ -787,7 +787,62 @@ def quality(chain: str, addr: str, book: dict, prof: dict, port: dict,
     got["observed_from"] = _observed_from(prof, book)
     got["coverage_mode"] = prof.get("coverage_mode")
     got["history_complete"] = history_complete(prof)
+    got["forward_returns"] = forward_section(chain, addr, ctx)
+    # The operator group this wallet sits in (POSSIBLE / LIKELY, never
+    # verified), for the page's Linked wallets panel. Here rather than a
+    # second route because the wallet page is pinned to its reads -- a panel
+    # polling for itself is a new clock (dashboard.md). Two indexed reads;
+    # a failed one is None, which the page renders as no panel, not as
+    # "not linked".
+    try:
+        from services import operators as _ops
+        got["operator_group"] = _ops.of_wallet(chain, addr)
+    except Exception:                                        # noqa: BLE001
+        got["operator_group"] = None
     return got
+
+
+def forward_section(chain: str, addr: str, ctx: dict | None = None) -> dict:
+    """What the token did after each of this wallet's own buys, for the
+    page's followability section: the STORED aggregate, never recomputed.
+
+    The quality context already carries it (`contexts_for` reads
+    `forward_returns.stats_for`, the same row); only when that context has
+    no entry is the one primary-key read (`wallet_stats`) made. `stats` None
+    is never-measured -- UNKNOWN, which the page must not draw as "no edge".
+    The method travels with the numbers so the page states the sampling
+    limit from the constants the measurement used, not from a copy.
+    """
+    from services import forward_returns as fr
+    stats = (ctx or {}).get("forward")
+    if stats is None:
+        stats = fr.wallet_stats(chain, addr)
+    try:
+        from services.watch_passes import SNAPSHOT_EVERY as every
+    except Exception:                                        # noqa: BLE001
+        every = None
+    return {
+        "stats": stats,
+        "method": {
+            "horizons": [{"label": h, "offset_sec": off, "tolerance_sec": tol}
+                         for h, off, tol in fr.HORIZONS],
+            "follow_delays": [{"label": h, "delay_sec": d, "tolerance_sec": tol}
+                              for h, d, tol in fr.FOLLOW_DELAYS],
+            "meaningful_move_pct": fr.MEANINGFUL_MOVE_PCT,
+            "episode_sec": fr.EPISODE_SEC,
+            "peak_window_sec": fr.PEAK_WINDOW,
+            "mature_after_sec": fr.MATURE_AFTER,
+            "snapshot_every_sec": every,
+            "note": ("Read from stored price snapshots taken about every "
+                     f"{(every or 1800) // 60} minutes, so the peak, the "
+                     "drawdown and the first move are the SAMPLED ones, and "
+                     "short horizons (+5m, +15m, the +1m follow) are often "
+                     "unknown: a horizon with no snapshot inside its "
+                     "tolerance is unknown, never 0 and never interpolated. "
+                     "A buy is measured only once its +24h could have been "
+                     "sampled; buys of one token within an hour count once."),
+        },
+    }
 
 
 def financials(book: dict, port: dict, reported: dict | None,

@@ -33,6 +33,9 @@ import { previousPath, useCrumbName } from "../components/Breadcrumbs";
 import { ExportMenu, StatusControl, WatcherControl } from "../components/WalletActions";
 import { WalletTrackPanel } from "../components/WalletTrackPanel";
 import { QualityPanel, WalletCharts, WalletMetrics } from "../components/WalletQuality";
+import { ForwardReturns } from "../components/ForwardReturns";
+import { LinkedWallets } from "../components/LinkedWallets";
+import type { OperatorGroup } from "../lib/operators";
 import { PinButton } from "../components/Workspace";
 import { Meter } from "../lib/charts";
 import { Term } from "../lib/glossary";
@@ -65,6 +68,9 @@ const SECTIONS: [string, string][] = [
   ["quality", "Why it matters"],
   ["metrics", "Performance"],
   ["charts", "Charts"],
+  // .389, the same rule: added below, never between.
+  ["forward", "Followability"],
+  ["linked", "Linked wallets"],
   ["details", "Details"],
 ];
 
@@ -207,6 +213,10 @@ export default function WalletDetail() {
           scores?: Record<string, { score: number | null }>;
         } | null)?.scores ?? {};
         const scoreOf = (k: string) => stored[k]?.score ?? null;
+        // The operator group this wallet sits in, from the SAME document (the
+        // terminal's quality section) -- a panel with its own read would be
+        // a new clock on a page pinned to its reads.
+        const group: OperatorGroup | null = w.quality?.operator_group ?? null;
 
         return (
           <>
@@ -269,7 +279,7 @@ export default function WalletDetail() {
             </div>
 
             <nav className="section-jump" aria-label="Sections">
-              {SECTIONS.map(([id, label]) => (
+              {SECTIONS.filter(([id]) => id !== "linked" || group).map(([id, label]) => (
                 <button key={id} onClick={() => jump(id)}>{label}</button>
               ))}
             </nav>
@@ -353,6 +363,21 @@ export default function WalletDetail() {
             <section id="charts">
               <WalletCharts p={w.performance} positions={w.positions} />
             </section>
+
+            {/* What the token did after the wallet's OWN buys, from the
+                same request (the terminal's quality section). Sampled, and
+                says so; an unknown horizon is UNKNOWN, never 0%. */}
+            <section id="forward">
+              <ForwardReturns f={w.quality?.forward_returns} />
+            </section>
+
+            {/* Only when the wallet is in an operator group: evidence and
+                strength (POSSIBLE / LIKELY), never "verified". */}
+            {group && (
+              <section id="linked">
+                <LinkedWallets chain={w.chain} address={w.address} group={group} />
+              </section>
+            )}
 
             <section id="details">
               <Panel title="Details"

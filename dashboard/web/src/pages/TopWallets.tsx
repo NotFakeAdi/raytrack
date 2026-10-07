@@ -78,6 +78,15 @@ interface Row {
   excluded_from_rankings?: boolean;
   exclusion_reason?: string | null;
   why_notable?: string[];
+  // .389: what the token did after the wallet's own buys (stored forward
+  // returns). `fwd_episodes` is the sample of the +24h figures; 0 is
+  // never measured, and every fwd_* value is then null -- unknown.
+  fwd_episodes?: number;
+  fwd_state?: string | null;
+  fwd_hit_rate_24h?: number | null;
+  fwd_median_24h_pct?: number | null;
+  fwd_median_mfe_pct?: number | null;
+  fwd_follow_5m?: number | null;
 }
 
 interface Payload {
@@ -109,6 +118,8 @@ const SORTS: [string, string][] = [
   ["expectancy_usd", "Expectancy per position"],
   ["form_90d_usd", "Recent form (90D realised)"],
   ["signal_quality", "Signal quality"],
+  ["fwd_hit_rate_24h", "Forward hit rate (+24h)"],
+  ["fwd_median_24h_pct", "Forward median (+24h)"],
   ["lowest_drawdown", "Lowest drawdown"],
   ["profit_factor", "Profit factor"],
   ["position_win_rate", "Position win rate"],
@@ -244,6 +255,28 @@ export default function TopWallets() {
                      tone={QUALITY_TONES.signal[r.signal_quality ?? ""]}
                      why={r.signal_events != null ? [`${r.signal_events} watch events`] : undefined} />
       ) },
+    // THE SIGNAL GROUP (.389): forward returns after the wallet's own buys,
+    // sampled from stored snapshots. Unknown is said, never drawn as 0.
+    { key: "fwd_hit", label: "Fwd hit +24h", align: "right", orderKey: "fwd_hit_rate_24h",
+      hint: "Share of its buys (one per token episode) the token was up 24h later, from stored snapshots.",
+      cell: (r) => (r.fwd_hit_rate_24h == null
+        ? <DataState state="unknown" note={r.fwd_episodes ? "Too few buys with a +24h sample." : "No buy of it measured forward yet."} />
+        : <span>{r.fwd_hit_rate_24h.toFixed(0)}% <span className="muted">of {num(r.fwd_episodes ?? 0)}</span></span>) },
+    { key: "fwd_med", label: "Fwd median +24h", align: "right", orderKey: "fwd_median_24h_pct",
+      hint: "Median return 24h after its buys, over the buys with a +24h sample.",
+      cell: (r) => (r.fwd_median_24h_pct == null
+        ? <DataState state="unknown" note="No buy with a +24h sample." />
+        : <span className={r.fwd_median_24h_pct >= 0 ? "ok" : "bad"}>{pct(r.fwd_median_24h_pct)}</span>) },
+    { key: "fwd_mfe", label: "Fwd MFE", align: "right",
+      hint: "Median best sampled price within 24h of its buys.",
+      cell: (r) => (r.fwd_median_mfe_pct == null
+        ? <DataState state="unknown" note="No snapshot in the 24h after any buy." />
+        : pct(r.fwd_median_mfe_pct)) },
+    { key: "fwd_follow", label: "Follow +5m", align: "right",
+      hint: "Median share of the wallet's sampled move still ahead of somebody buying 5 minutes later. Often unknown: snapshots are ~30 min apart.",
+      cell: (r) => (r.fwd_follow_5m == null
+        ? <DataState state="unknown" note="No snapshot near +5m after a buy that went up; sampling is ~30 min." />
+        : `${Math.round(r.fwd_follow_5m * 100)}%`) },
     { key: "confidence", label: "Confidence",
       hint: "How much of the record could be read: INSUFFICIENT, PARTIAL, MEASURED, VERIFIED.",
       cell: (r) => (

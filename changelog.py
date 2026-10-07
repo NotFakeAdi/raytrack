@@ -16,6 +16,50 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.388",
+        "headline": "Find the best traders of any token, and see whether a wallet's buys were worth following",
+        "added": [
+            "<b>/toptraders &lt;CA&gt;</b> — the best historical traders "
+            "of a token, including wallets that have already sold out. It "
+            "reads the token's own on-chain history, ranks the top 30 by "
+            "realised profit on that token, and then judges each one on its "
+            "WHOLE record: ranking first on one token is not the same as "
+            "being a good wallet, and the card keeps the two apart. Solana "
+            "for now.",
+            "<b>What happened after each buy.</b> For tracked wallets, the "
+            "token's move 5 minutes to 24 hours later, the best and worst it "
+            "got, how much of the peak the wallet actually caught, and how "
+            "much was left for someone following a few minutes behind.",
+            "<b>Alerts name a proven wallet.</b> A dormant wallet with a good "
+            "record now arrives as GOOD DORMANT BUY, with its recorded "
+            "profit — called verified only when its full history has "
+            "been read.",
+            "<b>Wallets that are probably one operator count once.</b> Twenty "
+            "wallets funded from the same private source no longer read as "
+            "twenty wallets agreeing. Shared exchanges never link anyone.",
+            "<b>The dashboard Wallets pages</b> show each wallet's evidence "
+            "level, quality, characteristics and the reasons for each; split "
+            "dormant wallets into proven and unproven; add performance, "
+            "consistency, recency and confidence to every wallet page, with "
+            "charts; and export the full matching list, not just the page "
+            "you are on.",
+            "<b>A wallet clean-up</b> that sorts the whole population into "
+            "notable, proven, measured, poor, insufficient, infrastructure "
+            "and linked — previewed before anything changes, and it only "
+            "takes wallets out of rankings, never out of the database.",
+        ],
+        "notes": [
+            "Dormant wallets are never excluded or removed by the clean-up, "
+            "whatever they score.",
+        ],
+        "known": [
+            "/toptraders reads a bounded slice of a token's history and says "
+            "how much it covered; very busy tokens are partial.",
+            "Prices are sampled about every 30 minutes, so the 5, 15 and 30 "
+            "minute figures after a buy are often unknown rather than zero.",
+        ],
+    },
+    {
         "version": "2026.09.25.387",
         "headline": "Wallets are judged on evidence now, not on one lucky trade",
         "fixed": [

@@ -75,7 +75,12 @@ backticks exists.
 | `services/wallet_intel.py` | Leaderboard, dossier, candidate queue, alpha feed |
 | `services/wallet_perf.py` | Windows, profit capture, rankings, comparison, timeline |
 | `services/wallet_tracking.py`, `services/wallet_discovery.py`, `services/wallet_export.py` | Wallet tracking, contract → wallets, TXT/CSV/JSON |
-| `services/watch_passes.py` | The periodic checks over WATCHED tokens: volume regime and live coordination. Reads only |
+| `services/watch_passes.py` | The periodic passes over WATCHED tokens: market snapshots (batched), volume regime, live coordination, and the forward-return pass |
+| `services/wallet_quality.py` | THE wallet quality engine. `assess()` is pure: evidence state, trader quality, concerns, characteristics, behaviour, signal quality, data confidence, why_notable / why_not. Separate fields, no single score |
+| `services/forward_returns.py` | What happened AFTER each tracked-wallet buy (+5m..+24h, MFE/MAE, time to peak, peak capture, followability), from stored snapshots only; `buy_forward_returns`, `wallet_forward_stats` |
+| `data/wallet_verdicts.py` | Each wallet's stored quality verdict, refreshed by the evaluator; the ONE read the alert path makes for it |
+| `services/top_traders.py` | `/toptraders <CA>`: the best historical traders of one token from a bounded mint-history walk; the 30 candidates enter the discovery pipeline as `TOP_TRADERS` |
+| `services/wallet_overview.py` | Server-side counts for the Wallets overview (evidence states, characteristics) |
 | `services/query_service.py` | Read-only questions both front ends ask |
 | `services/top_wallets.py` | Top Wallets: ledger P&L per period, sorted server-side over the whole set; one row per operator group |
 | `services/operators.py` | Wallets that are probably one operator (shared private funder, recurring funding, relationships, repeated coordinated buys): POSSIBLE / LIKELY, `wallet_operators` |

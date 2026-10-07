@@ -5,16 +5,30 @@
 // wallet page reads, sorted by the SERVER over the whole filtered set -- the
 // header asks the backend to order, it never sorts the visible page. There is
 // no single "best wallet" score on purpose.
+//
+// .388: the quality engine's verdicts are columns now -- evidence, trader
+// quality, concerns, characteristics, behaviour, signal, confidence -- each
+// its own chip with its WHY on hover. The API served them since .387 and the
+// page drew none. The evidence gate (tested wallets first) and the
+// infrastructure exclusion are toggles, both on by default, both one click
+// from off.
 
 import { Column, DataTable } from "../components/DataTable";
 import ChainTabs from "../components/ChainTabs";
 import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
 import { ExportMenu, WalletRowActions } from "../components/WalletActions";
+import {
+  CharacteristicChips, ConcernChips, QUALITY_TONES, VerdictChip,
+} from "../components/WalletQuality";
 import { filterParams } from "../lib/intel";
+import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Chain, DataState, Freshly, Metric, Panel, Stat, Tabs, WalletLink, ago, num, pct, type State, usd } from "../lib/ui";
+import {
+  Badge, Body, Chain, DataState, Freshly, Metric, Panel, StaleNote, Stat, Tabs,
+  WalletLink, ago, num, pct, type State, usd,
+} from "../lib/ui";
 import { useUrlFilters, useUrlNumber } from "../lib/urlstate";
 
 const PAGE = 50;
@@ -42,6 +56,28 @@ interface Row {
   last_ts: number | null;
   early_entries: number | null;
   early_entries_state: string;
+  // Per-position figures for the period, and the quality engine's verdicts.
+  graded_positions?: number | null;
+  position_win_rate?: number | null;
+  profit_factor?: number | null;
+  expectancy_usd?: number | null;
+  max_drawdown_pct_of_capital?: number | null;
+  form_90d?: string | null;
+  form_90d_usd?: number | null;
+  evidence_state?: string | null;
+  evidence_next?: string | null;
+  evidence_missing?: string[];
+  trader_quality?: string | null;
+  concerns?: string[];
+  characteristics?: string[];
+  behaviour?: string | null;
+  signal_quality?: string | null;
+  signal_events?: number | null;
+  data_confidence?: string | null;
+  ranking_gate_passed?: boolean;
+  excluded_from_rankings?: boolean;
+  exclusion_reason?: string | null;
+  why_notable?: string[];
 }
 
 interface Payload {
@@ -49,29 +85,51 @@ interface Payload {
   total: number;
   sortable: string[];
   periods: string[];
-  universe: { note: string; qualified: number; considered: number };
+  universe: { note: string; qualified: number; considered: number;
+              excluded_infrastructure?: number; insufficient_period?: number };
   summary?: { wallets: number; measured: number; in_profit: number; in_loss: number;
               total_pnl_usd: number | null; capital_usd: number | null };
+  evidence_gate?: { applied: boolean; gate: string; passed: number; note: string };
   early_entries_note: string;
 }
 
-const PERIODS: [string, string][] = [
-  ["30d", "30D"], ["60d", "60D"], ["90d", "90D"], ["180d", "180D"],
-  ["1y", "1Y"], ["all", "All"],
+/** Labels for the periods the server serves (`top_wallets.PERIODS`). A
+ *  period the server adds and this map lacks still appears, upper-cased. */
+const PERIOD_LABEL: Record<string, string> = {
+  "7d": "7D", "30d": "30D", "60d": "60D", "90d": "90D", "180d": "180D",
+  "1y": "1Y", all: "All", last100: "Last 100",
+};
+const DEFAULT_PERIODS = ["7d", "30d", "60d", "90d", "180d", "1y", "all", "last100"];
+
+/** The sorts the page offers by name. Each is ONE measured fact or one
+ *  categorical verdict (`top_wallets.SORTABLE`) -- never a blend. */
+const SORTS: [string, string][] = [
+  ["total_pnl_usd", "PnL"],
+  ["consistency", "Consistency (trader quality)"],
+  ["expectancy_usd", "Expectancy per position"],
+  ["form_90d_usd", "Recent form (90D realised)"],
+  ["signal_quality", "Signal quality"],
+  ["lowest_drawdown", "Lowest drawdown"],
+  ["profit_factor", "Profit factor"],
+  ["position_win_rate", "Position win rate"],
+  ["roi_pct", "ROI"],
+  ["realised_usd", "Realised"],
 ];
-const FLOORS = ["3", "5", "10", "20", "50"];
+const FLOORS = ["1", "3", "5", "10", "20", "50"];
 
 const empty = {
   chain: "",
   period: "30d",
   min_sample: "3",
   include_partial: false,
+  evidence_gate: true,
+  include_excluded: false,
   order_by: "total_pnl_usd",
   order_dir: "desc",
 };
 
 /** A money cell that says WHY it is blank instead of printing a dash. */
-function Money({ v, state }: { v: number | null; state?: string | null }) {
+function Money({ v, state }: { v: number | null | undefined; state?: string | null }) {
   // THE §18 WORDS, not two more of this page's own. "none" and "not
   // measured" were being chosen here from a state the server already
   // names, and `lib/ui.tsx` lists both spellings among the ones the
@@ -91,19 +149,21 @@ export default function TopWallets() {
   const [, peek] = usePeek();
   const [f, setF] = useUrlFilters(empty);
   const [offset, setOffset] = useUrlNumber("offset", 0);
-  const query = { ...f, include_partial: f.include_partial ? 1 : "", limit: PAGE, offset };
+  const query = { ...f, limit: PAGE, offset };
   const live = useLive<Payload>(`/intel/top-wallets?${filterParams(query)}`, {
     interval: REFRESH.slow,
     isEmpty: (d) => !(d as Payload).rows?.length,
   });
-  const set = (k: string, v: unknown) => {
-    setOffset(0);
-    setF((old) => ({ ...old, [k]: v }));
-  };
-  const set2 = (by: string, dir: "asc" | "desc") => {
-    setOffset(0);
+  // ONE write per change. `useUrlFilters` drops the offset itself, so the
+  // offset reset that preceded these was a second same-tick write from the
+  // stale URL (dashboard.md).
+  const set = (k: string, v: unknown) => setF((old) => ({ ...old, [k]: v }));
+  const set2 = (by: string, dir: "asc" | "desc") =>
     setF((old) => ({ ...old, order_by: by, order_dir: dir }));
-  };
+
+  const periods = (live.data?.periods?.length ? live.data.periods : DEFAULT_PERIODS)
+    .map((p) => [p, PERIOD_LABEL[p] ?? p.toUpperCase()] as [string, string]);
+  const sortable = live.data?.sortable ?? SORTS.map(([k]) => k);
 
   const columns: Column<Row>[] = [
     { key: "wallet", label: "Wallet",
@@ -111,8 +171,39 @@ export default function TopWallets() {
         <span className="stack">
           <WalletLink chain={r.chain} address={r.wallet} from="Top Wallets" />
           <Chain chain={r.chain} />
+          {r.excluded_from_rankings && (
+            <Badge tone="warn" title={r.exclusion_reason ?? undefined}>infrastructure</Badge>
+          )}
         </span>
       ) },
+    { key: "evidence", label: "Evidence",
+      hint: "How much the record can bear (NEW → NOTABLE). Hover for what earned it and what the next level needs.",
+      cell: (r) => (
+        <VerdictChip label="Evidence" state={r.evidence_state}
+                     tone={QUALITY_TONES.evidence[r.evidence_state ?? ""]}
+                     why={r.why_notable} missing={r.evidence_missing}
+                     next={r.evidence_next}
+                     empty="The quality engine has no verdict for this row." />
+      ) },
+    { key: "quality", label: "Trader", orderKey: "consistency",
+      hint: "Trader quality from the ledger (UNPROVEN → EXCEPTIONAL). Sorts by the verdict, then by the evidence behind it.",
+      cell: (r) => (
+        <VerdictChip label="Trader quality" state={r.trader_quality}
+                     tone={QUALITY_TONES.quality[r.trader_quality ?? ""]}
+                     why={[r.form_90d ? `90-day form ${r.form_90d.toLowerCase()}` : "",
+                           r.evidence_state ? `evidence ${r.evidence_state.toLowerCase()}` : ""]
+                       .filter(Boolean)}
+                     missing={r.concerns?.length ? r.concerns.map((c) => `concern: ${c.toLowerCase()}`) : undefined} />
+      ) },
+    { key: "concerns", label: "Concerns",
+      cell: (r) => <ConcernChips codes={r.concerns} /> },
+    { key: "characteristics", label: "Category",
+      hint: "DORMANT, FRESHIE, WHALE, RICH — what the wallet is, not how good it is.",
+      cell: (r) => <CharacteristicChips labels={r.characteristics} /> },
+    { key: "behaviour", label: "Behaviour",
+      cell: (r) => (r.behaviour && r.behaviour !== "UNKNOWN"
+        ? <Badge tone="info">{r.behaviour.toLowerCase()}</Badge>
+        : <DataState state="insufficient" note="Too few completed positions to name how it trades." />) },
     { key: "total", label: "Total P&L", align: "right", orderKey: "total_pnl_usd",
       hint: "Realised in the period plus unrealised on what is still open.",
       cell: (r) => <b><Money v={r.total_pnl_usd} /></b> },
@@ -122,12 +213,43 @@ export default function TopWallets() {
       cell: (r) => <Money v={r.unrealised_usd} state={r.unrealised_state} /> },
     { key: "roi", label: "ROI", align: "right", orderKey: "roi_pct",
       hint: "Total P&L over the buy capital in the period.",
-      cell: (r) => (r.roi_pct == null ? <span className="muted">not measured</span> : pct(r.roi_pct)) },
+      cell: (r) => (r.roi_pct == null ? <DataState state="not_measured" /> : pct(r.roi_pct)) },
+    { key: "pf", label: "PF", align: "right", orderKey: "profit_factor",
+      hint: "Profit factor: gross win over gross loss on completed positions in the period.",
+      cell: (r) => (r.profit_factor == null
+        ? <DataState state="insufficient" note="No losing position, or no completed one, in the period." />
+        : r.profit_factor.toFixed(2)) },
+    { key: "exp", label: "Expectancy", align: "right", orderKey: "expectancy_usd",
+      hint: "Average result per completed position in the period.",
+      cell: (r) => <Money v={r.expectancy_usd} state="insufficient" /> },
+    { key: "dd", label: "Drawdown", align: "right", orderKey: "lowest_drawdown",
+      hint: "Worst realised drawdown as a share of the capital its positions put in. Sorting puts the smallest first.",
+      cell: (r) => (r.max_drawdown_pct_of_capital == null
+        ? <DataState state="insufficient" />
+        : <span className={r.max_drawdown_pct_of_capital >= 50 ? "bad" : ""}>{r.max_drawdown_pct_of_capital.toFixed(0)}%</span>) },
+    { key: "form", label: "90D form", align: "right", orderKey: "form_90d_usd",
+      hint: "Realised over the last 90 days -- only a MEASURED 90 days; a refused one is unknown, never a shorter window.",
+      cell: (r) => (r.form_90d_usd == null
+        ? <Badge tone="muted" title={r.form_90d ?? undefined}>{(r.form_90d ?? "unknown").toLowerCase()}</Badge>
+        : <Money v={r.form_90d_usd} />) },
     { key: "win", label: "Win rate", align: "right", orderKey: "win_rate",
       hint: "Share of sells that realised a gain, over the sells whose cost was known.",
       cell: (r) => (r.win_rate == null
         ? <span className="muted">{r.sells ? "cost unknown" : "no sells"}</span>
         : <span>{r.win_rate.toFixed(0)}% <span className="muted">of {r.graded_sells}</span></span>) },
+    { key: "signal", label: "Signal", orderKey: "signal_quality",
+      hint: "How the bot's alerts on this wallet turned out, one per watch event.",
+      cell: (r) => (
+        <VerdictChip label="Signal quality" state={r.signal_quality}
+                     tone={QUALITY_TONES.signal[r.signal_quality ?? ""]}
+                     why={r.signal_events != null ? [`${r.signal_events} watch events`] : undefined} />
+      ) },
+    { key: "confidence", label: "Confidence",
+      hint: "How much of the record could be read: INSUFFICIENT, PARTIAL, MEASURED, VERIFIED.",
+      cell: (r) => (
+        <VerdictChip label="Data confidence" state={r.data_confidence}
+                     tone={QUALITY_TONES.confidence[r.data_confidence ?? ""]} />
+      ) },
     { key: "trades", label: "Trades", align: "right", orderKey: "trades",
       cell: (r) => <span>{num(r.trades)} <span className="muted">{r.buys}b/{r.sells}s</span></span> },
     { key: "capital", label: "Capital", align: "right", orderKey: "capital_usd",
@@ -146,26 +268,54 @@ export default function TopWallets() {
     { key: "actions", label: "", cell: (r) => <WalletRowActions chain={r.chain} address={r.wallet} /> },
   ];
 
+  // Twenty-odd columns: every one is shown, and the chooser lets a reader
+  // trim them for this browser. Identity and the row's controls stay.
+  const choice = useColumnChoice<Column<Row>>(
+    "top-wallets", columns, () => true,
+    (c) => c.key === "wallet" || c.key === "actions",
+  );
+  const gate = live.data?.evidence_gate;
+  const uni = live.data?.universe;
+
   return (
     <>
       <div className="page-head">
         <h1>Top Wallets</h1>
         <span className="sub">
-          What wallets made or lost, per period, from the RayTrack ledger. Sorted over
-          every matching wallet — not just this page. No combined score.
+          What wallets made or lost, per period, from the RayTrack ledger, with the quality
+          engine's verdicts beside each. Sorted over every matching wallet — not just this page.
+          No combined score.
         </span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
+      <StaleNote reads={[{ what: "the top wallets", ...live }]} />
 
       <div className="filters wrap">
-        <Tabs value={String(f.period)} onChange={(v) => set("period", v)} options={PERIODS} />
+        <Tabs value={String(f.period)} onChange={(v) => set("period", v)} options={periods} />
         <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
         <div className="filter-row">
+          <label>Sort</label>
+          <select value={String(f.order_by)} aria-label="Sort by"
+                  onChange={(e) => set2(e.target.value, "desc")}>
+            {SORTS.filter(([k]) => sortable.includes(k)).map(([k, l]) => (
+              <option key={k} value={k}>{l}</option>
+            ))}
+          </select>
           <label title="Trades a wallet needs in the period to be listed">Min trades</label>
           <select value={String(f.min_sample)} onChange={(e) => set("min_sample", e.target.value)}>
             {FLOORS.map((v) => <option key={v} value={v}>≥ {v}</option>)}
           </select>
+          <label className="check" title={gate?.note ?? "Wallets past the evidence gate are listed first, so a tiny sample cannot outrank a tested one."}>
+            <input type="checkbox" checked={!!f.evidence_gate}
+                   onChange={(e) => set("evidence_gate", e.target.checked)} />
+            Evidence gate{gate?.gate ? ` (${gate.gate.toLowerCase()}+ first)` : ""}
+          </label>
+          <label className="check" title="Exchanges, routers and machinery are left out of the ranking by default -- never deleted. Tick to list them, each marked with its reason.">
+            <input type="checkbox" checked={!!f.include_excluded}
+                   onChange={(e) => set("include_excluded", e.target.checked)} />
+            Show infrastructure{uni?.excluded_infrastructure ? ` (${num(uni.excluded_infrastructure)})` : ""}
+          </label>
           <label className="check" title="Wallets seen for less than the period, shown with their real span">
             <input type="checkbox" checked={!!f.include_partial}
                    onChange={(e) => set("include_partial", e.target.checked)} />
@@ -178,6 +328,8 @@ export default function TopWallets() {
         <div className="stats" style={{ marginBottom: 12 }}>
           <Stat label="Wallets listed" value={num(live.data.summary.wallets)}
                 hint={`${num(live.data.summary.measured)} with a measured P&L in this period`} />
+          <Stat label="Past the gate" value={num(gate?.passed)} tone="ok"
+                hint={gate?.applied ? `evidence ${gate.gate.toLowerCase()} or better, listed first` : "gate off: raw sort"} />
           <Stat label="In profit" value={num(live.data.summary.in_profit)} tone="ok" />
           <Stat label="In loss" value={num(live.data.summary.in_loss)} tone="bad" />
           <Stat label="Combined P&L"
@@ -195,13 +347,13 @@ export default function TopWallets() {
 
       <Panel
         title={`${num(live.data?.total)} wallets`}
-        note={live.data?.universe?.note}
+        note={uni?.note}
         actions={<>
-          {/* The EXPORT takes the page's filters, not its rows: the
-              file is what matched, not what happened to be on screen.
-              Same reader both ends, so the two cannot disagree. */}
           {/* THE PAGE'S OWN FILTERS, minus paging: the file is what
-              MATCHED, not the rows that happened to be on screen. */}
+              MATCHED, not the rows that happened to be on screen. Same
+              reader both ends, so the two cannot disagree -- and the
+              gate and the infrastructure toggle travel too. */}
+          <ColumnChooser choice={choice} />
           <ExportMenu label="Export" run={(fmt) => {
             const p = filterParams({ ...f });
             p.set("fmt", fmt);
@@ -213,12 +365,12 @@ export default function TopWallets() {
                  total={live.data?.total ?? null} onOffset={setOffset} />
         </>}
       >
-        <Body live={live}
+        <Body live={live} rows={8}
               empty="No wallet has enough recorded trades in this period yet. The ledger fills as alerts land and backfills run.">
           {(d) => (
             <DataTable
               rows={d.rows}
-              columns={columns}
+              columns={choice.visible}
               dense
               rowKey={(r) => `${r.chain}:${r.wallet}`}
               onRow={(r) => peek("wallet", r.chain, r.wallet)}
@@ -228,7 +380,9 @@ export default function TopWallets() {
                 keys: d.sortable ?? [],
                 set: (by, dir) => set2(by, dir),
               }}
-              note="An unmeasured value sorts last in either direction — it is not the smallest value."
+              note={gate?.applied
+                ? `${gate.note} An unmeasured value sorts last in either direction — it is not the smallest value.`
+                : "Raw sort, evidence gate off. An unmeasured value sorts last in either direction — it is not the smallest value."}
             />
           )}
         </Body>

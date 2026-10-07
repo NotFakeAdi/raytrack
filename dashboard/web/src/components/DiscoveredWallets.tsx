@@ -8,7 +8,8 @@
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
 import { usePeek } from "./QuickView";
-import { WalletRowActions } from "./WalletActions";
+import { ExportMenu, WalletRowActions } from "./WalletActions";
+import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
 import { Badge, Body, Chain, Panel, TokenLink, WalletLink, ago, num, usd } from "../lib/ui";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
@@ -91,7 +92,18 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
     <Panel
       title={`${num(live.data?.total)} top wallets from Discovery`}
       note="Every wallet a Discovery scan kept as a top wallet — freshie, dormant, whale, or $100K+ in wallet, holding or stables — once each, from its latest scan. Opening one reads its history if it has not been read."
-      actions={<Pager offset={offset} limit={PAGE} total={live.data?.total ?? null} onOffset={setOffset} />}
+      actions={<>
+        {/* THE DEFAULT VIEW'S OWN EXPORT. The page opens here, and its
+            only menu exported the OTHER view -- a file about different
+            wallets from the screen it was pressed on. Same chain and
+            order as this list, every row rather than this page. */}
+        <ExportMenu label="Export" run={(fmt) => {
+          const p = new URLSearchParams({ fmt, order });
+          if (chain) p.set("chain", chain);
+          return download(`/discovery/wallets/export?${p}`);
+        }} />
+        <Pager offset={offset} limit={PAGE} total={live.data?.total ?? null} onOffset={setOffset} />
+      </>}
     >
       <Body live={live}
             empty="No top wallets yet. Run a Discovery scan on a contract; the wallets it keeps land here.">

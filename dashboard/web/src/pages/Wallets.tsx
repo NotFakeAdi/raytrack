@@ -34,7 +34,7 @@ import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { REFRESH, type Live, useLive } from "../lib/refresh";
 import { Link } from "react-router-dom";
 import {
-  Badge, Body, Chain, Freshly, Panel, Stat, Table, Tabs, WalletLink, Worth,
+  Badge, Body, Chain, Freshly, Panel, StaleNote, Stat, Table, Tabs, WalletLink, Worth,
   ago, num, pct, usd,
 } from "../lib/ui";
 import ChainTabs from "../components/ChainTabs";
@@ -140,6 +140,75 @@ function RankStrip({
   );
 }
 
+interface Overview {
+  ok?: boolean;
+  observed: number;
+  evidence: { by_state: Record<string, number>; measured: number; proven: number;
+              notable: number; examined: number; qualified: number;
+              complete: boolean; note: string };
+  characteristics: { dormant: number; freshie: number; whale: number; rich: number;
+                     examined: number; of: number; complete: boolean; note: string };
+  built_at: number;
+}
+
+/**
+ * The counts above both views: wallets per evidence state and per
+ * characteristic, counted by the SERVER from the quality engine
+ * (`/intel/top-wallets/overview`) -- never by fetching every row here. A
+ * count over a partial universe is printed as a floor ("≥"), with the
+ * universe in its hint.
+ */
+function WalletsOverview({ chain }: { chain: string }) {
+  const q = chain ? `?chain=${encodeURIComponent(chain)}` : "";
+  const ov = useLive<Overview>(`/intel/top-wallets/overview${q}`,
+                               { interval: REFRESH.slow });
+  const floor = (complete: boolean | undefined, n: number | undefined) =>
+    n == null ? "—" : `${complete ? "" : "≥ "}${num(n)}`;
+  return (
+    <>
+      <StaleNote reads={[{ what: "the wallet overview", ...ov }]} />
+      <Body live={ov} rows={2}>
+        {(d) => {
+          const e = d.evidence;
+          const c = d.characteristics;
+          return (
+            <>
+              <div className="stats overview-tiles">
+                <Stat label="Observed" value={num(d.observed)}
+                      hint="every wallet recorded, kept forever"
+                      to="/admin/wallets?view=all" />
+                <Stat label="Measured" value={floor(e.complete, e.measured)} tone="ok"
+                      hint="evidence MEASURED or better"
+                      to="/admin/top-wallets?period=all&order_by=consistency" />
+                <Stat label="Proven" value={floor(e.complete, e.proven)} tone="ok"
+                      hint="evidence PROVEN or better"
+                      to="/admin/top-wallets?period=all&order_by=consistency" />
+                <Stat label="Notable" value={floor(e.complete, e.notable)} tone="ok"
+                      hint="evidence NOTABLE"
+                      to="/admin/top-wallets?period=all&order_by=consistency" />
+                <Stat label="Dormant" value={floor(c.complete, c.dormant)}
+                      hint="quiet against their own rhythm"
+                      to="/admin/dormant?view=proven" />
+                <Stat label="Freshies" value={floor(c.complete, c.freshie)}
+                      hint="bought early in their own life" />
+                <Stat label="Whales" value={floor(c.complete, c.whale)}
+                      hint="$100K+, largest known figure"
+                      to={`/admin/wallets?view=all&min_worth=${WHALE_USD}`} />
+                <Stat label="Rich" value={floor(c.complete, c.rich)}
+                      hint="$20K–$100K, largest known figure" />
+              </div>
+              {/* What each half examined, said once rather than on every tile. */}
+              <p className="muted small overview-note">
+                Evidence: {e.note} Characteristics: {c.note}
+              </p>
+            </>
+          );
+        }}
+      </Body>
+    </>
+  );
+}
+
 const emptyFilters = {
   chain: "",
   status: "",
@@ -226,10 +295,8 @@ export default function Wallets() {
   // data made before reading any.
   const botDead = live.data ? live.data.bot_scored === false : false;
 
-  const set = (k: string, v: unknown) => {
-    setOffset(0);
-    setF((old) => ({ ...old, [k]: v }));
-  };
+  // One write: `useUrlFilters` drops the offset itself (dashboard.md).
+  const set = (k: string, v: unknown) => setF((old) => ({ ...old, [k]: v }));
 
   const key = (w: WalletRow) => `${w.chain}:${w.address}`;
   const togglePick = (k: string, on: boolean) =>
@@ -468,6 +535,9 @@ export default function Wallets() {
         <span className="spacer" />
         {view === "all" && <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />}
       </div>
+      {view === "all" && <StaleNote reads={[{ what: "the wallet database", ...live }]} />}
+
+      <WalletsOverview chain={String(f.chain || "")} />
 
       <div className="filters wrap">
         <Tabs value={view} onChange={(v) => setView(v)}
@@ -651,7 +721,7 @@ export default function Wallets() {
             min_tokens: "tokens ≥", min_signal: "best signal ≥", min_discovery: "discovery ≥",
             max_bot: "bot ≤", quality: "data", source: "found via", search: "search",
             min_worth: "whale ≥ $100k" }} />
-          <button className="ghost tiny" onClick={() => { setF({ ...emptyFilters }); setOffset(0); }}>
+          <button className="ghost tiny" onClick={() => setF({ ...emptyFilters })}>
             Reset every filter
           </button>
           <span className="spacer" />
@@ -766,10 +836,8 @@ export default function Wallets() {
                 keys: d.sortable ?? [],
                 // Through the same setter the dropdown uses, so the header and
                 // the filter bar cannot end up describing different orderings.
-                set: (by, dir) => {
-                  setOffset(0);
-                  setF((old) => ({ ...old, order_by: by, order_dir: dir }));
-                },
+                set: (by, dir) =>
+                  setF((old) => ({ ...old, order_by: by, order_dir: dir })),
               }}
               note="A dash is 'not enough evidence to judge' and sorts as absent, never as zero."
             />

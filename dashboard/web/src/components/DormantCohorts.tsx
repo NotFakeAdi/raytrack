@@ -8,7 +8,8 @@
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
 import { usePeek } from "./QuickView";
-import { WalletActions } from "./WalletActions";
+import { ExportMenu, WalletActions } from "./WalletActions";
+import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
 import { Badge, Body, Chain, Panel, Tabs, WalletLink, ago, num, pct, usd } from "../lib/ui";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
@@ -102,6 +103,12 @@ export default function DormantCohorts({ cohort, chain }: { cohort: string; chai
         <span className="row">
           <Tabs value={horizon} onChange={setHorizon}
                 options={[["1h", "1h"], ["6h", "6h"], ["24h", "24h"]]} />
+          {/* The whole cohort at this horizon, not the visible page. */}
+          <ExportMenu label="Export" run={(fmt) => {
+            const p = new URLSearchParams({ fmt, cohort, horizon });
+            if (chain) p.set("chain", chain);
+            return download(`/intel/dormant/cohorts/export?${p}`);
+          }} />
           <Pager offset={offset} limit={PAGE} total={live.data?.total ?? null} onOffset={setOffset} />
         </span>
       }

@@ -123,7 +123,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
  * downloads folder is the one `wallet_export.render` chose. Guessing it here
  * would be a second naming scheme that drifts from the first.
  */
-export async function download(path: string, body?: unknown): Promise<void> {
+/** What a download says about itself. `truncated` comes from the server's
+ *  `X-RayTrack-Truncated` header -- a file that stopped at a ceiling must
+ *  say so where the person who pressed the button can see it, not only in
+ *  a header row they may never open. */
+export interface DownloadResult {
+  filename: string;
+  rows: number | null;
+  truncated: boolean;
+}
+
+export async function download(path: string, body?: unknown): Promise<DownloadResult> {
   const token = getToken();
   // A BODY MAKES IT A POST. The comparison export takes a list of wallet
   // addresses, and `/intel/compare` is already a POST for the reason that
@@ -161,6 +171,12 @@ export async function download(path: string, body?: unknown): Promise<void> {
   // Revoked on the next tick rather than immediately: Safari cancels a
   // download whose blob URL is freed before it has started reading it.
   window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+  const rows = res.headers.get("x-raytrack-rows");
+  return {
+    filename: a.download,
+    rows: rows === null || rows === "" ? null : Number(rows),
+    truncated: res.headers.get("x-raytrack-truncated") === "1",
+  };
 }
 
 export const api = {

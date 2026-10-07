@@ -482,7 +482,11 @@ export default function Rankings() {
         <ExportMenu
           label="Download ranking"
           run={(fmt) => {
-            const p = new URLSearchParams({ fmt, window: win, limit: "200" });
+            // NO `limit`: the whole ranking, up to the server's ceiling. It
+            // sent 200 and the file stopped there with nothing saying so;
+            // the server now reads one row past its ceiling and the menu
+            // says "truncated" only when more wallets really qualify.
+            const p = new URLSearchParams({ fmt, window: win });
             if (chain) p.set("chain", chain);
             if (bots) p.set("include_bots", "1");
             // THE FLOOR TOO. It was in the URL and in FILTER_KEYS and was

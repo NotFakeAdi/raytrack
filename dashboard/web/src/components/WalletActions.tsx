@@ -17,16 +17,23 @@ export function ExportMenu({
   run,
 }: {
   label?: string;
-  run: (fmt: string) => Promise<void>;
+  run: (fmt: string) => Promise<unknown>;
 }) {
-  const [state, setState] = useState<"idle" | "busy" | "fail">("idle");
+  const [state, setState] = useState<"idle" | "busy" | "fail" | "cut">("idle");
   const [msg, setMsg] = useState("");
 
   const go = async (fmt: string) => {
     setState("busy");
     try {
-      await run(fmt);
-      setState("idle");
+      const got = (await run(fmt)) as { truncated?: boolean; rows?: number | null } | undefined;
+      // A FILE THAT STOPPED AT A CEILING SAYS SO HERE. The Rankings export
+      // stopped at 200 rows and nothing anywhere said there were more.
+      if (got?.truncated) {
+        setState("cut");
+        setMsg(`truncated at ${got.rows ?? "the ceiling"} rows — narrow the filters`);
+      } else {
+        setState("idle");
+      }
     } catch (e) {
       setState("fail");
       setMsg(e instanceof ApiError ? e.message : String(e));
@@ -52,6 +59,7 @@ export function ExportMenu({
         </button>
       ))}
       {state === "fail" && <span className="action failed">{msg.slice(0, 40)}</span>}
+      {state === "cut" && <span className="action failed" title={msg}>{msg}</span>}
     </span>
   );
 }

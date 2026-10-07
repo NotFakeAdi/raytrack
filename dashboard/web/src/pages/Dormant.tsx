@@ -17,6 +17,7 @@ import { Segmented } from "../components/Segmented";
 import Pager from "../components/Pager";
 import ClearFilters from "../components/ClearFilters";
 import DormantCohorts from "../components/DormantCohorts";
+import DormantSplit from "../components/DormantSplit";
 import { usePeek } from "../components/QuickView";
 import { SavedViews } from "../components/Workspace";
 import { ExportMenu, WalletActions } from "../components/WalletActions";
@@ -25,7 +26,7 @@ import { filterParams } from "../lib/intel";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, Panel, Stat, Tabs, TokenLink, WalletLink,
+  Badge, Body, Chain, Freshly, Panel, StaleNote, Stat, Tabs, TokenLink, WalletLink,
   ago, num, pct, stamp, usd,
 } from "../lib/ui";
 import { useUrlFilters, useUrlNumber, useUrlState } from "../lib/urlstate";
@@ -172,9 +173,15 @@ export default function Dormant() {
   // set entirely -- so it names the pager it invalidates. The
   // `setOffset(0)` on the tab handler was a second same-tick write from
   // the stale URL and never survived.
+  // Section 21 adds the SPLIT: `proven` (good / proven dormants) and
+  // `unproven` (bad / unproven), a classification of every dormant wallet
+  // with the evidence that decided it. Classification only -- nothing on
+  // either tab can delete or retire a wallet.
   const [view, setView] = useUrlState<string>(
-    "view", "sightings", ["sightings", "best", "good", "bad", "all"],
+    "view", "sightings",
+    ["sightings", "proven", "unproven", "best", "good", "bad", "all"],
     ["offset"]);
+  const split = view === "proven" || view === "unproven";
   const query = { ...f, limit: PAGE, offset };
   const live = useLive<Payload>(`/intel/dormant?${filterParams(query)}`, {
     skip: view !== "sightings",
@@ -183,18 +190,15 @@ export default function Dormant() {
   });
   const s = live.data?.summary;
 
-  const set = (k: string, v: unknown) => {
-    setOffset(0);
-    setF((old) => ({ ...old, [k]: v }));
-  };
+  // ONE write each: `useUrlFilters` clears the offset itself, so a
+  // `setOffset(0)` beside it was a second same-tick write from the stale URL.
+  const set = (k: string, v: unknown) => setF((old) => ({ ...old, [k]: v }));
   // Order and direction move together in ONE update. Two calls to `set` in
   // the same tick would both compute from the params of the last render, and
   // the second would land without the first -- the same-tick trap in
   // CLAUDE.md, which is why `useUrlFilters` clears the offset itself.
-  const set2 = (by: string, dir: "asc" | "desc") => {
-    setOffset(0);
+  const set2 = (by: string, dir: "asc" | "desc") =>
     setF((old) => ({ ...old, order_by: by, order_dir: dir }));
-  };
 
   const columns: Column<Row>[] = [
     {
@@ -375,19 +379,26 @@ export default function Dormant() {
           sure it was, what they spent, and what happened next.
         </span>
         <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
+        {view === "sightings" && <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />}
       </div>
+      {view === "sightings" && <StaleNote reads={[{ what: "the dormant sightings", ...live }]} />}
 
       <div className="filters wrap">
         <Tabs value={view} onChange={setView}
-              options={[["sightings", "Sightings"], ["best", "Best"], ["good", "Good"],
+              options={[["sightings", "Sightings"], ["proven", "Good / proven"],
+                        ["unproven", "Bad / unproven"], ["best", "Best"], ["good", "Good"],
                         ["bad", "Bad"], ["all", "All wallets"]]} />
         {view !== "sightings" && (
           <span className="note">System intelligence watch — not anybody's tracked wallets.</span>
         )}
+        {view !== "sightings" && (
+          <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
+        )}
       </div>
 
-      {view !== "sightings" ? (
+      {split ? (
+        <DormantSplit side={view as "proven" | "unproven"} chain={String(f.chain || "")} />
+      ) : view !== "sightings" ? (
         <DormantCohorts cohort={view} chain={String(f.chain || "")} />
       ) : (
       <>
@@ -488,7 +499,7 @@ export default function Dormant() {
         <input type="number" min={0} style={{ width: 90 }} value={f.min_buy_usd}
                onChange={(e) => set("min_buy_usd", e.target.value)} />
         <button className="ghost tiny"
-                onClick={() => { setF({ ...empty }); setOffset(0); }}>
+                onClick={() => setF({ ...empty })}>
           Clear all
         </button>
         <span className="spacer" />

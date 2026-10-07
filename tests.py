@@ -37608,6 +37608,294 @@ def test_pgcheck_seeds_through_the_real_writers_and_sweeps_every_router():
         check(f"and drives {path}", path in src, True)
 
 
+# ---------------------------------------------------------------- .388 --
+# The Wallets dashboard rebuilt around the quality engine: the dormant split,
+# the server-counted overview, the engine's verdicts on the pages, and the
+# exports the audit found incomplete.
+
+def _w388_alert(wallet, token, labels, *, worth=None, dormancy=None,
+                buy=1500.0, price=0.002):
+    """One judged buy through `data.record.watch_alert` -- the writer the bot
+    uses -- so the alert, its observation, its alert_intel row and its own
+    buy-as-trade are the shapes production writes."""
+    from data import record
+    hit = {"chain": "solana", "mint": token, "owner": wallet, "symbol": token[:4],
+           "labels": labels, "buyUsd": buy, "sig": f"sig-{wallet[:6]}-{token[:6]}",
+           "priceUsd": price, "mcap": 400_000.0, "qty": buy / price,
+           "token": {"mcap": 400_000.0, "price": price, "liquidity": 50_000.0},
+           "usdKnown": worth is not None, "usdTotal": worth,
+           "buyTs": int(time.time()) - 3600, "ts": int(time.time()) - 3600}
+    intel = None
+    if dormancy is not None:
+        intel = {"signal": {"score": 70},
+                 "dormancy": {"confidence": dormancy, "classification": "deep_sleeper",
+                              "verdict": "verified", "gap_sec": 40 * 86400,
+                              "ratio": 8.0, "trades_in_gap": 0,
+                              "stats": {"median_gap_sec": 5 * 86400,
+                                        "max_gap_sec": 12 * 86400,
+                                        "active_days_90d": 3}}}
+    return record.watch_alert(hit, chat_id=-100, intel=intel)
+
+
+def _w388_reset():
+    from services import dormant, top_wallets, wallet_overview
+    dormant.clear_split_cache()
+    top_wallets.clear_cache()
+    wallet_overview.clear_cache()
+
+
+@_restores_admin_env
+def test_the_dormant_split_classifies_every_dormant_wallet_and_says_why():
+    """Section 21: GOOD / PROVEN dormants against BAD / UNPROVEN dormants.
+    Every dormant wallet lands on exactly one side -- the two tabs add up to
+    all of them, nothing is deleted -- and each row names the evidence that
+    decided it (its graded re-entries and its ledger verdict) and, when
+    unproven, what would decide it."""
+    import re
+    from data import repo
+    from services import dormant
+    client, h = _admin_client("w388-split.db")
+    _w388_reset()
+    now = int(time.time())
+    good, bad, new = "Good" + "1" * 40, "Badd" + "1" * 40, "Newd" + "1" * 40
+    for k in range(3):
+        aid = _w388_alert(good, f"GTok{k}" + "1" * 39, ["dormant_10d"], dormancy=88.0)
+        repo.record_performance(aid, "24h", price_usd=0.002 * 1.8, trigger_price=0.002)
+        aid = _w388_alert(bad, f"BTok{k}" + "1" * 39, ["dormant_7d"], dormancy=80.0)
+        repo.record_performance(aid, "24h", price_usd=0.002 * 0.5, trigger_price=0.002)
+    _w388_alert(new, "NTok" + "1" * 40, ["dormant_7d"], dormancy=70.0)
+    # A losing ledger for the bad one, through the trade writer the webhook uses.
+    for i in range(6):
+        _q_trade(bad, f"L{i}", "buy", 900.0, now - (60 - i * 5) * 86400, 100 + i)
+        _q_trade(bad, f"L{i}", "sell", 400.0, now - (59 - i * 5) * 86400, 100 + i)
+
+    proven = dormant.split(side="proven")
+    unproven = dormant.split(side="unproven")
+    sides = {r["wallet"]: (r["side"], r["verdict"])
+             for r in proven["rows"] + unproven["rows"]}
+    check("a wallet whose wake-ups gained is proven", sides.get(good), ("proven", "PROVEN"))
+    check("one whose wake-ups lost, on a POOR ledger, is bad",
+          sides.get(bad), ("unproven", "BAD"))
+    check("one with nothing graded is unproven, not bad", sides.get(new),
+          ("unproven", "UNPROVEN"))
+    check("the two sides add up to every dormant wallet examined",
+          proven["total"] + unproven["total"], proven["examined"])
+    c = proven["counts"]
+    check("the counts name sides and verdicts apart (no double count)",
+          (c["proven"], c["unproven"], c["bad"], c["no_evidence"]), (1, 2, 1, 1))
+    row = {r["wallet"]: r for r in unproven["rows"]}
+    check("the evidence that decided it travels with the row",
+          any("re-entries" in x for x in row[bad]["decided_by"])
+          and any("POOR" in x for x in row[bad]["decided_by"]), True)
+    check("and an unproven wallet says what would decide it",
+          any("graded re-entries needed" in x for x in row[new]["missing"]), True)
+    check("the rule says the split is a classification, never a delete",
+          "ever deleted" in proven["note"], True)
+
+    # THE CALL, through the route the page reads.
+    got = client.get("/admin/api/intel/dormant/split?side=unproven", headers=h).json()
+    check("the route serves the same side", got["total"], 2)
+    check("an unknown side is refused, not defaulted",
+          client.get("/admin/api/intel/dormant/split?side=deleted", headers=h).status_code, 400)
+    from services import wallet_export as WX
+    body, media, name = WX.render("dormant_split", "csv",
+                                  WX.gather_dormant_split(side="unproven"))
+    check("the split exports, both evidence columns named",
+          "decided by" in body.splitlines()[0] and "missing to decide" in body.splitlines()[0],
+          True)
+    import io
+    api_src = io.open("dashboard/api.py", encoding="utf-8").read()
+    check("no route can delete or retire a dormant wallet",
+          bool(re.search(r'@router\.delete\("/intel/dormant', api_src)), False)
+    page = io.open("dashboard/web/src/pages/Dormant.tsx", encoding="utf-8").read()
+    check("the Dormant page offers both sides as views",
+          '"proven", "unproven"' in page and "<DormantSplit" in page, True)
+    comp = io.open("dashboard/web/src/components/DormantSplit.tsx", encoding="utf-8").read()
+    check("and reads the split route", "/intel/dormant/split?" in comp, True)
+    _w388_reset()
+
+
+@_restores_admin_env
+def test_the_wallets_overview_is_counted_by_the_server_from_the_engine():
+    """Section 34: counts by evidence state and characteristic come from the
+    API -- never from a page that fetched every row to count them -- and a
+    count over a partial universe says so."""
+    from services import wallet_overview
+    client, h = _admin_client("w388-overview.db")
+    _w388_reset()
+    now = int(time.time())
+    W = "Ovrv" + "1" * 40
+    _w388_alert(W, "OTok" + "1" * 40, ["whale"], worth=250_000.0)
+    _q_consistent(W, now, n=45)
+    _w388_alert("Fres" + "1" * 40, "FTok" + "1" * 40, ["fresh"], worth=3_000.0)
+    got = wallet_overview.overview()
+    check("observed is every wallet recorded", got["observed"], 2)
+    check("the measured trader counts at MEASURED or better",
+          got["evidence"]["measured"] >= 1, True)
+    check("and the rungs nest: notable <= proven <= measured",
+          got["evidence"]["notable"] <= got["evidence"]["proven"] <= got["evidence"]["measured"],
+          True)
+    check("the whale is counted by the engine's one decider",
+          got["characteristics"]["whale"], 1)
+    check("and the freshie too", got["characteristics"]["freshie"], 1)
+    check("each half says what it examined",
+          bool(got["evidence"]["note"]) and got["characteristics"]["examined"] == 2, True)
+    r = client.get("/admin/api/intel/top-wallets/overview", headers=h).json()
+    check("the route serves it", r.get("observed"), 2)
+    import io
+    page = io.open("dashboard/web/src/pages/Wallets.tsx", encoding="utf-8").read()
+    check("the Wallets page reads the counts from the route",
+          "/intel/top-wallets/overview" in page, True)
+    check("and marks a partial universe as a floor", '"≥ "' in page, True)
+    _w388_reset()
+
+
+def test_every_wallet_export_is_the_whole_filtered_set():
+    """Section 36's audit, one finding each: the Wallets export dropped
+    order_dir; the default 'discovered' view had no export; the Rankings
+    export stopped at 200 with no sign; the token export ignored the view;
+    and the dormant XLSX used the Wallets page's columns (no wallet named)."""
+    import re
+    import inspect
+    import io
+    from dashboard import api as dapi
+    from services import wallet_export as WX, wallet_perf
+    _fresh_store()
+    _w388_reset()
+    for i, worth in enumerate((10_000.0, 50_000.0, 900_000.0)):
+        _w388_alert(f"Ex{i}" + "1" * 41, f"ETok{i}" + "1" * 39, ["whale"], worth=worth)
+
+    # 1. ORDER_DIR travels.
+    desc = [r["address"] for r in WX.gather_wallets(order_by="worth", order_dir="desc")["rows"]]
+    asc = [r["address"] for r in WX.gather_wallets(order_by="worth", order_dir="asc")["rows"]]
+    check("the export sorts the way the screen does", asc, list(reversed(desc)))
+    check("and the route takes the direction",
+          "order_dir" in inspect.signature(dapi.intel_export).parameters
+          and "order_dir" in inspect.signature(dapi.intel_dormant_export).parameters, True)
+
+    # 2. THE DEFAULT VIEW EXPORTS.
+    paths = {getattr(r, "path", "") for r in dapi.router.routes}
+    check("the discovered view has an export route",
+          any(x.endswith("/discovery/wallets/export") for x in paths), True)
+    dw = io.open("dashboard/web/src/components/DiscoveredWallets.tsx", encoding="utf-8").read()
+    check("and the default view calls it", "/discovery/wallets/export?" in dw, True)
+    check("with the quality columns",
+          "trader quality" in WX.discovered_csv({"rows": []}).splitlines()[0], True)
+
+    # 3. THE WHOLE RANKING, AND A FILE THAT SAYS WHEN IT STOPPED.
+    asked = []
+    real = wallet_perf.ranking
+
+    def fake(kind, **kw):
+        asked.append(kw.get("limit"))
+        rows = [{"chain": "solana", "wallet": f"R{i}", "metric": 1.0, "sample": 3}
+                for i in range(min(kw.get("limit") or 0, 7))]
+        return {"rows": rows, "meta": {"kind": kind, "floor_note": "f"}}
+    wallet_perf.ranking = fake
+    try:
+        cut = WX.gather_ranking("discovery", limit=5)
+        whole = WX.gather_ranking("discovery", limit=50)
+    finally:
+        wallet_perf.ranking = real
+    check("one row past the ceiling is asked for", asked, [6, 51])
+    check("a ranking past the ceiling is marked truncated",
+          (cut["meta"]["truncated"], len(cut["rows"])), (True, 5))
+    check("and one under it is complete", whole["meta"]["truncated"], False)
+    check("the txt says TRUNCATED", "TRUNCATED" in WX.ranking_txt(cut), True)
+    check("the route reads through it and sends the header",
+          "gather_ranking" in inspect.getsource(dapi.intel_ranking_export)
+          and "X-RayTrack-Truncated" in inspect.getsource(dapi.intel_ranking_export), True)
+    rk = io.open("dashboard/web/src/pages/Rankings.tsx", encoding="utf-8").read()
+    check("the page no longer asks for 200", 'limit: "200"' in rk, False)
+    acts = io.open("dashboard/web/src/components/WalletActions.tsx", encoding="utf-8").read()
+    check("and the menu says when a file was truncated", "got?.truncated" in acts, True)
+
+    # 4. THE TOKEN EXPORT TAKES THE VIEW.
+    tw = io.open("dashboard/web/src/components/TokenWallets.tsx", encoding="utf-8").read()
+    ts_views = re.findall(r'\{ key: "(\w+)", label:', tw)
+    check("the server knows every view the panel offers",
+          sorted(ts_views), sorted(WX.TOKEN_VIEWS))
+    rows = [{"wallet": "A", "bought_usd": 10.0}, {"wallet": "B", "bought_usd": None},
+            {"wallet": "C", "bought_usd": 99.0}]
+    keep, order = WX.TOKEN_VIEWS["biggest_buyers"]
+    check("a view orders the file like the panel (unknown last)",
+          [r["wallet"] for r in sorted(rows, key=order)], ["C", "A", "B"])
+    check("the panel sends its view",
+          "exportToken(chain, token, f, view)" in tw, True)
+    check("and the route takes it",
+          "view" in inspect.signature(dapi.intel_token_export).parameters, True)
+
+    # 5. THE DORMANT XLSX NAMES THE WALLET.
+    src = inspect.getsource(WX.dormant_xlsx)
+    check("the dormant XLSX uses the dormant columns",
+          "DORMANT_COLUMNS" in src and "WALLET_COLUMNS" not in src.split('"""')[-1], True)
+    check("every major category carries the verdict columns",
+          all("trader quality" in [l for _k, l in cols] for cols in (
+              WX._plus_verdicts(WX.CANDIDATE_COLUMNS),
+              WX._plus_verdicts(WX.WATCHER_COLUMNS),
+              WX._plus_verdicts(WX.DORMANT_COHORT_COLUMNS))), True)
+    check("without printing a watcher's own source twice",
+          [k for k, _ in WX._plus_verdicts(WX.WATCHER_COLUMNS)].count("source"), 1)
+    _w388_reset()
+
+
+def test_the_wallet_page_shows_the_engine_without_moving_the_owners_layout():
+    """Section 35/49: the profile gains WHY THIS WALLET MATTERS, the verdicts
+    with their reasons, PERFORMANCE / CONSISTENCY / RECENCY / CONFIDENCE and
+    four charts -- all BELOW the owner's pinned sections, read from the same
+    request (no new clock), and a refused window prints no figures."""
+    import io
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    i = {s: page.index(f'<section id="{s}">') for s in
+         ("money", "performance", "holdings", "results", "quality", "metrics",
+          "charts", "details")}
+    check("the new sections sit between the owner's last section and Details",
+          i["results"] < i["quality"] < i["metrics"] < i["charts"] < i["details"], True)
+    check("and the owner's order is unchanged",
+          i["money"] < i["performance"] < i["holdings"] < i["results"], True)
+    check("no new clock: the page still has its three reads plus the in-flight one",
+          page.count("useLive<"), 4)
+    q = io.open("dashboard/web/src/components/WalletQuality.tsx", encoding="utf-8").read()
+    check("every verdict is its own row with its why and why-not",
+          all(f'label="{a}"' in q for a in ("Evidence", "Trader quality", "Concerns",
+                                             "Characteristics", "Behaviour",
+                                             "Signal quality", "Data confidence")), True)
+    check("why this wallet matters reads why_notable", "q.why_notable" in q, True)
+    check("a refused window shows no figures", "const usable = measured ||" in q, True)
+    check("the per-token charts say they are per token",
+          "Outcome by token" in q and "Holding span by token" in q, True)
+    check("no charting dependency was added",
+          '"recharts"' not in io.open("dashboard/web/package.json", encoding="utf-8").read(),
+          True)
+
+
+def test_top_wallets_offers_the_engines_sorts_periods_and_toggles():
+    """Section 44 on the page: the sorts the API serves (consistency,
+    expectancy, 90D form, signal quality, PnL, lowest drawdown), every period
+    it serves (7D and Last 100 included), the evidence gate and the
+    infrastructure toggle -- and the verdict columns, each with its why."""
+    import re
+    import io
+    from services import top_wallets as TW
+    page = io.open("dashboard/web/src/pages/TopWallets.tsx", encoding="utf-8").read()
+    sorts = re.findall(r'\["(\w+)", "[^"]+"\],?', page[page.index("const SORTS"):
+                                                        page.index("const FLOORS")])
+    check("every sort offered is one the server orders by",
+          sorted(set(sorts) - set(TW.SORTABLE)), [])
+    check("including the engine's",
+          {"consistency", "expectancy_usd", "form_90d_usd", "signal_quality",
+           "total_pnl_usd", "lowest_drawdown"} <= set(sorts), True)
+    check("every period the server serves has a tab",
+          all(f'"{p}"' in page for p in TW.PERIODS), True)
+    check("the evidence gate and infrastructure are toggles, on and off by default",
+          "evidence_gate: true," in page and "include_excluded: false," in page, True)
+    check("the verdicts are columns with their reasons",
+          "<VerdictChip" in page and "<ConcernChips" in page
+          and "<CharacteristicChips" in page, True)
+    check("one URL write per change (no stale-URL second write)",
+          "setOffset(0)" in page, False)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -261,8 +261,13 @@ export function exportWallets(f: Record<string, unknown>, fmt: string) {
   return download(`/intel/export?${p}`);
 }
 
-export const exportToken = (chain: string, token: string, fmt: string) =>
-  download(`/intel/tokens/${chain}/${token}/export?fmt=${fmt}`);
+/** The token's wallets through the VIEW the panel is showing -- the server
+ *  applies the same filter and order (`wallet_export.TOKEN_VIEWS`) over the
+ *  whole set. It sent no view, so "Biggest sellers" downloaded everyone. */
+export const exportToken = (chain: string, token: string, fmt: string,
+                            view?: string) =>
+  download(`/intel/tokens/${chain}/${token}/export?fmt=${fmt}`
+           + (view && view !== "all" ? `&view=${encodeURIComponent(view)}` : ""));
 
 export const exportWallet = (chain: string, address: string, fmt: string) =>
   download(`/intel/wallets/${chain}/${address}/export?fmt=${fmt}`);

@@ -2769,6 +2769,84 @@ async def discovery_start(request: Request,
     return out
 
 
+# --------------------------------------------------------- top traders --
+
+@router.post("/toptraders/runs")
+async def toptraders_start(request: Request,
+                           authorization: str | None = Header(default=None)):
+    """Start a top-traders walk; returns the run id at once.
+
+    The walk (up to 20 Helius calls) runs in the background and the page
+    polls the GET below. A token walked in the last half hour returns that
+    run (`reused`) unless `fresh` is sent. A chain with no source for a
+    token's past swaps is refused with the reason -- never an empty list.
+    """
+    _auth(authorization)
+    from services import top_traders
+    body = await request.json()
+    token = (body.get("token") or body.get("ca") or "").strip()
+    if not token:
+        raise HTTPException(400, "token contract address is required")
+    st = top_traders.start(body.get("chain") or None, token,
+                           source="DASHBOARD",
+                           requested_by=body.get("requested_by"),
+                           fresh=bool(body.get("fresh")))
+    if st["state"] == top_traders.UNSUPPORTED:
+        raise HTTPException(422, st.get("why") or "unsupported chain")
+    if st["state"] == top_traders.BUSY:
+        raise HTTPException(409, st.get("why") or "a walk is running")
+    if st["state"] != top_traders.OK:
+        raise HTTPException(400, st.get("why") or "could not start")
+    if not st.get("reused"):
+        try:
+            top_traders.spawn(st["run_id"], st["chain"], st["token"])
+        except Exception:                                    # noqa: BLE001
+            top_traders.release(st["chain"], st["token"])
+            raise
+    return {"run_id": st["run_id"], "reused": bool(st.get("reused")),
+            "chain": st["chain"], "token": st["token"]}
+
+
+@router.get("/toptraders/runs")
+def toptraders_runs(limit: int = Query(20, ge=1, le=100),
+                    offset: int = Query(0, ge=0),
+                    authorization: str | None = Header(default=None)):
+    """Recent top-traders runs, newest first. Stored rows only."""
+    _auth(authorization)
+    from services import top_traders
+    return top_traders.runs(limit=limit, offset=offset)
+
+
+@router.get("/toptraders/runs/{run_id}")
+def toptraders_run(run_id: int,
+                   authorization: str | None = Header(default=None)):
+    """One stored run with each candidate's quality from the ledger as it
+    stands now. Never calls a provider: what was walked is what is shown."""
+    _auth(authorization)
+    from services import top_traders
+    got = top_traders.result(run_id)
+    if not got:
+        raise HTTPException(404, "no such top-traders run")
+    return got
+
+
+@router.get("/toptraders/runs/{run_id}/export")
+def toptraders_export(run_id: int, fmt: str = Query("xlsx"),
+                      authorization: str | None = Header(default=None)):
+    """The run's candidates as CSV or XLSX: the page's columns, empty cells
+    for unknowns."""
+    _auth(authorization)
+    from services import top_traders
+    if not top_traders.result(run_id, with_quality=False):
+        raise HTTPException(404, "no such top-traders run")
+    out = top_traders.export(run_id, fmt)
+    if out is None:
+        raise HTTPException(400, "fmt must be csv or xlsx")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 # ------------------------------------------------------------- chains --
 
 

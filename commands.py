@@ -725,6 +725,20 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                  reply_markup=kb or {"inline_keyboard": []})
         return
 
+    if data.startswith("ttr|"):
+        # /toptraders paging: "ttr|<run id>|<page>". The stored run is
+        # re-read, never re-walked, so anyone in the room may page it.
+        parts = (data.split("|") + ["", ""])[:3]
+        try:
+            run_id, page = int(parts[1]), int(parts[2] or 0)
+        except ValueError:
+            return
+        text, kb = _toptraders_page(run_id, page)
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=text, parse_mode="HTML", disable_web_page_preview=True,
+                 reply_markup=kb or {"inline_keyboard": []})
+        return
+
     if data.startswith("st|"):
         adv = data == "st|adv"
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
@@ -1053,6 +1067,52 @@ def _topwallets_card(period: str) -> tuple[str, dict]:
             audit_render.top_wallets_keyboard(res.get("periods")
                                               or getattr(_top, "PERIODS", ()),
                                               got))
+
+
+def _toptraders_page(run_id: int, page: int = 0) -> tuple[str, dict | None]:
+    """A stored /toptraders run, one page of it. Store reads only: a page
+    button never walks the chain again."""
+    try:
+        from services import top_traders as _tt
+        res = _tt.result(int(run_id))
+    except Exception as e:                                   # noqa: BLE001
+        print("[toptraders]", type(e).__name__, str(e)[:160])
+        res = None
+    if not res:
+        return ("🏅 <b>TOP TRADERS</b>" + NL2
+                + "<i>That run could not be read just now. A failed read, "
+                  "not an empty list.</i>", None)
+    return (audit_render.top_traders_card(res, page),
+            audit_render.top_traders_keyboard(res.get("run_id"), page,
+                                              len(res.get("rows") or [])))
+
+
+async def _toptraders_finish(client, chat_id, mid, chain, token, identity):
+    """The walk, off the webhook handler: it reads up to twenty Helius pages
+    and Telegram redelivers an update whose handler is still running. The
+    progress message is edited into the card, or into the reason it failed
+    -- never left saying "reading" forever."""
+    try:
+        from services import top_traders as _tt
+        res = await _tt.run(chain, token, source="TELEGRAM", identity=identity)
+        if res.get("start") == _tt.OK or res.get("run_id"):
+            text = audit_render.top_traders_card(res, 0)
+            kb = audit_render.top_traders_keyboard(
+                res.get("run_id"), 0, len(res.get("rows") or []))
+        else:
+            text, kb = audit_render.top_traders_card(
+                {**res, "token": token, "chain": res.get("chain") or chain}), None
+    except Exception as e:                                   # noqa: BLE001
+        print("[toptraders]", type(e).__name__, str(e)[:160])
+        text, kb = audit_render.top_traders_card(
+            {"token": token, "chain": chain or "solana", "state": "FAILED",
+             "why": "the walk stopped on an internal error"}), None
+    if mid:
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=text, parse_mode="HTML", disable_web_page_preview=True,
+                 reply_markup=kb or {"inline_keyboard": []})
+    else:
+        await reply(client, chat_id, text, markup=kb)
 
 UNLOCK_CMDS = {"redeem"}
 
@@ -2421,6 +2481,55 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         period = (args[0].lower() if args else "30d")
         text_, kb_ = _topwallets_card(period)
         await reply(client, chat_id, text_, mid, markup=kb_)
+        return
+
+    elif cmd == "toptraders":
+        # The best HISTORICAL traders of one token -- not its holders. The
+        # walk spends the Helius key the alerts run on, so it is asked for
+        # by name only, takes one of the room's scans, runs one at a time,
+        # and a token walked in the last half hour is shown from the store.
+        if not args or not CA.match(args[0]):
+            await reply(client, chat_id,
+                        "usage: <code>/toptraders &lt;contract address&gt; "
+                        "[chain]</code>", mid)
+            return
+        from services import top_traders as _tt
+        tt_chain = _tt.chain_of(args[0], args[1] if len(args) > 1 else None)
+        ok_, why_ = _tt.supported(tt_chain)
+        if not ok_:
+            await reply(client, chat_id, audit_render.top_traders_card(
+                {"token": args[0], "chain": tt_chain, "state": _tt.UNSUPPORTED,
+                 "why": why_}), mid)
+            return
+        prior = _tt.recent_run(tt_chain, args[0])
+        if prior:
+            text_, kb_ = _toptraders_page(prior["id"], 0)
+            await reply(client, chat_id, text_, mid, markup=kb_)
+            return
+        if _tt.busy():
+            await reply(client, chat_id, audit_render.top_traders_card(
+                {"token": args[0], "chain": tt_chain, "state": _tt.BUSY,
+                 "why": "another top-traders walk is running; try again in "
+                        "a minute"}), mid)
+            return
+        allowed, left = quota.spend(chat_id, "scan")
+        if not allowed:
+            await reply(client, chat_id, quota.denied("scan"), mid)
+            return
+        budget_ = {"signature_calls": _tt.sig_calls(),
+                   "newest_pages": _tt.newest_pages(),
+                   "earliest_pages": _tt.earliest_pages(),
+                   "page": _tt.PARSE_CHUNK, "signature_block": _tt.SIG_BLOCK}
+        sent_ = await reply(client, chat_id, audit_render.top_traders_progress(
+            args[0], tt_chain, budget_), mid)
+        pmid = ((sent_ or {}).get("result") or {}).get("message_id")
+        _frm = msg.get("from") or {}
+        asyncio.create_task(_toptraders_finish(
+            client, chat_id, pmid, tt_chain, args[0], {
+                "telegram_id": uid, "username": _frm.get("username"),
+                "name": " ".join(x for x in (_frm.get("first_name"),
+                                             _frm.get("last_name")) if x)
+                or None, "chat_id": chat_id, "chat_type": chat.get("type")}))
         return
 
     elif cmd == "scan":

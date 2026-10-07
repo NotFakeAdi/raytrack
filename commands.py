@@ -1,7 +1,9 @@
 """Telegram command handling.
 
-Read-only commands work for anyone in an allowed chat. Mutating commands
-(/add, /remove, /tier, /set) require an admin user id.
+Commands work for anyone in an allowed chat; the admin ones are listed in
+ADMIN_ONLY. /add, /remove, /trackedwallets, /wallet and /status act on the
+SENDER's own list in this chat (`personal`, keyed chat:user, resolved by
+`_invoker`), never on anybody else's.
 """
 from audit.redact import redact
 import asyncio
@@ -706,6 +708,14 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                  reply_markup=kb)
         return
 
+    if data.startswith("tpw|"):
+        # /topwallets' period switch: the same card, redrawn in place.
+        text, kb = _topwallets_card(data.split("|", 1)[1])
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=text, parse_mode="HTML", disable_web_page_preview=True,
+                 reply_markup=kb or {"inline_keyboard": []})
+        return
+
     if data.startswith("st|"):
         adv = data == "st|adv"
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
@@ -906,6 +916,134 @@ def esc_(v) -> str:
 
 
 NL2 = '\n\n'
+
+# The ids Telegram puts in `from` when there is no person to name: an
+# anonymous group admin (GroupAnonymousBot), a channel posting into its linked
+# group (Channel_Bot) and Telegram's own service account. A personal list is
+# keyed (chat, user), so treating one of these as a user would give every
+# anonymous admin in a group ONE shared list -- each could read, rename and
+# switch alerts on the others' wallets, which is the exact inheritance
+# per-person lists exist to end.
+ANON_SENDERS = frozenset({1087968824, 136817688, 777000})
+
+
+def _invoker(msg: dict) -> int | None:
+    """The person who typed this, or None when Telegram does not say.
+
+    Every command that shows or changes a personal list resolves its owner
+    HERE, from the message's own `from`. Never from a reply, a mention or the
+    chat: in a group each member's list is theirs alone.
+    """
+    if msg.get("sender_chat"):
+        return None
+    frm = msg.get("from") or {}
+    uid = frm.get("id")
+    if not uid or frm.get("is_bot") or int(uid) in ANON_SENDERS:
+        return None
+    return int(uid)
+
+
+ANON_LIST = ("⚠️ <i>Telegram did not say who sent that — an anonymous admin "
+             "or a channel has no list of its own. Send it as yourself to "
+             "see or change yours.</i>")
+
+
+def _my_list_line(chat_id, me) -> str:
+    """/status's one line about the invoker's OWN list in this chat.
+
+    `personal.listing(chat, user)` and nothing else: the webhook set
+    (`tracked_addresses`) is every list in every chat, and printing its size
+    here told each group member the whole bot's count as theirs.
+    """
+    if not me:
+        return "Your list — <i>send /status as yourself to see it</i>"
+    try:
+        rows = personal.listing(chat_id, me)
+    except Exception:                                        # noqa: BLE001
+        return "Your list — <i>could not be read just now</i>"
+    if not rows:
+        return ("Your list here — <b>empty</b> "
+                "<i>· /add &lt;wallet&gt; &lt;name&gt; starts one</i>")
+    tracking = sum(1 for _, e in rows if e.get("tracking"))
+    alerting = sum(1 for _, e in rows if e.get("alerts"))
+    return (f"Your list here — <b>{len(rows)}</b> saved · {tracking} tracking "
+            f"· {alerting} with alerts on")
+
+
+def _wallet_card(chat_id, me, args: list) -> str:
+    """/wallet <address> [ethereum|base], from the ledger.
+
+    The name shown is the INVOKER's own name for the wallet (`me` in this
+    chat), never anybody else's: another member having saved it is not
+    something this card may reveal.
+    """
+    from audit import chains as _chains
+    raw = args[0]
+    kind = personal.chain_of(raw)
+    if not kind:
+        return ("⚠️ That is not a Solana or EVM wallet address." + NL2
+                + "usage: <code>/wallet &lt;address&gt; [ethereum|base]</code>")
+    addr = personal.norm(raw)
+    mine = personal.get(chat_id, me, addr) if me else None
+    name = (mine or {}).get("name") or None
+    want = args[1].lower() if len(args) > 1 else ""
+    if kind == "solana":
+        chains_ = ["solana"]
+    elif want in ("ethereum", "eth", "base"):
+        chains_ = ["base" if want == "base" else "ethereum"]
+    else:
+        # An EVM address exists on every EVM chain at once. Read each one
+        # RayTrack keeps wallet history for and show the one with trades,
+        # naming the other, rather than guessing a chain and showing its
+        # emptiness as the wallet's record.
+        chains_ = [c.key for c in _chains.EVM_CHAINS]
+    try:
+        from services import wallet_terminal as _wt
+    except Exception:                                        # noqa: BLE001
+        return audit_render.wallet_record_card(
+            None, addr, chain=chains_[0], name=name,
+            reason="wallet records are not available here")
+    reads = [(c, _wt.quick(c, addr)) for c in chains_]
+    ok = [(c, q) for c, q in reads if q and q.get("ok")]
+    if not ok:
+        why = next((q.get("reason") for _, q in reads if q and q.get("reason")),
+                   None)
+        return audit_render.wallet_record_card(None, addr, chain=chains_[0],
+                                               name=name, reason=why)
+
+    def seen(q):
+        return (q.get("financials") or {}).get("trades") or 0
+    traded = [(c, q) for c, q in ok if seen(q)]
+    pick = max(traded, key=lambda cq: seen(cq[1])) if traded else ok[0]
+    others = [c for c, _ in traded if c != pick[0]]
+    return audit_render.wallet_record_card(
+        pick[1], addr, chain=pick[0], name=name,
+        searched=[c for c, _ in ok], others=others)
+
+
+def _topwallets_card(period: str) -> tuple[str, dict]:
+    """/topwallets and its period buttons: `services.top_wallets` rendered.
+
+    The periods are the ones top_wallets offers (it has no 7d), and an
+    unknown one is answered as 30d by the service -- the card prints the
+    period it actually got back, so the label can never disagree with the
+    figures under it.
+    """
+    try:
+        from services import top_wallets as _top
+        res = _top.top_wallets(period=period, limit=10)
+    except Exception as e:                                   # noqa: BLE001
+        # Never a stack trace into a room, and never an empty list: a store
+        # that would not answer is not "no top wallets".
+        print("[topwallets]", type(e).__name__, str(e)[:160])
+        return ("🏆 <b>TOP WALLETS</b>" + NL2
+                + "<i>Top wallets could not be read just now. That is a "
+                  "failed read, not an empty list.</i>", None)
+    got = res.get("period") or period
+    return (audit_render.top_wallets_card(res),
+            audit_render.top_wallets_keyboard(res.get("periods")
+                                              or getattr(_top, "PERIODS", ()),
+                                              got))
 
 UNLOCK_CMDS = {"redeem"}
 
@@ -1491,6 +1629,9 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     chat = msg.get("chat") or {}
     chat_id = chat.get("id")
     uid = (msg.get("from") or {}).get("id")
+    # The owner of any personal list this command reads or writes. `uid` is
+    # still what admin checks use; `me` is None for an anonymous sender.
+    me = _invoker(msg)
     text = (msg.get("text") or msg.get("caption") or "").strip()
     mid = msg.get("message_id")
     if not chat_id or not text:
@@ -1627,17 +1768,21 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # that decides, so it is the one shown, and the global is named as
         # the default it falls back to.
         #
-        # And "Tracking N" counted `store` -- the legacy SYSTEM registry,
-        # which nobody in a room chose -- rather than the room's own list.
-        # Both are printed now, each labelled, because they are different
-        # facts and the room's is the one it can act on.
-        a, b = store.counts()
-        s = db.stats(24)
+        # "Your list" is the INVOKER's list in THIS chat. It read
+        # `personal.tracked_addresses()` -- the Helius webhook set, every
+        # wallet anybody tracks in any chat -- so each member of a group was
+        # told the whole bot's count as "your list", and could watch it move
+        # as other people added wallets. personal is keyed (chat, user) and
+        # `listing` is the only per-person read.
+        #
+        # The legacy registry count is the SYSTEM's, chosen by nobody in the
+        # room: admins only, labelled as what it is.
         try:
-            import personal as _personal
-            mine = len(_personal.tracked_addresses("solana") or [])
+            s = db.stats(24)
+            day = f"last 24h: {s['events']} swaps seen · {s['alerts']} alerts sent"
         except Exception:                                    # noqa: BLE001
-            mine = None
+            # An unreadable counter is not "0 swaps": say it failed.
+            day = "last 24h: <i>the counters could not be read just now</i>"
         try:
             min_buy = trackprefs.setting(chat_id, "min_buy_sol")
         except Exception:                                    # noqa: BLE001
@@ -1645,11 +1790,15 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         own = (f"<b>{min_buy} SOL</b>"
                if float(min_buy) != float(config.MIN_BUY_SOL)
                else f"<b>{min_buy} SOL</b> <i>(the default)</i>")
-        lines = []
-        if mine is not None:
-            lines.append(f"<b>Your list: {mine}</b> wallet(s) tracked here")
-        lines += [f"<b>System registry: {a + b}</b> — {a} A-tier · {b} B-tier", "",
-                  f"last 24h: {s['events']} swaps seen · {s['alerts']} alerts sent",
+        lines = ["📊 <b>STATUS</b>", "", _my_list_line(chat_id, me)]
+        if access.is_admin(uid):
+            try:
+                a, b = store.counts()
+                lines.append(f"System registry — <b>{a + b}</b> "
+                             f"<i>({a} A-tier · {b} B-tier, admin view)</i>")
+            except Exception:                                # noqa: BLE001
+                pass
+        lines += ["", day,
                   f"min buy here: {own} · "
                   f"cluster: {config.CLUSTER_MIN_WALLETS}+ in {config.CLUSTER_WINDOW_MIN}m",
                   f"routing to {len(CHAT_IDS)} chat(s)"]
@@ -1669,7 +1818,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         if s_left is not None:
             lines += ["", f"today: <b>{s_left}</b> scans and <b>{w_left}</b> wallet "
                       f"checks left · resets in {quota.until_reset()}"]
-        await reply(client, chat_id, "\n".join(lines), mid)
+        await reply(client, chat_id, audit_render.fit(lines), mid)
 
     elif cmd in ("list", "top") and not access.is_admin(uid):
         # The registry is the SYSTEM's list, not anybody's own. Shown to
@@ -1730,62 +1879,20 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                     "same code a real alert uses." + NL2 + card, mid)
 
     elif cmd == "wallet":
+        # REBUILT ON THE LEDGER. This read `store` -- the legacy registry
+        # nothing outside tests writes -- and printed SOL profit, a
+        # win rate and "None%" for anything unprofiled, so a wallet a user
+        # had just added answered "not tracked" and every figure it did show
+        # came from a store no live path updates. It now reads
+        # `wallet_terminal.quick`: the same book, horizons and coverage
+        # /walletcheck and the dashboard's wallet page read, in USD, with
+        # what RayTrack could and could not see said on the card.
         if not args:
-            await reply(client, chat_id, "usage: /wallet &lt;address&gt;", mid); return
-        # YOUR LIST FIRST, then the system registry. `/add` writes
-        # `personal`, this read `store` -- the old system-wide JSON,
-        # which nothing outside tests writes any more -- so a wallet
-        # somebody had just added always answered "not tracked", four
-        # lines under /add on the same help page.
-        mine = personal.get(chat_id, uid, args[0])
-        w = store.get(args[0])
-        if not w and not mine:
             await reply(client, chat_id,
-                        "Not on your list and not in the registry." + NL2
-                        + "<i>Add it:</i> <code>/add " + esc_(args[0])
-                        + "</code>", mid)
+                        "usage: <code>/wallet &lt;address&gt; "
+                        "[ethereum|base]</code>", mid)
             return
-        if not w:
-            # On the personal list and never profiled. Say that rather
-            # than printing a card of blanks: the two are different
-            # answers and only one of them is about the wallet.
-            name = (mine or {}).get("name")
-            await reply(client, chat_id,
-                        "\U0001F4E1 <b>On your list</b>"
-                        + (f" · {esc_(name)}" if name else "") + NL2
-                        + f"<code>{esc_(args[0])}</code>" + NL2
-                        + "<i>No performance profile has been built for it "
-                        "yet, so there are no figures to show.</i>" + NL2
-                        + "<code>/walletcheck " + esc_(args[0])
-                        + "</code> <i>reads it now.</i>", mid)
-            return
-
-        # NEVER PRINT "None%". Every one of these was interpolated raw,
-        # so an unprofiled field rendered as the word None beside a
-        # unit -- "None%" and "None completed" -- which reads as a
-        # measured value rather than a missing one.
-        def _n(v, suffix=""):
-            return "not measured" if v is None else f"{v}{suffix}"
-
-        out = [f"<b>{w.get('tier', '?')}-TIER WALLET</b>", "",
-               f"<code>{esc_(args[0])}</code>", ""]
-        if mine and mine.get("name"):
-            out += [f"On your list as <b>{esc_(mine['name'])}</b>", ""]
-        pnl = w.get("realized_sol_pnl")
-        out += [
-            "Profit      " + ("<b>not measured</b>" if pnl is None
-                              else f"<b>{float(pnl):+,.2f} SOL</b>"),
-            f"Win rate    {_n(w.get('real_win_rate'), '%')}",
-            "Trades      " + ("not measured"
-                              if w.get("closed_positions") is None
-                              else f"{w.get('closed_positions')} completed"),
-            f"Activity    {_n(w.get('swaps_per_day'), ' swaps/day')}",
-            f"Holding     {_n(w.get('sol_balance'), ' SOL')}",
-            "Airdrops    " + ("not measured"
-                              if w.get("airdrop_share") is None
-                              else f"{float(w['airdrop_share']) * 100:.0f}% of sales"),
-        ]
-        await reply(client, chat_id, "\n".join(out), mid)
+        await reply(client, chat_id, _wallet_card(chat_id, me, args), mid)
 
     elif cmd == "redeem":
         # State before syntax. Asking someone to supply a code for a chat that
@@ -2292,6 +2399,15 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                         "Wallet Alpha could not be read just now.", mid)
         return
 
+    elif cmd in ("topwallets", "topwallet"):
+        # The best measured wallets, from the same ledger the dashboard's
+        # Top Wallets page reads. Addresses only: a wallet somebody saved
+        # under a name in their own list is never shown with that name here.
+        period = (args[0].lower() if args else "30d")
+        text_, kb_ = _topwallets_card(period)
+        await reply(client, chat_id, text_, mid, markup=kb_)
+        return
+
     elif cmd == "scan":
         # A scan is slow and spends a shared Helius quota, so it only ever runs
         # when asked for by name — never off a pasted address.
@@ -2329,8 +2445,12 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     elif cmd in ("trackedwallets", "tracked", "following",
                  "walletalerts", "alerts"):
         # Answered in the chat it was asked in (.176): a group's list is
-        # shown in the group, where its alerts now post too.
-        text, kb = tracked.panel(chat_id, uid, where=_scope_title(chat_id, uid))
+        # shown in the group, where its alerts now post too. Always the
+        # SENDER's list (`me`); an anonymous sender has none to show.
+        if not me:
+            await reply(client, chat_id, ANON_LIST, mid)
+            return
+        text, kb = tracked.panel(chat_id, me, where=_scope_title(chat_id, me))
         await reply(client, chat_id, text, mid, markup=kb)
 
     elif cmd in ("watch", "unwatch", "watchlist", "watcherlist", "watching", "watches",
@@ -2409,15 +2529,15 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             rest = args[1:]
             legacy_tier = len(rest) == 1 and rest[0].upper() in ("A", "B")
             name = "" if legacy_tier else " ".join(rest)
-            if not uid:
-                await reply(client, chat_id, "⚠️ Could not tell who sent that.", mid)
+            if not me:
+                await reply(client, chat_id, ANON_LIST, mid)
                 return
-            ok, outcome, entry = personal.add(chat_id, uid, args[0], name)
+            ok, outcome, entry = personal.add(chat_id, me, args[0], name)
             if not ok:
                 await reply(client, chat_id, f"⚠️ {html.escape(outcome)}", mid)
                 return
             addr = personal.norm(args[0])
-            text, kb = tracked.added_card(entry, addr, outcome, chat_id, uid)
+            text, kb = tracked.added_card(entry, addr, outcome, chat_id, me)
             if legacy_tier:
                 text += (NL2 + "<i>Tiers are not set by /add any more — a name "
                          "is not a rating. Rename with</i> "
@@ -2430,8 +2550,11 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                             "usage: <code>/remove &lt;wallet&gt;</code>", mid)
                 return
             target = args[0]
+            if not me:
+                await reply(client, chat_id, ANON_LIST, mid)
+                return
             before = personal.tracked_addresses("solana")
-            if uid and personal.remove(chat_id, uid, target):
+            if personal.remove(chat_id, me, target):
                 await reply(client, chat_id,
                             f"🗑 Removed <code>{html.escape(personal.norm(target))}"
                             "</code> from your list." + NL2

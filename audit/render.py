@@ -3280,6 +3280,22 @@ def _why_this_one(hit: dict) -> list[str]:
     return ["", "<b>WHY THIS ONE</b>", quoted([f"• {esc(r)}" for r in why])]
 
 
+#: How many reasons the glance carries. Two fit a phone line; the rest are in
+#: WHY THIS ONE inside the fold.
+WHY_GLANCE_MAX = 2
+
+
+def _why_glance(hit: dict) -> str | None:
+    """The alert's top reasons as ONE glance line, from the same list (and the
+    same size-reason rule) as `_why_this_one`. None when there are none --
+    never a made-up reason."""
+    reasons = hit.get("reasons") or []
+    why = [r for r in reasons if not r.startswith("wallet holds $")] or reasons
+    if not why:
+        return None
+    return "💡 <b>Why</b> — " + esc(" · ".join(why[:WHY_GLANCE_MAX]))
+
+
 def _significance_block(intel: dict) -> list[str]:
     """How big this buy is against the token, the market and the wallet."""
     buy = (intel or {}).get("buy") or {}
@@ -4029,6 +4045,12 @@ def watch_alert(hit: dict) -> str:
     # be read, and one that sold out an hour ago is the most interesting.
     glance.append(worth_line(read))
     glance.append(_score_glance(intel))
+    # WHY IT MATTERS, above the fold (§46). Every element of the order was on
+    # this card except that one, which sat inside the folded details -- so
+    # the card a reader actually saw said who bought and how much, and never
+    # why RayTrack thought it worth an interruption. The top reasons ride
+    # here; the full list stays in the fold, whose budget is untouched.
+    glance.append(_why_glance(hit))
     L.append(quoted([g for g in glance if g]))
 
     # Everything else, folded (see _alert_details): why RayTrack alerted --
@@ -4124,6 +4146,204 @@ def _amount(n) -> str:
     if v >= 1e3:
         return f"{v / 1e3:.0f}k"
     return f"{v:,.0f}"
+
+
+# What each ledger coverage mode lets a card claim (wallet-ledger.md). Said on
+# the card because "0 sells" from a wallet whose sells RayTrack cannot see is
+# not the same fact as "0 sells" from one it streams.
+COVERAGE_WORDS = {
+    "tracked": ("tracked", "buys and sells streamed live"),
+    "backfilled": ("backfilled", "history read from a provider; sells "
+                                 "visible inside that window"),
+    "alerted_buys_only": ("alerted buys only", "only the buys RayTrack "
+                          "alerted on — sells are not visible, so an open "
+                          "bag is value if still held"),
+}
+
+
+def _money_row(label: str, v, why: str, tail: str = "") -> str:
+    """A signed USD row, or the reason there is no figure -- never $0 for
+    a value nobody measured."""
+    if v is None:
+        return f"{esc(label)} — {miss(why)}"
+    return kv(label, signed(v), tail)
+
+
+def _period_row(label: str, h: dict | None) -> str:
+    """One horizon from `wallet_ledger.horizons`, as one row. An insufficient
+    period says so; it is never answered from a shorter one (60D is not 30D)."""
+    h = h or {}
+    state = h.get("state")
+    if state == "insufficient":
+        days = h.get("days_covered")
+        return (f"{esc(label)} — "
+                + miss(f"unavailable: only {days:.0f} days of this wallet seen"
+                       if days is not None else "not enough history seen"))
+    if state != "measured":
+        return f"{esc(label)} — {miss(h.get('why') or 'not measured')}"
+    trades = (h.get("buys") or 0) + (h.get("sells") or 0)
+    bits = []
+    if h.get("win_rate") is not None:
+        bits.append(f"{h['win_rate']:.0f}% wins of {h.get('graded_sells') or 0} "
+                    "graded sells")
+    bits.append(f"{trades} trade{'' if trades == 1 else 's'}")
+    tail = esc(" · ".join(bits))
+    if h.get("total_pnl_usd") is None:
+        return f"{esc(label)} — {miss('no priced result')} <i>· {tail}</i>"
+    return kv(label, signed(h["total_pnl_usd"]), f"P&amp;L · {tail}")
+
+
+def wallet_record_card(q: dict | None, address: str, *, chain: str = "solana",
+                       name: str | None = None, searched=(), others=(),
+                       reason: str | None = None) -> str:
+    """/wallet: one wallet's RECORDED money, from the ledger, in USD.
+
+    `q` is `wallet_terminal.quick` -- the same book, horizons and coverage the
+    dashboard's wallet page and /walletcheck read -- handed in, because this
+    file imports nothing from services. None means the read failed, which is
+    said as a failed read: "could not read its record" and "it has no record"
+    are different sentences.
+
+    `name` is the INVOKER's own name for the wallet, from their own list.
+    """
+    cname = chains.get(chain).name
+    head = f"👛 <b>WALLET</b> · {esc(cname)}"
+    if name:
+        head += f" · <b>{esc(name)}</b> <i>(on your list)</i>"
+    L = [head, f"<code>{esc(address)}</code>"]
+    live = (f"<code>/walletcheck {esc(address)}</code> "
+            "<i>reads it live from the chain.</i>")
+    if q is None:
+        L += ["", miss(f"RayTrack's record could not be read: "
+                       f"{reason or 'the store did not answer'}. "
+                       "That is a failed read, not an empty record."),
+              "", live]
+        return fit(L)
+    fin = q.get("financials") or {}
+    prof = q.get("profile") or {}
+    trades = fin.get("trades") or 0
+    if not trades:
+        where = (" or ".join(chains.get(c).name for c in searched)
+                 if len(searched) > 1 else cname)
+        L += ["", f"<i>RayTrack has recorded no trades for this wallet on "
+                  f"{esc(where)}. Not seen trading is not a losing record.</i>",
+              "", live]
+        return fit(L)
+
+    verified = fin.get("holding_verified")
+    cov = q.get("coverage") or {}
+    priced = cov.get("priced")
+    money_rows = [
+        _money_row("Total P&L", fin.get("total_pnl_usd"), "no priced result yet"),
+        _money_row("Realised", fin.get("realised_usd"),
+                   "no sell with a known cost yet"),
+        _money_row("Unrealised", fin.get("unrealised_usd"),
+                   "no open bag could be priced"),
+        (kv("Open value", money(fin["value_usd"]),
+            "" if verified else "value if still held")
+         if fin.get("value_usd") is not None else ""),
+        (kv("Open positions", str(fin["open_positions"]))
+         if fin.get("open_positions") is not None else ""),
+        kv("Trades", str(trades),
+           f"{priced} priced" if priced is not None else ""),
+    ]
+    periods = [_period_row("30D", q.get("pnl_30d")),
+               _period_row("60D", q.get("pnl_60d"))]
+    mode = prof.get("coverage_mode")
+    word, why = COVERAGE_WORDS.get(mode, (mode or "unknown", ""))
+    cover_rows = [kv("Coverage", esc(word), esc(why)),
+                  kv("Holdings", "verified" if verified else "not verified",
+                     "against a balance read" if verified
+                     else "no complete balance read stored")]
+    held = [h for h in (q.get("holdings") or []) if h.get("value_usd")][:3]
+    if held:
+        cover_rows.append(kv("Top holdings", " · ".join(
+            f"{esc(_ticker(h.get('symbol')))} {money(h['value_usd'])}"
+            for h in held)))
+    parts = [head, f"<code>{esc(address)}</code>",
+             section("💰", "RECORDED P&L", money_rows, "all recorded trades, USD"),
+             section("📅", "PERIODS", periods),
+             section("🔍", "WHAT RAYTRACK CAN SEE", cover_rows)]
+    if others:
+        parts.append("<i>Also has trades on "
+                     + ", ".join(esc(chains.get(c).name) for c in others)
+                     + ": add the chain, e.g. </i><code>/wallet "
+                     + f"{esc(address)} {esc(others[0])}</code>")
+    parts.append(live)
+    return blocks(parts)
+
+
+def _quality_word(r: dict) -> str | None:
+    """An evidence or quality word for a /topwallets row, ONLY when the row
+    carries one. top_wallets is being extended with quality fields elsewhere,
+    so each name is read defensively; a row without one shows nothing rather
+    than a word nobody measured."""
+    for k in ("evidence", "evidence_label", "evidence_level", "quality",
+              "quality_label", "quality_band", "confidence"):
+        v = r.get(k)
+        if isinstance(v, dict):
+            v = v.get("label") or v.get("band") or v.get("level")
+        if isinstance(v, str) and v.strip() and len(v.strip()) <= 24:
+            return esc(v.strip().lower())
+    v = r.get("quality_score")
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return f"quality {v:.0f}/100"
+    return None
+
+
+def top_wallets_card(res: dict) -> str:
+    """/topwallets: `services.top_wallets.top_wallets(...)` as a card.
+
+    Every figure is a field the service returned; a missing one is absent or
+    said as missing, never filled. The universe note travels with the list,
+    because a wallet outside the examined set is "not examined", not "not a
+    top wallet".
+    """
+    res = res or {}
+    period = str(res.get("period") or "30d")
+    rows = res.get("rows") or []
+    L = [f"🏆 <b>TOP WALLETS</b> · {esc(period.upper())}",
+         "<i>Ranked by measured P&amp;L from trades RayTrack recorded, USD</i>"]
+    if not rows:
+        L += ["", miss("No wallet has a measured result for this period yet.")]
+    for i, r in enumerate(rows, 1):
+        chain = r.get("chain") or "solana"
+        pnl = r.get("total_pnl_usd")
+        line = (f"{i}. {_addr_link(chain, r.get('wallet') or '')} · "
+                + (f"<b>{signed(pnl)}</b>" if pnl is not None
+                   else miss("P&L not measured")))
+        bits = []
+        if r.get("win_rate") is not None:
+            gs = r.get("graded_sells")
+            bits.append(f"{r['win_rate']:.0f}% wins"
+                        + (f" of {gs} sells" if gs else ""))
+        if r.get("trades") is not None:
+            bits.append(f"{r['trades']} trades")
+        if r.get("tokens") is not None:
+            bits.append(f"{r['tokens']} tokens")
+        if chain != "solana":
+            bits.append(esc(chains.get(chain).name))
+        word = _quality_word(r)
+        if word:
+            bits.append(word)
+        # One element per wallet, so fit() drops a whole entry, never half.
+        L.append(line + ("\n    <i>" + " · ".join(bits) + "</i>" if bits else ""))
+    note = (res.get("universe") or {}).get("note")
+    if note:
+        L.append(folded([esc(note)], "Which wallets"))
+    return fit(L)
+
+
+def top_wallets_keyboard(periods, current: str) -> dict:
+    """The periods top_wallets actually offers, one tap each. Rows packed by
+    `fit_rows`, so every button in a row gets the same width."""
+    btns = []
+    for p in periods or ():
+        data = cb("tpw", p)
+        if data:
+            btns.append({"text": ("✅ " if p == current else "") + str(p).upper(),
+                         "callback_data": data.replace(":", "|", 1)})
+    return {"inline_keyboard": fit_rows(btns)}
 
 
 def wallet_chain_ask(address: str) -> str:

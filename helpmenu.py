@@ -16,9 +16,12 @@ import html
 import config
 from audit.classify import DEFAULTS
 
-# The four jobs, in the order the home page names them.
-TOPICS = (("track", "📡 Tracking"), ("audit", "🔍 Auditing"),
-          ("watch", "👀 Watching"))
+# The four jobs, in the order the home page names them. "wallets" is its own
+# page because finding wallets worth following (/topwallets, /walletalpha,
+# /walletcheck) is the product, and it used to be split between Tracking and
+# Auditing where neither page said what it was for.
+TOPICS = (("track", "📡 Tracking"), ("wallets", "🏆 Wallets"),
+          ("audit", "🔍 Auditing"), ("watch", "👀 Watching"))
 
 # Every page /help can show. "admin" renders only for an admin; anyone else
 # asking for it gets home, so an old button cannot leak it.
@@ -49,11 +52,14 @@ def _home() -> list[str]:
     return [
         "<b>Phooka Wallets — Help</b>",
         "",
+        # The Deployments line is gone: deployment tracking was retired, and
+        # a help page naming a job the bot no longer does is a promise
+        # nobody can collect on.
         "📡 <b>Tracking</b> — your own named wallets, alerted when they trade",
-        "🔍 <b>Auditing</b> — checks any token or wallet when you ask",
+        "🏆 <b>Wallets</b> — the wallets worth following, and any one's record",
+        "🔍 <b>Auditing</b> — checks any token when you ask",
         "👀 <b>Watching</b> — watches one token for whale, dormant and fresh "
         "buyers",
-        "🚀 <b>Deployments</b> — flags notable wallets launching new tokens",
         "",
         "<i>Tap a topic. Type / in the message box for every command.</i>",
         "<i>Chat locked? /redeem &lt;code&gt; unlocks it.</i>",
@@ -71,38 +77,70 @@ def _flag_kinds() -> str:
 
 def _track() -> list[str]:
     return [
-        "📡 <b>TRACKING</b> — your own list, private to you",
+        "📡 <b>TRACKING</b> — your own list of named wallets",
         "",
         "<b>/add</b> &lt;wallet&gt; &lt;name&gt; — save a named wallet",
         "<i>e.g.</i> <code>/add 7xKX…9fGh UncleWhale</code>",
         "<b>/trackedwallets</b> — your list: tracking and alerts per wallet",
         "<b>/remove</b> &lt;wallet&gt; — drop one from your list",
-        "",
-        "<i>Everyone starts empty. In a group each person has their own list "
-        "and alerts arrive in your DM, so nobody else sees them. Nothing is "
-        "sent until you switch alerts on, and nothing earlier is replayed.</i>",
-        "",
-        "<b>/wallet</b> &lt;address&gt; — one wallet's stats",
+        "<b>/wallet</b> &lt;address&gt; — one wallet's recorded P&amp;L, in USD",
+        "<b>/status</b> — your list here, the last 24h, scans left today",
         "<b>/settings</b> · <b>/set</b> &lt;key&gt; &lt;value&gt; — this chat's "
-        "thresholds",
+        "alert thresholds",
+        "",
+        # It said a group list's alerts "arrive in your DM". Not since .176:
+        # personal.recipients delivers to the chat the wallet was tracked in,
+        # so a reader told "nobody else sees them" was told something false
+        # about who reads their wallet's moves.
+        "<i>Everyone starts empty, and in a group each person keeps their own "
+        "list that only they can change. A list kept in a group alerts in "
+        "that group, so the room sees those alerts; keep a list in a DM with "
+        "the bot to keep it private. Nothing is sent until you switch alerts "
+        "on, and nothing earlier is replayed.</i>",
+    ]
+
+
+def _topwallet_periods() -> str:
+    """The periods /topwallets takes, from top_wallets itself -- never a copy.
+    The brief said 7d; top_wallets has no 7d, and a help line offering one
+    would be a switch that silently answers 30d."""
+    try:
+        from services.top_wallets import PERIODS
+        return "|".join(PERIODS)
+    except Exception:                                        # noqa: BLE001
+        return "period"
+
+
+def _wallets() -> list[str]:
+    periods = _topwallet_periods()
+    return [
+        "🏆 <b>WALLETS</b> — who is worth following",
+        "",
+        f"<b>/topwallets</b> [{html.escape(periods)}] — the best measured "
+        "wallets: P&amp;L, win rate, trades",
+        "<b>/walletalpha</b> — the wallets RayTrack follows, what they are "
+        "buying, and new wallets found from winners",
+        "<b>/walletcheck</b> &lt;address&gt; — net worth, holdings, win rate, "
+        "best and worst trades, read live",
         "",
         "<b>Flags</b>",
         f"<b>/flag</b> &lt;address&gt; {html.escape(_flag_kinds())} — say what "
         "a wallet is",
         "<b>/unflag</b> &lt;address&gt; · <b>/flaglist</b> — take one back; "
         "see them all",
-        "<i>Flag a wallet as a bot, market maker, exchange or scam and its "
-        "alerts go silent.</i>",
+        "<i>A wallet flagged as a bot, market maker, exchange or scam goes "
+        "silent.</i>",
         "",
-        "<i>Profit and win rate count closed trades only, so a wallet still "
-        "holding a winner reads low.</i>",
+        "<i>P&amp;L comes from trades RayTrack recorded. Each card says how "
+        "much of a wallet it could see, and an unmeasured figure is never "
+        "shown as zero.</i>",
     ]
 
 
 def _audit() -> list[str]:
     floor = _money(DEFAULTS["minNotableUsd"])
     return [
-        "🔍 <b>AUDITING</b> — you ask, it digs",
+        "🔍 <b>AUDITING</b> — you ask about a token, it digs",
         "",
         "<b>/price</b> &lt;ca&gt; — price, market cap, liquidity, volume and "
         "holders in about a second",
@@ -110,13 +148,8 @@ def _audit() -> list[str]:
         "that is moving",
         "<b>/scan</b> &lt;ca&gt; — who holds it, when they got in and what "
         "they have done since",
-        "<b>/walletcheck</b> &lt;address&gt; — net worth, holdings, win rate, "
-        "best and worst trades",
-        "<b>/walletalpha</b> — the wallets you track, the tokens they are "
-        "buying, and the new wallets found from winners",
         "<b>/bundle</b> · <b>/cluster</b> &lt;ca&gt; — bundle-like groups and "
-        "funding clusters among the top holders; no /scan needed "
-        "<i>(experimental)</i>",
+        "funding clusters among the top holders <i>(experimental)</i>",
         "",
         f"<i>A scan reads holders worth {floor}+ and any fresh or dormant "
         "one, with each one's entry and record. 1–3 minutes, one at a "
@@ -153,7 +186,11 @@ def _watch() -> list[str]:
         "<i>🔔 Track on an alert keeps checking afterwards — you pick the "
         "events, thresholds and how long, and nothing runs until you press "
         "Save.</i>",
-        "<i>Solana, Ethereum and Base. BNB is not supported.</i>",
+        # "BNB is not supported" was false: BNB and Robinhood are watched and
+        # priced (evm-chains.md); only the wallet checks are missing there.
+        "<i>Solana, Ethereum and Base in full. BNB Chain and Robinhood "
+        "Chain: buys and prices, without the dormant, fresh or whale "
+        "checks.</i>",
     ]
 
 
@@ -235,8 +272,8 @@ def panel(which: str, *, is_admin: bool = False) -> str:
         which = "home"
     if which == "commands":
         return "\n".join(_commands(is_admin))
-    build = {"track": _track, "audit": _audit, "watch": _watch,
-             "admin": _admin}
+    build = {"track": _track, "wallets": _wallets, "audit": _audit,
+             "watch": _watch, "admin": _admin}
     return "\n".join(build.get(which, _home)())
 
 

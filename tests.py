@@ -27016,8 +27016,10 @@ def test_remove_only_touches_the_senders_own_list():
     import commands
     src = inspect.getsource(commands.handle)
     seg = src[src.index('elif cmd == "remove":'):][:3000]
+    # `me` is the sender resolved by `_invoker` (None for an anonymous
+    # admin), so anonymous senders no longer share one list.
     check("it removes from the sender's list only",
-          "personal.remove(chat_id, uid, target)" in seg, True)
+          "personal.remove(chat_id, me, target)" in seg, True)
     check("and never touches the shared registry",
           ("store.remove" in seg, "still_wanted" in seg), (False, False))
     check("a watched token is sent to /unwatch",
@@ -40725,6 +40727,493 @@ def test_a_failed_read_returns_an_empty_value_not_a_type():
     check("@safe({}) hands each failure its own dict", broken_dict(), {})
     check("and a value default is still returned as that value",
           RP.safe(7)(lambda: 1 / 0)(), 7)
+
+
+# --- Telegram polish and correctness (spec §45-48) ---------------------------
+
+def _tg_room(admins=()):
+    """Drive the REAL `commands.handle` / `handle_callback` in an unlocked,
+    agreed chat, capturing every reply and edit. Returns (say, press, sent,
+    restore); call restore() in a finally -- later tests drive the real
+    commands.tg and break, names away, if a double is left installed."""
+    import asyncio
+    import commands
+    acc = commands.access
+    saved = (commands.reply, commands.tg, acc.is_allowed, acc.has_agreed,
+             acc.touch, acc.is_admin)
+    sent = []
+
+    async def fake_reply(c, cid, text, reply_to=None, markup=None):
+        sent.append({"chat_id": cid, "text": text, "markup": markup,
+                     "method": "sendMessage"})
+        return {"ok": True, "result": {"message_id": 1}}
+
+    async def fake_tg(c, method, **kw):
+        if method in ("sendMessage", "editMessageText"):
+            sent.append({"chat_id": kw.get("chat_id"), "text": kw.get("text"),
+                         "markup": kw.get("reply_markup"), "method": method})
+        return {"ok": True, "result": {"message_id": 1}}
+
+    commands.reply, commands.tg = fake_reply, fake_tg
+    acc.is_allowed = lambda chat_id: True
+    acc.has_agreed = lambda chat_id: True
+    acc.touch = lambda *a, **k: None
+    acc.is_admin = lambda uid: uid in admins
+
+    def say(chat, frm, text, **extra):
+        sent.clear()
+        msg = {"chat": chat, "from": frm, "text": text, "message_id": 7}
+        msg.update(extra)
+        asyncio.run(commands.handle(None, msg))
+        return [s for s in sent]
+
+    def press(chat, frm, data):
+        sent.clear()
+        asyncio.run(commands.handle_callback(None, {
+            "id": "cb", "data": data, "from": frm,
+            "message": {"chat": chat, "message_id": 9}}))
+        return [s for s in sent]
+
+    def restore():
+        (commands.reply, commands.tg, acc.is_allowed, acc.has_agreed,
+         acc.touch, acc.is_admin) = saved
+
+    return say, press, sent, restore
+
+
+def test_status_shows_the_invokers_own_list_not_every_users_wallets():
+    """Reported (privacy): /status printed "Your list: N wallet(s)" from
+    `personal.tracked_addresses()` -- the Helius webhook set, every wallet
+    ANYBODY tracks in ANY chat. In a group each member was told the whole
+    bot's count as theirs, and saw it move as strangers added wallets.
+
+    Two users in one group, plus a third user's list in another chat: each
+    /status names only the sender's own list in this chat, the webhook set is
+    not read at all, and the legacy registry count is admin-only."""
+    import commands
+    personal, saved = _personal_sandbox()
+    say, press, sent, restore = _tg_room(admins=(42,))
+    G = -100777001
+    A, B, C = 1101, 2202, 3303
+    GROUP = {"id": G, "type": "supergroup", "title": "Room"}
+    ws = ["7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgA" + c * 2
+          for c in "abcdef"]
+    calls = []
+    real_tracked = personal.tracked_addresses
+    try:
+        for w in ws[:3]:
+            personal.add(G, A, w, "a")
+        personal.set_state(G, A, ws[0], tracking=True)
+        personal.set_state(G, A, ws[1], alerts=True)
+        personal.add(G, B, ws[3], "b")
+        for w in ws[4:]:                  # somebody else, somewhere else
+            personal.add(-100999, C, w, "c")
+            personal.set_state(-100999, C, w, alerts=True)
+        check("the webhook set really is bigger than either list",
+              len(personal.tracked_addresses("solana")), 4)
+        personal.tracked_addresses = lambda *a, **k: (calls.append(a)
+                                                      or real_tracked(*a, **k))
+
+        out_a = say(GROUP, {"id": A}, "/status")
+        text_a = out_a[0]["text"]
+        check("A's /status counts A's own list in this chat",
+              "<b>3</b> saved · 2 tracking · 1 with alerts on" in text_a, True)
+        out_b = say(GROUP, {"id": B}, "/status")
+        text_b = out_b[0]["text"]
+        check("B's /status in the SAME group counts only B's",
+              "<b>1</b> saved · 0 tracking · 0 with alerts on" in text_b, True)
+        check("neither card carries the bot-wide count",
+              ("<b>4</b>" in text_a, "<b>4</b>" in text_b), (False, False))
+        check("/status never reads the webhook set", calls, [])
+        check("the registry count is not shown to a member",
+              "System registry" in text_b, False)
+        check("and is shown, labelled, to an admin",
+              "System registry" in say(GROUP, {"id": 42}, "/status")[0]["text"],
+              True)
+        check("the card ends through fit() (no slice)",
+              "audit_render.fit(lines)" in __import__("inspect").getsource(
+                  commands.handle), True)
+
+        anon = say(GROUP, {"id": 1087968824, "is_bot": True,
+                           "username": "GroupAnonymousBot"}, "/status",
+                   sender_chat={"id": G, "type": "supergroup"})
+        check("an anonymous admin is told to send it as themselves",
+              "send /status as yourself" in anon[0]["text"], True)
+    finally:
+        personal.tracked_addresses = real_tracked
+        restore()
+        _personal_restore(saved)
+
+
+def test_anonymous_group_admins_do_not_share_one_tracked_list():
+    """Every anonymous admin in a group arrives as the same `from.id`
+    (GroupAnonymousBot). personal is keyed (chat, user), so /add from one
+    anonymous admin wrote a list every other anonymous admin could list,
+    rename and switch alerts on. A personal command now resolves the sender
+    with `_invoker`, and a sender Telegram does not name has no list."""
+    import commands
+    personal, saved = _personal_sandbox()
+    say, press, sent, restore = _tg_room()
+    G = -100777002
+    GROUP = {"id": G, "type": "supergroup", "title": "Room"}
+    W = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    ANON = {"id": 1087968824, "is_bot": True, "username": "GroupAnonymousBot"}
+    try:
+        check("the resolver names a person", commands._invoker(
+            {"from": {"id": 55}}), 55)
+        check("and refuses an anonymous admin",
+              commands._invoker({"from": ANON,
+                                 "sender_chat": {"id": G}}), None)
+        check("and a channel posting into its group",
+              commands._invoker({"from": {"id": 136817688},
+                                 "sender_chat": {"id": -1001}}), None)
+        out = say(GROUP, ANON, f"/add {W} Shared", sender_chat={"id": G})
+        check("/add from an anonymous admin is refused, saying why",
+              "anonymous admin" in out[0]["text"], True)
+        check("and nothing is written under the shared id",
+              personal.listing(G, 1087968824), [])
+        out = say(GROUP, ANON, "/trackedwallets", sender_chat={"id": G})
+        check("/trackedwallets from one shows no list",
+              ("anonymous admin" in out[0]["text"], W in out[0]["text"]),
+              (True, False))
+        out = say(GROUP, {"id": 7001}, f"/add {W} Mine")
+        check("a named member still saves to their own list",
+              personal.get(G, 7001, W)["name"], "Mine")
+        out = say(GROUP, {"id": 7002}, "/trackedwallets")
+        check("and another member's list does not show it",
+              W in out[0]["text"], False)
+    finally:
+        restore()
+        _personal_restore(saved)
+
+
+def test_help_names_no_retired_system_and_no_false_dm_promise():
+    """The /help audit: the home page still offered "🚀 Deployments --
+    flags notable wallets launching new tokens" after deployment tracking was
+    retired, and the Tracking page promised that in a group "alerts arrive in
+    your DM, so nobody else sees them" -- false since .176, when
+    personal.recipients started delivering to the chat the wallet was tracked
+    in. The Watching page also said "BNB is not supported", which it is
+    (watch-and-price). Every page, the "/" menu and the index are scrubbed."""
+    import re
+    import helpmenu
+    import intro
+    import setup_telegram as st
+    pages = []
+    for admin in (False, True):
+        pages += [helpmenu.panel(p, is_admin=admin) for p in helpmenu.PAGES]
+    menu = " ".join(f"/{c} {d}" for c, d in st.COMMANDS + st.ADMIN_COMMANDS)
+    index = " ".join(t for t, _ in st.SECTIONS)
+    text = re.sub(r"<[^>]+>", "", " ".join(pages) + " " + menu + " " + index)
+    # `deployer` is a /flag KIND (flags.KINDS), a label for a wallet, not the
+    # retired deployment-tracking system.
+    text = text.replace(helpmenu._flag_kinds(), "")
+    retired = re.compile(r"radar|deploy|launch|autonomous|learning engine|"
+                         r"\bpatterns?\b|case lab", re.I)
+    check("no help page or menu line names a retired system",
+          sorted(set(m.group(0).lower() for m in retired.finditer(text))), [])
+    check("nothing promises group alerts arrive in a DM",
+          bool(re.search(r"arrive in your DM|nobody else sees them", text)),
+          False)
+    check("the Tracking page says a group list alerts in that group",
+          "alerts in that group" in helpmenu.panel("track"), True)
+    check("BNB is not called unsupported", "BNB is not supported" in text,
+          False)
+    check("/topwallets is in the menu and in exactly one index group",
+          ("topwallets" in [c for c, _ in st.COMMANDS],
+           sum("topwallets" in names for _, names in st.SECTIONS)), (True, 1))
+    check("and documented on a hand-written page with its real periods",
+          "/topwallets</b> [30d|60d" in helpmenu.panel("wallets"), True)
+    check("7d is offered nowhere, because top_wallets has no 7d",
+          "7d" in helpmenu.panel("wallets").lower(), False)
+    check("the setup intro names no retired system either",
+          bool(retired.search(re.sub(r"<[^>]+>", "", intro.GREETING))), False)
+    check("the published bot description no longer describes A/B tiers",
+          "A-tier" in open(st.__file__, encoding="utf-8").read().split(
+              "setMyDescription")[1][:600], False)
+
+
+def test_wallet_command_reads_the_ledger_in_usd_not_the_legacy_registry():
+    """/wallet read `store` -- the legacy registry nothing outside tests
+    writes -- and printed SOL profit and "None%"; a wallet just added with
+    /add answered "not tracked". It now reads `wallet_terminal.quick` (the
+    book /walletcheck and the dashboard read): USD, both 30D and 60D, the
+    coverage mode said, and the name shown is only ever the sender's own."""
+    import time as _t
+    from types import SimpleNamespace as NS
+    import commands
+    _fresh_store()
+    from data import repo
+    personal, saved = _personal_sandbox()
+    say, press, sent, restore = _tg_room()
+    G = -100777003
+    GROUP = {"id": G, "type": "supergroup", "title": "Room"}
+    W = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    T = "TokWa11et" + "t" * 34
+    now = int(_t.time())
+    repo.upsert_token("solana", T, symbol="WLT")
+    repo.record_trade(NS(chain="solana", tx_hash="wb1", wallet=W, token=T,
+                         side="buy", qty=100.0, usd=100.0, price_usd=1.0,
+                         quote_symbol="SOL", ts=now - 3600, venue="pump",
+                         source="test"))
+    repo.record_trade(NS(chain="solana", tx_hash="ws1", wallet=W, token=T,
+                         side="sell", qty=100.0, usd=250.0, price_usd=2.5,
+                         quote_symbol="SOL", ts=now - 600, venue="pump",
+                         source="test"))
+    import inspect
+    src = inspect.getsource(commands.handle)
+    branch = src[src.index('elif cmd == "wallet":'):src.index('elif cmd == "redeem":')]
+    try:
+        check("/wallet goes through the ledger reader, not the registry",
+              ("_wallet_card(chat_id, me, args)" in branch,
+               "store." in branch + inspect.getsource(commands._wallet_card),
+               "wt.quick(" in inspect.getsource(commands._wallet_card)),
+              (True, False, True))
+        personal.add(G, 1101, W, "Uncle")
+        out = say(GROUP, {"id": 1101}, f"/wallet {W}")
+        card = out[0]["text"]
+        check("the card reads the ledger's realised P&L, in USD",
+              "Realised — <b>+$150</b>" in card, True)
+        check("with both periods, never one standing in for the other",
+              ("30D —" in card, "60D —" in card), (True, True))
+        check("and says what RayTrack can see of the wallet",
+              "Coverage —" in card, True)
+        check("no SOL figure and no None anywhere",
+              ("SOL" in card, "None" in card), (False, False))
+        check("the sender's own name for it is shown",
+              "Uncle" in card, True)
+        other = say(GROUP, {"id": 2202}, f"/wallet {W}")[0]["text"]
+        check("another member sees the record but never the owner's name",
+              ("Realised — <b>+$150</b>" in other, "Uncle" in other),
+              (True, False))
+        unseen = commands._wallet_card(G, 2202, ["9" * 44])
+        check("a wallet with no recorded trades says so, not as a loss",
+              "recorded no trades" in unseen and "$0" not in unseen, True)
+        from services import wallet_terminal as wt
+        real_quick = wt.quick
+        wt.quick = lambda *a, **k: {"ok": False, "reason": "store down"}
+        try:
+            failed = commands._wallet_card(G, 1101, [W])
+        finally:
+            wt.quick = real_quick
+        check("a failed read is said as a failed read, not an empty record",
+              "could not be read" in failed and "failed read" in failed, True)
+    finally:
+        restore()
+        _personal_restore(saved)
+
+
+def test_wallet_buy_card_leads_with_the_event_and_its_record_from_the_ledger():
+    """§46: a tracked wallet's card leads with WHAT HAPPENED, then WHO,
+    TOKEN, ACTION, SIZE, CONTEXT, WHY IT MATTERS. `deliver` prepended its
+    "👤 Name · your tracked wallet" header ABOVE the event, so the first line
+    a phone showed was whose list it came from; and the stats line read
+    `store.get(wallet)` -- the legacy registry -- in SOL. The header now sits
+    under the headline, the record comes from the ledger in USD, and a SOL
+    price that could not be read is never shown as $0."""
+    import asyncio
+    import time as _t
+    from types import SimpleNamespace as NS
+    import alerts
+    import store
+    from audit import render
+    _fresh_store()
+    from data import repo
+    W = "HbMMxhuU4CHTqnBA9SLToViJkHU8jzAbZ3d7hBTDh7PT"
+    M = "FZqdw6oSDCbHtKYxmhnfbi97SnyVy8jaYpdCoMrrjKa2"
+    now = int(_t.time())
+    repo.record_trade(NS(chain="solana", tx_hash="rb", wallet=W, token=M,
+                         side="buy", qty=10.0, usd=50.0, price_usd=5.0,
+                         quote_symbol="SOL", ts=now - 900, venue="pump",
+                         source="test"))
+    repo.record_trade(NS(chain="solana", tx_hash="rs", wallet=W, token=M,
+                         side="sell", qty=10.0, usd=80.0, price_usd=8.0,
+                         quote_symbol="SOL", ts=now - 300, venue="pump",
+                         source="test"))
+    tok = {"symbol": "OSAMA", "mint": M, "price_usd": 0.0000617,
+           "mcap": 61710, "supply": 1e9}
+    real_get = store.get
+    touched = []
+    store.get = lambda *a, **k: touched.append(a) or real_get(*a, **k)
+    try:
+        card = alerts.buy_card(W, tok, 1.64, 163.0, 16_011_230.0, "PumpSwap",
+                               {}, 15_270_000.0, None, 100.0)
+    finally:
+        store.get = real_get
+    lines = card.splitlines()
+    check("the first line is the event: bought, which token, how much",
+          ("BUY $OSAMA" in lines[0], "$163" in lines[0]), (True, True))
+    check("then who, then the token",
+          (lines[1].startswith("👤 <b>Buyer</b>"),
+           lines[2].startswith("🪙 <b>CA</b>")), (True, True))
+    check("then the action and size with its entry MC",
+          lines[3].startswith("Bought <b>16.01M</b> $OSAMA"), True)
+    check("why it matters closes the card, from the LEDGER in USD",
+          "WHY IT MATTERS" in card and "realised <b>+$30</b>" in card
+          and "2 trades" in card, True)
+    check("the legacy registry is not read", touched, [])
+    check("one dollar formatter: the card's MC reads like every other card's",
+          alerts.fmt_usd(61710), render.money(61710))
+    check("the card fits with room for the header and the notice",
+          len(card) <= alerts.ALERT_CAP, True)
+
+    no_px = alerts.buy_card(W, tok, 1.64, 0.0, 16_011_230.0, "", {}, 0, None,
+                            0.0, record=None)
+    check("an unread SOL price is said, never printed as $0",
+          ("$0 " in no_px or "$0<" in no_px,
+           "USD price unavailable" in no_px), (False, True))
+    check("a failed ledger read is a failed read, not an empty record",
+          "could not be read" in no_px, True)
+    sell = alerts.sell_card(W, tok, 3.1, 310.0, 1e6, "", {}, 0, None, 100.0,
+                            record={"trades": 0})
+    check("the sell card follows the same order",
+          (sell.splitlines()[0].startswith("🔴 <b>SELL $OSAMA</b>"),
+           "WHY IT MATTERS" in sell), (True, True))
+
+    # The CALL, through deliver: the header lands on line two, the event
+    # stays first, the notice stays last.
+    import alertprefs
+    import db
+    import pathlib
+    import sqlite3
+    import tempfile
+    import trackprefs
+    saved = (db._shared, alerts.TELEGRAM_TOKEN, alertprefs.awake,
+             trackprefs.passes)
+    db._shared = sqlite3.connect(str(pathlib.Path(tempfile.mkdtemp())
+                                     / "n.db"), check_same_thread=False)
+    db._shared.row_factory = sqlite3.Row
+    db._shared.executescript(db.SCHEMA)
+    alerts.TELEGRAM_TOKEN = "t"
+    alertprefs.awake = lambda chats: list(chats)
+    trackprefs.passes = lambda *a, **k: True
+    posts = []
+
+    class Resp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"ok": True, "result": {"message_id": 7}}
+
+    class Client:
+        async def post(self, url, **kw):
+            posts.append(kw["json"])
+            return Resp()
+
+    try:
+        asyncio.run(alerts.deliver(
+            Client(), card, M, [{"deliver_to": 11, "chat_id": 11,
+                                 "user_id": 11, "name": "Uncle", "v": 1,
+                                 "activated": 1}],
+            event_id="buy:card:W", kind="buy", wallet=W))
+    finally:
+        db._shared = saved[0]
+        alerts.TELEGRAM_TOKEN, alertprefs.awake, trackprefs.passes = saved[1:]
+    sent_lines = posts[0]["text"].splitlines()
+    check("delivered: the event is still the first line",
+          sent_lines[0], lines[0])
+    check("and the recipient's header is directly under it",
+          sent_lines[1], "👤 <b>Uncle</b> · your tracked wallet")
+    check("with the notice at the foot",
+          posts[0]["text"].endswith(alerts.TESTING_NOTICE), True)
+    check("inside Telegram's limit", len(posts[0]["text"]) <= 4096, True)
+
+
+def test_topwallets_lists_measured_wallets_with_the_periods_it_offers():
+    """§47: /topwallets, from `services.top_wallets.top_wallets` -- PnL $,
+    win rate, trades, tokens and an evidence word ONLY when the row carries
+    them, never invented -- with a period switch built from the periods the
+    service actually offers (it has no 7d). The switch redraws in place."""
+    import commands
+    import setup_telegram as st
+    from services import top_wallets as tw
+    say, press, sent, restore = _tg_room()
+    G = -100777004
+    GROUP = {"id": G, "type": "supergroup", "title": "Room"}
+    asked = []
+    W1 = "HbMMxhuU4CHTqnBA9SLToViJkHU8jzAbZ3d7hBTDh7PT"
+
+    def fake(**kw):
+        asked.append(kw)
+        p = kw.get("period") if kw.get("period") in tw.PERIODS else "30d"
+        return {"period": p, "periods": list(tw.PERIODS),
+                "rows": [{"chain": "solana", "wallet": W1,
+                          "total_pnl_usd": 15234.2, "win_rate": 71.4,
+                          "graded_sells": 14, "trades": 60, "tokens": 9,
+                          "evidence": "Strong"},
+                         {"chain": "base", "wallet": "0x" + "ab" * 20,
+                          "total_pnl_usd": None, "trades": 4}],
+                "universe": {"note": "200 of 340 wallets examined."}}
+    real = tw.top_wallets
+    tw.top_wallets = fake
+    try:
+        out = say(GROUP, {"id": 1101}, "/topwallets 60d")
+        card, kb = out[0]["text"], out[0]["markup"]
+        check("it asks top_wallets for the period typed",
+              asked[-1].get("period"), "60d")
+        check("and prints PnL $, win rate, trades, tokens and the evidence word",
+              all(s in card for s in ("+$15.2k", "71% wins of 14 sells",
+                                      "60 trades", "9 tokens", "strong")), True)
+        check("a wallet without a measured PnL says so, never $0",
+              "P&amp;L not measured" in card and "$0" not in card, True)
+        check("a row without tokens or evidence shows none",
+              card.split("0xabab")[1].count("tokens"), 0)
+        datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
+        check("the switch offers exactly the service's periods",
+              datas, [f"tpw|{p}" for p in tw.PERIODS])
+        check("and no 7d", any("7d" in d for d in datas), False)
+        check("every row of buttons packs evenly (fit_rows)",
+              kb["inline_keyboard"],
+              commands.audit_render.fit_rows(
+                  [b for r in kb["inline_keyboard"] for b in r]))
+        edit = press(GROUP, {"id": 2202}, "tpw|90d")
+        check("a period press redraws the card in place",
+              (edit[0]["method"], asked[-1].get("period"),
+               "TOP WALLETS</b> · 90D" in edit[0]["text"]),
+              ("editMessageText", "90d", True))
+        check("/topwallets is published and routed",
+              ("topwallets" in [c for c, _ in st.COMMANDS],
+               "topwallets" in commands.KNOWN), (True, True))
+        tw.top_wallets = lambda **kw: (_ for _ in ()).throw(RuntimeError("x"))
+        broke = say(GROUP, {"id": 1101}, "/topwallets")[0]["text"]
+        check("a failed read is a failed read, not an empty list",
+              "could not be read" in broke, True)
+    finally:
+        tw.top_wallets = real
+        restore()
+
+
+def test_a_watch_alert_says_why_above_the_fold():
+    """§46: `watch_alert` had every element of the order, but WHY sat inside
+    the folded details -- the card a reader saw said who bought and how much,
+    and never why it was worth an interruption. The top reasons ride in the
+    glance now; the full list stays in the fold, whose budget is untouched."""
+    from audit import render
+    hit = {"kind": "major", "owner": "HbMMxhuU4CHTqnBA9SLToViJkHU8jzAbZ3d7hBTDh7PT",
+           "mint": "FZqdw6oSDCbHtKYxmhnfbi97SnyVy8jaYpdCoMrrjKa2",
+           "labels": ["dormant_10d"], "buyUsd": 4000, "mcap": 900_000,
+           "symbol": "P", "sig": "s", "priorTxs": 0, "usdKnown": True,
+           "usdTotal": 120_000,
+           "reasons": ["silent for 41 days before this",
+                       "wallet holds $120k",
+                       "bought 2 of our last 5 winners",
+                       "funded by a known winner"]}
+    card = render.watch_alert(hit)
+    fold = card.index("<blockquote expandable>")
+    why = card.find("💡 <b>Why</b>")
+    check("the why is on the card", why >= 0, True)
+    check("above the folded details", 0 <= why < fold, True)
+    check("the top two reasons, the size reason left to the worth line",
+          card[why:fold].split("</blockquote>")[0],
+          "💡 <b>Why</b> — silent for 41 days before this · bought 2 of our "
+          "last 5 winners")
+    check("and the full list is still in the fold",
+          "WHY THIS ONE" in card[fold:] and "funded by a known winner"
+          in card[fold:], True)
+    check("the fold's budget is unchanged", render.ALERT_DETAIL_ROOM, 2600)
+    bare = render.watch_alert({**hit, "reasons": []})
+    check("no reasons, no invented why", "💡 <b>Why</b>" in bare, False)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

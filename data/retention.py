@@ -170,18 +170,24 @@ def prune_stale_candidates(now: int | None = None) -> int:
     candidate row is DERIVED. The evidence it was built from -- the
     wallet's place among each winner's first buyers -- stays in
     `winner_buyers`, so a wallet that turns up early in another winner is
-    proposed again with its whole history. PROMOTED and REJECTED rows are
-    decisions somebody made and are kept.
+    proposed again with its whole history. PROMOTED rows are a decision
+    somebody made and are kept; REJECTED rows go 14 days after the
+    rejection (.396).
     """
     import time as _time
     cutoff = int(now or _time.time()) - CANDIDATE_STALE_S
+    # Undecided and untouched by a new winner; or REJECTED on the dashboard
+    # more than 14 days ago (.396). A rejected wallet early in another
+    # winner after that is proposed again -- the evidence is kept, the
+    # verdict on it is not.
+    where = ("(state IN ('PENDING','OFFERED') AND updated_at < ?) OR "
+             "(state = 'REJECTED' AND COALESCE(decided_at, updated_at) < ?)")
     n = int(engine.scalar(
-        "SELECT COUNT(*) AS n FROM wallet_candidates WHERE state IN "
-        "('PENDING','OFFERED') AND updated_at < ?", (cutoff,), default=0) or 0)
+        f"SELECT COUNT(*) AS n FROM wallet_candidates WHERE {where}",
+        (cutoff, cutoff), default=0) or 0)
     if n:
-        engine.execute(
-            "DELETE FROM wallet_candidates WHERE state IN ('PENDING','OFFERED')"
-            " AND updated_at < ?", (cutoff,), write=True)
+        engine.execute(f"DELETE FROM wallet_candidates WHERE {where}",
+                       (cutoff, cutoff), write=True)
     return n
 
 

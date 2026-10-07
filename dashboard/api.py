@@ -1629,6 +1629,82 @@ def intel_candidates(limit: int = Query(50, le=200), all: int = 0,
             "tabs": list(wallet_intel.CANDIDATE_TABS)}
 
 
+# --------------------------------------------------- the candidate inbox --
+#
+# `wallet_candidates`: wallets the winner excavation and Discovery proposed.
+# Triaged HERE and never in Telegram (.396) -- the end-of-pass announcer
+# posted a card per pending candidate and the home group read it as spam.
+# Stored reads only on GET; nothing reaches a provider.
+
+@router.get("/candidates")
+def candidate_inbox(status: str = "qualified", chain: str | None = None,
+                    limit: int = Query(200, le=500),
+                    authorization: str | None = Header(default=None)):
+    """Qualified (undecided), tracked or rejected candidates, with counts."""
+    _auth(authorization)
+    from services import wallet_import as _wi
+    return {"ok": True, **_wi.inbox(status, chain=chain, limit=limit)}
+
+
+def _owner_scope() -> tuple:
+    """Whose list a dashboard Track lands in: the owner's, in the home room.
+
+    The dashboard holds one admin token and no Telegram identity, so the
+    configured owner (`TELEGRAM_ADMIN_IDS`, first) is the person, and the
+    home room (`TELEGRAM_CHAT_IDS`, first) is where its alerts would go --
+    the same place the owner's own /add in that room puts it.
+    """
+    import config as _config
+    admins = list(getattr(_config, "ADMIN_IDS", None) or [])
+    rooms = list(getattr(_config, "CHAT_IDS", None) or [])
+    if not admins:
+        return None, None
+    return (rooms[0] if rooms else admins[0]), admins[0]
+
+
+@router.post("/candidates/{wallet}/track")
+async def candidate_track(wallet: str,
+                          authorization: str | None = Header(default=None)):
+    """Track it: the owner's list in the home room, tracking on, and the
+    candidate PROMOTED onto probation. Sends no Telegram message."""
+    _auth(authorization)
+    from services import wallet_import as _wi
+    cand = _wi.candidate_by_address(wallet)
+    if not cand:
+        raise HTTPException(404, "no such candidate")
+    scope, owner = _owner_scope()
+    if owner is None:
+        raise HTTPException(400, "no owner is configured (TELEGRAM_ADMIN_IDS)")
+    got = _wi.track(cand, scope, owner, by="dashboard")
+    if not got.get("ok"):
+        raise HTTPException(400, str(got.get("outcome") or "could not track"))
+    # The webhook streams tracked wallets; a list change it was not told
+    # about is a wallet nobody is actually watching.
+    synced = None
+    try:
+        import httpx
+        import commands as _cmd
+        async with httpx.AsyncClient() as c:
+            synced = await _cmd.sync_webhook(c)
+    except Exception as e:                                   # noqa: BLE001
+        synced = f"webhook not synced: {type(e).__name__}"
+    return {"ok": True, "address": got["address"], "outcome": got["outcome"],
+            "tracking": bool((got.get("entry") or {}).get("tracking")),
+            "webhook": synced}
+
+
+@router.post("/candidates/{wallet}/reject")
+def candidate_reject(wallet: str,
+                     authorization: str | None = Header(default=None)):
+    """Out of the inbox. Kept for 14 days, then purged by retention."""
+    _auth(authorization)
+    from services import wallet_import as _wi
+    cand = _wi.candidate_by_address(wallet)
+    if not cand:
+        raise HTTPException(404, "no such candidate")
+    return {"ok": _wi.reject(cand, by="dashboard"), "address": wallet}
+
+
 @router.get("/intel/watchers")
 def intel_watchers(status: str | None = "active", chain: str | None = None,
                    authorization: str | None = Header(default=None)):

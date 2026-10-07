@@ -779,10 +779,10 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                  disable_web_page_preview=True, reply_markup=_settings_keyboard(adv))
         return
 
-    # [➕ Track Wallet] on a candidate card (`wallet_alpha_alerts.candidate`).
-    # The SAME tracking /add does -- the presser's own list in this room,
-    # tracking on, alerts left for them to choose on the card that comes
-    # back -- plus the candidate recorded as promoted, by whom.
+    # [➕ Track Wallet] on a candidate card that .395 already sent. No new
+    # card is sent (candidates are reviewed on the dashboard since .396),
+    # but a button sitting in the chat must still do what it says.
+    # `wallet_import.track` is the one implementation the dashboard uses too.
     if data.startswith("wc|"):
         parts = (data.split("|") + ["", ""])[:3]
         uid = _from.get("id")
@@ -799,17 +799,13 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                         None)
             return
         before = personal.tracked_addresses("solana")
-        ok, outcome, entry = personal.add(chat_id, uid, cand["address"],
-                                          "Early winner buyer")
-        if not ok:
-            await reply(client, chat_id, f"⚠️ {html.escape(outcome)}", None)
+        got = _wi.track(cand, chat_id, uid, by=pressed_by)
+        if not got.get("ok"):
+            await reply(client, chat_id,
+                        f"⚠️ {html.escape(str(got.get('outcome')))}", None)
             return
-        addr = personal.norm(cand["address"])
-        if not entry.get("tracking"):
-            personal.set_state(chat_id, uid, addr, tracking=True)
-            entry = personal.get(chat_id, uid, addr) or entry
-        _wi.approve(cand, by=pressed_by)
-        text, kb = tracked.added_card(entry, addr, outcome, chat_id, uid)
+        text, kb = tracked.added_card(got["entry"], got["address"],
+                                      got["outcome"], chat_id, uid)
         await reply(client, chat_id, text, None, markup=kb)
         await _resync_if_changed(client, before)
         return

@@ -161,14 +161,20 @@ not reach the first signature is PARTIAL and records nothing; a refused one
 retries after 6h. Every buyer is evidence (`winner_buyers`); only wallets
 early in ANOTHER winner become candidates (`propose_from_winners`).
 
-**Offering a candidate (`.395`).** `wallet_import.candidate_pass` (same
-clock): a PENDING candidate early in 3 DISTINCT winners in 30 days with a
-stored verdict (`data.wallet_verdicts`) of MEASURED+ gets ONE card via
-`wallet_alpha_alerts.candidate` -> `ops.delivery` (NEW_WALLET_CANDIDATE,
-INTELLIGENCE) with `wc|t|<id>`; state OFFERED. No verdict -> its history
-read is raised to priority 2. `promote_ready` is NOT used: it read
-`wallet_metrics`, which exists only for wallets already in the universe.
-The press = `/add` for the presser (tracking on) + `approve()` (PROMOTED,
-PROBATION, who). `_ops_send` passes `meta["reply_markup"]`.
-`retention.prune_stale_candidates` deletes PENDING/OFFERED rows untouched
-for 14 days -- safe because `winner_buyers` keeps the evidence.
+**Candidates are triaged on the DASHBOARD, never in Telegram (`.396`).**
+`wallet_alpha_alerts.announce_pass` used to post a card for every PENDING
+candidate each pass; once delivery worked the home group read it as spam.
+NEW_WALLET_CANDIDATE is in `producers.NOT_WIRED`, the card function is gone,
+and `/walletalpha` shows a count pointing at the page. The inbox is
+`wallet_import.inbox` (`GET /admin/api/candidates?status=qualified|tracked|
+rejected`, mapped from the ONE `state` column -- no second status column);
+Track/Reject are `POST /admin/api/candidates/{wallet}/track|reject`.
+`wallet_import.track` is the one implementation for the dashboard and the
+old `wc|t|<id>` Telegram button: the owner's list in the home room
+(`TELEGRAM_ADMIN_IDS[0]` in `TELEGRAM_CHAT_IDS[0]`), tracking on, alerts
+off, PROMOTED onto PROBATION; the route resyncs the webhook. `candidate_pass`
+only raises the history read of 3-winner candidates with no verdict.
+`promote_ready` is NOT used: it read `wallet_metrics`, which exists only for
+wallets already in the universe. `retention.prune_stale_candidates` deletes
+undecided rows untouched 14 days and REJECTED rows 14 days after rejection;
+`winner_buyers` keeps the evidence, so a wallet can come back.

@@ -257,59 +257,6 @@ async def coordinated_buy(watch: dict, group: dict) -> dict:
               "verified": 0})
 
 
-async def candidate(row: dict, verdict: dict | None = None,
-                    winners: list | None = None) -> dict:
-    """Section 78: a wallet the system found, with why -- and a button.
-
-    The evidence IS the card. A candidate with no reason to look at it is
-    noise with provenance attached, which is the thing section 22 refuses.
-    So it leads with the WINNERS the wallet was early in, then the stored
-    verdict on its whole record (`data.wallet_verdicts`, never assessed
-    here), and offers [➕ Track Wallet] rather than tracking anything itself.
-    """
-    from html import escape as esc
-    addr = row.get("address") or ""
-    v = verdict or {}
-    lines = ["🆕 <b>WALLET CANDIDATE</b>", "", f"<code>{esc(addr)}</code>"]
-    if winners:
-        lines.append(f"Early in <b>{len(winners)}</b> winners:")
-        for w in winners[:5]:
-            lines.append(f"  • {esc(str(w.get('symbol') or w.get('token', '')[:8]))}"
-                         f" — buyer #{w.get('rank')}, reached "
-                         f"{esc(str(w.get('milestone') or 'a milestone'))}")
-    elif row.get("early_entries"):
-        lines.append(f"Early in {row['early_entries']} winner(s)")
-    if v:
-        lines.append(f"Evidence: <b>{esc(str(v.get('evidence_state') or '?'))}</b>"
-                     f" · trading {esc(str(v.get('trader_quality') or '?'))}"
-                     f" · signal {esc(str(v.get('signal_quality') or '?'))}")
-        if v.get("realised_usd") is not None:
-            # "Verified" only on a complete history -- the same rule the
-            # GOOD DORMANT BUY card follows.
-            basis = ("verified, full history" if v.get("history_complete")
-                     else "on the trades RayTrack has read")
-            lines.append(f"Realised P&L {_usd(v['realised_usd'])} over "
-                         f"{v.get('graded_positions') or 0} closed positions "
-                         f"({basis})")
-        if v.get("why"):
-            lines.append(f"Why: {esc(str(v['why']))[:200]}")
-    else:
-        # Unknown, said once, because a blank line reads as zero.
-        lines.append("Its record has not been assessed yet.")
-    lines += ["", "<i>Proposed, not tracked. Press Track to add it to your "
-                  "list here.</i>"]
-    kb = ({"inline_keyboard": [[{"text": "➕ Track Wallet",
-                                 "callback_data": f"wc|t|{int(row['id'])}"}]]}
-          if row.get("id") else None)
-    return await DEL.dispatch(
-        c.NEW_WALLET_CANDIDATE, chain=row.get("chain"), subject=addr,
-        # Once a day at most: a card that failed to deliver is offered again
-        # tomorrow, never twice in one day.
-        event=f"candidate:{addr}:{_now() // 86400}", text="\n".join(lines),
-        meta={"sample": row.get("sample"),
-              **({"reply_markup": kb} if kb else {})})
-
-
 async def lifecycle(chain: str, address: str, to_status: str,
                     why: str, evidence: dict | None = None) -> dict:
     """Promotion and retirement, once each (section 80)."""
@@ -353,17 +300,17 @@ async def announce_pass(result: dict) -> dict:
     Called by the worker. Returns counts so a pass that sent nothing and a
     pass that did not run stay distinguishable.
     """
-    out = {"multi": 0, "milestones": 0, "candidates": 0, "sent": 0}
+    out = {"multi": 0, "milestones": 0, "sent": 0}
+    # NO CANDIDATE CARDS. This posted one for every PENDING candidate on
+    # every ten-minute pass, and once delivery worked (.393) the home group
+    # read it as spam. Candidates are reviewed on the dashboard
+    # (`wallet_import.inbox`, Track / Reject) and never sent to Telegram.
     try:
         for w in U.watches(status="open", limit=200):
             if (w.get("tracked_wallets") or 0) >= CROWD:
                 r = await multiple_wallets(w)
                 out["multi"] += 1
                 out["sent"] += (r or {}).get("sent", 0)
-        for row in U.candidates("PENDING", limit=20):
-            r = await candidate(row)
-            out["candidates"] += 1
-            out["sent"] += (r or {}).get("sent", 0)
     except Exception as e:                                   # noqa: BLE001
         print("[wallet-alpha alerts]", type(e).__name__, str(e)[:140])
         out["error"] = type(e).__name__

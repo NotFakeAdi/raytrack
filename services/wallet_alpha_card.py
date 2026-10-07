@@ -81,7 +81,9 @@ def summary(hours: int = 24) -> dict:
     pending = _n("SELECT COUNT(*) AS n FROM wallet_candidates "
                  "WHERE state='PENDING'")
     if pending:
-        needs.append(f"{pending} wallet candidate(s) awaiting a decision")
+        # On the DASHBOARD (.396): candidates are reviewed there, not here.
+        needs.append(f"{pending} wallet candidate(s) to review on the "
+                     f"dashboard's Candidates page")
     due_prob = len(U.due_probation(limit=50) or [])
     if due_prob:
         needs.append(f"{due_prob} wallet(s) out of probation")
@@ -165,13 +167,8 @@ def render(s: dict) -> str:
                      f"{w.get('tracked_wallets') or 0} tracked")
         L.append("")
 
-    if s.get("candidates"):
-        L.append("<b>NEW WALLET CANDIDATES</b>")
-        for c in s["candidates"]:
-            L.append(f"· <code>{(c.get('address') or '')[:10]}…</code> — "
-                     f"{c.get('found_reason') or 'proposed'}"
-                     f" (sample {c.get('sample') or 0})")
-        L.append("")
+    # NO CANDIDATE LIST HERE (.396). Candidates are triaged on the
+    # dashboard's Candidates page; the count rides in NEEDS YOU below.
 
     if s.get("promoted") or s.get("retired"):
         L.append(f"<i>{s.get('promoted', 0)} promoted · "

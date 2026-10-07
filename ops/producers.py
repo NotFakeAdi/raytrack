@@ -274,9 +274,6 @@ WIRED: dict = {
     c.EARLY_BUYER_DISCOVERED: (
         "wallet_alpha_alerts.early_buyers",
         "archaeology result, carrying whether it was a full read"),
-    c.NEW_WALLET_CANDIDATE: (
-        "wallet_alpha_alerts.candidate",
-        "a proposed wallet with the evidence that proposed it"),
     c.BUNDLE_LIKE: (
         "wallet_alpha_alerts.coordinated_buy",
         "wallets that bought a watched token together, with the window, "
@@ -355,6 +352,11 @@ NOT_WIRED: dict = {
     c.SMART_MONEY_LIKE:
         "no producer at all, and Nansen is off (NANSEN_ENABLED unset). A "
         "label is not a verdict and this layer will not turn one into one",
+    c.NEW_WALLET_CANDIDATE:
+        "deliberate (.396). Candidates are reviewed on the dashboard's "
+        "Candidates page -- Track or Reject -- and never sent to Telegram: "
+        "the end-of-pass announcer posted a card for every pending "
+        "candidate, and the home group read it as spam",
 }
 
 

@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.396",
+        "headline": "No more candidate cards here — they are reviewed on the dashboard now",
+        "fixed": [
+            "<b>The candidate cards were spam, and they are gone.</b> Every "
+            "ten minutes the bot posted a card for every wallet it was "
+            "thinking about, assessed or not. Nothing about a candidate is "
+            "sent to Telegram any more. Trade alerts are unchanged.",
+        ],
+        "added": [
+            "<b>Dashboard → Candidates now opens with an inbox</b>: every "
+            "wallet the bot found early in winning coins, which winners and "
+            "how early, its record, and two buttons — <b>+ Track</b> adds "
+            "it to your tracked wallets here, <b>Reject</b> takes it out of "
+            "the list. Qualified, Tracked and Rejected each have a tab.",
+        ],
+        "notes": [
+            "A tracked candidate starts with alerts off, like /add — turn "
+            "them on from /trackedwallets. Rejected candidates are cleared "
+            "after 14 days.",
+        ],
+    },
+    {
         "version": "2026.09.25.395",
         "headline": "Wallets that keep finding winners now ask to be tracked",
         "added": [

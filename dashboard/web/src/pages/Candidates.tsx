@@ -12,19 +12,141 @@
 
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ApiError, download } from "../lib/api";
+import { ApiError, api, download } from "../lib/api";
 import { setStatus, type Status } from "../lib/intel";
 import ChainTabs from "../components/ChainTabs";
 import { usePeek } from "../components/QuickView";
 import { ExportMenu } from "../components/WalletActions";
 import { useUrlState } from "../lib/urlstate";
-import { ScoreChip } from "../components/DataTable";
+import { DataTable, ScoreChip, type Column } from "../components/DataTable";
+import { Segmented } from "../components/Segmented";
 import { StatusControl } from "../components/WalletActions";
 import Lifecycle from "../components/Lifecycle";
 import { useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, WalletLink, ago, num, usd,
+  Badge, Body, Chain, Freshly, Panel, WalletLink, ago, num, short, usd,
 } from "../lib/ui";
+
+// ------------------------------------------------- the candidate inbox --
+//
+// `wallet_candidates`: wallets the winner excavation and Discovery proposed.
+// Triaged HERE and never in Telegram (.396) -- the bot posted a card per
+// pending candidate and the home group read it as spam. Track puts it in the
+// owner's tracked wallets in the home room; Reject takes it out of the inbox.
+
+interface InboxRow {
+  id: number;
+  chain: string;
+  address: string;
+  status: string;
+  trigger_token: string | null;
+  winners: { token: string; symbol: string | null; rank: number | null;
+             milestone: string | null }[];
+  hits: number;
+  evidence: string | null;
+  trader_quality: string | null;
+  realised_usd: number | null;
+  history_complete: boolean;
+  created_at: number | null;
+  decided_why: string | null;
+}
+
+const INBOX_VIEWS: [string, string][] = [
+  ["qualified", "Qualified"], ["tracked", "Tracked"], ["rejected", "Rejected"],
+];
+const EVIDENCE = ["NEW", "INSUFFICIENT", "EARLY_EVIDENCE", "MEASURED",
+                  "CONSISTENT", "PROVEN", "NOTABLE"];
+const MEASURED = EVIDENCE.indexOf("MEASURED");
+
+function InboxActions({ row, onDone }: { row: InboxRow; onDone: () => void }) {
+  const [state, setState] = useState<"idle" | "busy" | "done" | "fail">("idle");
+  const [msg, setMsg] = useState("");
+  if (row.status !== "qualified") {
+    return <span className="muted small">{row.decided_why ?? row.status}</span>;
+  }
+  const act = async (verb: "track" | "reject") => {
+    setState("busy");
+    // Two literal routes, not `/${verb}`: the dashboard QA audit reads each
+    // page's API calls and checks every one against a mounted route.
+    const who = encodeURIComponent(row.address);
+    try {
+      if (verb === "track") await api.post(`/candidates/${who}/track`, {});
+      else await api.post(`/candidates/${who}/reject`, {});
+      setState("done");
+      setMsg(verb === "track" ? "tracked" : "rejected");
+      onDone();
+    } catch (e) {
+      setState("fail");
+      setMsg(e instanceof ApiError ? e.message : String(e));
+    }
+  };
+  return (
+    <>
+      <button className="primary" disabled={state === "busy" || state === "done"}
+              title="Add it to the owner's tracked wallets in the home room, tracking on. Sends no Telegram message."
+              onClick={() => act("track")}>+ Track</button>
+      <button className="danger" disabled={state === "busy" || state === "done"}
+              title="Take it out of the inbox. Forgotten after 14 days."
+              onClick={() => act("reject")}>Reject</button>
+      {state === "busy" && <span className="action busy">…</span>}
+      {state === "done" && <span className="action done">{msg}</span>}
+      {state === "fail" && <span className="action failed">{msg.slice(0, 48)}</span>}
+    </>
+  );
+}
+
+function CandidateInbox() {
+  const [view, setView] = useUrlState<string>(
+    "inbox", "qualified", INBOX_VIEWS.map((v) => v[0]));
+  const live = useLive<{ rows: InboxRow[]; counts: Record<string, number> }>(
+    `/candidates?status=${view}`, { interval: 90 });
+  const counts = live.data?.counts ?? {};
+  const columns: Column<InboxRow>[] = [
+    { key: "wallet", label: "Wallet",
+      cell: (r) => <WalletLink chain={r.chain} address={r.address} from="candidates" /> },
+    { key: "trigger", label: "Trigger token",
+      hint: "the winners it was early in, with its buyer rank in each",
+      cell: (r) => r.winners.length
+        ? r.winners.slice(0, 3).map((w) =>
+            `${w.symbol || short(w.token, 4, 3)} #${w.rank ?? "?"}`).join(" · ")
+        : (r.trigger_token ? short(r.trigger_token, 4, 3) : "—") },
+    { key: "hits", label: "Hits", align: "right", sort: (r) => r.hits,
+      hint: "distinct winners it was early in",
+      cell: (r) => num(r.hits) },
+    { key: "evidence", label: "Evidence",
+      sort: (r) => (r.evidence ? EVIDENCE.indexOf(r.evidence) : -1),
+      hint: "the quality engine's stored verdict on its whole record",
+      cell: (r) => r.evidence
+        ? <Badge tone={EVIDENCE.indexOf(r.evidence) >= MEASURED ? "ok" : "muted"}>
+            {r.evidence.replace("_", " ").toLowerCase()}</Badge>
+        : <span className="muted">not read yet</span> },
+    { key: "pnl", label: "Realised", align: "right",
+      sort: (r) => r.realised_usd,
+      hint: "realised P&L; verified only on a complete history",
+      cell: (r) => usd(r.realised_usd) },
+    { key: "found", label: "Found", sort: (r) => r.created_at,
+      cell: (r) => (r.created_at ? `${ago(r.created_at)} ago` : "—") },
+    { key: "actions", label: "",
+      cell: (r) => <InboxActions row={r} onDone={live.reload} /> },
+  ];
+  return (
+    <Panel title="Qualified candidates"
+           note="wallets early in winners — triaged here, never sent to Telegram"
+           live={{ state: live.state, updatedAt: live.updatedAt, error: live.error }}>
+      <div className="filter-row">
+        <Segmented label="Inbox" value={view} onChange={setView}
+                   options={INBOX_VIEWS.map(([v, l]) =>
+                     [v, `${l} ${counts[v] ?? "—"}`] as [string, string])} />
+      </div>
+      <DataTable rows={live.data?.rows ?? []} columns={columns} dense pageSize={25}
+                 rowKey={(r) => `${r.chain}:${r.address}`}
+                 initialSort={{ key: "hits", dir: "desc" }}
+                 empty={view === "qualified"
+                   ? "No candidate is waiting. They arrive when a wallet is early in a winner and in at least one other."
+                   : `No ${view} candidate.`} />
+    </Panel>
+  );
+}
 
 interface Candidate {
   chain: string;
@@ -140,6 +262,8 @@ export default function Candidates() {
           + (chain ? `&chain=${chain}` : ""))} />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
+
+      <CandidateInbox />
 
       <Lifecycle here={tab === "suggested" ? "SUGGESTED" : tab === "approved" ? "REVIEWED"
                        : tab === "watcher" ? "WATCHER" : tab === "tracked" ? "TRACKED" : "CANDIDATE"}

@@ -398,27 +398,36 @@ def propose_from_winners(chain: str, token: str) -> dict:
     return {"candidates": made, "skipped": skipped}
 
 
-# ----------------------------------------------------- offering a candidate --
+# ------------------------------------------------- the candidate inbox --
+#
+# REVIEWED ON THE DASHBOARD, NEVER IN TELEGRAM (.396). The end-of-pass
+# announcer posted a card for every pending candidate, and the home group
+# read it as spam. A person triages them on the Candidates page: Track or
+# Reject. Nothing here sends a message.
 #
 # NOT `promote_ready`, which never ran and could not have: it read the
-# candidate's sample from `wallet_metrics`, which is written only for wallets
-# already in the universe, so every candidate's sample was 0 against a floor
-# of 5. The record that exists for a candidate is the quality engine's stored
+# candidate's sample from `wallet_metrics`, written only for wallets already
+# in the universe. A candidate's record is the quality engine's stored
 # verdict (`data.wallet_verdicts`), filled once its history has been read.
 
-#: A candidate is offered once it was early in this many DISTINCT winners
-#: inside the window -- three, because two winners can still be luck or a
-#: sniper bot that buys everything, and this is the step a person acts on.
+#: Three distinct winners in the window is what earns a candidate's history
+#: read a place near the front of the queue: two can still be luck or a
+#: sniper bot that buys everything.
 OFFER_MIN_WINNERS = 3
 OFFER_WINDOW_S = 30 * 86400
-#: The evidence a verdict must reach. A wallet below MEASURED has not been
-#: shown to be anything yet, however early it was.
-OFFER_EVIDENCE = ("MEASURED", "CONSISTENT", "PROVEN", "NOTABLE")
-#: Cards a pass may send, and the history-read priority a waiting candidate
-#: is raised to (lower is sooner; /walletcheck is 1, Discovery 3).
-OFFER_PER_PASS = 3
+#: The history-read priority a three-winner candidate with no verdict is
+#: raised to (lower is sooner; /walletcheck is 1, Discovery 3).
 OFFER_BACKFILL_PRIORITY = 2
-OFFERED = "OFFERED"
+#: The evidence that reads as "measured or better" on the inbox.
+OFFER_EVIDENCE = ("MEASURED", "CONSISTENT", "PROVEN", "NOTABLE")
+
+#: The inbox's three views and the stored states each one covers. One
+#: column (`state`) decides it; a second `status` column beside it would be
+#: two places deciding one fact. OFFERED is .395's state for a card that was
+#: sent; those wallets are still undecided.
+VIEWS = {"qualified": ("PENDING", "OFFERED", "INSUFFICIENT"),
+         "tracked": ("PROMOTED",),
+         "rejected": ("REJECTED",)}
 
 _LAST_OFFER: dict = {}
 
@@ -428,19 +437,17 @@ def last_offer_pass() -> dict:
 
 
 def ripe_candidates(limit: int = 20, now: int | None = None) -> list[dict]:
-    """PENDING candidates early in OFFER_MIN_WINNERS distinct winners lately."""
+    """Undecided candidates early in OFFER_MIN_WINNERS distinct winners."""
     t = int(now or _now())
     try:
         return engine.query(
-            "SELECT c.id, c.chain, c.address, c.found_reason, c.early_entries, "
-            "c.sample, c.trader_type, COUNT(DISTINCT b.token) AS wins "
+            "SELECT c.id, c.chain, c.address, COUNT(DISTINCT b.token) AS wins "
             "FROM wallet_candidates c "
             "JOIN winner_buyers b ON b.chain=c.chain AND b.wallet=c.address "
             "JOIN token_watches w ON w.chain=b.chain AND w.token=b.token "
-            "WHERE c.state='PENDING' AND w.milestone IS NOT NULL "
-            "AND b.found_at >= ? "
-            "GROUP BY c.id, c.chain, c.address, c.found_reason, "
-            "c.early_entries, c.sample, c.trader_type "
+            "WHERE c.state IN ('PENDING','OFFERED') "
+            "AND w.milestone IS NOT NULL AND b.found_at >= ? "
+            "GROUP BY c.id, c.chain, c.address "
             "HAVING COUNT(DISTINCT b.token) >= ? "
             "ORDER BY COUNT(DISTINCT b.token) DESC, c.id ASC LIMIT ?",
             (t - OFFER_WINDOW_S, OFFER_MIN_WINNERS, int(limit))) or []
@@ -449,43 +456,20 @@ def ripe_candidates(limit: int = 20, now: int | None = None) -> list[dict]:
         return []
 
 
-def _winners_of(chain: str, wallet: str, since: int) -> list[dict]:
-    return engine.query(
-        "SELECT b.token, b.buy_rank AS rank, w.symbol, w.milestone "
-        "FROM winner_buyers b JOIN token_watches w "
-        "ON w.chain=b.chain AND w.token=b.token "
-        "WHERE b.chain=? AND b.wallet=? AND w.milestone IS NOT NULL "
-        "AND b.found_at >= ? ORDER BY b.found_at DESC",
-        (chain, wallet, since)) or []
+async def candidate_pass(now: int | None = None) -> dict:
+    """Get the three-winner candidates READ, so the inbox can judge them.
 
-
-async def candidate_pass(limit: int = OFFER_PER_PASS,
-                         now: int | None = None) -> dict:
-    """Offer the candidates that have earned it. Never adds one by itself.
-
-    Three distinct winners AND a stored verdict of MEASURED or better: a
-    card to the home rooms with [➕ Track Wallet]. Three winners and no
-    verdict yet: its history read is raised in the queue (the backfill
-    worker's own hourly budget paces it) and it waits. The card is the
-    end of the machine's part; tracking is a person's press.
+    A three-winner candidate with no stored verdict has its history read
+    raised in the queue (the backfill worker's own hourly budget paces
+    it). Sends nothing and decides nothing: a person does, on the inbox.
     """
     t = int(now or _now())
-    out = {"ripe": 0, "offered": 0, "waiting": 0, "below": 0, "at": t}
+    out = {"ripe": 0, "waiting": 0, "measured": 0, "below": 0, "at": t}
     rows = ripe_candidates(now=t)
     out["ripe"] = len(rows)
-    by_chain: dict = {}
-    for r in rows:
-        by_chain.setdefault(r["chain"], []).append(r["address"])
-    try:
-        from data import wallet_verdicts as WV
-        verdicts = {(ch, w): v for ch, addrs in by_chain.items()
-                    for w, v in (WV.for_alert(ch, addrs) or {}).items()}
-    except Exception:                                        # noqa: BLE001
-        verdicts = {}
-    from services import wallet_alpha_alerts as A
+    verdicts = _verdicts(rows)
     for r in rows:
         v = verdicts.get((r["chain"], r["address"]))
-        state = (v or {}).get("evidence_state")
         if not v:
             out["waiting"] += 1
             try:
@@ -497,23 +481,106 @@ async def candidate_pass(limit: int = OFFER_PER_PASS,
                             requested_by="discovery")
             except Exception:                                # noqa: BLE001
                 pass
-            continue
-        if state not in OFFER_EVIDENCE:
+        elif v.get("evidence_state") in OFFER_EVIDENCE:
+            out["measured"] += 1
+        else:
             out["below"] += 1
-            continue
-        if out["offered"] >= int(limit):
-            break
-        got = await A.candidate(
-            r, verdict=v,
-            winners=_winners_of(r["chain"], r["address"], t - OFFER_WINDOW_S))
-        if (got or {}).get("sent"):
-            U.decide_candidate(r["chain"], r["address"], OFFERED,
-                               f"early in {r['wins']} winners, evidence "
-                               f"{state}; offered in Telegram")
-            out["offered"] += 1
     _LAST_OFFER.clear()
     _LAST_OFFER.update(out)
     return out
+
+
+def _verdicts(rows: list) -> dict:
+    """{(chain, wallet): stored verdict}, one indexed read per chain."""
+    by_chain: dict = {}
+    for r in rows or []:
+        by_chain.setdefault(r["chain"], []).append(r["address"])
+    try:
+        from data import wallet_verdicts as WV
+        return {(ch, w): v for ch, addrs in by_chain.items()
+                for w, v in (WV.for_alert(ch, addrs) or {}).items()}
+    except Exception:                                        # noqa: BLE001
+        return {}
+
+
+def view_of(state: str | None) -> str:
+    for view, states in VIEWS.items():
+        if state in states:
+            return view
+    return "qualified"
+
+
+def inbox(view: str = "qualified", chain: str | None = None,
+          limit: int = 200) -> dict:
+    """The dashboard's Candidates inbox. Stored reads only, no provider.
+
+    Each row: the wallet, the token that found it, every winner it was early
+    in (with its rank in each), how many, the stored evidence level and
+    record, and its state. Sorted by winners, then evidence, so the wallets
+    worth a look come first.
+    """
+    v = view if view in VIEWS else "qualified"
+    states = VIEWS[v]
+    where = [f"state IN ({','.join('?' for _ in states)})"]
+    args: list = list(states)
+    if chain:
+        where.append("chain = ?")
+        args.append(chain)
+    try:
+        rows = engine.query(
+            f"SELECT id, chain, address, state, found_via_token, found_reason, "
+            f"early_entries, created_at, updated_at, decided_at, decided_why "
+            f"FROM wallet_candidates WHERE {' AND '.join(where)} "
+            f"ORDER BY COALESCE(early_entries,0) DESC, created_at DESC "
+            f"LIMIT ?", (*args, max(1, min(int(limit), 500)))) or []
+        counts = {k: 0 for k in VIEWS}
+        for c in engine.query(
+                "SELECT state, COUNT(*) AS n FROM wallet_candidates "
+                + ("WHERE chain = ? " if chain else "") + "GROUP BY state",
+                (chain,) if chain else ()) or []:
+            counts[view_of(c["state"])] += int(c["n"] or 0)
+    except Exception as e:                                   # noqa: BLE001
+        return {"rows": [], "counts": {}, "view": v,
+                "error": f"{type(e).__name__}"}
+    wins: dict = {}
+    addrs = [r["address"] for r in rows]
+    for i in range(0, len(addrs), 100):
+        part = addrs[i:i + 100]
+        for b in engine.query(
+                f"SELECT b.chain, b.wallet, b.token, b.buy_rank AS rank, "
+                f"w.symbol, w.milestone FROM winner_buyers b "
+                f"JOIN token_watches w ON w.chain=b.chain AND w.token=b.token "
+                f"WHERE w.milestone IS NOT NULL AND b.wallet IN "
+                f"({','.join('?' for _ in part)}) ORDER BY b.found_at DESC",
+                tuple(part)) or []:
+            wins.setdefault((b["chain"], b["wallet"]), []).append(
+                {"token": b["token"], "symbol": b.get("symbol"),
+                 "rank": b.get("rank"), "milestone": b.get("milestone")})
+    verdicts = _verdicts(rows)
+    out = []
+    for r in rows:
+        key = (r["chain"], r["address"])
+        vd = verdicts.get(key) or {}
+        ws = wins.get(key) or []
+        out.append({
+            "id": r["id"], "chain": r["chain"], "address": r["address"],
+            "status": view_of(r["state"]), "state": r["state"],
+            "trigger_token": r.get("found_via_token"),
+            "found_reason": r.get("found_reason"),
+            "winners": ws,
+            # Distinct winners on record, else the count the proposal
+            # carried -- a Discovery candidate has sightings, not winners.
+            "hits": len({w["token"] for w in ws}) or int(
+                r.get("early_entries") or 0),
+            "evidence": vd.get("evidence_state"),
+            "trader_quality": vd.get("trader_quality"),
+            "realised_usd": vd.get("realised_usd"),
+            "history_complete": bool(vd.get("history_complete")),
+            "created_at": r.get("created_at"),
+            "decided_at": r.get("decided_at"),
+            "decided_why": r.get("decided_why"),
+        })
+    return {"rows": out, "counts": counts, "view": v}
 
 
 def candidate_by_id(cid: int) -> dict | None:
@@ -524,13 +591,19 @@ def candidate_by_id(cid: int) -> dict | None:
         return None
 
 
-def approve(cand: dict, by) -> dict:
-    """A person pressed Track: the candidate is PROMOTED, on their say-so.
+def candidate_by_address(address: str) -> dict | None:
+    try:
+        return engine.one("SELECT * FROM wallet_candidates WHERE address=? "
+                          "ORDER BY id DESC LIMIT 1", (address,))
+    except Exception:                                        # noqa: BLE001
+        return None
 
-    The wallet joins the universe on PROBATION -- the lifecycle every
-    discovered wallet goes through -- with who approved it recorded. The
-    personal list it lands in is the caller's job (`commands`), because the
-    list is per person and per room.
+
+def approve(cand: dict, by) -> dict:
+    """The candidate is PROMOTED on a person's say-so, onto PROBATION.
+
+    The lifecycle every discovered wallet goes through, with who approved
+    it recorded. The personal list it lands in is `track`'s job.
     """
     ch, addr = cand["chain"], cand["address"]
     if cand.get("state") == "PROMOTED":
@@ -539,11 +612,41 @@ def approve(cand: dict, by) -> dict:
                     found_via_token=cand.get("found_via_token"),
                     found_reason=cand.get("found_reason"))
     U.set_wallet_status(ch, addr, U.PROBATION,
-                        why=f"approved in Telegram by {by}",
+                        why=f"approved by {by}",
                         evidence={"early_entries": cand.get("early_entries")},
-                        actor=f"telegram:{by}")
-    U.decide_candidate(ch, addr, "PROMOTED", f"approved in Telegram by {by}")
+                        actor=str(by))
+    U.decide_candidate(ch, addr, "PROMOTED", f"tracked by {by}")
     return {"promoted": True}
+
+
+def track(cand: dict, scope, user_id, by) -> dict:
+    """Track a candidate: ONE implementation, for the dashboard and the
+    Telegram button alike.
+
+    The SAME tracking /add does -- `user_id`'s own list in `scope`, with
+    tracking switched on so the webhook streams it and its buys feed the
+    loop; alerts are left off for its owner to choose, as /add leaves them
+    -- and the candidate PROMOTED onto probation, recorded with who.
+    Returns {"ok", "outcome", "entry", "address"}; the caller resyncs the
+    webhook, because only the caller holds an HTTP client.
+    """
+    import personal
+    ok, outcome, entry = personal.add(scope, user_id, cand["address"],
+                                      "Early winner buyer")
+    if not ok:
+        return {"ok": False, "outcome": outcome}
+    addr = personal.norm(cand["address"])
+    if not (entry or {}).get("tracking"):
+        personal.set_state(scope, user_id, addr, tracking=True)
+        entry = personal.get(scope, user_id, addr) or entry
+    approve(cand, by)
+    return {"ok": True, "outcome": outcome, "entry": entry, "address": addr}
+
+
+def reject(cand: dict, by) -> bool:
+    """Out of the inbox, with who said so. Purged after 14 days."""
+    return bool(U.decide_candidate(cand["chain"], cand["address"],
+                                   "REJECTED", f"rejected by {by}"))
 
 
 def _adopt(chain: str, wallet: str, token: str, appearances: int) -> None:

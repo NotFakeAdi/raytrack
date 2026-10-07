@@ -842,9 +842,9 @@ async def wallet_alpha_worker() -> None:
             except Exception as e:                           # noqa: BLE001
                 print("[wallet-alpha] excavation failed",
                       type(e).__name__, str(e)[:90])
-            # AND OFFER the candidates that earned it: three distinct
-            # winners and a verdict of MEASURED or better get a card with
-            # [Track Wallet]. Nothing is tracked without a press.
+            # AND GET THE THREE-WINNER CANDIDATES READ, so the dashboard's
+            # inbox can show their record. Sends nothing: candidates are
+            # triaged on the Candidates page, never in Telegram (.396).
             try:
                 from services import wallet_import as _wi
                 co = await _wi.candidate_pass()
@@ -3158,9 +3158,12 @@ def _winner_excavation() -> dict:
         from services import wallet_import as _wi
         return {**(_wi.last_pass() or {"looked": 0,
                                        "why": "no pass has run yet"}),
-                # The offer step: ripe candidates, cards sent, and how many
-                # are waiting for a verdict or fell below MEASURED.
-                "offers": _wi.last_offer_pass() or None}
+                # The three-winner candidates: how many, how many wait for
+                # a verdict, how many read MEASURED or better.
+                "offers": _wi.last_offer_pass() or None,
+                # The dashboard inbox, counted: candidates saved, and how
+                # many were tracked or rejected. Nothing goes to Telegram.
+                "inbox": (_wi.inbox("qualified", limit=1) or {}).get("counts")}
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
 

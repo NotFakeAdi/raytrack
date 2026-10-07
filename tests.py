@@ -39160,6 +39160,43 @@ def test_history_reads_can_run_on_their_own_helius_key():
     check("and only the main key's calls reach the monthly plan counter",
           'if not attempt and self.meter == "helius":' in src, True)
 
+
+def test_a_wallet_has_one_nickname_every_surface_reads():
+    """Section 38: a name lived only inside one person's /add list, so the
+    same wallet was named in that DM and a bare address on the home group's
+    card, the dashboard and every export. `data/nicknames` is the one store:
+    keyed by the address (EVM case-folded, Solana never), held in process so
+    the alert path reads it without a query, and never overwritten by an
+    automatic default label."""
+    from data import nicknames as N, engine
+    _fresh_store()
+    sol = "Nick" + "A" * 40
+    evm = "0x" + "Ab" * 20
+    check("unnamed reads None", N.get(sol), None)
+    check("a name is stored", N.set(sol, "  Uncle   Whale ", by="test"), True)
+    check("one line, trimmed", N.get(sol), "Uncle Whale")
+    check("markup never stored", (N.set(evm, "<b>Big & Bold</b>"), N.get(evm)),
+          (True, "bBig and Bold/b"))
+    check("EVM is one wallet in any casing", N.get(evm.upper().replace("0X", "0x")),
+          "bBig and Bold/b")
+    check("Solana case is identity", N.get(sol.lower()), None)
+    check("an automatic label never overwrites a chosen one",
+          (N.set_if_unnamed(sol, "Early winner buyer"), N.get(sol)),
+          (False, "Uncle Whale"))
+    check("many() keys by what the caller passed",
+          N.many([sol, "x", evm.lower()]),
+          {sol: "Uncle Whale", evm.lower(): "bBig and Bold/b"})
+    N.reload()
+    check("it survives a restart (read back from the store)", N.get(sol),
+          "Uncle Whale")
+    check("an empty name clears it", (N.set(sol, "   "), N.get(sol)),
+          (True, None))
+    check("and the row is gone",
+          engine.scalar("SELECT COUNT(*) FROM wallet_nicknames WHERE address=?",
+                        (sol,), default=0), 0)
+    check("not an address is refused", N.set("abc", "x"), False)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

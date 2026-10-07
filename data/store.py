@@ -335,6 +335,10 @@ def reset_for_tests(path: str | None = None) -> dict:
     engine.reset_for_tests(path)
     cache.clear_hot()
     usage._pending.clear()
+    # The nickname map is held in process; a fresh store must not inherit
+    # the last one's names.
+    from data import nicknames
+    nicknames.reload()
     _setup_done = False
     _setup_result = {}
     return setup()

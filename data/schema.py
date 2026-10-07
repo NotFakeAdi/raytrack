@@ -1935,6 +1935,23 @@ CREATE TABLE IF NOT EXISTS wallet_verdicts (
   PRIMARY KEY (chain, wallet)
 )"""
 
+# The ONE human label for a wallet (section 38). Keyed by the address alone:
+# an EVM address is the same wallet on every EVM chain, and Solana and EVM
+# spellings cannot collide; `family` is 'solana' or 'evm'.
+# Before this a name lived only inside one person's /add list, so a card in
+# another room, the dashboard and the exports all printed a bare address.
+# One row per named wallet, upserted; it needs no bound in data/retention.py.
+# `family` leads the key the way chain leads every other address key.
+TABLES["wallet_nicknames"] = """
+CREATE TABLE IF NOT EXISTS wallet_nicknames (
+  family    TEXT_ NOT NULL,
+  address   TEXT_ NOT NULL,
+  nickname  TEXT_ NOT NULL,
+  set_by    TEXT_,
+  set_at    INT_ NOT NULL,
+  PRIMARY KEY (family, address)
+)"""
+
 # Every state change a wallet makes, with the evidence that caused it.
 #
 # Append-only. "Why is this wallet promoted" must be answerable months later,

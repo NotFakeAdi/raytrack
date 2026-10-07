@@ -15,9 +15,10 @@ import { PAGES, isActive, sidebarGroups, describe, workspaceOf,
          workspaceByKey, pageByPath } from "./src/lib/nav.ts";
 
 // Every location worth pinning: a primary page, a tab inside a workspace
-// whose home IS in the sidebar, a tab inside one whose home is NOT, a
-// nested workspace and a detail view. No page declares `tabOf` since the
-// deployment subsystem went, so that case has no location to pin.
+// whose home IS in the sidebar, a tab inside one whose home is NOT, and a
+// detail view. No page declares `tabOf` since the deployment subsystem
+// went, and no workspace is nested since the Engine and its Patterns
+// workspace were retired, so neither case has a location to pin.
 const PLACES = [
   ["/admin", ""],
   ["/admin/live-tokens", ""],
@@ -27,29 +28,25 @@ const PLACES = [
   ["/admin/tokens/solana/So11111111111111111111111111111111111111112", ""],
   ["/admin/wallets", ""],
   ["/admin/compare", ""],
-  ["/admin/autonomous", ""],
-  ["/admin/patterns/all", ""],
-  ["/admin/learning/lab", ""],
+  ["/admin/foundation", ""],
   ["/admin/scans", ""],
   ["/admin/ops/qa", ""],
 ];
 
 const rows = sidebarGroups().flatMap((g) => g.pages);
 const out = {};
-// A HIDDEN page lights nothing, on purpose. Engine and Learning were
-// hidden rather than deleted -- switched off, costing nothing while
-// nobody opens them, still reachable by URL for whoever turns them
-// back on. So "exactly one row" is the rule for pages that HAVE a
-// sidebar home, and "no row" is the rule for the ones that do not.
+// A HIDDEN page lights nothing, on purpose. (Engine and Learning were
+// hidden this way before they were retired; no page is hidden today, but
+// the rule stands.) So "exactly one row" is the rule for pages that HAVE
+// a sidebar home, and "no row" is the rule for the ones that do not.
 const hiddenPlace = (path, search) => {
   const place = describe(path, search);
   if (!place.page) return false;
   if (place.page.hidden) return true;
   const ws = workspaceOf(place.page.path);
   const home = ws ? pageByPath(ws.home) : null;
-  // `ws.parent` is a workspace KEY, not a path -- Patterns sits
-  // inside the Engine workspace, so a page there is hidden because
-  // the grandparent is.
+  // `ws.parent` is a workspace KEY, not a path -- a page in a nested
+  // workspace is hidden when the grandparent is.
   const parent = ws && ws.parent ? workspaceByKey(ws.parent) : null;
   const parentHome = parent ? pageByPath(parent.home) : null;
   return Boolean(home && home.hidden) || Boolean(parentHome

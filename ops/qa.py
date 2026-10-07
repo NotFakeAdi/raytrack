@@ -278,21 +278,6 @@ def mounted_paths() -> set:
         except Exception:                                    # noqa: BLE001
             pass
         try:
-            from dashboard.autonomous_api import router as b
-            out.append(b)
-        except Exception:                                    # noqa: BLE001
-            pass
-        try:
-            from dashboard.patterns_api import router as d
-            out.append(d)
-        except Exception:                                    # noqa: BLE001
-            pass
-        try:
-            from dashboard.learning_api import router as e
-            out.append(e)
-        except Exception:                                    # noqa: BLE001
-            pass
-        try:
             from dashboard.nansen_api import router as f
             out.append(f)
         except Exception:                                    # noqa: BLE001

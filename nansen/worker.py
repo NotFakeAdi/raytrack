@@ -1,8 +1,7 @@
 """The only thing in this repo that spends a Nansen credit on its own.
 
-Everything else reads what this bought. The shape is the learning worker's,
-for the same reasons: bounded per pass, cursor-backed, resumable, and wrapped
-so a failure is a counter rather than a crash.
+Everything else reads what this bought. Bounded per pass, cursor-backed,
+resumable, and wrapped so a failure is a counter rather than a crash.
 
 Three properties are worth stating because they are what make this safe to
 leave running:
@@ -53,14 +52,13 @@ def _now() -> int:
 
 
 def _ledger():
-    """The shared cursor store, imported at CALL time.
+    """The shared job-cursor store (`data/cursors.py`).
 
-    Same reason as `learning.worker`: importing `autonomous.patterns` at
-    module level would make this package depend on that one at import, and
-    an isolation test would fail on a dependency nobody meant to create.
+    It lived in the retired pattern layer; the `nansen:*` cadence stamps
+    are rows in the same `pattern_cursors` table, which survived it.
     """
-    from autonomous.patterns import ledger
-    return ledger
+    from data import cursors
+    return cursors
 
 
 def _due(job: str, now: int) -> bool:

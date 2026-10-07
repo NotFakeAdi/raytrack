@@ -254,19 +254,12 @@ def layer_states() -> dict:
           "this store does not have",
           {"trades": trades})
 
-    layer("patterns", 10, bool(rows("patterns")),
-          "the pattern engine mines stored observations; none exist here",
-          {"patterns": rows("patterns")})
-
-    layer("autonomous", 14, bool(rows("autonomous_events")),
-          "the engine's events and investigations live on the running bot",
-          {"autonomous_events": rows("autonomous_events"),
-           "agent_investigations": rows("agent_investigations")})
-
-    layer("outcomes", 13, bool(rows("learning_outcomes")),
+    # The pattern, autonomous and learning-outcome layers were reported
+    # here too; all three subsystems were retired, so there is no layer
+    # left to attempt. Alert outcomes are still measured, on the alert.
+    layer("outcomes", 13, bool(rows("alert_performance")),
           "outcomes mature against market readings this store never took",
-          {"learning_outcomes": rows("learning_outcomes"),
-           "alert_performance": rows("alert_performance")})
+          {"alert_performance": rows("alert_performance")})
     return out
 
 
@@ -401,8 +394,6 @@ def main(cas: list) -> None:
             for k in ("HELIUS_API_KEY", "NANSEN_API_KEY", "GMGN_API_KEY",
                       "DATABASE_URL")},
         "production_data_modified": False,
-        "patterns_promoted": 0,
-        "models_promoted": 0,
         "alerts_created": 0,
         "note": ("every layer was ATTEMPTED; an UNAVAILABLE here is a real "
                  "precondition read from the real module, never a guess"),

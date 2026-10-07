@@ -1,7 +1,7 @@
 """The periodic ops digest, and the delivery of what was held for it.
 
 §33. One low-noise message, on a schedule, carrying what did not deserve
-an interruption: the counts, the repairs, what the autonomous layers did,
+an interruption: the counts, the repairs, what the optional layers did,
 and what is still open. No data dump and no log tail -- a digest nobody
 reads is the same as no digest, and a hundred lines of telemetry is how
 that happens.
@@ -125,12 +125,8 @@ def _layer_lines() -> list:
         from nansen import worker
         return worker.health()
 
-    def _learning():
-        from learning import worker
-        return worker.health()
-
-    out = ["<b>AUTONOMOUS</b>"]
-    for name, read in (("nansen", _nansen), ("learning", _learning)):
+    out = ["<b>OPTIONAL LAYERS</b>"]
+    for name, read in (("nansen", _nansen),):
         try:
             h = read() or {}
         except Exception as e:                               # noqa: BLE001

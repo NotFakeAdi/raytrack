@@ -197,8 +197,7 @@ def observe(name: str) -> dict:
 # about the second.
 STALE_AFTER = {
     "followup_worker": 900, "backfill_worker": 1800,
-    "autonomous_worker": 1800, "patterns_worker": 7200,
-    "learning_worker": 7200, "nansen_worker": 7200,
+    "nansen_worker": 7200,
     "ops_worker": 900,
 }
 

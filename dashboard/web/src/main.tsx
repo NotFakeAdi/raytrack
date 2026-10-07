@@ -31,33 +31,7 @@ import Coverage from "./pages/Coverage";
 import ApiUsage from "./pages/ApiUsage";
 import Health from "./pages/Health";
 import Database from "./pages/Database";
-import AutonomousEngine from "./pages/AutonomousEngine";
-import AutonomousWatchers from "./pages/AutonomousWatchers";
-import AutonomousEvents from "./pages/AutonomousEvents";
-import AutonomousInvestigations from "./pages/AutonomousInvestigations";
-import AutonomousInvestigation from "./pages/AutonomousInvestigation";
-import AutonomousSignals from "./pages/AutonomousSignals";
-import AutonomousHealth from "./pages/AutonomousHealth";
-import Patterns from "./pages/Patterns";
-import PatternList from "./pages/PatternList";
-import PatternDetail from "./pages/PatternDetail";
-import PatternCandidates from "./pages/PatternCandidates";
-import PatternArchetypes from "./pages/PatternArchetypes";
-import PatternAnomalies from "./pages/PatternAnomalies";
-import PatternFoundation from "./pages/PatternFoundation";
-import Learning from "./pages/Learning";
-import LearningQuality from "./pages/LearningQuality";
-import LearningModels from "./pages/LearningModels";
-import ModelDatasets from "./pages/ModelDatasets";
-import ModelDetail from "./pages/ModelDetail";
-import ModelLab from "./pages/ModelLab";
-import ModelPromotion from "./pages/ModelPromotion";
-import LearningPredictions from "./pages/LearningPredictions";
-import ScanIntelligence from "./pages/ScanIntelligence";
-import LearningScanDetail from "./pages/LearningScanDetail";
-import CaseLab from "./pages/CaseLab";
-import AssessmentOutcomes from "./pages/AssessmentOutcomes";
-import AxisCoverage from "./pages/AxisCoverage";
+import DataFoundation from "./pages/DataFoundation";
 import Nansen from "./pages/Nansen";
 import Ops from "./pages/Ops";
 import OpsIncidents from "./pages/OpsIncidents";
@@ -125,50 +99,14 @@ const router = createBrowserRouter([
       { path: "api", element: <ApiUsage /> },
       { path: "health", element: <Health /> },
       { path: "database", element: <Database /> },
-      // Autonomous intelligence. Its own branch of the route table, as
-      // it is its own subsystem: nothing above depends on it and the
-      // pages below reach only /admin/api/autonomous.
-      { path: "autonomous", element: <AutonomousEngine /> },
-      { path: "autonomous/watchers", element: <AutonomousWatchers /> },
-      { path: "autonomous/events", element: <AutonomousEvents /> },
-      { path: "autonomous/investigations", element: <AutonomousInvestigations /> },
-      { path: "autonomous/investigations/:id", element: <AutonomousInvestigation /> },
-      { path: "autonomous/signals", element: <AutonomousSignals /> },
-      { path: "autonomous/health", element: <AutonomousHealth /> },
-      // Pattern intelligence. Inside the Autonomous category because
-      // it is the same subsystem asking a different question: the
-      // engine reports what it decided, these report what it has
-      // learned from its own record of having decided.
-      { path: "patterns", element: <Patterns /> },
-      { path: "patterns/all", element: <PatternList /> },
-      { path: "patterns/detail", element: <PatternDetail /> },
-      { path: "patterns/candidates", element: <PatternCandidates /> },
-      { path: "patterns/archetypes", element: <PatternArchetypes /> },
-      { path: "patterns/anomalies", element: <PatternAnomalies /> },
-      { path: "patterns/foundation", element: <PatternFoundation /> },
-      // The learning layer. A sibling of the pattern pages rather than a
-      // child: patterns ask what recurs in the record, this asks whether the
-      // record can support a model at all.
-      { path: "learning", element: <Learning /> },
-      { path: "learning/quality", element: <LearningQuality /> },
-      { path: "learning/models", element: <LearningModels /> },
-      { path: "learning/predictions", element: <LearningPredictions /> },
-      { path: "learning/scans", element: <ScanIntelligence /> },
-      { path: "learning/scan", element: <LearningScanDetail /> },
-      { path: "learning/cases", element: <CaseLab /> },
-      { path: "learning/outcomes", element: <AssessmentOutcomes /> },
-      { path: "learning/axes", element: <AxisCoverage /> },
-      // The Model Lab. Under learning/ rather than beside it, because the
-      // lifecycle is about the same examples one layer up -- and because
-      // `test_the_learning_layer_is_additive_and_the_alert_path_cannot_
-      // reach_it` exempts paths containing "learning" and nothing else.
-      { path: "learning/lab", element: <ModelLab /> },
-      { path: "learning/lab/datasets", element: <ModelDatasets /> },
-      { path: "learning/lab/model", element: <ModelDetail /> },
-      { path: "learning/lab/promotion", element: <ModelPromotion /> },
-      // Its own top-level page rather than a learning child: Nansen is a
-      // provider, and grouping it under learning would suggest it feeds
-      // only the model layer when it feeds scans and wallets too.
+      // The autonomous engine (autonomous/*), the pattern layer
+      // (patterns/*) and the learning layer (learning/*) had routes here
+      // and were retired whole; an old link to one falls through to
+      // NotFound. See docs/ARCHIVE_AUTONOMOUS_AND_LEARNING.md. The Data
+      // Foundation page outlived them: it was patterns/foundation.
+      { path: "foundation", element: <DataFoundation /> },
+      // Its own top-level page: Nansen is a provider, and it feeds scans
+      // and wallets.
       { path: "nansen", element: <Nansen /> },
       // Operations. Its own branch, like every optional layer: nothing
       // above depends on it, and these pages reach only /admin/api/ops.

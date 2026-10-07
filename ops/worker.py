@@ -15,7 +15,7 @@ restart is the reason for.
 OFF is the default and the deploy state. With `OPS_ENABLED` unset the
 pass returns immediately, reads nothing and writes nothing -- so "is it
 running" and "is it switched on" stay two separate questions, the same
-way they do for Nansen and the autonomous engine.
+way they do for Nansen.
 """
 from __future__ import annotations
 

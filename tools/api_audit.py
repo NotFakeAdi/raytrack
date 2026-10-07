@@ -25,14 +25,14 @@ import os
 import re
 from collections import defaultdict
 
+# The routers that exist. The agent, autonomous, learning and patterns
+# routers went with their subsystems; naming a deleted file here made the
+# whole audit raise on open before it reported anything.
 ROUTERS = {
     "dashboard/api.py": "/admin/api",
-    "dashboard/agent_api.py": "/admin/api/agent",
-    "dashboard/autonomous_api.py": "/admin/api/autonomous",
-    "dashboard/learning_api.py": "/admin/api/learning",
     "dashboard/nansen_api.py": "/admin/api/nansen",
     "dashboard/ops_api.py": "/admin/api/ops",
-    "dashboard/patterns_api.py": "/admin/api/patterns",
+    "dashboard/product_api.py": "/admin/api/product",
 }
 # Longest first, so a specific router is never shadowed by the generic one.
 PREFIXES = sorted(ROUTERS.values(), key=len, reverse=True)

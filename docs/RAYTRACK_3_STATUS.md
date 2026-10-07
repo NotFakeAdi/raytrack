@@ -52,8 +52,7 @@ had ever set them.
 |---|---|---|
 | 1 | **Home room routed by default.** Wallet, cluster, deployment, funding, market, intelligence → IMMEDIATE. Operational families → admin DM. Seeded ONCE by marker, so switching a family off is not undone by the next deploy. | `test_the_home_room_is_routed_by_default_and_no_other_room_is` |
 | 1 | **Alpha pipeline diagnostics** on `/health`: detected / persisted / dispatched / delivered, each with a timestamp and a 24h count, plus a sentence naming the first stage that explains a gap. | same test; verified against a live-shaped store |
-| 2 | **All three shadow engines default OFF** and still switch on. | `test_the_retired_subsystems_are_off_and_their_derived_data_goes` |
-| 2 | **Their derived data is cleared** in bounded batches on the reclaim pass. Intelligence untouched. | same test: 6 derived tables emptied, 6 intelligence tables byte-identical |
+| 2 | **All three shadow engines retired whole** (autonomous engine, pattern layer, learning layer): code, routes, pages, workers and 24 tables, dropped on the reclaim pass. The live wallet cursors (`pattern_cursors`) kept. See `docs/ARCHIVE_AUTONOMOUS_AND_LEARNING.md`. | `test_the_retired_engines_tables_go_and_the_wallet_cursors_stay`, `test_no_live_module_imports_the_retired_engines` |
 | 4 | **Radar escalation.** The funnel had no middle — `escalate()` existed and nothing called it, so every candidate aged out. Now promotes on a tracked-wallet buy, several buys, liquidity growth, or a deliberate choice, recording which. | `test_a_candidate_is_escalated_only_on_evidence_and_the_reason_is_kept` |
 | 6 | **`/dexradar`**, home rooms only, in `/help`. Card is pure — `audit/` still imports nothing from `services/`. | `test_dexradar_answers_in_the_home_room_and_nowhere_else` |
 | 3 | **Watch stores joined, both directions.** `watch_service.start` already synced Telegram → `token_watches`; `/watchlist` now shows what the radar found, in its own section. | rendered both states; see LIMITATION |
@@ -250,7 +249,6 @@ the one list both sides read now.
 |---|---|---|---|
 | 9 | Dashboard UX pass on Wallets / Discovery / Alpha / Settings | L | Last: it renders whatever the phases above produce |
 | 14/17 | Provenance: every printed number able to say where it came from | L | Partly present (`market_state.describe`); not uniform |
-| 2 | Deleting `autonomous/` and `learning/` outright | L | Deliberately NOT done — the owner asked for HIDDEN, not deleted: off and emptied is reversible, deletion is not |
 
 **The shape §3C's filters must take.** Volume, buy/sell ratio, fresh-wallet
 buys, sniper/bundle % and top-10 holder % each need a provider call per

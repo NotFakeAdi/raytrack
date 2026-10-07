@@ -30,16 +30,17 @@ which is not the same as `OFF` — the system will not broadcast to a room
 it was never told to broadcast to, and the screen says so rather than
 leaving the line out.
 
-Start from a **preset** (Trading, Intelligence, Deployments, System &
-ops, All high value) and adjust. A preset never switches Learning
-notifications on, including the widest one.
+Start from a **preset** (Trading, Intelligence, System & ops, All high
+value) and adjust. A family the contract marks default-off is never switched
+on by a preset, including the widest one (Learning was the only one, and it
+went with the learning layer).
 
 ### Which kinds of alert can actually fire
 
 Settings → Notifications shows every category as **live** or **no producer
 yet**, and the Advanced view names the module each one comes from.
 
-**28 of the 40 categories have a producer today.** The other 12 are
+**24 of the 31 categories have a producer today.** The other 7 are
 configurable and will not fire, and the screen says so rather than offering
 a switch that does nothing. Among them, two are deliberate refusals rather
 than gaps:
@@ -52,8 +53,10 @@ than gaps:
 
 The rest are honest gaps: funding lineage has no change detector; alpha
 candidate is a filtered read of events other categories already carry; and
-the four learning categories are operator-driven lifecycle steps rather
-than events.
+the tracked-wallet buy and the mid/long-term signals have no producer yet.
+(The categories only the retired autonomous engine and learning layer could
+emit -- clusters forming, unusual funding, liquidity anomalies, behaviour
+changes, favourable evidence, model and dataset events -- left with them.)
 
 ### "Why did that not arrive?"
 

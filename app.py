@@ -55,10 +55,7 @@ from config import WEBHOOK_SECRET, TG_SECRET, CHAT_IDS
 
 client: httpx.AsyncClient | None = None
 _worker: asyncio.Task | None = None
-_autonomous_worker: asyncio.Task | None = None
-_patterns_worker: asyncio.Task | None = None
 _dqueue_worker: asyncio.Task | None = None
-_learning_worker: asyncio.Task | None = None
 _nansen_worker: asyncio.Task | None = None
 _ops_worker: asyncio.Task | None = None
 # The wallet-first pass. A module-level handle because the ops
@@ -78,8 +75,7 @@ _backfill_worker: asyncio.Task | None = None
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global client, _worker, _autonomous_worker
-    global _patterns_worker, _learning_worker, _nansen_worker
+    global client, _worker, _nansen_worker
     global _ops_worker, _backfill_worker, _alpha_worker, _dqueue_worker
     db.init()
     store.load_settings()
@@ -158,24 +154,13 @@ async def lifespan(_: FastAPI):
     # and a deploy with no provider keys runs every job to FAILED/UNAVAILABLE
     # with the env var named -- it cannot fail the boot.
     _backfill_worker = asyncio.create_task(backfill_worker())
-    # The autonomous intelligence engine, beside the bot rather than inside it.
+    # The autonomous engine, the pattern layer and the learning layer had
+    # workers here until they were retired whole; see
+    # docs/ARCHIVE_AUTONOMOUS_AND_LEARNING.md before bringing one back.
     #
-    # It is started here like any other worker and is a dependency of NOTHING:
-    # no command imports it, and `AUTONOMOUS_ENGINE=0` makes its loop idle
-    # without touching the store, which is what proves the rest of the product
-    # does not rest on it. It observes, investigates and decides; it does not
-    # deliver. Delivery is the gate the bot already owns, installed below and
-    # off until somebody turns it on.
-    _autonomous_worker = asyncio.create_task(autonomous_worker())
-    # The pattern research layer, beside the engine rather than inside it.
-    # Its own task and its own switch: mining is a different amount of work
-    # from watching, and an operator has to be able to stop one without
-    # stopping the other.
-    _patterns_worker = asyncio.create_task(patterns_worker())
     # The handle is kept like every other worker's: a bare create_task
     # has its only reference dropped and can be garbage collected mid-run.
     _dqueue_worker = asyncio.create_task(discovery_queue_worker())
-    _learning_worker = asyncio.create_task(learning_worker())
     # Optional and OFF by default. The task is always created and the
     # loop inside it returns immediately while the switch is off, so
     # "is it running" and "is it enabled" stay two separate questions.
@@ -194,14 +179,8 @@ async def lifespan(_: FastAPI):
     yield
     if _ops_worker:
         _ops_worker.cancel()
-    if _patterns_worker:
-        _patterns_worker.cancel()
-    if _learning_worker:
-        _learning_worker.cancel()
     if _nansen_worker:
         _nansen_worker.cancel()
-    if _autonomous_worker:
-        _autonomous_worker.cancel()
     if _backfill_worker:
         _backfill_worker.cancel()
     # Shutdown. Anything the per-buy coalescing was holding is written first --
@@ -962,15 +941,17 @@ async def _reclaim_store_space() -> None:
     # THE RESCUE, if the store is wedged. At 0 bytes free nothing above can
     # work -- freeing space is a transaction and a transaction needs journal
     # room -- so the only lever left is DROP TABLE, which unlinks a page tree
-    # instead of journalling a row at a time. Guarded to run once ever: the
-    # file does not shrink afterwards, so "still full" would be true on every
-    # subsequent boot and each one would destroy fresh checkpoints.
+    # instead of journalling a row at a time. The tables it drops are the
+    # ones retired subsystems left behind (`schema.DROPPED_TABLES`), so it
+    # is idempotent and can never take a live table: the one-shot
+    # `emergency_drop_checkpoints` this replaced dropped a table that went
+    # with the autonomous engine.
     try:
         from data import engine as dataengine, retention as dataretention
         if (dataengine.disk() or {}).get("state") == "FULL":
             from data import store as ds
-            rescue = dataretention.emergency_drop_checkpoints()
-            print("[boot] store FULL -- emergency drop:", rescue)
+            rescue = dataretention.drop_retired_tables()
+            print("[boot] store FULL -- retired tables dropped:", rescue)
             ck = dataengine.checkpoint()
             print("[boot] wal checkpoint (retry)", ck)
             # Into /health, not only the log. The first attempt failed with
@@ -998,8 +979,8 @@ async def _reclaim_store_space() -> None:
     # freelist and is reused, so the store stays at its high-water mark
     # for ever. Production measured 5,411MB against roughly 1,400MB of
     # live data in its five biggest tables -- the rest is the ground left
-    # behind by 1.95M checkpoints and 2.69M outcomes that retention has
-    # already deleted. On a volume billed by the gigabyte that is most of
+    # behind by 1.95M checkpoints and 2.69M outcomes that retention
+    # deleted, and by the retired subsystems' tables it has since dropped. On a volume billed by the gigabyte that is most of
     # the bill, and buying a larger plan does not touch it.
     #
     # NOT AUTOMATIC. VACUUM is safe -- it writes a new file and swaps, so
@@ -2374,35 +2355,12 @@ try:
         app.include_router(_product_router)
     except Exception as e:                                   # noqa: BLE001
         print("[boot] product API not mounted", type(e).__name__, e)
-    # The autonomous subsystem's own routes, mounted on the APP rather than
-    # included into the admin router: that router already carries the
-    # /admin/api prefix and this one carries the whole path, so nesting them
-    # would serve every autonomous route at /admin/api/admin/api/autonomous.
-    # Mounted in its own try so the newest surface cannot cost the bot its
-    # existing admin API if it fails to import.
-    try:
-        from dashboard.autonomous_api import router as _auto_router
-        app.include_router(_auto_router)
-    except Exception as _e:                                  # noqa: BLE001
-        print("[admin] autonomous routes unavailable:",
-              type(_e).__name__, str(_e)[:120])
-
-    # Same shape, same reason, its own try: the pattern layer is the newest
-    # surface in the repo and must not be able to cost the dashboard the
-    # routes that already work.
-    try:
-        from dashboard.patterns_api import router as _patterns_router
-        app.include_router(_patterns_router)
-        from dashboard.learning_api import router as _learning_router
-        app.include_router(_learning_router)
-    except Exception as _e:                                  # noqa: BLE001
-        print("[admin] pattern routes unavailable:",
-              type(_e).__name__, str(_e)[:120])
-
-    # Its OWN try, not folded in above. The Nansen layer is optional and
-    # deletable, so a missing package must cost the dashboard nothing --
-    # including the learning routes it would otherwise have been grouped
-    # with.
+    # Optional routers are mounted on the APP rather than included into the
+    # admin router: that router already carries the /admin/api prefix and
+    # each of these carries the whole path, so nesting them would serve
+    # every route at /admin/api/admin/api/... Each in its OWN try: the
+    # Nansen layer is optional and deletable, so a missing package must
+    # cost the dashboard nothing.
     try:
         from dashboard.nansen_api import router as _nansen_router
         app.include_router(_nansen_router)
@@ -2573,32 +2531,6 @@ async def discovery_queue_worker() -> None:
         print("[discovery queue worker]", type(e).__name__, str(e)[:120])
 
 
-async def patterns_worker() -> None:
-    """The pattern research layer's loop, wrapped like every other worker.
-
-    It has no alert seam and needs none. The layer measures and publishes;
-    the only thing that can make one of its findings influence what the bot
-    says is an operator pressing a button on the dashboard, and that route
-    is in `dashboard/patterns_api.py` rather than here.
-    """
-    try:
-        from autonomous.patterns import worker as _patterns
-        await _patterns.worker()
-    except asyncio.CancelledError:
-        raise
-    except Exception as e:                                   # noqa: BLE001
-        print("[patterns worker]", type(e).__name__, redact(e)[:160])
-
-
-def _patterns_health() -> dict:
-    """Never let the newest layer break the one window into the bot."""
-    try:
-        from autonomous.patterns import worker as _patterns
-        return _patterns.health()
-    except Exception as e:                                   # noqa: BLE001
-        return {"error": type(e).__name__}
-
-
 # ------------------------------------------------------------ operations --
 #
 # The supervision, routing and QA layer. Additive like every other package
@@ -2688,10 +2620,10 @@ def _register_workers() -> None:
 
         Each of these already publishes `enabled` in its own health
         block, computed by its own contract -- and those contracts do not
-        agree on a spelling: `AUTONOMOUS_ENGINE` defaults to ON and is
-        disabled by "0", while `NANSEN_ENABLED` defaults to OFF and is
-        enabled by "1". A switch table here would have got both backwards
-        and reported the engine as off on every deploy that never set it.
+        agree on a spelling: `NANSEN_ENABLED` defaults to OFF and is
+        enabled by "1", while others default to ON. A switch table here
+        would have got one of them backwards and reported a worker as off
+        on every deploy that never set it.
         """
         if health is None:
             return lambda: True
@@ -2707,12 +2639,6 @@ def _register_workers() -> None:
     specs = [
         ("followup_worker", "_worker", followup_worker, None, True),
         ("backfill_worker", "_backfill_worker", backfill_worker, None, False),
-        ("autonomous_worker", "_autonomous_worker", autonomous_worker,
-         _autonomous_health, False),
-        ("patterns_worker", "_patterns_worker", patterns_worker,
-         _patterns_health, False),
-        ("learning_worker", "_learning_worker", learning_worker,
-         _learning_health, False),
         ("nansen_worker", "_nansen_worker", nansen_worker,
          _nansen_health, False),
         # `own_health`, NOT `_ops_health`. The deep block includes the
@@ -2759,9 +2685,8 @@ _PRODUCER_TASKS: set = set()
 def _spawn(coro) -> None:
     """Run a producer's async half from a synchronous hook.
 
-    The hooks fire from inside `data.record.watch_alert` and the
-    assessor, neither of which may be slowed down or taken down by the
-    notification layer. With no running loop -- a test, a
+    The hook fires from inside `data.record.watch_alert`, which must not
+    be slowed down or taken down by the notification layer. With no running loop -- a test, a
     script -- the coroutine is closed rather than left pending, which
     keeps "nothing was routed" and "a coroutine was never awaited" from
     looking the same.
@@ -2779,14 +2704,15 @@ def _spawn(coro) -> None:
 def _install_producers() -> None:
     """Wire the existing intelligence into the notification categories.
 
-    Five hooks, each at the ONE place its subsystem records the thing that
-    already happened. None of them decides anything: `ops/producers.py`
-    translates a decision another layer made into a signal, and the
-    routing layer decides who hears it.
+    One hook, at the ONE place the wallet path records the alert that
+    already happened. It decides nothing: `ops/producers.py` translates a
+    decision another layer made into a signal, and the routing layer
+    decides who hears it. The scan-assessment hook went with the learning
+    layer (docs/ARCHIVE_AUTONOMOUS_AND_LEARNING.md).
 
-    Each is installed in its own try. A layer that cannot be imported --
-    `nansen/` deleted, `learning/` unavailable -- must cost the others
-    nothing, which is the same rule the routers upstairs are mounted by.
+    Each hook is installed in its own try, so a layer that cannot be
+    imported costs the others nothing -- the same rule the routers
+    upstairs are mounted by.
     """
     from ops import producers as _prod
 
@@ -2801,12 +2727,7 @@ def _install_producers() -> None:
         datarecord.ON_ALERT = lambda hit, alert_id=None: _spawn(
             _prod.on_wallet_alert(hit, alert_id))
 
-    def _assess():
-        from learning import dataset as _ds
-        _ds.ON_ASSESSED = lambda run, got: _spawn(
-            _prod.on_assessment(run, got))
-
-    for what, fn in (("wallet", _wallet), ("assessment", _assess)):
+    for what, fn in (("wallet", _wallet),):
         _try(what, fn)
 
 
@@ -2876,180 +2797,6 @@ def _nansen_health() -> dict:
         return _nansen.health()
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__, "enabled": False}
-
-
-async def learning_worker() -> None:
-    """The training-data layer's loop.
-
-    It builds point-in-time examples out of rows the bot already wrote,
-    measures what happened after them, and fits baselines into a registry.
-    It has no alert seam and no ACTIVE state to reach: nothing in this
-    process reads a prediction, so the worst a broken pass can do is stop
-    producing data nobody is waiting for.
-    """
-    try:
-        from learning import worker as _learning
-        await _learning.worker()
-    except asyncio.CancelledError:
-        raise
-    except Exception as e:                                   # noqa: BLE001
-        print("[learning worker]", type(e).__name__, redact(e)[:160])
-
-
-def _learning_health() -> dict:
-    """Never let the newest layer break the one window into the bot."""
-    try:
-        from learning import worker as _learning
-        from learning import dataset as _dataset
-        got = _learning.health()
-        got["dataset"] = {k: v for k, v in (_dataset.health() or {}).items()
-                          if k in ("examples", "eligible", "waiting",
-                                   "excluded", "dataset_version",
-                                   "by_eligibility")}
-        return got
-    except Exception as e:                                   # noqa: BLE001
-        return {"error": type(e).__name__}
-
-
-async def autonomous_worker() -> None:
-    """The autonomous engine's loop, wrapped like every other worker here.
-
-    Wrapped rather than started directly so an import error or a bad pass can
-    never take the boot with it: this subsystem is additive, and a product
-    that will not start because its newest and least proven component threw is
-    the opposite of additive.
-    """
-    try:
-        from autonomous import engine as _auto
-        _auto.ALERT_SINK = _autonomous_alert_sink
-        await _auto.worker()
-    except asyncio.CancelledError:
-        raise
-    except Exception as e:                                   # noqa: BLE001
-        print("[autonomous worker]", type(e).__name__, str(e)[:160])
-
-
-def autonomous_alerts_on() -> bool:
-    """Whether a confirmed autonomous finding may actually be sent.
-
-    OFF by default, and deliberately separate from `AUTONOMOUS_ENGINE`. The
-    engine earning its first alert and the bot posting its first unasked
-    message are two different decisions, and the second one is the owner's:
-    every card this bot sends unprompted goes through an approval gate, and a
-    brand new source of them starts silent so its verdicts can be read on the
-    dashboard before anybody's phone buzzes. Set AUTONOMOUS_ALERTS=1 to open
-    it; the engine keeps deciding either way, and /health counts what is
-    waiting.
-    """
-    return (os.environ.get("AUTONOMOUS_ALERTS") or "0").strip() in (
-        "1", "on", "true", "yes")
-
-
-# How long one subject stays quiet after the engine has spoken about it.
-# The investigation queue already refuses to hand the same investigation over
-# twice; this is the second guard, on the SUBJECT, because a settled
-# investigation can be reopened by a new event and "the same token again
-# ninety seconds later" is the shape of spam whatever opened it.
-AUTONOMOUS_ALERT_COOLDOWN_S = 6 * 3600
-
-
-def _autonomous_recently_alerted(chain, subject) -> bool:
-    """Has the engine already spoken about this subject lately?"""
-    if not chain or not subject:
-        return False
-    try:
-        from data import engine as _dbe
-        n = _dbe.scalar(
-            "SELECT COUNT(*) AS n FROM alerts WHERE chain=? AND token=? "
-            "AND alert_type LIKE 'autonomous%' AND triggered_at>?",
-            (chain, subject, int(time.time()) - AUTONOMOUS_ALERT_COOLDOWN_S),
-            default=0)
-        return bool(n)
-    except Exception:                                        # noqa: BLE001
-        # A store that cannot answer is not permission to send. Treated as
-        # "yes, recently" so a failing read can never turn into a repeat.
-        return True
-
-
-async def _autonomous_alert_sink(payload: dict):
-    """Hand one confirmed finding to the ledger and, if it is open, the owner.
-
-    This is the ONLY door between the autonomous engine and anything a person
-    sees, and it is deliberately narrow.
-
-    **The ledger first.** `repo.record_alert` is the same function every other
-    alert is recorded through, so an autonomous finding is graded on the same
-    horizons as a tracked buy and appears in the same outcome tables. The
-    trigger figures are passed under the names the payload actually uses --
-    `trigger_price`, not `price_usd`. They were read under the wrong names
-    until now, which stored NULLs: `record_performance` computes its return
-    against the trigger price, so every horizon would have matured and
-    measured nothing, forever, without ever looking broken.
-
-    **Then the owner, and only the owner.** An alert is a signal, not a
-    subscription: no room asked to hear from the autonomous engine, so
-    nothing is sent to one. The admin DM is the whole audience, which is also
-    why this is not routed through `broadcast.py` -- that gate exists to show
-    the owner what is about to be said to OTHER people, and here the owner is
-    the only reader.
-
-    Returns the alert id when the finding was recorded, which is what the
-    engine stores against the investigation. A card that could not be
-    delivered does not un-record the finding; it is printed and the id stands,
-    because the grading is of the signal and not of the delivery.
-    """
-    if not autonomous_alerts_on():
-        return None
-    chain = payload.get("chain")
-    subject = payload.get("token") or payload.get("wallet")
-    if _autonomous_recently_alerted(chain, subject):
-        return None
-    try:
-        from data import repo as _repo
-        head = payload.get("headline") or {}
-        alert_id = _repo.record_alert(
-            chain, subject, payload.get("alert_type") or "autonomous",
-            symbol=head.get("symbol"),
-            trigger_price=payload.get("trigger_price"),
-            trigger_mcap=payload.get("trigger_mcap"),
-            trigger_liquidity=payload.get("trigger_liquidity"),
-            payload=payload)
-    except Exception as e:                                   # noqa: BLE001
-        print("[autonomous sink]", type(e).__name__, redact(e)[:120])
-        return None
-
-    try:
-        from audit import render
-        from commands import tg
-        card = render.autonomous(payload)
-        for admin in sorted(config.ADMIN_IDS or ()):
-            await tg(client, "sendMessage", chat_id=int(admin), text=card,
-                     parse_mode="HTML", disable_web_page_preview=True)
-    except Exception as e:                                   # noqa: BLE001
-        print("[autonomous card]", type(e).__name__, redact(e)[:120])
-
-    # The notification layer, after the ledger and after the admin card.
-    # LAST on purpose: this sink's contract is to return the alert id, and
-    # a routing failure must not turn a recorded finding into an
-    # unrecorded one. The engine's own cooldown above has already run, so
-    # this cannot be reached twice for one subject inside it.
-    try:
-        from ops import producers as _prod
-        await _prod.on_autonomous(payload)
-    except Exception as e:                                   # noqa: BLE001
-        print("[autonomous route]", type(e).__name__, redact(e)[:120])
-    return alert_id
-
-
-def _autonomous_health() -> dict:
-    """Never let the newest subsystem break the one window into the bot."""
-    try:
-        from autonomous import engine as _auto
-        out = _auto.health()
-        out["alerts_open"] = autonomous_alerts_on()
-        return out
-    except Exception as e:                                   # noqa: BLE001
-        return {"error": type(e).__name__}
 
 
 def _provider_health() -> dict:
@@ -3214,18 +2961,9 @@ def _health_doc():
         # v35 providers and the backfill queue. Configured-or-not and states
         # only: an env var NAME can appear here, a value never can.
         "providers":   _timed(_t, "providers", _provider_health),
-        # The autonomous subsystem, reported even when switched off: "off" and
-        # "on but finding nothing" look identical from outside and are
-        # completely different problems.
-        "autonomous":  _timed(_t, "autonomous", _autonomous_health),
-        # The research layer, reported separately from the engine because it
-        # has its own switch: "watching but not mining" is a real state and a
-        # combined block could not say it.
-        "patterns":    _timed(_t, "patterns", _patterns_health),
-        "learning":    _timed(_t, "learning", _learning_health),
-        # Reported even when switched off, for the same reason the
-        # autonomous block is: "off" and "on but finding nothing" look
-        # identical from outside and are completely different problems.
+        # Reported even when switched off: "off" and "on but finding
+        # nothing" look identical from outside and are completely
+        # different problems.
         "nansen":      _timed(_t, "nansen", _nansen_health),
         # The operations layer: supervision, routing, repairs and QA.
         # Reported even when switched off, for the reason every other

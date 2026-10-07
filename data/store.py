@@ -264,16 +264,13 @@ def _index_mb(table: str, rows: list, n: int) -> float:
 # outside, and /health is the only window into the running bot. These are the
 # three tables whose emptiness makes a scorer say "not enough evidence", so a
 # zero here is the answer to "why is that column a dash".
-# `alert_intel` and `trades` joined the list when the pattern layer shipped,
-# for the same reason: mining needs a population of moments that were FROZEN
-# at the time they describe, and `alert_intel` is the only table that holds
-# them. A pattern page showing nothing is either a miner that has not run or a
-# store with nothing to mine, and those are completely different problems --
-# this is the number that separates them, from the one window into the bot
-# that does not need an admin token.
+# `alert_intel` and `trades` joined the list with the (since retired)
+# pattern layer and stay: `alert_intel` is the only table holding moments
+# FROZEN at the time they describe, and an empty one is a different problem
+# from a reader that has not run -- this separates them, from the one window
+# into the bot that does not need an admin token.
 _INTEL_TABLES = ("wallet_profiles", "wallet_clusters", "wallet_relationships",
-                 "alert_intel", "trades", "funding_edges", "patterns",
-                 "pattern_observations")
+                 "alert_intel", "trades", "funding_edges")
 _INTEL_CACHE: dict = {"ts": 0.0, "rows": {}}
 _INTEL_EVERY = 60.0
 
@@ -301,6 +298,9 @@ def _intel_counts() -> dict:
     try:
         top = engine.scalar("SELECT MAX(id) AS n FROM funding_edges",
                             default=0) or 0
+        # Read directly, not through `cursors.cursor`: that one is @safe
+        # and answers zeros on a failed read, which would print an
+        # unreadable store as a repair that has not started.
         got = engine.one("SELECT cursor_id FROM pattern_cursors WHERE job=?",
                          ("funding:flags",)) or {}
         through = int(got.get("cursor_id") or 0)

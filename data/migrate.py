@@ -54,7 +54,7 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("wallet_relationships", "ADD COLUMN derivation_version INT_"),
     # The one that makes cluster membership answerable as-of at all: the row
     # had no timestamp of any kind, so "was this wallet in that cluster in
-    # March" had no stored answer and `cutoff.py` refuses the table outright.
+    # March" had no stored answer.
     ("cluster_members", "ADD COLUMN observed_at INT_"),
     ("funding_edges", "ADD COLUMN dst_is_service BOOL_"),
     ("funding_edges", "ADD COLUMN flags_at INT_"),
@@ -178,41 +178,6 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # members, so a pin is the only mechanism that reaches all of them --
     # and the id is kept so the next day can unpin the last one.
     ("daily_reports", "ADD COLUMN pinned_message_id INT_"),
-    # v37: the model lifecycle hangs off `learning_models` rather than off a
-    # second registry table. Every one of these is NULL on the rows Phase 4
-    # wrote, and NULL means "fitted before there was a lifecycle" -- it is
-    # never backfilled, because a dataset id invented for a model that was
-    # fitted from a live query would be a lineage that reads as real.
-    ("learning_models", "ADD COLUMN dataset_id INT_"),
-    ("learning_models", "ADD COLUMN stage TEXT_"),
-    ("learning_models", "ADD COLUMN seed INT_"),
-    ("learning_models", "ADD COLUMN algorithm TEXT_"),
-    ("learning_models", "ADD COLUMN hyperparams JSON_"),
-    ("learning_models", "ADD COLUMN rows_hash TEXT_"),
-    ("learning_models", "ADD COLUMN definition_hash TEXT_"),
-    ("learning_models", "ADD COLUMN code_version TEXT_"),
-    ("learning_models", "ADD COLUMN baseline_key TEXT_"),
-    ("learning_models", "ADD COLUMN parent_model_key TEXT_"),
-    ("learning_models", "ADD COLUMN entity_holdout_n INT_"),
-    ("learning_models", "ADD COLUMN combined_holdout_n INT_"),
-    ("learning_models", "ADD COLUMN nansen_state TEXT_"),
-    ("learning_models", "ADD COLUMN promoted_at INT_"),
-    ("learning_models", "ADD COLUMN promoted_by TEXT_"),
-    ("learning_models", "ADD COLUMN retired_at INT_"),
-    ("learning_models", "ADD COLUMN drift_state TEXT_"),
-    # v38: whether a prediction was made on a row the model was fitted on.
-    #
-    # NULL on every existing row and never treated as OOS. That is the whole
-    # migration: a prediction written before this column existed cannot be
-    # shown to be out of sample, so it is not, and the gate that reads
-    # `oos_state = 'OOS'` can never be satisfied by one. Nothing is deleted
-    # and nothing is rewritten -- `candidates.label_predictions` fills them
-    # in going forward, and until it has run the answer is the safe one.
-    ("learning_predictions", "ADD COLUMN oos_state TEXT_"),
-    # The lineage the gate checks against. `model_id` alone cannot say which
-    # dataset a prediction belongs to once a model has been refitted.
-    ("learning_predictions", "ADD COLUMN dataset_id INT_"),
-    ("learning_predictions", "ADD COLUMN training_cutoff INT_"),
     # market_cap or fdv; see the schema comment.
     ("token_performance_snapshots", "ADD COLUMN measure TEXT_"),
 ]

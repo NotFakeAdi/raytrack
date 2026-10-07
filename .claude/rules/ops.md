@@ -18,8 +18,8 @@ works exactly as it did.
 ## Two boundaries that run through everything
 
 **DECISION is not DELIVERY.** "This is interesting" is produced by the layers
-that always produced it (`audit/watch.py`, `services/deploy_intel.py`,
-`autonomous/decisions.py`). "Who hears about it" is produced
+that always produced it (`audit/watch.py`,
+`services/wallet_alpha_alerts.py`). "Who hears about it" is produced
 here. Merging them is how a threshold change became a routing change: the
 deployment layer had `will_send` deciding delivery inside the scorer, so the
 only way to quieten a noisy room was to blind the scorer.
@@ -35,7 +35,7 @@ the new state back. `REPAIRED` and `VERIFIED` are different columns in
 `contract.AUTOMATIC` is the left column and `contract.NEEDS_HUMAN` the right.
 `needs_human()` **defaults to True**, so a playbook added without being
 classified refuses rather than running — an omission must not become an
-approval, the same rule `@safe` defaults enforce in `learning/promotion.py`.
+approval.
 `contract.FORBIDDEN` is the third list: generated-code execution, arbitrary
 shell, source mutation, dependency install, git, secret mutation, model
 promotion and trade execution, none of which happen at any switch setting.
@@ -82,22 +82,23 @@ outside `ops/` called `delivery.dispatch`** -- every wallet, deployment and
 autonomous category was routeable and silent. LIVE/DECLARED is derived from
 `producers.WIRED` now, and a test compares the two in both directions.
 
-Four hooks, each at the ONE place its subsystem records the thing that
-already happened, installed by `app._install_producers`. There were five:
-the investigation agent owned INVESTIGATION_RESULT and ALERT_CANDIDATE, and
-when it was deleted both categories went with it rather than being left
-routeable and unproducible.
+Hooks sit at the ONE place their subsystem records the thing that already
+happened, installed by `app._install_producers`. Retired subsystems took
+their hooks AND their categories with them rather than leaving them
+routeable and unproducible: the investigation agent (INVESTIGATION_RESULT,
+ALERT_CANDIDATE), the deployment pipeline, and the autonomous engine and
+learning layer (CLUSTER_FORMING, STRONG_COORDINATION, UNUSUAL_FUNDING,
+LIQUIDITY_ANOMALY, BEHAVIOUR_CHANGE, HIGH_INTEREST_SIGNAL, OUTCOME_UPDATE,
+FAVORABLE_EVIDENCE, the AUTONOMOUS and LEARNING families).
 
 | Hook | Where | Categories |
 |---|---|---|
 | `data.record.ON_ALERT` | after `watch_alert` writes the row | WHALE_BUY, FRESHIE_BUY, DORMANT_REENTRY, LARGE_SELL, CONVICTION |
 | `services.deploy_worker.ON_SENT` | after `funnel.SENT` | NEW_DEPLOYMENT, HIGH_VALUE_DEPLOYER, DEPLOYER_REPETITION |
-| `learning.dataset.ON_ASSESSED` | after `scan.store` | FAVORABLE_EVIDENCE |
-| `app._autonomous_alert_sink` | after the ledger and the admin card | the engine's reasons: clusters, funding, liquidity, behaviour, outcomes, deployments, the three wallet kinds |
 
 Rules that hold for all of them:
 
-- **A hook, never an import.** `data/`, `services/` and `learning/` must
+- **A hook, never an import.** `data/` and `services/` must
   not depend on `ops/`, which already depends on two of them. A test
   asserts none of the three imports it.
 - **At the WRITER, not the caller.** `watch_alert` has three call sites in
@@ -112,9 +113,10 @@ Rules that hold for all of them:
   `data.record.alert_type` rather than restating the label precedence --
   that function knows the dormant labels are `dormant_7d`/`dormant_10d` and
   that dormant-and-whale is its own kind.
-- **One fact, one dedup key.** A whale buy reaches the layer twice (the
-  alert gate now, the engine after investigating). Both pass the tx
-  signature as the signal's `event`, so the routing layer folds them.
+- **One fact, one dedup key.** A signal's `event` is the fact's own
+  identity (the tx signature for a buy), so a redelivery folds into one
+  message. (The retired autonomous engine raised the same whale buy a
+  second time after investigating; this is what folded the pair.)
 
 `producers.NOT_WIRED` is the other half and is the more important one: 12
 categories with the reason each has no producer. `VERIFIED_BUNDLE` is

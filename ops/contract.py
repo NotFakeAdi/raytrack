@@ -13,9 +13,8 @@ and nothing here reads the store.
 Two boundaries run through the whole package and are worth stating once.
 
 **DECISION is not DELIVERY.** "This is interesting" is produced by the
-intelligence layers that already exist (`audit/watch.py`, `services/
-`autonomous/decisions.py`). "Who hears
-about it" is produced here. Merging them is how a threshold change silently
+intelligence layers that already exist (`audit/watch.py`,
+`services/wallet_alpha_alerts.py`). "Who hears about it" is produced here. Merging them is how a threshold change silently
 became a routing change: the deployment layer had `will_send` deciding
 delivery inside the scorer, and the only way to stop a noisy room was to
 make the scorer blind.
@@ -203,21 +202,23 @@ DORMANT_REENTRY = "DORMANT_REENTRY"
 LARGE_SELL = "LARGE_SELL"
 CONVICTION = "CONVICTION"
 
-CLUSTER_FORMING = "CLUSTER_FORMING"
-STRONG_COORDINATION = "STRONG_COORDINATION"
 BUNDLE_LIKE = "BUNDLE_LIKE"
 VERIFIED_BUNDLE = "VERIFIED_BUNDLE"
 
-UNUSUAL_FUNDING = "UNUSUAL_FUNDING"
 FUNDING_LINEAGE = "FUNDING_LINEAGE"
 
-LIQUIDITY_ANOMALY = "LIQUIDITY_ANOMALY"
-
 ALPHA_CANDIDATE = "ALPHA_CANDIDATE"
-FAVORABLE_EVIDENCE = "FAVORABLE_EVIDENCE"
-HIGH_INTEREST_SIGNAL = "HIGH_INTEREST_SIGNAL"
-BEHAVIOUR_CHANGE = "BEHAVIOUR_CHANGE"
 SMART_MONEY_LIKE = "SMART_MONEY_LIKE_ACTIVITY"
+
+# CLUSTER_FORMING, STRONG_COORDINATION, UNUSUAL_FUNDING, LIQUIDITY_ANOMALY,
+# BEHAVIOUR_CHANGE, HIGH_INTEREST_SIGNAL and OUTCOME_UPDATE had ONE
+# producer, the autonomous engine's alert sink; FAVORABLE_EVIDENCE had one,
+# the learning layer's scan assessor. Both were retired whole, so these
+# went with them for the reason INVESTIGATION_RESULT did below: a category
+# nothing can emit is a checkbox that cannot fire. The AUTONOMOUS and
+# LEARNING families (and MODEL_READY, MODEL_SHADOW, DRIFT, DATASET_READY)
+# went too. Stored routes and deliveries naming them stay readable as
+# strings; nothing can route to them again.
 
 # RayTrack 2.0 (section 29). The wallet-first categories.
 #
@@ -249,7 +250,6 @@ LONG_TERM_SIGNAL = "LONG_TERM_SIGNAL"
 # agent was the only thing that could emit either, and a category nothing
 # can emit is the "checkbox that cannot fire" the notes forbid -- so they
 # went with it rather than being left routeable and permanently silent.
-OUTCOME_UPDATE = "OUTCOME_UPDATE"
 
 INCIDENT = "INCIDENT"
 PROVIDER_FAILURE = "PROVIDER_FAILURE"
@@ -262,11 +262,6 @@ REPAIRED = "REPAIRED"
 REPAIR_FAILED = "REPAIR_FAILED"
 REPAIR_DEGRADED = "REPAIR_DEGRADED"
 
-MODEL_READY = "MODEL_READY"
-MODEL_SHADOW = "MODEL_SHADOW"
-DRIFT = "DRIFT"
-DATASET_READY = "DATASET_READY"
-
 QA_FAILED = "QA_FAILED"
 
 # The families a person configures. The operator picks a family and a
@@ -277,29 +272,24 @@ CLUSTER = "CLUSTER"
 FUNDING = "FUNDING"
 MARKET = "TOKEN_MARKET"
 INTELLIGENCE = "INTELLIGENCE"
-AUTONOMOUS = "AUTONOMOUS"
 SYSTEM = "SYSTEM"
 SELF_HEAL = "SELF_HEAL"
-LEARNING = "LEARNING"
 QA = "QA"
 
 #: DEPLOYMENT is gone with the pipeline that filled it. A FAMILY with no
 #: category left is a routing tab an operator can open and never
 #: configure anything in -- "a checkbox that cannot fire must not exist",
-#: one level up.
+#: one level up. AUTONOMOUS and LEARNING went the same way with their
+#: subsystems.
 FAMILIES = (WALLET, CLUSTER, FUNDING, MARKET, INTELLIGENCE,
-            AUTONOMOUS, SYSTEM, SELF_HEAL, LEARNING, QA)
+            SYSTEM, SELF_HEAL, QA)
 
 FAMILY_OF = {
     WHALE_BUY: WALLET, FRESHIE_BUY: WALLET, DORMANT_REENTRY: WALLET,
     LARGE_SELL: WALLET, CONVICTION: WALLET,
-    CLUSTER_FORMING: CLUSTER, STRONG_COORDINATION: CLUSTER,
     BUNDLE_LIKE: CLUSTER, VERIFIED_BUNDLE: CLUSTER,
-    UNUSUAL_FUNDING: FUNDING, FUNDING_LINEAGE: FUNDING,
-    LIQUIDITY_ANOMALY: MARKET,
-    ALPHA_CANDIDATE: INTELLIGENCE, FAVORABLE_EVIDENCE: INTELLIGENCE,
-    HIGH_INTEREST_SIGNAL: INTELLIGENCE, BEHAVIOUR_CHANGE: INTELLIGENCE,
-    SMART_MONEY_LIKE: INTELLIGENCE,
+    FUNDING_LINEAGE: FUNDING,
+    ALPHA_CANDIDATE: INTELLIGENCE, SMART_MONEY_LIKE: INTELLIGENCE,
     # Wallet-first. The buy categories are WALLET because that is the
     # family an operator already routes wallet activity with; the discovery
     # and lifecycle ones are INTELLIGENCE, because "we found a wallet" is
@@ -311,12 +301,9 @@ FAMILY_OF = {
     NEW_WALLET_CANDIDATE: INTELLIGENCE,
     WALLET_PROMOTED: INTELLIGENCE, WALLET_RETIRED: INTELLIGENCE,
     MID_TERM_SIGNAL: INTELLIGENCE, LONG_TERM_SIGNAL: INTELLIGENCE,
-    OUTCOME_UPDATE: AUTONOMOUS,
     INCIDENT: SYSTEM, PROVIDER_FAILURE: SYSTEM, DATABASE_DEGRADED: SYSTEM,
     QUEUE_BACKLOG: SYSTEM, WATCHER_STALLED: SYSTEM, DELIVERY_FAILURE: SYSTEM,
     REPAIRED: SELF_HEAL, REPAIR_FAILED: SELF_HEAL, REPAIR_DEGRADED: SELF_HEAL,
-    MODEL_READY: LEARNING, MODEL_SHADOW: LEARNING, DRIFT: LEARNING,
-    DATASET_READY: LEARNING,
     QA_FAILED: QA,
 }
 
@@ -325,8 +312,8 @@ CATEGORIES = tuple(FAMILY_OF)
 FAMILY_LABEL = {
     WALLET: "Wallet", CLUSTER: "Clusters",
     FUNDING: "Funding", MARKET: "Token & market",
-    INTELLIGENCE: "Intelligence", AUTONOMOUS: "Autonomous",
-    SYSTEM: "System", SELF_HEAL: "Self-heal", LEARNING: "Learning",
+    INTELLIGENCE: "Intelligence",
+    SYSTEM: "System", SELF_HEAL: "Self-heal",
     QA: "Dashboard QA",
 }
 
@@ -379,21 +366,16 @@ PRIORITY_MEANING = {
 DEFAULT_PRIORITY = {
     WHALE_BUY: P1, FRESHIE_BUY: P1, DORMANT_REENTRY: P1,
     LARGE_SELL: P2, CONVICTION: P2,
-    CLUSTER_FORMING: P1, STRONG_COORDINATION: P1, BUNDLE_LIKE: P2,
-    VERIFIED_BUNDLE: P1,
-    UNUSUAL_FUNDING: P1, FUNDING_LINEAGE: P2,
-    LIQUIDITY_ANOMALY: P2,
+    BUNDLE_LIKE: P2, VERIFIED_BUNDLE: P1,
+    FUNDING_LINEAGE: P2,
     # P2, not P1. A sustained volume move is worth knowing and is not
     # worth interrupting somebody for -- §15's "signal, not spam" applied
     # to the one category most able to fire often.
     VOLUME_SURGE: P2,
-    ALPHA_CANDIDATE: P1, FAVORABLE_EVIDENCE: P1,
-    HIGH_INTEREST_SIGNAL: P1, BEHAVIOUR_CHANGE: P2, SMART_MONEY_LIKE: P1,
-    OUTCOME_UPDATE: P3,
+    ALPHA_CANDIDATE: P1, SMART_MONEY_LIKE: P1,
     INCIDENT: P0, PROVIDER_FAILURE: P2, DATABASE_DEGRADED: P0,
     QUEUE_BACKLOG: P2, WATCHER_STALLED: P1, DELIVERY_FAILURE: P1,
     REPAIRED: P3, REPAIR_FAILED: P1, REPAIR_DEGRADED: P2,
-    MODEL_READY: P2, MODEL_SHADOW: P3, DRIFT: P2, DATASET_READY: P3,
     QA_FAILED: P2,
 }
 
@@ -451,7 +433,7 @@ PRESETS = {
     "INTELLIGENCE": {
         "label": "Intelligence",
         "why": "what the system concluded, not every event it saw",
-        "families": {INTELLIGENCE: IMMEDIATE, AUTONOMOUS: DIGEST,
+        "families": {INTELLIGENCE: IMMEDIATE,
                      FUNDING: DIGEST, CLUSTER: DIGEST},
     },
     "OPS": {
@@ -462,14 +444,15 @@ PRESETS = {
     "ALL_HIGH_VALUE": {
         "label": "All high value",
         "why": "every family, immediate at P1 and above, digest below",
-        "families": {f: (IMMEDIATE if f not in (LEARNING, QA, AUTONOMOUS)
-                         else DIGEST) for f in FAMILIES},
+        "families": {f: (IMMEDIATE if f != QA else DIGEST)
+                     for f in FAMILIES},
     },
 }
 
-# §9, last line, and it is load-bearing: learning notifications default OFF
-# unless explicitly enabled. Applying a preset never turns this family on.
-DEFAULT_OFF_FAMILIES = (LEARNING,)
+# §9, last line: a family listed here defaults OFF and no preset turns it
+# on. It held LEARNING until the learning layer was retired; the mechanism
+# in `routing.apply_preset` stays so the next such family is one line.
+DEFAULT_OFF_FAMILIES: tuple = ()
 
 
 # -------------------------------------------------------------- subsystems --
@@ -485,7 +468,6 @@ DEFAULT_OFF_FAMILIES = (LEARNING,)
 # fully-registered process look half-registered.
 WORKER_SUBSYSTEMS = (
     "followup_worker", "backfill_worker",
-    "autonomous_worker", "patterns_worker", "learning_worker",
     "nansen_worker", "ops_worker",
     # RayTrack 2.0 (section 69). The wallet-first pass: token watches,
     # wallet measurement and probation. Registered with the EXISTING
@@ -627,8 +609,8 @@ FORBIDDEN = {
     "dependency install": "no pip, no npm, at any severity",
     "git": "no commit, no push, no checkout",
     "secret mutation": "no writes to os.environ for a credential",
-    "model promotion": "learning/promotion.py requires an operator and this "
-                       "package never supplies one",
+    "model promotion": "there is no model in this repository to promote "
+                       "and this package does not add one",
     "trade execution": "there is no trade path in this repository and this "
                        "package does not add one",
 }
@@ -639,9 +621,7 @@ def needs_human(what: str) -> bool:
 
     The default matters. An unrecognised repair name is treated as needing
     a person, so a playbook added without being classified refuses instead
-    of running -- the same shape as `@safe` defaulting to NO in
-    learning/promotion.py, and for the same reason: an omission must not
-    become an approval.
+    of running: an omission must not become an approval.
     """
     w = (what or "").strip().lower()
     if not w:

@@ -1,9 +1,12 @@
 """Point-in-time rules for an outside provider. The part that can leak.
 
-Phase 4 built a dataset whose whole claim is that a feature was computable
-at T0. Everything else in this phase is enrichment; this module is the part
-that can quietly destroy that claim, so it is small, it is separate, and
-every rule in it is a refusal rather than a conversion.
+Any answer RayTrack keeps about the past has to be honest about WHEN it
+was true and when RayTrack learned it. Everything else in this package is
+enrichment; this module is the part that can quietly break that, so it is
+small, it is separate, and every rule in it is a refusal rather than a
+conversion. (The learning layer's training examples were its first reader;
+that layer is retired and `usable_for_training` went with it -- the
+anchoring rules below still govern every historical request.)
 
 THE THREE CLOCKS, and why none of them substitutes for another:
 
@@ -19,9 +22,9 @@ the model the answer.
 
 For a POINT_IN_TIME endpoint, Nansen reconstructs the state at a past day
 and resolves labels as of that day -- so the provider reference time is
-genuinely historical. Knowledge time is still retrieval time, and the two
-worlds stay separate exactly as `learning.contract` requires: MARKET as-of
-may use the provider reference, KNOWLEDGE as-of may not.
+genuinely historical. Knowledge time is still retrieval time: what was
+TRUE as of a day may use the provider reference, what RayTrack KNEW may
+not.
 
 And the granularity problem, which is the one that would have been invisible:
 Nansen's as-of is a calendar day; RayTrack's T0 is a second. Asking for T0's
@@ -101,65 +104,6 @@ def knowledge_ts(endpoint_key: str, retrieved_at: int,
     whatever the answer was about.
     """
     return int(retrieved_at)
-
-
-def usable_for_training(fact: dict, world: str, t0: int) -> dict:
-    """May this enrichment fact be a feature of a historical example?
-
-    Three ways to say no, and they are different reasons:
-
-      * the endpoint is CURRENT_ONLY -- there is no historical answer, only
-        today's answer misfiled;
-      * the fact's knowledge time is after T0 -- RayTrack did not have it;
-      * the anchor is too stale to stand in for T0.
-
-    A no is UNKNOWN or UNAVAILABLE, never a zero and never a default. This
-    returns a decision with its reason so the refusal is reportable rather
-    than a silently absent column.
-    """
-    from learning import contract as lc
-
-    ep = nc.ENDPOINTS.get(fact.get("endpoint") or "")
-    pit = (ep or {}).get("point_in_time", nc.CURRENT_ONLY)
-    t0 = int(t0 or 0)
-    know = int(fact.get("knowledge_ts") or fact.get("retrieved_at") or 0)
-    ref = fact.get("provider_reference_ts")
-
-    if world == lc.AS_OF_KNOWLEDGE:
-        # The strict world. Only a fact this bot actually held at T0.
-        if not know or know > t0:
-            return {"usable": False, "state": nc.UNKNOWN,
-                    "why": "RayTrack retrieved this after T0, so it was not "
-                           "knowledge it had then. A point-in-time answer "
-                           "about the past is still learned today"}
-        if pit != nc.POINT_IN_TIME and know > t0:
-            return {"usable": False, "state": nc.UNKNOWN,
-                    "why": "this endpoint answers about now"}
-        return {"usable": True, "state": nc.AVAILABLE,
-                "why": "retrieved before T0, so it was held then"}
-
-    if world == lc.AS_OF_MARKET:
-        # The market world asks what was TRUE, not what was known -- so a
-        # genuine point-in-time reconstruction qualifies and a current
-        # reading does not, however recently it was taken.
-        if pit != nc.POINT_IN_TIME:
-            return {"usable": False, "state": nc.UNAVAILABLE,
-                    "why": "CURRENT_ONLY: this endpoint has no historical "
-                           "answer to give, so there is nothing to place at "
-                           "T0"}
-        if not ref or int(ref) > t0:
-            return {"usable": False, "state": nc.UNKNOWN,
-                    "why": "the provider's reference time is not before T0"}
-        stale = int(fact.get("staleness_s") or (t0 - int(ref)))
-        if stale > MAX_ANCHOR_STALENESS_S:
-            return {"usable": False, "state": nc.STALE,
-                    "why": f"the anchor is {stale // 3600}h before T0, past "
-                           f"the {MAX_ANCHOR_STALENESS_S // 3600}h bound"}
-        return {"usable": True, "state": nc.AVAILABLE,
-                "why": f"reconstructed as of a day {stale // 3600}h before T0"}
-
-    return {"usable": False, "state": nc.UNAVAILABLE,
-            "why": f"{world} is not a world this layer knows"}
 
 
 def stamp(endpoint_key: str, *, provider_reference_ts: int | None = None,

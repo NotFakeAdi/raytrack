@@ -1,8 +1,8 @@
 """The policy: which category goes where, in what mode, above what priority.
 
 This is the layer §31 asks for between DECISION and DELIVERY. Nothing here
-decides that something is interesting -- `audit/watch.py`, the wallet
-alpha engine and the autonomous engine did that, and this package would be
+decides that something is interesting -- `audit/watch.py` and the wallet
+alpha engine did that, and this package would be
 a second opinion about it if it tried. What this decides is who hears it.
 
 The resolution order is the whole design, and it is deliberately short:
@@ -160,10 +160,9 @@ def set_route(dest_id: int, family: str, mode: str, operator: str, *,
               cooldown_s: int | None = None, now: int | None = None) -> bool:
     """Write one rule. Refuses anything not in the vocabulary.
 
-    `operator` is positional-required for the same reason it is in
-    learning/promotion.py: a change to where alerts go is an action a
-    person took, and a row that cannot name who took it is a row nobody
-    can undo with confidence.
+    `operator` is positional-required: a change to where alerts go is an
+    action a person took, and a row that cannot name who took it is a row
+    nobody can undo with confidence.
     """
     if not (operator or "").strip():
         return False
@@ -213,10 +212,11 @@ def apply_preset(dest_id: int, preset: str, operator: str,
                  now: int | None = None) -> dict:
     """§8. One choice instead of eleven.
 
-    LEARNING is never switched on by a preset, including ALL_HIGH_VALUE.
-    §9's last line makes that a rule rather than a default, so it is
-    enforced here where the bulk write happens rather than left to
-    whoever writes the next preset.
+    A family in `contract.DEFAULT_OFF_FAMILIES` is never switched on by a
+    preset, including ALL_HIGH_VALUE (it held LEARNING until that layer
+    was retired). §9's last line makes that a rule rather than a default,
+    so it is enforced here where the bulk write happens rather than left
+    to whoever writes the next preset.
     """
     p = c.PRESETS.get((preset or "").upper())
     if not p:
@@ -333,9 +333,8 @@ def vocabulary() -> dict:
 # is NOT that, and gets nothing here; it still has to be routed by hand.
 #
 # ONCE, BY MARKER. Seeding on every boot would undo the operator: switching
-# a family off would come back on at the next deploy, which is the
-# behaviour `retention.emergency_drop_checkpoints` uses the same guard to
-# avoid. Absent rows are the exceptions; the marker is the memory.
+# a family off would come back on at the next deploy. Absent rows are the
+# exceptions; the marker is the memory.
 
 _SEEDED_KEY = "ops_home_routes_seeded"
 
@@ -348,13 +347,10 @@ HOME_DEFAULTS = {
     c.FUNDING: c.IMMEDIATE,
     c.MARKET: c.IMMEDIATE,
     c.INTELLIGENCE: c.IMMEDIATE,
-    # The engine is shadow and cannot send anything anyway; an explicit OFF
-    # says so rather than leaving it NOT_CONFIGURED, which reads as an
+    # An explicit OFF rather than NOT_CONFIGURED, which reads as an
     # oversight.
-    c.AUTONOMOUS: c.OFF,
     c.SYSTEM: c.OFF,
     c.SELF_HEAL: c.OFF,
-    c.LEARNING: c.OFF,
     c.QA: c.OFF,
 }
 

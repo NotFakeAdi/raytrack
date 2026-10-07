@@ -36,12 +36,12 @@ STALE = "STALE"
 UNSUPPORTED = "UNSUPPORTED"
 
 # How recently something must have happened to count as ACTIVE. Per area,
-# because a chain's event feed and a learning pass run on completely
+# because a chain's trade feed and a cohort pass run on completely
 # different clocks and one ceiling over both would either cry wolf or say
 # nothing.
 FRESH_S = {
-    "events": 3600, "scans": 86400,
-    "trades": 21600, "alerts": 86400, "investigations": 86400,
+    "scans": 86400,
+    "trades": 21600, "alerts": 86400,
     "wallets": 86400, "funding": 172800, "relationships": 172800,
     "performance": 172800, "clusters": 172800, "behaviour": 172800,
 }
@@ -104,9 +104,6 @@ def by_chain(now: int | None = None) -> dict:
     out = {}
     for ch in CHAINS:
         out[ch] = {
-            "events": _state("events",
-                             _latest("autonomous_events", "observed_at",
-                                     "chain=?", (ch,)), now=now),
             "trades": _state("trades",
                              _latest("trades", "ts", "chain=?", (ch,)),
                              now=now),
@@ -122,19 +119,9 @@ def by_chain(now: int | None = None) -> dict:
 
 @safe({})
 def by_area(now: int | None = None) -> dict:
-    """The things that are not per chain: queues, cohorts, the engine."""
+    """The things that are not per chain: cohorts, the graph, outcomes."""
     now = int(now or _now())
-    try:
-        import os
-        engine_on = (os.getenv("AUTONOMOUS_ENGINE", "") or "").strip() \
-            in ("1", "on", "true", "yes")
-    except Exception:                                        # noqa: BLE001
-        engine_on = False
     return {
-        "engine_investigations": _state(
-            "investigations", _latest("autonomous_investigations",
-                                      "created_at"),
-            enabled=engine_on, now=now),
         "wallet_cohorts": _state(
             "wallets", _latest("wallet_features", "computed_at"), now=now),
         "funding": _state("funding", _latest("funding_edges", "ts"),
@@ -151,9 +138,6 @@ def by_area(now: int | None = None) -> dict:
         "performance": _state("performance",
                               _latest("alert_performance", "measured_at"),
                               now=now),
-        "learning": _state("investigations",
-                           _latest("learning_examples", "created_at"),
-                           now=now),
         "scans": _state("scans", _latest("discovery_runs", "started_at"),
                         now=now),
     }

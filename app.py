@@ -1720,6 +1720,18 @@ async def followup_worker() -> None:
             except Exception as e:
                 print("[clusters]", type(e).__name__, str(e)[:90])
 
+            # OPERATORS, right after the clusters they read. Twenty wallets one
+            # operator funded are one opinion, not twenty, and Top Wallets
+            # collapses a linked group only if something assigns it. Cheap
+            # when nothing changed: derive() checks a fingerprint first.
+            try:
+                from services import operators as _ops_groups
+                og = _ops_groups.derive()
+                if not og.get("skipped"):
+                    print("[operators]", og)
+            except Exception as e:                           # noqa: BLE001
+                print("[operators]", type(e).__name__, str(e)[:90])
+
             # And what the WALLET did, which is the half a chart cannot show.
             # Reads rows the bot already wrote -- no chain call, no extra API
             # cost -- and sends only the checkpoints where something actually

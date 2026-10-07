@@ -12,8 +12,7 @@ ladder answered -- which is also what makes "we are not spending anything"
 provable rather than asserted.
 
 NOTHING HERE RUNS ON THE SCAN PATH. A scan writes its rows and returns; the
-enrichment worker reads them afterwards on its own budget, exactly as the
-learning layer does. A Telegram card has never waited on Nansen and cannot
+enrichment worker reads them afterwards on its own budget. A Telegram card has never waited on Nansen and cannot
 start to: §24 says a Nansen failure must not break `/scan`, and the only
 way to guarantee that is for `/scan` not to call it.
 """
@@ -42,15 +41,17 @@ MIN_NOTABLE_FOR_HOLDER_ENRICHMENT = 2
 
 # Why an enrichment happened, kept on the result so a cost page can group by
 # it. "What is the Nansen bill going on" is the question this answers.
+#
+# LEARNING and CASE were reasons too, for the learning layer's training
+# examples and its case lab. Both went with that layer; a stored call row
+# carrying either is still a true record of why that credit was spent.
 BY_SCAN = "SCAN"
 BY_INVESTIGATION = "INVESTIGATION"     # a person opened something
-BY_LEARNING = "LEARNING"
-BY_CASE = "CASE"
-REASONS = (BY_SCAN, BY_INVESTIGATION, BY_LEARNING, BY_CASE)
+REASONS = (BY_SCAN, BY_INVESTIGATION)
 
 # Priorities in `providers.core` terms. An operator's own investigation
 # outranks a background pass, the same rule the v35 providers follow.
-PRIORITY = {BY_INVESTIGATION: 1, BY_SCAN: 4, BY_CASE: 5, BY_LEARNING: 6}
+PRIORITY = {BY_INVESTIGATION: 1, BY_SCAN: 4}
 
 
 def _now() -> int:
@@ -466,7 +467,7 @@ async def token_flow(chain: str, token: str, *, timeframe: str = "1d",
 # ---------------------------------------------------------- historical ------
 
 async def historical_holders(chain: str, token: str, t0: int, *, budget=None,
-                             reason: str = BY_LEARNING,
+                             reason: str = BY_INVESTIGATION,
                              limit: int = 100) -> dict:
     """Top holders as of a past day, anchored STRICTLY BEFORE T0's day.
 

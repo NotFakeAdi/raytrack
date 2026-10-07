@@ -108,13 +108,9 @@ def _observe_workers() -> list:
 
 @safe([])
 def _observe_leases() -> list:
+    # The autonomous engine's investigation leases were watched here too,
+    # with an `expire_engine_leases` playbook; both went with the engine.
     out = []
-    n = PB._engine_stale()
-    if n:
-        out.append(_find("STALE_LEASE", "autonomous_worker", c.SEV_MEDIUM,
-                         f"{n} engine investigation(s) held by a dead lease",
-                         playbook="expire_engine_leases",
-                         detail={"stale": n}))
     n = PB._stale_qa()
     if n:
         out.append(_find("STALE_LEASE", "qa", c.SEV_LOW,

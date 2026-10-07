@@ -144,3 +144,27 @@ shared owner.
 computes. Measured: an ordinary alert costs **3** database reads, an escalated
 one **12**. The test asserts both, because a single budget cannot express a
 staged path.
+
+### The data foundation (moved from the retired `autonomous.md`)
+
+- **`is_exchange` answers about the SOURCE only.** It was set when EITHER
+  end was a known service, so a deposit TO Binance looked like an
+  exchange-funded wallet and every reader excluding exchange funding threw
+  the row away. `repo.service_flags` returns `is_exchange` (src) and
+  `dst_is_service` separately; `flags_at` NULL means "written under the old
+  meaning, not re-asked yet".
+- **The repair has to RUN.** `repo.reconcile_funding_flags` is pure;
+  `wallet_intel.reconcile_funding_pass` does a bounded slice per pass on the
+  `funding:flags` cursor (`data/cursors.py`) and parks at `MAX(id)` when it
+  catches up. `/admin/api/intel/repair/funding-flags` is a forced re-run.
+- **`wallet_relationships` had no live writer.**
+  `wallet_intel.derive_funding_relationships` is it, on the
+  `relations:funding` cursor; `relations.funder_strength` is the ONE curve
+  it and `shared_funder` read. A funder above `FUNDER_FAN_OUT_MAX` relates
+  nobody. The Data Foundation page (`/intel/foundation`) shows the graph's
+  edge, relationship and cluster counts together so an empty graph cannot
+  look healthy again.
+- **Observation time is not chain time.** `trades.observed_ts`,
+  `funding_edges.first_observed`, `wallet_relationships.first_observed` and
+  `cluster_members.observed_at` say when THIS bot stored a fact; rows written
+  before each column existed keep NULL and are never backdated from `ts`.

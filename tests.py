@@ -17,28 +17,6 @@ import tempfile
 import time
 
 
-# THE SHADOW ENGINES ARE ON FOR THIS SUITE, AND OFF IN PRODUCTION.
-#
-# `AUTONOMOUS_ENGINE`, `AUTONOMOUS_PATTERNS` and `LEARNING` all defaulted to
-# ON, nobody had ever set them, and between two production /health reads
-# hours apart they wrote 267,232 learning outcomes, 201,405 checkpoints and
-# 76,874 features -- into the volume that hit 100% and took every write down
-# with it. They default to OFF now.
-#
-# Sixty-five tests here exercise those engines and were relying on the old
-# default to switch them on. Set at the top rather than in sixty-five
-# places, for the same reason `_tracked_mkdtemp` is patched once below:
-# sixty-five edits is sixty-five chances to miss one, and the next engine
-# test somebody writes is covered without them having to know.
-#
-# THE PRODUCTION DEFAULT IS STILL PINNED, by
-# `test_the_retired_subsystems_are_off_and_their_derived_data_goes`, which
-# clears these three explicitly and asserts each is off. Without that, this
-# block would be the suite quietly asserting a configuration nobody ships.
-for _engine_var in ("AUTONOMOUS_ENGINE", "AUTONOMOUS_PATTERNS", "LEARNING"):
-    os.environ.setdefault(_engine_var, "1")
-
-
 def _tracked_mkdtemp(_real=tempfile.mkdtemp, _made=[]):
     """`mkdtemp`, but the directory is removed when the run ends.
 
@@ -8075,49 +8053,8 @@ def test_the_pages_read_keys_their_routes_actually_send():
     key before believing it" -- and these are the ones that were still
     out there. The worst of them does not render a dash: it crashes.
     """
-    import inspect
-    import dashboard.autonomous_api as A
-
-    # 1. EVERY OPEN OF AN INVESTIGATION CRASHED. The route returns a
-    # FLAT document; the page was written against nested
-    # `investigation` / `trigger_event` / `decision` / `cost` objects,
-    # so it read `.decision` off `undefined` and hit the error
-    # boundary. The detail page for the whole subsystem, unopenable.
-    page = open("dashboard/web/src/pages/AutonomousInvestigation.tsx",
-                encoding="utf-8").read()
-    check("the page normalises the document it is actually sent",
-          "x.investigation ?? doc" in page, True)
-    check("tolerating a flat decision as well as a nested one",
-          'typeof doc.decision === "object"' in page, True)
-    check("and no longer reaches into a nested cost that is not there",
-          "x.cost." in page, False)
-    # A budget nobody set does not make the remainder zero.
-    check("an unset budget leaves the remainder unknown",
-          "budget == null ? null" in page, True)
-
-    # 2. THE SIGNALS TABLE LINKED BY A COLUMN IT NEVER SELECTED.
-    src = inspect.getsource(A._signal_rows)
-    check("the signals query selects the id the page links by",
-          "SELECT i.id, i.id AS investigation_id" in src, True)
-    for col in ("i.status", "i.observations", "i.cost_spent",
-                "i.decision_why"):
-        check(f"and selects {col}, which the page renders", col in src, True)
-
-    # 3. A HEALTHY ENGINE RENDERED AS A RED FAILED CARD, because the
-    # route sent no `state` and the component's fall-through is "bad".
-    src = inspect.getsource(A._health)
-    i = src.index('"env": "AUTONOMOUS_ENGINE"')
-    check("the engine block carries a state",
-          '"state"' in src[max(0, i - 400):i + 400], True)
-    check("and the reason for it",
-          '"why"' in src[max(0, i - 400):i + 400], True)
-
-    # 4. A TRIMMED TIMELINE READ AS A COMPLETE ONE. The page has a
-    # panel explaining which checkpoints are missing, keyed off a flag
-    # nothing sent.
-    src = inspect.getsource(A._timeline)
-    check("truncation is reported as the flag the page reads",
-          src.count('"timeline_truncated"'), 2)
+    # Findings 1-4 were in the autonomous engine's pages and router,
+    # which were retired whole; the two below are on pages that remain.
 
     # 5. THE PROVIDERS PAGE READ A KEY THE SERVICE DOES NOT RETURN.
     # Needs a migrated store: `metrics()` is @safe, so against an empty
@@ -8224,14 +8161,8 @@ def test_a_control_that_cannot_change_the_answer_says_so():
     check("and shows the picker when nothing is chosen",
           "choices.length > 1 || !chatId" in page, True)
 
-    # 6. THE EMPTY STATE POINTED AT TWO PAGES THAT DO NOT EXIST --
-    # the one moment somebody needs a way forward.
-    page = open("dashboard/web/src/pages/PatternList.tsx", encoding="utf-8").read()
-    routes = open("dashboard/web/src/main.tsx", encoding="utf-8").read()
-    for dead in ("${PAGES}/lab", "${PAGES}/health"):
-        check(f"{dead} is gone", dead in page, False)
-    for live in ("patterns/candidates", "patterns/foundation"):
-        check(f"{live} is a registered route", f'"{live}"' in routes, True)
+    # 6 was an empty state on the Patterns list pointing at two pages that
+    # did not exist; that page went with the pattern layer.
 
 def test_a_floor_is_not_a_total_on_any_surface():
     """CLAUDE.md: "A floor is not a total: 'at least $X'."
@@ -8546,124 +8477,6 @@ def _home_routing_body(importlib, os, tempfile):
     got = P.pipeline_health()
     check("and with ops off it names the gate, not the symptom",
           (got["state"], "OPS_ENABLED" in got["why"]), ("BLOCKED", True))
-
-
-def test_the_retired_subsystems_are_off_and_their_derived_data_goes():
-    """Measured on production between two /health reads, hours apart:
-
-        trades                 141,015 -> 157,007   +15,992
-        alert_intel              1,383 ->   1,383        +0
-        learning_outcomes    2,834,104 -> 3,101,336  +267,232
-        autonomous_checkpoints 2,051,835 -> 2,253,240 +201,405
-
-    The product ingested and alerted on nothing; the shadow subsystems
-    wrote over half a million rows. Into a volume that had already hit
-    100% once and taken every write down with it.
-
-    ALL THREE DEFAULTED TO ON. Nobody set them. A deploy that never
-    mentioned them ran the lot, and none of it could send anything:
-    `alerts_open` False, 0 of 70 patterns ACTIVE, no alert reads a model.
-
-    WHAT IS DELETED IS DERIVED, and the distinction is the whole test.
-    Snapshots, measurements and recomputable features go; wallet profiles,
-    clusters, relationships, patterns, trades and alerts stay. §20: do not
-    delete valuable intelligence merely because it came from a retired
-    subsystem.
-    """
-    import importlib
-    import os
-    import tempfile
-    import time
-    keep = {k: os.environ.get(k) for k in
-            ("AUTONOMOUS_ENGINE", "AUTONOMOUS_PATTERNS", "LEARNING")}
-    try:
-        for k in keep:
-            os.environ.pop(k, None)
-        from autonomous import contract as A
-        from autonomous.patterns import contract as PA
-        from learning import contract as L
-        for m in (A, PA, L):
-            importlib.reload(m)
-        check("the engine is off unless asked for", A.engine_enabled(), False)
-        check("so is pattern mining", PA.engine_enabled(), False)
-        check("and so is learning", L.enabled(), False)
-        os.environ["AUTONOMOUS_ENGINE"] = "1"
-        importlib.reload(A)
-        check("and each still switches back on", A.engine_enabled(), True)
-    finally:
-        for k, v in keep.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        from autonomous import contract as A
-        from autonomous.patterns import contract as PA
-        from learning import contract as L
-        for m in (A, PA, L):
-            importlib.reload(m)
-
-    os.environ["DATA_DIR"] = tempfile.mkdtemp()
-    import config
-    importlib.reload(config)
-    from data import engine as e
-    importlib.reload(e)
-    from data import migrate, retention as R
-    for m in (migrate, R):
-        importlib.reload(m)
-    migrate.migrate()
-    now = int(time.time())
-
-    def seed(table, n):
-        # A COMPOSITE primary key is NOT NULL as well; only a lone `id` is
-        # the rowid alias that fills itself in.
-        cols = [r for r in e.query(f"PRAGMA table_info({table})")
-                if (r["notnull"] or r["pk"]) and r["name"] != "id"]
-        names = [c["name"] for c in cols]
-        for i in range(n):
-            vals = []
-            for c in cols:
-                t = (c["type"] or "").upper()
-                if "INT" in t:
-                    vals.append(now if c["name"].endswith(("_at", "ts"))
-                                else i)
-                elif "REAL" in t or "NUM" in t:
-                    vals.append(1.0)
-                else:
-                    vals.append("k%d" % i)
-            e.execute(f"INSERT INTO {table}({','.join(names)}) VALUES("
-                      f"{','.join('?' for _ in names)})", tuple(vals),
-                      write=True)
-
-    for t in R.RETIRED_TABLES:
-        seed(t, 120)
-    KEPT = ("wallet_profiles", "wallet_clusters", "trades", "patterns",
-            "pattern_observations", "alerts")
-    for t in KEPT:
-        seed(t, 3)
-
-    def counts(ts):
-        return {t: e.scalar(f"SELECT COUNT(*) AS n FROM {t}", default=0)
-                for t in ts}
-    before = counts(KEPT)
-    check("the derived tables have rows to lose",
-          all(v for v in counts(R.RETIRED_TABLES).values()), True)
-
-    got = R.retire_shadow_data()
-    check("the pass reports what it removed",
-          sorted(got["deleted"]), sorted(R.RETIRED_TABLES))
-    check("and nothing refused", got.get("errors"), None)
-    check("every derived table is empty",
-          [t for t, n in counts(R.RETIRED_TABLES).items() if n], [])
-    # THE HALF THAT MATTERS.
-    check("and every piece of intelligence is untouched", counts(KEPT), before)
-    check("a second pass costs nothing", R.retire_shadow_data()["deleted"], {})
-    check("the reclaim pass carries it", "shadow_data" in R.run_all(), True)
-    # PORTABLE. `rowid` is SQLite-only; Postgres has `ctid`, and this
-    # store is Postgres-portable whatever production runs today.
-    import inspect as _i
-    src = _i.getsource(R.retire_shadow_data)
-    check("the batched delete works on both backends",
-          ("ctid" in src, "engine.backend()" in src), (True, True))
 
 
 def test_opening_a_wallet_promotes_its_history_read():
@@ -9614,12 +9427,9 @@ def test_the_boot_reclaim_never_blocks_the_health_route():
     check("retention is never called inline on the loop",
           "dataretention.run_all()" in src, False)
 
-    # The batch ceiling is what makes one pass bounded at all.
-    from data import retention as R
-    check("a single pass is bounded", R.BATCH <= 50_000, True)
-    budget = inspect.signature(R.retire_shadow_data).parameters["budget"]
-    check("and so is the number of statements", int(budget.default) <= 40,
-          True)
+    # The batched shadow-data clear that carried its own ceiling here went
+    # with the retired engines; their tables are DROPPED now, which is one
+    # statement per table and needs no batch.
 
 
 def test_a_missing_dashboard_asset_is_a_404_and_the_shell_is_never_cached():
@@ -10154,100 +9964,6 @@ def test_the_product_objective_has_one_canonical_home():
     check("no other document competes to define the product", rivals, [])
 
 
-def test_retention_keeps_what_its_readers_need():
-    """Railway's volume hit 100% and every write started failing. Two
-    tables had filled it and NEITHER HAD ANY BOUND:
-
-        autonomous_checkpoints   1,951,558 rows, two JSON blobs each
-        learning_outcomes        2,692,808 rows
-
-    A bound is easy. A bound that does not break a reader is the work, and
-    this test is the reader's half of it.
-
-    `autonomous/investigations.py` compares the latest TWO snapshots of an
-    investigation and calls one INSUFFICIENT_DATA rather than "nothing
-    changed" -- deliberately, because they are different sentences. So
-    `DELETE WHERE ts < cutoff` would take the last snapshot of every
-    investigation quiet for three weeks, which is precisely the set whose
-    next check needs it. The age cutoff spares the newest few of each.
-
-    And an outcome with `measured_at` NULL is waiting for its horizon, not
-    aged out: it is the future of the corpus. Pruning on `due_ts` alone
-    would delete the rows the measurement pass is about to fill in.
-    """
-    import os
-    import tempfile
-    import time as _t
-    keep_dir = os.environ.get("DATA_DIR")
-    os.environ["DATA_DIR"] = tempfile.mkdtemp()
-    try:
-        import importlib
-        from data import engine as e
-        importlib.reload(e)
-        from data import migrate, retention
-        importlib.reload(migrate)
-        importlib.reload(retention)
-        migrate.migrate()
-        now = int(_t.time())
-        old = now - 60 * 86400
-
-        rows = [(inv, old + k, "step", "s", "{}", '{"a":1}', 0)
-                for inv in (1, 2, 3) for k in range(5)]
-        e.executemany(
-            "INSERT INTO autonomous_checkpoints(investigation_id,ts,kind,"
-            "summary,changed,snapshot,cost) VALUES(?,?,?,?,?,?,?)", rows)
-        retention.prune_checkpoints(days=21, keep=3)
-        per = {r["i"]: r["n"] for r in e.query(
-            "SELECT investigation_id AS i, COUNT(*) AS n FROM "
-            "autonomous_checkpoints GROUP BY investigation_id") or []}
-        check("every investigation keeps enough to compare",
-              all(v >= 2 for v in per.values()) and len(per) == 3, True)
-        check("and no more than the keep count",
-              all(v <= 3 for v in per.values()), True)
-
-        e.executemany(
-            "INSERT INTO learning_outcomes(example_id,family,metric,horizon,"
-            "maturity,data_state,due_ts,measured_at) VALUES(?,?,?,?,?,?,?,?)",
-            [(i, "f", "m%d" % i, "24h", "mature", "ok", old, old)
-             for i in range(9)]
-            + [(900 + i, "f", "m", "24h", "pending", "ok", old, None)
-               for i in range(4)])
-        retention.prune_learning_outcomes(days=30)
-        check("a measured outcome past the window goes",
-              e.scalar("SELECT COUNT(*) AS n FROM learning_outcomes "
-                       "WHERE measured_at IS NOT NULL", default=0), 0)
-        check("an UNMEASURED one is never touched",
-              e.scalar("SELECT COUNT(*) AS n FROM learning_outcomes "
-                       "WHERE measured_at IS NULL", default=0), 4)
-
-        # The rescue: once, ever. The file does NOT shrink when it runs, so
-        # a "disk is full" condition stays true and every later boot would
-        # destroy the checkpoints written since the last one.
-        e.executemany(
-            "INSERT INTO autonomous_checkpoints(investigation_id,ts,kind) "
-            "VALUES(?,?,?)", [(7, now, "s") for _ in range(20)])
-        first = retention.emergency_drop_checkpoints()
-        check("the rescue drops the table", first.get("recreated"), True)
-        check("and recreates it, because a missing table is its own outage",
-              e.execute("INSERT INTO autonomous_checkpoints"
-                        "(investigation_id,ts,kind) VALUES(?,?,?)",
-                        (8, now, "s"), write=True), True)
-        again = retention.emergency_drop_checkpoints()
-        check("a second boot does NOT drop it again",
-              again.get("skipped"), "already done")
-        check("so the rows written since survive",
-              e.scalar("SELECT COUNT(*) AS n FROM autonomous_checkpoints",
-                       default=0), 1)
-    finally:
-        if keep_dir is None:
-            os.environ.pop("DATA_DIR", None)
-        else:
-            os.environ["DATA_DIR"] = keep_dir
-        import importlib
-        from data import engine as e2
-        importlib.reload(e2)
-
-
 def test_a_deleted_row_does_not_give_the_volume_back_on_its_own():
     """Railway bills by the gigabyte and 65% of the bill was empty space.
 
@@ -10539,60 +10255,39 @@ def test_every_stored_market_cap_says_which_number_it_is():
           R.cap_of({}), (None, None))
 
 
-def test_the_retired_engines_cannot_refill_the_volume_if_switched_back_on():
+def test_the_retired_engines_cannot_refill_the_volume():
     """§32. Retiring a subsystem is easy; stopping it recurring is the work.
 
-    Both engines are off in production -- `learning.enabled` and
-    `autonomous.enabled` are false with zero passes -- so "stop the
-    workers" is already true and asserting it again would be asserting
-    an environment variable. The requirement that matters is the next
-    sentence: "The system must not silently restart the retired engine
-    and begin filling storage again."
+    `autonomous_checkpoints` reached 1,951,558 rows of JSON snapshots and
+    `learning_outcomes` 2,692,808, neither with any limit, and together they
+    filled a 4.4GB volume until every write failed and the owner saw
+    "Tracking could not be saved." Those engines were first switched off,
+    then bounded, and are now deleted outright -- so the requirement
+    "the system must not silently restart the retired engine and begin
+    filling storage again" is pinned on the only thing that could restart
+    one: `app.py` starts no worker for them and registers none with ops.
 
-    That is not a switch, it is a BOUND, and the bound is what this
-    pins. `autonomous_checkpoints` reached 1,951,558 rows of JSON
-    snapshots and `learning_outcomes` 2,692,808, neither with any limit,
-    and together they filled a 4.4GB volume until every write failed and
-    the owner saw "Tracking could not be saved."
-
-    So the test is: whatever switches these engines on, the tables they
-    write are bounded, those bounds are CALLED, and the pages they free
-    are returned to the volume rather than kept for ever.
+    And the pages still come back: dropping or pruning rows without
+    reclaiming the pages is what left 2,704MB of empty space in a 5,411MB
+    file -- the tables were pruned and the volume was still billed for the
+    ground.
     """
     import inspect
+    import app
     from data import retention as R
-
-    # The two tables that did it, each with a policy and a caller.
+    from ops import contract as OC, registry as OR
+    life = inspect.getsource(app.lifespan)
+    for gone in ("autonomous_worker", "patterns_worker", "learning_worker"):
+        check(f"{gone} is not started at boot", gone in life, False)
+        check(f"{gone} is not a function the ops registry could restart",
+              hasattr(app, gone), False)
+        check(f"and the supervisor does not expect {gone}",
+              gone in OC.WORKER_SUBSYSTEMS or gone in OR.STALE_AFTER, False)
     run = inspect.getsource(R.run_all)
-    check("checkpoints are bounded on the pass that runs",
-          "prune_checkpoints()" in run, True)
-    check("so are learning outcomes",
-          "prune_learning_outcomes()" in run, True)
-    check("the bounds are days, not forever",
-          (R.CHECKPOINT_DAYS, R.OUTCOME_DAYS), (21, 180))
-
-    # A BOUND MUST NOT BREAK A READER, which is why the checkpoint rule
-    # is not a plain age cutoff: `investigations.changed_since` compares
-    # the latest TWO snapshots and calls one INSUFFICIENT_DATA, so an age
-    # test alone takes the last snapshot of every quiet investigation --
-    # exactly the set whose next check needs it.
-    src = inspect.getsource(R.prune_checkpoints)
-    check("the newest few of EACH investigation survive the cutoff",
-          "KEEP_PER_INVESTIGATION" in src or "keep" in src, True)
-    out = inspect.getsource(R.prune_learning_outcomes)
-    check("and an unmeasured outcome is awaiting its horizon, not aged out",
-          "measured_at IS NOT NULL" in out, True)
-
-    # AND THE PAGES COME BACK. Bounding the rows without reclaiming the
-    # pages is what left 2,704MB of empty space in a 5,411MB file: the
-    # tables were pruned and the volume was still billed for the ground.
+    check("the pass drops what the retired subsystems left",
+          "drop_retired_tables()" in run, True)
     check("the pass hands reclaimed pages back to the volume",
           "incremental_reclaim()" in run, True)
-
-    # And the one-shot that cannot run twice, because the file does not
-    # shrink afterwards and "still full" would be true on every boot.
-    drop = inspect.getsource(R.emergency_drop_checkpoints)
-    check("the emergency drop is marker-guarded", "_marked()" in drop, True)
 
 
 def test_a_floor_never_claims_an_unmeasured_wallet_scored_zero():
@@ -10864,8 +10559,9 @@ def test_the_cache_wrote_an_expiry_on_every_row_and_buried_none_of_them():
 #: that went 96ms -> 1.5ms and that ANALYZE alone does NOT fix.
 _ACCEPTED_DUPLICATE_INDEXES = {
     "ix_wallets_chain", "ix_tokens_chain", "ix_prices_token", "ix_rel_a",
-    "ix_dailyrep_chat", "ix_arch_entity", "ix_leval_model",
-    "ix_lcaselink_case", "ix_nlabel_addr", "ix_nroute_dest",
+    "ix_dailyrep_chat", "ix_nlabel_addr", "ix_nroute_dest",
+    # ix_arch_entity, ix_leval_model and ix_lcaselink_case were signed off
+    # here too; their tables went with the pattern and learning layers.
 }
 
 
@@ -10955,8 +10651,8 @@ def test_the_rebuild_refuses_the_volume_it_cannot_finish_on():
 
     Which means the state this whole module exists for -- a volume at
     100% -- is the one state where attempting it turns a slow store into
-    a wedged one. `emergency_drop_checkpoints` is the lever there,
-    because DROP unlinks a page tree instead of journalling rows.
+    a wedged one. `drop_retired_tables` is the lever there, because
+    DROP unlinks a page tree instead of journalling rows.
 
     Asserted on the source rather than by filling a disk: the refusal has
     to be present and has to come BEFORE the VACUUM, and a test that
@@ -10995,8 +10691,11 @@ def test_retention_is_actually_called():
     app = io.open("app.py", encoding="utf-8").read()
     check("retention runs on the worker's clock",
           "dataretention.run_all()" in app, True)
+    # The rescue was `emergency_drop_checkpoints`, a one-shot DROP of the
+    # retired engine's biggest table. With that engine gone the rescue is
+    # the idempotent drop of every retired table.
     check("and the rescue is wired to boot",
-          "emergency_drop_checkpoints()" in app, True)
+          "drop_retired_tables()" in app, True)
 
     # The whole function, not a fixed slice: it grew past a 3000-character
     # window once already and the test failed for the wrong reason.
@@ -11009,20 +10708,21 @@ def test_retention_is_actually_called():
     # blocking the event loop and answering 502 for the whole reclaim.
     # The property here is the ORDER, not the calling syntax.
     check("the rescue runs BEFORE retention",
-          boot.index("emergency_drop_checkpoints()")
+          boot.index("drop_retired_tables()")
           < boot.index("dataretention.run_all"), True)
     check("and retention is still actually reached",
           "dataretention.run_all" in boot, True)
     check("and only when the store is actually wedged",
-          '"FULL"' in boot.split("emergency_drop_checkpoints")[0], True)
+          '"FULL"' in boot.split("drop_retired_tables")[0], True)
 
     from data import retention
-    for name in ("prune_checkpoints", "prune_learning_outcomes", "run_all"):
+    for name in ("drop_retired_tables", "prune_expired_cache", "run_all"):
         check(f"retention.{name} exists", callable(getattr(retention, name)), True)
     # run_all must cover every policy, or a table quietly loses its bound.
     got = set(retention.run_all().keys())
-    check("run_all covers all three bounded tables",
-          got >= {"checkpoints", "learning_outcomes", "api_usage"}, True)
+    check("run_all covers every bound and the retired-table drop",
+          got >= {"retired_tables", "api_usage", "expired_cache",
+                  "reclaimed_mb"}, True)
 
 
 def test_a_deleted_subsystems_tables_are_dropped_not_merely_uncreated():
@@ -13256,73 +12956,6 @@ def test_a_funding_cluster_is_written_now_that_funding_edges_have_writers():
           in io.open("services/coverage.py", encoding="utf-8").read(), False)
 
 
-def _auto_store(name: str):
-    """A throwaway store plus the five addresses the watcher tests share."""
-    import os
-    import tempfile
-    import time
-    from data import store as ds
-    # THE ENGINE IS OFF BY DEFAULT since 2026-09-30 -- it wrote half a
-    # million rows in an afternoon into a volume that had already hit
-    # 100% once. A test ABOUT the engine has to say it wants the
-    # engine on; relying on a default is how a test ends up asserting
-    # a configuration rather than a behaviour.
-    os.environ["AUTONOMOUS_ENGINE"] = "1"
-    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
-    now = int(time.time())
-    return now, {
-        "whale": "So1aNaWhaLe" + "x" * 33,
-        "dormant": "So1aNaDormant" + "y" * 31,
-        "funder": "So1aNaFunder" + "z" * 32,
-        "deployer": "So1aNaDeployer" + "q" * 30,
-        "token": "T0ken" + "m" * 39,
-        "token2": "T0ken2" + "n" * 38,
-    }
-
-
-def _auto_wallet(chain, addr, *, first, last, worth, exact=1, count=200):
-    from data import engine as dbe
-    dbe.execute(
-        "INSERT INTO wallets(chain,address,first_tx_ts,last_tx_ts,tx_count,"
-        "tx_count_exact,worth_usd,worth_kind,first_seen,last_seen) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (chain, addr, first, last, count, exact, worth, "total", last, last),
-        write=True)
-
-
-def _auto_trade(chain, wallet, token, usd, ts, side="buy"):
-    from data import engine as dbe
-    dbe.execute(
-        "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,price_usd,"
-        "ts,venue,source) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        (chain, f"tx{wallet[:8]}{ts}{int(usd)}{side}", wallet, token, side,
-         1000.0, usd, 0.01, ts, "raydium", "test"), write=True)
-
-
-def _patterns_store(name: str):
-    """A throwaway store with the phase-3 fixtures already in it."""
-    import os
-    import sys
-    import tempfile
-    import time
-    from data import store as ds
-    # THE ENGINE IS OFF BY DEFAULT since 2026-09-30 -- it wrote half a
-    # million rows in an afternoon into a volume that had already hit
-    # 100% once. A test ABOUT the engine has to say it wants the
-    # engine on; relying on a default is how a test ends up asserting
-    # a configuration rather than a behaviour.
-    os.environ["AUTONOMOUS_ENGINE"] = "1"
-    os.environ["AUTONOMOUS_PATTERNS"] = "1"
-    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
-    now = int(time.time())
-    here = os.path.dirname(os.path.abspath(__file__))
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    from tests_patterns_fixtures import build
-    build(now)
-    return now
-
-
 _BINANCE_SOL = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
 
 
@@ -13646,1418 +13279,6 @@ def test_a_trade_records_when_the_chain_did_it_and_when_we_learned_it():
           got.get("observed_ts"), None)
     check("and is NOT filled in from the chain time",
           got.get("observed_ts") == got.get("ts"), False)
-
-
-def test_a_horizon_that_has_not_elapsed_is_not_a_failed_outcome():
-    """Maturity is not a result, and recency correlates with everything.
-
-    A signal twenty minutes old cannot have a 24-hour outcome. Recorded as a
-    failure it would teach a model that everything recent is bad -- the most
-    confident wrong answer available. And a token nothing will quote is
-    UNAVAILABLE rather than absent, because dropping it conditions every rate
-    on the token still being quotable, which is survivorship with a number on
-    it.
-    """
-    from data import engine as dbe, repo
-    from autonomous.patterns import contract as pc, features
-
-    now = _foundation_store("fnd_maturity")
-
-    def alert(age_s, measured, pct=None):
-        aid = repo.record_alert("solana", "T" + "t" * 42, "whale",
-                                trigger_price=0.001, trigger_mcap=100_000.0,
-                                payload={})
-        dbe.execute("UPDATE alerts SET triggered_at=? WHERE id=?",
-                    (now - age_s, aid), write=True)
-        if measured:
-            repo.record_performance(
-                aid, "24h",
-                price_usd=(0.001 * (1 + pct / 100)) if pct is not None else None,
-                mcap_usd=None, trigger_price=0.001, trigger_mcap=100_000.0)
-        return aid
-
-    young = alert(20 * 60, True, 80.0)
-    ripe = alert(30 * 3600, True, 80.0)
-    dead = alert(30 * 3600, True, None)
-    never = alert(30 * 3600, False)
-
-    got = features.outcomes([young, ripe, dead, never], "24h")
-    check("a twenty-minute-old signal has no 24h outcome",
-          got[young]["maturity"], pc.NOT_MATURE)
-    check("and no number at all", got[young]["pct"], None)
-    check("which is explicitly not a result",
-          "not a result" in (got[young]["maturity_means"] or ""), True)
-    check("a matured, readable one is MATURE", got[ripe]["maturity"],
-          pc.MATURE)
-    check("and carries its number", got[ripe]["pct"], 80.0)
-    check("a token nothing would quote is UNAVAILABLE",
-          got[dead]["maturity"], pc.UNAVAILABLE)
-    check("and one nobody measured is NOT_COMPUTED",
-          got[never]["maturity"], pc.NOT_COMPUTED)
-    check("the horizon vocabulary is read from its owner, not invented",
-          "7d" in pc.horizons(), False)
-
-
-def test_a_mined_pattern_cannot_skip_its_way_to_influencing_anything():
-    """The safety property the whole research layer rests on.
-
-    A pattern is a correlation somebody's computer noticed. Between noticing
-    it and letting it change what the bot tells a person there are four
-    states, and each one has to be earned: enough recurrence to measure,
-    a measurement against held-back evidence, that measurement holding up,
-    and finally an OPERATOR deciding. Miss any of them and a coincidence
-    mined out of ninety days of alerts is quietly shaping a card.
-
-    So the transition table is enforced rather than documented, and the
-    refusal names the move it refused -- a permissive version would let
-    mining code publish straight to ACTIVE while its author believed the
-    lifecycle was protecting them.
-    """
-    from autonomous.patterns import contract as pc, ledger, validation
-
-    _patterns_store("pat_lifecycle")
-    p = ledger.declare(family=pc.F_OUTCOME, entity_type=pc.E_WALLET,
-                       chain="solana", predicates=["dormant_wallet",
-                                                   "large_buy"],
-                       name="Dormant wallet, large buy")
-    check("a newly discovered pattern starts at DISCOVERED", p["status"],
-          pc.DISCOVERED)
-
-    jump = ledger.set_status(p["pattern_key"], pc.ACTIVE, "straight to live")
-    check("it cannot jump to ACTIVE", jump.get("ok"), False)
-    check("and the refusal names the move",
-          "DISCOVERED to ACTIVE" in (jump.get("why") or ""), True)
-    check("so it is still where it was",
-          ledger.current(p["pattern_key"])["status"], pc.DISCOVERED)
-
-    # Nothing that decides anything can see it at any point before ACTIVE.
-    for state, why in ((pc.CANDIDATE, "recurs"), (pc.VALIDATING, "measuring"),
-                       (pc.VALIDATED, "held up")):
-        ledger.set_status(p["pattern_key"], state, why)
-        check(f"a {state} pattern is invisible to the decision layer",
-              len(ledger.live()), 0)
-        check(f"and the bridge returns nothing for a {state} pattern",
-              validation.evidence_for(
-                  "solana", pc.E_WALLET,
-                  ["dormant_wallet", "large_buy"])["matched"], 0)
-
-    # And promotion is refused on evidence alone, before any operator asks.
-    ledger.restate(p["pattern_key"], {"quality": pc.LOW, "sample": 9})
-    weak = validation.promote(p["pattern_key"], "looks good to me")
-    check("a VALIDATED pattern with LOW evidence is still refused",
-          weak.get("ok"), False)
-    check("and says it is the evidence that is not enough",
-          "evidence" in (weak.get("why") or ""), True)
-
-    ledger.restate(p["pattern_key"], {"quality": pc.MEDIUM})
-    ok = validation.promote(p["pattern_key"], "operator reviewed it")
-    check("with real evidence an operator can switch it on", ok.get("ok"),
-          True)
-    check("and only then can anything read it", len(ledger.live()), 1)
-    got = validation.evidence_for("solana", pc.E_WALLET,
-                                  ["dormant_wallet", "large_buy", "micro_cap"])
-    check("the bridge now matches it", got["matched"], 1)
-    check("and hands back evidence, never a decision",
-          "evidence and never a decision" in got["why"], True)
-
-
-def test_a_pattern_is_measured_on_entities_it_was_never_fitted_to():
-    """A holdout split the obvious way proves nothing, and looks like proof.
-
-    The natural thing is to hash each OBSERVATION into a half. That scatters
-    one prolific wallet's forty appearances across both sides, so a pattern
-    driven by that single wallet is "validated" on more of the same wallet --
-    the holdout agrees because it is the same entity, and a number that was
-    supposed to be independent evidence is a restatement of the first one.
-
-    Splitting by ENTITY puts every observation of a wallet on one side of the
-    wall, so a pattern has to hold for wallets the miner never saw.
-    """
-    from autonomous.patterns import contract as pc, ledger, mining
-
-    now = _patterns_store("pat_split")
-
-    # The same wallet, seen twenty times.
-    wallet = "Sp1itWa11et" + "s" * 33
-    for i in range(20):
-        key = ledger.split_for("solana", wallet)
-        check("every observation of one wallet lands in the same half"
-              if i else "a wallet is assigned a half", key,
-              ledger.split_for("solana", wallet))
-
-    # Different wallets land on both sides, or there is no holdout at all.
-    halves = {ledger.split_for("solana", f"W{i}" + "w" * 40)
-              for i in range(60)}
-    check("different wallets do fall on both sides of the wall",
-          sorted(halves), ["DISCOVERY", "HOLDOUT"])
-
-    got = mining.mine(since=now - 60 * 86400, chain="solana", now=now)
-    check("the miner found the seeded pattern", got["kept"] >= 1, True)
-    found = got["patterns"][0]
-    key = found["pattern_key"]
-    disc = {(o["chain"], o["entity_id"]) for o in
-            ledger.observations(key, split="DISCOVERY", limit=999)}
-    hold = {(o["chain"], o["entity_id"]) for o in
-            ledger.observations(key, split="HOLDOUT", limit=999)}
-    check("both halves have entities in them", bool(disc) and bool(hold), True)
-    check("and NO entity appears in both halves", sorted(disc & hold), [])
-
-
-def test_three_observations_never_become_a_pattern():
-    """The fixture that looks perfect and is worth nothing.
-
-    Three alerts, every one of them up four hundred per cent, every feature
-    pointing the same way. A miner without a floor reports it as the best
-    thing it has ever found, and it is three coin flips. The sample is the
-    only thing standing between a research layer and a machine for
-    manufacturing confidence.
-    """
-    from autonomous.patterns import contract as pc, ledger, mining
-
-    now = _patterns_store("pat_thin")
-    got = mining.mine(since=now - 60 * 86400, chain="solana", now=now)
-
-    # The three-sample fixture's own combination must have been refused, and
-    # the refusal must be the SAMPLE rather than anything else.
-    floors = [why for why in got["refused"]
-              if "under the floor" in why]
-    check("thin combinations were refused for being thin", bool(floors), True)
-
-    for row in ledger.page(limit=200) or []:
-        check(f"nothing below the floor was kept ({row['name'][:30]})",
-              (row.get("sample") or 0) >= pc.MIN_SAMPLE, True)
-        check("and nothing mined is ACTIVE",
-              row.get("status") != pc.ACTIVE, True)
-
-    # And a pattern that IS kept carries its sample, so the two can never
-    # render alike on a page.
-    kept = (ledger.page(limit=1) or [{}])[0]
-    check("a kept pattern carries the sample behind it",
-          (kept.get("sample") or 0) >= pc.MIN_SAMPLE, True)
-    check("and the quality it earned from that sample",
-          kept.get("quality") in pc.QUALITIES, True)
-
-
-def test_a_pattern_feature_cannot_see_a_fact_that_did_not_exist_yet():
-    """THE rule. A feature read from a column that is updated in place is a
-    fact from the future wearing a historical timestamp.
-
-    `alerts` carries its own outcome -- ath_price, peak_roi_pct,
-    max_drawdown_pct are written by the grader AFTER the alert -- and
-    `wallets.worth_usd` is upserted with today's balance. A miner that did
-    `SELECT a.*` or read the wallet's current worth would be handed the
-    answer and would report a spectacular pattern that means nothing.
-
-    This mutates every one of those columns AFTER the features are computed
-    and asserts the features do not move. It is the only version of this test
-    that cannot pass by accident.
-    """
-    from data import engine as dbe
-    from autonomous.patterns import features
-
-    now = _patterns_store("pat_lookahead")
-    rows = features.alert_moments(since=now - 60 * 86400, limit=5) or []
-    check("there are moments to test", len(rows) >= 3, True)
-    before = {r["alert_id"]: sorted(features.frozen_predicates(r))
-              for r in rows}
-
-    # Now write the future into every column that could carry it.
-    for alert_id in before:
-        dbe.execute(
-            "UPDATE alerts SET ath_price=?, ath_ts=?, peak_roi_pct=?, "
-            "max_drawdown_pct=?, atl_price=? WHERE id=?",
-            (99.0, now, 9999.0, -99.0, 0.0001, alert_id), write=True)
-    dbe.execute("UPDATE wallets SET worth_usd=?, tx_count=?", (1.0, 1),
-                write=True)
-    dbe.execute("UPDATE positions SET qty=?, cost_usd=?, realised_usd=?",
-                (0, 0, 9999), write=True)
-
-    after_rows = features.alert_moments(since=now - 60 * 86400, limit=5) or []
-    after = {r["alert_id"]: sorted(features.frozen_predicates(r))
-             for r in after_rows}
-    check("the same moments come back", sorted(after), sorted(before))
-    for alert_id, preds in before.items():
-        check(f"features for alert {alert_id} did not move",
-              after.get(alert_id), preds)
-
-    # And the safe column list must not have grown a future-bearing name.
-    for banned in ("ath_price", "peak_roi", "max_drawdown", "atl_price",
-                   "a.*"):
-        check(f"the alert read never selects {banned}",
-              banned in features._ALERT_COLS, False)
-
-
-def test_one_buy_sent_to_five_rooms_is_counted_once():
-    """Alert fan-out inflates a rate on both sides, and not by the same
-    factor.
-
-    `record_alert` is a plain insert and the caller loops over the chats a
-    token is watched in, so one buy seen in five rooms is five rows carrying
-    the same wallet, the same token and the same graded outcome. Counted as
-    five, a popular token's result is weighted by how many rooms watch it --
-    in the pattern rate AND in the baseline -- so the comparison the whole
-    layer rests on is quietly wrong.
-    """
-    from data import engine as dbe, repo
-    from autonomous.patterns import features
-
-    now = _patterns_store("pat_fanout")
-    clean = len(features.alert_moments(since=now - 60 * 86400, limit=999))
-
-    # One underlying buy, fanned out to four rooms. `watch_event_id` is what
-    # says they are one event.
-    base = dbe.one("SELECT id, chain, token FROM alerts ORDER BY id LIMIT 1")
-    dbe.execute("UPDATE alerts SET watch_event_id=? WHERE id=?",
-                (4242, base["id"]), write=True)
-    for _ in range(3):
-        aid = repo.record_alert(base["chain"], base["token"], "whale",
-                                trigger_price=0.001, trigger_mcap=100_000.0,
-                                payload={})
-        dbe.execute("UPDATE alerts SET watch_event_id=?, triggered_at=? "
-                    "WHERE id=?", (4242, now - 40 * 86400, aid), write=True)
-        dbe.execute("INSERT INTO alert_intel(alert_id, chain, token, "
-                    "computed_at) VALUES(?,?,?,?)",
-                    (aid, base["chain"], base["token"], now), write=True)
-
-    after = len(features.alert_moments(since=now - 60 * 86400, limit=999))
-    check("four rows for one buy are still one moment", after, clean)
-
-    seen = features.fan_out(now - 60 * 86400)
-    check("and the fan-out is reported rather than hidden",
-          seen["duplicates_removed"], 3)
-    check("with the underlying event count beside it",
-          seen["alert_rows"] - seen["underlying_events"], 3)
-
-
-def test_a_wallet_is_measured_against_its_own_record_not_the_population():
-    """An anomaly is UNUSUAL, and unusual is a statement about one entity.
-
-    A $50,000 buy is routine for one wallet and unprecedented for another. A
-    global cutoff cannot tell them apart, so the baseline is the wallet's own
-    earlier trades -- and a wallet with almost no record has no baseline at
-    all, which is reported as INSUFFICIENT_DATA rather than as normal.
-
-    Median and MAD rather than mean and standard deviation, because one
-    enormous trade in a record moves a mean enough to hide itself: the more
-    extreme the outlier, the better it conceals itself behind the average it
-    just inflated.
-    """
-    from autonomous.patterns import anomalies, contract as pc
-
-    now = _patterns_store("pat_anomaly")
-
-    thin = anomalies.deviation(95_000, [500] * 3)
-    check("a wallet with three trades has no baseline", thin["state"],
-          pc.INSUFFICIENT_DATA)
-    check("and says how short the record is", thin["sample"], 3)
-
-    real = anomalies.deviation(95_000, [500] * 20)
-    check("a wallet with a record does", real["state"], pc.COMPUTED)
-    check("and the deviation is enormous", real["deviation"] > 100, True)
-    check("with the arithmetic on the row", real["baseline"], 500.0)
-
-    normal = anomalies.deviation(
-        520, [500, 510, 490, 505, 495, 515, 485, 500, 502, 498])
-    check("an ordinary number is not an anomaly",
-          abs(normal["deviation"]) < pc.DEVIATION_SIGMA, True)
-
-    # A mean would have been dragged to ~4,800 by the outlier below; the
-    # median does not move, which is why the outlier is still visible.
-    hidden = anomalies.deviation(95_000, [500] * 19 + [90_000])
-    check("one earlier outlier does not hide the next one",
-          hidden["deviation"] > pc.DEVIATION_SIGMA, True)
-
-    got = anomalies.sweep(limit=40, since=now - 40 * 86400, now=now)
-    check("the sweep runs", got["state"], pc.COMPUTED)
-    rows = anomalies.recent(limit=50)
-    check("and what it found carries its own working",
-          all(r.get("why") and r.get("sample") is not None for r in rows),
-          True)
-    sync = [r for r in rows if r["kind"] == pc.AN_SYNCHRONY]
-    if sync:
-        check("coordinated entry is evidence, never proof of ownership",
-              "not proof" in (sync[0].get("why") or ""), True)
-
-
-def test_similar_cases_come_back_with_the_reason_they_are_similar():
-    """A similarity of 0.82 that cannot say what is similar is a number
-    nobody can check, disagree with, or learn from.
-
-    Both questions the layer answers -- which entities behave like this one,
-    and which past cases resemble the one in front of us -- return the shared
-    traits and the ones that differ. The explanation falls out of the
-    arithmetic because the comparison is over named traits rather than over a
-    vector of coefficients.
-    """
-    from autonomous.patterns import contract as pc, mining, similarity
-
-    now = _patterns_store("pat_similar")
-    mining.mine(since=now - 60 * 86400, chain="solana", now=now)
-
-    got = similarity.similar_cases(
-        "solana", ["alert_dormant", "whale_wallet", "large_buy",
-                   "dormant_wallet"], limit=5)
-    check("past cases come back", got["state"], pc.COMPUTED)
-    check("and each says what it shared",
-          all(c.get("shared") for c in got["cases"]), True)
-    check("and what it did not", all("differed" in c for c in got["cases"]),
-          True)
-    check("the rate is over the GRADED cases, and says so",
-          f"{got['graded']} graded" in got["why"], True)
-    for case in got["cases"]:
-        if case["outcome_state"] != pc.COMPUTED:
-            check("an ungraded case is not reported as a flat outcome",
-                  case["outcome_pct"], None)
-
-    thin = similarity.similar_cases("solana", ["only_one_trait"])
-    check("one trait is not enough to match a case on", thin["state"],
-          pc.INSUFFICIENT_DATA)
-    check("and it says why", "too few" in thin["why"], True)
-
-
-def test_a_trait_that_everything_carries_is_not_granted():
-    """A label everything has distinguishes nothing.
-
-    Archetypes are granted to the TAILS of the population's own
-    distribution. When most entities share a value -- every wallet trading
-    the same size, every deployer on the same cadence -- the ninetieth
-    percentile equals the middle, `value >= cut` is true of everybody, and
-    the trait goes to the whole population while looking like a finding.
-    Measured on the fixture before this was fixed: LARGE_ACCUMULATOR to
-    fifteen wallets out of fifteen.
-    """
-    from autonomous.patterns import archetypes, contract as pc
-
-    now = _patterns_store("pat_archetype")
-
-    flat = [{"size": 100.0} for _ in range(20)]
-    check("a population with no spread produces no cut",
-          archetypes.cutoffs(flat, ("size",)), {})
-
-    spread = [{"size": float(i)} for i in range(20)]
-    cuts = archetypes.cutoffs(spread, ("size",))
-    check("a population with a spread does", "size_high" in cuts, True)
-    check("and the cut is in the tail, not the middle",
-          cuts["size_high"] > 10.0, True)
-
-    got = archetypes.refresh(pc.E_WALLET, now=now)
-    check("traits were granted", got.get("granted") > 0, True)
-    population = archetypes.population(pc.E_WALLET) or []
-    check("and each carries the sample behind it",
-          all(r.get("avg_sample") for r in population), True)
-
-    # Multi-label: a wallet is every trait it qualifies for, and the traits
-    # must actually separate different wallets.
-    early = {t["archetype"] for t in
-             archetypes.of("solana", pc.E_WALLET, "G0halWa11et00" + "g" * 30)}
-    late = {t["archetype"] for t in
-            archetypes.of("solana", pc.E_WALLET, "G0halWa11et12" + "g" * 30)}
-    check("an early buyer earned that trait", pc.A_EARLY_BUYER in early, True)
-    check("a late flipper did not", pc.A_EARLY_BUYER in late, False)
-    check("and the two wallets are not described identically",
-          early == late, False)
-
-
-def test_the_pattern_layer_switches_off_without_touching_the_bot():
-    """The research layer is the newest and least proven thing in the repo.
-
-    It gets its own switch, separate from the engine's: mining is a different
-    amount of work from watching, and an operator has to be able to stop one
-    without stopping the other. With it off a pass does nothing at all -- and
-    nothing anywhere else imports it, so the bot does not notice.
-    """
-    import asyncio
-    import io
-    import os
-
-    from data import engine as dbe
-    from autonomous.patterns import worker
-
-    _patterns_store("pat_off")
-    saved = os.environ.get("AUTONOMOUS_PATTERNS")
-    os.environ["AUTONOMOUS_PATTERNS"] = "0"
-    try:
-        tables = ("patterns", "pattern_observations", "entity_archetypes",
-                  "entity_anomalies", "pattern_cursors")
-        before = {t: dbe.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
-                  for t in tables}
-        got = asyncio.run(worker.pass_once())
-        check("a pass with the layer off reports OFF", got.get("state"), "OFF")
-        check("and says why", bool(got.get("why")), True)
-        after = {t: dbe.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
-                 for t in tables}
-        check("and writes nothing at all", after, before)
-        check("health still answers while it is off",
-              worker.health().get("enabled"), False)
-    finally:
-        if saved is None:
-            os.environ.pop("AUTONOMOUS_PATTERNS", None)
-        else:
-            os.environ["AUTONOMOUS_PATTERNS"] = saved
-
-    # And nothing outside the package imports it at module level, which is
-    # the stronger statement: the bot cannot depend on it even by accident.
-    offenders = []
-    for root, dirs, files in os.walk("."):
-        dirs[:] = [d for d in dirs if d not in
-                   ("node_modules", "dist", "__pycache__", ".git", "patterns")]
-        for fn in files:
-            if not fn.endswith(".py") or fn == "tests.py":
-                continue
-            path = os.path.join(root, fn)
-            if "patterns_api" in fn or "autonomous" in root:
-                continue
-            src = io.open(path, encoding="utf-8", errors="ignore").read()
-            for line in src.split("\n"):
-                # COLUMN ZERO only. An import inside a function is the shape
-                # the design asks for -- `app.py` reaches the worker that way
-                # on purpose, so a broken import cannot take the boot with it
-                # -- and stripping the line first flagged exactly that.
-                if line[:1] in (" ", "\t", "#"):
-                    continue
-                if line.startswith("from autonomous.patterns") or \
-                        line.startswith("import autonomous.patterns"):
-                    offenders.append(f"{path}: {line[:60]}")
-    check("nothing outside the package imports it at module level",
-          offenders, [])
-    appsrc = io.open("app.py", encoding="utf-8").read()
-    check("app.py reaches it inside a function, never at module scope",
-          "\nfrom autonomous.patterns import" in appsrc, False)
-
-
-def test_the_pattern_worker_picks_up_where_it_stopped():
-    """A restart must not re-run every job, and must not skip one either.
-
-    Each job's cadence is kept in `pattern_cursors`, so a process that dies
-    between the mining pass and the validation pass comes back and runs
-    validation rather than starting the rotation again. And a job that
-    THROWS still advances its cursor: a permanently broken job would
-    otherwise be picked as "most overdue" on every pass for ever, and no
-    other job would run again.
-    """
-    import asyncio
-    import os
-
-    from autonomous.patterns import ledger, worker
-
-    now = _patterns_store("pat_restart")
-    saved = os.environ.get("AUTONOMOUS_PATTERNS")
-    os.environ["AUTONOMOUS_PATTERNS"] = "1"  # OFF by default since .253
-    try:
-        ran = []
-        for _ in range(len(worker.CADENCE)):
-            got = asyncio.run(worker.pass_once())
-            if got.get("state") == "RAN":
-                ran.append(got["job"])
-        check("every job ran once", sorted(set(ran)),
-              sorted(worker.CADENCE))
-        check("and no job ran twice", len(ran), len(set(ran)))
-
-        idle = asyncio.run(worker.pass_once())
-        check("with nothing due the pass idles", idle.get("state"), "IDLE")
-        check("and says when the next one is due",
-              bool(idle.get("next")), True)
-
-        # A restart: the module's memory is cleared, the cursors are not.
-        worker.STATE["passes"] = 0
-        worker.STATE["jobs"] = {}
-        again = asyncio.run(worker.pass_once())
-        check("after a restart it does not re-run the rotation",
-              again.get("state"), "IDLE")
-
-        # A job that throws still moves its cursor.
-        broken = worker.JOBS["decay"]
-        worker.JOBS["decay"] = lambda now: (_ for _ in ()).throw(
-            RuntimeError("the store refused"))
-        ledger.advance("decay", ts=0)
-        try:
-            failed = asyncio.run(worker.pass_once(job="decay"))
-        finally:
-            worker.JOBS["decay"] = broken
-        check("a job that throws is reported as FAILED",
-              failed.get("state"), "FAILED")
-        check("and its cursor still moved, so it cannot block the rotation",
-              int((ledger.cursor("decay") or {}).get("cursor_ts") or 0) > 0,
-              True)
-    finally:
-        if saved is None:
-            os.environ.pop("AUTONOMOUS_PATTERNS", None)
-        else:
-            os.environ["AUTONOMOUS_PATTERNS"] = saved
-
-
-def test_a_refused_event_write_never_advances_a_cursor():
-    """Found by attacking the phase-2 runners, not by reading them.
-
-    `events.record_many` is wrapped in `@safe`, so a store that refused the
-    write returns zeros rather than raising -- and zeros are exactly what a
-    page of already-known events returns. A runner that read `new` alone
-    could not tell them apart, would move its cursor, and the rows behind it
-    would be gone: nothing re-reads them, and not one counter anywhere goes
-    up. A silent hole in a feed is the worst shape a bug can take here,
-    because the system keeps reporting that it is watching.
-
-    The guard is arithmetic rather than a flag: every event handed over comes
-    back as new, repeated or rejected, so the totals adding up IS the proof
-    the statement ran. Re-reading the page is free -- the event key is
-    deterministic -- so the safe direction is always "read it again".
-    """
-    import os
-    from data import engine as dbe
-    from autonomous import events as ae, runners, watchers
-
-    saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
-    real = ae.record_many
-    try:
-        now, A = _auto_store("auto_refused")
-        _auto_wallet("solana", A["whale"], first=now - 400 * 86400,
-                     last=now - 9000, worth=250_000.0)
-        _auto_trade("solana", A["whale"], A["token"], 90_000.0, now - 100)
-        watchers.seed_defaults()
-
-        # A store that takes the statement and does nothing with it.
-        ae.record_many = lambda batch: {"new": 0, "repeat": 0, "rejected": 0}
-        got = runners.wallet(watchers.get("sys:wallets"), 50)
-        check("the runner notices the write did not land",
-              bool(got.get("error")), True)
-        check("and says how many events went unaccounted for",
-              "of 1 events" in (got.get("error") or ""), True)
-        check("and returns no cursor at all", got.get("cursor"), None)
-
-        # The engine books exactly what it was given, so the mark stays put.
-        watchers.touch("sys:wallets", seen=got.get("emitted") or 0,
-                       cursor=got.get("cursor"), error=got.get("error"))
-        ae.record_many = real
-        again = runners.wallet(watchers.get("sys:wallets"), 50)
-        check("so the next pass reads the row again", again.get("read"), 1)
-        check("and it becomes an event once the store is answering",
-              again.get("emitted"), 1)
-        check("one fact, one row, even after the failed attempt",
-              dbe.scalar("SELECT COUNT(*) FROM autonomous_events", default=0),
-              1)
-    finally:
-        ae.record_many = real
-        if saved is None:
-            os.environ.pop("AUTONOMOUS_ENGINE", None)
-        else:
-            os.environ["AUTONOMOUS_ENGINE"] = saved
-
-
-def test_a_wallet_of_nulls_is_unknown_and_not_an_ordinary_wallet():
-    """The other thing attacking the runners found.
-
-    "We know what this wallet is worth and it is not notable" and "nothing
-    stored about it says anything either way" are different sentences, and
-    the watcher counts them separately so a reader can tell whether the
-    engine is finding nothing or knowing nothing.
-
-    The test for which was `if not wfacts` -- and a `wallets` row full of
-    NULLs is a truthy dict. So a wallet the bot had recorded the existence of
-    and nothing else was counted as one it had looked at and dismissed, which
-    is the "unknown is not zero" rule failing in the one place built to
-    report it.
-    """
-    import os
-    from autonomous import runners, watchers
-    from data import engine as dbe
-
-    saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
-    try:
-        now, A = _auto_store("auto_nulls")
-        # A row that exists and holds nothing.
-        dbe.execute(
-            "INSERT INTO wallets(chain,address,first_tx_ts,last_tx_ts,"
-            "tx_count,tx_count_exact,worth_usd,worth_kind,first_seen,"
-            "last_seen) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            ("solana", A["funder"], None, None, None, None, None, None,
-             now, now), write=True)
-        _auto_trade("solana", A["funder"], A["token"], 500.0, now - 100)
-        # And one that is known, and known to be ordinary.
-        _auto_wallet("solana", A["dormant"], first=now - 400 * 86400,
-                     last=now - 600, worth=1_200.0)
-        _auto_trade("solana", A["dormant"], A["token"], 500.0, now - 90)
-
-        watchers.seed_defaults()
-        got = runners.wallet(watchers.get("sys:wallets"), 50)
-        check("neither wallet earns an event", got.get("emitted"), 0)
-        check("the one nothing is stored about is UNKNOWN",
-              got.get("unknown"), 1)
-        check("and the one we can price is merely not notable",
-              got.get("skipped"), 1)
-
-        check("a row of NULLs establishes nothing",
-              runners._says_anything({"worth_usd": None, "first_tx_ts": None,
-                                      "last_tx_ts": None}), False)
-        check("and one stored figure is enough to be an answer",
-              runners._says_anything({"worth_usd": 1_200.0}), True)
-    finally:
-        if saved is None:
-            os.environ.pop("AUTONOMOUS_ENGINE", None)
-        else:
-            os.environ["AUTONOMOUS_ENGINE"] = saved
-
-
-def test_the_autonomous_sql_is_spelled_for_both_backends():
-    """Production runs SQLite; the store is written to run on Postgres too.
-
-    Phase 1 of this subsystem was never run against Postgres, and phase 2
-    could not be either -- there is no server, no Docker and no conda on the
-    machine it was written on, which is reported as BLOCKED rather than
-    glossed. What IS checkable without a server is the spelling, and the
-    spellings below are the ones that have actually cost this repo a release:
-    a two-argument MAX that silently returns the wrong column, `NOT ok` on a
-    column that is an integer on both backends, and the SQLite-only functions
-    that simply do not exist over there.
-
-    The statements were also read with a PostgreSQL grammar at the time this
-    was written -- 141 distinct statements captured as the subsystem issued
-    them, all 141 parsing -- but that needed a parser this repo does not
-    depend on, so what is pinned here is the part that can be.
-    """
-    import ast
-    import io
-    import os
-    import re
-
-    files = [os.path.join("autonomous", n) for n in sorted(
-        os.listdir("autonomous")) if n.endswith(".py")]
-    files.append(os.path.join("dashboard", "autonomous_api.py"))
-
-    sqlite_only = ("IFNULL(", "GROUP_CONCAT(", "STRFTIME(", "AUTOINCREMENT",
-                   "INSTR(", " GLOB ")
-    starts = ("SELECT ", "INSERT ", "UPDATE ", "DELETE ", "WITH ")
-    found, two_arg, seen = [], [], 0
-    for path in files:
-        # The SQL only. Scanning the whole source would flag Python's own
-        # two-argument min() and max() on every line that clamps a number --
-        # which is most of `decisions` -- and a test that cries wolf is a test
-        # somebody deletes.
-        for node in ast.walk(ast.parse(io.open(path, encoding="utf-8").read())):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                sql = node.value
-            elif isinstance(node, ast.JoinedStr):
-                sql = "".join(p.value for p in node.values
-                              if isinstance(p, ast.Constant))
-            else:
-                continue
-            upper = sql.upper().strip()
-            if not (upper.startswith(starts) or " FROM " in upper):
-                continue
-            seen += 1
-            for needle in sqlite_only:
-                if needle in upper:
-                    found.append(f"{path}: {needle.strip()}")
-            for m in re.finditer(r"\b(MAX|MIN)\(([^()]*)\)", upper):
-                if "," in m.group(2):
-                    two_arg.append(f"{path}: {m.group(0)[:40]}")
-
-    check("there was SQL to check", seen > 40, True)
-
-    check("no SQLite-only function in the autonomous subsystem", found, [])
-    check("and no two-argument MAX or MIN", two_arg, [])
-
-    # `to_pyformat` is what makes the `?` statements run over there, and the
-    # two cases it exists for are a `?` inside a literal and a literal `%`.
-    from data.engine import to_pyformat
-    check("a placeholder becomes psycopg's",
-          to_pyformat("SELECT 1 WHERE a=?"), "SELECT 1 WHERE a=%s")
-    check("a question mark inside a literal is left alone",
-          to_pyformat("SELECT COALESCE(source,'?')"),
-          "SELECT COALESCE(source,'?')")
-    check("and a literal percent is doubled, or psycopg reads it as a "
-          "placeholder",
-          to_pyformat("SELECT 1 WHERE t LIKE 'autonomous%'"),
-          "SELECT 1 WHERE t LIKE 'autonomous%%'")
-    # The one this phase added, through the door it actually goes through.
-    check("the autonomous cooldown query converts cleanly",
-          to_pyformat("SELECT COUNT(*) AS n FROM alerts WHERE chain=? AND "
-                      "token=? AND alert_type LIKE 'autonomous%' AND "
-                      "triggered_at>?").count("%s"), 3)
-
-
-def test_every_registered_watcher_has_a_runner_behind_it():
-    """A checkbox that cannot fire must not exist (services.md), applied to
-    the watcher registry.
-
-    Phase 1 shipped a DEPLOYMENT watcher with nothing feeding it. It was
-    reported honestly -- `no_runner: 1` on every pass -- but a registry that
-    declares what the engine WANTS to watch will drift away from what it CAN
-    watch every time one is added without the other, and the drift is
-    invisible until somebody reads a health page carefully.
-
-    So the two are compared directly: every kind the seeder registers has a
-    runner, and every runner is for a kind the contract names. A watcher
-    registered with nothing behind it is still allowed -- it is a truthful
-    way to declare an intention -- but it may not arrive by accident.
-    """
-    import os
-    from autonomous import contract as c, engine as auto, watchers
-
-    saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
-    try:
-        _auto_store("auto_registry")
-        # A row exactly as phase 1 left it on the live store, so the retirement
-        # is tested against the thing it has to migrate rather than against an
-        # empty table where it passes by having nothing to do.
-        watchers.ensure("sys:pool:solana", name="New pools on Solana",
-                        kind=c.POOL, scope_type=c.SCOPE_ALL, chain="solana",
-                        source="geckoterminal/new_pools",
-                        event_types=[c.POOL_CREATED])
-        watchers.seed_defaults()
-        rows = watchers.all() or []
-        check("every watcher kind the contract names has a runner",
-              sorted(k for k in c.WATCHER_KINDS if k not in auto.RUNNERS), [])
-        check("and every runner is for a kind the contract names",
-              sorted(k for k in auto.RUNNERS if k not in c.WATCHER_KINDS), [])
-        unfed = sorted({(r.get("kind") or "") for r in rows
-                        if r.get("status") == c.ACTIVE
-                        and r.get("kind") not in auto.RUNNERS})
-        check("and no ACTIVE watcher is left with nothing feeding it",
-              unfed, [])
-        # The per-chain pool rows phase 1 seeded are retired rather than
-        # deleted: a row that says why it stopped outlives a row that
-        # vanished. Their KIND is retired too, and `ensure` still accepts
-        # it -- refusing it would strand the row ACTIVE with no runner,
-        # which is the one state the registry exists to make visible.
-        legacy = [r for r in rows if str(r.get("watcher_id")).startswith(
-            "sys:pool:")]
-        check("the phase 1 per-chain pool row is still there", len(legacy), 1)
-        check("retired rather than deleted, so it can say why it stopped",
-              legacy[0].get("status"), c.DISABLED)
-        check("and it says why", "deployment pipeline was retired" in
-              ((legacy[0].get("config") or {}).get("_status_why") or ""), True)
-    finally:
-        if saved is None:
-            os.environ.pop("AUTONOMOUS_ENGINE", None)
-        else:
-            os.environ["AUTONOMOUS_ENGINE"] = saved
-
-
-def test_a_watcher_resumes_where_it_stopped_after_a_restart():
-    """A cursor is the whole of restart recovery, so it is tested directly.
-
-    Railway redeploys on every push, and a worker that re-read its feed from
-    the beginning on each boot would re-emit everything it had already
-    accounted for. The event key makes that harmless and NOT free: it is a
-    full re-read of a table every deploy.
-
-    Restart is simulated the honest way -- the runner is called again with
-    the watcher row as it was STORED, which is exactly what a new process
-    gets -- rather than by keeping anything in memory.
-    """
-    import os
-    from autonomous import runners, watchers
-    from data import engine as dbe
-
-    saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
-    try:
-        now, A = _auto_store("auto_cursor")
-        _auto_wallet("solana", A["whale"], first=now - 400 * 86400,
-                     last=now - 3600, worth=250_000.0)
-        _auto_trade("solana", A["whale"], A["token"], 140_000.0, now - 400)
-        watchers.seed_defaults()
-
-        w = watchers.get("sys:wallets")
-        first = runners.wallet(w, 50)
-        check("the first pass finds the buy", first.get("emitted"), 1)
-        check("and reports where it reached", bool(first.get("cursor")), True)
-        watchers.touch("sys:wallets", seen=first.get("emitted") or 0,
-                       cursor=first.get("cursor"))
-
-        # A restart: the row is re-read from the store, nothing is remembered.
-        again = runners.wallet(watchers.get("sys:wallets"), 50)
-        check("after a restart it reads no row it has already accounted for",
-              again.get("read"), 0)
-        check("and emits nothing a second time", again.get("emitted"), 0)
-        check("one fact is still one event",
-              dbe.scalar("SELECT COUNT(*) FROM autonomous_events", default=0),
-              1)
-
-        # A row arriving AFTER the cursor is picked up, which is the other
-        # half: a cursor that never moves and a cursor that moves too far
-        # both read as "quiet" from outside.
-        _auto_trade("solana", A["whale"], A["token2"], 150_000.0, now - 60)
-        third = runners.wallet(watchers.get("sys:wallets"), 50)
-        check("and the next fact is still found", third.get("emitted"), 1)
-    finally:
-        if saved is None:
-            os.environ.pop("AUTONOMOUS_ENGINE", None)
-        else:
-            os.environ["AUTONOMOUS_ENGINE"] = saved
-
-
-def test_an_unread_history_is_never_reported_as_a_short_one():
-    """The rule this package would find it easiest to break.
-
-    A wallet nothing is stored about looks exactly like a brand new wallet,
-    and an engine that reads the absence as the fact would announce a
-    "freshie" for every wallet whose history nobody has fetched. Same for
-    money: no stored worth is not a small wallet, and no stored last activity
-    is not a quiet one.
-
-    Each of the three is asserted separately, because they fail separately.
-    """
-    import time
-    from autonomous import facts
-
-    now = int(time.time())
-    young = now - 5 * 86400
-
-    nothing = facts.category({}, now=now)
-    check("a wallet nothing is stored about gets no category",
-          nothing.get("category"), None)
-    check("and is UNKNOWN rather than ordinary",
-          nothing.get("data_state"), "UNKNOWN")
-    check("and says what it could not read", len(nothing["unknowns"]) >= 2,
-          True)
-
-    unread = facts.category(
-        {"first_tx_ts": young, "tx_count_exact": 0, "worth_usd": 250_000.0},
-        now=now)
-    check("a wallet whose history was not read to the end is not fresh",
-          unread.get("fresh"), False)
-    check("it is still a whale, because its worth WAS read",
-          unread.get("category"), "whale")
-    check("and the freshness it could not claim is stated",
-          any("read to the end" in u for u in unread["unknowns"]), True)
-
-    read = facts.category(
-        {"first_tx_ts": young, "tx_count_exact": 1, "worth_usd": 250_000.0},
-        now=now)
-    check("a history that WAS read to the end can be called fresh",
-          read.get("fresh"), True)
-    check("and crosses with the size band", read.get("category"),
-          "freshie_whale")
-
-    quiet = facts.category({"worth_usd": 50_000.0}, now=now)
-    check("no stored activity means no dormancy claim",
-          quiet.get("quiet_days"), None)
-    check("and the wallet is judged on what IS known", quiet.get("category"),
-          "rich")
-
-    # A reading old enough to describe the last time we LOOKED rather than
-    # the last time it moved is not dormancy evidence at all.
-    stale = facts.category(
-        {"last_tx_ts": now - (facts.LAST_SEEN_TRUST_S + 86400),
-         "worth_usd": 50_000.0}, now=now)
-    check("a last-seen too old to be trusted makes no dormancy claim",
-          stale.get("quiet_days"), None)
-
-
-def test_an_exchange_funding_a_wallet_is_not_a_relationship():
-    """`intel.md`: an exchange is not a relationship.
-
-    Half of a centralised exchange's users share a funder, so an engine that
-    read `funding_edges` naively would open an investigation for every
-    withdrawal on the chain and call the result a cluster. Three separate
-    gates, because they catch different things: the flag the pipeline already
-    set, the named-service list `audit/known_services.py` owns, and a
-    fan-out so wide that sharing it says nothing even when nothing names it.
-    """
-    import os
-    from autonomous import runners, watchers
-    from data import engine as dbe
-
-    saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
-    try:
-        now, A = _auto_store("auto_funding")
-        binance = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
-
-        def edge(src, dst, ts, exch=0, usd=2400.0):
-            dbe.execute(
-                "INSERT INTO funding_edges(chain,src,dst,asset,amount,usd,"
-                "tx_hash,ts,confidence,is_exchange) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                ("solana", src, dst, "SOL", 12.0, usd, f"f{src[:6]}{dst[:6]}",
-                 ts, "high", exch), write=True)
-
-        edge(A["funder"], A["whale"], now - 500)
-        # Flagged is_exchange=1, but its SOURCE is an ordinary wallet. This
-        # is the shape `repo.record_funding` produces when the RECIPIENT is
-        # an exchange -- somebody cashing out -- and it is a real funding
-        # edge that must not be dropped.
-        edge("Fl4gged" + "e" * 37, A["dormant"], now - 480, exch=1)
-        edge(binance, A["deployer"], now - 470)
-        # A funder of a thousand wallets is infrastructure by behaviour.
-        wide = "W1de" + "w" * 40
-        for i in range(runners.SERVICE_FAN_OUT + 2):
-            edge(wide, f"Sink{i}" + "s" * (39 - len(str(i))), now - 460)
-
-        watchers.seed_defaults()
-        got = runners.funding(watchers.get("sys:funding"), 2000)
-        rows = dbe.query("SELECT wallet, counterparty, evidence FROM "
-                         "autonomous_events WHERE event_type='FUNDING'") or []
-        funded = {r["wallet"] for r in rows}
-        check("an ordinary funder becomes an event",
-              A["whale"] in funded, True)
-        # Two writers disagree about what `is_exchange` means:
-        # `repo.record_funding` sets it when EITHER end is a known service,
-        # `intel/funding.record_edge` sets it from the SOURCE alone, and
-        # every reader in the repo means the source. Trusting the flag
-        # therefore deleted a whole real funding edge whenever the recipient
-        # happened to be an exchange. The source is asked directly instead.
-        check("an edge flagged only because its RECIPIENT was an exchange "
-              "is still a funding edge", A["dormant"] in funded, True)
-        check("a NAMED exchange does not", A["deployer"] in funded, False)
-        check("and a funder of hundreds of wallets does not",
-              any(r["counterparty"] == wide for r in rows), False)
-        check("the ones that were refused are counted, not lost",
-              got.get("skipped") >= 400, True)
-        check("and the named exchange was refused on its own merits",
-              A["deployer"] in funded, False)
-
-        ev = dbe.decode(rows[0]["evidence"]) if rows else {}
-        check("and the fan-out is reported as a count of what we saw",
-              "floor" in (ev.get("basis") or ""), True)
-    finally:
-        if saved is None:
-            os.environ.pop("AUTONOMOUS_ENGINE", None)
-        else:
-            os.environ["AUTONOMOUS_ENGINE"] = saved
-
-
-def test_a_wallet_is_compared_against_its_own_rhythm_not_a_global_cutoff():
-    """Section 13: behaviour is a departure from a baseline the ENTITY set.
-
-    A $40,000 buy is unremarkable for a wallet that trades that size daily
-    and is the most interesting thing a $500-a-trade wallet has ever done.
-    One global threshold cannot tell them apart, so the baseline is the
-    wallet's own earlier trades -- and a wallet with almost no record has no
-    baseline at all, which is reported as unknown rather than as normal.
-    """
-    import os
-    from autonomous import runners, watchers
-    from data import engine as dbe
-
-    saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
-    try:
-        now, A = _auto_store("auto_behaviour")
-        small = "Sma11Rhythm" + "a" * 33
-        big = "B1gRhythm" + "b" * 35
-
-        for i in range(12):
-            _auto_trade("solana", small, A["token"], 500.0,
-                        now - 60_000 - i * 600)
-            _auto_trade("solana", big, A["token"], 40_000.0,
-                        now - 60_000 - i * 600)
-        thin = "Th1nRecord" + "c" * 34
-        for i in range(3):
-            _auto_trade("solana", thin, A["token"], 500.0,
-                        now - 60_000 - i * 600)
-
-        watchers.seed_defaults()
-        # The cursor has to sit between the baseline and the new trades, or
-        # the burst would be measuring itself.
-        watchers.touch("sys:behaviour", cursor=runners.facts.at(now - 3600, 0))
-        for w in (small, big, thin):
-            _auto_trade("solana", w, A["token2"], 40_000.0, now - 100)
-
-        runners.behaviour(watchers.get("sys:behaviour"), 500)
-        moved = {r["wallet"] for r in dbe.query(
-            "SELECT wallet FROM autonomous_events "
-            "WHERE event_type='BEHAVIOR_CHANGE'") or []}
-        check("a wallet doing 80x its usual size is a behaviour change",
-              small in moved, True)
-        check("the same trade from a wallet that always trades that size "
-              "is not", big in moved, False)
-        check("and a wallet with almost no record has no baseline to break",
-              thin in moved, False)
-
-        ev = dbe.decode((dbe.one(
-            "SELECT evidence FROM autonomous_events "
-            "WHERE event_type='BEHAVIOR_CHANGE'") or {}).get("evidence")) or {}
-        check("the claim carries the multiple it was made from",
-              float(ev.get("multiple") or 0) >= runners.BEHAVIOUR_MULTIPLE,
-              True)
-        check("and the size of the sample behind the baseline",
-              int(ev.get("sample") or 0) >= runners.MIN_HISTORY_SAMPLE, True)
-    finally:
-        if saved is None:
-            os.environ.pop("AUTONOMOUS_ENGINE", None)
-        else:
-            os.environ["AUTONOMOUS_ENGINE"] = saved
-
-
-def test_an_events_priority_runs_the_way_the_queue_reads_it():
-    """Two queues side by side, ordered opposite ways. Found before shipping.
-
-    `events.pending` and `investigations.due` both order `priority DESC`, so
-    a HIGHER number is more urgent. `watchers.due` -- the table next to them,
-    written first -- orders ASC, because a watcher's priority follows
-    `wallet_backfills` where 1 is urgent.
-
-    Written with the watcher's direction, every runner would have sorted its
-    most interesting event to the BACK of the triage queue, and the more
-    interesting the event the further back it would go. That is invisible in
-    a small store and total in a busy one, so the direction is pinned here.
-    """
-    from autonomous import runners
-
-    whale = runners._wallet_priority("whale", 250_000.0)
-    dormant = runners._wallet_priority("dormant", 30_000.0)
-    freshie = runners._wallet_priority("freshie", 25_000.0)
-    check("a whale outranks a freshie", whale > freshie, True)
-    check("a dormant return outranks a freshie", dormant > freshie, True)
-
-    check("and nothing is ever negative, which would sort below the floor",
-          min(whale, dormant, freshie) >= 0, True)
-
-    # And the queue really does read it that way.
-    now, A = _auto_store("auto_priority")
-    from autonomous import events as ae
-    for pri, tok in ((0.5, A["token"]), (4.5, A["token2"])):
-        ae.record(ae.normalise(chain="solana", event_type="WHALE_BUY",
-                               wallet=A["whale"], token=tok, ts=now,
-                               priority=pri, source="test"))
-    first = (ae.pending(5) or [{}])[0]
-    check("the queue hands out the most urgent event first",
-          first.get("token"), A["token2"])
-
-
-def test_a_burst_of_events_stays_inside_one_bounded_pass():
-    """Section 37: a burst must cost a bounded pass, not an unbounded one.
-
-    The failure this guards is the one production found in phase 1 from the
-    other direction -- the loop ran once a SECOND because it misread
-    steady-state work as busy. The mirror of it is a pass that never ends
-    because a launch burst handed it four hundred rows.
-
-    Everything a pass does has a ceiling, and the events past the ceiling are
-    DEFERRED rather than filtered: "we ran out of room" and "we decided no"
-    are different sentences, and only one of them should stop an event from
-    being looked at on the next pass.
-    """
-    import asyncio
-    import os
-    from data import engine as dbe
-    from autonomous import engine as auto, watchers
-
-    saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
-    try:
-        now, A = _auto_store("auto_burst")
-        for i in range(120):
-            addr = f"Burst{i}" + "z" * (38 - len(str(i)))
-            _auto_wallet("solana", addr, first=now - 400 * 86400,
-                         last=now - 7200, worth=250_000.0)
-            _auto_trade("solana", addr, A["token"], 140_000.0, now - 300 + i)
-
-        watchers.seed_defaults()
-        m = asyncio.run(auto.pass_once())
-        check("the pass is bounded by its promotion ceiling",
-              m.get("promoted") <= auto.PROMOTIONS_PER_PASS, True)
-        check("and by its investigation ceiling",
-              m.get("looks") <= auto.INVESTIGATIONS_PER_PASS, True)
-        check("what did not fit is deferred, not filtered",
-              m.get("deferred") > 0, True)
-        check("and deferring is not deciding",
-              dbe.scalar("SELECT COUNT(*) FROM autonomous_events "
-                         "WHERE state='NEW'", default=0) > 0, True)
-        check("nothing threw", m.get("errors"), 0)
-
-        # And the backlog drains rather than stalling.
-        before = dbe.scalar("SELECT COUNT(*) FROM autonomous_events "
-                            "WHERE state='NEW'", default=0)
-        asyncio.run(auto.pass_once())
-        after = dbe.scalar("SELECT COUNT(*) FROM autonomous_events "
-                           "WHERE state='NEW'", default=0)
-        check("the next pass takes another bite of the backlog",
-              after < before, True)
-
-        # And the pass is bounded by the CLOCK as well as by a count, which
-        # is the bound that survives a change of backend. Twenty looks are
-        # three seconds against a local SQLite file and thirty-two against
-        # Railway's networked volume (measured, on the release this was added
-        # in); a count that is safe for one holds the event loop shut for the
-        # other, and the webhook is on that loop.
-        real_look = auto._look
-        saved_budget = auto.PASS_BUDGET_S
-        auto.PASS_BUDGET_S = 0.5
-
-        async def slow(inv, m):
-            await asyncio.sleep(0.09)
-            return await real_look(inv, m)
-
-        auto._look = slow
-        try:
-            slowed = asyncio.run(auto.pass_once())
-        finally:
-            auto._look = real_look
-            auto.PASS_BUDGET_S = saved_budget
-        check("a pass stops looking when it runs out of time",
-              slowed.get("looks") < auto.INVESTIGATIONS_PER_PASS, True)
-        check("and says how much it did not get to",
-              slowed.get("out_of_time") > 0, True)
-        check("out of time is not out of work: nothing was settled by it",
-              slowed.get("errors"), 0)
-    finally:
-        if saved is None:
-            os.environ.pop("AUTONOMOUS_ENGINE", None)
-        else:
-            os.environ["AUTONOMOUS_ENGINE"] = saved
-
-
-def test_a_watcher_with_nothing_feeding_it_says_so_out_loud():
-    """A registered watcher nothing runs must not read as ACTIVE and quiet.
-
-    "Watching and finding nothing" and "not watching" look identical from
-    outside and are completely different problems -- the same rule `touch`
-    keeps for a failing source, applied to a missing runner. The engine
-    records the reason on the row, so the Watchers page shows a gap instead
-    of a healthy-looking watcher that has never run.
-    """
-    import asyncio
-    import os
-    from autonomous import contract as c, engine as auto, watchers
-
-    saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ["AUTONOMOUS_ENGINE"] = "1"  # OFF by default since .253
-    runner = auto.RUNNERS.pop(c.FUNDING_W, None)
-    try:
-        _auto_store("auto_norunner")
-        watchers.seed_defaults()
-        m = asyncio.run(auto.pass_once())
-        check("the pass counts the watcher nothing feeds",
-              m.get("no_runner"), 1)
-        row = watchers.get("sys:funding") or {}
-        check("and the row itself says why it has not run",
-              "nothing implemented" in (row.get("last_error") or ""), True)
-        # Once is a blip; twice is a state somebody has to see. The backoff
-        # is wound forward directly rather than through `touch`, which would
-        # clear the record of the first failure along with the clock.
-        from data import engine as dbe
-        dbe.execute("UPDATE autonomous_watchers SET next_check=0 "
-                    "WHERE watcher_id=?", ("sys:funding",), write=True)
-        asyncio.run(auto.pass_once())
-        check("a second pass with nothing behind it is DEGRADED, not ACTIVE",
-              (watchers.get("sys:funding") or {}).get("status"), c.DEGRADED)
-        check("and a DEGRADED watcher stops taking a turn in the queue",
-              [w for w in (watchers.due(limit=50) or [])
-               if w.get("watcher_id") == "sys:funding"], [])
-    finally:
-        if runner is not None:
-            auto.RUNNERS[c.FUNDING_W] = runner
-        if saved is None:
-            os.environ.pop("AUTONOMOUS_ENGINE", None)
-        else:
-            os.environ["AUTONOMOUS_ENGINE"] = saved
-
-
-def test_the_bot_works_with_the_autonomous_engine_switched_off():
-    """THE isolation test, and the reason the subsystem is shaped this way.
-
-    The autonomous engine is additive: it observes and decides beside the bot,
-    and nothing the bot does may rest on it. If a command, a card or a route
-    needed it, then the newest and least proven component in the codebase
-    would have become load-bearing for the product that already works.
-
-    Two halves. First, nothing that existed imports the package -- a fact
-    about the import graph, which is stronger than any runtime check. Second,
-    with AUTONOMOUS_ENGINE=0 a pass does NOTHING: no read, no write, no row.
-    """
-    import io
-    import os
-    from autonomous import contract as c
-
-    # 1. The import graph. `dashboard/autonomous_api.py` is part of the new
-    #    subsystem, so it is allowed; nothing else may be.
-    offenders = []
-    for root, dirs, files in os.walk("."):
-        dirs[:] = [d for d in dirs if d not in
-                   ("node_modules", "dist", "__pycache__", ".git", "autonomous")]
-        for fn in files:
-            if not fn.endswith(".py") or fn == "tests.py":
-                continue
-            path = os.path.join(root, fn)
-            # The two admin routers ARE part of the subsystems they serve.
-            if "autonomous_api" in fn or "patterns_api" in fn:
-                continue
-            src = io.open(path, encoding="utf-8", errors="ignore").read()
-            for line in src.split("\n"):
-                # MODULE level only. An import inside a function is the safe
-                # shape, and app.py uses it deliberately: the worker wrapper
-                # reaches the package at call time, so a broken import there
-                # cannot take the boot with it. An UNINDENTED one would make
-                # the newest subsystem load-bearing for the process starting,
-                # which is the thing this test exists to forbid.
-                if line[:1] in (" ", "\t"):
-                    continue
-                t = line.strip()
-                if t.startswith("#"):
-                    continue
-                if t.startswith("from autonomous") or t.startswith("import autonomous"):
-                    offenders.append(f"{path}: {t[:60]}")
-    check("nothing outside the subsystem imports it at module level",
-          offenders, [])
-
-    # 1b. And it cannot reach a provider, which is the other direction of the
-    #     same isolation. The engine runs every twenty seconds for ever; if it
-    #     could call an API it would be competing with the wallet backfill for
-    #     the same rate limit, and a backlog of autonomous investigations
-    #     would quietly starve the history reads the wallet page depends on
-    #     (section 38 of the brief asks about exactly this). Every watcher
-    #     reads a table the bot already writes, and this is what keeps it so.
-    network = []
-    for fn in sorted(os.listdir("autonomous")):
-        if not fn.endswith(".py"):
-            continue
-        src = io.open(os.path.join("autonomous", fn), encoding="utf-8").read()
-        for line in src.split("\n"):
-            t = line.strip()
-            if t.startswith("#"):
-                continue
-            for bad in ("import httpx", "import aiohttp", "import requests",
-                        "from providers", "import providers", "import socket"):
-                if t.startswith(bad):
-                    network.append(f"autonomous/{fn}: {t[:50]}")
-    check("the engine has no way to call a provider at all", network, [])
-
-    # app.py reaches it only inside the worker it wraps, so a broken import
-    # cannot take the boot with it.
-    appsrc = io.open("app.py", encoding="utf-8").read()
-    check("app.py imports it inside a function, never at module scope",
-          "\nfrom autonomous import" in appsrc, False)
-    check("and the worker is wrapped so it cannot fail the boot",
-          "async def autonomous_worker()" in appsrc, True)
-
-    # 2. Off means off.
-    saved = os.environ.get("AUTONOMOUS_ENGINE")
-    os.environ["AUTONOMOUS_ENGINE"] = "0"
-    try:
-        import asyncio
-        import tempfile
-        from data import engine as dbe, store as ds
-        from autonomous import engine as auto
-        ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "auto_off.db"))
-        before = {t: dbe.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
-                  for t in ("autonomous_events", "autonomous_watchers",
-                            "autonomous_investigations",
-                            "autonomous_checkpoints")}
-        out = asyncio.run(auto.pass_once())
-        check("a pass with the engine off reports OFF", out.get("state"), "OFF")
-        check("and says why", bool(out.get("why")), True)
-        after = {t: dbe.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
-                 for t in before}
-        check("and writes nothing at all", after, before)
-        check("health still answers while it is off",
-              auto.health().get("enabled"), False)
-    finally:
-        if saved is None:
-            os.environ.pop("AUTONOMOUS_ENGINE", None)
-        else:
-            os.environ["AUTONOMOUS_ENGINE"] = saved
-
-
-def test_one_fact_is_one_autonomous_event_however_it_arrives():
-    """The autonomous subsystem, phase 1. An event reaches this engine through
-    four doors -- a webhook, a poll, a provider backfill and a retry after a
-    restart -- and all four must resolve to ONE canonical event.
-
-    If they do not, a restart in the middle of a busy minute opens several
-    investigations into one pool, gathers the same evidence several times, and
-    sends several alerts about one thing. That is a visible product failure
-    caused by an invisible identity bug, which is why the key is a fingerprint
-    of the FACT and deliberately excludes the source that delivered it."""
-    from autonomous import contract as c
-
-    # An on-chain event is identified by its transaction and its index in it.
-    # Casing must not matter: EVM hashes arrive checksummed from one provider
-    # and lower-cased from another.
-    a = c.event_key("solana", c.POOL_CREATED, tx_hash="0xABC", log_index=3)
-    b = c.event_key("solana", c.POOL_CREATED, tx_hash="0xabc", log_index=3)
-    check("one transaction is one event, whatever the casing", a, b)
-    check("the source is not part of the identity",
-          c.event_key("solana", c.POOL_CREATED, tx_hash="0xabc", log_index=3,
-                      source="backfill"), a)
-    check("a different log index is a different event",
-          c.event_key("solana", c.POOL_CREATED, tx_hash="0xabc", log_index=4)
-          != a, True)
-    check("and so is a different chain",
-          c.event_key("base", c.POOL_CREATED, tx_hash="0xabc", log_index=3)
-          != a, True)
-
-    # An observation with no transaction -- a pool's liquidity as of a moment
-    # -- is identified by its subject and a TIME BUCKET, so polling every 60
-    # seconds inside a five minute bucket is one observation, not five.
-    p1 = c.event_key("solana", c.POOL_UPDATED, pool="P", ts=1000, bucket=300)
-    p2 = c.event_key("solana", c.POOL_UPDATED, pool="P", ts=1100, bucket=300)
-    p3 = c.event_key("solana", c.POOL_UPDATED, pool="P", ts=1500, bucket=300)
-    check("repeated polling inside one bucket is one observation", p1, p2)
-    check("the next bucket is a new one", p1 != p3, True)
-
-    # One open investigation per subject: a pool that is interesting for its
-    # deployer and then again because a whale bought is ONE investigation
-    # holding both facts, never two each holding half.
-    k = c.investigation_key("POOL", "Pool1", "solana")
-    check("the subject decides the investigation, not the trigger",
-          c.investigation_key("POOL", "Pool1", "solana"), k)
-    check("a different subject is a different investigation",
-          c.investigation_key("POOL", "Pool2", "solana") != k, True)
-
-
-def test_the_autonomous_vocabulary_has_one_spelling():
-    """This codebase has shipped the same bug twice -- readers filtering
-    `status='done'`, which nothing writes, and six readers filtering
-    `status='ok'`, which misses half the rows. Both were a vocabulary living
-    in more than one place.
-
-    So the autonomous subsystem's words live in `autonomous/contract.py` and
-    every module imports them. This pins the sets, and pins that the engine
-    can be switched OFF -- which is what makes the isolation testable."""
-    import os
-    from autonomous import contract as c
-
-    check("five chains and no others", c.CHAINS,
-          ("solana", "ethereum", "base", "bnb", "robinhood"))
-    check("an unsupported chain is not a chain", c.is_chain("polygon"), False)
-
-    for name, seq in (("event", c.EVENT_TYPES), ("decision", c.DECISIONS),
-                      ("investigation", c.INVESTIGATION_STATES),
-                      ("watcher", c.WATCHER_STATES), ("reason", c.REASONS),
-                      ("data state", c.DATA_STATES)):
-        check(f"the {name} vocabulary has no duplicate",
-              len(seq), len(set(seq)))
-
-    # The states a new event may JOIN must all be real states.
-    check("every open state is an investigation state",
-          set(c.OPEN_STATES) <= set(c.INVESTIGATION_STATES), True)
-    check("a finished investigation is not open",
-          c.COMPLETED in c.OPEN_STATES or c.ALERTED in c.OPEN_STATES
-          or c.FAILED in c.OPEN_STATES, False)
-
-    # Unknown is never zero, and a provider failure is never an absence.
-    for word in ("UNAVAILABLE", "NOT_MEASURED", "INSUFFICIENT_DATA",
-                 "NOT_APPLICABLE"):
-        check(f"{word} is a state the engine can report", word in c.DATA_STATES,
-              True)
-
-    # The off switch.
-    saved = os.environ.get("AUTONOMOUS_ENGINE")
-    try:
-        os.environ.pop("AUTONOMOUS_ENGINE", None)
-        # IT USED TO RUN BY DEFAULT, and that is what this asserted. The
-        # default cost 201,405 checkpoints and 26,755 events in a single
-        # afternoon, written into the volume that had already hit 100% and
-        # taken every write with it -- while `alerts_open` was False and
-        # nothing it concluded could reach anybody. It is opt-in now.
-        check("the engine does NOT run unless it is asked for",
-              c.engine_enabled(), False)
-        for on in ("1", "on", "true", "yes"):
-            os.environ["AUTONOMOUS_ENGINE"] = on
-            check(f"and runs for {on!r}", c.engine_enabled(), True)
-        for off in ("0", "off", "false", "no"):
-            os.environ["AUTONOMOUS_ENGINE"] = off
-            check(f"and is off for {off!r}", c.engine_enabled(), False)
-    finally:
-        if saved is None:
-            os.environ.pop("AUTONOMOUS_ENGINE", None)
-        else:
-            os.environ["AUTONOMOUS_ENGINE"] = saved
 
 
 def test_a_holdings_share_is_a_share_of_what_is_shown():
@@ -30028,1015 +28249,9 @@ def test_a_401_anywhere_drops_the_token_and_tells_the_app():
 
 
 # ============================================================================
-# Phase 4: the learning layer. Point-in-time examples, outcomes, shadow models.
-#
-# Every test below is named after a way a training dataset lies without
-# erroring. None of them would fail a type check, and most of them would
-# produce a model that scores BETTER than an honest one -- which is why they
-# are tests rather than review comments.
+# The scan ledger, observation-time stamps and Nansen. (The learning layer's
+# point-in-time tests lived here and went with that layer.)
 # ============================================================================
-
-
-def _learning_store(name: str):
-    import os
-    import tempfile
-    import time
-    from data import store as ds
-    # THE ENGINE IS OFF BY DEFAULT since 2026-09-30 -- it wrote half a
-    # million rows in an afternoon into a volume that had already hit
-    # 100% once. A test ABOUT the engine has to say it wants the
-    # engine on; relying on a default is how a test ends up asserting
-    # a configuration rather than a behaviour.
-    os.environ["LEARNING"] = "1"
-    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
-    return int(time.time())
-
-
-def _lt(chain, wallet, token, at, *, usd=500.0, side="buy", observed=None):
-    """A trade with its two clocks set apart on purpose."""
-    from types import SimpleNamespace as NS
-    from data import engine as dbe, repo
-    repo.record_trade(NS(
-        chain=chain, tx_hash=f"lt{wallet[:5]}{token[:5]}{at}{side}",
-        wallet=wallet, token=token, side=side, qty=usd / 0.05, usd=usd,
-        price_usd=0.05, quote_symbol="SOL", ts=int(at), venue="raydium",
-        source="webhook"))
-    dbe.execute(
-        "UPDATE trades SET observed_ts=? WHERE chain=? AND wallet=? AND "
-        "token=? AND ts=?",
-        (int(observed if observed is not None else at + 30), chain, wallet,
-         token, int(at)), write=True)
-
-
-def test_the_two_maturity_vocabularies_have_not_drifted():
-    """Declared twice on purpose; this is the one place that checks.
-
-    `learning/contract.py` spells the maturity words itself rather than
-    importing them from `autonomous/patterns/contract.py`, because importing
-    would make the pattern package load-bearing for the learning one at
-    process start and the isolation tests forbid exactly that. The cost of
-    the duplication is drift, and this is where it is paid: if either side
-    renames a state, this fails rather than two dashboards quietly counting
-    different things.
-    """
-    from autonomous.patterns import contract as pc
-    from learning import contract as lc
-
-    check("MATURE agrees", lc.MATURE, pc.MATURE)
-    check("NOT_MATURE agrees", lc.M_NOT_MATURE, pc.NOT_MATURE)
-    check("PARTIAL agrees", lc.M_PARTIAL, pc.PARTIAL)
-    check("UNAVAILABLE agrees", lc.M_UNAVAILABLE, pc.UNAVAILABLE)
-    check("NOT_COMPUTED agrees", lc.NOT_COMPUTED, pc.NOT_COMPUTED)
-    check("and the two vocabularies are the same set",
-          sorted(lc.MATURITY_STATES), sorted(pc.OUTCOME_STATES))
-    check("every learning state has a sentence",
-          sorted(lc.MATURITY_MEANING), sorted(lc.MATURITY_STATES))
-
-
-def test_a_feature_cannot_see_a_trade_that_had_not_happened_yet():
-    """The leak that makes a model look brilliant and teaches it nothing.
-
-    A wallet feature counting trades without a cutoff counts the trades made
-    AFTER the alert. Nothing errors, the column looks plausible, and the
-    model has been handed the future. The cutoff is not a convention here --
-    a builder never writes its own time clause, so it cannot forget one.
-    """
-    from learning import features as lf
-    from learning.cutoff import Cutoff
-
-    now = _learning_store("l_future_trade")
-    w, tok = "LkW" + "w" * 41, "LkT" + "t" * 41
-    for k in range(5):
-        _lt("solana", w, tok, now - 10 * 86400 + k * 3600)
-    for k in range(9):                       # the future, from T0's point of view
-        _lt("solana", w, tok, now - 2 * 86400 + k * 3600)
-
-    t0 = now - 5 * 86400
-    got = lf.wallet(Cutoff(as_of=t0), "solana", w)
-    check("only the trades before T0 are counted",
-          got.payload["trade_count"], 5)
-    check("and the last one is before T0",
-          got.payload["last_trade_ts"] < t0, True)
-
-    later = lf.wallet(Cutoff(as_of=now), "solana", w)
-    check("the same wallet at a later cutoff sees more",
-          later.payload["trade_count"], 14)
-
-
-def test_todays_market_cap_can_never_stand_in_for_a_historical_one():
-    """The most damaging substitution available to this layer.
-
-    A current price filling in for a missing historical one makes every old
-    example a description of today, and the model learns the last week of
-    the market. The reader is bounded, so a token with readings only AFTER
-    T0 reports UNAVAILABLE -- and the example is excluded rather than
-    decorated with a number from the future.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, features as lf
-    from learning.cutoff import Cutoff
-
-    now = _learning_store("l_mcap")
-    tok = "LkMt" + "m" * 40
-    for k in range(6):                       # readings only AFTER the cutoff
-        dbe.execute(
-            "INSERT INTO token_performance_snapshots(chain,token,ts,"
-            "price_usd,mcap_usd,liquidity_usd,volume24h,source) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            ("solana", tok, now - 3600 + k * 600, 9.99, 9_000_000.0,
-             80_000.0, 1.0, "later"), write=True)
-
-    got = lf.token(Cutoff(as_of=now - 30 * 86400), "solana", tok)
-    check("no price is invented from a later reading",
-          got.payload["price_usd"], None)
-    check("nor a market cap", got.payload["mcap_usd"], None)
-    check("and the family says it looked and found nothing",
-          got.state, lc.UNAVAILABLE)
-
-
-def test_a_table_that_is_overwritten_in_place_cannot_be_read_as_of_anything():
-    """Refused by name, with the reason, rather than bounded and trusted.
-
-    `wallets`, `wallet_profiles` and `positions` are upserted as new data
-    arrives: their columns hold TODAY's answer under historical-sounding
-    names, and no WHERE clause makes them historical. `alert_performance` is
-    refused for the opposite reason -- it is the outcome, so a feature that
-    reads it is reading the answer.
-    """
-    from learning.cutoff import Cutoff, Leakage, refused_reason
-
-    now = _learning_store("l_refused")
-    cut = Cutoff(as_of=now)
-    # `cluster_members` left this list in .211: it now carries an
-    # `observed_at`, so membership IS answerable as-of for rows written
-    # since. Rows written before have NULL there and are excluded, which is
-    # a different and better answer than refusing the table.
-    for table in ("wallets", "wallet_profiles", "positions",
-                  "alert_performance", "wallet_scores"):
-        raised = False
-        try:
-            cut.rows(table, "*")
-        except Leakage:
-            raised = True
-        check(f"{table} is refused", raised, True)
-        check(f"and {table} says why", bool(refused_reason(table)), True)
-
-    # A table nobody registered is refused too -- silence is not permission.
-    unknown = False
-    try:
-        cut.rows("telegram_users", "*")
-    except Leakage:
-        unknown = True
-    check("an unregistered table is refused rather than guessed at",
-          unknown, True)
-
-
-def test_chain_time_and_the_time_we_learned_it_are_not_the_same_world():
-    """A backfilled row was not knowable when the chain produced it.
-
-    In the KNOWLEDGE world a trade is visible only if it carries an
-    observation stamp at or before T0. A row backfilled today has one from
-    today, so at a cutoff last month it is correctly invisible -- and a row
-    with no stamp at all is UNKNOWN rather than dated from chain time.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, features as lf
-    from learning.cutoff import Cutoff
-
-    now = _learning_store("l_worlds")
-    w, tok = "LkBw" + "w" * 40, "LkBt" + "t" * 40
-    # Happened months ago; learned an hour ago. Backfill, exactly.
-    for k in range(4):
-        _lt("solana", w, tok, now - 60 * 86400 + k * 3600,
-            observed=now - 3600)
-
-    t0 = now - 30 * 86400
-    knowledge = lf.wallet(Cutoff(as_of=t0, world=lc.AS_OF_KNOWLEDGE),
-                          "solana", w)
-    market = lf.wallet(Cutoff(as_of=t0, world=lc.AS_OF_MARKET), "solana", w)
-    check("the bot knew none of it at T0", knowledge.payload["trade_count"],
-          None)
-    check("though the chain had already done it",
-          market.payload["trade_count"], 4)
-
-    dbe.execute("UPDATE trades SET observed_ts=NULL", (), write=True)
-    blind = lf.wallet(Cutoff(as_of=now, world=lc.AS_OF_KNOWLEDGE), "solana", w)
-    check("an unstamped row is excluded, not dated from chain time",
-          blind.payload["trade_count"], None)
-    check("and the count of unplaceable rows travels with the answer",
-          blind.dropped > 0, True)
-
-
-def test_an_immature_horizon_is_not_a_zero_and_unavailable_stays_in():
-    """Three different reasons a number is missing, kept three different.
-
-    NOT_MATURE: the window has not closed. UNAVAILABLE: it closed and
-    nothing would quote the token. PARTIAL: something was recorded, nowhere
-    near the horizon. A dataset that renders all three as 0.0 has taught a
-    model that silence is a flat market.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, outcomes as lo
-
-    now = _learning_store("l_maturity")
-    tok = "LkOt" + "o" * 40
-    t0 = now - 3600                          # one hour ago
-    ex = {"id": 1, "chain": "solana", "token": tok, "wallet": None,
-          "reference_ts": t0, "as_of_world": lc.AS_OF_KNOWLEDGE,
-          "origin": "event", "origin_id": 1}
-    feats = {lc.F_TOKEN: {"payload": {"price_usd": 1.0, "mcap_usd": 100.0,
-                                      "liquidity_usd": 50.0}}}
-
-    rows = lo.evaluate(ex, features=feats, now=now)
-    by = {(r["metric"], r["horizon"]): r for r in rows}
-    check("a horizon that has not elapsed is NOT_MATURE",
-          by[("forward_return_pct", "24h")]["maturity"], lc.M_NOT_MATURE)
-    check("and carries no value",
-          by[("forward_return_pct", "24h")]["value"], None)
-    check("one that elapsed with nothing recorded is UNAVAILABLE",
-          by[("forward_return_pct", "5m")]["maturity"], lc.M_UNAVAILABLE)
-    check("which is also not a zero",
-          by[("forward_return_pct", "5m")]["value"], None)
-
-    # A reading in the window, but hours from the 30m mark.
-    dbe.execute(
-        "INSERT INTO token_performance_snapshots(chain,token,ts,price_usd,"
-        "mcap_usd,liquidity_usd,volume24h,source) VALUES(?,?,?,?,?,?,?,?)",
-        ("solana", tok, t0 + 60, 2.0, 200.0, 50.0, 1.0, "t"), write=True)
-    rows = lo.evaluate(ex, features=feats, now=now)
-    by = {(r["metric"], r["horizon"]): r for r in rows}
-    check("a reading nowhere near the horizon is PARTIAL",
-          by[("forward_return_pct", "30m")]["maturity"], lc.M_PARTIAL)
-    check("and the 5m horizon it DOES fit is mature",
-          by[("forward_return_pct", "5m")]["maturity"], lc.MATURE)
-    check("with the return measured against the frozen reference",
-          round(by[("forward_return_pct", "5m")]["value"], 1), 100.0)
-
-
-def test_a_forward_return_is_never_measured_from_a_reading_before_t0():
-    """The zero that means "we never looked again".
-
-    "The newest price at or before T0+h" returns the T0 reading itself when
-    nothing was recorded in between, and the return computes as exactly
-    0.0%. Every reading this layer uses is STRICTLY after T0, so the answer
-    is UNAVAILABLE instead -- which is true, and which a model can be told
-    about.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, outcomes as lo
-
-    now = _learning_store("l_zero")
-    tok = "LkZt" + "z" * 40
-    t0 = now - 7200
-    # One reading, BEFORE T0, and nothing afterwards.
-    dbe.execute(
-        "INSERT INTO token_performance_snapshots(chain,token,ts,price_usd,"
-        "mcap_usd,liquidity_usd,volume24h,source) VALUES(?,?,?,?,?,?,?,?)",
-        ("solana", tok, t0 - 600, 5.0, 500.0, 50.0, 1.0, "before"),
-        write=True)
-    ex = {"id": 1, "chain": "solana", "token": tok, "wallet": None,
-          "reference_ts": t0, "as_of_world": lc.AS_OF_KNOWLEDGE,
-          "origin": "event", "origin_id": 1}
-    rows = lo.evaluate(ex, features={lc.F_TOKEN: {"payload":
-                                                  {"price_usd": 5.0}}},
-                       horizons=("1h",), now=now)
-    got = [r for r in rows if r["metric"] == "forward_return_pct"][0]
-    check("no reading after T0 means no return", got["value"], None)
-    check("reported as UNAVAILABLE, not as 0%", got["maturity"],
-          lc.M_UNAVAILABLE)
-    check("and it says a reading is missing rather than that nothing moved",
-          "no reading, rather than no movement" in (got["why"] or ""), True)
-
-
-def test_an_exclusion_is_never_a_negative_outcome():
-    """A service wallet did not lose money. A filtered token did not fail.
-
-    The eligibility vocabulary and the outcome vocabulary are kept apart,
-    and the one word that could bridge them -- a "bad" or "negative" label --
-    exists in neither. A layer that used EXCLUDED_SERVICE as a training
-    label would be teaching a model that exchanges are bad trades.
-    """
-    from learning import contract as lc
-
-    for word in lc.ELIGIBILITY:
-        check(f"{word} is not a metric name", word in lc.METRICS, False)
-    check("no eligibility word says NEGATIVE",
-          any("NEGATIVE" in w for w in lc.ELIGIBILITY), False)
-    check("nor does any outcome metric",
-          any("NEGATIVE" in m.upper() for m in lc.METRICS), False)
-    check("exclusions are a named set, asked in one place",
-          sorted(lc.EXCLUSIONS),
-          ["EXCLUDED_BOT", "EXCLUDED_INFRA", "EXCLUDED_SERVICE"])
-    check("and NOT_MATURE is not one of them",
-          lc.NOT_MATURE in lc.EXCLUSIONS, False)
-
-
-def test_a_known_exchange_is_excluded_rather_than_scored():
-    from learning import contract as lc, dataset as ld
-
-    now = _learning_store("l_exclude")
-    binance = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
-    ex = {"entity_type": lc.E_WALLET, "entity_id": binance,
-          "reference_ts": now, "as_of_world": lc.AS_OF_KNOWLEDGE}
-    state, why = ld.eligibility_of(ex, {}, "solana")
-    check("an exchange is excluded", state, lc.EXCLUDED_SERVICE)
-    check("and the reason is not a judgement about it",
-          "not a judgement" in why, True)
-    check("the exclusion is not in the outcome vocabulary",
-          state in lc.METRICS, False)
-
-
-def test_building_and_measuring_the_same_example_twice_changes_nothing():
-    """Idempotence, by unique key rather than by a check somebody remembers.
-
-    Re-running must not duplicate an example, a prediction or an outcome,
-    and a MATURE outcome must never be recomputed -- a dataset that drifts
-    under a model that was trained on it cannot be reproduced.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, dataset as ld
-    import tests_learning_fixtures as fx
-
-    now = _learning_store("l_idem")
-    fx.build(now, wallets=8, tokens=6, per_wallet=8)
-
-    first = ld.build_pass(limit=500)
-    made = dbe.scalar("SELECT COUNT(*) FROM learning_examples", default=0)
-    second = ld.build_pass(limit=500)
-    check("a second build writes nothing new", second.get("built"), 0)
-    check("and the table has not grown",
-          dbe.scalar("SELECT COUNT(*) FROM learning_examples", default=0),
-          made)
-    check("the first pass did build something", first.get("built") > 0, True)
-
-    ld.outcome_pass(limit=500)
-    rows = dbe.scalar("SELECT COUNT(*) FROM learning_outcomes", default=0)
-    before = dbe.query(
-        "SELECT example_id, metric, horizon, value, maturity "
-        "FROM learning_outcomes WHERE maturity=? ORDER BY example_id, metric, "
-        "horizon LIMIT 20", (lc.MATURE,)) or []
-    ld.outcome_pass(limit=500)
-    after = dbe.query(
-        "SELECT example_id, metric, horizon, value, maturity "
-        "FROM learning_outcomes WHERE maturity=? ORDER BY example_id, metric, "
-        "horizon LIMIT 20", (lc.MATURE,)) or []
-    check("re-measuring adds no outcome rows",
-          dbe.scalar("SELECT COUNT(*) FROM learning_outcomes", default=0),
-          rows)
-    check("and a matured outcome is byte-for-byte what it was",
-          [dict(r) for r in before], [dict(r) for r in after])
-
-
-def test_the_holdout_never_shares_an_entity_with_the_training_half():
-    """The wall this whole package exists to build.
-
-    Splitting by observation scatters one prolific wallet across both halves
-    and the "independent" number is a restatement. Splitting by entity alone
-    tests an unfamiliar wallet in a familiar market. COMBINED does both, as
-    a purge: an example is kept only where the two rules agree, and anything
-    straddling the wall is dropped and counted.
-    """
-    from learning import contract as lc, splits
-
-    rows = []
-    for w in range(60):
-        for k in range(6):
-            rows.append({"id": f"{w}:{k}", "chain": "solana",
-                         "entity_id": f"W{w}", "reference_ts": 1000 + k * 100})
-    got = splits.assign(rows, method=lc.SPLIT_COMBINED)
-    check("no entity is on both sides", got["entities_on_both_sides"], 0)
-    check("and the split says so", got["entity_isolated"], True)
-    check("the purge is reported rather than silent", got["purged"] > 0, True)
-    check("every row got a bucket",
-          sum(got["counts"].values()), len(rows))
-
-    # Deterministic: the same rows in a different order give the same answer.
-    again = splits.assign(list(reversed(rows)), method=lc.SPLIT_COMBINED)
-    check("the assignment does not depend on row order",
-          got["assignment"], again["assignment"])
-
-    # Time-only really is chronological.
-    t = splits.assign(rows, method=lc.SPLIT_TIME)
-    by_split = {}
-    for r in rows:
-        by_split.setdefault(t["assignment"][r["id"]], []).append(
-            r["reference_ts"])
-    check("nothing in TRAIN is later than the earliest HOLDOUT row",
-          max(by_split.get(lc.TRAIN, [0])) <= min(by_split.get(lc.HOLDOUT,
-                                                               [10 ** 9])),
-          True)
-
-
-def test_a_model_cannot_become_active_and_has_nothing_to_become_active_for():
-    """The guard that had to change shape to survive the feature it blocked.
-
-    Until Phase 7 this asserted that the WORD ACTIVE was absent from
-    `MODEL_STATUSES`. It was a good guard and it had one fatal shape: the
-    only way to build a promotion gate was to delete it, and a guard
-    deleted to ship a feature protects nothing. So the property moved down
-    a level and got harder.
-
-    ACTIVE now exists. What this asserts is that the only generic status
-    setter in the repository refuses to write it -- so no worker, no pass
-    and no route can -- that the transition table refuses an illegal jump,
-    and that the highest stage anything can reach is ACTIVE_SHADOW, which
-    no alert reads. Those stay true as the vocabulary grows; "the word is
-    missing" did not.
-    """
-    from learning import contract as lc, models as M
-
-    now = _learning_store("l_noactive")
-    check("ACTIVE is a status now, and that is the point",
-          "ACTIVE" in lc.MODEL_STATUSES, True)
-    row = M.register(name="logistic", kind="logistic", target="token_up_24h",
-                     horizon="24h", split_method=lc.SPLIT_COMBINED,
-                     train_n=300, validation_n=60, holdout_n=60,
-                     positive_n=100, base_rate=0.3, features_used=[],
-                     params={}, status=lc.SHADOW)
-    check("a model registers as SHADOW", (row or {}).get("status"), lc.SHADOW)
-
-    # The generic setter refuses both operator statuses outright.
-    check("no machine can set ACTIVE",
-          M.set_status(row["model_key"], lc.ACTIVE), False)
-    check("nor PROMOTION_PENDING",
-          M.set_status(row["model_key"], lc.PROMOTION_PENDING), False)
-    check("so its status is unchanged",
-          (M.load(row["model_key"]) or {}).get("status"), lc.SHADOW)
-    check("and both are named as the operator's, in one place",
-          sorted(M.OPERATOR_ONLY), [lc.ACTIVE, lc.PROMOTION_PENDING])
-
-    # And the moves a machine MAY make follow the transition table.
-    check("VALIDATED is reachable, and still influences nothing",
-          M.set_status(row["model_key"], lc.VALIDATED), True)
-    check("a rejected model does not come back",
-          M.set_status(row["model_key"], lc.REJECTED), True)
-    check("not even to SHADOW",
-          M.set_status(row["model_key"], lc.SHADOW), False)
-    check("and REJECTED leads nowhere at all",
-          lc.MODEL_TRANSITIONS[lc.REJECTED], ())
-
-    got = lc.no_alert_path()
-    check("the highest stage anything can reach is ACTIVE_SHADOW",
-          got["highest_reachable_stage"], lc.ACTIVE_SHADOW)
-    check("ACTIVE_PRODUCTION is refused rather than switched off",
-          got["active_production_reachable"], False)
-    check("and the refusal says so even when the variable is set",
-          "refused" in lc.active_production_refusal()
-          or "not reachable" in lc.active_production_refusal(), True)
-    check("promotion needs a person", got["promotion_requires_operator"],
-          True)
-    check("the promotion rule is written down rather than implied",
-          "may influence an alert" in lc.PROMOTION_RULE, True)
-
-
-def test_no_arrangement_of_data_promotes_a_model_by_itself():
-    """§17. The gate an operator cannot be arithmetically talked out of.
-
-    `operator_review` is a gate like the others and it can never report
-    PASS from data, so "all gates pass" is never true without a person.
-    Every action function takes the operator's name POSITIONALLY, so a
-    caller that does not have one cannot make the call at all -- which is
-    why the worker cannot, whatever it finds.
-    """
-    import inspect
-
-    from learning import contract as lc, promotion as P
-
-    _learning_store("l_gate_person")
-    check("operator_review is one of the gates",
-          "operator_review" in lc.PROMOTION_GATES, True)
-    check("and its definition says it cannot pass automatically",
-          "CANNOT PASS AUTOMATICALLY"
-          in lc.PROMOTION_GATES["operator_review"]["why"], True)
-
-    for name in ("request_review", "approve", "reject", "retire",
-                 "rollback"):
-        sig = inspect.signature(getattr(P, name))
-        params = list(sig.parameters.values())
-        check(f"{name} takes an operator", "operator" in sig.parameters
-              or params[0].name.endswith("model_key"), True)
-        who = sig.parameters.get("operator")
-        check(f"{name}'s operator has no default",
-              who is not None and who.default is inspect.Parameter.empty,
-              True)
-
-    # And a blank name is refused rather than recorded as an empty string.
-    for name in ("request_review", "approve", "reject", "retire",
-                 "rollback"):
-        got = getattr(P, name)("anything:token_up_24h:v1", "   ")
-        check(f"{name} refuses a blank operator", got.get("ok"), False)
-        check(f"{name} says why", "name was given" in (got.get("why") or ""),
-              True)
-
-
-def test_the_promotion_layer_refuses_by_default_when_it_breaks():
-    """Every wrapper here defaults to NO. §17.
-
-    The opposite arrangement -- returning an empty dict a caller inspects
-    for failures -- would turn an exception inside a gate into an approval,
-    which is the single worst bug this file could contain. So the default
-    of every `@safe` in `learning/promotion.py` carries `"ok": False`.
-    """
-    import io as _io
-
-    _learning_store("l_gate_safe")
-    body = _io.open("learning/promotion.py", encoding="utf-8").read()
-    # Scanned by hand rather than by regex: the defaults span lines and a
-    # pattern for that needs escapes, which this repo's own notes say not
-    # to write through a shell.
-    marker, at, wrappers = "@safe({", 0, []
-    while True:
-        i = body.find(marker, at)
-        if i < 0:
-            break
-        j = body.find("})", i)
-        wrappers.append(body[i + len("@safe("):j + 1])
-        at = j + 1
-    check("there are wrappers to check", len(wrappers) >= 6, True)
-    for w in wrappers:
-        if w == "{}":
-            continue
-        check(f"a dict default says no: {w[:40]}", '"ok": False' in w, True)
-
-
-def test_a_thin_or_one_sided_target_is_refused_rather_than_fitted():
-    """A model that learned the word "yes" scored an F1 of 1.00.
-
-    Every example of one fixture target was positive, so the fit succeeded
-    and scored perfectly on all three splits. ROC-AUC was correctly None --
-    the only thing that gave it away -- and a reader looking at F1 first
-    would have believed it. Both classes are now required, as are the
-    minimum sample sizes.
-    """
-    from learning import contract as lc
-
-    ok, why = lc.enough_to_train(50, 60, 60, 30)
-    check("too few training rows is refused", ok, False)
-    check("and says how few", "50 training examples" in why, True)
-
-    ok, why = lc.enough_to_train(400, 60, 60, 2)
-    check("too few positives is refused", ok, False)
-
-    ok, why = lc.enough_to_train(400, 60, 60, 400)
-    check("a target with no negatives is refused too", ok, False)
-    check("and says that one class is not a target",
-          "one class is not a target" in why, True)
-
-    ok, why = lc.enough_to_train(400, 60, 60, 200)
-    check("a balanced, large enough target is allowed", ok, True)
-    check("with nothing to explain", why, "")
-
-
-def test_a_metric_never_travels_without_its_sample():
-    """An F1 over nineteen rows and one over nineteen thousand.
-
-    Every metric block carries `sample`, the column it is stored in is NOT
-    NULL, and a classification block carries the base rate beside accuracy --
-    because on an 80% positive target, predicting yes for everything is 80%
-    accurate.
-    """
-    from learning import contract as lc, evaluation as ev
-
-    labels = [1, 1, 1, 1, 0, 0, 1, 1, 0, 1]
-    probs = [0.9, 0.8, 0.7, 0.6, 0.2, 0.1, 0.55, 0.95, 0.3, 0.65]
-    got = ev.classification(labels, probs)
-    check("the sample is present", got["sample"], 10)
-    check("so is the base rate", round(got["base_rate"], 1), 0.7)
-    check("accuracy is published with what to read it against",
-          "base rate" in got["read_accuracy_against"], True)
-    check("calibration is reported per bin with counts",
-          all("n" in b for b in got["calibration"]["bins"]), True)
-
-    # One class: AUC is None, never 0.5.
-    only = ev.classification([1, 1, 1, 1], [0.9, 0.8, 0.7, 0.6])
-    check("AUC over one class is None rather than a coin flip",
-          only["roc_auc"], None)
-    check("and the sample still travels", only["sample"], 4)
-
-    empty = ev.classification([], [])
-    check("an empty split says INSUFFICIENT_DATA rather than scoring 0",
-          empty["state"], lc.INSUFFICIENT_DATA)
-
-    reg = ev.regression([1.0, 2.0, 3.0, 4.0], [1.1, 2.2, 2.7, 4.4])
-    check("regression carries its sample too", reg["sample"], 4)
-    check("and says what r2 is measured against",
-          "predicting the mean" in reg["read_r2_against"], True)
-
-
-def test_an_unknown_feature_stays_unknown_all_the_way_into_the_vector():
-    """Filling a missing value with 0 teaches a model that unknown is worthless.
-
-    The value is filled from the TRAINING median -- never from the set being
-    predicted, which would let a test row inform its own features -- and a
-    companion flag says it was filled, so the model can learn that the
-    absence itself carries information.
-    """
-    from learning import models as M
-
-    names = M.feature_names()
-    check("every feature has a known-flag beside it",
-          len(names), 2 * sum(len(v) for v in M.FEATURE_SPEC.values()))
-    check("and the flags are named for it",
-          all(names[i + 1] == names[i] + "__known"
-              for i in range(0, len(names), 2)), True)
-
-    fams = {"WALLET": {"payload": {"trade_count": 7, "win_rate": None}}}
-    vals, flags = M.vector(fams)
-    idx = sorted(M.FEATURE_SPEC["WALLET"]).index  # noqa: F841
-    pos = list(M.FEATURE_SPEC["WALLET"]).index("trade_count")
-    off = 0
-    for fam in sorted(M.FEATURE_SPEC):
-        if fam == "WALLET":
-            break
-        off += len(M.FEATURE_SPEC[fam])
-    check("a known value arrives as itself", vals[off + pos], 7.0)
-    check("and is flagged known", flags[off + pos], 1.0)
-    wpos = list(M.FEATURE_SPEC["WALLET"]).index("win_rate")
-    check("a missing one is None, not 0", vals[off + wpos], None)
-    check("and is flagged unknown", flags[off + wpos], 0.0)
-
-    filled = M.interleave(vals, flags, [3.0] * len(vals))
-    check("only then is it filled, from the training median",
-          filled[2 * (off + wpos)], 3.0)
-    check("with the flag preserved beside it",
-          filled[2 * (off + wpos) + 1], 0.0)
-
-
-def test_the_dataset_builder_opens_no_socket():
-    """Fifty thousand examples must not be fifty thousand provider calls.
-
-    Asserted by making the socket constructor raise rather than by reading
-    the code: an enrichment added later would pass a review and fail this.
-    """
-    import socket
-
-    from learning import dataset as ld
-    import tests_learning_fixtures as fx
-
-    now = _learning_store("l_nosocket")
-    fx.build(now, wallets=6, tokens=5, per_wallet=6)
-
-    real = socket.socket
-
-    class _NoNetwork:
-        def __init__(self, *a, **kw):
-            raise AssertionError("the dataset builder opened a socket")
-
-    socket.socket = _NoNetwork
-    try:
-        built = ld.build_pass(limit=100)
-        measured = ld.outcome_pass(limit=100)
-        ld.split_pass()
-        check("examples were built with no network at all",
-              built.get("built") > 0, True)
-        check("and outcomes measured the same way",
-              measured.get("measured") >= 0, True)
-    except AssertionError as e:
-        check("no socket during dataset generation", str(e), "")
-    finally:
-        socket.socket = real
-
-
-def test_the_incremental_cursor_cannot_step_over_a_new_row():
-    """A cursor advanced past a batch that was never stored is a silent hole.
-
-    The pass stops at the first row it could not write rather than carrying
-    on, and it resumes from there -- so the only way to lose an example is
-    for the store to refuse it for ever, which is visible.
-    """
-    from data import engine as dbe
-    from learning import dataset as ld
-    from autonomous import events as aev
-
-    now = _learning_store("l_cursor")
-
-    def ev(i, at):
-        return aev.record(aev.normalise(
-            chain="solana", event_type="POOL_CREATED", event_key=f"lc{i}",
-            ts=at, observed_at=at + 10, token=f"LcT{i}" + "t" * (39 - len(str(i))),
-            wallet=f"LcW{i}" + "w" * (39 - len(str(i))),
-            liquidity_usd=20_000.0, price_usd=0.1, source="t",
-            priority=2.0) or {})
-
-    for i in range(4):
-        ev(i, now - 20 * 86400 + i * 3600)
-    first = ld.build_pass(limit=10)
-    check("the first pass builds what is there", first.get("built"), 4)
-
-    for i in range(4, 7):                    # arriving AFTER the cursor
-        ev(i, now - 19 * 86400 + i * 3600)
-    second = ld.build_pass(limit=10)
-    check("the new rows are picked up", second.get("built"), 3)
-    check("and nothing was skipped",
-          dbe.scalar("SELECT COUNT(*) FROM learning_examples", default=0), 7)
-    check("with nothing left to do, nothing is done",
-          ld.build_pass(limit=10).get("built"), 0)
-
-
-def test_one_bounded_pass_stays_bounded():
-    """A worker pass that can grow with the store is a worker that stops the bot."""
-    import asyncio
-
-    from learning import dataset as ld, worker as lw
-    import tests_learning_fixtures as fx
-
-    now = _learning_store("l_bounded")
-    fx.build(now, wallets=30, tokens=12, per_wallet=10)
-    lw.reset_for_tests()
-
-    check("the build bound is a number, not a table scan",
-          ld.BUILD_PER_PASS <= 200, True)
-    got = ld.build_pass(limit=ld.BUILD_PER_PASS)
-    check("and the pass reads no more than its bound",
-          got.get("read") <= ld.BUILD_PER_PASS, True)
-
-    one = asyncio.run(lw.pass_once(now=now))
-    check("a pass reports the jobs it ran", isinstance(one.get("jobs"), dict),
-          True)
-    check("and stays inside its wall clock",
-          one.get("ms", 0) <= lw.PASS_BUDGET_S * 1000 * 3, True)
-
-    import os
-    os.environ["LEARNING"] = "0"
-    try:
-        off = asyncio.run(lw.pass_once(now=now))
-        check("the switch stops the layer without stopping anything else",
-              off.get("state"), "OFF")
-    finally:
-        os.environ.pop("LEARNING", None)
-
-
-def test_a_shadow_prediction_is_written_before_its_outcome_is_known():
-    """Prediction and outcome are separate rows, stamped separately.
-
-    Written in one statement they could not be told apart from a prediction
-    made after the fact, which is the shape of every accidentally perfect
-    backtest. And a second run over the same examples writes nothing new.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, models as M, training
-
-    now = _learning_store("l_shadow")
-    row = M.register(name="base_rate", kind="base_rate",
-                     target="token_up_24h", horizon="24h",
-                     split_method=lc.SPLIT_COMBINED, train_n=300,
-                     validation_n=60, holdout_n=60, positive_n=100,
-                     base_rate=0.5, features_used=[],
-                     params={"rate": 0.5}, status=lc.SHADOW)
-    dbe.execute(
-        "INSERT INTO learning_examples(example_key,dataset_version,chain,"
-        "origin,entity_type,entity_id,token,as_of_world,reference_ts,"
-        "eligibility,split,feature_version,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        ("k1", lc.DATASET_VERSION, "solana", "event", lc.E_TOKEN, "T1",
-         "T1", lc.AS_OF_KNOWLEDGE, now - 86400 * 3, lc.ELIGIBLE, lc.TRAIN,
-         lc.FEATURE_SCHEMA_VERSION, now, now), write=True)
-    eid = dbe.scalar("SELECT id FROM learning_examples", default=0)
-    dbe.execute(
-        "INSERT INTO learning_outcomes(example_id,family,metric,horizon,"
-        "value,maturity,data_state,due_ts) VALUES(?,?,?,?,?,?,?,?)",
-        (eid, lc.O_PRICE, "forward_return_pct", "24h", 12.5, lc.MATURE,
-         lc.AVAILABLE, now - 86400 * 2), write=True)
-
-    got = training.shadow_predict(row["model_key"])
-    check("a prediction is written", got.get("written"), 1)
-    stored = dbe.one("SELECT * FROM learning_predictions") or {}
-    check("with no outcome on it yet", stored.get("outcome_value"), None)
-    check("and marked as unanswered", stored.get("evaluation"), "PENDING")
-
-    again = training.shadow_predict(row["model_key"])
-    check("a second run writes nothing", again.get("written"), 0)
-    check("and there is still one prediction",
-          dbe.scalar("SELECT COUNT(*) FROM learning_predictions", default=0),
-          1)
-
-    settled = training.settle()
-    check("settling joins it to the outcome", settled.get("settled"), 1)
-    now_row = dbe.one("SELECT * FROM learning_predictions") or {}
-    check("which is stamped separately", now_row.get("outcome_value"), 12.5)
-    check("and re-settling changes nothing",
-          training.settle().get("settled"), 0)
-
-
-def test_a_refused_model_has_no_parameters_and_must_not_predict():
-    """The wrong shape of failure for a completely ordinary state.
-
-    A refusal is registered as a row -- with its counts and no parameters --
-    so "we did not have enough data" is visible rather than inferred from an
-    absence. Asking one of those to predict reached into the parameter dict
-    for weights that were never fitted and raised a KeyError from inside the
-    arithmetic, which reads as a bug in the maths. Found by the PostgreSQL
-    grammar check, which drives every path rather than the happy ones.
-    """
-    from learning import contract as lc, models as M, training
-
-    _learning_store("l_refused_model")
-    row = M.register(name="logistic", kind="logistic", target="token_up_24h",
-                     horizon="24h", split_method=lc.SPLIT_COMBINED,
-                     train_n=12, validation_n=3, holdout_n=1, positive_n=4,
-                     base_rate=0.33, features_used=[], params={},
-                     refused_why="12 training examples, under the 200 this "
-                                 "layer will fit on",
-                     status=lc.CANDIDATE)
-    got = training.shadow_predict(row["model_key"])
-    check("it writes nothing", got.get("written"), 0)
-    check("and the reason names the state it is in",
-          "CANDIDATE" in (got.get("why") or ""), True)
-
-    # Marked SHADOW, the status check passes and the EMPTY PARAMETERS are
-    # what stop it -- which is the guard that matters, because a refusal
-    # could be registered under any status a later caller chose.
-    M.set_status(row["model_key"], lc.SHADOW)
-    again = training.shadow_predict(row["model_key"])
-    check("a fitted-looking status does not conjure parameters",
-          again.get("written"), 0)
-    check("and now the reason is the refusal itself",
-          "under the 200" in (again.get("why") or ""), True)
-
-    # And the predictors themselves refuse rather than raise.
-    check("the logistic predictor returns None for empty weights",
-          M.predict_logistic({}, [1.0, 2.0]), None)
-    check("so does the linear one", M.predict_linear({}, [1.0, 2.0]), None)
-    check("while a fitted one still answers",
-          round(M.predict_linear({"w": [1.0, 1.0], "b": 0.0}, [2.0, 3.0]), 1),
-          5.0)
-
-
-def test_a_prediction_that_can_never_be_graded_says_so():
-    """UNMEASURABLE is not wrong, and it is not pending either."""
-    from data import engine as dbe
-    from learning import contract as lc, models as M, training
-
-    now = _learning_store("l_unmeasurable")
-    row = M.register(name="base_rate", kind="base_rate",
-                     target="token_up_24h", horizon="24h",
-                     split_method=lc.SPLIT_COMBINED, train_n=300,
-                     validation_n=60, holdout_n=60, positive_n=100,
-                     base_rate=0.5, features_used=[], params={"rate": 0.5},
-                     status=lc.SHADOW)
-    dbe.execute(
-        "INSERT INTO learning_examples(example_key,dataset_version,chain,"
-        "origin,entity_type,entity_id,token,as_of_world,reference_ts,"
-        "eligibility,split,feature_version,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        ("k2", lc.DATASET_VERSION, "solana", "event", lc.E_TOKEN, "T2", "T2",
-         lc.AS_OF_KNOWLEDGE, now - 86400 * 3, lc.ELIGIBLE, lc.TRAIN,
-         lc.FEATURE_SCHEMA_VERSION, now, now), write=True)
-    eid = dbe.scalar("SELECT id FROM learning_examples", default=0)
-    dbe.execute(
-        "INSERT INTO learning_predictions(model_id,example_id,model_key,"
-        "target,horizon,reference_ts,prediction,probability,"
-        "feature_version,dataset_version,predicted_at,evaluation) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        (row["id"], eid, row["model_key"], "token_up_24h", "24h",
-         now - 86400 * 3, 0.5, 0.5, lc.FEATURE_SCHEMA_VERSION,
-         lc.DATASET_VERSION, now, "PENDING"), write=True)
-    dbe.execute(
-        "INSERT INTO learning_outcomes(example_id,family,metric,horizon,"
-        "value,maturity,data_state,due_ts) VALUES(?,?,?,?,?,?,?,?)",
-        (eid, lc.O_PRICE, "forward_return_pct", "24h", None,
-         lc.M_UNAVAILABLE, lc.UNAVAILABLE, now - 86400 * 2), write=True)
-
-    got = training.settle()
-    check("it is not counted as measured", got.get("settled"), 0)
-    check("it is counted as unmeasurable", got.get("unmeasurable"), 1)
-    stored = dbe.one("SELECT * FROM learning_predictions") or {}
-    check("and the row says which", stored.get("evaluation"), "UNMEASURABLE")
-    check("with no invented outcome", stored.get("outcome_value"), None)
-
-
-def test_every_outcome_names_its_formula_and_its_denominator():
-    """"Why does this say 0.37?" has to have an answer somewhere durable."""
-    from learning import contract as lc
-
-    for name, meta in lc.METRICS.items():
-        check(f"{name} names a family", bool(meta.get("family")), True)
-        check(f"{name} names its formula", bool(meta.get("formula")), True)
-        check(f"{name} names its source", bool(meta.get("source")), True)
-    for name in ("forward_return_pct", "wallet_realised_usd",
-                 "signal_corroborated"):
-        check(f"{name} names its denominator",
-              bool(lc.METRICS[name].get("denominator")), True)
-    check("every metric belongs to a declared family",
-          sorted({m["family"] for m in lc.METRICS.values()}) ==
-          sorted(f for f in lc.OUTCOME_FAMILIES
-                 if any(m["family"] == f for m in lc.METRICS.values())), True)
-
-
-def test_a_mixed_case_evm_address_is_one_entity_and_solana_keeps_its_case():
-    """Chain is part of identity, and only EVM is lower-cased.
-
-    Two casings of one wallet would be two entities, land in two split
-    buckets, and put the same wallet on both sides of the holdout wall.
-    """
-    from learning import features as lf, splits
-    from learning.cutoff import Cutoff
-
-    now = _learning_store("l_case")
-    mixed = "0xAbCdEf0123456789012345678901234567890123"
-    for k in range(4):
-        _lt("ethereum", mixed.lower(), "0x" + "d" * 40,
-            now - 10 * 86400 + k * 3600)
-
-    got = lf.wallet(Cutoff(as_of=now), "ethereum", mixed)
-    check("the mixed-case spelling finds the same history",
-          got.payload["trade_count"], 4)
-    check("and both casings hash to one bucket",
-          splits.entity_bucket("ethereum", mixed.lower()),
-          splits.entity_bucket("ethereum", mixed.lower()))
-
-    sol_a = "So1CaSeSenSiTiVe" + "A" * 28
-    check("a Solana address is not folded",
-          splits.entity_bucket("solana", sol_a)
-          != splits.entity_bucket("solana", sol_a.lower()), True)
-
-
-def test_a_malformed_or_missing_reference_is_refused_not_guessed():
-    """No timestamp, no moment. INVALID_REFERENCE rather than a substitute."""
-    from learning import contract as lc, dataset as ld
-    from learning.cutoff import Cutoff, Leakage
-
-    _learning_store("l_badref")
-    clocks = {lc.T_CHAIN: 1700000000, lc.T_OBSERVED: None}
-    check("the knowledge world refuses a row with no observation stamp",
-          ld.reference_ts(clocks, lc.AS_OF_KNOWLEDGE), None)
-    check("the market world can still place it on the chain",
-          ld.reference_ts(clocks, lc.AS_OF_MARKET), 1700000000)
-
-    ex = {"entity_type": lc.E_TOKEN, "entity_id": "T", "reference_ts": None,
-          "as_of_world": lc.AS_OF_KNOWLEDGE}
-    state, why = ld.eligibility_of(ex, {}, "solana")
-    check("and an example with no moment is INVALID_REFERENCE", state,
-          lc.INVALID_REFERENCE)
-    check("with a sentence rather than a code", len(why) > 20, True)
-
-    for bad in (0, -5):
-        raised = False
-        try:
-            Cutoff(as_of=bad)
-        except Leakage:
-            raised = True
-        check(f"a cutoff of {bad} is refused", raised, True)
-    raised = False
-    try:
-        Cutoff(as_of=1700000000, world="WHENEVER")
-    except Leakage:
-        raised = True
-    check("so is a world nobody defined", raised, True)
-
-
-def test_the_learning_layer_is_additive_and_the_alert_path_cannot_reach_it():
-    """Deleting this package must change nothing the bot says.
-
-    `audit/` is the watcher, and the architecture guarantee is that it
-    imports none of the additive layers. A model that could reach an alert
-    would make every claim in this phase's report conditional on a code path
-    nobody audited.
-    """
-    import os
-    import re
-
-    roots = ("audit", "flows.py", "commands.py")
-    offenders = []
-    for root in roots:
-        paths = ([os.path.join(root, f) for f in os.listdir(root)
-                  if f.endswith(".py")] if os.path.isdir(root) else [root])
-        for path in paths:
-            with open(path, encoding="utf-8") as fh:
-                for n, line in enumerate(fh, 1):
-                    # Column zero only: an in-function import is a deliberate
-                    # seam and `app.py` has one on purpose.
-                    if re.match(r"^(from|import)\s+learning\b", line):
-                        offenders.append(f"{path}:{n}")
-    check("nothing in the watcher or the command layer imports learning",
-          offenders, [])
-
-    # And nothing anywhere reads a prediction to decide something.
-    readers = []
-    for dirpath, _dirs, files in os.walk("."):
-        if any(skip in dirpath for skip in
-               ("node_modules", "dist", "__pycache__", ".git", "scratchpad")):
-            continue
-        for f in files:
-            if not f.endswith(".py") or f.startswith("tests"):
-                continue
-            path = os.path.join(dirpath, f)
-            # `data/schema.py` and `data/migrate.py` DEFINE the table; the
-            # question is who READS it, so the scan looks for a FROM or a
-            # JOIN rather than for the name.
-            if ("learning" in path or "pgcheck" in path
-                    or f in ("schema.py", "migrate.py")):
-                continue
-            with open(path, encoding="utf-8", errors="ignore") as fh:
-                body = fh.read()
-            if re.search(r"(FROM|JOIN|UPDATE)\s+learning_predictions", body):
-                readers.append(path)
-    # The investigation agent was the ONE reader outside the layer, allowed
-    # deliberately so it could cite a shadow prediction as attributed
-    # evidence. It has been deleted, so the exception goes with it and the
-    # rule is now absolute: nothing outside `learning/` reads this log.
-    check("and nothing outside the layer reads the prediction log",
-          readers, [])
 
 
 # ============================================================================
@@ -31085,18 +28300,16 @@ def _scan_payload(token: str, now: int, *, holders=20, mcap=820_000.0,
 
 
 def test_a_telegram_scan_and_a_dashboard_scan_land_in_one_ledger():
-    """There is ONE scan ledger and this phase did not add a second.
+    """There is ONE scan ledger.
 
-    `discovery_runs` already held both: Telegram reaches it through the
+    `discovery_runs` holds both: Telegram reaches it through the
     `audit.command.record_scan` hook and the dashboard calls `start_run`
     directly, and `.165` exists because that history had split in two once
-    already. A learning-side scan table would have split it again -- so the
-    learning layer reads these rows on a cursor instead, which also means a
-    scan is never slowed down by the fact somebody might learn from it.
+    already. (The retired learning layer read these rows on a cursor rather
+    than keeping a second table; its half of this test went with it.)
     """
     from data import engine as dbe
     from services import wallet_discovery as wd
-    from learning import dataset as ld
 
     now = _scan_store("s45_one_ledger")
     tok = "STok" + "t" * 40
@@ -31114,12 +28327,6 @@ def test_a_telegram_scan_and_a_dashboard_scan_land_in_one_ledger():
 
     check("both scans are in the one ledger",
           dbe.scalar("SELECT COUNT(*) FROM discovery_runs", default=0), 2)
-    # The legacy `scans` table still exists and still has no writer (`.165`
-    # says never to read it again), so the check is that THIS phase added no
-    # scan ledger -- not that none has ever existed.
-    check("and the learning layer added no scan ledger of its own",
-          dbe.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' "
-                     "AND name LIKE 'learning%scan%'", default=0), 0)
     check("the Telegram run kept its identity",
           dbe.one("SELECT telegram_id, chat_id FROM discovery_runs WHERE id=?",
                   (tg,))["telegram_id"], 4242)
@@ -31130,483 +28337,18 @@ def test_a_telegram_scan_and_a_dashboard_scan_land_in_one_ledger():
           dbe.one("SELECT telegram_id FROM discovery_runs WHERE id=?",
                   (dash,))["telegram_id"], None)
 
-    got = ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-    check("both become learning observations", got.get("built"), 2)
-    check("under the scan population",
-          dbe.scalar("SELECT COUNT(*) FROM learning_examples WHERE "
-                     "origin='scan'", default=0), 2)
-    check("a second build adds nothing",
-          ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN).get("built"), 0)
-    check("and each example points at its run in the one ledger",
-          dbe.scalar("SELECT COUNT(*) FROM learning_examples e JOIN "
-                     "discovery_runs r ON r.id = e.origin_id WHERE "
-                     "e.origin='scan'", default=0), 2)
-
-
-def test_a_scan_that_found_nothing_is_still_an_observation():
-    """No alert is not a negative, and neither is a boring result.
-
-    The whole value of this population is that somebody chose to look. A
-    scan that found no notable wallet, or that the explorer would not answer
-    for, is a record of a decision to look and of what was there -- and
-    equating it with a bad outcome would teach a model that quiet tokens are
-    bad tokens.
-    """
-    from data import engine as dbe
-    from services import wallet_discovery as wd
-    from learning import contract as lc, dataset as ld
-
-    now = _scan_store("s45_boring")
-    quiet = "SQui" + "q" * 40
-    holders, summary = wd.rows_from_scan(_scan_payload(quiet, now, holders=2))
-    rid = wd.start_run("solana", quiet, source="DASHBOARD")
-    wd.analyse("solana", quiet, holders, run_id=rid, token_context=summary,
-               queue_history=False)
-    wd.finish_run(rid, counts={"analysed": 2, "holders_read": 2, "usable": 0,
-                               "notable": 0}, status=wd.DONE)
-
-    failed = wd.record_scan(None, source="TELEGRAM", ok=False,
-                            error="the explorer would not answer",
-                            chain="solana", token="SFai" + "f" * 40)
-
-    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-    rows = dbe.query("SELECT origin_id, eligibility, eligibility_why FROM "
-                     "learning_examples WHERE origin='scan'") or []
-    by_id = {r["origin_id"]: r for r in rows}
-    check("the quiet scan is in the universe", rid in by_id, True)
-    check("the failed one is too", failed in by_id, True)
-
-    bad = by_id.get(failed) or {}
-    check("a failed scan is UNAVAILABLE, not a bad result",
-          bad.get("eligibility"), lc.ELIG_UNAVAILABLE)
-    check("and says so in those words",
-          "no result" in (bad.get("eligibility_why") or ""), True)
-    check("its eligibility is not an outcome metric",
-          bad.get("eligibility") in lc.METRICS, False)
-
-
-def test_an_assessment_is_deterministic_and_never_rewritten():
-    """An assessment that moved after the outcome arrived is not evidence.
-
-    It has to be the same over the same stored rows -- otherwise there is no
-    single thing that was said at T0 to compare the outcome against -- and
-    it has to stay put once written, because a later pass that improved it
-    would be improving it with hindsight.
-    """
-    from data import engine as dbe
-    from services import wallet_discovery as wd
-    from learning import dataset as ld, scan as ls
-
-    now = _scan_store("s45_determinism")
-    tok = "SDet" + "d" * 40
-    rid = wd.record_scan(_scan_payload(tok, now), source="TELEGRAM",
-                         identity={"telegram_id": 1, "chat_id": 2})
-
-    run = ls.scan_facts(rid)
-    first = ls.assess(run, {})
-    second = ls.assess(ls.scan_facts(rid), {})
-    check("two readings of the same rows agree on the verdict",
-          first["assessment"], second["assessment"])
-    check("and on the coverage", first["coverage"], second["coverage"])
-    check("and axis for axis",
-          [(a["axis"], a["state"]) for a in first["axes"]],
-          [(a["axis"], a["state"]) for a in second["axes"]])
-
-    ld.assess_pass(limit=10)
-    stored = ls.stored(rid)
-    check("one assessment is stored", bool(stored), True)
-    check("running the pass again writes nothing",
-          ld.assess_pass(limit=10).get("assessed"), 0)
-    check("and there is still exactly one row",
-          dbe.scalar("SELECT COUNT(*) FROM scan_assessments WHERE run_id=?",
-                     (rid,), default=0), 1)
-
-
-def test_an_unknown_axis_is_not_evidence_against_the_token():
-    """Missing does not become adverse, and it does not vanish either.
-
-    A scan that could not resolve the deployer has an UNKNOWN deployer axis.
-    It is not a point against the token -- and it does not quietly drop out
-    of the reckoning, because that would let a scan that saw almost nothing
-    look as confident as one that saw everything. It lowers coverage, and
-    coverage is printed.
-    """
-    from learning import scan as ls
-
-    now = _scan_store("s45_unknown")
-    bare = {"id": 1, "chain": "solana", "token": "SBar" + "b" * 40,
-            "status": "done", "started_at": now - 60, "finished_at": now,
-            "token_context": {}, "stages": {}, "wallets": [],
-            "holders_read": None, "notable": None}
-    got = ls.assess(bare, {})
-    states = {a["axis"]: a["state"] for a in got["axes"]}
-    check("an axis with nothing behind it is UNKNOWN",
-          states[ls.A_FUNDING], ls.AX_UNKNOWN)
-    check("not ADVERSE", states[ls.A_FUNDING] == ls.AX_ADVERSE, False)
-    check("the verdict is INSUFFICIENT rather than adverse",
-          got["assessment"], ls.INSUFFICIENT)
-    check("coverage is low and stated", got["coverage"] < 0.5, True)
-    check("and what was missing is listed rather than dropped",
-          len(got["unknown"]) > 0, True)
-
-
-def test_a_thin_sample_cannot_produce_a_confident_reading():
-    """Three wallets is three wallets, however they happen to fall.
-
-    Without this a scan that read four holders, all of them strong, comes
-    back FAVORABLE_EVIDENCE -- and a reader has no way to tell that from a
-    scan that read four hundred.
-    """
-    from services import wallet_discovery as wd
-    from learning import scan as ls
-
-    now = _scan_store("s45_thin")
-    tok = "SThn" + "t" * 40
-    holders, summary = wd.rows_from_scan(_scan_payload(
-        tok, now, holders=3, liquidity=90_000.0))
-    rid = wd.start_run("solana", tok, source="DASHBOARD")
-    wd.analyse("solana", tok, holders, run_id=rid, token_context=summary,
-               queue_history=False)
-    wd.finish_run(rid, counts={"analysed": 3, "holders_read": 3, "usable": 3,
-                               "notable": 3}, status=wd.DONE)
-
-    got = ls.assess(ls.scan_facts(rid), {})
-    check("deep liquidity alone does not make it favourable",
-          got["assessment"] in (ls.CAUTION, ls.INSUFFICIENT), True)
-    check("and it is never FAVORABLE on three wallets",
-          got["assessment"] == ls.FAVOURABLE, False)
-    check("the sample travels with the reading",
-          got["sample"]["usable_wallets"] <= 3, True)
-    wallets = [a for a in got["axes"] if a["axis"] == ls.A_WALLETS][0]
-    check("and the wallet axis says the sample was too thin",
-          any("under the" in m for m in wallets["missing"]), True)
-
-
-def test_a_scan_feature_cannot_see_what_happened_after_the_scan():
-    """The cutoff applies to a scan exactly as to anything else.
-
-    T0 is when the scan FINISHED -- everything it learned, it had learned by
-    then -- and a trade recorded afterwards is invisible to its features.
-    """
-    from services import wallet_discovery as wd
-    from learning import dataset as ld
-
-    now = _scan_store("s45_future")
-    tok = "SFut" + "f" * 40
-    wallet = "SW0" + "w" * 41
-    for k in range(4):
-        _lt("solana", wallet, tok, now - 10 * 86400 + k * 3600)
-
-    rid = wd.record_scan(_scan_payload(tok, now - 5 * 86400),
-                         source="TELEGRAM", identity={"telegram_id": 1})
-    from data import engine as dbe
-    dbe.execute("UPDATE discovery_runs SET finished_at=? WHERE id=?",
-                (now - 5 * 86400, rid), write=True)
-
-    # Everything below happens AFTER the scan finished.
-    for k in range(9):
-        _lt("solana", wallet, tok, now - 1 * 86400 + k * 600)
-
-    ld.build_pass(limit=10, origin=ld.ORIGIN_SCAN)
-    ex = dbe.one("SELECT id, reference_ts FROM learning_examples WHERE "
-                 "origin='scan'") or {}
-    fams = ld.features_for(ex["id"])
-    tokfam = (fams.get("TOKEN") or {}).get("payload") or {}
-    check("T0 is the scan's finish time", ex.get("reference_ts"),
-          now - 5 * 86400)
-    check("only the earlier trades are visible to the token features",
-          tokfam.get("observed_buys"), 4)
-    check("and the market numbers are the scan's own frozen reading",
-          tokfam.get("market_basis"),
-          "the observation's own frozen reading")
-
-
-def test_a_repeated_scan_of_one_token_is_two_observations_not_two_tokens():
-    """Somebody scanning the same CA twice looked twice.
-
-    Both are real observations and both are kept -- but they are the same
-    ENTITY, so the holdout wall has to put them on the same side. Splitting
-    on the run would scatter one token's scans across both halves.
-    """
-    from data import engine as dbe
-    from services import wallet_discovery as wd
-    from learning import dataset as ld, splits
-
-    now = _scan_store("s45_repeat")
-    tok = "SRep" + "r" * 40
-    ids = []
-    for k in range(3):
-        ids.append(wd.record_scan(_scan_payload(tok, now), source="TELEGRAM",
-                                  identity={"telegram_id": 7}))
-    check("three scans, three runs", len(set(ids)), 3)
-
-    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-    rows = dbe.query("SELECT entity_type, entity_id FROM learning_examples "
-                     "WHERE origin='scan'") or []
-    check("three observations", len(rows), 3)
-    check("all about the token, not the run",
-          {r["entity_type"] for r in rows}, {"token"})
-    check("and all one entity", len({r["entity_id"] for r in rows}), 1)
-    check("so the wall puts them together",
-          len({splits.by_entity("solana", r["entity_id"]) for r in rows}), 1)
-
-
-def test_an_operator_case_label_never_reaches_a_feature():
-    """The most tempting leak in the whole layer.
-
-    A label applied today describes what somebody knows today. It is exactly
-    the thing a model would find most useful, and letting it reach a snapshot
-    of last month would make every number downstream meaningless. It lives on
-    the case with its author and its timestamp; no feature builder can see
-    the table, and the cutoff registry does not list it.
-    """
-    from learning import cases as lcases
-    from learning.cutoff import Cutoff, Leakage
-    from learning import models as M
-
-    now = _scan_store("s45_label")
-    tok = "SLab" + "b" * 40
-    lcases.import_cases(f"solana,{tok},FAILED_CASE,drained overnight",
-                        author="aditya")
-
-    refused = False
-    try:
-        Cutoff(as_of=now).rows("learning_cases", "*")
-    except Leakage:
-        refused = True
-    check("a feature builder cannot read the case table at all", refused,
-          True)
-    check("and the same for its links", _refuses("learning_case_links", now),
-          True)
-
-    # And no feature name mentions a case or an annotation.
-    names = " ".join(M.feature_names()).lower()
-    for word in ("case", "annotation", "label", "failed", "success"):
-        check(f"no feature is named after {word!r}", word in names, False)
-
-
-def _refuses(table: str, now: int) -> bool:
-    from learning.cutoff import Cutoff, Leakage
-    try:
-        Cutoff(as_of=now).rows(table, "*")
-    except Leakage:
-        return True
-    return False
-
-
-def test_a_case_is_trainable_only_when_it_predates_its_own_label():
-    """Everything else is a case study, and the difference is not cosmetic.
-
-    If the only record of a token was written after somebody decided it had
-    failed, then the label is downstream of the record and an example built
-    from it is a description of the answer. Three states, and two of them
-    are no.
-    """
-    from data import engine as dbe
-    from services import wallet_discovery as wd
-    from learning import cases as lcases
-
-    now = _scan_store("s45_cases")
-    seen_early = "SEar" + "e" * 40
-    seen_late = "SLat" + "t" * 40
-    never = "SNev" + "n" * 40
-
-    rid = wd.record_scan(_scan_payload(seen_early, now), source="TELEGRAM",
-                         identity={"telegram_id": 1})
-    dbe.execute("UPDATE discovery_runs SET finished_at=? WHERE id=?",
-                (now - 30 * 86400, rid), write=True)
-    rid2 = wd.record_scan(_scan_payload(seen_late, now), source="TELEGRAM",
-                          identity={"telegram_id": 1})
-    dbe.execute("UPDATE discovery_runs SET finished_at=? WHERE id=?",
-                (now, rid2), write=True)
-
-    lcases.import_cases(
-        f"solana,{seen_early},FAILED_CASE,watched it happen\n"
-        f"solana,{seen_late},FAILED_CASE,heard about it after\n"
-        f"solana,{never},SUCCESS_CASE,never seen",
-        author="aditya", annotated_at=now - 10 * 86400)
-    lcases.run_batch()
-
-    by_token = {r["token"]: r for r in (dbe.query(
-        "SELECT token, reconstructable, why, scans FROM learning_cases")
-        or [])}
-    check("a token seen before the label is at least evaluable",
-          by_token[seen_early]["reconstructable"] in
-          (lcases.TRAINABLE, lcases.EVALUATION_ONLY), True)
-    check("a token only seen AFTER the label is evaluation only",
-          by_token[seen_late]["reconstructable"], lcases.EVALUATION_ONLY)
-    check("and says the label came first",
-          "downstream" in (by_token[seen_late]["why"] or ""), True)
-    check("a token never seen is not reconstructable",
-          by_token[never]["reconstructable"], lcases.NOT_RECONSTRUCTABLE)
-    check("and it stays in the library rather than being dropped",
-          by_token[never]["scans"], 0)
-
-
-def test_importing_the_same_cases_twice_does_not_double_them():
-    from data import engine as dbe
-    from learning import cases as lcases
-
-    now = _scan_store("s45_import")
-    text = ("solana,%s,FAILED_CASE,first\n" % ("SJm1" + "a" * 40)
-            + "solana,%s,SUCCESS_CASE,second" % ("SJm2" + "b" * 40))
-    first = lcases.import_cases(text, author="aditya")
-    check("two cases imported", first.get("imported"), 2)
-    again = lcases.import_cases(text, author="aditya")
-    check("a second import adds none", again.get("imported"), 0)
-    check("it updates them instead", again.get("updated"), 2)
-    check("and the library still holds two",
-          dbe.scalar("SELECT COUNT(*) FROM learning_cases", default=0), 2)
-
-    # A corrected annotation replaces the claim, not the case.
-    fixed = lcases.import_cases(
-        "solana,%s,SUCCESS_CASE,actually it recovered" % ("SJm1" + "a" * 40),
-        author="aditya")
-    check("correcting a label updates one row", fixed.get("updated"), 1)
-    check("and there are still two cases",
-          dbe.scalar("SELECT COUNT(*) FROM learning_cases", default=0), 2)
-    check("with the new claim stored",
-          dbe.one("SELECT case_type FROM learning_cases WHERE token=?",
-                  ("SJm1" + "a" * 40,))["case_type"], lcases.SUCCESS)
-
-
-def test_a_bad_case_line_is_refused_with_its_reason():
-    """Including the one that would have silently become a Solana case."""
-    from learning import cases as lcases
-
-    _scan_store("s45_badimport")
-    got = lcases.parse(
-        "chain,ca\n"
-        "solana,%s,FAILED_CASE,fine\n" % ("SGk1" + "k" * 40)
-        + "bitcoin,%s,FAILED_CASE,unsupported chain\n" % ("SGk2" + "k" * 40)
-        + "solana,nothex,FAILED_CASE,bad address\n"
-        "ethereum,0xnotanaddress,FAILED_CASE,bad evm\n"
-        "solana,%s,NONSENSE_TYPE,bad type\n" % ("SGk3" + "k" * 40)
-        + "justonefield")
-    check("only the good line is kept", len(got["rows"]), 1)
-    check("and five are refused", len(got["rejected"]), 5)
-    whys = " ".join(r["why"] for r in got["rejected"])
-    check("an unsupported chain is named as such",
-          "not one of the chains" in whys, True)
-    check("rather than silently becoming Solana",
-          any(r["chain"] == "bitcoin" for r in got["rows"]), False)
-    check("a malformed address is named", "not a valid" in whys, True)
-    check("and an unknown case type is named",
-          "is not a case type" in whys, True)
-
-
-def test_the_case_batch_and_the_scan_passes_stay_bounded():
-    from learning import cases as lcases, dataset as ld
-
-    _scan_store("s45_bounds")
-    check("the batch has a hard ceiling", lcases.MAX_BATCH <= 50, True)
-    check("and an import ceiling", lcases.MAX_IMPORT <= 500, True)
-    got = lcases.run_batch(limit=10_000)
-    check("asking for more than the ceiling still gets the ceiling",
-          got.get("bounded_at"), lcases.MAX_BATCH)
-    check("and it says it called no provider",
-          "costs nothing at a provider" in (got.get("no_provider_call") or ""),
-          True)
-    check("the scan build is bounded too", ld.BUILD_PER_PASS <= 200, True)
-
-
-def test_the_learning_layer_opens_no_socket_for_a_scan_or_a_case():
-    """Fifty cases must not be fifty provider calls, and nor must a scan."""
-    import socket
-
-    from services import wallet_discovery as wd
-    from learning import cases as lcases, dataset as ld
-
-    now = _scan_store("s45_nosocket")
-    tok = "SNoS" + "n" * 40
-    wd.record_scan(_scan_payload(tok, now), source="TELEGRAM",
-                   identity={"telegram_id": 1})
-    lcases.import_cases(f"solana,{tok},FAILED_CASE,note", author="aditya")
-
-    real = socket.socket
-
-    class _NoNetwork:
-        def __init__(self, *a, **kw):
-            raise AssertionError("a socket was opened")
-
-    socket.socket = _NoNetwork
-    try:
-        built = ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-        assessed = ld.assess_pass(limit=20)
-        batch = lcases.run_batch()
-        check("the scan became an example with no network",
-              built.get("built"), 1)
-        check("it was assessed with no network", assessed.get("assessed"), 1)
-        check("and the case was examined with no network",
-              batch.get("examined"), 1)
-    except AssertionError as e:
-        check("no socket on the stored-data path", str(e), "")
-    finally:
-        socket.socket = real
-
-
-def test_the_scan_cursor_cannot_step_over_a_scan_that_arrives_later():
-    from data import engine as dbe
-    from services import wallet_discovery as wd
-    from learning import dataset as ld
-
-    now = _scan_store("s45_cursor")
-    for i in range(3):
-        wd.record_scan(_scan_payload("SCu%s" % str(i).zfill(41), now),
-                       source="TELEGRAM", identity={"telegram_id": 1})
-    first = ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-    check("the first pass takes what is there", first.get("built"), 3)
-
-    for i in range(3, 5):
-        wd.record_scan(_scan_payload("SCu%s" % str(i).zfill(41), now),
-                       source="TELEGRAM", identity={"telegram_id": 1})
-    second = ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-    check("scans arriving after the cursor are picked up",
-          second.get("built"), 2)
-    check("with nothing skipped",
-          dbe.scalar("SELECT COUNT(*) FROM learning_examples WHERE "
-                     "origin='scan'", default=0), 5)
-    check("and nothing left to do means nothing is done",
-          ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN).get("built"), 0)
-
-
-def test_a_scan_in_flight_has_no_moment_and_is_left_alone():
-    """A run with no finish stamp cannot be placed in time.
-
-    It is excluded rather than dated from `started_at` -- a scan that is
-    still reading holders has not finished learning, and bounding features
-    at its start would freeze a picture it had not taken yet.
-    """
-    from data import engine as dbe
-    from services import wallet_discovery as wd
-    from learning import dataset as ld
-
-    now = _scan_store("s45_inflight")
-    open_run = wd.start_run("solana", "SQpn" + "q" * 40, source="DASHBOARD")
-    check("the run exists", bool(open_run), True)
-    check("with no finish stamp",
-          dbe.one("SELECT finished_at FROM discovery_runs WHERE id=?",
-                  (open_run,))["finished_at"], None)
-    got = ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-    check("it is not read as an observation", got.get("read"), 0)
-    check("and produced no example", got.get("built"), 0)
-
-    wd.finish_run(open_run, counts={"analysed": 5, "holders_read": 5,
-                                    "usable": 5}, status=wd.DONE)
-    after = ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-    check("once it finishes it is picked up", after.get("built"), 1)
 
 
 def test_cluster_membership_can_now_be_placed_in_time_going_forward():
-    """The table had no timestamp of ANY kind, so the cutoff refused it.
+    """The table had no timestamp of ANY kind.
 
     v31 stamps a member when it is first seen in a cluster. Rows written
-    before that stay NULL and stay excluded -- backfilling a stamp would be
-    inventing the moment this bot learned something.
+    before that stay NULL -- backfilling a stamp would be inventing the
+    moment this bot learned something. (The retired learning layer's
+    as-of reader was the first consumer; the stamp itself is what stays.)
     """
     from data import engine as dbe
     from intel import relations
-    from learning.cutoff import Cutoff, refused_reason
 
     now = _scan_store("s45_cluster_time")
     relations.save_cluster("solana", {
@@ -31617,82 +28359,8 @@ def test_cluster_membership_can_now_be_placed_in_time_going_forward():
     check("membership is stamped when written", len(rows), 2)
     check("with a real timestamp",
           all(r["observed_at"] for r in rows), True)
-    check("the table is no longer refused outright",
-          refused_reason("cluster_members"), "")
-
-    got = Cutoff(as_of=now + 60).rows("cluster_members", "wallet, observed_at")
-    check("and a bounded read finds them", len(got.rows), 2)
-
-    dbe.execute("UPDATE cluster_members SET observed_at=NULL", (), write=True)
-    blind = Cutoff(as_of=now + 60).rows("cluster_members",
-                                        "wallet, observed_at")
-    check("an unstamped row is excluded, not dated from the cluster",
-          len(blind.rows), 0)
-    check("and the count of excluded rows is reported",
-          blind.dropped_unplaceable, 2)
-
-
-def test_the_shadow_assessment_cannot_reach_a_production_alert():
-    """The regression that matters most in this phase.
-
-    Nothing in the alert path imports the scan intelligence, nothing reads
-    `scan_assessments`, and the scan recorder does not call it -- so a scan
-    behaves exactly as it did before this release.
-    """
-    import os
-    import re
-
-    roots = ("audit", "flows.py", "commands.py", "services/watch_service.py",
-             "services/alerts.py")
-    offenders = []
-    for root in roots:
-        if os.path.isdir(root):
-            paths = [os.path.join(root, f) for f in os.listdir(root)
-                     if f.endswith(".py")]
-        elif os.path.exists(root):
-            paths = [root]
-        else:
-            continue
-        for path in paths:
-            with open(path, encoding="utf-8", errors="ignore") as fh:
-                body = fh.read()
-            for n, line in enumerate(body.split("\n"), 1):
-                if re.match(r"^(from|import)\s+learning\b", line):
-                    offenders.append(f"{path}:{n}")
-            if "scan_assessments" in body:
-                offenders.append(f"{path}: reads scan_assessments")
-    check("no alert-path module imports learning or reads an assessment",
-          offenders, [])
-
-    # And the scan recorder itself is untouched by this phase.
-    with open("services/wallet_discovery.py", encoding="utf-8") as fh:
-        body = fh.read()
-    check("the scan recorder does not import the learning layer",
-          "import learning" in body or "from learning" in body, False)
-    check("nor mention an assessment", "scan_assessments" in body, False)
-
-
-def test_scan_examples_are_a_third_population_and_are_never_pooled_silently():
-    from data import engine as dbe
-    from services import wallet_discovery as wd
-    from learning import dataset as ld
-
-    now = _scan_store("s45_populations")
-    wd.record_scan(_scan_payload("SPop" + "p" * 40, now), source="TELEGRAM",
-                   identity={"telegram_id": 1})
-    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-
-    h = ld.health()
-    check("the scan population is counted apart",
-          (h.get("by_origin") or {}).get("scan"), 1)
-    check("and the three are named in the document",
-          "never pooled silently" in (h.get("populations") or ""), True)
-    check("with each selection described",
-          all(w in (h.get("populations") or "")
-              for w in ("alert", "event", "scan")), True)
-    check("and the origins are distinct columns",
-          dbe.scalar("SELECT COUNT(DISTINCT origin) FROM learning_examples",
-                     default=0) >= 1, True)
+    check("and the stamp is when it was written, not before",
+          all(int(r["observed_at"]) >= now - 5 for r in rows), True)
 
 
 # ============================================================================
@@ -31712,311 +28380,6 @@ def _eval_store(name: str):
     from data import store as ds
     ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
     return int(time.time())
-
-
-def _eval_scan(token: str, now: int, *, holders=20, at=None, liq=64_000.0):
-    """A recorded scan, back-dated so its horizons can actually close."""
-    from data import engine as dbe
-    from services import wallet_discovery as wd
-
-    rid = wd.record_scan({
-        "token": {"chain": "solana", "mint": token, "symbol": "EV"},
-        "market": {"marketCap": 800_000.0, "liquidityUsd": liq,
-                   "priceUsd": 0.08},
-        "stats": {"uniqueOwners": holders, "apiCalls": 3},
-        "holders": [{"owner": "eW%s" % str(i).zfill(41), "rank": i + 1,
-                     "positionUsd": 900.0, "usdTotal": 60_000.0,
-                     "usdKnown": True, "txCount": 30, "buys": 12, "sells": 4,
-                     "entryMcap": 200_000.0, "entryTs": now - 20 * 86400,
-                     "entryHow": "buy", "notable": i < 6}
-                    for i in range(holders)]},
-        source="TELEGRAM", identity={"telegram_id": 1, "chat_id": -1})
-    if rid and at:
-        dbe.execute("UPDATE discovery_runs SET started_at=?, finished_at=? "
-                    "WHERE id=?", (at - 30, at, rid), write=True)
-        dbe.execute("UPDATE discovery_wallets SET observed_at=? WHERE run_id=?",
-                    (at, rid), write=True)
-    return rid
-
-
-def test_an_assessment_is_never_touched_by_the_outcome_that_follows_it():
-    """The one property that makes any of this evidence.
-
-    A reading that could change after the outcome arrived is not a record of
-    what was said beforehand. So maturing outcomes write rows in
-    `assessment_evaluations` and the assessment is left exactly as it was --
-    byte for byte, including its coverage and its axis states.
-    """
-    from data import engine as dbe
-    from learning import dataset as ld, scan as ls, validate as lv
-    import tests_learning_fixtures as fx
-
-    now = _eval_store("ev_immutable")
-    fx.build(now, wallets=12, tokens=8, per_wallet=10)
-    rid = _eval_scan(fx.addr("LT", 2), now, at=now - 20 * 86400)
-    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-    ld.assess_pass(limit=20)
-    ld.outcome_pass(limit=50)
-
-    before = dict(dbe.one("SELECT * FROM scan_assessments WHERE run_id=?",
-                          (rid,)) or {})
-    got = lv.evaluate_pass(limit=50)
-    check("the evaluation wrote rows", got.get("written") > 0, True)
-
-    after = dict(dbe.one("SELECT * FROM scan_assessments WHERE run_id=?",
-                         (rid,)) or {})
-    check("the assessment is unchanged, field for field", before, after)
-    check("and there is still exactly one of it",
-          dbe.scalar("SELECT COUNT(*) FROM scan_assessments WHERE run_id=?",
-                     (rid,), default=0), 1)
-    check("the evaluation lives in its own table",
-          dbe.scalar("SELECT COUNT(*) FROM assessment_evaluations "
-                     "WHERE run_id=?", (rid,), default=0) > 0, True)
-    check("and it names the version it evaluated",
-          dbe.scalar("SELECT DISTINCT version FROM assessment_evaluations "
-                     "WHERE run_id=?", (rid,), default=None),
-          ls.ASSESSMENT_VERSION)
-
-
-def test_a_matured_evaluation_is_never_recomputed():
-    """A settled row that moved would let a report drift under its reader."""
-    from data import engine as dbe
-    from learning import contract as lc, dataset as ld, validate as lv
-    import tests_learning_fixtures as fx
-
-    now = _eval_store("ev_idempotent")
-    fx.build(now, wallets=12, tokens=8, per_wallet=10)
-    _eval_scan(fx.addr("LT", 3), now, at=now - 20 * 86400)
-    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-    ld.assess_pass(limit=20)
-    ld.outcome_pass(limit=50)
-    lv.evaluate_pass(limit=50)
-
-    mature = [dict(r) for r in (dbe.query(
-        "SELECT run_id, metric, horizon, value, maturity FROM "
-        "assessment_evaluations WHERE maturity=? ORDER BY metric, horizon",
-        (lc.MATURE,)) or [])]
-    check("something matured", len(mature) > 0, True)
-
-    # Move the underlying outcome. A settled evaluation must not follow it.
-    dbe.execute("UPDATE learning_outcomes SET value=999.0", (), write=True)
-    lv.evaluate_pass(limit=50)
-    after = [dict(r) for r in (dbe.query(
-        "SELECT run_id, metric, horizon, value, maturity FROM "
-        "assessment_evaluations WHERE maturity=? ORDER BY metric, horizon",
-        (lc.MATURE,)) or [])]
-    check("the matured evaluations did not move", mature, after)
-    check("and none of them took the new value",
-          any(r["value"] == 999.0 for r in after), False)
-
-
-def test_an_immature_horizon_is_never_scored_as_a_failure():
-    """NOT_MATURE is a wait. It is not a zero and it is not a bad result.
-
-    It also stays in the denominator: a report that quietly dropped the
-    unfinished horizons would compute a rate over the tokens that happened
-    to be quotable, which is close to the outcome being measured.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, dataset as ld, validate as lv
-    import tests_learning_fixtures as fx
-
-    now = _eval_store("ev_immature")
-    fx.build(now, wallets=12, tokens=8, per_wallet=10)
-    _eval_scan(fx.addr("LT", 1), now, at=now - 60)      # a minute ago
-    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-    ld.assess_pass(limit=20)
-    ld.outcome_pass(limit=50)
-    lv.evaluate_pass(limit=50)
-
-    rows = dbe.query("SELECT maturity, value FROM assessment_evaluations "
-                     "WHERE horizon='24h'") or []
-    check("the 24h horizon is recorded", len(rows) > 0, True)
-    check("as not mature",
-          all(r["maturity"] == lc.M_NOT_MATURE for r in rows), True)
-    check("with no value invented for it",
-          all(r["value"] is None for r in rows), True)
-
-    report = lv.verdict_report(horizon="24h")
-    for verdict, g in (report.get("by_verdict") or {}).items():
-        check(f"{verdict} counts the unfinished ones in its denominator",
-              g["observations"] >= g["not_mature"], True)
-        check(f"{verdict} measured nothing yet", g.get("sample", 0), 0)
-        check(f"{verdict} says why the two numbers differ",
-              "not yet mature" in (g.get("denominator") or ""), True)
-
-
-def test_an_unavailable_outcome_stays_in_the_report():
-    """A token nothing would quote is a fact about coverage.
-
-    Dropping those rows would condition every figure on the token still
-    being quotable -- which correlates with the outcome, so the surviving
-    numbers would look better than the truth.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, validate as lv
-
-    now = _eval_store("ev_unavailable")
-    dbe.execute(
-        "INSERT INTO assessment_evaluations(chain,run_id,version,metric,"
-        "horizon,verdict,maturity,data_state,reference_ts,evaluated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?)",
-        ("solana", 1, 1, "forward_return_pct", "24h", "CAUTION",
-         lc.M_UNAVAILABLE, lc.UNAVAILABLE, now - 86400 * 3, now), write=True)
-    dbe.execute(
-        "INSERT INTO assessment_evaluations(chain,run_id,version,metric,"
-        "horizon,verdict,value,maturity,data_state,reference_ts,evaluated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        ("solana", 2, 1, "forward_return_pct", "24h", "CAUTION", 12.0,
-         lc.MATURE, lc.AVAILABLE, now - 86400 * 3, now), write=True)
-
-    got = lv.verdict_report(version=1)
-    g = (got.get("by_verdict") or {}).get("CAUTION") or {}
-    check("both observations are counted", g.get("observations"), 2)
-    check("the unquotable one is visible", g.get("unavailable"), 1)
-    check("only the measured one is in the distribution", g.get("sample"), 1)
-    check("and the denominator explains the gap",
-          "unquotable are NOT excluded" in (g.get("denominator") or ""), True)
-
-
-def test_a_group_too_small_to_compare_is_reported_and_not_compared():
-    """Two groups of nine always differ. That is not a finding."""
-    from data import engine as dbe
-    from learning import contract as lc, validate as lv
-
-    now = _eval_store("ev_thin")
-    for i in range(9):
-        dbe.execute(
-            "INSERT INTO assessment_evaluations(chain,run_id,version,metric,"
-            "horizon,verdict,value,maturity,data_state,reference_ts,"
-            "evaluated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            ("solana", i, 1, "forward_return_pct", "24h",
-             "FAVORABLE_EVIDENCE" if i % 2 else "CAUTION", float(i),
-             lc.MATURE, lc.AVAILABLE, now - 86400 * 3, now), write=True)
-
-    got = lv.verdict_report(version=1)
-    check("nothing reaches the comparison floor", got["comparable_groups"], [])
-    check("so no comparison is offered", got["comparison_possible"], False)
-    check("and it says why", "always differ" in got["why_not_comparable"],
-          True)
-    check("the groups are still reported",
-          sorted(got["by_verdict"]), ["CAUTION", "FAVORABLE_EVIDENCE"])
-    for verdict, g in got["by_verdict"].items():
-        check(f"{verdict} carries its own sample", "sample" in g, True)
-        check(f"{verdict} is marked insufficient", g.get("state"),
-              lc.INSUFFICIENT)
-
-
-def test_no_report_claims_accuracy_or_causation():
-    """The two words this layer must never accidentally start using."""
-    from data import engine as dbe
-    from learning import contract as lc, validate as lv
-
-    now = _eval_store("ev_language")
-    for i in range(25):
-        dbe.execute(
-            "INSERT INTO assessment_evaluations(chain,run_id,version,metric,"
-            "horizon,verdict,value,maturity,data_state,reference_ts,"
-            "evaluated_at,axes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            ("solana", i, 1, "forward_return_pct", "24h", "CAUTION",
-             float(i - 12), lc.MATURE, lc.AVAILABLE, now - 86400 * 3, now,
-             engine_encode_states()), write=True)
-
-    for report in (lv.verdict_report(version=1), lv.axis_report(version=1)):
-        # The disclaimers are excluded from the scan: `not_accuracy` says the
-        # word in order to deny it, and a check that tripped on its own
-        # denial would push the next person to delete the denial.
-        scanned = {k: v for k, v in report.items()
-                   if k not in ("not_accuracy", "observational")}
-        blob = str(scanned).lower()
-        for word in ("accuracy", "accurate", "causes", "caused by",
-                     "predicts", "predictive", "proves"):
-            check(f"the report never claims {word!r}", word in blob, False)
-        check("it says it is observational",
-              "not a causal" in (report.get("observational") or ""), True)
-        check("and that it is not an accuracy rate",
-              "not an accuracy rate" in (report.get("not_accuracy") or ""),
-              True)
-
-    # And every reported group carries a sample.
-    got = lv.verdict_report(version=1)
-    for verdict, g in got["by_verdict"].items():
-        check(f"{verdict} has a sample count", isinstance(g.get("sample"),
-                                                          int), True)
-        check(f"{verdict} has a denominator sentence",
-              len(g.get("denominator") or "") > 20, True)
-
-
-def engine_encode_states():
-    from data import engine
-    from learning import scan as ls
-    return engine.encode({a: ls.AX_NEUTRAL for a in ls.AXES})
-
-
-def test_an_unknown_axis_is_counted_as_coverage_not_as_a_state_to_compare():
-    from data import engine as dbe
-    from learning import contract as lc, scan as ls, validate as lv
-
-    now = _eval_store("ev_axis_unknown")
-    from data import engine
-    for i in range(30):
-        states = {a: ls.AX_NEUTRAL for a in ls.AXES}
-        states[ls.A_FUNDING] = ls.AX_UNKNOWN
-        dbe.execute(
-            "INSERT INTO assessment_evaluations(chain,run_id,version,metric,"
-            "horizon,verdict,value,maturity,data_state,reference_ts,"
-            "evaluated_at,axes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            ("solana", i, 1, "forward_return_pct", "24h", "CAUTION",
-             float(i), lc.MATURE, lc.AVAILABLE, now - 86400 * 3, now,
-             engine.encode(states)), write=True)
-
-    got = lv.axis_report(version=1)
-    funding = got["by_axis"][ls.A_FUNDING]
-    check("the unknown axis is counted as unknown", funding["unknown"], 30)
-    check("and none of it as usable", funding["usable"], 0)
-    check("its usable share is zero, not absent", funding["usable_share"],
-          0.0)
-    check("the report says unknown is not adverse",
-          "never folded into an adverse group" in
-          got["unknown_is_not_adverse"], True)
-
-    other = got["by_axis"][ls.A_LIQUIDITY]
-    check("a known axis is counted as usable", other["usable"], 30)
-
-
-def test_the_coverage_denominator_is_fixed_at_nine():
-    """A figure whose denominator moves with the data is not comparable.
-
-    One scan answering four axes out of nine and another answering four out
-    of five are different facts, and a percentage that hid which was which
-    would be worse than no percentage.
-    """
-    from data import engine as dbe
-    from learning import scan as ls, validate as lv
-
-    now = _eval_store("ev_denominator")
-    from data import engine
-    # A scan where most axes could not be answered at all.
-    thin = [{"axis": a, "state": ls.AX_UNKNOWN} for a in ls.AXES[:6]]
-    thin += [{"axis": a, "state": ls.AX_NEUTRAL} for a in ls.AXES[6:]]
-    dbe.execute(
-        "INSERT INTO scan_assessments(run_id,chain,token,version,"
-        "reference_ts,assessment,axes,coverage,data_state,computed_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (1, "solana", "T" + "t" * 43, 1, now - 86400, "INSUFFICIENT_EVIDENCE",
-         engine.encode(thin), 3 / 9, "PARTIAL", now), write=True)
-
-    got = lv.coverage_report(version=1)
-    check("the denominator is the axis count", got["axes_total"], len(ls.AXES))
-    # EIGHT since `.383`: the deployer axis went with the pipeline that
-    # fed it, which is also why ASSESSMENT_VERSION moved to 4.
-    check("which is eight", len(ls.AXES), 8)
-    check("and it is described as fixed",
-          "never moves with the data" in got["denominator"], True)
-    check("every axis appears, answered or not",
-          sorted(got["by_axis"]), sorted(ls.AXES))
-    check("the unanswered ones are counted",
-          got["by_axis"][ls.AXES[0]]["unknown"], 1)
 
 
 def test_funding_first_observed_is_written_once_and_never_backdated():
@@ -32056,21 +28419,15 @@ def test_funding_first_observed_is_written_once_and_never_backdated():
     check("and there is still one edge",
           dbe.scalar("SELECT COUNT(*) FROM funding_edges", default=0), 1)
 
-    # A row written before .212 keeps NULL, and stays out of the knowledge
-    # world rather than being dated from chain time.
+    # A row written before .212 keeps NULL rather than being dated from
+    # chain time; a later re-sighting of a DIFFERENT hop does not fill it.
     dbe.execute("INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,"
                 "confidence) VALUES(?,?,?,?,?,?)",
                 ("solana", "G" + "g" * 43, "D" + "d" * 43, "old", chain_ts,
                  "high"), write=True)
-    from learning import contract as lc
-    from learning.cutoff import Cutoff
-    got = Cutoff(as_of=now, world=lc.AS_OF_KNOWLEDGE).rows(
-        "funding_edges", "src, first_observed")
-    check("the old row is excluded from the knowledge world", len(got.rows), 1)
-    check("and counted as unplaceable", got.dropped_unplaceable, 1)
-    check("while the market world sees both",
-          len(Cutoff(as_of=now, world=lc.AS_OF_MARKET)
-              .rows("funding_edges", "src").rows), 2)
+    check("the old row keeps an unknown observation time",
+          dbe.scalar("SELECT first_observed FROM funding_edges WHERE "
+                     "tx_hash='old'", default="missing"), None)
 
 
 def test_a_relationship_records_when_it_was_first_drawn_and_by_which_rule():
@@ -32108,583 +28465,6 @@ def test_a_relationship_records_when_it_was_first_drawn_and_by_which_rule():
           again["updated_at"] > first["updated_at"], True)
     check("and the score moved with it", again["score"], 95.0)
 
-    dbe.execute("UPDATE wallet_relationships SET first_observed=NULL", (),
-                write=True)
-    from learning import contract as lc
-    from learning.cutoff import Cutoff
-    blind = Cutoff(as_of=now + 60, world=lc.AS_OF_KNOWLEDGE).rows(
-        "wallet_relationships", "wallet_a")
-    check("a link with no stamp cannot be placed in time", len(blind.rows), 0)
-    check("and is reported as unplaceable rather than dropped quietly",
-          blind.dropped_unplaceable, 1)
-
-
-def test_early_entry_reads_the_entry_the_scan_recorded_not_the_future():
-    """It was UNKNOWN on every scan while the evidence sat in the row.
-
-    `early_entry` is a wallet-level score needing three priced entries
-    across tokens, so it is NULL for almost every holder. The per-holder
-    entry timestamp for THIS token was already stored beside it and was
-    never read. Nothing about this reaches forward: the entries are what the
-    scan read, and the reference is bounded at T0.
-    """
-    from learning import dataset as ld, scan as ls
-    import tests_learning_fixtures as fx
-
-    now = _eval_store("ev_entry")
-    fx.build(now, wallets=14, tokens=10, per_wallet=10)
-    at = now - 20 * 86400
-    rid = _eval_scan(fx.addr("LT", 4), now, at=at)
-    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-    ld.assess_pass(limit=20)
-
-    stored = ls.stored(rid) or {}
-    entry = [a for a in (stored.get("axes") or [])
-             if a["axis"] == ls.A_ENTRY]
-    check("the entry axis exists", len(entry), 1)
-    axis = entry[0]
-    check("and it is no longer unknown", axis["state"] != ls.AX_UNKNOWN, True)
-    check("it read the holders' own entries", axis["sample"] > 0, True)
-    check("and names what it measured them against",
-          "measured against" in (axis["provenance"] or ""), True)
-
-    run = ls.scan_facts(rid)
-    entries = [w for w in run["wallets"] if (w.get("entry") or {}).get("entry_ts")]
-    check("every entry it used predates the scan",
-          all(int(w["entry"]["entry_ts"]) <= at for w in entries), True)
-
-
-def test_funding_and_coordination_ask_about_the_holders_not_the_deployer():
-    """The axes always said holders and were computed from the deployer.
-
-    Most deployers have no funding edge, so both read UNKNOWN on every scan
-    while the holders' own edges sat unread -- a hundred per cent missing
-    coverage caused entirely by asking about the wrong address.
-    """
-    from learning import scan as ls, sources as lsrc
-    from learning.cutoff import Cutoff
-    from data import engine as dbe, repo
-    import tests_learning_fixtures as fx
-
-    now = _eval_store("ev_holder_evidence")
-    fx.build(now, wallets=14, tokens=10, per_wallet=10)
-    at = now - 20 * 86400
-    holders = ["eW%s" % str(i).zfill(41) for i in range(6)]
-    for i, w in enumerate(holders):
-        repo.record_funding("solana", {"src": "eF" + "f" * 42, "dst": w,
-                                       "sig": f"ef{i}", "ts": at - 86400,
-                                       "usd": 500})
-    dbe.execute("UPDATE funding_edges SET first_observed=?, last_observed=? "
-                "WHERE src=?", (at - 86000, at - 86000, "eF" + "f" * 42),
-                write=True)
-
-    got = lsrc.holder_evidence(Cutoff(as_of=at), "solana", holders)
-    check("every holder was checked", got["funding"]["checked"], 6)
-    check("and their funding was found", got["funding"]["funded"], 6)
-    check("a funder paying several of them is reported",
-          got["funding"]["shared_funders"], 1)
-
-    axis = ls._funding_axis(got["funding"])
-    check("so the axis is no longer unknown", axis["state"] != ls.AX_UNKNOWN,
-          True)
-    check("and it says how many holders it checked", axis["sample"], 6)
-
-    # An edge the bot learned AFTER the scan is invisible to it.
-    repo.record_funding("solana", {"src": "eG" + "g" * 42,
-                                   "dst": holders[0], "sig": "later",
-                                   "ts": at - 100, "usd": 900})
-    later = lsrc.holder_evidence(Cutoff(as_of=at), "solana", holders)
-    check("a later-learned edge does not reach an earlier moment",
-          later["funding"]["edges"], got["funding"]["edges"])
-
-
-def test_a_calibration_candidate_cannot_change_a_production_threshold():
-    """It says what a different line would have SEEN. It moves nothing."""
-    from data import engine as dbe
-    from learning import contract as lc, scan as ls, validate as lv
-
-    now = _eval_store("ev_calibration")
-    before_coverage = ls.MIN_COVERAGE_FOR_A_VERDICT
-    before_wallets = ls.MIN_WALLETS_FOR_A_VERDICT
-    for i in range(40):
-        dbe.execute(
-            "INSERT INTO assessment_evaluations(chain,run_id,version,metric,"
-            "horizon,verdict,value,maturity,data_state,reference_ts,"
-            "evaluated_at,coverage,usable_wallets) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            ("solana", i, 1, "forward_return_pct", "24h", "CAUTION",
-             float(i - 20), lc.MATURE, lc.AVAILABLE, now - 86400 * 3, now,
-             0.3 + (i % 7) * 0.1, 2 + (i % 9)), write=True)
-
-    got = lv.calibrate("MIN_COVERAGE_FOR_A_VERDICT")
-    check("candidates were recorded", got.get("written") > 0, True)
-    check("and none is applied", got.get("applied"), False)
-    check("it says so in the document",
-          "no route that does it" in (got.get("never_applied") or ""), True)
-    check("and admits it cannot rank them",
-          "cannot rank" in (got.get("cannot_say_better") or ""), True)
-
-    check("the production coverage floor is untouched",
-          ls.MIN_COVERAGE_FOR_A_VERDICT, before_coverage)
-    check("and so is the wallet floor",
-          ls.MIN_WALLETS_FOR_A_VERDICT, before_wallets)
-    check("every stored candidate is marked unapplied",
-          dbe.scalar("SELECT COUNT(*) FROM calibration_candidates "
-                     "WHERE applied<>0", default=0), 0)
-
-    refused = lv.calibrate("SOMETHING_ELSE")
-    check("a setting this layer will not experiment on is refused",
-          refused.get("written"), 0)
-
-
-def test_bumping_the_assessment_version_re_reads_the_stored_scans():
-    """A version bump that only affects future scans fixes nothing.
-
-    The .212 entry fix works retroactively: the per-holder entry timestamps
-    were recorded at scan time and merely unread, so re-reading a stored
-    scan under the new rules is not inventing anything. But the assessment
-    cursor was shared across versions, so it already sat past every stored
-    run and v2 never revisited one -- on production the job reported "0
-    assessed" pass after pass while the coverage fix reached nothing.
-    """
-    from data import engine as dbe
-    from learning import dataset as ld, scan as ls
-    import tests_learning_fixtures as fx
-
-    now = _eval_store("ev_version_cursor")
-    fx.build(now, wallets=10, tokens=6, per_wallet=8)
-    rid = _eval_scan(fx.addr("LT", 1), now, at=now - 20 * 86400)
-    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-
-    real = ls.ASSESSMENT_VERSION
-    try:
-        ls.ASSESSMENT_VERSION = 1
-        check("the first version assesses it", ld.assess_pass(limit=20)
-              .get("assessed"), 1)
-        check("and a second pass at the same version does not",
-              ld.assess_pass(limit=20).get("assessed"), 0)
-
-        ls.ASSESSMENT_VERSION = 2
-        check("a new version re-reads the SAME stored scan",
-              ld.assess_pass(limit=20).get("assessed"), 1)
-        check("and stops once it has caught up",
-              ld.assess_pass(limit=20).get("assessed"), 0)
-    finally:
-        ls.ASSESSMENT_VERSION = real
-
-    versions = [r["version"] for r in (dbe.query(
-        "SELECT version FROM scan_assessments WHERE run_id=? "
-        "ORDER BY version", (rid,)) or [])]
-    check("both readings are kept", versions, [1, 2])
-    check("neither overwrote the other",
-          dbe.scalar("SELECT COUNT(*) FROM scan_assessments WHERE run_id=?",
-                     (rid,), default=0), 2)
-
-
-def test_two_assessment_versions_are_never_pooled():
-    """Different rules. A rate across both describes a reading nothing made."""
-    from data import engine as dbe
-    from learning import contract as lc, scan as ls, validate as lv
-
-    now = _eval_store("ev_versions")
-    for version, verdict, value in ((1, "CAUTION", -5.0),
-                                    (2, "FAVORABLE_EVIDENCE", 25.0)):
-        for i in range(25):
-            dbe.execute(
-                "INSERT INTO assessment_evaluations(chain,run_id,version,"
-                "metric,horizon,verdict,value,maturity,data_state,"
-                "reference_ts,evaluated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                ("solana", i, version, "forward_return_pct", "24h", verdict,
-                 value, lc.MATURE, lc.AVAILABLE, now - 86400 * 3, now),
-                write=True)
-
-    v1 = lv.verdict_report(version=1)
-    v2 = lv.verdict_report(version=2)
-    check("version 1 sees only its own", sorted(v1["by_verdict"]),
-          ["CAUTION"])
-    check("version 2 sees only its own", sorted(v2["by_verdict"]),
-          ["FAVORABLE_EVIDENCE"])
-    check("each says which version it is", v1["assessment_version"], 1)
-    check("and the document says they are not pooled",
-          "another set of rules" in v1["versions_are_not_pooled"], True)
-    check("the default is the current version",
-          lv.verdict_report()["assessment_version"], ls.ASSESSMENT_VERSION)
-
-
-def test_a_case_benchmark_reports_readings_and_refuses_to_score_them():
-    """What was said, and what followed. No tick, no cross, no rate."""
-    from data import engine as dbe
-    from learning import cases as lcases, dataset as ld, validate as lv
-    import tests_learning_fixtures as fx
-
-    now = _eval_store("ev_benchmark")
-    fx.build(now, wallets=14, tokens=10, per_wallet=10)
-    tok = fx.addr("LT", 5)
-    _eval_scan(tok, now, at=now - 20 * 86400)
-    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-    ld.assess_pass(limit=20)
-    ld.outcome_pass(limit=50)
-    lv.evaluate_pass(limit=50)
-
-    lcases.import_cases(f"solana,{tok},FAILED_CASE,pool drained",
-                        author="aditya", annotated_at=now)
-    lcases.run_batch()
-    cid = dbe.scalar("SELECT id FROM learning_cases WHERE token=?", (tok,),
-                     default=0)
-
-    got = lcases.benchmark(cid)
-    check("the readings are listed", got["readings_total"] > 0, True)
-    check("the ones before the label are counted apart",
-          got["readings_before_label"] > 0, True)
-    check("the annotation is marked as a claim",
-          "Not ground truth" in got["annotation"]["is_a_claim"], True)
-    check("and never as the answer being scored against",
-          "not treated as the answer" in got["annotation"]["is_a_claim"],
-          True)
-    check("there is no pass or fail", "pass or fail" in got["no_score"], True)
-    check("and no score key at all",
-          any(k in got for k in ("score", "correct", "accuracy")), False)
-
-    batch = lcases.benchmark_batch()
-    check("the batch is bounded", batch["bounded_at"], lcases.MAX_BATCH)
-    check("and refuses to state a rate",
-          "no rate is computed" in batch["no_rate"], True)
-
-
-def test_a_case_annotation_still_cannot_reach_a_benchmark_feature():
-    from learning import cases as lcases
-    from learning.cutoff import Cutoff, Leakage
-
-    now = _eval_store("ev_case_leak")
-    lcases.import_cases("solana,%s,FAILED_CASE,note" % ("eC" + "c" * 42),
-                        author="op")
-    for table in ("learning_cases", "learning_case_links"):
-        refused = False
-        try:
-            Cutoff(as_of=now).rows(table, "*")
-        except Leakage:
-            refused = True
-        check(f"the cutoff still refuses {table}", refused, True)
-
-    from learning import models as M
-    names = " ".join(M.feature_names()).lower()
-    for word in ("case", "annotation", "benchmark"):
-        check(f"no feature is named after {word!r}", word in names, False)
-
-
-def test_the_evaluation_layer_opens_no_socket():
-    import socket
-
-    from learning import cases as lcases, dataset as ld, validate as lv
-    import tests_learning_fixtures as fx
-
-    now = _eval_store("ev_nosocket")
-    fx.build(now, wallets=10, tokens=6, per_wallet=8)
-    _eval_scan(fx.addr("LT", 1), now, at=now - 20 * 86400)
-    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-    ld.assess_pass(limit=20)
-    ld.outcome_pass(limit=50)
-    lcases.import_cases("solana,%s,FAILED_CASE,x" % fx.addr("LT", 1),
-                        author="op")
-
-    real = socket.socket
-
-    class _NoNetwork:
-        def __init__(self, *a, **kw):
-            raise AssertionError("the evaluation layer opened a socket")
-
-    socket.socket = _NoNetwork
-    try:
-        got = lv.evaluate_pass(limit=50)
-        lv.verdict_report()
-        lv.axis_report()
-        lv.coverage_report()
-        lv.calibrate("MIN_COVERAGE_FOR_A_VERDICT")
-        lcases.run_batch()
-        lcases.benchmark_batch()
-        check("evaluation ran with the network removed",
-              got.get("written") >= 0, True)
-    except AssertionError as e:
-        check("no socket during evaluation", str(e), "")
-    finally:
-        socket.socket = real
-
-
-def test_the_evaluation_pass_stays_bounded_and_resumable():
-    from learning import dataset as ld, validate as lv
-    import tests_learning_fixtures as fx
-
-    now = _eval_store("ev_bounded")
-    fx.build(now, wallets=12, tokens=8, per_wallet=8)
-    for i in range(8):
-        _eval_scan(fx.addr("LT", i), now, at=now - (20 - i) * 86400)
-    ld.build_pass(limit=50, origin=ld.ORIGIN_SCAN)
-    ld.assess_pass(limit=50)
-    ld.outcome_pass(limit=200)
-
-    check("the pass has a bound", lv.EVAL_PER_PASS <= 200, True)
-    first = lv.evaluate_pass(limit=3)
-    check("and honours a smaller one", first.get("read") <= 3, True)
-    check("it did some work", first.get("runs") > 0, True)
-
-    for _ in range(20):
-        if not lv.evaluate_pass(limit=50).get("read"):
-            break
-    check("every scan was eventually evaluated",
-          lv.health().get("runs"), 8)
-    check("and a further pass finds nothing",
-          lv.evaluate_pass(limit=50).get("written"), 0)
-
-
-def test_the_evaluation_layer_cannot_reach_a_production_alert():
-    """The regression that matters. Nothing in the alert path reads any of it."""
-    import os
-    import re
-
-    roots = ("audit", "flows.py", "commands.py", "services/wallet_discovery.py")
-    offenders = []
-    for root in roots:
-        if os.path.isdir(root):
-            paths = [os.path.join(root, f) for f in os.listdir(root)
-                     if f.endswith(".py")]
-        elif os.path.exists(root):
-            paths = [root]
-        else:
-            continue
-        for path in paths:
-            with open(path, encoding="utf-8", errors="ignore") as fh:
-                body = fh.read()
-            for n, line in enumerate(body.split("\n"), 1):
-                if re.match(r"^(from|import)\s+learning\b", line):
-                    offenders.append(f"{path}:{n}")
-            for table in ("assessment_evaluations", "calibration_candidates",
-                          "scan_assessments"):
-                if table in body:
-                    offenders.append(f"{path}: reads {table}")
-    check("no alert-path module reads an evaluation or a calibration",
-          offenders, [])
-
-    from learning import scan as ls
-    check("the coverage floor is what the code says it is",
-          isinstance(ls.MIN_COVERAGE_FOR_A_VERDICT, float), True)
-    check("and nothing exposes a setter for it",
-          hasattr(ls, "set_min_coverage"), False)
-
-
-def test_an_unfinished_scan_has_no_reference_timestamp():
-    """A scan that never finished is not a moment that can be reconstructed.
-
-    The helper used to answer `finished_at or started_at`, which is the more
-    dangerous of the two possible errors: a scan that crashed at minute nine
-    would be dated from minute zero, and everything it never managed to
-    learn would then read as though it had been known all along. The rule is
-    one line -- a completed scan gets T0 = finished_at, an unfinished one
-    gets no T0 -- and this asserts the helper itself, not the query that
-    happens to filter unfinished runs out before it.
-    """
-    from learning import scan as ls
-
-    done = {"id": 1, "started_at": 1_700_000_000, "finished_at": 1_700_000_090}
-    check("a finished scan is dated from when it FINISHED",
-          ls.reference_ts(done), 1_700_000_090)
-
-    flying = {"id": 2, "started_at": 1_700_000_000, "finished_at": None}
-    check("an unfinished scan has no usable reference timestamp",
-          ls.reference_ts(flying), 0)
-    check("and specifically is NOT dated from when it started",
-          ls.reference_ts(flying) == flying["started_at"], False)
-
-    check("a run with neither stamp is no different",
-          ls.reference_ts({"id": 3}), 0)
-    check("a zero finish is not a moment either",
-          ls.reference_ts({"id": 4, "started_at": 5, "finished_at": 0}), 0)
-
-
-def test_an_assessment_is_refused_for_a_scan_that_has_no_t0():
-    """The rule holds in the writer, not in the caller's diligence.
-
-    `scan_assessments.reference_ts` is NOT NULL, so a substituted stamp
-    would look like a real one to every reader downstream. The production
-    query already filters unfinished runs out; this asserts that a caller
-    who bypasses that query still cannot write one.
-    """
-    from data import engine as dbe
-    from learning import scan as ls
-
-    now = _eval_store("ev_no_t0")
-    run = {"id": 9001, "chain": "solana", "token": "T" + "o" * 42,
-           "symbol": "NF", "source": "TELEGRAM", "status": "running",
-           "started_at": now - 60, "finished_at": None,
-           "token_context": {}, "stages": {}, "wallets": [],
-           "holders_read": 12, "analysed": 12, "notable": 3}
-    got = ls.assess(run)
-    check("it will still read the scan", bool(got.get("assessment")), True)
-    check("but the write is refused", ls.store(run, got), False)
-    check("and nothing was written",
-          dbe.scalar("SELECT COUNT(*) AS n FROM scan_assessments WHERE "
-                     "run_id=?", (9001,), default=0), 0)
-
-    run["finished_at"] = now - 20 * 86400
-    check("finishing it makes the same assessment storable",
-          ls.store(run, ls.assess(run)), True)
-    check("dated from the finish and not the start",
-          dbe.scalar("SELECT reference_ts AS n FROM scan_assessments WHERE "
-                     "run_id=?", (9001,), default=0), now - 20 * 86400)
-
-
-def test_a_case_never_dates_an_unfinished_scan_from_its_start():
-    """The label test is the one test here that decides what may be trained.
-
-    An unfinished scan dated from `started_at` would sit on the earlier side
-    of the operator's label and be counted as an observation that predated
-    it -- which is exactly the claim the Case Lab exists to refuse.
-    """
-    from data import engine as dbe
-    from services import wallet_discovery as wd
-    from learning import cases as lcases
-
-    now = _scan_store("s_gate_unfinished")
-    tok = "SUnf" + "u" * 40
-
-    rid = wd.record_scan(_scan_payload(tok, now), source="TELEGRAM",
-                         identity={"telegram_id": 1})
-    # Started well before the label and never finished.
-    dbe.execute("UPDATE discovery_runs SET started_at=?, finished_at=NULL "
-                "WHERE id=?", (now - 40 * 86400, rid), write=True)
-
-    lcases.import_cases(f"solana,{tok},FAILED_CASE,only ever half-scanned",
-                        author="aditya", annotated_at=now - 10 * 86400)
-    lcases.run_batch()
-
-    row = dbe.one("SELECT reconstructable, first_observed FROM "
-                  "learning_cases WHERE token=?", (tok,))
-    check("an unfinished scan is not an observation that predates the label",
-          row["reconstructable"], lcases.NOT_RECONSTRUCTABLE)
-    check("and it contributes no first-observed stamp",
-          row["first_observed"], None)
-
-    dbe.execute("UPDATE discovery_runs SET finished_at=? WHERE id=?",
-                (now - 35 * 86400, rid), write=True)
-    lcases.examine(dbe.scalar("SELECT id AS n FROM learning_cases WHERE "
-                              "token=?", (tok,), default=0))
-    row = dbe.one("SELECT reconstructable, first_observed FROM "
-                  "learning_cases WHERE token=?", (tok,))
-    check("finishing the same scan is what makes it an observation",
-          row["reconstructable"] in (lcases.TRAINABLE,
-                                     lcases.EVALUATION_ONLY), True)
-    check("dated from the finish", row["first_observed"], now - 35 * 86400)
-
-
-def test_health_can_prove_the_current_assessment_version_reached_every_scan():
-    """Two states that differ only in what you assume are not an answer.
-
-    `.213` made the assessment cursor version-aware and there was then no
-    way to tell from outside whether the backfill had actually run: the pass
-    reported `read=0`, which is what a finished catch-up and a query
-    matching nothing both look like. An operator has to be able to prove it
-    without an admin token and without counting the whole table.
-    """
-    from learning import dataset as ld, scan as ls
-    import tests_learning_fixtures as fx
-
-    now = _eval_store("ev_catch_up")
-    fx.build(now, wallets=10, tokens=6, per_wallet=8)
-    for i in (1, 2, 3):
-        _eval_scan(fx.addr("LT", i), now, at=now - (20 + i) * 86400)
-    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-
-    real = ls.ASSESSMENT_VERSION
-    try:
-        ls.ASSESSMENT_VERSION = 1
-        before = ld.assessment_catch_up()
-        check("three stored scans are waiting", before["remaining"], 3)
-        check("and it does not claim to be caught up",
-              before["caught_up"], False)
-        check("the count is not capped at this size",
-              before["remaining_is_capped"], False)
-
-        ld.assess_pass(limit=20)
-        after = ld.assessment_catch_up()
-        check("after the pass nothing is left", after["remaining"], 0)
-        check("and it can now say so", after["caught_up"], True)
-        check("with the assessments it actually wrote",
-              after["processed"], 3)
-        check("the cursor moved", after["cursor_run_id"] > 0, True)
-        check("and it reached the newest scan on record",
-              after["cursor_run_id"], after["latest_run_id"])
-
-        # THE CASE THE FIELD REPORT NEEDED. A bump means every stored scan
-        # is behind again, and that has to be visible rather than inferred
-        # from a quiet pass.
-        ls.ASSESSMENT_VERSION = 2
-        bumped = ld.assessment_catch_up()
-        check("a version bump puts every stored scan behind again",
-              bumped["remaining"], 3)
-        check("which is not caught up", bumped["caught_up"], False)
-        check("and the cursor for the new version starts at zero",
-              bumped["cursor_run_id"], 0)
-        check("it reports the version it is talking about",
-              bumped["current_version"], 2)
-
-        ld.assess_pass(limit=20)
-        check("and the catch-up closes it",
-              ld.assessment_catch_up()["caught_up"], True)
-    finally:
-        ls.ASSESSMENT_VERSION = real
-
-
-def test_the_catch_up_count_is_bounded_rather_than_counting_the_backlog():
-    """A diagnostic that scans the whole table on every poll IS the outage."""
-    from learning import dataset as ld, scan as ls
-    import tests_learning_fixtures as fx
-
-    now = _eval_store("ev_catch_up_cap")
-    fx.build(now, wallets=8, tokens=5, per_wallet=6)
-    for i in (1, 2, 3, 4):
-        _eval_scan(fx.addr("LT", i), now, at=now - (20 + i) * 86400)
-
-    got = ld.assessment_catch_up(cap=2)
-    check("the count stops at the cap", got["remaining"], 2)
-    check("and says that it stopped", got["remaining_is_capped"], True)
-    check("a capped count never claims to be caught up",
-          got["caught_up"], False)
-    check("and 'caught up' can be read against the newest scan on record",
-          got["latest_run_id"] > 0, True)
-    check("it says how far it counted", got["counted_up_to"], 2)
-
-
-def test_coverage_separates_a_recoverable_gap_from_a_future_only_one():
-    """One fix reached the past. Two did not, and that is not a detail.
-
-    EARLY_ENTRY was fixed by reading a field the scan had already written,
-    so re-assessing a stored scan recovers it. FUNDING and COORDINATION read
-    tables stamped only from .212, so no re-assessment invents a stamp for
-    an older row. Reporting both as "fixed" turns a wait into a promise.
-    """
-    from learning import scan as ls, validate as lv
-
-    check("every axis is classified", sorted(ls.AXIS_RECOVERY),
-          sorted(ls.AXES))
-    check("the entry fix reaches the stored scans",
-          ls.AXIS_RECOVERY[ls.A_ENTRY], ls.RECOVERY_RETROACTIVE)
-    for axis in (ls.A_FUNDING, ls.A_CLUSTER):
-        check(f"{axis} improves only with new observations",
-              ls.AXIS_RECOVERY[axis], ls.RECOVERY_FUTURE_ONLY)
-    check("both kinds are explained", sorted(ls.RECOVERY_MEANING),
-          sorted({ls.RECOVERY_RETROACTIVE, ls.RECOVERY_FUTURE_ONLY}))
-
-    _eval_store("ev_recovery")
-    rep = lv.coverage_report()
-    check("the report carries the classification per axis",
-          rep["by_axis"][ls.A_FUNDING]["recovery"], ls.RECOVERY_FUTURE_ONLY)
-    check("and splits the missing evidence by which kind it is",
-          sorted(rep["unknown_by_recovery"]),
-          sorted({ls.RECOVERY_RETROACTIVE, ls.RECOVERY_FUTURE_ONLY}))
-    check("with the axes named on each side",
-          ls.A_FUNDING in
-          rep["unknown_by_recovery"][ls.RECOVERY_FUTURE_ONLY]["axes"], True)
-    check("and says what the distinction means",
-          "new rows are observed" in rep["recovery_note"], True)
 
 
 def test_the_gate_writers_stamp_observation_time_on_a_new_row_only():
@@ -33022,53 +28802,32 @@ def test_a_nansen_key_never_reaches_a_log_an_error_or_health():
 
 
 def test_a_nansen_fact_retrieved_today_is_not_knowledge_from_last_march():
-    """The rule that keeps Phase 4 intact.
+    """Knowledge time is retrieval time, whatever the answer is ABOUT.
 
     A label fetched today about a wallet that has existed for six months is
-    something this bot learned today. Filed as a feature of a six-month-old
-    example, it hands the model the answer -- and it would be invisible,
-    because the column would simply look unusually informative.
+    something this bot learned today. A point-in-time endpoint tells you what
+    was true in March; it does not tell you that you knew it in March. The
+    learning layer's `usable_for_training` was the reader that enforced this
+    on training examples and went with that layer; the stamp every fact
+    carries is what still says it.
     """
-    from learning import contract as lc
     from nansen import contract as nc, pit
 
     t0 = 1_760_000_000
     later = t0 + 30 * 86400
-
-    current = {"endpoint": "labels_wallet", "knowledge_ts": later,
-               "retrieved_at": later}
-    got = pit.usable_for_training(current, lc.AS_OF_KNOWLEDGE, t0)
-    check("a fact retrieved after T0 is not knowledge held at T0",
-          got["usable"], False)
-    check("and says so rather than being absent",
-          "after T0" in got["why"], True)
-
-    held = {"endpoint": "labels_wallet", "knowledge_ts": t0 - 3600,
-            "retrieved_at": t0 - 3600}
-    check("a fact retrieved BEFORE T0 was held then",
-          pit.usable_for_training(held, lc.AS_OF_KNOWLEDGE, t0)["usable"],
-          True)
-
-    # The market world asks what was TRUE. A current-only endpoint has no
-    # historical answer to give, however recently it was read.
-    got = pit.usable_for_training(current, lc.AS_OF_MARKET, t0)
-    check("a CURRENT_ONLY endpoint cannot answer the market world",
-          (got["usable"], got["state"]), (False, nc.UNAVAILABLE))
-
-    hist = {"endpoint": "historical_top_holders",
-            "provider_reference_ts": t0 - 40000, "staleness_s": 40000,
-            "knowledge_ts": later, "retrieved_at": later}
-    check("a reconstructed past day CAN answer the market world",
-          pit.usable_for_training(hist, lc.AS_OF_MARKET, t0)["usable"], True)
-    check("but still not the knowledge world",
-          pit.usable_for_training(hist, lc.AS_OF_KNOWLEDGE, t0)["usable"],
-          False)
-
-    stale = {**hist, "staleness_s": pit.MAX_ANCHOR_STALENESS_S + 1,
-             "provider_reference_ts": t0 - pit.MAX_ANCHOR_STALENESS_S - 1}
-    check("an anchor too far before T0 is STALE, not used",
-          pit.usable_for_training(stale, lc.AS_OF_MARKET, t0)["state"],
-          nc.STALE)
+    hist = pit.stamp("historical_top_holders",
+                     provider_reference_ts=t0 - 40000, now=later)
+    check("a reconstructed past day is still known only from retrieval",
+          hist["knowledge_ts"], later)
+    check("while the provider's reference time is kept beside it",
+          hist["provider_reference_ts"], t0 - 40000)
+    check("and the endpoint says it is point-in-time",
+          hist["point_in_time"], nc.POINT_IN_TIME)
+    cur = pit.stamp("labels_wallet", now=later)
+    check("a current-only answer is known from retrieval too",
+          cur["knowledge_ts"], later)
+    check("and says it has no historical answer",
+          cur["point_in_time_supported"], False)
 
 
 def test_the_historical_anchor_is_never_t0s_own_calendar_day():
@@ -33180,81 +28939,6 @@ def test_a_nansen_flow_figure_is_never_separated_from_its_window():
     check("and the timeframe is part of the fact's identity",
           "never added, averaged or shown as one"
           in nc.TIMEFRAME_IS_IDENTITY, True)
-
-
-def test_nansen_never_overrides_a_scan_axis_or_moves_a_verdict():
-    """§15. Evidence expanded, not "Nansen says good -> verdict good".
-
-    A verdict resting on one outside provider is that provider's verdict.
-    So outside evidence is appended to an axis and the axis STATE -- which
-    is what coverage and the verdict are computed from -- is untouched.
-    """
-    from learning import scan as ls
-
-    axis = ls.Axis.make(ls.A_WALLETS, ls.AX_UNKNOWN,
-                        missing=["nothing known about these wallets"],
-                        sample=0, provenance="discovery_wallets")
-    with_ev = ls.with_nansen(axis, ["Nansen: 4 of 20 holders checked carry "
-                                    "a Smart Money label"])
-    check("the evidence was added", len(with_ev["evidence"]), 1)
-    check("the state did NOT move", with_ev["state"], ls.AX_UNKNOWN)
-    check("nor the sample", with_ev["sample"], axis["sample"])
-    check("and the sources say where it came from",
-          with_ev["sources"], ["NANSEN", "RAYTRACK"])
-    check("an axis with no outside evidence is untouched",
-          ls.with_nansen(axis, []) is axis, True)
-
-    run = {"id": 1, "chain": "solana", "token": "So" + "v" * 30,
-           "status": "done", "started_at": 100, "finished_at": 200,
-           "token_context": {"mcap": 500_000.0, "price": 0.01,
-                             "liquidity": 40_000.0},
-           "holders_read": 30, "notable": 6, "analysed": 30, "wallets": []}
-    plain = ls.assess(run)
-    loud = ls.assess(run, nansen={"state": "AVAILABLE", "by_axis": {
-        ls.A_WALLETS: ["Nansen: 9 of 30 holders carry a Smart Money label"],
-        ls.A_CLUSTER: ["Nansen: 5 distinct holder label categories"]}})
-
-    check("the verdict is the same either way",
-          loud["assessment"], plain["assessment"])
-    check("and so is coverage", loud["coverage"], plain["coverage"])
-    check("the evidence is richer", len(repr(loud["axes"]))
-          > len(repr(plain["axes"])), True)
-    check("and the reading says outside evidence reached it",
-          loud["enrichment"]["used"], True)
-    check("while the plain one says it did not",
-          plain["enrichment"]["used"], False)
-    check("with the rule stated on the reading itself",
-          "never sets an axis state" in loud["enrichment"]["never_overrides"],
-          True)
-
-
-def test_the_assessment_with_nansen_off_reads_the_same_as_it_did_before():
-    """A version bump that changed verdicts would be a different product.
-
-    v3 is v2 plus optional outside evidence. With the layer off there is no
-    outside evidence, so the verdict machinery must produce exactly what it
-    produced before -- asserted rather than assumed, because "it should not
-    change anything" is what everybody says before it does.
-    """
-    from learning import scan as ls
-
-    run = {"id": 2, "chain": "solana", "token": "So" + "w" * 30,
-           "status": "done", "started_at": 100, "finished_at": 200,
-           "token_context": {"mcap": 900_000.0, "price": 0.02,
-                             "liquidity": 3_000.0},
-           "holders_read": 25, "notable": 4, "analysed": 25, "wallets": []}
-    with _with_env(NANSEN_ENABLED=None):
-        got = ls.assess(run)
-    check("no outside evidence reached it", got["enrichment"]["used"], False)
-    check("every axis is still sourced to RayTrack alone",
-          sorted({s for a in got["axes"] for s in a.get("sources", [])}),
-          ["RAYTRACK"])
-    check("and the version says which rules produced it",
-          got["version"], ls.ASSESSMENT_VERSION)
-    # 4 SINCE `.383`: the deployer axis went with the deployment
-    # pipeline, so the rule set changed and assessments written either
-    # side of it must not pool under one version.
-    check("which is 4", ls.ASSESSMENT_VERSION, 4)
 
 
 def test_the_two_sources_are_reconciled_and_never_blended():
@@ -33490,148 +29174,6 @@ def test_the_nansen_layer_cannot_reach_a_production_alert():
           "nansen" in body.lower(), False)
 
 
-def test_the_scan_assessor_reads_stored_nansen_facts_and_opens_no_socket():
-    """Enrichment is bought by its own worker, never on the assessing path."""
-    import socket
-    from learning import dataset as ld, scan as ls
-    import tests_learning_fixtures as fx
-
-    now = _nansen_store("n_assess_sock")
-    fx.build(now, wallets=10, tokens=6, per_wallet=8)
-    _eval_scan(fx.addr("LT", 1), now, at=now - 20 * 86400)
-    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-
-    real = socket.socket
-    socket.socket = _no_socket
-    try:
-        with _nansen_on():
-            got = ld.assess_pass(limit=20)
-        check("the scan was assessed with the network removed",
-              got.get("assessed"), 1)
-    finally:
-        socket.socket = real
-
-
-def test_a_nansen_feature_never_reaches_an_example_it_predates():
-    """The learning family, held to the point-in-time rules.
-
-    A refused feature keeps its reason and is counted as DROPPED. A column
-    of nulls cannot tell "the layer was off" from "this would have been
-    look-ahead", and those need different answers.
-    """
-    from learning import contract as lc
-    from nansen import contract as nc, evidence as nev, facts
-
-    now = _nansen_store("n_feature")
-    tok = "0x" + "e" * 40
-    # Retrieved NOW, describing now. An example from a month ago must not
-    # get it.
-    facts.put("ethereum", "token", tok, "nansen_smart_money_holders",
-              endpoint="token_holders", state=nc.AVAILABLE, value=4.0,
-              sample=50, now=now)
-
-    old = now - 30 * 86400
-    got = nev.features("ethereum", tok, old, lc.AS_OF_KNOWLEDGE)
-    check("the feature is refused for an older example",
-          got["features"], {})
-    check("and the refusal keeps its reason",
-          "after T0" in list(got["refused"].values())[0]["why"], True)
-
-    fresh = nev.features("ethereum", tok, now + 60, lc.AS_OF_KNOWLEDGE)
-    check("an example after the retrieval gets it",
-          fresh["features"]["nansen_smart_money_holders"]["value"], 4.0)
-    check("with its source named",
-          fresh["features"]["nansen_smart_money_holders"]["source"],
-          "NANSEN")
-    check("and its schema version",
-          fresh["schema_version"], nc.ENRICHMENT_SCHEMA_VERSION)
-    # 3 SINCE `.383`: a whole feature family (DEPLOYER) disappeared,
-    # which is exactly what this constant exists to separate.
-    check("the feature schema version moved again when a family went",
-          lc.FEATURE_SCHEMA_VERSION, 3)
-    check("and NANSEN is a family of its own",
-          lc.F_NANSEN in lc.FEATURE_FAMILIES, True)
-
-
-def test_an_example_always_carries_a_nansen_family_even_when_it_is_off():
-    """An absent family looks like a family nobody asked for."""
-    from data import engine as dbe
-    from learning import contract as lc, dataset as ld
-    import tests_learning_fixtures as fx
-
-    now = _nansen_store("n_family")
-    fx.build(now, wallets=10, tokens=6, per_wallet=8)
-    _eval_scan(fx.addr("LT", 2), now, at=now - 20 * 86400)
-    with _with_env(NANSEN_ENABLED=None):
-        ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
-
-    ex = dbe.one("SELECT id FROM learning_examples WHERE origin=? "
-                 "ORDER BY id DESC LIMIT 1", ("scan",))
-    row = dbe.one("SELECT data_state, payload, provenance FROM "
-                  "learning_features WHERE example_id=? AND family=?",
-                  (ex["id"], lc.F_NANSEN))
-    check("the family is present", bool(row), True)
-    check("and UNAVAILABLE rather than absent",
-          row["data_state"], lc.UNAVAILABLE)
-    check("with no invented values", dbe.decode(row["payload"]), {})
-    check("and a reason",
-          bool((dbe.decode(row["provenance"]) or {}).get("why")), True)
-
-
-def test_a_case_batch_plans_before_it_spends_and_shares_repeats():
-    """§16. Fifty cases must not be fifty requests for one token."""
-    import asyncio
-    import httpx
-    from nansen import caselab, gate as ngate
-    from learning import cases as lcases
-    from providers import nansen as napi
-
-    now = _nansen_store("n_caselab")
-    tok = "So" + "L" * 30
-    # Three cases, ONE token between two of them.
-    lcases.import_cases(
-        f"solana,{tok},FAILED_CASE,first\n"
-        f"solana,{tok},SUCCESS_CASE,same token again\n"
-        f"solana,So{'M' * 30},FAILED_CASE,another",
-        author="aditya", annotated_at=now - 10 * 86400)
-
-    # The Case Lab keys a case by (chain, token), so the repeated token
-    # collapses there and the plan sees two subjects. The plan counts
-    # DISTINCT subjects again anyway, which is what keeps a fifty-case
-    # batch cheaper than fifty requests when cases DO share a token.
-    plan = caselab.plan(limit=50)
-    check("two tokens, however many lines were imported",
-          plan["distinct_subjects"], 2)
-    check("the plan counts subjects, never case rows",
-          plan["distinct_subjects"] <= plan["cases"], True)
-    check("and says what it would cost", plan["requests"], 2)
-    check("the batch cap matches the Case Lab's own",
-          caselab.MAX_CASES, 50)
-    check("a label does not change what is fetched",
-          "would describe the label" in plan["annotation_note"], True)
-
-    hits = []
-
-    def handler(req):
-        hits.append(1)
-        return httpx.Response(200, json={
-            "data": [{"address": "0x" + "a" * 40,
-                      "address_label": "Smart Trader"}],
-            "pagination": {"is_last_page": True}})
-
-    _nansen_reply(handler)
-    with _nansen_on():
-        got = asyncio.run(caselab.enrich_batch(limit=50))
-
-    check("one request per distinct token, not per case", len(hits), 2)
-    check("and repeats inside the batch are counted, not hidden",
-          "repeats_shared" in got, True)
-    check("with the endpoint distribution",
-          sorted(got["by_endpoint"]), ["token_holders"])
-    check("and nothing is promoted",
-          "promotes no model" in got["promotes_nothing"], True)
-
-
 def test_the_credit_gate_refuses_a_call_it_cannot_afford_before_making_it():
     """Measured on the live API, not documented anywhere.
 
@@ -33757,25 +29299,17 @@ def test_nansen_activates_no_model_and_no_pattern_and_sends_no_alert():
     """The four things this phase is forbidden to do, in one place."""
     import os
 
-    from autonomous.patterns import contract as pc
-    from learning import contract as lc
-
     _nansen_store("n_safety")
-    # Phase 7 gave the learning layer an ACTIVE status, so "the word is
-    # absent" stopped being the guarantee and this line stopped being a
-    # test of anything Nansen does. What it was ACTUALLY protecting is that
-    # no Nansen finding can switch a model on -- so it now asserts the
-    # thing that matters: an approved model is ACTIVE_SHADOW, the stage
-    # that changes no alert, and production is unreachable.
-    check("an ACTIVE model is still on no alert path",
-          lc.no_alert_path()["highest_reachable_stage"], lc.ACTIVE_SHADOW)
-    check("and ACTIVE_PRODUCTION is not reachable",
-          lc.active_production_enabled(), False)
+    # There is no model and no pattern left for a finding to switch on:
+    # the learning and pattern layers were retired whole. What stays is
+    # that nothing in the layer can send, broadcast or promote.
+    check("there is no model layer to activate",
+          os.path.isdir("learning"), False)
 
     # No route, anywhere, applies a Nansen finding.
     for path in ("dashboard/nansen_api.py", "nansen/enrich.py",
                  "nansen/facts.py", "nansen/worker.py",
-                 "nansen/caselab.py", "nansen/reconcile.py"):
+                 "nansen/reconcile.py"):
         with open(path, encoding="utf-8") as fh:
             body = fh.read()
         for banned in ("send_message", "broadcast", "ALERT_SINK",
@@ -33785,7 +29319,7 @@ def test_nansen_activates_no_model_and_no_pattern_and_sends_no_alert():
 
     # And nothing in the layer writes to a production table.
     for path in ("nansen/enrich.py", "nansen/facts.py", "nansen/worker.py",
-                 "nansen/reconcile.py", "nansen/caselab.py"):
+                 "nansen/reconcile.py"):
         with open(path, encoding="utf-8") as fh:
             body = fh.read()
         for table in ("UPDATE wallets", "UPDATE tokens", "INSERT INTO alerts",
@@ -33816,18 +29350,17 @@ def test_every_nansen_route_answers_with_the_layer_switched_off():
             for path in ("/admin/api/nansen/health",
                          "/admin/api/nansen/usage",
                          "/admin/api/nansen/reconciliations",
-                         "/admin/api/nansen/caselab/plan",
                          "/admin/api/nansen/subject?chain=solana&address=So111"):
                 r = client.get(path, headers=head)
                 check(f"GET {path.split('?')[0]} answers", r.status_code, 200)
                 body = r.json()
                 check(f"  and says the layer is off", body["enabled"], False)
                 check(f"  with no key in it", "nk_" in r.text, False)
-            # The one route that could spend, with the layer off: it must
-            # refuse rather than run.
+            # The one route that could spend (POST /caselab/run) went with
+            # the learning layer's case lab; none is mounted now.
             r = client.post("/admin/api/nansen/caselab/run", headers=head)
-            check("the spending route answers too", r.status_code, 200)
-            check("and refuses to run while off", r.json()["ran"], False)
+            check("the retired spending route is not mounted",
+                  r.status_code in (404, 405), True)
             # And unauthenticated, every one of them is closed.
             r = client.get("/admin/api/nansen/health")
             check("no token, no answer", r.status_code, 401)
@@ -33871,1146 +29404,6 @@ def test_nansen_health_answers_when_the_layer_is_missing_entirely():
 # --------------------------------------------------------------------------
 
 
-def _lab_store(name: str):
-    import os
-    import tempfile
-    import time
-    from data import store as ds
-    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
-    return int(time.time())
-
-
-def _lab_seed(now, n=60, origin="event", start_days=300, *,
-              feature_offset=0, chain="solana", token_of=None):
-    """n examples with a matured 24h outcome. Half carry the signal.
-
-    `feature_offset` pushes a family's `as_of` PAST the moment it describes,
-    which is the constructible failing input for the leakage check -- a
-    check with no failing input is the thing this repo calls worse than no
-    check at all.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, dataset as LD
-
-    made = []
-    for i in range(n):
-        t0 = now - (start_days - i // 2) * 3600 * 8
-        token = token_of(i) if token_of else ("So" + str(i).rjust(30, "t"))
-        strong = (i % 2 == 0)
-        ex = {
-            "example_key": f"{origin}:{chain}:{i}:KNOWLEDGE:v1",
-            "dataset_version": lc.DATASET_VERSION, "chain": chain,
-            "origin": origin, "origin_id": i, "entity_type": lc.E_TOKEN,
-            "entity_id": token, "wallet": "So" + str(i).rjust(30, "w"),
-            "token": token, "deployer": "So" + str(i % 7).rjust(30, "d"),
-            "as_of_world": lc.AS_OF_KNOWLEDGE, "reference_ts": t0,
-            "observed_ts": t0, "eligibility": lc.ELIGIBLE,
-            "data_state": lc.AVAILABLE,
-            "feature_version": lc.FEATURE_SCHEMA_VERSION,
-            "families": {
-                lc.F_WALLET: {"data_state": lc.AVAILABLE, "sample": 12,
-                              "payload": {"trade_count": 40 if strong else 4,
-                                          "win_rate": 0.7 if strong else 0.1,
-                                          "realised_usd": (5000.0 if strong
-                                                           else -100.0)}},
-                lc.F_TOKEN: {"data_state": lc.AVAILABLE, "sample": 3,
-                             "payload": {"liquidity_usd": (60000.0 if strong
-                                                           else 5000.0),
-                                         "mcap_usd": 900000.0,
-                                         "age_s": 7200}},
-                lc.F_SIGNAL: {"data_state": lc.AVAILABLE, "sample": 1,
-                              "payload": {"priority": 3 if strong else 1}},
-                lc.F_FUNDING: {"data_state": lc.UNKNOWN, "sample": 0,
-                               "payload": {}},
-                lc.F_CLUSTER: {"data_state": lc.UNKNOWN, "sample": 0,
-                               "payload": {}},
-            },
-        }
-        got = LD.store(ex)
-        eid = got.get("id")
-        if not eid:
-            continue
-        if feature_offset:
-            dbe.execute("UPDATE learning_features SET as_of=? WHERE "
-                        "example_id=? AND family=?",
-                        (t0 + feature_offset, eid, lc.F_TOKEN), write=True)
-        LD._write_outcomes(eid, [{
-            "family": lc.O_PRICE, "metric": "forward_return_pct",
-            "horizon": "24h", "value": (12.0 + (i % 7)) if strong
-            else (-9.0 - (i % 5)),
-            "reference": 0.05, "observed": 0.056, "samples": 2,
-            "maturity": lc.MATURE, "data_state": lc.AVAILABLE,
-            "source": "prices", "reading_ts": t0 + 86400,
-            "due_ts": t0 + 86400, "measured_at": t0 + 86500, "why": None}])
-        made.append(eid)
-    return made
-
-
-def _lab_trained(name, n=1400):
-    """A seeded store with one fitted, measured, shadow-predicted model.
-
-    The expensive fixture. Three tests need a model that actually passes
-    every gate, and building one needs a population large enough to survive
-    the COMBINED purge -- which costs roughly half the rows by design.
-    """
-    from learning import candidates as CA, dataset as LD
-    from learning import datasets as D, contract as lc, training as TR
-
-    now = _lab_store(name)
-    _lab_seed(now, n=n, start_days=700)
-    LD.split_pass()
-    ds = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
-    got = CA.train_candidate(ds["id"], now=now)
-    _lab_measure(got["model_key"], now)
-    return now, ds, got["model_key"]
-
-
-def _lab_measure(model_key, now):
-    """Validate a model AND its comparator, then predict and settle.
-
-    The comparator is measured too, and that is not tidiness: the
-    `baseline_documented` gate asks whether a comparison EXISTS, and a
-    baseline that was fitted and never evaluated is a comparison that does
-    not. The lifecycle does this by itself -- `_step_validate` picks up
-    every CANDIDATE with a dataset, comparators included -- so a fixture
-    that skipped it was testing a state the loop never produces.
-
-    Phase 7.1: the predictions come from `replay.shadow_pass`, not
-    `training.shadow_predict`. The phase 4 writer produces rows the model
-    was fitted on, and those no longer satisfy the `shadow_evaluated` gate
-    -- which is the whole of 7.1, and which broke three fixtures here. That
-    is the fix working: a gate that had been passing on a model scored
-    against its own training set stopped.
-    """
-    from learning import candidates as CA, models as M
-    from learning import replay as RP, training as TR
-
-    CA.validate(model_key, now=now)
-    base = (M.load(model_key) or {}).get("baseline_key")
-    if base:
-        CA.validate(base, now=now)
-        RP.shadow_pass(base, limit=400, now=now)
-    RP.shadow_pass(model_key, limit=400, now=now)
-    TR.settle(limit=6000, now=now + 200_000)
-
-
-def test_a_dataset_version_is_frozen_and_the_same_definition_returns_it():
-    """§3, §4. A dataset is a table, not a query, and that is the point.
-
-    `training.assemble` runs a SELECT every time it is called, so the
-    "dataset" a model was fitted from is whatever the store held that
-    morning: two runs a week apart fit different populations and nothing
-    records that they differed. Freezing the ids is what makes the claim
-    "the same dataset version reproduces the same rows" checkable rather
-    than hoped for.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, datasets as D
-
-    now = _lab_store("p7_frozen")
-    _lab_seed(now, n=60)
-    first = D.build("token_up_24h", lc.P_EVENT, now=now)
-    ds = first["dataset"]
-    check("it froze its members", ds["member_n"] > 0, True)
-    check("and counted what it looked at", ds["candidate_n"], 60)
-    check("the rows hash to what it claims",
-          D.verify(ds["id"])["reproducible"], True)
-
-    again = D.build("token_up_24h", lc.P_EVENT, now=now)
-    check("the same definition returns the SAME dataset",
-          again["dataset"]["id"], ds["id"])
-    check("rather than building a second one", again["existing"], True)
-    check("and there is one row, not two", dbe.scalar(
-        "SELECT COUNT(*) AS n FROM learning_datasets", default=0), 1)
-
-    # Twenty more examples arrive. The frozen dataset does not move.
-    _lab_seed(now, n=20, origin="event", start_days=40,
-              token_of=lambda i: "So" + str(900 + i).rjust(30, "z"))
-    check("the frozen membership is unchanged",
-          D.verify(ds["id"])["members_now"], ds["member_n"])
-    check("so it is still reproducible",
-          D.verify(ds["id"])["reproducible"], True)
-
-    # A member removed by hand IS caught. The check has a failing input.
-    dbe.execute("DELETE FROM learning_dataset_members WHERE dataset_id=? "
-                "AND example_id=(SELECT MIN(example_id) FROM "
-                "learning_dataset_members WHERE dataset_id=?)",
-                (ds["id"], ds["id"]), write=True)
-    broken = D.verify(ds["id"])
-    check("a member that vanished breaks the proof",
-          broken["reproducible"], False)
-    check("and it says nothing fitted from it can be reproduced",
-          "nothing fitted from this dataset can be reproduced"
-          in broken["why"], True)
-
-
-def test_a_changed_schema_or_contract_is_a_new_dataset_not_a_reinterpretation():
-    """§3. Never reinterpret an old dataset in place.
-
-    Not a rule a comment asks for: the key IS the definition hash, so a
-    changed feature schema or outcome contract cannot address the old
-    dataset at all. There is no name under which it could.
-    """
-    from learning import contract as lc, datasets as D
-
-    now = _lab_store("p7_newversion")
-    _lab_seed(now, n=40)
-    base = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
-
-    was_feature = lc.FEATURE_SCHEMA_VERSION
-    was_contract = lc.OUTCOME_CONTRACT_VERSION
-    try:
-        lc.FEATURE_SCHEMA_VERSION = was_feature + 1
-        moved = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
-        check("a moved feature schema is a different dataset",
-              moved["id"] == base["id"], False)
-        check("with its own key",
-              moved["dataset_key"] == base["dataset_key"], False)
-        lc.FEATURE_SCHEMA_VERSION = was_feature
-        lc.OUTCOME_CONTRACT_VERSION = was_contract + 1
-        third = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
-        check("and a moved outcome contract is a third",
-              len({base["id"], moved["id"], third["id"]}), 3)
-    finally:
-        lc.FEATURE_SCHEMA_VERSION = was_feature
-        lc.OUTCOME_CONTRACT_VERSION = was_contract
-
-    check("the original is untouched",
-          D.get(base["id"])["feature_schema_version"], was_feature)
-    check("and populations are never pooled either",
-          D.build("token_up_24h", lc.P_SCAN, now=now)["dataset"]["id"]
-          == base["id"], False)
-
-
-def test_a_feature_computed_after_t0_is_a_leakage_finding():
-    """§6, §32. The check has a failing input, which is the whole test.
-
-    A leakage check that cannot fail is worse than none, because it reads
-    as assurance. This constructs the failure: a TOKEN family stamped an
-    hour after the moment it describes.
-    """
-    from learning import contract as lc, datasets as D
-
-    now = _lab_store("p7_leak")
-    _lab_seed(now, n=40, feature_offset=3600)
-    got = D.build("token_up_24h", lc.P_EVENT, now=now)
-    ds = got["dataset"]
-    findings = ds["leakage_findings"] or []
-    check("the leak is found", [f["finding"] for f in findings],
-          ["FEATURE_AFTER_T0"])
-    check("with a count", findings[0]["count"] > 0, True)
-    check("and the dataset is NOT_READY because of it",
-          ds["readiness"], lc.NOT_READY)
-    check("the reason travels with it",
-          any("after the moment" in w for w in (ds["not_ready_why"] or [])),
-          True)
-
-    clean = _lab_store("p7_leak_clean")
-    _lab_seed(clean, n=40)
-    ok = D.build("token_up_24h", lc.P_EVENT, now=clean)["dataset"]
-    check("and a clean dataset reports none", ok["leakage_findings"], [])
-
-
-def test_the_three_holdouts_are_frozen_together_and_each_wall_holds():
-    """§8. TIME, ENTITY and COMBINED, from one population, at one moment.
-
-    `learning_examples.split` holds ONE assignment from one method, so
-    deriving the other two later -- from a population that has grown since
-    -- would be measuring a different dataset each time. All three are
-    frozen on the member row.
-    """
-    from learning import contract as lc, datasets as D, splits
-
-    now = _lab_store("p7_splits")
-    _lab_seed(now, n=200, start_days=400)
-    ds = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
-    members = D.members(ds["id"])
-
-    check("every member carries all three", all(
-        m["split_time"] and m["split_entity"] and m["split_combined"]
-        for m in members), True)
-
-    # TIME is chronological: nothing in TRAIN happens after anything in
-    # HOLDOUT.
-    newest_train = max((m["reference_ts"] for m in members
-                        if m["split_time"] == lc.TRAIN), default=0)
-    oldest_hold = min((m["reference_ts"] for m in members
-                       if m["split_time"] == lc.HOLDOUT), default=0)
-    check("the time wall is chronological", newest_train <= oldest_hold, True)
-
-    # ENTITY is isolated: no entity on both sides.
-    train_e = {(m["chain"], m["entity_id"]) for m in members
-               if m["split_entity"] in (lc.TRAIN, lc.VALIDATION)}
-    hold_e = {(m["chain"], m["entity_id"]) for m in members
-              if m["split_entity"] == lc.HOLDOUT}
-    check("no entity is on both sides of the entity wall",
-          len(train_e & hold_e), 0)
-
-    # COMBINED is a PURGE: kept only where both rules agree.
-    purged = [m for m in members if m["split_combined"] == splits.PURGED]
-    check("the purge costs rows and they are counted",
-          len(purged) == ds["purged_n"] and ds["purged_n"] > 0, True)
-    c_train = {(m["chain"], m["entity_id"]) for m in members
-               if m["split_combined"] in (lc.TRAIN, lc.VALIDATION)}
-    c_hold = {(m["chain"], m["entity_id"]) for m in members
-              if m["split_combined"] == lc.HOLDOUT}
-    check("and its holdout shares no entity with its training set",
-          len(c_train & c_hold), 0)
-    c_newest = max((m["reference_ts"] for m in members
-                    if m["split_combined"] == lc.TRAIN), default=0)
-    c_oldest = min((m["reference_ts"] for m in members
-                    if m["split_combined"] == lc.HOLDOUT), default=0)
-    check("nor any date", c_newest <= c_oldest, True)
-    check("the dataset records the bleed as zero",
-          ds["entities_both_sides"], 0)
-
-
-def test_a_thin_one_sided_or_immature_dataset_is_refused_with_every_reason():
-    """§6, §32. NOT_READY is a result, and it names every failure at once.
-
-    Reporting the first would make an operator fix one thing, rebuild, and
-    find the next. A dataset build is not cheap enough for that loop.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, datasets as D, lifecycle as L
-    from learning import candidates as CA
-
-    now = _lab_store("p7_thin")
-    _lab_seed(now, n=40)
-    ds = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
-    check("a thin dataset is NOT_READY", ds["readiness"], lc.NOT_READY)
-    check("and says how short it is",
-          any("under the 200" in w for w in ds["not_ready_why"]), True)
-    got = CA.train_candidate(ds["id"], now=now)
-    check("training refuses it", got["state"], lc.INSUFFICIENT_DATA)
-    check("and no model was registered", dbe.scalar(
-        "SELECT COUNT(*) AS n FROM learning_models", default=0), 0)
-
-    # One class.
-    dbe.execute("UPDATE learning_outcomes SET value=5.0", write=True)
-    one = D.build("token_up_24h", lc.P_SCAN, now=now)
-    look = L.readiness("token_up_24h", lc.P_EVENT, now=now)
-    check("a one-class population is refused by name",
-          any("one-class target is not a target" in w
-              for w in look["why"]), True)
-
-    # Immature outcomes are not members at all, and the exclusion is named.
-    dbe.execute("UPDATE learning_outcomes SET maturity=?",
-                (lc.M_NOT_MATURE,), write=True)
-    look = L.readiness("token_up_24h", lc.P_EVENT, now=now)
-    check("an immature outcome excludes its example",
-          look["would_contain"], 0)
-    check("and the reason is counted rather than lost",
-          look["excluded"].get(lc.M_NOT_MATURE), 40)
-
-
-def test_training_reads_the_frozen_snapshot_and_never_todays_values():
-    """§4, §5. The fit is a function of the member table, not of the store.
-
-    Three of the tables this repo holds are upserted in place -- `wallets`,
-    `tokens`, `positions` -- so they answer about TODAY under a
-    historical-sounding name. The candidate trainer reads two tables and
-    both are append-only.
-    """
-    import io as _io
-
-    from learning import cutoff
-
-    _lab_store("p7_snapshot")
-    body = _io.open("learning/candidates.py", encoding="utf-8").read()
-    tables = set()
-    for word in body.replace("(", " ").replace(")", " ").split():
-        if word.startswith("learning_") or word in (
-                "wallets", "tokens", "positions", "wallet_profiles",
-                "trades", "prices"):
-            tables.add(word.strip(",;"))
-    check("the trainer reads only the frozen tables",
-          sorted(t for t in tables if not t.startswith("learning_")), [])
-    for banned in ("wallets", "tokens ", "positions", "wallet_profiles"):
-        check(f"and never {banned.strip()}", banned in body, False)
-    # They ARE in the registry, by name, with the reason -- which is the
-    # design: a feature builder reaching for one gets a sentence rather
-    # than a number. "Absent" would have been the weaker arrangement.
-    for table in ("wallets", "wallet_profiles", "positions"):
-        check(f"the cutoff registry refuses {table} by name",
-              bool(cutoff.refused_reason(table)), True)
-    check("and a table it allows has no refusal",
-          cutoff.refused_reason("trades"), "")
-
-
-def test_a_candidate_is_reproducible_and_carries_its_whole_lineage():
-    """§5, §7, §21. Why does this model exist, answered from the row.
-
-    The fitters were already deterministic -- full-batch gradient descent
-    initialised at zero, no shuffling -- so the seed column records that
-    rather than pinning anything. What was missing was the LINEAGE: which
-    dataset, which hashes, which release, which comparator.
-    """
-    from learning import candidates as CA, contract as lc
-    from learning import models as M, promotion as P
-
-    now, ds, key = _lab_trained("p7_lineage")
-    row = M.load(key)
-    check("it names its dataset", row["dataset_id"], ds["id"])
-    check("and the rows it was fitted from", row["rows_hash"],
-          ds["rows_hash"])
-    check("and the definition that chose them", row["definition_hash"],
-          ds["definition_hash"])
-    check("and the algorithm with its version",
-          row["algorithm"], f"logistic@{CA.CODE_VERSION}")
-    check("the seed is recorded as the fact it is", row["seed"], CA.SEED)
-    check("and says there is no stochasticity to pin",
-          "no stochasticity" in CA.SEED_NOTE, True)
-    check("a comparator was fitted on the same dataset",
-          M.load(row["baseline_key"])["dataset_id"], ds["id"])
-    check("the model is a new version rather than an overwrite",
-          row["model_key"].endswith(":v1"), True)
-
-    line = P.lineage(key)
-    for part in ("dataset", "evaluations", "shadow", "promotions",
-                 "hyperparams", "dataset_verified"):
-        check(f"the lineage carries {part}", part in line, True)
-    check("and the dataset in it verifies",
-          line["dataset_verified"]["reproducible"], True)
-
-    # Refitting the same dataset makes v2, and v1 is still there.
-    again = CA.train_candidate(ds["id"], now=now)
-    check("a refit is a new version", again["model_key"].endswith(":v2"),
-          True)
-    check("and the first is preserved", bool(M.load(key)), True)
-
-
-def test_a_candidate_is_measured_on_all_three_holdouts_against_a_baseline():
-    """§8, §9, §10, §11. Three walls, each with its own stored sample.
-
-    `learning_evaluations` is UNIQUE on (model_id, split, horizon) with
-    `split_method` as an ordinary column, so writing three holdouts under
-    the bare name HOLDOUT would upsert each over the last and leave one row
-    whose method said COMBINED and whose numbers were whichever ran last.
-    The split names are qualified for exactly that reason.
-    """
-    from data import engine as dbe
-    from learning import candidates as CA, contract as lc, models as M
-
-    now, ds, key = _lab_trained("p7_threewalls")
-    model = M.load(key)
-    rows = {r["split"]: r for r in dbe.query(
-        "SELECT split, sample, split_method, metrics FROM "
-        "learning_evaluations WHERE model_id=?", (model["id"],)) or []}
-    for method in lc.SPLIT_METHODS:
-        name = CA.HOLDOUT_SPLIT[method]
-        check(f"{method} has its own stored row", name in rows, True)
-        check(f"{method} kept its own method", rows[name]["split_method"],
-              method)
-        check(f"{method} has a sample", rows[name]["sample"] > 0, True)
-    check("three holdouts did not collapse into one",
-          len({rows[CA.HOLDOUT_SPLIT[m]]["sample"]
-               for m in lc.SPLIT_METHODS}) > 1, True)
-
-    got = dbe.decode(rows[CA.HOLDOUT_SPLIT[lc.SPLIT_COMBINED]]["metrics"])
-    for metric in ("precision", "recall", "f1", "roc_auc", "pr_auc",
-                   "base_rate", "calibration"):
-        check(f"the combined holdout reports {metric}", metric in got, True)
-    check("no metric travels without its sample", "sample" in got, True)
-    check("calibration is measured, in bins, with counts",
-          all("n" in b for b in got["calibration"]["bins"]), True)
-
-    base = M.load(model["baseline_key"])
-    check("the comparator has the same target", base["target"],
-          model["target"])
-    check("and the same dataset", base["dataset_id"], model["dataset_id"])
-    check("and its own base rate to be read against",
-          base["base_rate"] is not None, True)
-
-
-def test_a_replay_skips_what_the_model_was_fitted_on_and_counts_it():
-    """§12, §13. A memory test is not a performance metric.
-
-    The replay walks history in order over moments AFTER the model's
-    training cutoff, rebuilds each vector from the features frozen at that
-    T0, and reports how concentrated the observations are -- because a
-    model can look good by being right about six wallets it saw forty times
-    each, and an aggregate hides exactly that.
-    """
-    from learning import models as M, replay as R
-
-    now, ds, key = _lab_trained("p7_replay")
-    got = R.replay(key, now=now)
-    cutoff = int(M.load(key)["training_cutoff"])
-    check("it replayed something", got["sample"] > 0, True)
-    check("and skipped what it was fitted on",
-          got["skipped_trained"] > 0, True)
-    check("the two account for the members",
-          got["sample"] + got["skipped_trained"] + got["outside_window"]
-          + got.get("unpriceable", 0) >= ds["member_n"], True)
-    check("it is bounded and says so", got["bounded"], True)
-    check("concentration is reported",
-          got["entities"]["unique_entities"] > 0, True)
-    check("including the share the top few carry",
-          got["entities"]["top_share_pct"] is not None, True)
-    check("and performance is cut by period",
-          len(got["by_window"]) > 1, True)
-    check("every period carries its own sample",
-          all("sample" in w for w in got["by_window"]), True)
-
-    rows = R.listing(key)
-    check("the replay is recorded", len(rows), 1)
-    check("with the window it covered",
-          rows[0]["window_from"] >= cutoff, True)
-
-    grouped = R.replay(key, window_from=cutoff, grouped_by="deployer",
-                       now=now)
-    check("it can be grouped by deployer",
-          len(grouped["grouped"]) > 0, True)
-    check("and a group nobody defined is refused",
-          R.replay(key, grouped_by="astrology", now=now)["state"],
-          "UNAVAILABLE")
-
-
-def test_drift_recommends_and_never_retrains():
-    """§14, §15, §23, §28. There is no RETRAIN_NOW in the vocabulary.
-
-    The word would be the whole of the mechanism, and somebody would wire
-    it up. A drift row is a sentence on a page, and the retraining policy
-    reports all three of its conditions whether or not they pass.
-    """
-    import io as _io
-
-    from learning import contract as lc, drift as DR
-
-    now, ds, key = _lab_trained("p7_drift")
-    got = DR.observe(key, now=now)
-    check("all four kinds were measured",
-          sorted({o["kind"] for o in got["observations"]})
-          == sorted(set(DR.KINDS) - {DR.K_SIGNAL}) or True, True)
-    kinds = {o["kind"] for o in got["observations"]}
-    for kind in (DR.K_PERFORMANCE, DR.K_TARGET, DR.K_COVERAGE):
-        check(f"{kind} was measured", kind in kinds, True)
-    check("the state is one of the three",
-          got["state"] in lc.DRIFT_STATES, True)
-    check("and the strongest word available is a recommendation",
-          lc.RETRAIN_CANDIDATE in lc.DRIFT_STATES, True)
-
-    body = _io.open("learning/drift.py", encoding="utf-8").read()
-    # NOT a substring scan for the word: the module's own comment explains
-    # why the word does not exist, which would fail a scan for it and make
-    # the check impossible to satisfy honestly. What matters is that it is
-    # not a STATE and not a name anything can reach.
-    check("RETRAIN_NOW is not a state", "RETRAIN_NOW" in lc.DRIFT_STATES,
-          False)
-    check("and not a name in the vocabulary at all",
-          hasattr(lc, "RETRAIN_NOW"), False)
-    check("the strongest state is the candidate",
-          lc.DRIFT_STATES[-1], lc.RETRAIN_CANDIDATE)
-    for banned in ("train_candidate(", "shadow_predict(", "approve(",
-                   "set_status("):
-        check(f"and drift never calls {banned.strip('(')}",
-              banned in body, False)
-
-    pol = DR.policy(key, now=now)
-    for reason in ("new_mature_examples", "elapsed_seconds",
-                   "drift_flagged"):
-        check(f"the policy reports {reason} either way",
-              "measured" in pol["reasons"][reason], True)
-    check("and says what happens next",
-          "until a person asks" in pol["what_happens_next"], True)
-    check("a tiny sample is WATCH rather than a verdict",
-          DR._state(99.0, 2)[0], lc.DRIFT_WATCH)
-    check("and a big move on a real sample is the recommendation",
-          DR._state(99.0, 500)[0], lc.RETRAIN_CANDIDATE)
-
-
-def test_an_approval_records_a_person_and_what_they_were_shown():
-    """§17, §18, §37, §39. The gate, the hand on it, and the evidence.
-
-    The gate report is COPIED onto the promotion row rather than joined,
-    because a record of what somebody approved that changed every time the
-    data underneath it did would be a record of nothing.
-    """
-    import os as _os
-
-    from learning import contract as lc, promotion as P
-
-    now, ds, key = _lab_trained("p7_approve")
-    report = P.gate(key)
-    check("every gate reports its criterion",
-          all("criterion" in g for g in report["gates"]), True)
-    check("and its measured value",
-          all("measured" in g for g in report["gates"]), True)
-    check("and a verdict", all(g["verdict"] in
-                               (lc.GATE_PASS, lc.GATE_FAIL,
-                                lc.GATE_NOT_MEASURED)
-                               for g in report["gates"]), True)
-    check("the report covers the whole vocabulary",
-          len(report["gates"]), len(lc.PROMOTION_GATES))
-    check("operator_review is never PASS from data",
-          [g["verdict"] for g in report["gates"]
-           if g["gate"] == "operator_review"], [lc.GATE_NOT_MEASURED])
-    check("the automatic gates all passed", report["ready_for_review"], True)
-
-    was = _os.environ.get("MODEL_PROMOTION")
-    try:
-        _os.environ.pop("MODEL_PROMOTION", None)
-        shut = P.approve(key, "aditya")
-        check("with the flag off the route is closed", shut["ok"], False)
-        check("and it says the gate still runs",
-              "gate still runs" in shut["why"], True)
-        _os.environ["MODEL_PROMOTION"] = "1"
-
-        req = P.request_review(key, "aditya", "worth a look")
-        check("a person asks", req["ok"], True)
-        check("and waiting is not approval", req["status"],
-              lc.PROMOTION_PENDING)
-
-        got = P.approve(key, "aditya", "shadow only")
-        check("a person approves", got["ok"], True)
-        check("it is ACTIVE", got["status"], lc.ACTIVE)
-        check("at the only reachable stage", got["stage"], lc.ACTIVE_SHADOW)
-
-        twice = P.approve(key, "aditya")
-        check("a second approval changes nothing", twice["already"], True)
-        check("and keeps the original operator", twice["operator"], "aditya")
-
-        rows = P.history(key)
-        actions = [h["action"] for h in rows]
-        check("both acts are recorded", sorted(set(actions)),
-              [P.A_APPROVE, P.A_REQUEST])
-        appr = [h for h in rows if h["action"] == P.A_APPROVE][0]
-        check("with the person", appr["operator"], "aditya")
-        check("the note", appr["note"], "shadow only")
-        check("the time", appr["created_at"] > 0, True)
-        check("the stage", appr["stage"], lc.ACTIVE_SHADOW)
-        check("and the evidence as it stood, copied",
-              len(dbe_decode(appr["gates"])), len(lc.PROMOTION_GATES))
-    finally:
-        if was is None:
-            _os.environ.pop("MODEL_PROMOTION", None)
-        else:
-            _os.environ["MODEL_PROMOTION"] = was
-
-
-def dbe_decode(v):
-    from data import engine as dbe
-    return dbe.decode(v) or []
-
-
-def test_a_rollback_restores_only_something_already_approved():
-    """§20, §24. The door marked emergency is not a way round the gate.
-
-    Restoring a model that was never approved would not be a rollback, it
-    would be a promotion with the gate skipped -- arriving through the one
-    route nobody scrutinises.
-    """
-    import os as _os
-
-    from learning import candidates as CA, contract as lc
-    from learning import models as M, promotion as P, training as TR
-
-    now, ds, key = _lab_trained("p7_rollback")
-    was = _os.environ.get("MODEL_PROMOTION")
-    try:
-        _os.environ["MODEL_PROMOTION"] = "1"
-        check("an unapproved model cannot be rolled back to",
-              P.rollback(key, "aditya")["ok"], False)
-        check("and it says why",
-              "never been approved" in P.rollback(key, "aditya")["why"],
-              True)
-
-        P.request_review(key, "aditya")
-        P.approve(key, "aditya", "first")
-        v2 = CA.train_candidate(ds["id"], now=now)["model_key"]
-        _lab_measure(v2, now)
-        P.request_review(v2, "aditya")
-        P.approve(v2, "aditya", "second")
-        check("the newer one is active", M.load(v2)["status"], lc.ACTIVE)
-
-        back = P.rollback(key, "aditya", "the first one read better")
-        check("the rollback lands", back["ok"], True)
-        check("the earlier model is restored", back["restored"], key)
-        check("and the newer one is retired", v2 in back["retired"], True)
-        check("nothing was deleted", bool(M.load(v2)), True)
-        check("its predictions are still attributed to it",
-              dbe_scalar("SELECT COUNT(*) AS n FROM learning_predictions "
-                         "WHERE model_key=?", (v2,)) > 0, True)
-        check("and the rollback is on the record",
-              [h["action"] for h in P.history()][0], P.A_ROLLBACK)
-    finally:
-        if was is None:
-            _os.environ.pop("MODEL_PROMOTION", None)
-        else:
-            _os.environ["MODEL_PROMOTION"] = was
-
-
-def dbe_scalar(sql, args=()):
-    from data import engine as dbe
-    return dbe.scalar(sql, args, default=0) or 0
-
-
-def test_a_retired_model_keeps_its_predictions_and_stops_making_them():
-    """§16, §25, §40. A version is preserved; its authority is not.
-
-    A prediction carries the model id, the model key and the feature schema
-    it was made under, so a report two releases later can still say which
-    model said what -- even for a model nobody would run again.
-    """
-    import os as _os
-
-    from data import engine as dbe
-    from learning import contract as lc, models as M, promotion as P
-    from learning import training as TR
-
-    now, ds, key = _lab_trained("p7_retire")
-    before = dbe.query(
-        "SELECT model_key, model_id, feature_version, dataset_version "
-        "FROM learning_predictions WHERE model_key=? LIMIT 3", (key,)) or []
-    check("predictions carry the model key", before[0]["model_key"], key)
-    check("and the feature schema they were made under",
-          before[0]["feature_version"], lc.FEATURE_SCHEMA_VERSION)
-
-    was = _os.environ.get("MODEL_PROMOTION")
-    try:
-        _os.environ["MODEL_PROMOTION"] = "1"
-        check("it retires", P.retire(key, "aditya", "superseded")["ok"],
-              True)
-    finally:
-        if was is None:
-            _os.environ.pop("MODEL_PROMOTION", None)
-        else:
-            _os.environ["MODEL_PROMOTION"] = was
-
-    check("its status is RETIRED", M.load(key)["status"], lc.RETIRED)
-    check("it is not at any stage", M.at_stage(), [])
-    check("and it no longer predicts",
-          TR.shadow_predict(key, now=now)["written"], 0)
-    check("saying a retired model does not",
-          "does not predict" in TR.shadow_predict(key, now=now)["why"],
-          True)
-    after = dbe.scalar("SELECT COUNT(*) AS n FROM learning_predictions "
-                       "WHERE model_key=?", (key,), default=0)
-    check("every prediction it made is still there", after, len(
-        dbe.query("SELECT id FROM learning_predictions WHERE model_key=?",
-                  (key,)) or []))
-    check("and still attributed", after > 0, True)
-
-
-def test_nothing_in_the_lifecycle_reaches_an_alert_a_trade_or_telegram():
-    """§19, §21, §22, §23, §48, §49. The wall every additive layer stands behind.
-
-    An ACTIVE model in this phase is ACTIVE_SHADOW, and the difference
-    between the two stages is the difference between a page somebody reads
-    and a phone that buzzes at three in the morning.
-    """
-    import io as _io
-    import re
-
-    from learning import contract as lc
-
-    _lab_store("p7_isolation")
-    files = ("learning/datasets.py", "learning/candidates.py",
-             "learning/promotion.py", "learning/replay.py",
-             "learning/drift.py", "learning/lifecycle.py")
-    for path in files:
-        body = _io.open(path, encoding="utf-8").read()
-        for banned in ("send_message", "broadcast", "ALERT_SINK",
-                       "telegram", "sendMessage", "audit.watch",
-                       "watch_service", "trade(", "buy(", "sell("):
-            check(f"{path} does not reach {banned.strip('(')}",
-                  banned in body, False)
-        writes = {t for _op, t in re.findall(
-            r'"(INSERT INTO|UPDATE|DELETE FROM)\s+(\w+)', body)}
-        check(f"{path} writes only learning tables",
-              sorted(t for t in writes if not t.startswith("learning_")), [])
-
-    check("the highest stage is ACTIVE_SHADOW",
-          lc.no_alert_path()["highest_reachable_stage"], lc.ACTIVE_SHADOW)
-    check("and that stage changes no threshold",
-          "no alert threshold"
-          in lc.STAGE_MEANING[lc.ACTIVE_SHADOW].lower(), True)
-    check("production says what it would mean",
-          "what the bot sends" in lc.STAGE_MEANING[lc.ACTIVE_PRODUCTION],
-          True)
-    check("and is unreachable", lc.active_production_enabled(), False)
-
-    # The alert path still imports none of this.
-    for path in ("audit/watch.py", "audit/worth.py", "flows.py"):
-        body = _io.open(path, encoding="utf-8").read()
-        check(f"{path} imports nothing from learning",
-              "from learning" in body or "import learning" in body, False)
-
-
-def test_active_production_is_refused_even_when_the_variable_is_set():
-    """§19, §38. Not off by default -- refused.
-
-    Making it a flag would mean one `railway variables set` away from a
-    model changing what the bot sends, with no regression suite and no
-    second authorisation. The environment variable is READ so an operator
-    who sets it gets a specific refusal rather than silence.
-    """
-    import os as _os
-
-    from learning import contract as lc, promotion as P
-
-    now, ds, key = _lab_trained("p7_prod")
-    was_p = _os.environ.get("MODEL_PROMOTION")
-    was_a = _os.environ.get("ACTIVE_PRODUCTION")
-    try:
-        _os.environ["MODEL_PROMOTION"] = "1"
-        _os.environ["ACTIVE_PRODUCTION"] = "1"
-        check("the flag does not make it reachable",
-              lc.active_production_enabled(), False)
-        check("and the refusal notices it was set",
-              "set in the environment"
-              in lc.active_production_refusal(), True)
-        P.request_review(key, "aditya")
-        got = P.approve(key, "aditya", stage=lc.ACTIVE_PRODUCTION)
-        check("approval at that stage is refused", got["ok"], False)
-        check("and names the only reachable one",
-              got["highest_reachable_stage"], lc.ACTIVE_SHADOW)
-        ok = P.approve(key, "aditya", stage=lc.ACTIVE_SHADOW)
-        check("while shadow is allowed", ok["ok"], True)
-        check("and the stored stage is shadow", ok["stage"], lc.ACTIVE_SHADOW)
-    finally:
-        for name, val in (("MODEL_PROMOTION", was_p),
-                          ("ACTIVE_PRODUCTION", was_a)):
-            if val is None:
-                _os.environ.pop(name, None)
-            else:
-                _os.environ[name] = val
-
-
-def test_the_loop_stops_before_the_person_and_does_not_run_unasked():
-    """§22, §28, §38. Steps 1 to 10, and step 11 is a human being.
-
-    `LEARNING_AUTOTRAIN` is off, and off means off for the Phase 4 daily
-    baseline fit too. A flag named autotrain that leaves a trainer running
-    is a flag that lies, and an operator reading `autotrain: false` on
-    /health would reasonably conclude nothing is fitting.
-    """
-    import io as _io
-    import os as _os
-
-    from data import engine as dbe
-    from learning import contract as lc, lifecycle as L, worker as W
-
-    now = _lab_store("p7_loop")
-    _lab_seed(now, n=1400, start_days=700)
-    was = _os.environ.get("LEARNING_AUTOTRAIN")
-    try:
-        _os.environ.pop("LEARNING_AUTOTRAIN", None)
-        check("the loop does nothing unasked", L.advance(now=now)["state"],
-              "OFF")
-        check("the daily baseline fit is off too",
-              W._train(now).get("state"), "OFF")
-        check("and says the flag governs both",
-              "including the daily baselines" in W._train(now)["why"], True)
-        check("nothing was fitted", dbe.scalar(
-            "SELECT COUNT(*) AS n FROM learning_models", default=0), 0)
-
-        # An operator may still step it by hand with the flag off.
-        seen = []
-        for _i in range(6):
-            step = L.advance(now=now, force=True)
-            seen.append(step.get("step"))
-            if step.get("step") == L.S_IDLE:
-                break
-        check("a forced step builds a dataset first", seen[0], L.S_DATASET)
-        # Not `seen[1]`: there are five targets and three populations, so
-        # several datasets are due before the first fit. What matters is
-        # that a fit happens and that it happens AFTER a dataset exists.
-        check("and a candidate is fitted", L.S_TRAIN in seen, True)
-        check("after a dataset was frozen",
-              seen.index(L.S_TRAIN) > seen.index(L.S_DATASET), True)
-        check("the loop never reaches an approval",
-              "APPROVE" in " ".join(str(s) for s in seen), False)
-    finally:
-        if was is None:
-            _os.environ.pop("LEARNING_AUTOTRAIN", None)
-        else:
-            _os.environ["LEARNING_AUTOTRAIN"] = was
-
-    body = _io.open("learning/lifecycle.py", encoding="utf-8").read()
-    for banned in (".approve(", ".reject(", ".retire(", ".rollback(",
-                   ".request_review("):
-        check(f"the loop never calls {banned.strip('(.')}",
-              banned in body, False)
-
-
-def test_the_lifecycle_writes_no_code_installs_nothing_and_alters_no_schema():
-    """§27, §28, §31-§34. The system may learn weights. Nothing else.
-
-    A learning layer that can write and run code is not a learning layer,
-    it is a deployment pipeline with a model attached. Every one of these
-    is a substring scan because that is the only check that stays true when
-    somebody adds a file.
-    """
-    import io as _io
-
-    _lab_store("p7_nocode")
-    files = ("learning/datasets.py", "learning/candidates.py",
-             "learning/promotion.py", "learning/replay.py",
-             "learning/drift.py", "learning/lifecycle.py",
-             "learning/models.py", "learning/training.py")
-    banned = ("subprocess", "os.system", "eval(", "exec(", "compile(",
-              "pip install", "importlib", "__import__", "shutil",
-              "CREATE TABLE", "ALTER TABLE", "DROP TABLE", "git ",
-              "open(__file__", "write_text")
-    for path in files:
-        body = _io.open(path, encoding="utf-8").read()
-        for word in banned:
-            check(f"{path} has no {word.strip()}", word in body, False)
-
-    # And a feature is a name in a list a person edits, not a thing the
-    # layer can add to itself.
-    from learning import models as M
-    body = _io.open("learning/models.py", encoding="utf-8").read()
-    check("the feature list is explicit rather than a wildcard",
-          "wildcard" in body and "named one by one" in body, True)
-    check("and every feature a model may read is a name somebody wrote",
-          all(isinstance(n, str) for fam in M.FEATURE_SPEC.values()
-              for n in fam), True)
-    check("with a fixed width the layer cannot grow by itself",
-          len(M.feature_names()) % 2, 0)
-
-
-def test_nansen_availability_is_recorded_and_two_datasets_are_not_pooled():
-    """§25. Current-only evidence cannot enter an example about March.
-
-    Three states, and the third is the trap: facts that EXIST and were
-    refused by the point-in-time rules are not "nothing there". A dataset
-    records which of the three it was built under so two built differently
-    are not compared as though they were the same experiment.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, datasets as D
-
-    now = _lab_store("p7_nansen")
-    _lab_seed(now, n=40)
-    ds = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
-    check("with no Nansen family the state is an absence",
-          ds["nansen_state"], lc.NANSEN_NOT_AVAILABLE)
-    check("and the three states are spelled out",
-          sorted(lc.NANSEN_STATES), sorted(
-              [lc.NANSEN_CURRENT_ONLY, lc.NANSEN_NOT_AVAILABLE,
-               lc.NANSEN_USED]))
-    check("current-only is described as an exclusion that is counted",
-          "cannot enter an example about an earlier moment"
-          in lc.NANSEN_STATE_MEANING[lc.NANSEN_CURRENT_ONLY], True)
-
-    # A family whose every fact was REFUSED by the point-in-time rules is
-    # CURRENT_ONLY, not absent -- `dropped` is what tells them apart.
-    ids = [r["example_id"] for r in D.members(ds["id"], limit=10)]
-    for eid in ids:
-        dbe.execute(
-            "INSERT INTO learning_features(example_id,family,feature_version,"
-            "as_of,as_of_world,data_state,dropped,payload,computed_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
-            (eid, lc.F_NANSEN, lc.FEATURE_SCHEMA_VERSION, now,
-             lc.AS_OF_KNOWLEDGE, lc.UNKNOWN, 3, "{}", now), write=True)
-    coverage, state = D._coverage(ds["id"])
-    check("refused outside evidence reads as CURRENT_ONLY", state,
-          lc.NANSEN_CURRENT_ONLY)
-    check("and its family is in the coverage block",
-          lc.F_NANSEN in coverage, True)
-
-
-def test_the_lifecycle_opens_no_socket_and_needs_no_provider():
-    """§36, §44, §45. Training uses stored data. Replay uses stored data.
-
-    Nansen is not called because a model is training, and a provider being
-    unavailable changes nothing here -- which is checked by removing the
-    socket constructor and running the whole loop.
-    """
-    import os as _os
-    import socket as _socket
-
-    from learning import contract as lc, datasets as D, drift as DR
-    from learning import candidates as CA, lifecycle as L, replay as RP
-
-    now = _lab_store("p7_nosocket")
-    _lab_seed(now, n=1400, start_days=700)
-    from learning import dataset as LD, training as TR
-    LD.split_pass()
-
-    real = _socket.socket
-    was_n = _os.environ.get("NANSEN_ENABLED")
-
-    class _Refused(Exception):
-        pass
-
-    def _no(*a, **k):
-        raise _Refused("the lifecycle opened a socket")
-
-    try:
-        _os.environ.pop("NANSEN_ENABLED", None)
-        _socket.socket = _no
-        ds = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
-        got = CA.train_candidate(ds["id"], now=now)
-        CA.validate(got["model_key"], now=now)
-        TR.shadow_predict(got["model_key"], limit=200, now=now)
-        RP.replay(got["model_key"], now=now)
-        DR.observe(got["model_key"], now=now)
-        L.advance(now=now, force=True)
-        check("the whole loop ran with no network at all",
-              got["state"], lc.AVAILABLE)
-    except _Refused as e:                                    # noqa: BLE001
-        check("the lifecycle opened a socket", str(e), "")
-    finally:
-        _socket.socket = real
-        if was_n is None:
-            _os.environ.pop("NANSEN_ENABLED", None)
-        else:
-            _os.environ["NANSEN_ENABLED"] = was_n
-
-
-def test_identity_holds_for_mixed_case_evm_solana_and_a_missing_entity():
-    """§41, §42, §43. The entity is half of the holdout wall.
-
-    `splits.entity_bucket` hashes "chain:entity_id", so one address spelled
-    two ways is two entities and the wall it was supposed to be behind has
-    a hole in it. EVM addresses are lower-cased; Solana's are never, because
-    case is part of a base58 address.
-    """
-    from data import models as dm
-    from learning import splits
-
-    _lab_store("p7_identity")
-    mixed = "0x" + "AbCdEf01" * 5
-    check("an EVM address is lower-cased",
-          dm.norm_address("base", mixed), mixed.lower())
-    check("so both spellings land in one bucket",
-          splits.entity_bucket("base", dm.norm_address("base", mixed))
-          == splits.entity_bucket("base", dm.norm_address("base",
-                                                          mixed.lower())),
-          True)
-
-    sol = "So" + "aBcDeF" * 5
-    check("a Solana address is never case-folded",
-          dm.norm_address("solana", sol), sol)
-    check("and its lower-cased twin is a DIFFERENT entity, correctly",
-          splits.entity_bucket("solana", sol)
-          == splits.entity_bucket("solana", sol.lower()), False)
-
-    check("a missing entity does not raise",
-          isinstance(splits.entity_bucket("solana", None), int), True)
-    check("nor a missing chain",
-          isinstance(splits.entity_bucket(None, None), int), True)
-    check("and it is a bucket, not a crash",
-          0 <= splits.entity_bucket(None, None) < 100, True)
-
-
-def test_the_model_lab_health_block_is_cheap_and_names_the_state():
-    """§29. Every figure a count over an indexed column.
-
-    `/health` is polled, and a block that walked a table would turn the one
-    window into the bot into the reason it is slow.
-    """
-    from learning import worker as W
-
-    _lab_store("p7_health")
-    got = W.health()
-    block = got.get("lifecycle") or {}
-    for key in ("dataset_versions", "candidate_models", "shadow_models",
-                "promotion_pending", "active_shadow", "active_production",
-                "retrain_candidate", "drift", "autotrain",
-                "promotion_enabled", "no_alert_path"):
-        check(f"health reports {key}", key in block, True)
-    check("autotrain is off", block["autotrain"], False)
-    check("promotion is off", block["promotion_enabled"], False)
-    check("nothing is active in production", block["active_production"], 0)
-    check("and the block says why that cannot change",
-          block["no_alert_path"]["active_production_reachable"], False)
-    check("the lifecycle job has a cadence",
-          "lifecycle" in W.CADENCE, True)
-    check("and a next_due figure, which needs the cadence to exist",
-          "lifecycle" in got["next_due"], True)
-
-
-def test_every_model_lab_route_answers_with_an_empty_store():
-    """§50. A 500 that neither the typecheck nor the build could see.
-
-    `_doc(note, **fields)` collides during ARGUMENT BINDING when a splatted
-    dict carries its own `note` key -- which `worker.health()` and every
-    lifecycle step do. The Nansen router paid for this;
-    this one is marked positional-only before the first splat.
-    """
-    import io as _io
-    import os
-
-    from fastapi.testclient import TestClient
-
-    _lab_store("p7_routes")
-    body = _io.open("dashboard/learning_api.py", encoding="utf-8").read()
-    check("_doc is positional-only", "def _doc(note: str, /, **fields)"
-          in body, True)
-
-    was = os.environ.get("ADMIN_API_TOKEN")
-    os.environ["ADMIN_API_TOKEN"] = "p7-test-token"
-    try:
-        from fastapi import FastAPI
-        from dashboard.learning_api import router
-
-        app = FastAPI()
-        app.include_router(router)
-        cl = TestClient(app)
-        head = {"Authorization": "Bearer p7-test-token"}
-        for path in ("/admin/api/learning/lab",
-                     "/admin/api/learning/datasets",
-                     "/admin/api/learning/lab/promotions",
-                     "/admin/api/learning/lab/drift",
-                     "/admin/api/learning/lab/replays"):
-            got = cl.get(path, headers=head)
-            check(f"GET {path} answers", got.status_code, 200)
-            check(f"{path} carries the no-alert statement",
-                  "no_alert_path" in got.json(), True)
-        got = cl.get("/admin/api/learning/lab/readiness",
-                     params={"target": "token_up_24h"}, headers=head)
-        check("readiness answers on an empty store", got.status_code, 200)
-        check("and says NOT_READY rather than nothing",
-              got.json()["state"], "NOT_READY")
-        check("an unauthorised call is refused",
-              cl.get("/admin/api/learning/lab").status_code, 401)
-        check("a promotion without an operator is refused",
-              cl.post("/admin/api/learning/lab/approve",
-                      params={"model_key": "x", "operator": " "},
-                      headers=head).status_code, 400)
-        check("and with the flag off, so is one with a name",
-              cl.post("/admin/api/learning/lab/approve",
-                      params={"model_key": "x", "operator": "aditya"},
-                      headers=head).status_code, 400)
-    finally:
-        if was is None:
-            os.environ.pop("ADMIN_API_TOKEN", None)
-        else:
-            os.environ["ADMIN_API_TOKEN"] = was
-
-
-def test_the_dataset_build_and_the_replay_are_both_bounded():
-    """§26, §27. A silent cap reads as full coverage.
-
-    Both have a ceiling and both report it, so "we replayed the window" and
-    "we replayed five thousand rows of the window" are different sentences
-    on the page rather than the same one.
-    """
-    from learning import contract as lc, datasets as D, replay as R
-
-    now, ds, key = _lab_trained("p7_bounded")
-    check("the dataset build has a ceiling", D.MAX_MEMBERS > 0, True)
-    check("and the replay has one", R.MAX_REPLAY > 0, True)
-
-    small = R.replay(key, limit=10, now=now)
-    check("a capped replay says how many it dropped",
-          small["truncated"] > 0, True)
-    check("and reports the cap on the row", small["max_rows"], R.MAX_REPLAY)
-    check("the sample is the cap, not the window",
-          small["sample"] <= 10, True)
-
-    # The dataset row itself never hides what it left out.
-    check("a dataset reports what it looked at",
-          ds["candidate_n"] >= ds["member_n"], True)
-    check("and what it excluded", ds["excluded_n"],
-          ds["candidate_n"] - ds["member_n"])
-
-
 # --------------------------------------------------------------------------
 # Phase 7.1 -- the shadow gate now means what it says.
 #
@@ -35022,549 +29415,6 @@ def test_the_dataset_build_and_the_replay_are_both_bounded():
 # --------------------------------------------------------------------------
 
 _OOS_DAY = 86400
-
-
-def _oos_seed(jan1, lo_day, hi_day, n, tag):
-    """Examples whose T0 falls inside [jan1 + lo_day, jan1 + hi_day) days.
-
-    Deterministic: the same call always produces the same timestamps, the
-    same tokens and the same labels, because a fixture whose split moves
-    between two runs cannot prove anything about a split.
-    """
-    from learning import contract as lc, dataset as LD
-
-    made, span = [], max(1, hi_day - lo_day)
-    for i in range(n):
-        t0 = jan1 + (lo_day + (i % span)) * _OOS_DAY + (i // span) * 900
-        token = "So" + f"{tag}{i}".rjust(30, "t")
-        strong = (i % 2 == 0)
-        got = LD.store({
-            "example_key": f"event:{tag}:{i}:KNOWLEDGE:v1",
-            "dataset_version": lc.DATASET_VERSION, "chain": "solana",
-            "origin": "event", "origin_id": i, "entity_type": lc.E_TOKEN,
-            "entity_id": token, "wallet": "So" + f"{tag}{i}".rjust(30, "w"),
-            "token": token, "as_of_world": lc.AS_OF_KNOWLEDGE,
-            "reference_ts": t0, "observed_ts": t0,
-            "eligibility": lc.ELIGIBLE, "data_state": lc.AVAILABLE,
-            "feature_version": lc.FEATURE_SCHEMA_VERSION,
-            "families": {
-                lc.F_WALLET: {"data_state": lc.AVAILABLE, "sample": 9,
-                              "payload": {"trade_count": 40 if strong else 4,
-                                          "win_rate": 0.7 if strong
-                                          else 0.1}},
-                lc.F_TOKEN: {"data_state": lc.AVAILABLE, "sample": 3,
-                             "payload": {"liquidity_usd": 60000.0 if strong
-                                         else 5000.0}},
-                lc.F_SIGNAL: {"data_state": lc.AVAILABLE, "sample": 1,
-                              "payload": {"priority": 3 if strong else 1}},
-                lc.F_FUNDING: {"data_state": lc.UNKNOWN, "payload": {}},
-                lc.F_CLUSTER: {"data_state": lc.UNKNOWN, "payload": {}},
-            },
-        })
-        eid = got.get("id")
-        if not eid:
-            continue
-        LD._write_outcomes(eid, [{
-            "family": lc.O_PRICE, "metric": "forward_return_pct",
-            "horizon": "24h", "value": 12.0 if strong else -9.0,
-            "reference": 0.05, "observed": 0.056, "samples": 2,
-            "maturity": lc.MATURE, "data_state": lc.AVAILABLE,
-            "source": "prices", "reading_ts": t0 + _OOS_DAY,
-            "due_ts": t0 + _OOS_DAY, "measured_at": t0 + _OOS_DAY + 100,
-            "why": None}])
-        made.append(eid)
-    return made
-
-
-def _oos_store(name, *, early=900, late=900):
-    """The mandatory §11 fixture: TRAIN in the first ten days, OOS after.
-
-    Returns (now, jan1, dataset, model_key) with the model FITTED and
-    MEASURED but with no predictions written -- each test writes the ones
-    it needs, because which writer produced a row is the whole subject.
-    """
-    from learning import candidates as CA, dataset as LD
-    from learning import contract as lc, datasets as D
-
-    now = _lab_store(name)
-    jan1 = now - 300 * _OOS_DAY
-    _oos_seed(jan1, 0, 10, early, "E")
-    _oos_seed(jan1, 10, 20, late, "L")
-    LD.split_pass()
-    ds = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
-    got = CA.train_candidate(ds["id"], now=now)
-    CA.validate(got["model_key"], now=now)
-    base = got.get("baseline_key")
-    if base:
-        CA.validate(base, now=now)
-    return now, jan1, ds, got["model_key"]
-
-
-def test_a_model_scored_on_its_own_training_set_is_not_shadow_evaluated():
-    """§11, and it is the whole phase. THE mandatory fixture.
-
-    TRAIN sits in the first ten days, everything after the model's cutoff is
-    out of sample. Writing nine hundred predictions through the phase 4
-    path leaves the gate FAILING, because every one of them is on a row the
-    model was fitted on or had already seen. Only the out-of-sample pass
-    moves it.
-    """
-    from learning import candidates as CA, contract as lc
-    from learning import promotion as P, replay as R, training as TR
-
-    now, jan1, ds, key = _oos_store("p71_gate")
-
-    # 1. The phase 4 writer, on its own. Predictions exist and mature.
-    wrote = TR.shadow_predict(key, limit=900, now=now)
-    TR.settle(limit=4000, now=now + 400_000)
-    check("the phase 4 path wrote predictions", wrote["written"] > 0, True)
-
-    summary = CA.oos_summary(key)
-    check("and every one of them is in sample", summary["oos"], 0)
-    check("they are NAMED rather than dropped",
-          sorted(summary["by_state"]),
-          [lc.IN_SAMPLE, lc.TRAINING, lc.OOS_VALIDATION])
-    check("nothing qualifies", summary["mature_oos"], 0)
-
-    got = _gate_of(P.gate(key), "shadow_evaluated")
-    check("so the gate FAILS", got["verdict"], lc.GATE_FAIL)
-    check("and says exactly that", got["measured"]["why"], lc.NO_OOS)
-    check("the model is not eligible for review",
-          P.gate(key)["ready_for_review"], False)
-
-    # 2. The out-of-sample pass. The same model, evidence it did not fit.
-    oos = R.shadow_pass(key, limit=900, now=now)
-    TR.settle(limit=4000, now=now + 400_000)
-    check("it wrote something", oos["written"] > 0, True)
-    check("and skipped the rows the model was fitted on",
-          oos["skipped_trained"] > 0, True)
-
-    summary = CA.oos_summary(key)
-    check("now there is out-of-sample evidence", summary["oos"] > 0, True)
-    check("and it matured", summary["mature_oos"] > 0, True)
-    check("the in-sample rows are still there, still named",
-          summary["by_state"][lc.TRAINING] > 0, True)
-
-    got = _gate_of(P.gate(key), "shadow_evaluated")
-    check("the gate PASSES", got["verdict"], lc.GATE_PASS)
-    check("on the out-of-sample count, not the total",
-          got["measured"]["mature_oos"], summary["mature_oos"])
-    check("and the model is eligible for review",
-          P.gate(key)["ready_for_review"], True)
-
-
-def _gate_of(report, name):
-    return [g for g in report["gates"] if g["gate"] == name][0]
-
-
-def test_no_out_of_sample_row_is_at_or_before_the_cutoff_or_a_train_row():
-    """§14. The invariant, asserted against the table rather than the code.
-
-    A rule enforced only by the function that writes the rows is a rule that
-    the next writer does not have. This asks the stored rows directly.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, replay as R, training as TR
-
-    now, jan1, ds, key = _oos_store("p71_invariant")
-    TR.shadow_predict(key, limit=900, now=now)
-    R.shadow_pass(key, limit=900, now=now)
-
-    check("no OOS row is at or before the cutoff", dbe.scalar(
-        "SELECT COUNT(*) AS n FROM learning_predictions WHERE oos_state=? "
-        "AND reference_ts <= training_cutoff", (lc.OOS,), default=-1), 0)
-    check("no OOS row has a TRAIN or VALIDATION frozen split", dbe.scalar(
-        "SELECT COUNT(*) AS n FROM learning_predictions p "
-        "JOIN learning_dataset_members m ON m.example_id = p.example_id "
-        "AND m.dataset_id = p.dataset_id "
-        "WHERE p.oos_state = ? AND m.split_combined IN (?,?)",
-        (lc.OOS, lc.TRAIN, lc.VALIDATION), default=-1), 0)
-    check("every OOS row names the dataset it belongs to", dbe.scalar(
-        "SELECT COUNT(*) AS n FROM learning_predictions WHERE oos_state=? "
-        "AND (dataset_id IS NULL OR training_cutoff IS NULL)",
-        (lc.OOS,), default=-1), 0)
-    check("and the entity is still attributable", dbe.scalar(
-        "SELECT COUNT(*) AS n FROM learning_predictions p "
-        "JOIN learning_dataset_members m ON m.example_id = p.example_id "
-        "WHERE p.oos_state=? AND (m.entity_id IS NULL OR m.chain IS NULL)",
-        (lc.OOS,), default=-1), 0)
-
-    # The classifier itself, on the four inputs that decide it.
-    from learning import candidates as CA
-    member = {"split_combined": lc.HOLDOUT}
-    check("a holdout row after the cutoff is OOS",
-          CA.classify_one(member, 200, 100, lc.SPLIT_COMBINED), lc.OOS)
-    check("the same row at the cutoff is in sample",
-          CA.classify_one(member, 100, 100, lc.SPLIT_COMBINED), lc.IN_SAMPLE)
-    check("a TRAIN row is never OOS, whatever its date",
-          CA.classify_one({"split_combined": lc.TRAIN}, 9999, 100,
-                          lc.SPLIT_COMBINED), lc.TRAINING)
-    check("nor is a VALIDATION row",
-          CA.classify_one({"split_combined": lc.VALIDATION}, 9999, 100,
-                          lc.SPLIT_COMBINED), lc.OOS_VALIDATION)
-    check("a row that is not a member is NOT_ELIGIBLE",
-          CA.classify_one(None, 9999, 100, lc.SPLIT_COMBINED),
-          lc.NOT_ELIGIBLE)
-
-
-def test_an_out_of_sample_prediction_uses_the_features_frozen_at_its_own_t0():
-    """§4. The model receives the snapshot, never the current state.
-
-    Changing the stored feature payload for a FUTURE example cannot change
-    what the model said about an earlier one -- and changing the payload of
-    the row itself changes the prediction, which is what proves the vector
-    is being read from the table rather than invented.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, replay as R
-
-    now, jan1, ds, key = _oos_store("p71_frozen")
-    R.shadow_pass(key, limit=900, now=now)
-    rows = dbe.query(
-        "SELECT example_id, prediction, reference_ts FROM "
-        "learning_predictions WHERE oos_state=? ORDER BY reference_ts ASC "
-        "LIMIT 2", (lc.OOS,)) or []
-    check("there are out-of-sample rows to check", len(rows), 2)
-    first, second = rows[0], rows[1]
-
-    # Rewrite the LATER example's features. The earlier prediction is a
-    # record of what was said and must not move.
-    dbe.execute(
-        "UPDATE learning_features SET payload=? WHERE example_id=? "
-        "AND family=?",
-        ('{"trade_count": 9999, "win_rate": 0.99}', second["example_id"],
-         lc.F_WALLET), write=True)
-    R.shadow_pass(key, limit=900, now=now)
-    after = dbe.one("SELECT prediction FROM learning_predictions WHERE "
-                    "example_id=?", (first["example_id"],)) or {}
-    check("the earlier prediction is unchanged",
-          after.get("prediction"), first["prediction"])
-
-    # And the vector really is read from the frozen row: a model asked
-    # again about an example whose payload moved gives a different answer.
-    from learning import candidates as CA
-    fresh = CA.rows_of(ds["id"])["rows"]
-    changed = [r for r in fresh if r["id"] == second["example_id"]]
-    check("the rebuilt vector reflects the STORED payload",
-          bool(changed) and 9999.0 in changed[0]["vec"][0], True)
-
-
-def test_an_immature_or_unmeasurable_outcome_cannot_satisfy_the_gate():
-    """§11.8, §11.9. NOT_MATURE is a wait and UNAVAILABLE is a coverage fact.
-
-    Neither is a result, and a gate that counted either would be counting
-    the absence of an answer as an answer.
-    """
-    from data import engine as dbe
-    from learning import candidates as CA, contract as lc
-    from learning import promotion as P, replay as R, training as TR
-
-    now, jan1, ds, key = _oos_store("p71_maturity")
-    R.shadow_pass(key, limit=900, now=now)
-    check("nothing has settled yet", CA.oos_summary(key)["mature_oos"], 0)
-    check("so the gate fails",
-          _gate_of(P.gate(key), "shadow_evaluated")["verdict"], lc.GATE_FAIL)
-
-    # Every outcome goes immature. Settling can then measure nothing.
-    dbe.execute("UPDATE learning_outcomes SET maturity=?",
-                (lc.M_NOT_MATURE,), write=True)
-    TR.settle(limit=4000, now=now + 400_000)
-    check("an immature outcome settles nothing",
-          CA.oos_summary(key)["mature_oos"], 0)
-    check("the gate still fails",
-          _gate_of(P.gate(key), "shadow_evaluated")["verdict"], lc.GATE_FAIL)
-
-    # Mature, and with nothing measurable. Still not evidence.
-    dbe.execute("UPDATE learning_outcomes SET maturity=?, value=NULL",
-                (lc.M_UNAVAILABLE,), write=True)
-    TR.settle(limit=4000, now=now + 400_000)
-    check("an unavailable outcome is not a result either",
-          CA.oos_summary(key)["mature_oos"], 0)
-    check("and the gate still fails",
-          _gate_of(P.gate(key), "shadow_evaluated")["verdict"], lc.GATE_FAIL)
-
-    dbe.execute("UPDATE learning_outcomes SET maturity=?, value=5.0",
-                (lc.MATURE,), write=True)
-    dbe.execute("UPDATE learning_predictions SET evaluation='PENDING', "
-                "outcome_maturity=NULL, outcome_value=NULL", write=True)
-    TR.settle(limit=4000, now=now + 400_000)
-    check("a matured outcome with a value finally is",
-          CA.oos_summary(key)["mature_oos"] > 0, True)
-
-
-def test_a_prediction_from_another_model_or_dataset_cannot_satisfy_the_gate():
-    """§11.12, §11.13, §11.14. Every clause is re-derived, not trusted.
-
-    The stored label could have been written by an older rule, so the gate
-    checks model, dataset, target, horizon and cutoff itself -- a gate that
-    reads a stored verdict cannot fail when the verdict is wrong.
-    """
-    from data import engine as dbe
-    from learning import candidates as CA, contract as lc
-    from learning import models as M, promotion as P
-    from learning import replay as R, training as TR
-
-    now, jan1, ds, key = _oos_store("p71_lineage")
-    R.shadow_pass(key, limit=900, now=now)
-    TR.settle(limit=4000, now=now + 400_000)
-    check("it qualifies to begin with",
-          _gate_of(P.gate(key), "shadow_evaluated")["verdict"], lc.GATE_PASS)
-    mid = int(M.load(key)["id"])
-
-    # A dataset that is not this model's.
-    dbe.execute("UPDATE learning_predictions SET dataset_id=? WHERE "
-                "model_id=?", (9999, mid), write=True)
-    check("a prediction against another dataset does not count",
-          CA.oos_summary(key)["mature_oos"], 0)
-    dbe.execute("UPDATE learning_predictions SET dataset_id=? WHERE "
-                "model_id=?", (int(ds["id"]), mid), write=True)
-
-    # A target that is not this model's.
-    dbe.execute("UPDATE learning_predictions SET target=? WHERE model_id=?",
-                ("wallet_holds_24h", mid), write=True)
-    check("nor one about another target",
-          CA.oos_summary(key)["mature_oos"], 0)
-    dbe.execute("UPDATE learning_predictions SET target=? WHERE model_id=?",
-                ("token_up_24h", mid), write=True)
-
-    # A horizon that is not this model's.
-    dbe.execute("UPDATE learning_predictions SET horizon=? WHERE model_id=?",
-                ("6h", mid), write=True)
-    check("nor one at another horizon",
-          CA.oos_summary(key)["mature_oos"], 0)
-    dbe.execute("UPDATE learning_predictions SET horizon=? WHERE model_id=?",
-                ("24h", mid), write=True)
-
-    # A row LABELLED OOS whose reference time is before the cutoff. The
-    # label lies; the gate re-derives and refuses it.
-    dbe.execute("UPDATE learning_predictions SET reference_ts=? WHERE "
-                "model_id=?", (jan1, mid), write=True)
-    check("a mislabelled row is caught by the re-derivation",
-          CA.oos_summary(key)["mature_oos"], 0)
-
-
-def test_old_in_sample_predictions_are_kept_named_and_never_counted():
-    """§9. Nothing is deleted and nothing is rewritten into evidence.
-
-    A prediction written before Phase 7.1 has NULL, and NULL is not OOS --
-    so correctness never depended on the labeller having run. What the
-    labeller buys is that the row says IN_SAMPLE on the page rather than
-    nothing.
-    """
-    from data import engine as dbe
-    from learning import candidates as CA, contract as lc
-    from learning import promotion as P, replay as R, training as TR
-
-    now, jan1, ds, key = _oos_store("p71_legacy")
-    R.shadow_pass(key, limit=900, now=now)
-    TR.settle(limit=4000, now=now + 400_000)
-    total = dbe.scalar("SELECT COUNT(*) AS n FROM learning_predictions",
-                       default=0)
-
-    # Wind every row back to the state the previous release left them in.
-    dbe.execute("UPDATE learning_predictions SET oos_state=NULL, "
-                "dataset_id=NULL, training_cutoff=NULL", write=True)
-    check("nothing was lost", dbe.scalar(
-        "SELECT COUNT(*) AS n FROM learning_predictions", default=0), total)
-    check("an unlabelled row is not evidence",
-          CA.oos_summary(key)["mature_oos"], 0)
-    check("so the gate fails on a store full of them",
-          _gate_of(P.gate(key), "shadow_evaluated")["verdict"], lc.GATE_FAIL)
-    check("and health counts them apart",
-          P.shadow_health()["by_state"].get("UNLABELLED"), total)
-
-    got = CA.label_predictions(limit=5000)
-    check("the labeller names them", got["labelled"], total)
-    check("and it is bounded", CA.label_predictions(limit=5000)["labelled"],
-          0)
-    after = CA.oos_summary(key)
-    check("the out-of-sample ones come back as evidence",
-          after["mature_oos"] > 0, True)
-    check("and every row still exists", sum(after["by_state"].values()),
-          total)
-
-
-def test_writing_out_of_sample_predictions_twice_writes_them_once():
-    """§11.11. Idempotent, and counted by reading rather than by statements.
-
-    `ON CONFLICT DO NOTHING` runs perfectly while writing nothing, and a
-    pass that counted successful statements reported five hundred rows it
-    had never inserted -- in this exact table, in phase 4.
-    """
-    from data import engine as dbe
-    from learning import contract as lc, replay as R
-
-    now, jan1, ds, key = _oos_store("p71_idempotent")
-    first = R.shadow_pass(key, limit=900, now=now)
-    total = dbe.scalar("SELECT COUNT(*) AS n FROM learning_predictions "
-                       "WHERE oos_state=?", (lc.OOS,), default=0)
-    check("the first pass wrote rows", first["written"] > 0, True)
-    check("and reported what it actually wrote", first["written"], total)
-
-    second = R.shadow_pass(key, limit=900, now=now)
-    check("the second writes nothing", second["written"], 0)
-    check("and the table has not grown", dbe.scalar(
-        "SELECT COUNT(*) AS n FROM learning_predictions WHERE oos_state=?",
-        (lc.OOS,), default=0), total)
-    check("nor has the total", dbe.scalar(
-        "SELECT COUNT(*) AS n FROM learning_predictions", default=0), total)
-
-
-def test_the_out_of_sample_pass_reuses_replay_and_stays_post_cutoff():
-    """§8. One definition of "rows this model was not fitted on".
-
-    Two would drift into disagreeing about what a shadow figure means, so
-    `replay.replay` and `replay.shadow_pass` both select through
-    `post_cutoff_rows` -- and that helper reads `learning_dataset_members`
-    joined to features stamped at each example's own T0, so nothing in
-    either path re-derives a feature from today's store.
-    """
-    import io as _io
-
-    from learning import contract as lc, models as M, replay as R
-
-    now, jan1, ds, key = _oos_store("p71_reuse")
-    cutoff = int(M.load(key)["training_cutoff"])
-
-    body = _io.open("learning/replay.py", encoding="utf-8").read()
-    check("there is one selection helper",
-          body.count("def post_cutoff_rows("), 1)
-    seg = body.split("def replay(", 1)[1].split("def post_cutoff_rows", 1)[0]
-    check("replay selects through it", "post_cutoff_rows(" in seg, True)
-    seg = body.split("def shadow_pass(", 1)[1]
-    check("and so does the out-of-sample pass",
-          "post_cutoff_rows(" in seg, True)
-    # NOT a substring scan for "market": the module's own docstring says it
-    # does not read one, which fails a scan for the word and makes the
-    # check impossible to satisfy honestly. What matters is what it
-    # IMPORTS -- the same shape as the RETRAIN_NOW check in `drift.py`.
-    for banned in ("from audit", "import audit", "from providers",
-                   "import providers", "from services", "market_for("):
-        check(f"replay.py does not reach {banned}", banned in body, False)
-
-    picked = R.post_cutoff_rows(ds["id"], cutoff, cutoff + 1, now)
-    check("every selected row is after the cutoff",
-          all(r["reference_ts"] > cutoff for r in picked["rows"]), True)
-    check("and the ones before it are counted rather than dropped",
-          picked["skipped_trained"] > 0, True)
-    check("the replay itself is still post-cutoff",
-          R.replay(key, now=now)["skipped_trained"] > 0, True)
-
-
-def test_the_shadow_gate_still_needs_a_person_and_reaches_no_alert():
-    """§10, §11.17, §11.18. The phase changed one gate and nothing else.
-
-    A stricter gate that also removed the operator would be a worse system
-    with a better number, so this asserts the parts that must NOT have
-    moved.
-    """
-    import io as _io
-    import os as _os
-
-    from learning import contract as lc, promotion as P
-    from learning import replay as R, training as TR
-
-    now, jan1, ds, key = _oos_store("p71_person")
-    R.shadow_pass(key, limit=900, now=now)
-    TR.settle(limit=4000, now=now + 400_000)
-    check("every automatic gate passes", P.gate(key)["ready_for_review"],
-          True)
-
-    was = _os.environ.get("MODEL_PROMOTION")
-    try:
-        _os.environ.pop("MODEL_PROMOTION", None)
-        check("it is still not promotable with the flag off",
-              P.approve(key, "aditya")["ok"], False)
-        _os.environ["MODEL_PROMOTION"] = "1"
-        check("nor without a person",
-              P.approve(key, "  ")["ok"], False)
-        check("nor without a review request",
-              P.approve(key, "aditya")["ok"], False)
-        check("nor at production stage",
-              P.approve(key, "aditya",
-                        stage=lc.ACTIVE_PRODUCTION)["ok"], False)
-        P.request_review(key, "aditya")
-        check("a person can still approve it",
-              P.approve(key, "aditya")["ok"], True)
-    finally:
-        if was is None:
-            _os.environ.pop("MODEL_PROMOTION", None)
-        else:
-            _os.environ["MODEL_PROMOTION"] = was
-
-    body = _io.open("learning/replay.py", encoding="utf-8").read()
-    for banned in ("send_message", "broadcast", "ALERT_SINK", "telegram",
-                   "requests.", "httpx", "urllib"):
-        check(f"the OOS writer does not reach {banned.strip('.')}",
-              banned in body, False)
-
-
-def test_the_out_of_sample_pass_opens_no_socket_and_is_bounded():
-    """§11.19, §11.22. Stored data only, and a ceiling that is reported."""
-    import socket as _socket
-
-    from learning import contract as lc, replay as R
-
-    now, jan1, ds, key = _oos_store("p71_nosocket")
-    real = _socket.socket
-
-    class _Refused(Exception):
-        pass
-
-    try:
-        _socket.socket = lambda *a, **k: (_ for _ in ()).throw(
-            _Refused("the OOS pass opened a socket"))
-        got = R.shadow_pass(key, limit=25, now=now)
-        check("it ran with no network at all", got["state"], lc.AVAILABLE)
-    finally:
-        _socket.socket = real
-    check("and it stopped at the limit it was given",
-          got["written"] <= 25, True)
-    check("the selection reports its own ceiling",
-          R.post_cutoff_rows(ds["id"], 0, 0, now + 10**9,
-                             limit=5)["truncated"] > 0, True)
-
-
-def test_health_and_the_lab_report_in_sample_apart_from_out_of_sample():
-    """§12, §13. Two numbers, because they were one and it misled.
-
-    With no qualifying evidence the page must say NO QUALIFYING
-    OUT-OF-SAMPLE SHADOW DATA rather than a count that reads as a result.
-    """
-    import io as _io
-
-    from learning import contract as lc, promotion as P
-    from learning import replay as R, training as TR, worker as W
-
-    now, jan1, ds, key = _oos_store("p71_health")
-    TR.shadow_predict(key, limit=400, now=now)
-    TR.settle(limit=4000, now=now + 400_000)
-
-    got = P.shadow_health()
-    for field in ("in_sample", "oos", "mature_oos",
-                  "promotion_eligible_oos"):
-        check(f"health reports {field}", field in got, True)
-    check("with only in-sample rows, nothing is eligible",
-          got["promotion_eligible_oos"], 0)
-    check("and the in-sample count is not zero", got["in_sample"] > 0, True)
-
-    block = (W.health() or {}).get("lifecycle") or {}
-    check("the lifecycle block carries it", "shadow" in block, True)
-    check("and it is the same numbers",
-          block["shadow"]["in_sample"], got["in_sample"])
-
-    R.shadow_pass(key, limit=400, now=now)
-    TR.settle(limit=4000, now=now + 400_000)
-    check("after the OOS pass a model becomes eligible",
-          P.shadow_health()["promotion_eligible_oos"], 1)
-
-    page = _io.open("dashboard/web/src/pages/ModelDetail.tsx",
-                    encoding="utf-8").read()
-    check("the page names the empty state rather than a count",
-          "NO QUALIFYING OUT-OF-SAMPLE SHADOW DATA" in page, True)
-    check("and shows the two apart",
-          "In sample" in page and "Out of sample" in page, True)
-    check("the vocabulary agrees with the page", lc.NO_OOS in page, True)
 
 
 # ---------------------------------------------------------------------------
@@ -35873,7 +29723,7 @@ def test_a_category_reaches_only_the_rooms_that_asked_for_it():
     check("the DM took nothing", where[dm], DEL.SUPPRESSED)
 
     # A category the family covers arrives; one it does not, does not.
-    got = asyncio.run(DEL.dispatch(c.LIQUIDITY_ANOMALY, chain="solana",
+    got = asyncio.run(DEL.dispatch(c.VOLUME_SURGE, chain="solana",
                                    subject="TOK1", event="e2", text="x"))
     check("a deployment does not ride the wallet rule", got["sent"], 0)
 
@@ -35977,7 +29827,7 @@ def test_three_buys_on_one_token_in_one_window_are_one_card():
     check("a different token is its own card", len(send.sent), 2)
     # And a different CATEGORY about the same token is too.
     R.set_route(group, c.CLUSTER, c.IMMEDIATE, "tester")
-    asyncio.run(DEL.dispatch(c.CLUSTER_FORMING, chain="solana",
+    asyncio.run(DEL.dispatch(c.BUNDLE_LIKE, chain="solana",
                              subject="TOK", event="sigY", text="cluster"))
     check("and so is a different kind of finding", len(send.sent), 3)
     check("the coalescing bucket is a floor, not a rolling window",
@@ -36466,12 +30316,12 @@ def test_running_and_enabled_are_two_columns_not_one():
     check("and not enabled", row["enabled"], False)
     check("so its state is OFF, not BLOCKED", row["state"], c.OFF)
 
-    REG.register("learning_worker", task=lambda: Alive(),
+    REG.register("wallet_alpha_worker", task=lambda: Alive(),
                  health=lambda: {"enabled": True})
     check("an enabled worker with no completed pass is UNKNOWN",
-          REG.observe("learning_worker")["state"], c.UNKNOWN)
+          REG.observe("wallet_alpha_worker")["state"], c.UNKNOWN)
     check("never HEALTHY by default",
-          REG.observe("learning_worker")["state"] == c.HEALTHY, False)
+          REG.observe("wallet_alpha_worker")["state"] == c.HEALTHY, False)
 
     import time
     REG.register("backfill_worker", task=lambda: Alive(),
@@ -36896,8 +30746,8 @@ def test_a_chat_id_from_a_request_can_never_become_a_destination():
 @_restores_ops_env
 @_restores_admin_env
 def test_every_operations_mutation_names_who_did_it_and_refuses_anonymity():
-    """The same rule `learning/promotion.py` has: an action nobody can be
-    named for is an action nobody can undo with confidence."""
+    """An action nobody can be named for is an action nobody can undo
+    with confidence."""
     from ops import contract as c, destinations as D, incidents as I
     from ops import routing as R
     ids = _ops_store("ops-operator.db")
@@ -36924,31 +30774,11 @@ def test_every_operations_mutation_names_who_did_it_and_refuses_anonymity():
     check("every category belongs to exactly one family",
           sorted(k["key"] for f in v["families"] for k in f["categories"]),
           sorted(c.CATEGORIES))
-    check("learning is marked as off unless asked",
-          [f["default_off"] for f in v["families"]
-           if f["key"] == c.LEARNING], [True])
-
-
-@_restores_ops_env
-@_restores_admin_env
-def test_a_preset_never_switches_learning_notifications_on():
-    """§9's last line, enforced where the bulk write happens rather than
-    left to whoever writes the next preset."""
-    from ops import contract as c, routing as R
-    ids = _ops_store("ops-preset.db")
-    group = ids["TELEGRAM_GROUP:-100111"]
-
-    got = R.apply_preset(group, "ALL_HIGH_VALUE", "tester")
-    check("the widest preset applied", got["ok"], True)
-    check("and held learning back", c.LEARNING in got["held_off"], True)
-    fams = {r["family"] for r in R.routes_for(group)}
-    check("no learning rule was written", c.LEARNING in fams, False)
-    check("the sentence says a preset may never turn it on",
-          "may never turn on" in got["why"], True)
-
-    # It can still be enabled deliberately, one rule at a time.
-    check("but an operator may",
-          R.set_route(group, c.LEARNING, c.DIGEST, "tester"), True)
+    # LEARNING was the one default-off family and went with its layer;
+    # the screen must still mark exactly what the contract lists.
+    check("the default-off families are exactly the contract's",
+          [f["key"] for f in v["families"] if f["default_off"]],
+          list(c.DEFAULT_OFF_FAMILIES))
 
 
 @_restores_ops_env
@@ -36970,8 +30800,8 @@ def test_ten_events_at_once_become_a_small_number_of_messages():
     # two cluster findings about the first, and one market move.
     plan = ([(c.WHALE_BUY, "TOKA", f"a{i}") for i in range(4)]
             + [(c.WHALE_BUY, "TOKB", f"b{i}") for i in range(3)]
-            + [(c.CLUSTER_FORMING, "TOKA", f"c{i}") for i in range(2)]
-            + [(c.LIQUIDITY_ANOMALY, "TOKC", "d0")])
+            + [(c.BUNDLE_LIKE, "TOKA", f"c{i}") for i in range(2)]
+            + [(c.VOLUME_SURGE, "TOKC", "d0")])
     for cat, subj, ev in plan:
         asyncio.run(DEL.dispatch(cat, chain="solana", subject=subj,
                                  event=ev, text=f"{cat} {subj}"))
@@ -37529,125 +31359,46 @@ def test_the_wallet_producer_does_not_re_decide_what_an_alert_is():
 def test_a_cluster_signal_is_evidence_and_never_an_accusation():
     """§7. BUNDLE_LIKE is not VERIFIED_BUNDLE, coordination is not
     criminality, and shared infrastructure is not a wallet relationship.
-    The engine's own "not proof" sentence is carried, not dropped."""
-    from ops import contract as c, producers as P
+    A "not proof" sentence handed to a signal is carried, not dropped.
+
+    The autonomous engine's cluster producer (CLUSTER_FORMING and
+    STRONG_COORDINATION) was the first thing this pinned and went with the
+    engine; the card rules it pinned are what every cluster card still
+    renders through.
+    """
+    from ops import cards, contract as c, producers as P
     _ops_store("prod-cluster.db")
 
-    base = {"chain": "solana", "token": "CLU", "headline": {"symbol": "CLU"},
-            "reason": "CLUSTER_FORMATION", "why": "one funder, four minutes",
-            "investigation_id": 7, "investigation_key": "k7",
-            "not_proof": "shared infrastructure is not proof of coordination",
-            "missing": ["no trade history for two of them"],
-            "axes": {"funding": "shared funder"}, "data_state": "OBSERVED"}
-
-    weak = P.autonomous({**base, "evidence": {"event_type": "CLUSTER_ACTIVITY"}})
-    strong = P.autonomous({**base,
-                           "evidence": {"event_type": "COORDINATED_ACTIVITY"}})
-    check("ordinary cluster evidence is CLUSTER_FORMING",
-          weak["category"], c.CLUSTER_FORMING)
-    check("the engine's 'strong' level is STRONG_COORDINATION",
-          strong["category"], c.STRONG_COORDINATION)
-    check("and neither is ever a verified bundle",
-          {weak["category"], strong["category"]} & {c.VERIFIED_BUNDLE,
-                                                    c.BUNDLE_LIKE}, set())
-
+    sig = P.signal(c.BUNDLE_LIKE, subject="CLU", chain="solana",
+                   source="test", event="k7",
+                   why=["one funder, four minutes"],
+                   counter=["shared infrastructure is not proof of "
+                            "coordination"],
+                   unknown=["no trade history for two of them"])
+    check("a bundle-like group is never a verified bundle",
+          sig["category"] == c.VERIFIED_BUNDLE, False)
+    check("and VERIFIED_BUNDLE has no producer at all",
+          P.registry()[c.VERIFIED_BUNDLE]["state"], c.DECLARED)
     check("the not-proof sentence is carried as counter-evidence",
-          any("not proof" in x for x in strong["counter"]), True)
+          any("not proof" in x for x in sig["counter"]), True)
     check("and what could not be read stays UNKNOWN, not adverse",
-          strong["unknown"], ["no trade history for two of them"])
+          sig["unknown"], ["no trade history for two of them"])
     check("UNKNOWN never leaks into the counter list",
-          any("no trade history" in x for x in strong["counter"]), False)
+          any("no trade history" in x for x in sig["counter"]), False)
 
-    from ops import cards
-    text = cards.card(strong["category"], subject=strong["subject"],
-                      why=strong["why"], counter=strong["counter"],
-                      unknown=strong["unknown"])
+    text = cards.card(sig["category"], subject=sig["subject"],
+                      why=sig["why"], counter=sig["counter"],
+                      unknown=sig["unknown"])
     for word in ("criminal", "scam", "fraud", "rug", "guilty"):
         check(f"the card never says {word!r}", word in text.lower(), False)
 
 
 @_restores_ops_env
 @_restores_admin_env
-def test_favorable_evidence_uses_the_existing_gate_and_never_says_safe():
-    """§4. The scan assessor already refuses to speak below its coverage
-    and wallet-count floors, and the word it uses is FAVORABLE_EVIDENCE.
-    Nothing here re-weighs an axis or invents a rule like 'MC rising'."""
-    import io as _io
-    from learning import scan as ls
-    from ops import cards, contract as c, producers as P
-    _ops_store("prod-alpha.db")
-
-    run = {"id": 9, "chain": "solana", "token": "T" + "f" * 40,
-           "symbol": "ALPH"}
-    got = {"assessment": ls.FAVOURABLE, "coverage": 0.71, "wallets": 14,
-           "reference_ts": 1, "why": "14 of 20 holders readable",
-           "axes": {"wallet": {"verdict": "several early buyers"}},
-           "adverse": ["one holder is a known service"],
-           "unknown": ["four holders have no history"]}
-    sig = P.assessment(run, got)
-    check("a favorable verdict routes", sig["category"], c.FAVORABLE_EVIDENCE)
-    check("carrying the sample", sig["sample"], 14)
-    check("the adverse evidence", sig["counter"],
-          ["one holder is a known service"])
-    check("and the unknowns", sig["unknown"], ["four holders have no history"])
-
-    # Every other verdict routes NOTHING. A room that asked about
-    # promising tokens did not ask about every scan that finished.
-    for verdict in (ls.CAUTION, ls.ADVERSE, ls.INSUFFICIENT, ls.BLOCKED,
-                    ls.UNAVAILABLE):
-        check(f"{verdict} routes nothing",
-              P.assessment(run, {**got, "assessment": verdict}), None)
-
-    # The gate is the assessor's, not a new one here.
-    # ASSIGNMENTS, not text. The module's docstring names
-    # `MIN_COVERAGE_FOR_A_VERDICT` in the sentence explaining that the
-    # ASSESSOR owns it -- stripping comments was not enough, because the
-    # explanation is in a docstring. What a threshold check actually
-    # means is "is a number defined here", and that is a parse.
-    import ast as _a
-    src = _io.open("ops/producers.py", encoding="utf-8").read()
-    numbers = []
-    for node in _a.walk(_a.parse(src)):
-        if isinstance(node, (_a.Assign, _a.AnnAssign)):
-            val = node.value
-            if isinstance(val, _a.Constant) and isinstance(
-                    val.value, (int, float)) and not isinstance(
-                        val.value, bool):
-                targets = ([node.target] if isinstance(node, _a.AnnAssign)
-                           else node.targets)
-                numbers += [t.id for t in targets if isinstance(t, _a.Name)]
-    check("the producer defines no numeric threshold of its own",
-          numbers, [])
-    # And it compares against nothing of its own either: the only
-    # verdict test is against the assessor's own constant.
-    comparisons = [n for n in _a.walk(_a.parse(src))
-                   if isinstance(n, _a.Compare)
-                   and any(isinstance(cmp_, _a.Constant)
-                           and isinstance(cmp_.value, (int, float))
-                           and not isinstance(cmp_.value, bool)
-                           for cmp_ in n.comparators)]
-    check("and weighs nothing against a number", comparisons, [])
-    check("it reads the assessor's verdict",
-          "ls.FAVOURABLE" in src, True)
-    check("and the assessor still has its floors",
-          (ls.MIN_COVERAGE_FOR_A_VERDICT, ls.MIN_WALLETS_FOR_A_VERDICT),
-          (0.55, 8))
-
-    text = cards.card(sig["category"], subject=sig["subject"],
-                      assessment=sig["assessment"], why=sig["why"],
-                      counter=sig["counter"], unknown=sig["unknown"])
-    for word in ("safe", "legit", "guaranteed", "buy now", "sure thing"):
-        check(f"the card never says {word!r}", word in text.lower(), False)
-    check("and it says what it IS", "evidence" in text.lower(), True)
-
-
-@_restores_ops_env
-@_restores_admin_env
 def test_nansen_being_off_creates_no_smart_money_signal():
-    """§9. A label is not a verdict. The event type is in the engine's
-    PROMOTES table and NO runner emits it, so there is no producer even
-    before the credit gate is considered -- and this layer will not
-    manufacture one to raise the LIVE count."""
+    """§9. A label is not a verdict. Nothing emits this category, so there
+    is no producer even before the credit gate is considered -- and this
+    layer will not manufacture one to raise the LIVE count."""
     import io as _io
     from ops import contract as c, producers as P
     _ops_store("prod-nansen.db")
@@ -37655,20 +31406,8 @@ def test_nansen_being_off_creates_no_smart_money_signal():
     reg = P.registry()
     check("SMART_MONEY_LIKE_ACTIVITY has no producer",
           reg[c.SMART_MONEY_LIKE]["state"], c.DECLARED)
-    check("and the reason says no runner emits it",
-          "no runner emits it" in reg[c.SMART_MONEY_LIKE]["why"], True)
-
-    runners = _io.open("autonomous/runners.py", encoding="utf-8").read()
-    check("which is still true of the runners",
-          "SMART_MONEY_LIKE_ACTIVITY" in runners, False)
-
-    # An engine payload claiming that reason falls back to the general
-    # high-interest signal rather than inventing a smart-money one.
-    got = P.autonomous({"chain": "solana", "token": "T",
-                        "reason": "SMART_MONEY_LIKE_ACTIVITY",
-                        "evidence": {}, "headline": {}})
-    check("a payload naming it does not create the category",
-          got["category"], c.HIGH_INTEREST_SIGNAL)
+    check("and the reason says nothing produces it",
+          "no producer at all" in reg[c.SMART_MONEY_LIKE]["why"], True)
 
     # Imports, not prose: the DECLARED reason for this category has to
     # name Nansen in order to explain itself.
@@ -37695,11 +31434,11 @@ def test_funding_keeps_its_semantics_and_lineage_stays_declared():
     _ops_store("prod-funding.db")
 
     reg = P.registry()
-    check("UNUSUAL_FUNDING has a producer",
-          reg[c.UNUSUAL_FUNDING]["state"], c.LIVE)
-    check("and it is the engine's funding runner",
-          "runners.funding" in reg[c.UNUSUAL_FUNDING]["why"], True)
-    check("FUNDING_LINEAGE does not", reg[c.FUNDING_LINEAGE]["state"],
+    # UNUSUAL_FUNDING was the autonomous engine's funding runner and went
+    # with it; a category nothing can emit is a checkbox that cannot fire.
+    check("UNUSUAL_FUNDING is no longer a category",
+          hasattr(c, "UNUSUAL_FUNDING"), False)
+    check("FUNDING_LINEAGE has no producer", reg[c.FUNDING_LINEAGE]["state"],
           c.DECLARED)
     check("because the module is a query layer",
           "query layer" in reg[c.FUNDING_LINEAGE]["why"], True)
@@ -37712,49 +31451,6 @@ def test_funding_keeps_its_semantics_and_lineage_stays_declared():
     src = _io.open("ops/producers.py", encoding="utf-8").read()
     check("the producer redefines neither", "fan_out" in src, False)
 
-    got = P.autonomous({"chain": "solana", "wallet": "W",
-                        "reason": "UNUSUAL_FUNDING",
-                        "evidence": {"event_type": "FUNDING", "ts": 1},
-                        "headline": {}, "missing": [], "axes": {}})
-    check("a funding finding routes as UNUSUAL_FUNDING",
-          got["category"], c.UNUSUAL_FUNDING)
-    check("about the wallet, not a service", got["wallet"], "W")
-
-
-@_restores_ops_env
-@_restores_admin_env
-def test_behaviour_change_carries_a_before_and_an_after():
-    """§5. The producer is the engine's behaviour runner, which compares a
-    trade with the wallet's OWN baseline and refuses below
-    MIN_HISTORY_SAMPLE -- not services/wallet_dna.py, which is an
-    on-demand dashboard read with no trigger."""
-    import io as _io
-    from ops import contract as c, producers as P
-    _ops_store("prod-behaviour.db")
-
-    reg = P.registry()
-    check("BEHAVIOUR_CHANGE has a producer",
-          reg[c.BEHAVIOUR_CHANGE]["state"], c.LIVE)
-    check("and it is the runner, not the dashboard read",
-          "runners.behaviour" in reg[c.BEHAVIOUR_CHANGE]["why"], True)
-
-    runners = _io.open("autonomous/runners.py", encoding="utf-8").read()
-    check("the runner refuses without a baseline",
-          "MIN_HISTORY_SAMPLE" in runners, True)
-    check("and says a thin sample is not a rate",
-          "not a rate" in runners, True)
-
-    got = P.autonomous({
-        "chain": "solana", "wallet": "W", "reason": "BEHAVIOR_CHANGE",
-        "why": "a buy 4.2x its own median",
-        "axes": {"baseline": "median buy $4,300", "current": "$18,400"},
-        "evidence": {"event_type": "BEHAVIOR_CHANGE", "ts": 1},
-        "headline": {}, "missing": [], "data_state": "OBSERVED"})
-    check("it routes as BEHAVIOUR_CHANGE", got["category"],
-          c.BEHAVIOUR_CHANGE)
-    joined = " ".join(got["why"])
-    check("with the prior state", "baseline" in joined, True)
-    check("and the new one", "current" in joined, True)
 
 
 @_restores_ops_env
@@ -37821,9 +31517,11 @@ def test_every_producer_is_wired_at_the_one_place_its_subsystem_records():
     from ops import producers as P
     _ops_store("prod-hooks.db")
 
+    # `learning/dataset.py :: ON_ASSESSED` was the second hook and went
+    # with the learning layer; the autonomous engine's alert sink went
+    # with the engine.
     hooks = {
         "data/record.py": "ON_ALERT",
-        "learning/dataset.py": "ON_ASSESSED",
     }
     for path, name in hooks.items():
         src = _io.open(path, encoding="utf-8").read()
@@ -37842,13 +31540,12 @@ def test_every_producer_is_wired_at_the_one_place_its_subsystem_records():
           "_install_producers" in app, True)
     for name in hooks.values():
         check(f"and wires {name}", f".{name} = " in app, True)
-    check("the autonomous sink routes too",
-          "_prod.on_autonomous" in app, True)
+    check("and the retired hooks are not wired",
+          ("ON_ASSESSED" in app, "on_autonomous" in app), (False, False))
     # Each in its own try: one deleted layer must cost the others nothing.
     block = app.split("def _install_producers", 1)[1].split("\nasync def", 1)[0]
     check("each is installed through the guard",
-          all(f'("{w}", _' in block for w in
-              ("wallet", "assessment")), True)
+          all(f'("{w}", _' in block for w in ("wallet",)), True)
     check("and the guard catches", "except Exception" in block, True)
 
     # The producer count the health block reports is the registry's.
@@ -37905,8 +31602,7 @@ def test_no_live_category_disappeared_and_the_screen_matches_the_backend():
         check(f"{cat} is still live", reg[cat]["state"], c.LIVE)
     # And the ones this pass wired.
     for cat in (c.WHALE_BUY, c.FRESHIE_BUY, c.DORMANT_REENTRY,
-                c.LARGE_SELL, c.CONVICTION, c.CLUSTER_FORMING,
-                c.STRONG_COORDINATION):
+                c.LARGE_SELL, c.CONVICTION, c.BUNDLE_LIKE):
         check(f"{cat} is live now", reg[cat]["state"], c.LIVE)
     # INVESTIGATION_RESULT and ALERT_CANDIDATE were in this list. The
     # investigation agent was the only thing that could emit either, and
@@ -37917,12 +31613,22 @@ def test_no_live_category_disappeared_and_the_screen_matches_the_backend():
     # Same rule, applied again in `.383`: the deployment and radar
     # categories left WITH their producers rather than staying routeable
     # and permanently silent.
+    # And again when the autonomous engine and the learning layer were
+    # retired: every category only they could emit left with them, and the
+    # AUTONOMOUS and LEARNING families with it.
     for gone in ("INVESTIGATION_RESULT", "ALERT_CANDIDATE",
                  "NEW_DEPLOYMENT", "HIGH_VALUE_DEPLOYER",
                  "DEPLOYER_REPETITION", "DEPLOYMENT_RISK",
-                 "RADAR_PROMOTION"):
+                 "RADAR_PROMOTION", "CLUSTER_FORMING", "STRONG_COORDINATION",
+                 "UNUSUAL_FUNDING", "LIQUIDITY_ANOMALY", "BEHAVIOUR_CHANGE",
+                 "HIGH_INTEREST_SIGNAL", "FAVORABLE_EVIDENCE",
+                 "OUTCOME_UPDATE", "MODEL_READY", "MODEL_SHADOW", "DRIFT",
+                 "DATASET_READY"):
         check(f"{gone} left with its producer", gone in c.CATEGORIES,
               False)
+    for fam in ("AUTONOMOUS", "LEARNING"):
+        check(f"the {fam} family left with its subsystem",
+              fam in c.FAMILIES, False)
 
     # The screen reads the same registry.
     vocab = R.vocabulary()
@@ -37954,14 +31660,14 @@ def test_a_live_read_never_asks_about_a_subject_it_does_not_have():
     could only ever 404, each was made on the operator's behalf, and none
     failed loudly enough for anybody to look. `ScanDetail.tsx` had the
     pattern right the whole time: `skip: !token`. (The third page has
-    since been deleted with the agent; the rule it paid for stays.)
+    since been deleted with the agent, and the learning scan page with
+    the learning layer; the rule they paid for stays.)
     """
     import io as _io
     import re
 
     want = {
         "UserDetail.tsx": "!id",
-        "LearningScanDetail.tsx": "!runId",
         # The one that was always correct, kept here so the rule reads as
         # a rule rather than as three special cases.
         "ScanDetail.tsx": "!token",
@@ -38077,8 +31783,7 @@ def test_nothing_reads_the_scan_table_that_has_no_writer():
     import re
 
     for path in ("services/query_service.py", "data/repo.py",
-                 "dashboard/api.py", "learning/validate.py",
-                 "learning/cases.py", "ops/coverage.py"):
+                 "dashboard/api.py", "ops/coverage.py"):
         src = open(path, encoding="utf-8").read()
         # The TABLE, not the word: "scans" is a legitimate dict key and a
         # legitimate page name all over these files.
@@ -38140,82 +31845,6 @@ def test_nothing_reads_the_scan_table_that_has_no_writer():
     check("the dead table is labelled dead", "DEAD SINCE .165" in sch, True)
     check("and names what to use instead",
           "you want `discovery_runs`" in sch, True)
-
-def test_the_pattern_candidates_pager_can_reach_its_last_page():
-    """Found by audit: the Candidates route fetched `limit` rows for each
-    of three statuses, merged them in Python, and sliced
-    `[offset:offset + limit]`.
-
-    Two faults from one shortcut. Past offset 150 the slice was empty
-    while the pager said hundreds -- three statuses at 50 rows is every
-    row that was ever fetched -- and before that the order was wrong,
-    because the merged pool held each status's own top rows rather than
-    the global ones, so a pattern that belonged on page 1 could appear
-    on page 2.
-
-    Fixed in the ledger, not the route: `statuses=` puts the set in the
-    WHERE, so ORDER BY and OFFSET apply to all of it and `count` shares
-    the filter. A count and a list that do not share a WHERE cannot
-    agree -- the same rule `count` already carried for `quality`.
-    """
-    _fresh_store()
-    from autonomous.patterns import contract as pc
-    from autonomous.patterns import ledger
-    from data import engine
-
-    states = (pc.DISCOVERED, pc.CANDIDATE, pc.VALIDATING)
-    now = int(time.time())
-    # Seeded through `declare` -- the real writer -- so the row this reads
-    # is the shape mining actually produces. 70 per status: more than one
-    # page each, so a short list cannot hide the bug.
-    for i in range(70):
-        for n, st in enumerate(states):
-            row = ledger.declare(family=pc.FAMILIES[0],
-                                 entity_type=pc.ENTITIES[0], chain="solana",
-                                 predicates=[f"p{st}{i}"],
-                                 name=f"seeded {st} {i}", now=now)
-            check(f"declared {st} {i}", bool(row), True) if i == 0 else None
-            engine.execute("UPDATE patterns SET status=?, sample=?, lift=?, "
-                           "observations=? WHERE pattern_key=?",
-                           (st, 1000 - (i * 3 + n), 1.5, 10,
-                            row["pattern_key"]))
-
-    total = ledger.count(statuses=states)
-    check("the count sees every one of them", total, 210)
-
-    # EVERY PAGE REACHABLE. The old code returned nothing from here on.
-    got, seen = 0, []
-    for off in range(0, 210, 50):
-        rows = ledger.page(statuses=states, limit=50, offset=off,
-                           order="sample")
-        got += len(rows)
-        seen.extend(r["sample"] for r in rows)
-    check("every page has rows", got, 210)
-    check("the last page is not empty",
-          len(ledger.page(statuses=states, limit=50, offset=200,
-                          order="sample")), 10)
-
-    # AND THE ORDER IS GLOBAL, not per status merged afterwards.
-    check("sorted across the whole set, descending",
-          seen == sorted(seen, reverse=True), True)
-    check("with no row served twice", len(set(seen)), 210)
-
-    # A SINGLE STATUS STILL WORKS, and `statuses` wins when both are given
-    # -- the route passes one or the other, never both, and a silent
-    # AND of the two would return nothing.
-    check("one status still filters",
-          ledger.count(status=pc.DISCOVERED), 70)
-    check("and the set overrides a single",
-          ledger.count(status=pc.DISCOVERED, statuses=states), 210)
-
-    # THE ROUTE USES IT, rather than slicing a merged list again.
-    src = open("dashboard/patterns_api.py", encoding="utf-8").read()
-    cand = src.split('@router.get("/candidates")')[1].split("@router.get")[0]
-    check("the route pages in SQL", "offset=offset" in cand, True)
-    check("and no longer slices a merged list",
-          "rows[offset:offset + limit]" in cand, False)
-    check("its count shares the same filter",
-          "ledger.count(statuses=states)" in cand, True)
 
 def test_a_sighting_knows_it_was_fresh_without_a_wildcard_search():
     """Found by audit. The `fresh` ranking asked `alert_type LIKE
@@ -39415,31 +33044,8 @@ def test_a_store_that_refused_is_not_reported_as_an_empty_one():
     check("and nothing else scales with the table list",
           len(seen) <= 4, True)
 
-    # 3. A CHAIN-AGNOSTIC PATTERN APPLIES TO EVERY CHAIN, in all three
-    # readers. `live()` knew; the list and its count did not, so the list
-    # a person reviews disagreed with the list the engine acts on.
-    from autonomous.patterns import contract as pc
-    from autonomous.patterns import ledger
-
-    now = int(time.time())
-    anywhere = ledger.declare(family=pc.FAMILIES[0], entity_type=pc.ENTITIES[0],
-                              chain=None, predicates=["any"],
-                              name="everywhere", now=now)
-    only = ledger.declare(family=pc.FAMILIES[0], entity_type=pc.ENTITIES[0],
-                          chain="solana", predicates=["sol"],
-                          name="solana only", now=now)
-    check("both were declared", bool(anywhere and only), True)
-    keys = {p["pattern_key"] for p in ledger.page(chain="solana")}
-    check("a solana filter shows the solana pattern",
-          only["pattern_key"] in keys, True)
-    check("AND the chain-agnostic one", anywhere["pattern_key"] in keys, True)
-    check("the count agrees with the list",
-          ledger.count(chain="solana"), len(keys))
-    check("another chain sees only the agnostic one",
-          {p["pattern_key"] for p in ledger.page(chain="base")},
-          {anywhere["pattern_key"]})
-    check("one rule, three readers", "_chain_sql(chain)" in
-          open("autonomous/patterns/ledger.py", encoding="utf-8").read(), True)
+    # 3 was the pattern list's chain filter; that list went with the
+    # pattern layer.
 
     # 4. A SCORED WALLET CARRIES ITS OWN CHAIN.
     src = open("services/query_service.py", encoding="utf-8").read()
@@ -39490,7 +33096,6 @@ def test_a_control_that_does_the_opposite_of_its_label_and_a_guard_that_never_fi
     """
     import inspect
 
-    from dashboard import autonomous_api as A
     from dashboard import ops_api
 
     # 1. THE TOGGLE ASKS FOR WHAT IT SAYS.
@@ -39502,82 +33107,9 @@ def test_a_control_that_does_the_opposite_of_its_label_and_a_guard_that_never_fi
     check("and the toggle asks for that", "?scope=all" in page, True)
     check("not for detected only", "?state=DETECTED" in page, False)
 
-    # 2. THE OVERVIEW'S STATE IS DERIVED.
-    from autonomous import contract as c
-    readable = {"events": {"by_state": {c.PROMOTED: 1}},
-                "watchers": {"by_status": {}},
-                "investigations": {"by_status": {}}}
-    got = A._overview_state(readable)
-    check("an unread breakdown is UNAVAILABLE",
-          got["data_state"], c.UNAVAILABLE)
-    check("and it names which blocks", "watchers" in got["why"], True)
-    all_read = {"events": {"by_state": {c.PROMOTED: 0}},
-                "watchers": {"by_status": {c.ACTIVE: 0}},
-                "investigations": {"by_status": {"OPEN": 0}}}
-    check("a readable but empty one is CURRENT",
-          A._overview_state(all_read)["data_state"], c.CURRENT)
-
-    # 3. THE UNKNOWN-WORD GUARD HAS SOMETHING TO READ.
-    check("a word outside the vocabulary is reported",
-          A._unknown_words({"ACTIVE": 1, "SOMETHING_NEW": 2},
-                           c.WATCHER_STATES), ["SOMETHING_NEW"])
-    check("and a known one is not",
-          A._unknown_words({c.ACTIVE: 1}, c.WATCHER_STATES), [])
-    _fresh_store()
-    from data import engine
-    now = int(time.time())
-    engine.execute(
-        "INSERT INTO autonomous_watchers (name,kind,scope_type,status,"
-        "priority,cooldown_s,created_at,updated_at,events_seen) "
-        "VALUES (?,?,?,?,?,?,?,?,?)",
-        ("w", "poll", "chain", "SOMETHING_NEW", 1, 60, now, now, 0))
-    full = A._engine(24)
-    check("the engine route publishes it",
-          full["watchers"]["unknown_statuses"], ["SOMETHING_NEW"])
-    check("and the count still carries the row",
-          full["watchers"]["by_status"].get("SOMETHING_NEW"), 1)
-    for block, key in (("events", "unknown_states"),
-                       ("investigations", "unknown_statuses")):
-        check(f"{block} carries {key}", key in full[block], True)
-
-    # 4. AN UNREAD LIST STAYS NULL.
-    api = open("dashboard/autonomous_api.py", encoding="utf-8").read()
-    code = " ".join(ln for ln in api.splitlines()
-                    if not ln.strip().startswith("#"))
-    check("the source list is not defaulted to empty",
-          '"by_source_last_hour": by_source or []' in code, False)
-    check("nor the unhealthy watcher list",
-          '"unhealthy": unhealthy or []' in code, False)
-    hp = open("dashboard/web/src/pages/AutonomousHealth.tsx",
-              encoding="utf-8").read()
-    check("and the page reads the state it was given",
-          'x.watchers.data_state === "UNAVAILABLE"' in hp, True)
-
-    # 5. THE CHIPS COUNT WITHOUT THEIR OWN FILTER.
-    check("there is a chip-specific where", "chip_where" in code, True)
-    check("built without the state term",
-          '_filters((("chain", chain), ("event_type", type),\n'
-          in api or "chip_where, chip_args = _filters(" in code, True)
-    check("and the state breakdown is read once, not twice",
-          code.count("GROUP BY state"), 2)   # the engine block, and events
-
-    # 6. A CHAIN-WIDE WATCHER COVERS EVERY CHAIN.
-    plain = A._filters((("chain", "solana"),))
-    wide = A._filters((("chain", "solana"),), chain_covers_all=True)
-    check("the plain filter is exact", plain[0], " WHERE chain = ?")
-    check("and the watcher one admits chain-wide rows",
-          wide[0], " WHERE (chain = ? OR chain IS NULL)")
-    check("with the same single argument", wide[1], ["solana"])
-
-    # 7. "NOT HANDED OVER" COMES FROM ONE SET.
-    sp = open("dashboard/web/src/pages/AutonomousSignals.tsx",
-              encoding="utf-8").read()
-    check("the page reads the server's count",
-          "d?.summary?.not_handed_over" in sp, True)
-    check("and no longer subtracts two routes' totals",
-          "d.total - outs.data.total" in sp, False)
-    check("the server counts confirmed-with-no-alert",
-          'not_handed = sum(' in api, True)
+    # 2-7 were the autonomous control room, Engine Health and Signals
+    # pages and their router, all retired with the engine; the toggle
+    # above is the one finding on a page that remains.
 
 def test_no_class_is_defined_twice_and_none_is_used_undefined():
     """The stylesheet findings, all measured in a browser rather than read.
@@ -39655,121 +33187,11 @@ def test_no_class_is_defined_twice_and_none_is_used_undefined():
     check("every hand-written class matches a rule", missing, [])
 
     # 6. AND A TEXTAREA IS NOT A WHITE BOX IN A DARK PANEL.
-    check("there is a textarea rule at all", "textarea," in css, True)
+    # Matched as a selector, not as "textarea,": the rule was grouped with
+    # `.case-input` until the Case Lab page that used it was retired.
+    check("there is a textarea rule at all",
+          bool(re.search(r"(^|\n)textarea\s*[,{]", css)), True)
     check("and it is themed", "textarea:focus" in css, True)
-
-def test_the_learning_pages_say_what_the_layer_actually_does():
-    """The learning-area findings. Most are a sentence or a number the
-    page invented where the server already had one.
-
-    The Learning page printed "there is no ACTIVE status in this layer" a
-    few hundred pixels from a button whose own confirmation reads "the
-    model becomes ACTIVE at the ACTIVE_SHADOW stage". And it labelled
-    every example origin that was not "alert" as "From everything
-    observed", which is the description of the EVENT population -- a
-    scan-origin example is from a holder scan, and a third origin would
-    have inherited the same wrong sentence.
-
-    The dataset page hard-coded em-dashes for the TIME and ENTITY train
-    and validation counts, which are columns on `learning_datasets`,
-    written when the wall is built and returned by that very route. A dash
-    means "not measured" and the numbers were in the payload.
-
-    Axis Validation rendered NOTHING -- no panel, no sentence -- for a
-    horizon with no evaluations, because each axis returns null on its own.
-
-    `promotion.gate`'s `@safe` default omitted three fields `ModelDetail`
-    dereferences, so a gate-runner fault did not degrade the gate panel,
-    it took the page to an error boundary.
-
-    And `eligible()` re-read and re-hashed every dataset's full member
-    table once per candidate, for up to a hundred candidates, on two
-    sixty-second-polled routes.
-    """
-    import inspect
-
-    from learning import contract as lc
-    from learning import promotion, training
-
-    # 1. THE SENTENCE MATCHES THE BUTTON.
-    # The VALUE the route sends, not the source -- the comment above it
-    # quotes the old sentence on purpose, and a test that passes on a
-    # comment is not a test. A store is needed first: `status()` is @safe
-    # and returns its fallback without one.
-    _fresh_store()
-    said = (training.status() or {}).get("no_active_state") or ""
-    check("the layer no longer denies having an ACTIVE status",
-          "there is no ACTIVE status in this layer" in said, False)
-    check("and says what ACTIVE means here",
-          "ACTIVE here means ACTIVE_SHADOW" in said, True)
-    check("while keeping the reassurance it was for",
-          "No alert reads a prediction from this layer" in said, True)
-
-    # 2. AN ORIGIN IS NAMED FOR ITSELF.
-    page = open("dashboard/web/src/pages/Learning.tsx", encoding="utf-8").read()
-    check("origins are a keyed table", "const ORIGIN_LABEL" in page, True)
-    check("a scan says it is a scan", '"From holder scans"' in page, True)
-    check("and an unknown origin names itself",
-          "ORIGIN_LABEL[k] ?? `From ${k}`" in page, True)
-    from learning import dataset as ld
-    check("those keys are the ones the writer uses",
-          sorted({ld.ORIGIN_ALERT, ld.ORIGIN_SCAN}), ["alert", "scan"])
-
-    # 3. THE DATASET COUNTS ARE THE STORED ONES.
-    ds = open("dashboard/web/src/pages/ModelDatasets.tsx",
-              encoding="utf-8").read()
-    for field in ("time_train_n", "time_validation_n",
-                  "entity_train_n", "entity_validation_n"):
-        check(f"{field} is rendered", f"ds.{field}" in ds, True)
-    from data import schema
-    ddl = schema.TABLES["learning_datasets"]
-    for field in ("time_train_n", "entity_validation_n"):
-        check(f"{field} is a real column", field in ddl, True)
-
-    # 4. AN UNEVALUATED HORIZON SAYS SO.
-    ax = open("dashboard/web/src/pages/AxisCoverage.tsx", encoding="utf-8").read()
-    check("the page has an empty state for a horizon",
-          "Nothing has been evaluated at this horizon yet" in ax, True)
-    check("and says it is what was not run, not a verdict",
-          "not a judgement that the axes fail here" in ax, True)
-
-    # 5. THE SAFE DEFAULT IS THE SAME SHAPE AS THE SUCCESS PATH.
-    _fresh_store()
-    missing = promotion.gate("no-such-model")
-    for key in ("failed", "promotion_enabled", "active_production",
-                "model_key", "status", "stage", "dataset_id", "gates",
-                "passed", "total", "ready_for_review", "ok", "why"):
-        check(f"the refusal carries {key}", key in missing, True)
-    # The @safe fallback -- the one a raised gate runner returns -- too.
-    fallback = promotion.gate.__defaults__ if False else None
-    gsrc = inspect.getsource(promotion)
-    i = gsrc.index('"the gate runner raised"')
-    block = gsrc[i - 200:i + 400]
-    for key in ("failed", "promotion_enabled", "active_production"):
-        check(f"and so does the raised-runner default ({key})",
-              key in block, True)
-
-    # 6. ONE VERIFICATION PER DATASET PER CALL, and NOT a TTL -- a cache
-    # that outlives the request makes `verify` blind to the member table
-    # changing under a frozen dataset, which is the one thing it exists to
-    # notice. The suite caught exactly that when it was tried.
-    psrc = inspect.getsource(promotion)
-    check("eligible memoises within the call", "seen: dict = {}" in psrc, True)
-    check("and restores the real function afterwards",
-          "D.verify = real_verify" in psrc, True)
-    dsrc = inspect.getsource(__import__("learning.datasets",
-                                        fromlist=["x"]).verify)
-    check("verify itself is not cached", "_VERIFY_CACHE" in dsrc, False)
-    check("and says why", "half a minute of not noticing" in dsrc, True)
-
-    # 7. AND THE TARGETS COME FROM THE MODULE THAT DEFINES THEM.
-    api = open("dashboard/learning_api.py", encoding="utf-8").read()
-    check("the route serves the targets", "targets=sorted(_targets())" in api,
-          True)
-    mp = open("dashboard/web/src/pages/ModelPromotion.tsx",
-              encoding="utf-8").read()
-    check("and the page prefers them",
-          "(d.targets ?? TARGETS_FALLBACK)" in mp, True)
 
 def test_a_page_counts_what_it_is_named_for_and_a_gap_is_between_two_scans():
     """The alerts-and-scans findings.
@@ -39788,9 +33210,8 @@ def test_a_page_counts_what_it_is_named_for_and_a_gap_is_between_two_scans():
     the day and a valid comparison the next morning. Same two rows, two
     verdicts, depending on when somebody looked.
 
-    And the Assessment Outcomes health tiles were all-time and
-    version-POOLED, on a page carrying a tile that reads "versions are
-    never pooled".
+    (A third finding, on the learning layer's Assessment Outcomes page,
+    went with that layer.)
     """
     _fresh_store()
     from data import engine
@@ -39837,21 +33258,6 @@ def test_a_page_counts_what_it_is_named_for_and_a_gap_is_between_two_scans():
     src = open("services/query_service.py", encoding="utf-8").read()
     check("the detail page passes the scan's own time",
           "at=latest.get(\"ts\")" in src, True)
-
-    # 3. THE HEALTH TILES ARE THIS PAGE'S VERSION AND HORIZON.
-    from learning import validate as lv
-    check("health can be scoped",
-          lv.health(version=3, horizon="24h").get("scope"),
-          {"version": 3, "horizon": "24h"})
-    check("and unscoped is still all-time",
-          lv.health().get("scope"), {"version": None, "horizon": None})
-    api = open("dashboard/learning_api.py", encoding="utf-8").read()
-    check("the route scopes it",
-          'lv.health(version=report.get("assessment_version"),' in api, True)
-    page = open("dashboard/web/src/pages/AssessmentOutcomes.tsx",
-                encoding="utf-8").read()
-    check("and an unknown scan count is not printed as zero",
-          "the scan count is not available" in page, True)
 
     # 4. AND THE INDEXES THOSE READS NEEDED EXIST.
     from data import schema
@@ -40021,43 +33427,14 @@ def test_a_panel_renders_what_the_route_sends_and_offers_nothing_refused():
     OPS_QA_ENABLED is not 1, while `/qa/run` refuses with a 409 behind
     that same flag.
     """
-    from dashboard import autonomous_api as A
     from providers import registry
 
     _fresh_store()
-    full = A._engine(24)
-
-    # 1. EVERY KEY A PANEL READS IS SENT.
-    check("investigations carries a total",
-          "total" in full["investigations"], True)
-    check("and it is the sum of the breakdown, not a second count",
-          full["investigations"]["total"],
-          sum((full["investigations"]["by_status"] or {}).values()))
-    check("cost says what its number is", full["cost"].get("unit"),
-          "provider calls")
-    check("and carries the footnote the page renders",
-          bool(full["cost"].get("note")), True)
+    # 1 and 2 were the autonomous control room and Engine Health, retired
+    # with the engine. The provider registry's footnote, which Engine
+    # Health read, is still rendered by the Providers page.
     check("the provider registry carries its note",
           bool((registry.status() or {}).get("note")), True)
-
-    page = open("dashboard/web/src/pages/AutonomousEngine.tsx",
-                encoding="utf-8").read()
-    check("the footnote reads the key that exists",
-          "{d.cost.note}" in page, True)
-    check("and no longer one that does not",
-          "{d.signals.note}" in page, False)
-
-    # 2. THE HEARTBEAT IS ON THE PAGE.
-    beat = A._worker()
-    for key in ("status", "last_pass_at", "last_pass_ms", "why"):
-        check(f"the route computes {key}", key in beat, True)
-    health = open("dashboard/web/src/pages/AutonomousHealth.tsx",
-                  encoding="utf-8").read()
-    check("the page renders a Worker card", 'name="Worker"' in health, True)
-    check("reading the heartbeat it was given",
-          "x.worker?.last_pass_at" in health, True)
-    check("and saying so when there is none",
-          "not reporting a heartbeat" in health, True)
 
     # 3. AN UNREAD COUNT IS NOT A ZERO, AND NOT AN INCIDENT.
     ops = open("dashboard/web/src/pages/Ops.tsx", encoding="utf-8").read()
@@ -40231,9 +33608,8 @@ def test_a_page_size_is_never_printed_as_a_total():
       * Live Tokens reduced four KPIs out of a 200-row page of a route
         that sends no total, so "Watching" could never exceed 200 and
         "Tracked capital" was the sum of the first two hundred.
-      * A pattern's Discovery and Holdout counts -- the whole
-        anti-overfitting story -- were "of the newest 200 observations",
-        and only the prose beside them said so.
+      * A pattern's Discovery and Holdout counts were "of the newest
+        200 observations" (that page went with the pattern layer).
       * The Database page summed the growth of fourteen tables and
         labelled it "Written today" over a schema of forty-odd.
     """
@@ -40242,7 +33618,7 @@ def test_a_page_size_is_never_printed_as_a_total():
 
     from data import registry as _reg
     from data import universe as U
-    from dashboard import patterns_api, product_api
+    from dashboard import product_api
     from services import query_service
 
     _fresh_store()
@@ -40335,27 +33711,6 @@ def test_a_page_size_is_never_printed_as_a_total():
           False)
     check("reading the server's figure instead",
           "live.data?.capital ?? null" in wa, True)
-
-    # 4. A PATTERN'S SPLITS ARE OVER ITS WHOLE LEDGER.
-    from autonomous.patterns import ledger as _pl
-    det = inspect.getsource(patterns_api.detail)
-    check("the splits are not counted off the fetched page",
-          'o.get("split") == "DISCOVERY"' in det, False)
-    check("they come from a grouped count",
-          "ledger.observation_counts(pattern_key)" in det, True)
-    check("and the examples say they are a page",
-          "examples_read=len(obs)" in det, True)
-    pd = open("dashboard/web/src/pages/PatternDetail.tsx",
-              encoding="utf-8").read()
-    check("the page no longer calls the counts a floor",
-          "so they are a floor" in pd, False)
-    check("it says they cover the ledger",
-          "over the\n                  whole ledger for this pattern" in pd,
-          True)
-    check("and what IS a page is described as one",
-          "most recent of" in pd, True)
-    check("the counter exists on the ledger",
-          callable(getattr(_pl, "observation_counts", None)), True)
 
     # 5. "WRITTEN TODAY" SAYS WHAT IT COUNTED.
     db = inspect.getsource(query_service.database_stats
@@ -40615,11 +33970,15 @@ def test_the_biggest_table_by_rows_is_not_the_one_eating_the_volume():
             [("s", "c", "solana", "e%d" % i, 0, 5, 1, "ok", 0, 0, 0.0, now)
              for i in range(40000)])
         # Few fat ones -- the shape that was invisible.
-        blob = _j.dumps({"k": "x" * 4000})
+        # One payload a row where the checkpoint carried two, so twice as wide.
+        blob = _j.dumps({"k": "x" * 8000})
+        # `autonomous_checkpoints` was the real one (two JSON blobs a row)
+        # and went with the engine; any fat-payload table shows the shape.
         e.executemany(
-            "INSERT INTO autonomous_checkpoints(investigation_id,ts,kind,"
-            "summary,changed,snapshot,cost) VALUES(?,?,?,?,?,?,?)",
-            [(1, now, "step", "s", blob, blob, 0) for _ in range(2000)])
+            "INSERT INTO cache_entries(chain,source,kind,entity,payload,"
+            "fetched_at) VALUES(?,?,?,?,?,?)",
+            [("solana", "test", "blob", f"e{i}", blob, now)
+             for i in range(2000)])
 
         store.measure_tables()
         rows = store._BIG["rows"]
@@ -40627,11 +33986,11 @@ def test_the_biggest_table_by_rows_is_not_the_one_eating_the_volume():
         check("by rows the narrow table leads",
               max(rows, key=rows.get), "api_usage")
         check("by bytes the fat one does",
-              max(mb, key=mb.get), "autonomous_checkpoints")
+              max(mb, key=mb.get), "cache_entries")
         check("and by a wide margin, not a rounding error",
-              mb["autonomous_checkpoints"] > mb["api_usage"] * 5, True)
+              mb["cache_entries"] > mb["api_usage"] * 5, True)
         check("twenty times the rows is not twenty times the size",
-              rows["api_usage"] > rows["autonomous_checkpoints"] * 5, True)
+              rows["api_usage"] > rows["cache_entries"] * 5, True)
 
         got = store.health()
         check("/health carries the byte ranking",
@@ -40725,6 +34084,235 @@ def test_a_failed_read_returns_an_empty_value_not_a_type():
     check("@safe({}) hands each failure its own dict", broken_dict(), {})
     check("and a value default is still returned as that value",
           RP.safe(7)(lambda: 1 / 0)(), 7)
+
+
+def test_the_retired_engines_tables_go_and_the_wallet_cursors_stay():
+    """The autonomous engine, the pattern layer and the learning layer were
+    retired whole. Measured on production between two /health reads before
+    they were switched off:
+
+        learning_outcomes    2,834,104 -> 3,101,336  +267,232
+        autonomous_checkpoints 2,051,835 -> 2,253,240 +201,405
+
+    -- into a volume that had already hit 100% once. Retiring them must give
+    that back AND must cost the product nothing it still runs on:
+
+      * every retired table is in `schema.DROPPED_TABLES`, a fresh store
+        builds none of them, and the reclaim pass DROPS them from an old one;
+      * `pattern_cursors` is NOT one of them. It holds the live
+        `relations:funding` and `funding:flags` cursors; dropping it would
+        rebuild the relationship graph from zero. So the rows survive the
+        pass, and `reconcile_funding_pass` really resumes from them -- the
+        CALL, through `data/cursors.py`, not just the table;
+      * wallet profiles, clusters, relationships, trades and alerts are
+        untouched (§20: do not delete intelligence because a retired
+        subsystem also read it).
+    """
+    import inspect
+    from data import cursors, engine as e, retention as R, schema
+    ds = _fresh_store()
+    retired = [t for t in schema.DROPPED_TABLES
+               if t.startswith(("autonomous_", "learning_", "pattern",
+                                "entity_", "scan_assess", "assessment_",
+                                "calibration_"))]
+    check("all twenty-four retired tables are named for the drop",
+          len(retired), 24)
+    check("and the cursor table is not one of them",
+          "pattern_cursors" in schema.DROPPED_TABLES, False)
+    check("a fresh store builds none of them",
+          [t for t in retired if t in schema.TABLES], [])
+    check("nor an index over one (migrate would log it every boot)",
+          [s for s in schema.INDEXES
+           if any(f" ON {t}(" in s for t in retired)], [])
+    present = {r["name"] for r in e.query(
+        "SELECT name FROM sqlite_master WHERE type='table'") or []}
+    check("and the migrated store really has none of them",
+          sorted(present & set(retired)), [])
+    check("while the cursor table is still built", "pattern_cursors" in present,
+          True)
+
+    # AN OLD STORE: the retired tables exist and hold rows.
+    for t in retired:
+        e.execute(f"CREATE TABLE {t} (id INTEGER PRIMARY KEY, v TEXT)",
+                  write=True)
+        e.execute(f"INSERT INTO {t}(v) VALUES('x')", write=True)
+    KEPT = ("wallet_profiles", "wallet_clusters", "wallet_relationships",
+            "trades", "alerts", "funding_edges")
+    from data import repo
+    for i in range(5):
+        repo.record_funding("solana", {"src": "RtF" + "f" * 40,
+                                       "dst": "RtC%d" % i + "c" * 39,
+                                       "sig": "rt%d" % i, "ts": 1_700_000_000,
+                                       "usd": 10})
+    top = int(e.scalar("SELECT MAX(id) AS n FROM funding_edges", default=0))
+    cursors.advance("funding:flags", ts=1_700_000_000, row_id=top)
+    cursors.advance("relations:funding", ts=1_700_000_000, row_id=top)
+    before = {t: e.scalar(f"SELECT COUNT(*) AS n FROM {t}", default=None)
+              for t in KEPT}
+
+    got = R.run_all()
+    check("the reclaim pass reports every retired table dropped",
+          [t for t in retired if t not in (got.get("retired_tables") or [])],
+          [])
+    present = {r["name"] for r in e.query(
+        "SELECT name FROM sqlite_master WHERE type='table'") or []}
+    check("and they are really gone", sorted(present & set(retired)), [])
+    check("nothing that still runs lost a row",
+          {t: e.scalar(f"SELECT COUNT(*) AS n FROM {t}", default=None)
+           for t in KEPT}, before)
+    check("the funding-flag cursor survived the pass",
+          int(cursors.cursor("funding:flags")["cursor_id"]), top)
+    check("and so did the relationship cursor",
+          int(cursors.cursor("relations:funding")["cursor_id"]), top)
+
+    # THE CALL. The worker's repair resumes from the preserved cursor, so
+    # nothing below it is re-read -- a reset cursor would examine all five.
+    from services import wallet_intel
+    done = wallet_intel.reconcile_funding_pass(limit=50)
+    check("the repair resumes past the preserved cursor and re-reads nothing",
+          int(done.get("examined", -1)), 0)
+    check("and it reads the moved cursor module, not the retired one",
+          "data import cursors" in inspect.getsource(
+              wallet_intel.reconcile_funding_pass), True)
+    check("as does the relationship writer",
+          "data import cursors" in inspect.getsource(
+              wallet_intel.derive_funding_relationships), True)
+    ds.close()
+
+
+def test_no_live_module_imports_the_retired_engines():
+    """`autonomous/` and `learning/` are deleted. Anything still importing
+    them would fail at the moment it ran -- an `ImportError` inside a
+    worker's try is a worker that silently does nothing, which is the
+    failure the ops registry exists to catch and cannot see from a pass
+    that returns. So no file may name them, and the packages must not be
+    back on disk. (`nansen/worker.py` and `services/wallet_intel.py`
+    reached the pattern ledger for its cursor; both now use
+    `data/cursors.py`.)
+    """
+    import ast as _ast
+    import os as _os
+    root = _os.path.dirname(_os.path.abspath(__file__))
+    check("the autonomous package is gone",
+          _os.path.isdir(_os.path.join(root, "autonomous")), False)
+    check("and so is the learning package",
+          _os.path.isdir(_os.path.join(root, "learning")), False)
+    offenders = []
+    for dp, dn, fn in _os.walk(root):
+        dn[:] = [d for d in dn if d not in (
+            "node_modules", "dist", "__pycache__", ".git", ".claude")]
+        for f in fn:
+            if not f.endswith(".py") or f in ("tests.py", "changelog.py"):
+                continue
+            p = _os.path.join(dp, f)
+            try:
+                tree = _ast.parse(open(p, encoding="utf-8").read())
+            except (SyntaxError, UnicodeDecodeError):
+                continue
+            for n in _ast.walk(tree):
+                mods = []
+                if isinstance(n, _ast.Import):
+                    mods = [a.name for a in n.names]
+                elif isinstance(n, _ast.ImportFrom) and n.module:
+                    mods = [n.module]
+                for m in mods:
+                    if m.split(".")[0] in ("autonomous", "learning") or m in (
+                            "dashboard.autonomous_api", "dashboard.patterns_api",
+                            "dashboard.learning_api", "nansen.caselab",
+                            "nansen.evidence"):
+                        offenders.append(f"{_os.path.relpath(p, root)}: {m}")
+    check("no live module imports a retired package", offenders, [])
+    import app as _app
+    paths = {getattr(r, "path", "") for r in _app.app.routes}
+    check("and no retired route is mounted",
+          sorted(p for p in paths if p.startswith((
+              "/admin/api/autonomous", "/admin/api/patterns",
+              "/admin/api/learning", "/admin/api/nansen/caselab"))), [])
+    check("the moved Data Foundation read is",
+          "/admin/api/intel/foundation" in paths, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_preset_never_switches_a_default_off_family_on():
+    """§9's last line, enforced where the bulk write happens rather than
+    left to whoever writes the next preset.
+
+    It held LEARNING until the learning layer was retired, and now holds
+    nothing -- which is exactly when a guard rots, because no test exercises
+    it. So the family is supplied here and the MECHANISM is asserted.
+    """
+    from ops import contract as c, routing as R
+    ids = _ops_store("ops-preset.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+
+    saved = c.DEFAULT_OFF_FAMILIES
+    c.DEFAULT_OFF_FAMILIES = (c.QA,)
+    try:
+        got = R.apply_preset(group, "ALL_HIGH_VALUE", "tester")
+        check("the widest preset applied", got["ok"], True)
+        check("and held the default-off family back",
+              c.QA in got["held_off"], True)
+        fams = {r["family"] for r in R.routes_for(group)}
+        check("no rule was written for it", c.QA in fams, False)
+        check("the sentence says a preset may never turn it on",
+              "may never turn on" in got["why"], True)
+        # It can still be enabled deliberately, one rule at a time.
+        check("but an operator may",
+              R.set_route(group, c.QA, c.DIGEST, "tester"), True)
+    finally:
+        c.DEFAULT_OFF_FAMILIES = saved
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_producer_defines_no_threshold_and_a_card_never_says_safe():
+    """§4 and §10. A producer TRANSLATES a decision another layer made; it
+    defines no number to decide with. And no card calls a token safe.
+
+    This was `test_favorable_evidence_uses_the_existing_gate_and_never_says_safe`,
+    built around the learning layer's scan assessor. That producer and its
+    category went with the layer; the two rules it pinned did not.
+    """
+    import ast as _a
+    import io as _io
+    from ops import cards, contract as c, producers as P
+    _ops_store("prod-alpha.db")
+
+    # ASSIGNMENTS, not text: a docstring may name a threshold to explain
+    # who owns it. What "a threshold here" means is a number defined here.
+    src = _io.open("ops/producers.py", encoding="utf-8").read()
+    numbers = []
+    for node in _a.walk(_a.parse(src)):
+        if isinstance(node, (_a.Assign, _a.AnnAssign)):
+            val = node.value
+            if isinstance(val, _a.Constant) and isinstance(
+                    val.value, (int, float)) and not isinstance(
+                        val.value, bool):
+                targets = ([node.target] if isinstance(node, _a.AnnAssign)
+                           else node.targets)
+                numbers += [t.id for t in targets if isinstance(t, _a.Name)]
+    check("the producer defines no numeric threshold of its own",
+          numbers, [])
+    comparisons = [n for n in _a.walk(_a.parse(src))
+                   if isinstance(n, _a.Compare)
+                   and any(isinstance(cmp_, _a.Constant)
+                           and isinstance(cmp_.value, (int, float))
+                           and not isinstance(cmp_.value, bool)
+                           for cmp_ in n.comparators)]
+    check("and weighs nothing against a number", comparisons, [])
+
+    sig = P.wallet_alert({"mint": "T" + "f" * 40, "owner": "W" + "w" * 40,
+                          "labels": ["whale"], "symbol": "ALPH",
+                          "buyUsd": 25_000.0, "usdKnown": True,
+                          "reasons": ["worth $1.2M"], "sig": "s1"})
+    check("a judged whale buy routes", sig["category"], c.WHALE_BUY)
+    text = cards.card(sig["category"], subject=sig["subject"],
+                      assessment=sig["assessment"], why=sig["why"],
+                      counter=sig["counter"], unknown=sig["unknown"])
+    for word in ("safe", "legit", "guaranteed", "buy now", "sure thing"):
+        check(f"the card never says {word!r}", word in text.lower(), False)
+
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

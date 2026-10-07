@@ -22,7 +22,7 @@ import { REFRESH, useLive } from "../lib/refresh";
 import {
   Badge, Body, Freshly, Panel, Stat, Table, ago, num,
 } from "../lib/ui";
-import { words } from "./AutonomousCommon";
+import { words } from "../lib/words";
 
 const API = "/nansen";
 

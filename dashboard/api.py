@@ -1642,6 +1642,38 @@ def intel_health(authorization: str | None = Header(default=None)):
     return wallet_intel.health()
 
 
+# The Data Foundation page and the two forced repairs. They lived in
+# `dashboard/patterns_api.py` (`/patterns/foundation`, `/patterns/repair/*`)
+# and were MOVED, not deleted, when the pattern layer was retired: the graph
+# and the funding flags belong to wallet intelligence, which still runs.
+@router.get("/intel/foundation")
+def intel_foundation(days: int = Query(90, ge=1, le=365),
+                     authorization: str | None = Header(default=None)):
+    """Whether the data underneath wallet intelligence can be trusted."""
+    _auth(authorization)
+    return {"ok": True, **wallet_intel.foundation(days)}
+
+
+@router.post("/intel/repair/funding-flags")
+def intel_repair_funding_flags(batches: int = Query(4, ge=1, le=40),
+                               size: int = Query(500, ge=50, le=2000),
+                               authorization: str | None = Header(default=None)):
+    """Recompute stored funding-edge service flags. Bounded and idempotent."""
+    _auth(authorization)
+    return {"ok": True, **wallet_intel.repair_funding_flags(batches, size)}
+
+
+@router.post("/intel/repair/relationships")
+def intel_repair_relationships(full: bool = Query(False),
+                               authorization: str | None = Header(default=None)):
+    """Derive shared-funder relationships. `full=true` rebuilds from zero,
+    which is what to use after the flag repair changed which edges count."""
+    _auth(authorization)
+    pairs = wallet_intel.derive_funding_relationships(full=bool(full))
+    return {"ok": True, "pairs": pairs, "full": bool(full),
+            "graph": wallet_intel.graph_health()}
+
+
 @router.post("/intel/wallets/{chain}/{address}/status")
 async def intel_set_status(chain: str, address: str, request: Request,
                            authorization: str | None = Header(default=None)):

@@ -28,9 +28,8 @@ from __future__ import annotations
 
 import os
 
-# Bumped when a normalized fact changes shape or meaning. Separate from
-# `learning.contract.FEATURE_SCHEMA_VERSION`: an enrichment fact can change
-# without the dataset changing, and a reader has to be able to tell.
+# Bumped when a normalized fact changes shape or meaning, so a reader can
+# tell two facts written under different rules apart.
 ENRICHMENT_SCHEMA_VERSION = 1
 
 SOURCE = "NANSEN"
@@ -195,7 +194,7 @@ V1BETA1 = "/api/v1beta1"        # the historical family, NOT a version alias
 WIRED = frozenset({
     "labels_wallet",            # nansen/enrich.py, nansen/facts.py
     "counterparties",           # services/wallet_terminal.py
-    "token_holders",            # nansen/caselab.py, nansen/enrich.py
+    "token_holders",            # nansen/enrich.py
     "token_flow",               # flows.py, nansen/enrich.py
     "smart_money_netflow",      # nansen/enrich.py
     "historical_top_holders",   # nansen/enrich.py

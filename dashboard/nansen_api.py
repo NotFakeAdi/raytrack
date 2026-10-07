@@ -1,12 +1,12 @@
-"""Admin routes for the optional Nansen layer. Reads only, plus one plan.
+"""Admin routes for the optional Nansen layer. Reads only.
 
-Every document is composed on the server, the same rule the learning router
-follows: one read per page, and no metric computed twice.
+Every document is composed on the server: one read per page, and no metric
+computed twice.
 
-The one route that can spend is POST `/caselab/run`, and it is a POST for
-exactly that reason -- every GET here is free, so opening a page can never
-cost a credit. `/caselab/plan` says what a run WOULD cost before anybody
-presses anything.
+Every route here is a free GET, so opening a page can never cost a credit.
+The one route that could spend, POST `/caselab/run`, went with the learning
+layer's case lab; the worker (`nansen/worker.py`) is the only thing left
+that can buy an answer, on its own budget.
 
 No route exposes a key, a key prefix, or an Authorization header. The
 provider status block prints env var NAMES only, which is the rule
@@ -19,7 +19,7 @@ from fastapi import APIRouter, Header, HTTPException, Query
 
 from data.repo import safe
 from nansen import contract as nc
-from nansen import caselab, facts, gate, reconcile, worker
+from nansen import facts, gate, reconcile, worker
 
 router = APIRouter(prefix="/admin/api/nansen", tags=["nansen"])
 
@@ -137,27 +137,4 @@ def subject(chain: str = Query(...), address: str = Query(...),
         states=nc.STATE_MEANING,
         state=(nc.AVAILABLE if rows else nc.UNKNOWN),
         nothing_found=nc.NOTHING_FOUND_IS_NOT_A_FINDING,
-    )
-
-
-@router.get("/caselab/plan")
-def caselab_plan(limit: int = Query(50, ge=1, le=50),
-                 authorization: str | None = Header(default=None)):
-    """What a case batch would cost. Reads only; spends nothing."""
-    _auth(authorization)
-    return _doc(
-        "the requests a case batch would make, before any are made",
-        **caselab.plan(limit=limit),
-    )
-
-
-@router.post("/caselab/run")
-async def caselab_run(limit: int = Query(50, ge=1, le=50),
-                      authorization: str | None = Header(default=None)):
-    """The ONE route here that can spend a credit. Bounded by the plan."""
-    _auth(authorization)
-    got = await caselab.enrich_batch(limit=limit)
-    return _doc(
-        "what the batch actually requested, shared and failed to get",
-        **got,
     )

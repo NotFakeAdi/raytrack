@@ -57,9 +57,8 @@ def _auth(authorization: str | None) -> None:
 def _operator(header: str | None) -> str:
     """Who is doing this. A name, never the token.
 
-    Every mutating route here records an operator, like
-    `learning/promotion.py` does -- an action nobody can be named for is
-    an action nobody can undo with confidence. The dashboard sends
+    Every mutating route here records an operator -- an action nobody can
+    be named for is an action nobody can undo with confidence. The dashboard sends
     `X-Operator`; absent, it is "dashboard", which is honest rather than
     anonymous.
     """

@@ -10,8 +10,8 @@ Two things here are load-bearing:
 
   * **The fact key IS the dedupe identity** (§5). Endpoint, chain, subject,
     fact name, timeframe and point-in-time anchor. The scan, the dashboard,
-    the wallet page and the learning worker asking the same question find
-    the same row, which is the difference between one request and four.
+    the wallet page and the worker asking the same question find the same
+    row, which is the difference between one request and four.
   * **Nothing found is UNKNOWN.** An empty holder list is not zero holders
     and an unlabelled wallet is not a wallet known to be ordinary. Every
     write goes through a data state and there is no path that stores a

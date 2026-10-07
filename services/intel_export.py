@@ -10,11 +10,10 @@ anyway, so anything here that tried would simply fail. But it is also the
 design: an export that mutated what it was exporting is a backup you cannot
 trust, and this one runs against a store that is already in trouble.
 
-BOUNDED, AND HONEST ABOUT IT. `trades` alone is 129,578 rows and
-`learning_outcomes` is 2.69 million. Dumping those as markdown produces a
-file nobody reads and a request that times out. So the derived, irreplaceable
-intelligence is exported in full -- wallet profiles, clusters, patterns --
-and the bulk tables are summarised with their counts and their extremes,
+BOUNDED, AND HONEST ABOUT IT. `trades` alone is 129,578 rows. Dumping
+that as markdown produces a file nobody reads and a request that times out.
+So the derived, irreplaceable intelligence is exported in full -- wallet
+profiles, clusters -- and the bulk tables are summarised with their counts and their extremes,
 with `TRUNCATED` stated wherever a cap was applied. A backup that quietly
 omits things is worse than one that says what it left.
 
@@ -83,10 +82,7 @@ def export_markdown() -> str:
     sizes = []
     for t in ("trades", "transactions", "token_transfers", "funding_edges",
               "wallet_profiles", "wallet_clusters", "wallet_relationships",
-              "alert_intel", "patterns", "pattern_observations",
-              "learning_examples", "learning_outcomes", "learning_features",
-              "autonomous_investigations", "autonomous_checkpoints",
-              "autonomous_events", "tokens", "prices",
+              "alert_intel", "tokens", "prices",
               "api_usage", "alerts", "discovery_runs", "discovery_wallets"):
         sizes.append([t, _n(f"SELECT COUNT(*) AS n FROM {t}")])
     L += _table(["table", "rows"], sorted(sizes, key=lambda r: -r[1]))
@@ -110,22 +106,6 @@ def export_markdown() -> str:
                      for r in rows])
     else:
         L += ["_None recorded, or the columns differ on this build._"]
-    L += [""]
-
-    # --------------------------------------------------------- patterns --
-    n = _n("SELECT COUNT(*) AS n FROM patterns")
-    L += [f"## Learned patterns ({n:,})", ""]
-    rows = _rows(
-        "SELECT id, kind, name, support, confidence, lift, state, created_at "
-        "FROM patterns ORDER BY COALESCE(support,0) DESC LIMIT ?", (CAP,))
-    if rows:
-        L += _table(["id", "kind", "name", "support", "conf", "lift",
-                     "state"],
-                    [[r.get("id"), r.get("kind"), r.get("name"),
-                      r.get("support"), r.get("confidence"), r.get("lift"),
-                      r.get("state")] for r in rows])
-    else:
-        L += ["_None recorded._"]
     L += [""]
 
     # --------------------------------------------------------- clusters --
@@ -192,10 +172,6 @@ def export_markdown() -> str:
           "Stated plainly, so nobody discovers it later:", "",
           "- Raw trade legs, transfers and transactions — only the "
           "per-wallet aggregate above.",
-          "- `learning_outcomes` and `learning_features` — millions of rows "
-          "of model training data, reproducible from the examples.",
-          "- `autonomous_checkpoints` — the investigation snapshot trail, "
-          "which is what filled the volume.",
           "- Anything from `.env`. No key, token or secret is read by this "
           "module.", ""]
     return "\n".join(L)

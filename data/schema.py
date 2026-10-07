@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 48
+SCHEMA_VERSION = 49
 
 # Tables a deleted subsystem left behind.
 #
@@ -77,6 +77,47 @@ DROPPED_TABLES = (
     "radar_chains",
     "dex_pools",
     "dex_paid",
+
+    # THE AUTONOMOUS ENGINE, THE PATTERN LAYER AND THE LEARNING LAYER,
+    # retired entire. All three had been switched off by default since
+    # 2026-09-30 and none of them could reach an alert; what they still
+    # did was hold most of the volume -- `learning_outcomes` (3.1M rows)
+    # and `autonomous_checkpoints` (2.25M rows of JSON) were the two tables
+    # that filled the disk on 2026-09-27. A DROP unlinks a page tree rather
+    # than journalling millions of rows, which is the only deletion a store
+    # this close to full can complete.
+    #
+    # `pattern_cursors` is NOT here and must never be: it holds the live
+    # `relations:funding` and `funding:flags` cursors (`data/cursors.py`),
+    # and dropping it would rebuild the relationship graph from zero.
+    #
+    # docs/ARCHIVE_AUTONOMOUS_AND_LEARNING.md keeps the architecture and
+    # the measured lessons. Child rows first, as above; the two biggest
+    # tables are children, so they also go first.
+    "autonomous_checkpoints",
+    "autonomous_investigations",
+    "autonomous_watchers",
+    "autonomous_events",
+    "entity_anomalies",
+    "entity_archetypes",
+    "pattern_observations",
+    "patterns",
+    "learning_drift",
+    "learning_replays",
+    "learning_promotions",
+    "learning_dataset_members",
+    "learning_datasets",
+    "calibration_candidates",
+    "assessment_evaluations",
+    "learning_case_links",
+    "learning_cases",
+    "scan_assessments",
+    "learning_evaluations",
+    "learning_predictions",
+    "learning_outcomes",
+    "learning_features",
+    "learning_models",
+    "learning_examples",
 )
 
 
@@ -1268,296 +1309,18 @@ CREATE TABLE IF NOT EXISTS wallet_backfills (
 )"""
 
 
-# ------------------------------------------------ autonomous intelligence --
-#
-# The autonomous subsystem's OWN tables, and only the facts nothing else owns.
-#
-# Everything this engine reasons about already has a canonical owner and is
-# read from it: wallet money from the ledger,
-# funding from `funding_edges`, relationships from `wallet_relationships`,
-# market from the market services, alert outcomes from `alert_performance`.
-# What none of them holds is the engine's own working state -- what it has
-# SEEN, what it is LOOKING at, what it DECIDED and why -- so that is all these
-# four tables carry. A fifth table holding a second copy of a wallet's trades
-# would be the failure this whole boundary exists to prevent.
-#
-# Prefixed `autonomous_` so the isolation is visible in a table listing, and
-# so dropping the subsystem is dropping four tables and nothing else.
-
-# One row per normalized event, whatever door it came in through.
-#
-# `event_key` is a DETERMINISTIC fingerprint of the underlying fact, not of
-# the delivery: the same pool creation seen by the poller, then again by a
-# retry after a restart, then again by a backfill, produces one key and
-# therefore one row, one investigation and one decision. Without it a restart
-# during a burst duplicates every downstream consequence, which is the failure
-# mode the brief names first.
-TABLES["autonomous_events"] = """
-CREATE TABLE IF NOT EXISTS autonomous_events (
-  id            PK_,
-  event_key     TEXT_ NOT NULL UNIQUE,
-  chain         TEXT_ NOT NULL,
-  event_type    TEXT_ NOT NULL,
-  ts            INT_ NOT NULL,
-  observed_at   INT_ NOT NULL,
-  block_or_slot INT_,
-  tx_hash       TEXT_,
-  log_index     INT_,
-  wallet        TEXT_,
-  counterparty  TEXT_,
-  token         TEXT_,
-  contract      TEXT_,
-  pool          TEXT_,
-  deployer      TEXT_,
-  action        TEXT_,
-  amount        REAL_,
-  usd_value     REAL_,
-  price_usd     REAL_,
-  market_cap_usd REAL_,
-  liquidity_usd REAL_,
-  venue         TEXT_,
-  launchpad     TEXT_,
-  source        TEXT_ NOT NULL,
-  confidence    TEXT_,
-  data_state    TEXT_,
-  priority      REAL_ NOT NULL DEFAULT 0,
-  state         TEXT_ NOT NULL DEFAULT 'NEW',
-  filtered_why  TEXT_,
-  evidence      JSON_,
-  seen_count    INT_ NOT NULL DEFAULT 1,
-  last_seen_at  INT_
-)"""
-
-# The system's own watchers. NOT personal tracking: `personal.py` owns what a
-# person asked to follow and this owns what the machine looks at on its own.
-# Keeping them in separate tables is what makes "the engine must never
-# subscribe a user" enforceable rather than a convention.
-TABLES["autonomous_watchers"] = """
-CREATE TABLE IF NOT EXISTS autonomous_watchers (
-  watcher_id   TEXT_ PRIMARY KEY,
-  name         TEXT_ NOT NULL,
-  kind         TEXT_ NOT NULL,
-  scope_type   TEXT_ NOT NULL,
-  scope_id     TEXT_,
-  chain        TEXT_,
-  source       TEXT_,
-  venue        TEXT_,
-  event_types  JSON_,
-  status       TEXT_ NOT NULL DEFAULT 'ACTIVE',
-  config       JSON_,
-  priority     INT_ NOT NULL DEFAULT 5,
-  cooldown_s   INT_ NOT NULL DEFAULT 0,
-  created_at   INT_ NOT NULL,
-  updated_at   INT_ NOT NULL,
-  last_seen_at INT_,
-  last_error   TEXT_,
-  cursor       TEXT_,
-  next_check   INT_,
-  events_seen  INT_ NOT NULL DEFAULT 0
-)"""
-
-# One investigation per subject, carried across observations.
-#
-# `next_check_at` is the whole of the self-follow-up: a candidate with
-# insufficient evidence is not thrown away, it is scheduled. And the UNIQUE
-# key means a second event about the same subject JOINS the investigation
-# already open rather than starting a rival one -- the difference between an
-# engine that accumulates evidence and one that keeps starting over.
-TABLES["autonomous_investigations"] = """
-CREATE TABLE IF NOT EXISTS autonomous_investigations (
-  id             PK_,
-  investigation_key TEXT_ NOT NULL UNIQUE,
-  trigger_event_id  INT_,
-  entity_type    TEXT_ NOT NULL,
-  entity_id      TEXT_ NOT NULL,
-  chain          TEXT_ NOT NULL,
-  reason         TEXT_ NOT NULL,
-  status         TEXT_ NOT NULL DEFAULT 'QUEUED',
-  priority       REAL_ NOT NULL DEFAULT 0,
-  cost_budget    INT_ NOT NULL DEFAULT 0,
-  cost_spent     INT_ NOT NULL DEFAULT 0,
-  created_at     INT_ NOT NULL,
-  started_at     INT_,
-  updated_at     INT_ NOT NULL,
-  next_check_at  INT_,
-  attempt_count  INT_ NOT NULL DEFAULT 0,
-  observations   INT_ NOT NULL DEFAULT 0,
-  evidence       JSON_,
-  decision       TEXT_,
-  decision_why   TEXT_,
-  decided_at     INT_,
-  alert_id       INT_,
-  error          TEXT_
-)"""
-
-# What changed between one observation and the next. The "what changed?"
-# engine reads nothing else: each row is a diff the worker already computed,
-# so the answer never depends on re-deriving a past state that has moved.
-TABLES["autonomous_checkpoints"] = """
-CREATE TABLE IF NOT EXISTS autonomous_checkpoints (
-  id          PK_,
-  investigation_id INT_ NOT NULL,
-  ts          INT_ NOT NULL,
-  kind        TEXT_ NOT NULL,
-  summary     TEXT_,
-  changed     JSON_,
-  snapshot    JSON_,
-  cost        INT_ NOT NULL DEFAULT 0
-)"""
-
-
-# ---------------------------------------------------------------------------
-# Pattern intelligence. What the bot has learned from its own observations.
-# ---------------------------------------------------------------------------
-#
-# Additive and read by one package. Nothing outside `autonomous/patterns/`
-# writes a row here, and nothing that decides an alert reads one unless the
-# pattern has reached ACTIVE -- which is a state only validation on held-back
-# observations can grant.
-
-# One row per pattern PER VERSION. Never updated in a way that destroys the
-# past reading.
-#
-# A pattern is a claim about the world, and the claim changes as evidence
-# arrives: a funding-before-buy structure that looked strong over forty
-# observations may be ordinary over four hundred. Overwriting the row would
-# make "what did we believe in September" unanswerable, and the whole value of
-# keeping patterns is being able to ask that later. So a material change
-# closes the current version (`valid_to`) and opens the next, and the pair
-# (pattern_key, version) is the identity. `pattern_key` is built from the
-# predicate set, so the same combination rediscovered next week lands on the
-# same lineage rather than forking a rival.
-#
-# Every rate here is NULLABLE on purpose. A pattern with no measured outcome
-# has no rate; storing 0.0 would render as a measured failure, and this table
-# is read by a page whose whole job is to say how much evidence there is.
-TABLES["patterns"] = """
-CREATE TABLE IF NOT EXISTS patterns (
-  pattern_key     TEXT_ NOT NULL,
-  version         INT_  NOT NULL DEFAULT 1,
-  family          TEXT_ NOT NULL,
-  entity_type     TEXT_ NOT NULL,
-  chain           TEXT_,
-  name            TEXT_ NOT NULL,
-  description     TEXT_,
-  predicates      JSON_ NOT NULL,
-  status          TEXT_ NOT NULL DEFAULT 'DISCOVERED',
-  quality         TEXT_,
-  first_seen      INT_  NOT NULL,
-  last_seen       INT_  NOT NULL,
-  observations    INT_  NOT NULL DEFAULT 0,
-  sample          INT_  NOT NULL DEFAULT 0,
-  positive        INT_  NOT NULL DEFAULT 0,
-  negative        INT_  NOT NULL DEFAULT 0,
-  pattern_rate    REAL_,
-  baseline_rate   REAL_,
-  lift            REAL_,
-  coverage        REAL_,
-  median_outcome  REAL_,
-  baseline_median REAL_,
-  horizon         TEXT_,
-  holdout_sample  INT_  NOT NULL DEFAULT 0,
-  holdout_rate    REAL_,
-  population      INT_  NOT NULL DEFAULT 0,
-  valid_from      INT_  NOT NULL,
-  valid_to        INT_,
-  change_why      TEXT_,
-  status_why      TEXT_,
-  created_at      INT_  NOT NULL,
-  updated_at      INT_  NOT NULL,
-  PRIMARY KEY (pattern_key, version)
-)"""
-
-# One row per time a pattern was TRUE of an entity at a moment.
-#
-# `as_of` is the moment described and is part of the key, so a wallet matching
-# the same pattern on three different days is three observations -- collapsing
-# them would undercount exactly the recurrence a pattern exists to measure.
-#
-# `split` is the whole anti-overfitting argument. An observation is assigned
-# to DISCOVERY or HOLDOUT deterministically from its own key, BEFORE any
-# outcome is known, so a pattern cannot be validated on the observations that
-# produced it. Assigning the split from a clock or a random number would make
-# the assignment differ between runs and the holdout meaningless.
-#
-# `features` is what was true AT as_of, never now. Everything in it is read
-# from an append-only source; a value read from a column that is updated in
-# place is a fact from the future carrying a historical timestamp.
-TABLES["pattern_observations"] = """
-CREATE TABLE IF NOT EXISTS pattern_observations (
-  id              PK_,
-  observation_key TEXT_ NOT NULL UNIQUE,
-  pattern_key     TEXT_ NOT NULL,
-  chain           TEXT_ NOT NULL,
-  entity_type     TEXT_ NOT NULL,
-  entity_id       TEXT_ NOT NULL,
-  as_of           INT_  NOT NULL,
-  split           TEXT_ NOT NULL DEFAULT 'DISCOVERY',
-  features        JSON_,
-  outcome_pct     REAL_,
-  outcome_basis   TEXT_,
-  outcome_horizon TEXT_,
-  outcome_at      INT_,
-  outcome_state   TEXT_ NOT NULL DEFAULT 'NOT_COMPUTED',
-  alert_id        INT_,
-  created_at      INT_  NOT NULL
-)"""
-
-# A behavioural trait an entity has earned, with the measurement behind it.
-#
-# Multi-label by construction: the primary key includes the archetype, so a
-# wallet is every trait it qualifies for and most wallets are none. Forcing
-# one label per wallet would mean choosing between "enters early" and "takes
-# profit", which are not alternatives.
-TABLES["entity_archetypes"] = """
-CREATE TABLE IF NOT EXISTS entity_archetypes (
-  chain       TEXT_ NOT NULL,
-  entity_type TEXT_ NOT NULL,
-  entity_id   TEXT_ NOT NULL,
-  archetype   TEXT_ NOT NULL,
-  score       REAL_,
-  sample      INT_  NOT NULL DEFAULT 0,
-  quality     TEXT_,
-  evidence    JSON_,
-  first_seen  INT_  NOT NULL,
-  last_seen   INT_  NOT NULL,
-  PRIMARY KEY (chain, entity_type, entity_id, archetype)
-)"""
-
-# Something an entity did that its OWN history does not explain.
-#
-# UNUSUAL, and nothing more. `baseline` and `observed` are both stored so the
-# row can always show its own arithmetic, and `sample` says how much history
-# the baseline was built from -- a deviation from three observations is not a
-# deviation, and a row that could not say so would be a finding invented from
-# a short record.
-TABLES["entity_anomalies"] = """
-CREATE TABLE IF NOT EXISTS entity_anomalies (
-  id          PK_,
-  anomaly_key TEXT_ NOT NULL UNIQUE,
-  chain       TEXT_ NOT NULL,
-  entity_type TEXT_ NOT NULL,
-  entity_id   TEXT_ NOT NULL,
-  kind        TEXT_ NOT NULL,
-  ts          INT_  NOT NULL,
-  baseline    REAL_,
-  observed    REAL_,
-  deviation   REAL_,
-  sample      INT_  NOT NULL DEFAULT 0,
-  data_state  TEXT_ NOT NULL DEFAULT 'COMPUTED',
-  why         TEXT_,
-  evidence    JSON_,
-  investigation_id INT_,
-  created_at  INT_  NOT NULL
-)"""
-
-# Where each mining job reached.
+# Where each named background job reached (`data/cursors.py`).
 #
 # Its own table rather than `intel_cursors`, which is keyed per WALLET for the
-# incremental profile jobs. A pattern job's position is per job and per chain,
-# and squeezing it into a wallet-keyed table would mean inventing a fake
-# wallet value -- the kind of shortcut that makes the next reader of either
-# table wrong about what it holds.
+# incremental profile jobs. A job's position is per job and per chain, and
+# squeezing it into a wallet-keyed table would mean inventing a fake wallet
+# value -- the kind of shortcut that makes the next reader of either table
+# wrong about what it holds.
+#
+# The NAME outlived the pattern layer that created it, on purpose. It holds
+# the live `relations:funding` and `funding:flags` cursors of the wallet
+# intelligence jobs and the `nansen:*` cadence stamps; renaming it would
+# reset both cursors and rebuild the relationship graph from zero.
 TABLES["pattern_cursors"] = """
 CREATE TABLE IF NOT EXISTS pattern_cursors (
   job        TEXT_ NOT NULL,
@@ -1569,375 +1332,6 @@ CREATE TABLE IF NOT EXISTS pattern_cursors (
   last_error TEXT_,
   updated_at INT_  NOT NULL,
   PRIMARY KEY (job, chain)
-)"""
-
-
-# ------------------------------------------------ the learning layer (v30) --
-#
-# Training examples, the features that were true at one moment, and what
-# happened afterwards. Six tables rather than one wide nullable row, because
-# the four things being stored have four different lifecycles: an example is
-# written once and never changes, its features are written once per schema
-# version, its outcomes fill in over days as horizons close, and a prediction
-# arrives later still from a model that did not exist when the example was
-# made. One table holding all four would be rewritten on every horizon.
-#
-# NOTHING IN THIS GROUP DECIDES ANYTHING. No alert path reads it, no model
-# here has an ACTIVE state, and the absence of one is deliberate.
-
-# One moment, with every clock it has, kept apart.
-#
-# The columns look repetitive and are not: `chain_ts` is when the chain did
-# it, `observed_ts` is when THIS BOT stored it, and on a backfilled row they
-# are months apart. A dataset that keeps one column called "timestamp" has
-# already decided that question wrongly and cannot be asked about it later.
-TABLES["learning_examples"] = """
-CREATE TABLE IF NOT EXISTS learning_examples (
-  id              PK_,
-  example_key     TEXT_ NOT NULL UNIQUE,
-  dataset_version INT_ NOT NULL,
-  chain           TEXT_ NOT NULL,
-  origin          TEXT_ NOT NULL,
-  origin_id       INT_,
-  event_type      TEXT_,
-  entity_type     TEXT_ NOT NULL,
-  entity_id       TEXT_ NOT NULL,
-  wallet          TEXT_,
-  token           TEXT_,
-  deployer        TEXT_,
-  cluster_id      INT_,
-  funding_src     TEXT_,
-  as_of_world     TEXT_ NOT NULL,
-  reference_ts    INT_ NOT NULL,
-  chain_ts        INT_,
-  observed_ts     INT_,
-  processed_ts    INT_,
-  investigated_ts INT_,
-  decided_ts      INT_,
-  alerted_ts      INT_,
-  feature_ts      INT_,
-  outcome_ts      INT_,
-  matured_ts      INT_,
-  signal_state    TEXT_,
-  decision        TEXT_,
-  label           TEXT_,
-  eligibility     TEXT_ NOT NULL DEFAULT 'NOT_MATURE',
-  eligibility_why TEXT_,
-  data_state      TEXT_,
-  split           TEXT_,
-  split_method    TEXT_,
-  feature_version INT_,
-  provenance      JSON_,
-  created_at      INT_ NOT NULL,
-  updated_at      INT_ NOT NULL
-)"""
-
-# One family of features for one example. JSON because a feature family is a
-# document with its own shape and its own coverage, and a column per feature
-# would be a migration every time a builder learns a new one.
-#
-# `data_state` is per FAMILY, not per example: a token whose market history
-# is complete and whose deployer is unknown is one example with two different
-# answers, and a single flag would have to pick the flattering one.
-TABLES["learning_features"] = """
-CREATE TABLE IF NOT EXISTS learning_features (
-  example_id      INT_ NOT NULL,
-  family          TEXT_ NOT NULL,
-  feature_version INT_ NOT NULL,
-  as_of           INT_ NOT NULL,
-  as_of_world     TEXT_ NOT NULL,
-  data_state      TEXT_ NOT NULL,
-  coverage        REAL_,
-  sample          INT_,
-  dropped         INT_,
-  payload         JSON_ NOT NULL,
-  provenance      JSON_,
-  computed_at     INT_ NOT NULL,
-  PRIMARY KEY (example_id, family, feature_version)
-)"""
-
-# What happened after T0, one row per (example, metric, horizon).
-#
-# `maturity` is the column that stops this table lying. A row may exist with
-# no value at all: NOT_MATURE means the window has not closed, UNAVAILABLE
-# means it closed and nothing would quote the token. Neither is zero, and a
-# reader that filters on `value IS NOT NULL` gets a population conditioned on
-# the token still being quotable -- which is itself an outcome.
-TABLES["learning_outcomes"] = """
-CREATE TABLE IF NOT EXISTS learning_outcomes (
-  example_id   INT_ NOT NULL,
-  family       TEXT_ NOT NULL,
-  metric       TEXT_ NOT NULL,
-  horizon      TEXT_ NOT NULL,
-  value        REAL_,
-  reference    REAL_,
-  observed     REAL_,
-  samples      INT_,
-  maturity     TEXT_ NOT NULL,
-  data_state   TEXT_ NOT NULL,
-  source       TEXT_,
-  reading_ts   INT_,
-  due_ts       INT_ NOT NULL,
-  measured_at  INT_,
-  why          TEXT_,
-  PRIMARY KEY (example_id, metric, horizon)
-)"""
-
-# A fitted model, and every number needed to know whether to believe it.
-#
-# There is no ACTIVE status. Nothing in this repository reads a prediction
-# to decide anything, and a state that promised otherwise would be the one
-# line of this schema somebody acts on.
-TABLES["learning_models"] = """
-CREATE TABLE IF NOT EXISTS learning_models (
-  id               PK_,
-  model_key        TEXT_ NOT NULL UNIQUE,
-  name             TEXT_ NOT NULL,
-  kind             TEXT_ NOT NULL,
-  target           TEXT_ NOT NULL,
-  target_kind      TEXT_ NOT NULL,
-  horizon          TEXT_,
-  version          INT_ NOT NULL DEFAULT 1,
-  status           TEXT_ NOT NULL DEFAULT 'CANDIDATE',
-  dataset_version  INT_ NOT NULL,
-  feature_version  INT_ NOT NULL,
-  split_method     TEXT_ NOT NULL,
-  training_cutoff  INT_,
-  train_n          INT_,
-  validation_n     INT_,
-  holdout_n        INT_,
-  positive_n       INT_,
-  base_rate        REAL_,
-  features_used    JSON_,
-  params           JSON_,
-  metrics          JSON_,
-  calibration      JSON_,
-  refused_why      TEXT_,
-  created_at       INT_ NOT NULL,
-  updated_at       INT_ NOT NULL
-)"""
-
-# What a model said, before anything was known about whether it was right.
-#
-# Written once and never rewritten: the prediction and the outcome it is
-# eventually judged against are separate rows joined by the example, so a
-# model cannot be made to look better by a later pass touching its old
-# predictions.
-TABLES["learning_predictions"] = """
-CREATE TABLE IF NOT EXISTS learning_predictions (
-  id             PK_,
-  model_id       INT_ NOT NULL,
-  example_id     INT_ NOT NULL,
-  model_key      TEXT_ NOT NULL,
-  target         TEXT_ NOT NULL,
-  horizon        TEXT_,
-  reference_ts   INT_ NOT NULL,
-  prediction     REAL_,
-  probability    REAL_,
-  band           TEXT_,
-  feature_version INT_ NOT NULL,
-  dataset_version INT_ NOT NULL,
-  split          TEXT_,
-  predicted_at   INT_ NOT NULL,
-  outcome_value  REAL_,
-  outcome_maturity TEXT_,
-  evaluated_at   INT_,
-  evaluation     TEXT_ NOT NULL DEFAULT 'PENDING',
-  UNIQUE (model_id, example_id)
-)"""
-
-# One evaluation of one model, on one split, at one horizon.
-#
-# `sample` is NOT NULL on purpose. A metric without its denominator is the
-# thing this whole layer exists to stop being printed.
-TABLES["learning_evaluations"] = """
-CREATE TABLE IF NOT EXISTS learning_evaluations (
-  id           PK_,
-  model_id     INT_ NOT NULL,
-  model_key    TEXT_ NOT NULL,
-  split        TEXT_ NOT NULL,
-  horizon      TEXT_,
-  target_kind  TEXT_ NOT NULL,
-  sample       INT_ NOT NULL,
-  positives    INT_,
-  excluded     INT_,
-  metrics      JSON_ NOT NULL,
-  coverage     JSON_,
-  split_method TEXT_,
-  entity_split BOOL_,
-  evaluated_at INT_ NOT NULL,
-  UNIQUE (model_id, split, horizon)
-)"""
-
-
-# ------------------------------------------- scans and the case lab (v31) --
-#
-# THERE IS NO NEW SCAN TABLE. `discovery_runs` is already the one scan
-# ledger -- Telegram and the dashboard both end in it, it carries the source,
-# the identity, the counts and the market context frozen at scan time, and
-# `discovery_wallets` holds the per-wallet verdict with its own `observed_at`.
-# A second scan table would be a second answer to "what was scanned", which
-# is the split this repo closed in `.165`.
-#
-# What was missing is the layer ABOVE: a shadow reading of one scan, and a
-# place to keep the cases an operator wants investigated.
-
-# One shadow assessment of one scan, from what was knowable when it ran.
-#
-# Nine axes rather than one score. A single number cannot say "the wallets
-# look strong and the deployer is unknown", and a reader given one would
-# supply the missing half themselves. `axes` is JSON because an axis is a
-# document -- state, evidence, what was missing, the sample it rests on --
-# and a column per axis would be a migration every time one learns a new
-# kind of evidence.
-TABLES["scan_assessments"] = """
-CREATE TABLE IF NOT EXISTS scan_assessments (
-  run_id        INT_ NOT NULL,
-  chain         TEXT_ NOT NULL,
-  token         TEXT_ NOT NULL,
-  version       INT_ NOT NULL DEFAULT 1,
-  reference_ts  INT_ NOT NULL,
-  assessment    TEXT_ NOT NULL,
-  headline      TEXT_,
-  axes          JSON_ NOT NULL,
-  favourable    JSON_,
-  adverse       JSON_,
-  unknown       JSON_,
-  coverage      REAL_,
-  sample        JSON_,
-  data_state    TEXT_ NOT NULL,
-  source        TEXT_,
-  computed_at   INT_ NOT NULL,
-  -- chain leads the key, as it does everywhere else in this store. `run_id`
-  -- is already globally unique, so this is redundant on its own terms -- and
-  -- a schema with one exception to "chain is part of identity" is a schema
-  -- where the rule has stopped being one. `ix_scanassess_run` carries the
-  -- lookups that go by run alone.
-  PRIMARY KEY (chain, run_id, version)
-)"""
-
-# A contract an operator wants investigated, and what they say about it.
-#
-# `annotation` is a HUMAN CLAIM with provenance, never ground truth. It is
-# deliberately kept out of every feature vector: a label applied today
-# describes what somebody knows today, and letting it reach a snapshot of
-# last month would be the purest form of the leak this whole layer exists
-# to prevent.
-TABLES["learning_cases"] = """
-CREATE TABLE IF NOT EXISTS learning_cases (
-  id             PK_,
-  case_key       TEXT_ NOT NULL UNIQUE,
-  chain          TEXT_ NOT NULL,
-  token          TEXT_ NOT NULL,
-  case_type      TEXT_ NOT NULL DEFAULT 'UNKNOWN_CASE',
-  annotation     TEXT_,
-  annotated_by   TEXT_,
-  annotated_at   INT_,
-  annotation_confidence TEXT_,
-  external_reference TEXT_,
-  status         TEXT_ NOT NULL DEFAULT 'IMPORTED',
-  reconstructable TEXT_,
-  why            TEXT_,
-  scans          INT_,
-  observations   INT_,
-  first_observed INT_,
-  last_observed  INT_,
-  examples       INT_,
-  trainable      INT_,
-  outcome_coverage REAL_,
-  assessment     TEXT_,
-  evidence       JSON_,
-  created_at     INT_ NOT NULL,
-  updated_at     INT_ NOT NULL
-)"""
-
-# What the store actually holds about one case, row by row.
-#
-# Separate from the case so a re-run replaces the findings without touching
-# the operator's annotation, and so "we found nothing" is a visible empty
-# set rather than a case that looks un-run.
-TABLES["learning_case_links"] = """
-CREATE TABLE IF NOT EXISTS learning_case_links (
-  case_id     INT_ NOT NULL,
-  kind        TEXT_ NOT NULL,
-  ref_id      INT_ NOT NULL,
-  ref_ts      INT_,
-  world       TEXT_,
-  usable      TEXT_,
-  why         TEXT_,
-  linked_at   INT_ NOT NULL,
-  PRIMARY KEY (case_id, kind, ref_id)
-)"""
-
-
-# ---------------------------------- assessment evaluation (v32) ----------
-#
-# What was said at T0, beside what happened afterwards -- as a SEPARATE ROW.
-#
-# The assessment itself is never touched once written. An evaluation that
-# mutated the thing it evaluates would destroy the only property that makes
-# any of this evidence: that the reading existed before the outcome did. So
-# maturing outcomes produce rows here and nothing else.
-#
-# One row per (scan, assessment version, metric, horizon). The verdict and
-# the nine axis states are copied onto it, frozen as they were, because an
-# evaluation has to survive the assessment being superseded by a later
-# version -- and because a report that re-read the axes from the assessment
-# would silently change when the assessment rules did.
-TABLES["assessment_evaluations"] = """
-CREATE TABLE IF NOT EXISTS assessment_evaluations (
-  chain         TEXT_ NOT NULL,
-  run_id        INT_ NOT NULL,
-  version       INT_ NOT NULL,
-  metric        TEXT_ NOT NULL,
-  horizon       TEXT_ NOT NULL,
-  token         TEXT_,
-  example_id    INT_,
-  verdict       TEXT_ NOT NULL,
-  axes          JSON_,
-  coverage      REAL_,
-  usable_wallets INT_,
-  value         REAL_,
-  reference     REAL_,
-  observed      REAL_,
-  samples       INT_,
-  maturity      TEXT_ NOT NULL,
-  data_state    TEXT_ NOT NULL,
-  source        TEXT_,
-  reference_ts  INT_ NOT NULL,
-  due_ts        INT_,
-  outcome_ts    INT_,
-  evaluated_at  INT_ NOT NULL,
-  evaluator     INT_ NOT NULL DEFAULT 1,
-  PRIMARY KEY (chain, run_id, version, metric, horizon)
-)"""
-
-# A threshold somebody might change, measured against the population it
-# would have changed -- and NEVER applied.
-#
-# There is no promote route and no ACTIVE state. A calibration row says what
-# the rule would have done differently and what the outcomes were on both
-# sides of the line; turning that into a production change is a decision a
-# person makes by editing the constant, not something this table can do.
-TABLES["calibration_candidates"] = """
-CREATE TABLE IF NOT EXISTS calibration_candidates (
-  id             PK_,
-  candidate_key  TEXT_ NOT NULL UNIQUE,
-  setting        TEXT_ NOT NULL,
-  current_value  REAL_,
-  candidate_value REAL_,
-  metric         TEXT_ NOT NULL,
-  horizon        TEXT_ NOT NULL,
-  population     TEXT_ NOT NULL,
-  affected       INT_ NOT NULL,
-  sample_current INT_ NOT NULL,
-  sample_candidate INT_ NOT NULL,
-  current_summary JSON_,
-  candidate_summary JSON_,
-  verdict        TEXT_ NOT NULL,
-  why            TEXT_,
-  applied        BOOL_ NOT NULL DEFAULT 0,
-  computed_at    INT_ NOT NULL
 )"""
 
 
@@ -2064,215 +1458,13 @@ CREATE TABLE IF NOT EXISTS nansen_reconciliations (
 )"""
 
 
-#
-# Three tables, and §32 asked for the smallest practical set. A decision is
-# a COLUMN on the investigation rather than a table of its own: there is
-# exactly one decision per investigation and a separate table would only
-# add a join and the possibility of two.
-
-# ------------------------------------------ the model lifecycle (v37) ------
-#
-# Phase 7. Four tables and one rule: DATA, MODEL, EVALUATION and PROMOTION
-# are separate rows, so each arrow between them is something a reader can
-# look at afterwards rather than something inferred from a status.
-#
-# There is deliberately NO new model table. `learning_models` is already the
-# registry -- Phase 4 built it and the dashboard reads it -- and a second
-# one would be a second answer to "what models exist", which is the split
-# this repo has closed three times now. The lifecycle hangs off it by
-# columns (`dataset_id`, `stage`, `seed`, the hashes) added in
-# COLUMN_MIGRATIONS.
-
-# One dataset version. IMMUTABLE, and the key is what makes it so.
-#
-# `dataset_key` is a hash of the DEFINITION -- target, horizon, population,
-# the three version integers, split method, world, cutoff -- so asking for
-# the same dataset twice returns the same row rather than building a second
-# one, and changing any part of the definition produces a different key and
-# therefore a different dataset. Nothing reinterprets an old dataset in
-# place, because there is no name under which it could.
-#
-# `rows_hash` is the other half: the frozen member ids and their reference
-# times, hashed. It is what lets "the same dataset version reproduces the
-# same rows" be CHECKED rather than asserted -- a member table that quietly
-# gained a row would change this hash and fail its own gate.
-TABLES["learning_datasets"] = """
-CREATE TABLE IF NOT EXISTS learning_datasets (
-  id               PK_,
-  dataset_key      TEXT_ NOT NULL UNIQUE,
-  target           TEXT_ NOT NULL,
-  horizon          TEXT_,
-  population       TEXT_ NOT NULL,
-  feature_schema_version   INT_ NOT NULL,
-  dataset_version          INT_ NOT NULL,
-  outcome_contract_version INT_ NOT NULL,
-  split_method     TEXT_ NOT NULL,
-  world            TEXT_ NOT NULL,
-  training_cutoff  INT_ NOT NULL,
-  maturity_required TEXT_ NOT NULL,
-  -- What was there, what was kept, and what the difference was made of.
-  -- `eligible_n` without `excluded_n` is a survivor count, which is the
-  -- number this layer exists not to print on its own.
-  candidate_n      INT_ NOT NULL DEFAULT 0,
-  eligible_n       INT_ NOT NULL DEFAULT 0,
-  excluded_n       INT_ NOT NULL DEFAULT 0,
-  member_n         INT_ NOT NULL DEFAULT 0,
-  positives_n      INT_,
-  negatives_n      INT_,
-  entities_n       INT_,
-  -- All THREE splits are frozen at build time, not one. A candidate has to
-  -- pass TIME, ENTITY and COMBINED, and deriving two of them later from a
-  -- population that has grown would be measuring a different dataset.
-  train_n          INT_, validation_n INT_, holdout_n INT_, purged_n INT_,
-  time_train_n     INT_, time_validation_n INT_, time_holdout_n INT_,
-  entity_train_n   INT_, entity_validation_n INT_, entity_holdout_n INT_,
-  entities_both_sides INT_,
-  exclusions       JSON_,
-  coverage         JSON_,
-  source_versions  JSON_,
-  definition       JSON_ NOT NULL,
-  definition_hash  TEXT_ NOT NULL,
-  rows_hash        TEXT_ NOT NULL,
-  feature_hash     TEXT_,
-  nansen_state     TEXT_,
-  readiness        TEXT_ NOT NULL,
-  not_ready_why    JSON_,
-  leakage_findings JSON_,
-  created_at       INT_ NOT NULL,
-  frozen_at        INT_
-)"""
-
-# The frozen membership. One row per example that is IN the dataset.
-#
-# A dataset that stored only its filters would be a query, and a query
-# returns different rows every day. Freezing the ids is what makes
-# "reproducible" a property rather than a hope, and it is why the split
-# columns live here rather than on `learning_examples`: that column carries
-# ONE split from one method, and a dataset needs all three at once.
-TABLES["learning_dataset_members"] = """
-CREATE TABLE IF NOT EXISTS learning_dataset_members (
-  id             PK_,
-  dataset_id     INT_ NOT NULL,
-  example_id     INT_ NOT NULL,
-  chain          TEXT_,
-  entity_type    TEXT_,
-  entity_id      TEXT_,
-  origin         TEXT_,
-  reference_ts   INT_ NOT NULL,
-  outcome_value  REAL_,
-  label          REAL_,
-  split_time     TEXT_,
-  split_entity   TEXT_,
-  split_combined TEXT_,
-  UNIQUE (dataset_id, example_id)
-)"""
-
-# Every lifecycle action a PERSON took, and the evidence in front of them.
-#
-# Append-only. An approval that could be edited afterwards is not a record
-# of a decision, it is a record of the last person to touch the row, and
-# "who approved this and what did they see" is the whole question this
-# table exists to answer. `gates` is the gate report as it stood at the
-# moment of the action, copied rather than joined, for the same reason
-# a promotion copies the gate report.
-TABLES["learning_promotions"] = """
-CREATE TABLE IF NOT EXISTS learning_promotions (
-  id           PK_,
-  model_id     INT_,
-  model_key    TEXT_ NOT NULL,
-  dataset_id   INT_,
-  action       TEXT_ NOT NULL,
-  from_status  TEXT_,
-  to_status    TEXT_,
-  stage        TEXT_,
-  operator     TEXT_ NOT NULL,
-  note         TEXT_,
-  gates        JSON_,
-  gates_passed INT_,
-  gates_total  INT_,
-  restored_key TEXT_,
-  created_at   INT_ NOT NULL
-)"""
-
-# One controlled historical replay.
-#
-# Separate from `learning_evaluations` on purpose. An evaluation measures a
-# model on a SPLIT of the dataset it was fitted from; a replay walks a
-# window of history in order, asks what the model would have said at each
-# T0 from what was knowable then, and compares it with what actually
-# happened. They answer different questions and pooling them would let the
-# easier number stand in for the harder one.
-TABLES["learning_replays"] = """
-CREATE TABLE IF NOT EXISTS learning_replays (
-  id            PK_,
-  replay_key    TEXT_ NOT NULL UNIQUE,
-  model_id      INT_,
-  model_key     TEXT_ NOT NULL,
-  dataset_id    INT_,
-  target        TEXT_ NOT NULL,
-  horizon       TEXT_,
-  grouped_by    TEXT_,
-  window_from   INT_ NOT NULL,
-  window_to     INT_ NOT NULL,
-  sample        INT_ NOT NULL,
-  matured       INT_,
-  not_mature    INT_,
-  unavailable   INT_,
-  -- Named for what is actually skipped. A member at or before the
-  -- training cutoff was part of the fit, so replaying it is a memory test
-  -- with a performance metric's name on it; a member outside the window
-  -- was simply not asked about. Two different exclusions, two columns.
-  skipped_trained INT_,
-  outside_window INT_,
-  metrics       JSON_,
-  entities      JSON_,
-  by_window     JSON_,
-  concentration JSON_,
-  bounded       BOOL_ NOT NULL DEFAULT 1,
-  state         TEXT_ NOT NULL,
-  why           TEXT_,
-  created_at    INT_ NOT NULL
-)"""
-
-# One drift observation. A RECOMMENDATION at most.
-#
-# `kind` keeps four different questions apart: did performance move, did
-# coverage move, did the target distribution move, and is one signal family
-# losing its relationship with outcomes. A single "drift score" over the
-# four would be the universal model score this layer refuses to build,
-# wearing a different hat.
-TABLES["learning_drift"] = """
-CREATE TABLE IF NOT EXISTS learning_drift (
-  id            PK_,
-  model_key     TEXT_ NOT NULL,
-  model_id      INT_,
-  kind          TEXT_ NOT NULL,
-  subject       TEXT_ NOT NULL,
-  metric        TEXT_,
-  horizon       TEXT_,
-  window_from   INT_,
-  window_to     INT_,
-  recent_sample INT_ NOT NULL DEFAULT 0,
-  reference_sample INT_,
-  recent_value  REAL_,
-  reference_value REAL_,
-  delta_pct     REAL_,
-  detail        JSON_,
-  state         TEXT_ NOT NULL,
-  why           TEXT_,
-  observed_at   INT_ NOT NULL,
-  UNIQUE (model_key, kind, subject, horizon, observed_at)
-)"""
-
-
 # ------------------------------------------------------------ operations --
 #
 # Routing, supervision, repair and dashboard QA. Seven tables, and the
 # reason there are not more is that the existing ledgers were checked
 # first: `db.notifications` stays the wallet-alert recipient ledger and is
-# not touched here, `api_usage` stays the provider cost ledger, and
-# `learning_*` stays the model record. What these add is the one thing none
-# of them could say -- which CATEGORY of finding went to which DESTINATION,
+# not touched here and `api_usage` stays the provider cost ledger. What
+# these add is the one thing neither of them could say -- which CATEGORY of finding went to which DESTINATION,
 # under which policy, and why it did or did not go.
 
 # A place messages can be sent. DISCOVERED, never typed: `address` is only
@@ -2830,71 +2022,6 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_rel_b ON wallet_relationships(chain, wallet_b)",
     "CREATE INDEX IF NOT EXISTS ix_cluster_members ON cluster_members(chain, wallet)",
     "CREATE INDEX IF NOT EXISTS ix_profiles_computed ON wallet_profiles(computed_at)",
-    "CREATE INDEX IF NOT EXISTS ix_patterns_status ON patterns(status, last_seen)",
-    "CREATE INDEX IF NOT EXISTS ix_patterns_family ON patterns(family, chain)",
-    "CREATE INDEX IF NOT EXISTS ix_patterns_current ON patterns(valid_to, status)",
-    "CREATE INDEX IF NOT EXISTS ix_pobs_pattern ON pattern_observations(pattern_key, as_of)",
-    "CREATE INDEX IF NOT EXISTS ix_pobs_entity ON pattern_observations(chain, entity_type, entity_id)",
-    "CREATE INDEX IF NOT EXISTS ix_pobs_outcome ON pattern_observations(outcome_state, as_of)",
-    "CREATE INDEX IF NOT EXISTS ix_arch_entity ON entity_archetypes(chain, entity_type, entity_id)",
-    "CREATE INDEX IF NOT EXISTS ix_arch_kind ON entity_archetypes(archetype, last_seen)",
-    "CREATE INDEX IF NOT EXISTS ix_anom_entity ON entity_anomalies(chain, entity_type, entity_id, ts)",
-    "CREATE INDEX IF NOT EXISTS ix_anom_ts ON entity_anomalies(ts)",
-    # The learning layer. Every one of these serves a read the worker or the
-    # dashboard actually makes; an index nothing uses is a write nobody needs.
-    "CREATE INDEX IF NOT EXISTS ix_lex_ref ON learning_examples(dataset_version, reference_ts)",
-    "CREATE INDEX IF NOT EXISTS ix_lex_elig ON learning_examples(dataset_version, eligibility, reference_ts)",
-    "CREATE INDEX IF NOT EXISTS ix_lex_entity ON learning_examples(chain, entity_type, entity_id)",
-    "CREATE INDEX IF NOT EXISTS ix_lex_origin ON learning_examples(origin, origin_id)",
-    "CREATE INDEX IF NOT EXISTS ix_lex_split ON learning_examples(dataset_version, split)",
-    "CREATE INDEX IF NOT EXISTS ix_lfeat_family ON learning_features(family, data_state)",
-    "CREATE INDEX IF NOT EXISTS ix_lout_due ON learning_outcomes(maturity, due_ts)",
-    "CREATE INDEX IF NOT EXISTS ix_lout_metric ON learning_outcomes(metric, horizon, maturity)",
-    "CREATE INDEX IF NOT EXISTS ix_lmodel_status ON learning_models(status, target)",
-    "CREATE INDEX IF NOT EXISTS ix_lpred_model ON learning_predictions(model_id, evaluation)",
-    "CREATE INDEX IF NOT EXISTS ix_lpred_example ON learning_predictions(example_id)",
-    # v38: the one query the promotion gate makes. Without it, asking "does
-    # this model have matured out-of-sample evidence" walks the prediction
-    # log, and that log grows by five hundred rows a pass.
-    "CREATE INDEX IF NOT EXISTS ix_lpred_oos ON learning_predictions(model_id, oos_state, outcome_maturity)",
-    "CREATE INDEX IF NOT EXISTS ix_leval_model ON learning_evaluations(model_id, split)",
-    # Scans and cases.
-    "CREATE INDEX IF NOT EXISTS ix_scanassess_token ON scan_assessments(chain, token, reference_ts)",
-    "CREATE INDEX IF NOT EXISTS ix_scanassess_run ON scan_assessments(run_id, version)",
-    "CREATE INDEX IF NOT EXISTS ix_scanassess_state ON scan_assessments(assessment, reference_ts)",
-    # Every report in learning/validate.py filters version THEN a time
-    # bound, and /health counts the current version on every poll. Without
-    # this the cheap operational answer is a full scan of the table.
-    "CREATE INDEX IF NOT EXISTS ix_scanassess_version ON scan_assessments(version, reference_ts)",
-    "CREATE INDEX IF NOT EXISTS ix_lcase_token ON learning_cases(chain, token)",
-    "CREATE INDEX IF NOT EXISTS ix_lcase_status ON learning_cases(status, case_type)",
-    "CREATE INDEX IF NOT EXISTS ix_lcaselink_case ON learning_case_links(case_id, kind)",
-    # The model lifecycle. Each one serves a query the lifecycle, the gate
-    # or the Model Lab makes; none of them is speculative.
-    "CREATE INDEX IF NOT EXISTS ix_lds_target ON learning_datasets(target, population, created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_lds_ready ON learning_datasets(readiness, created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_ldsm_dataset ON learning_dataset_members(dataset_id, split_combined)",
-    "CREATE INDEX IF NOT EXISTS ix_ldsm_example ON learning_dataset_members(example_id)",
-    "CREATE INDEX IF NOT EXISTS ix_ldsm_entity ON learning_dataset_members(dataset_id, chain, entity_id)",
-    "CREATE INDEX IF NOT EXISTS ix_lprom_model ON learning_promotions(model_key, created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_lprom_action ON learning_promotions(action, created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_lreplay_model ON learning_replays(model_key, created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_lreplay_dataset ON learning_replays(dataset_id, created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_ldrift_model ON learning_drift(model_key, kind, observed_at)",
-    "CREATE INDEX IF NOT EXISTS ix_ldrift_state ON learning_drift(state, observed_at)",
-    "CREATE INDEX IF NOT EXISTS ix_lmodel_stage ON learning_models(stage, status)",
-    "CREATE INDEX IF NOT EXISTS ix_lmodel_dataset ON learning_models(dataset_id, target)",
-    # Evaluation. Every one of these serves a report the dashboard makes.
-    "CREATE INDEX IF NOT EXISTS ix_aeval_verdict ON assessment_evaluations(metric, horizon, verdict)",
-    "CREATE INDEX IF NOT EXISTS ix_aeval_run ON assessment_evaluations(run_id, version)",
-    "CREATE INDEX IF NOT EXISTS ix_aeval_mature ON assessment_evaluations(maturity, reference_ts)",
-    "CREATE INDEX IF NOT EXISTS ix_calib_setting ON calibration_candidates(setting, computed_at)",
-    "CREATE INDEX IF NOT EXISTS ix_auto_events_ts ON autonomous_events(chain, ts)",
-    "CREATE INDEX IF NOT EXISTS ix_auto_events_state ON autonomous_events(state, priority)",
-    "CREATE INDEX IF NOT EXISTS ix_auto_events_token ON autonomous_events(chain, token)",
-    "CREATE INDEX IF NOT EXISTS ix_auto_inv_due ON autonomous_investigations(status, next_check_at)",
-    "CREATE INDEX IF NOT EXISTS ix_auto_inv_entity ON autonomous_investigations(entity_type, entity_id)",
-    "CREATE INDEX IF NOT EXISTS ix_auto_ckpt ON autonomous_checkpoints(investigation_id, ts)",
     "CREATE INDEX IF NOT EXISTS ix_trades_wallet_token ON trades(chain, wallet, token, ts)",
     # Asked by every "did a high score actually do better" question, which
     # is the one this table exists for.

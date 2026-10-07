@@ -12,8 +12,7 @@ rather than by convention:
 
   * **It is named in `contract.AUTOMATIC`.** `contract.needs_human`
     defaults to True, so a playbook added without being classified refuses
-    instead of running. An omission must not become an approval -- the
-    same rule `@safe` defaults enforce in `learning/promotion.py`.
+    instead of running. An omission must not become an approval.
   * **It is bounded.** Attempts per incident, a cooldown between them,
     and a wall clock. §48: the supervisor must not become a failure
     source, and a repair loop that restarts a worker whose loop raises
@@ -77,29 +76,6 @@ def _verify_worker(ctx: dict) -> dict:
     return {"ok": ok,
             "why": ("the task is running again" if ok else
                     f"the task is still {row.get('task')}: {row.get('why')}")}
-
-
-async def _expire_engine_leases(ctx: dict) -> dict:
-    from autonomous import investigations as INV
-    n = INV.expire(older_than_s=0, limit=200, now=_now())
-    return {"ok": True, "freed": int(n or 0),
-            "why": f"expired {int(n or 0)} engine lease(s)"}
-
-
-def _engine_stale() -> int:
-    try:
-        from autonomous import investigations as INV
-        h = INV.health() or {}
-        return int(h.get("leased_stale") or 0)
-    except Exception:                                        # noqa: BLE001
-        return 0
-
-
-def _verify_engine_leases(ctx: dict) -> dict:
-    n = _engine_stale()
-    return {"ok": n == 0,
-            "why": ("no stale engine leases remain" if n == 0 else
-                    f"{n} engine lease(s) are still stale")}
 
 
 async def _republish_commands(ctx: dict) -> dict:
@@ -327,13 +303,6 @@ PLAYBOOKS: dict = {
         "run": _restart_worker, "verify": _verify_worker,
         "severity": c.SEV_HIGH,
     },
-    "expire_engine_leases": {
-        "kind": REPAIR, "automatic": "stale lease recovery",
-        "issue": "engine investigations are held by a worker that died",
-        "action": "expire the stale leases so the rows requeue",
-        "run": _expire_engine_leases, "verify": _verify_engine_leases,
-        "severity": c.SEV_MEDIUM, "subsystem": "autonomous_worker",
-    },
     "republish_commands": {
         "kind": REPAIR, "automatic": "command menu republish",
         "issue": "the Telegram command menu does not match the router",
@@ -537,8 +506,6 @@ def _state_of(subsystem: str, ctx: dict) -> str:
     """A short readable state for the ledger's before/after columns."""
     if subsystem in REG.WORKERS:
         return _worker_state(subsystem)
-    if subsystem == "autonomous_worker":
-        return f"stale_leases={_engine_stale()}"
     if subsystem == "notification_delivery":
         return f"stranded={_stranded()}"
     if subsystem == "qa":

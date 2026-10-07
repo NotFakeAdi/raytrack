@@ -109,8 +109,7 @@ export default function Settings() {
               </div>
               <p className="note">
                 Alert routing, destinations and per-category delivery live on
-                the Notifications tab. Learning and model promotion are not
-                configurable from here at all.
+                the Notifications tab.
               </p>
             </>
           )}

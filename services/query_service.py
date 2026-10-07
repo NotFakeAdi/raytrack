@@ -235,14 +235,14 @@ ALERT_KIND_COUNT = {"dormant": "dormant_count", "fresh": "freshie_count",
                     "whale": "whale_count", "smart_money": "smart_money_count"}
 
 #: `alerts` is the ONE alert ledger, and more than the wallet watcher has
-#: written to it: the autonomous engine (alert_type "autonomous"), and the
-#: retired deployment pipeline before it (alert_type "deployment").
+#: written to it: the autonomous engine (alert_type "autonomous") and the
+#: deployment pipeline (alert_type "deployment"), both since retired.
 #:
 #: The page titled "Wallet Alerts" listed and counted all of them, under a
 #: hint reading "every wallet alert", while saying in its own subtitle that
-#: the others live elsewhere. "deployment" STAYS in this list after the
-#: pipeline's retirement: the rows it wrote are still in `alerts`, and
-#: dropping the name would silently fold them back into the wallet count.
+#: the others live elsewhere. BOTH names STAY in this list after their
+#: subsystems' retirement: the rows they wrote are still in `alerts`, and
+#: dropping a name would silently fold them back into the wallet count.
 NON_WALLET_ALERT_TYPES = ("deployment", "autonomous")
 
 

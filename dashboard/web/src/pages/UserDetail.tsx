@@ -3,7 +3,7 @@ import { REFRESH, useLive } from "../lib/refresh";
 import {
   Body, Chain, Freshly, Panel, Stat, Table, TokenLink, ago, num, stamp,
 } from "../lib/ui";
-import { words } from "./AutonomousCommon";
+import { words } from "../lib/words";
 
 interface D {
   ok: boolean; reason?: string;

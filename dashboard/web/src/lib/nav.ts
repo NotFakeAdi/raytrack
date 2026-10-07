@@ -33,11 +33,9 @@ export interface PageDef {
    * while staying routed. Not the same as "not primary": a tab is
    * one click away and meant to be found, this is meant not to be.
    *
-   * The autonomous engine and the learning layer are hidden rather
-   * than deleted, on request -- they are switched off, they cost
-   * nothing while nobody opens them, and a page that polls is load on
-   * the web. Reachable by URL and by the command palette for whoever
-   * switches them back on.
+   * The autonomous engine and the learning layer were hidden this way
+   * before they were retired whole; no page uses it today, and
+   * `workspaceTabs` still honours it.
    */
   hidden?: boolean;
   /** The workspace this page is a tab of, by key. */
@@ -63,7 +61,7 @@ export interface PageDef {
 // system doing by itself, and -- last, because it is where you go when
 // something is wrong rather than where you start -- is it healthy.
 // "Autonomous" was a group of its own until 2026-09-30, holding Engine
-// and Learning; they moved under Intelligence, which is what they are.
+// and Learning; both subsystems were later retired whole, with Patterns.
 // "Radar" held the DEX Radar and its setup page; the whole scanning
 // subsystem was removed from the backend, so the group went with it.
 export const GROUP_ORDER = [
@@ -80,14 +78,14 @@ export interface WorkspaceDef {
   title: string;
   /** Page paths, in tab order. The first is normally `home`. */
   pages: string[];
-  /** A workspace nested inside another (Patterns inside the Engine). */
+  /** A workspace nested inside another. None today: Patterns, inside the
+   *  Engine, was the only one, and both were retired. */
   parent?: string;
 }
 
 // The tab strips. One entry per primary page that has more than one screen
-// behind it, plus Patterns, which is a workspace inside the Engine workspace
-// because it is six screens of its own and flattening it would have put
-// eleven tabs on one strip.
+// behind it. (Engine, Patterns and Learning were workspaces too, until the
+// subsystems behind them were retired.)
 export const WORKSPACES: WorkspaceDef[] = [
   { key: "tokens", home: "tokens", title: "Tokens",
     pages: ["tokens", "live-tokens", "live", "watches"] },
@@ -95,27 +93,13 @@ export const WORKSPACES: WorkspaceDef[] = [
     pages: ["wallets", "top-wallets", "dormant", "watchers", "rankings",
             "compare", "intelligence", "candidates"] },
   { key: "scans", home: "scans", title: "Scans",
-    pages: ["scans", "learning/scans"] },
+    pages: ["scans"] },
   { key: "alerts", home: "alerts", title: "Alerts",
     pages: ["alerts", "performance", "activity"] },
-  { key: "engine", home: "autonomous", title: "Engine",
-    pages: ["autonomous", "autonomous/investigations",
-            "autonomous/watchers", "autonomous/events",
-            "autonomous/signals", "autonomous/health", "patterns"] },
-  { key: "patterns", home: "patterns", title: "Patterns", parent: "engine",
-    pages: ["patterns", "patterns/all", "patterns/candidates",
-            "patterns/archetypes", "patterns/anomalies",
-            "patterns/foundation"] },
-  { key: "learning", home: "learning", title: "Learning",
-    pages: ["learning", "learning/cases", "learning/quality",
-            "learning/outcomes",
-            "learning/models", "learning/predictions", "learning/lab",
-            "learning/lab/datasets", "learning/lab/promotion",
-            "learning/axes"] },
   { key: "health", home: "health", title: "Health",
     pages: ["health", "ops", "ops/incidents", "ops/qa"] },
   { key: "providers", home: "providers", title: "Providers",
-    pages: ["providers", "api", "nansen", "coverage"] },
+    pages: ["providers", "api", "nansen", "coverage", "foundation"] },
   { key: "settings", home: "settings", title: "Settings",
     pages: ["settings", "settings/notifications", "database", "users"] },
 ];
@@ -192,10 +176,6 @@ export const PAGES: PageDef[] = [
   { path: "scans", title: "Scan History", icon: "scan", group: "Monitor",
     primary: true, workspace: "scans", tabLabel: "History",
     keywords: ["scan", "holders", "history", "telegram", "who scanned"] },
-  { path: "learning/scans", title: "Scan Intelligence", icon: "search",
-    group: "Monitor", workspace: "scans", tabLabel: "Intelligence",
-    keywords: ["scan", "assessment", "evidence", "coverage", "axis",
-               "shadow", "history", "telegram", "dashboard"] },
 
   { path: "alerts", title: "Wallet Alerts", icon: "bell", group: "Monitor",
     primary: true, workspace: "alerts", tabLabel: "Wallet",
@@ -215,95 +195,6 @@ export const PAGES: PageDef[] = [
   { path: "alpha", title: "Alpha", icon: "sparkles", group: "Intelligence",
     primary: true,
     keywords: ["alpha feed", "events", "interesting", "high value"] },
-  // The investigation AGENT headed this workspace and was deleted whole.
-  // The engine's own investigations take the row rather than the row
-  // going too: they are the same question ("what did this system
-  // conclude, and on what"), and they are still written.
-  { path: "autonomous/investigations", title: "Investigate",
-    icon: "binoculars", group: "Intelligence", workspace: "engine",
-    tabLabel: "Investigations",
-    keywords: ["autonomous", "investigation", "evidence", "checkpoint",
-               "engine", "decision", "triage", "coverage"] },
-  { path: "learning/cases", title: "Case Lab", icon: "flask",
-    group: "Intelligence", workspace: "learning", tabLabel: "Cases",
-    keywords: ["case", "import", "annotation", "historical", "reconstruct",
-               "library", "evidence"] },
-
-  // --------------------------------------------------------- Autonomous --
-  { path: "autonomous", title: "Engine", icon: "cpu", group: "Intelligence",
-    hidden: true, workspace: "engine", tabLabel: "Control Room",
-    keywords: ["autonomous", "engine", "intelligence",
-               "control room"] },
-  { path: "autonomous/watchers", title: "Pool Watchers", icon: "radar",
-    group: "Intelligence", workspace: "engine", tabLabel: "Watchers",
-    keywords: ["autonomous", "watcher", "pool", "system watcher"] },
-  { path: "autonomous/events", title: "Events", icon: "pulse",
-    group: "Intelligence", workspace: "engine",
-    keywords: ["autonomous", "event", "stream", "canonical"] },
-  { path: "autonomous/signals", title: "Signals", icon: "bolt",
-    group: "Intelligence", workspace: "engine",
-    keywords: ["autonomous", "signal", "confirmed", "alert"] },
-  { path: "autonomous/health", title: "Engine Health", icon: "heart",
-    group: "Intelligence", workspace: "engine", tabLabel: "Health",
-    keywords: ["autonomous", "health", "cost", "queue", "provider"] },
-  { path: "patterns", title: "Patterns", icon: "sparkles",
-    group: "Intelligence", workspace: "patterns", tabLabel: "Overview",
-    keywords: ["pattern", "learning", "discovery", "lift", "baseline"] },
-  { path: "patterns/all", title: "All Patterns", icon: "list",
-    group: "Intelligence", workspace: "patterns", tabLabel: "All",
-    keywords: ["pattern", "validated", "candidate", "lift", "sample"] },
-  { path: "patterns/candidates", title: "Pattern Candidates", icon: "flask",
-    group: "Intelligence", workspace: "patterns", tabLabel: "Candidates",
-    keywords: ["pattern", "candidate", "unvalidated", "shadow"] },
-  { path: "patterns/archetypes", title: "Archetypes", icon: "users",
-    group: "Intelligence", workspace: "patterns",
-    keywords: ["archetype", "trait", "behaviour", "wallet", "token",
-               "deployer"] },
-  { path: "patterns/anomalies", title: "Anomalies", icon: "alert",
-    group: "Intelligence", workspace: "patterns",
-    keywords: ["anomaly", "unusual", "baseline", "deviation"] },
-  { path: "patterns/foundation", title: "Data Foundation", icon: "database",
-    group: "Intelligence", workspace: "patterns", tabLabel: "Foundation",
-    keywords: ["foundation", "graph", "relationship", "observation",
-               "universe", "coverage", "timing", "trust", "integrity"] },
-
-  { path: "learning", title: "Learning", icon: "flask", group: "Intelligence",
-    hidden: true, workspace: "learning", tabLabel: "Data",
-    keywords: ["learning", "dataset", "training", "example", "outcome",
-               "maturity", "horizon", "feature"] },
-  { path: "learning/quality", title: "Point-in-Time", icon: "clock",
-    group: "Intelligence", workspace: "learning",
-    keywords: ["leakage", "lookahead", "holdout", "split", "entity", "time",
-               "validation", "point-in-time"] },
-  { path: "learning/outcomes", title: "Assessment Outcomes", icon: "chart",
-    group: "Intelligence", workspace: "learning", tabLabel: "Outcomes",
-    keywords: ["outcome", "verdict", "distribution", "evaluation",
-               "horizon", "denominator", "sample", "validation"] },
-  { path: "learning/models", title: "Models", icon: "sparkles",
-    group: "Intelligence", workspace: "learning",
-    keywords: ["model", "baseline", "shadow", "logistic", "metric", "auc",
-               "calibration", "refused"] },
-  { path: "learning/predictions", title: "Shadow Predictions", icon: "list",
-    group: "Intelligence", workspace: "learning", tabLabel: "Predictions",
-    keywords: ["prediction", "shadow", "log", "measured", "pending",
-               "out of sample", "oos"] },
-  { path: "learning/lab", title: "Model Lab", icon: "flask",
-    group: "Intelligence", workspace: "learning", tabLabel: "Lab",
-    keywords: ["model", "lab", "lifecycle", "candidate", "promotion",
-               "gate", "replay", "backtest", "drift", "holdout", "shadow"] },
-  { path: "learning/lab/datasets", title: "Dataset Versions",
-    icon: "database", group: "Intelligence", workspace: "learning",
-    tabLabel: "Datasets",
-    keywords: ["dataset", "version", "frozen", "immutable", "population",
-               "split", "purge", "coverage", "reproducible", "hash"] },
-  { path: "learning/lab/promotion", title: "Promotion", icon: "usercheck",
-    group: "Intelligence", workspace: "learning",
-    keywords: ["promotion", "approve", "reject", "retire", "rollback",
-               "operator", "queue", "eligible", "active", "shadow"] },
-  { path: "learning/axes", title: "Axis Validation", icon: "list",
-    group: "Intelligence", workspace: "learning", tabLabel: "Axes",
-    keywords: ["axis", "coverage", "evidence", "unknown", "missing",
-               "calibration", "threshold", "candidate"] },
 
   // ------------------------------------------------------------- System --
   { path: "health", title: "Health", icon: "heart", group: "System",
@@ -336,6 +227,13 @@ export const PAGES: PageDef[] = [
   { path: "coverage", title: "Coverage", icon: "layers", group: "System",
     workspace: "providers",
     keywords: ["chains", "capabilities", "support"] },
+  // Was `patterns/foundation`, a tab of the retired Patterns workspace.
+  // The graph and the trade timing it reports belong to wallet
+  // intelligence, so it moved beside Coverage rather than going too.
+  { path: "foundation", title: "Data Foundation", icon: "database",
+    group: "System", workspace: "providers", tabLabel: "Foundation",
+    keywords: ["foundation", "graph", "relationship", "funding", "cluster",
+               "timing", "observed", "outcome", "trust", "integrity"] },
 
   { path: "settings", title: "Settings", icon: "sliders", group: "System",
     primary: true, workspace: "settings", tabLabel: "Overview",
@@ -430,8 +328,9 @@ export function isActive(p: PageDef, pathname: string, search: string): boolean 
   if (!p.primary) return false;
   const ws = workspaceOf(place.page.path);
   if (!ws) return false;
-  // A nested workspace lights its parent's entry too: Patterns is inside the
-  // Engine, and the sidebar has no entry of its own for it.
+  // A nested workspace lights its parent's entry too, because the sidebar
+  // has no entry of its own for it. (Patterns, inside the Engine, was the
+  // only one; both were retired.)
   const parent = ws.parent ? workspaceByKey(ws.parent) : null;
   if (ws.home === p.path || parent?.home === p.path) return true;
   // THE HOME OF A WORKSPACE NEED NOT BE IN THE SIDEBAR. Since Live Tokens
@@ -471,15 +370,6 @@ const DETAILS: DetailDef[] = [
     title: (m) => m[1] },
   { pattern: /^scans\/detail$/, parent: "scans", kind: "Scan",
     title: (_m, s) => (s.get("token") ? shortAddr(s.get("token")!) : "detail") },
-  { pattern: /^autonomous\/investigations\/(\d+)$/,
-    parent: "autonomous/investigations", kind: "Investigation",
-    title: (m) => `#${m[1]}` },
-  { pattern: /^learning\/scan$/, parent: "learning/scans", kind: "Scan",
-    title: (_m, s) => (s.get("id") ? `#${s.get("id")}` : "detail") },
-  { pattern: /^learning\/lab\/model$/, parent: "learning/lab", kind: "Model",
-    title: (_m, s) => s.get("key") ?? "detail" },
-  { pattern: /^patterns\/detail$/, parent: "patterns/all", kind: "Pattern",
-    title: (_m, s) => s.get("key") ?? "detail" },
 ];
 
 export interface Place {

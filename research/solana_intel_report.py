@@ -134,9 +134,7 @@ def main(path: str) -> None:
          f"- provider calls: {json.dumps(meta['provider_calls'])} "
          f"+ {json.dumps((doc.get('deep') or {}).get('provider_calls', {}))}",
          f"- production data modified: **{meta['production_data_modified']}**",
-         f"- patterns promoted: {meta['patterns_promoted']} · "
-         f"models promoted: {meta['models_promoted']} · "
-         f"alerts created: {meta['alerts_created']}", "",
+         f"- alerts created: {meta['alerts_created']}", "",
          "## Which layers answered", ""]
     for name, v in (meta.get("layers") or {}).items():
         L.append(f"- **{name}** ({'phase %s' % v['phase']}): {v['state']}"

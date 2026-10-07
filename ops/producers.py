@@ -3,7 +3,7 @@
 The consolidation phase built the routing layer and then claimed, in
 `contract.CATEGORY_PRODUCER`, that nineteen categories were LIVE. They
 were not. Nothing outside `ops/` called `delivery.dispatch`, so every
-wallet and autonomous category was routeable and silent -- the
+wallet category was routeable and silent -- the
 intelligence existed, and nothing carried it to the notification
 layer. This module is that carrier, and `contract.CATEGORY_PRODUCER` is
 now derived from what is wired here rather than asserted by hand.
@@ -17,18 +17,17 @@ second delivery path, which is the thing this whole layer replaced.
 
 **Producers do not decide anything either.** Every function here is a
 TRANSLATION of a decision another layer already made and already
-recorded: a card the alert gate sent, a finding the autonomous engine
-handed to its sink, a verdict the scan assessor stored.
-None of them re-weighs evidence, and none of them fires on anything the
+recorded: a card the alert gate sent, a milestone or a promotion the
+wallet-first engine recorded. None of them re-weighs evidence, and none of them fires on anything the
 existing system decided not to act on -- §17, and the reason
 VERIFIED_BUNDLE stays DECLARED below.
 
-**One fact, one dedup key, whichever producer saw it.** A whale buy can
-reach this module twice: once from the alert gate, immediately, and again
-from the autonomous engine after it investigates. Both pass the
-transaction signature as the signal's `event`, and `delivery.dedup_key`
-is built from that and not from the producer's name -- so the routing
-layer collapses them into one message rather than two.
+**One fact, one dedup key, whichever producer saw it.** A signal's
+`event` is the fact's own identity -- the transaction signature for a
+buy -- and `delivery.dedup_key` is built from that and not from the
+producer's name, so a redelivery collapses into one message rather than
+two. (The retired autonomous engine used to raise the same whale buy a
+second time after investigating; this is what folded the pair.)
 
 **Nothing here is a new engine.** No score, no threshold and no gate is
 defined in this file. Where a category has no existing producer it stays
@@ -66,10 +65,10 @@ def signal(category: str, *, subject=None, chain=None, event=None,
            coverage=None, sample=None, priority=None) -> dict:
     """§12's normalised event. Small on purpose.
 
-    The whole internal object never crosses this line. A payload from the
-    autonomous engine carries its entire evidence dict, and putting that
-    into the notification layer would make the ledger a copy of the store
-    and the card a dump of a provider response.
+    The whole internal object never crosses this line. Putting a
+    producer's entire evidence dict into the notification layer would make
+    the ledger a copy of the store and the card a dump of a provider
+    response.
     """
     return {
         "category": category,
@@ -197,8 +196,8 @@ def wallet_alert(hit: dict, alert_id: int | None = None) -> dict | None:
         category,
         subject=hit.get("symbol") or token,
         chain=hit.get("chain") or "solana",
-        # The signature, so the same buy seen again by the autonomous
-        # engine an hour later is the SAME fact and reaches a room once.
+        # The signature, so the same buy seen again later is the SAME fact
+        # and reaches a room once.
         event=hit.get("sig") or f"alert:{alert_id}",
         source="audit/watch.py via data.record.watch_alert",
         reference_ts=hit.get("ts"),
@@ -226,134 +225,6 @@ def wallet_alert(hit: dict, alert_id: int | None = None) -> dict | None:
     )
 
 
-# --------------------------------------------------- autonomous engine ----
-
-# The engine's own reason vocabulary, mapped to categories. Every entry
-# is a reason `autonomous/engine.py :: PROMOTES` can actually produce
-# from an event type a runner actually emits -- checked, not assumed:
-# SMART_MONEY_LIKE_ACTIVITY is in PROMOTES and no runner emits it, so it
-# is absent here and its category stays DECLARED.
-_REASON_CATEGORY = {
-    "KNOWN_WHALE": c.WHALE_BUY,
-    "KNOWN_FRESHIE": c.FRESHIE_BUY,
-    "DORMANT_REENTRY": c.DORMANT_REENTRY,
-    "UNUSUAL_FUNDING": c.UNUSUAL_FUNDING,
-    "LIQUIDITY_ANOMALY": c.LIQUIDITY_ANOMALY,
-    "BEHAVIOR_CHANGE": c.BEHAVIOUR_CHANGE,
-    "OUTCOME_CHANGE": c.OUTCOME_UPDATE,
-    # Both cluster reasons arrive as CLUSTER_FORMATION. The strength is
-    # in the EVENT, not the reason: `runners.cluster` emits
-    # COORDINATED_ACTIVITY at level "strong" and CLUSTER_ACTIVITY
-    # otherwise, and that distinction is the whole difference between
-    # these two categories.
-    "CLUSTER_FORMATION": c.CLUSTER_FORMING,
-}
-
-# A reason with no category of its own still reaches a room, as the
-# general high-interest signal. NEW_POOL is the common one: a pool
-# opening is a real finding and is not a buy or a cluster.
-_DEFAULT_REASON_CATEGORY = c.HIGH_INTEREST_SIGNAL
-
-
-def autonomous(payload: dict) -> dict | None:
-    """A finding the engine handed to its alert gate.
-
-    Everything here was already decided and already recorded: the engine
-    reached ALERT, `_autonomous_alert_sink` checked its own cooldown and
-    wrote the row. This translates that one payload; it does not re-read
-    the evidence and cannot promote something the engine did not.
-    """
-    reason = (payload.get("reason") or "").upper()
-    ev = payload.get("evidence") or {}
-    etype = (ev.get("event_type") or "").upper()
-
-    category = _REASON_CATEGORY.get(reason)
-    if category == c.CLUSTER_FORMING and etype == "COORDINATED_ACTIVITY":
-        category = c.STRONG_COORDINATION
-    if category is None:
-        category = _DEFAULT_REASON_CATEGORY
-
-    head = payload.get("headline") or {}
-    subject = payload.get("token") or payload.get("wallet")
-    missing = list(payload.get("missing") or [])
-    not_proof = payload.get("not_proof")
-    return signal(
-        category,
-        subject=head.get("symbol") or subject,
-        chain=payload.get("chain"),
-        # The investigation key is the engine's own identity for this
-        # reading, so a redelivery cannot become a second message.
-        event=(ev.get("tx_hash") or payload.get("investigation_key")
-               or f"inv:{payload.get('investigation_id')}"),
-        source="autonomous/engine.py via the alert gate",
-        reference_ts=ev.get("ts"),
-        token=payload.get("token"), wallet=payload.get("wallet"),
-        metrics={"MC": (f"${payload['trigger_mcap']:,.0f}"
-                        if isinstance(payload.get("trigger_mcap"),
-                                      (int, float)) else None),
-                 "liquidity": (f"${payload['trigger_liquidity']:,.0f}"
-                               if isinstance(payload.get("trigger_liquidity"),
-                                             (int, float)) else None),
-                 "market": payload.get("market_state")},
-        assessment=payload.get("why"),
-        why=[f"{k}: {v}" for k, v in (payload.get("axes") or {}).items()
-             if v is not None][:4],
-        # The engine's own "this is not proof of" line, carried through
-        # rather than dropped. It is the sentence that stops a
-        # coordination finding being read as an accusation.
-        counter=([not_proof] if not_proof else []),
-        unknown=missing[:3],
-        context={"investigation": payload.get("investigation_id"),
-                 "reason": reason or None},
-        coverage=payload.get("data_state"),
-    )
-
-
-# --------------------------------------------------- scan assessments ----
-
-def assessment(run: dict, got: dict) -> dict | None:
-    """A stored scan assessment that reached FAVORABLE_EVIDENCE.
-
-    §4. This is the existing evidence gate, not a new one:
-    `learning/scan.py` requires `MIN_COVERAGE_FOR_A_VERDICT` and
-    `MIN_WALLETS_FOR_A_VERDICT` before it will say anything at all, and
-    the word it uses is FAVORABLE_EVIDENCE -- the same string this
-    category is named after. Nothing here re-weighs an axis.
-
-    Only the favorable verdict is routed. CAUTION, AVOID_EVIDENCE and
-    INSUFFICIENT_EVIDENCE are real and are on the dashboard; a room that
-    asked to hear about promising tokens did not ask to be told about
-    every scan that finished.
-    """
-    from learning import scan as ls
-
-    verdict = (got or {}).get("assessment")
-    if verdict != ls.FAVOURABLE:
-        return None
-    axes = (got or {}).get("axes") or {}
-    cov = (got or {}).get("coverage")
-    return signal(
-        c.FAVORABLE_EVIDENCE,
-        subject=run.get("symbol") or run.get("token"),
-        chain=run.get("chain"),
-        event=f"assessment:{run.get('id') or run.get('run_id')}",
-        source="learning/scan.py :: assess",
-        reference_ts=(got or {}).get("reference_ts"),
-        token=run.get("token"),
-        metrics={"coverage": (f"{cov:.0%}" if isinstance(cov, float)
-                              else None),
-                 "wallets": (got or {}).get("wallets")},
-        assessment="Favorable evidence, on the sample this scan could read",
-        why=[f"{k}: {(v or {}).get('verdict') or (v or {}).get('value')}"
-             for k, v in list(axes.items())[:4]
-             if isinstance(v, dict)],
-        counter=[str(x) for x in ((got or {}).get("adverse") or [])][:3],
-        unknown=[str(x) for x in ((got or {}).get("unknown") or [])][:3],
-        coverage=(got or {}).get("why"),
-        sample=(got or {}).get("wallets"),
-    )
-
-
 # ------------------------------------------------------- the entry points --
 #
 # Each is the ASYNC half a hook calls. They exist separately from the
@@ -368,14 +239,6 @@ def _guard() -> bool:
 
 async def on_wallet_alert(hit: dict, alert_id: int | None = None):
     return await _fire(wallet_alert(hit, alert_id)) if _guard() else None
-
-
-async def on_autonomous(payload: dict):
-    return await _fire(autonomous(payload)) if _guard() else None
-
-
-async def on_assessment(run: dict, got: dict):
-    return await _fire(assessment(run, got)) if _guard() else None
 
 
 # ------------------------------------------------------- the truth table --
@@ -430,39 +293,15 @@ WIRED: dict = {
         "promotion, with the sample and winners behind it"),
     c.WALLET_RETIRED: (
         "wallet_alpha_alerts.lifecycle", "as WALLET_PROMOTED"),
-    c.WHALE_BUY: ("wallet_alert + autonomous",
-                  "audit/watch.py judges it, data.record.watch_alert "
-                  "records it, and the engine's wallet runner raises it "
-                  "again after investigating"),
-    c.FRESHIE_BUY: ("wallet_alert + autonomous", "as WHALE_BUY"),
-    c.DORMANT_REENTRY: ("wallet_alert + autonomous", "as WHALE_BUY"),
+    c.WHALE_BUY: ("wallet_alert",
+                  "audit/watch.py judges it and data.record.watch_alert "
+                  "records it"),
+    c.FRESHIE_BUY: ("wallet_alert", "as WHALE_BUY"),
+    c.DORMANT_REENTRY: ("wallet_alert", "as WHALE_BUY"),
     c.LARGE_SELL: ("wallet_alert",
                    "a judged sell that earned a card (hit kind 'sell')"),
     c.CONVICTION: ("wallet_alert",
                    "a top-up on a position already held (hit kind 'dca')"),
-    c.CLUSTER_FORMING: ("autonomous",
-                        "runners.cluster emits CLUSTER_ACTIVITY from a "
-                        "stored relationship row"),
-    c.STRONG_COORDINATION: ("autonomous",
-                            "runners.cluster emits COORDINATED_ACTIVITY "
-                            "at its 'strong' level"),
-    c.UNUSUAL_FUNDING: ("autonomous",
-                        "runners.funding emits FUNDING and the engine "
-                        "promotes it as R_UNUSUAL_FUNDING"),
-    c.LIQUIDITY_ANOMALY: ("autonomous",
-                          "runners.token emits LIQUIDITY_REMOVED"),
-    c.BEHAVIOUR_CHANGE: ("autonomous",
-                         "runners.behaviour compares a trade with the "
-                         "wallet's own baseline and emits BEHAVIOR_CHANGE"),
-    c.FAVORABLE_EVIDENCE: ("assessment",
-                           "learning/scan.py's stored verdict, behind its "
-                           "own coverage and wallet-count gate"),
-    c.HIGH_INTEREST_SIGNAL: ("autonomous",
-                             "any engine finding whose reason has no "
-                             "category of its own, NEW_POOL chiefly"),
-    c.OUTCOME_UPDATE: ("autonomous",
-                       "runners.performance emits OUTCOME_CHANGE when a "
-                       "measured outcome moves"),
     # The supervisor's own, unchanged by this pass.
     c.INCIDENT: ("supervisor", "ops/supervisor.py escalation"),
     c.PROVIDER_FAILURE: ("supervisor", "a provider cooldown observation"),
@@ -514,23 +353,8 @@ NOT_WIRED: dict = {
         "it would send the same whale buys and promotions a second time "
         "under another name",
     c.SMART_MONEY_LIKE:
-        "no producer at all. The event type is in the engine's PROMOTES "
-        "table and no runner emits it, and Nansen is off "
-        "(NANSEN_ENABLED unset). A label is not a verdict and this layer "
-        "will not turn one into one",
-    c.MODEL_READY:
-        "learning/promotion.py :: request_review is operator-driven, so "
-        "the only thing that could fire it is a person who already knows",
-    c.MODEL_SHADOW:
-        "a model entering shadow is a lifecycle step an operator "
-        "advances, not an event the system reaches on its own",
-    c.DRIFT:
-        "learning/drift.py :: observe writes a recommendation and nothing "
-        "schedules it against a promoted model, because no model has been "
-        "promoted",
-    c.DATASET_READY:
-        "learning/datasets.py :: build is idempotent and operator-driven; "
-        "a frozen dataset is not news to anybody who did not ask for it",
+        "no producer at all, and Nansen is off (NANSEN_ENABLED unset). A "
+        "label is not a verdict and this layer will not turn one into one",
 }
 
 
@@ -646,9 +470,10 @@ def pipeline_health() -> dict:
     #
     # NOT A STRICT CHAIN, and the first version of this assumed it was.
     # Production answered `IDLE -- the watcher has recorded nothing` while
-    # 19 signals had reached the routing layer in the same 24 hours: the
-    # engine sink and the scan assessor dispatch WITHOUT going through
-    # `watch_events`, so an empty first stage says nothing about the rest.
+    # 19 signals had reached the routing layer in the same 24 hours: some
+    # producers dispatch WITHOUT going through `watch_events` (then the
+    # engine sink and the scan assessor, both since retired), so an empty
+    # first stage says nothing about the rest.
     # Reading them in order hid the actionable failure behind a true but
     # irrelevant one.
     #

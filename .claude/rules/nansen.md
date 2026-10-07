@@ -47,7 +47,7 @@ name lives.
 **`bnb` happens to match and `bsc` would not.** `CHAINS` is written down
 rather than derived by lower-casing, and a chain outside it is UNSUPPORTED.
 
-## The point-in-time rule, which is the one that can destroy Phase 4
+## The point-in-time rule
 
 Nansen's historical endpoints genuinely reconstruct a past state and resolve
 labels as of the requested date. But the as-of is a **calendar day** and
@@ -62,11 +62,10 @@ somebody who was only fixing a timeout.
 
 **Knowledge time is always retrieval time**, for both families. A
 point-in-time endpoint tells you what was true in March; it does not tell
-you that you knew it in March. So `usable_for_training` allows a
-reconstructed day in the MARKET world and refuses it in KNOWLEDGE, and
-refuses a CURRENT_ONLY answer in both. A refusal keeps its reason: "the
-layer was off" and "this would have been look-ahead" need different answers
-and a column of nulls says neither.
+you that you knew it in March. `pit.stamp` writes both clocks on every
+fact. (`usable_for_training`, the learning layer's reader of this rule, and
+the learning layer itself are retired -- see
+docs/ARCHIVE_AUTONOMOUS_AND_LEARNING.md.)
 
 ## The rules that stop it becoming the truth
 
@@ -74,11 +73,6 @@ and a column of nulls says neither.
   not labelled. Read as "clean" it becomes a reason to trust an address,
   which is a claim neither source made. A provider failure is ERROR — a
   fact about the provider, never about the subject.
-- **It never overrides a scan axis.** `scan.with_nansen` appends evidence
-  and leaves the STATE and the sample alone, so coverage and the verdict
-  cannot move. `ASSESSMENT_VERSION` is 3 = v2 plus optional outside
-  evidence; with the layer off a v3 reading gives v2's verdict, asserted by
-  a test.
 - **Nothing is blended.** `nansen_reconciliations` has no winner column and
   no averaged value. `CONFLICT` is separate from `DISAGREE`: a number can
   be split the difference and a claim cannot.
@@ -104,13 +98,12 @@ and a column of nulls says neither.
 - **A label lives in `wallet_classifications`, with a SOURCE on it.** There
   is no `wallets.label` and no `wallets.is_exchange`.
 - **Nothing runs on the scan path.** `nansen/worker.py` buys facts on its
-  own budget; `nansen/evidence.py` is sync, read-only and knowledge-bounded,
-  and is what the assessor reads. A scan assessed before its enrichment
-  arrives has no Nansen evidence, which is UNKNOWN and not worth fixing by
-  making a Telegram card wait on a provider.
-- **Every GET route is free.** `POST /caselab/run` is the only route that
-  can spend, which is why it is a POST: opening a page must never cost a
-  credit.
+  own budget. A scan before its enrichment arrives has no Nansen evidence,
+  which is UNKNOWN and not worth fixing by making a Telegram card wait on a
+  provider.
+- **Every route is a free GET.** Opening a page must never cost a credit;
+  the worker is the only thing that spends. (`POST /caselab/run`, the one
+  spending route, went with the learning layer's case lab.)
 
 ## What the first live calls found (2026-09-24), which the docs do not say
 

@@ -1301,7 +1301,7 @@ def alpha(limit: int = 40, since_ts: int | None = None,
     order = order if order in ("recent", "signal", "buy") else "recent"
     # NULLS LAST, spelled portably. An unread score is not a low score, and
     # on SQLite a NULL sorts first under DESC unless it is asked not to --
-    # the same rule `pattern_ledger.page` and the rankings already keep.
+    # the same rule the rankings already keep.
     obs_order = {
         "recent": "o.observed_at DESC",
         "signal": ("CASE WHEN o.signal_score IS NULL THEN 1 ELSE 0 END, "
@@ -1691,7 +1691,7 @@ def reconcile_funding_pass(limit: int = RECONCILE_PER_PASS) -> dict:
     when it reaches the end rather than cycling: `done` parks the cursor at
     the top so a later pass picks up only new rows.
     """
-    from autonomous.patterns import ledger as _cur
+    from data import cursors as _cur
     from data import repo as _repo
 
     after = int((_cur.cursor(RECONCILE_JOB) or {}).get("cursor_id") or 0)
@@ -1735,7 +1735,7 @@ def derive_funding_relationships(limit_funders: int = RELATION_FUNDERS_PER_PASS,
     which is what the admin repair route asks for.
     """
     from intel import funding, relations
-    from autonomous.patterns import ledger as _cur
+    from data import cursors as _cur
 
     after = 0 if full else int(
         (_cur.cursor(RELATION_JOB) or {}).get("cursor_id") or 0)
@@ -1780,6 +1780,173 @@ def derive_funding_relationships(limit_funders: int = RELATION_FUNDERS_PER_PASS,
     if not full and top:
         _cur.advance(RELATION_JOB, ts=int(time.time()), row_id=top)
     return written
+
+
+# ------------------------------------------------------ the data foundation --
+#
+# What the Data Foundation page reads, and the two forced repairs. MOVED here
+# from `dashboard/patterns_api.py` when the pattern layer was retired: the
+# graph, the timing record and the outcome horizons are wallet-intelligence
+# facts that outlived the layer that first displayed them, and deleting the
+# router with the layer would have taken the only window onto "is the
+# relationship graph alive" with it.
+
+@safe(None)
+def _f_rows(sql: str, params: tuple = ()) -> list | None:
+    """Rows, or None when the read raised. Never `[]` for a failure."""
+    return engine.query(sql, params) or []
+
+
+@safe(None)
+def _f_total(sql: str, params: tuple = ()) -> int | None:
+    """A count, or None when the read raised. Never 0 for a failure."""
+    return int(engine.scalar(sql, params, default=0) or 0)
+
+
+@safe({})
+def graph_health() -> dict:
+    """Is the relationship graph alive, or merely present?
+
+    `wallet_relationships` read ZERO on production against fifty thousand
+    funding edges, and nothing on any page said so -- the cluster count was
+    rising the whole time, because clusters are built straight from funding
+    and never touched the relationship table. These numbers together are
+    what makes that visible at a glance.
+    """
+    day = 86400
+    now = int(time.time())
+    edges = _f_total("SELECT COUNT(*) AS n FROM funding_edges")
+    service = _f_total("SELECT COUNT(*) AS n FROM funding_edges "
+                       "WHERE is_exchange=1")
+    unreconciled = _f_total("SELECT COUNT(*) AS n FROM funding_edges "
+                            "WHERE flags_at IS NULL")
+    return {
+        "funding_edges": edges,
+        "from_a_named_service": service,
+        "usable_edges": (edges - service) if (edges is not None
+                                              and service is not None) else None,
+        "flags_unreconciled": unreconciled,
+        "relationships": _f_total("SELECT COUNT(*) AS n FROM "
+                                  "wallet_relationships"),
+        "relationships_by_kind": {
+            r["kind"]: r["n"] for r in (_f_rows(
+                "SELECT kind, COUNT(*) AS n FROM wallet_relationships "
+                "GROUP BY kind") or [])},
+        # SNAPSHOTS, not groups. `save_cluster` inserts a fresh row per
+        # call and `_cluster_seen` only suppresses a re-write when the member
+        # count is unchanged, so a funder that gains one child writes a brand
+        # new row -- the count rose from 119 to 129 during the audit that
+        # found this. Both numbers are shown because a rising snapshot count
+        # alone reads as a growing graph.
+        "cluster_snapshots": _f_total(
+            "SELECT COUNT(*) AS n FROM wallet_clusters"),
+        "distinct_clustered_wallets": _f_total(
+            "SELECT COUNT(*) AS n FROM (SELECT DISTINCT chain, wallet "
+            "FROM cluster_members) q"),
+        "cluster_members": _f_total("SELECT COUNT(*) AS n FROM cluster_members"),
+        "new_edges_24h": _f_total("SELECT COUNT(*) AS n FROM funding_edges "
+                                  "WHERE ts>=?", (now - day,)),
+        "new_relationships_24h": _f_total(
+            "SELECT COUNT(*) AS n FROM wallet_relationships WHERE updated_at>=?",
+            (now - day,)),
+        "why": ("a graph with edges and no relationships is a cluster "
+                "pipeline running on nothing; these are counted together so "
+                "that cannot happen quietly again. `cluster_snapshots` is a "
+                "count of rows written, not of distinct groups -- a funder "
+                "gaining one child writes a new row -- so the distinct "
+                "wallet count beside it is the one that says whether the "
+                "graph actually grew"),
+    }
+
+
+@safe({})
+def timing_health() -> dict:
+    """How much of the trade record can say when this bot LEARNED it."""
+    total = _f_total("SELECT COUNT(*) AS n FROM trades")
+    known = _f_total("SELECT COUNT(*) AS n FROM trades "
+                     "WHERE observed_ts IS NOT NULL")
+    lag = _f_rows("SELECT observed_ts - ts AS lag FROM trades "
+                  "WHERE observed_ts IS NOT NULL AND ts IS NOT NULL "
+                  "ORDER BY id DESC LIMIT 200") or []
+    lags = sorted(int(r["lag"]) for r in lag if r.get("lag") is not None)
+    return {
+        "trades": total,
+        "observation_time_known": known,
+        "observation_time_unknown": (total - known) if (
+            total is not None and known is not None) else None,
+        "median_lag_s": lags[len(lags) // 2] if lags else None,
+        "why": ("`ts` is when the chain did it; `observed_ts` is when this "
+                "bot first stored it. Rows written before the column existed "
+                "are UNKNOWN, and nothing substitutes the chain time for "
+                "them -- a backtest on `ts` alone would trade on information "
+                "the bot did not have"),
+    }
+
+
+@safe({})
+def outcome_health(since: int) -> dict:
+    """Matured, not matured, and unreadable -- told apart.
+
+    The horizons are `repo.perf_horizons()`, the ones the passive outcome
+    pass actually schedules, rather than a second list of what "a horizon"
+    is (the pattern layer kept its own, and it is gone).
+    """
+    scheduled = _f_total(
+        "SELECT COUNT(*) AS n FROM alert_performance p JOIN alerts a "
+        "ON a.id=p.alert_id WHERE a.triggered_at>=?", (since,))
+    mature = _f_total(
+        "SELECT COUNT(*) AS n FROM alert_performance p JOIN alerts a "
+        f"ON a.id=p.alert_id WHERE a.triggered_at>=? AND {repo.measured_sql('p')} "
+        "AND p.pct_change IS NOT NULL", (since,))
+    unreadable = _f_total(
+        "SELECT COUNT(*) AS n FROM alert_performance p JOIN alerts a "
+        "ON a.id=p.alert_id WHERE a.triggered_at>=? AND p.status=?",
+        (since, "unreadable"))
+    pending = _f_total(
+        "SELECT COUNT(*) AS n FROM alert_performance p JOIN alerts a "
+        "ON a.id=p.alert_id WHERE a.triggered_at>=? AND p.status=?",
+        (since, "pending"))
+    return {
+        "horizons_scheduled": scheduled,
+        "mature": mature,
+        "unreadable": unreadable,
+        "not_measured_yet": pending,
+        "horizons": [h[0] for h in (repo.perf_horizons() or [])],
+        "why": ("a horizon that has not elapsed has no result -- not a flat "
+                "one and not a failed one -- and a token nothing would quote "
+                "is UNAVAILABLE rather than absent, because dropping it "
+                "conditions every rate on the token still being quotable"),
+    }
+
+
+def foundation(days: int = 90) -> dict:
+    """The Data Foundation document: graph, timing, outcomes, in one read."""
+    since = int(time.time()) - int(days) * 86400
+    return {"window_days": int(days), "graph": graph_health(),
+            "timing": timing_health(), "outcomes": outcome_health(since)}
+
+
+@safe({})
+def repair_funding_flags(batches: int = 4, size: int = 500) -> dict:
+    """Recompute the service flags on stored funding edges. Bounded.
+
+    Idempotent and resumable: it replays a pure function over the addresses
+    already on each row, so running it twice changes nothing the second time.
+    `cleared` is the number that matters -- edges that were excluded from
+    every relationship because their RECIPIENT was a service. The worker's
+    `reconcile_funding_pass` does the same a slice at a time; this is the
+    forced re-run, from the start.
+    """
+    after, totals = 0, {"examined": 0, "changed": 0, "unchanged": 0,
+                        "cleared": 0, "set": 0, "ambiguous": 0}
+    for _ in range(max(1, int(batches))):
+        got = repo.reconcile_funding_flags(after, int(size)) or {}
+        for k in totals:
+            totals[k] += int(got.get(k) or 0)
+        after = int(got.get("after_id") or after)
+        if got.get("done"):
+            break
+    return {"after_id": after, **totals}
 
 
 def _cluster_seen(chain: str, funder: str, cluster: dict) -> bool:

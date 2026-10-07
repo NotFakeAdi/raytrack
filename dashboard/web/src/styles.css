@@ -330,9 +330,9 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
    side, and ALERT DELIVERY was 499px tall to show four numbers. A class name
    nobody defined fails exactly like a field name nobody returns: no error, no
    console line, just a page that looks wrong to whoever opens it. */
-.stats, .stat-row, .kpis { display: grid; gap: 12px;
+.stats, .kpis { display: grid; gap: 12px;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-bottom: 16px; }
-.panel .stats, .panel .stat-row, .panel .kpis { margin-bottom: 4px; gap: 10px;
+.panel .stats, .panel .kpis { margin-bottom: 4px; gap: 10px;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 .stat { display: flex; flex-direction: column; gap: 4px; padding: 13px 15px;
   background: linear-gradient(180deg, rgba(22, 34, 58, 0.7), rgba(11, 19, 34, 0.95));
@@ -1084,7 +1084,7 @@ table.compare tr.group td { padding-top: 14px; }
   .kpi-value { font-size: 26px; }
   /* Two numbers a row on a phone: one per row turned four KPIs into a
      screen and a half of scrolling before any data. */
-  .stats, .stat-row, .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .stats, .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .stat { padding: 10px 12px; }
   .stat-value.big { font-size: 22px; }
   .stat-hint { font-size: 11px; }
@@ -1676,7 +1676,6 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .cat-name { font-size: 13px; font-weight: 600; }
 .cat-count { margin-left: auto; font-size: 16px; font-variant-numeric: tabular-nums; }
 .fold-note summary { cursor: pointer; }
-.nowrap { white-space: nowrap; }
 .fin-hero { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
             gap: 10px; margin-bottom: 10px; }
 .fin-big { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px;
@@ -1723,8 +1722,9 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .ws-tabs a.active { color: #fff; border-color: rgba(61, 123, 255, 0.45);
   background: linear-gradient(180deg, rgba(61, 123, 255, 0.32), rgba(61, 123, 255, 0.16));
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset; }
-/* The parent strip of a nested workspace (Patterns inside the Engine) reads
-   quieter than the one the operator is actually in. */
+/* The parent strip of a nested workspace reads quieter than the one the
+   operator is actually in. (Patterns inside the Engine was the only one,
+   and both were retired; the rule costs nothing while unused.) */
 .ws-tabs:has(+ .ws-tabs) { background: none; border-color: var(--line-soft); }
 .ws-tabs:has(+ .ws-tabs) a { font-size: 11.5px; height: 25px; }
 
@@ -1795,20 +1795,21 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
    `gap: 8` on it, which does nothing on a non-flex element. `.case-input`
    is a <textarea>, and there is no `textarea` rule at all in this file, so
    it rendered as the browser default: a white box with a serif font in a
-   dark panel. */
+   dark panel. (`.case-input` went with the Case Lab page; the `textarea`
+   rule it taught this file to have stays.) */
 .stack { display: inline-flex; flex-direction: column; align-items: flex-start;
   gap: 2px; min-width: 0; }
 .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
   min-width: 0; }
 
-textarea, .case-input { background: var(--panel-2); color: var(--text);
+textarea { background: var(--panel-2); color: var(--text);
   border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12.5px; line-height: 1.5; width: 100%; resize: vertical;
   transition: border-color 0.12s; }
-textarea:focus, .case-input:focus { outline: none;
+textarea:focus { outline: none;
   border-color: var(--line-strong); }
-textarea::placeholder, .case-input::placeholder { color: var(--faint); }
+textarea::placeholder { color: var(--faint); }
 
 /* `.page` wraps a whole route in two places (the error boundary and the
  * app's own fatal screen) and `.btn` is on four buttons in Case Lab.

@@ -121,13 +121,15 @@ backticks exists.
 | `data/engine.py` | Postgres/SQLite over one SQL spelling (`to_pyformat`, `BOOL_`, `GREATEST`) |
 | `data/repo.py` | The only writer (`ingest_trade`, `record_flow`, `record_funding`, `measured_sql`) |
 | `data/models.py` | One shape per fact; `norm_address` (EVM lower-cased, Solana never) |
+| `data/cursors.py` | Named job cursors (`pattern_cursors` table, name kept on purpose): `relations:funding`, `funding:flags`, `nansen:*` |
+| `data/retention.py` | Every bound, the retired-table DROP (`schema.DROPPED_TABLES`), the incremental reclaim |
 | `data/usage.py`, `data/tracking.py`, `data/performance.py`, `data/daily_report.py` | Provider cost, subscriptions, outcomes, 24h report state |
 
 ## Admin dashboard
 
 | Path | Owns |
 |---|---|
-| `dashboard/api.py` | Admin API under `/admin/api`; fails closed without `ADMIN_API_TOKEN` |
+| `dashboard/api.py` | Admin API under `/admin/api`; fails closed without `ADMIN_API_TOKEN`. `/intel/foundation` and `/intel/repair/*` are the Data Foundation reads and forced repairs |
 | `dashboard/web/src/lib/api.ts`, `dashboard/web/src/lib/refresh.tsx` | The only data access; the one live-data store (`useLive`) |
 | `dashboard/web/src/lib/nav.ts`, `dashboard/web/src/lib/urlstate.ts` | Page registry; URL state (`useUrlState`) |
 | `dashboard/web/src/pages/` | One file per page (`WalletDetail.tsx`, `Overview.tsx`, `Tokens.tsx`, ...) |
@@ -173,3 +175,9 @@ backticks exists.
 `.383`. It holds the architecture, the measured numbers behind every
 threshold, and the corrections that came from production counts rather than
 from reading the code. Read it before proposing to rebuild either.
+
+`docs/ARCHIVE_AUTONOMOUS_AND_LEARNING.md` is the same for the **autonomous
+engine**, the **pattern layer** and the **learning layer** (with the Model
+Lab and the Case Lab), whose packages are deleted rather than named here. No
+worker, route, page or table of theirs remains; `data/cursors.py` and the
+Data Foundation page (`/admin/foundation`) are what was moved out first.

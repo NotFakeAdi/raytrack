@@ -18,38 +18,43 @@ API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/"
 # Short descriptions: Telegram shows one line, and a phone cuts it.
 COMMANDS = [
     # Ordered the way someone meets the bot, not alphabetically. Help first,
-    # because it is the only one that explains the rest; then the on-demand
-    # tools; then watching a token; then launches; then the tracked wallets;
-    # then the plumbing you touch once.
+    # because it is the only one that explains the rest; then your own
+    # wallets; then finding wallets worth following; then checking and
+    # watching a token; then the plumbing you touch once. The same groups as
+    # SECTIONS below and the /help topics, so the "/" menu, the index and the
+    # pages describe one bot.
     ("help",           "what this bot does, and every command"),
 
-    # Ask it something.
+    # Your own list.
+    ("trackedwallets", "your tracked wallets: tracking and alerts"),
+    ("add",            "save a named wallet: /add <wallet> <name>"),
+    ("remove",         "drop one from your list: /remove <wallet>"),
+    ("wallet",         "a wallet's recorded P&L in USD: /wallet <address>"),
+    ("status",         "your list here, the last 24h, scans left"),
+    ("settings",       "this chat's alert thresholds"),
+    ("set",            "change a threshold: /set <key> <value>"),
+
+    # Wallets worth following.
+    ("topwallets",     "best measured wallets: /topwallets 30d"),
+    ("walletalpha",    "followed wallets, what they buy, new finds"),
+    ("walletcheck",    "a wallet read live: /walletcheck <address>"),
+    ("flag",           "label a wallet: /flag <address> kol|bot|mm"),
+    ("unflag",         "remove a label: /unflag <address>"),
+    ("flaglist",       "every flagged wallet, with buttons"),
+
+    # Ask about a token.
     ("price",          "price, liquidity and holders: /price <ca>"),
     ("scan",           "who holds a token: /scan <ca>"),
-    ("walletcheck",    "everything about a wallet: /walletcheck <address>"),
-    ("walletalpha",    "tracked wallets, live tokens and candidates"),
     ("holders",        "holder count and trend: /holders <ca> 14h"),
-    ("bundle",         "bundle-like groups from the last scan: /bundle <ca>"),
-    ("cluster",        "funding clusters from the last scan: /cluster <ca>"),
+    ("bundle",         "bundle-like groups among holders: /bundle <ca>"),
+    ("cluster",        "funding clusters among holders: /cluster <ca>"),
 
     # Point it at a token and walk away.
     ("watch",          "alert on whale, dormant or fresh buys: /watch <ca> 6h"),
     ("unwatch",        "stop watching: /unwatch <ca>"),
     ("watchlist",      "tokens on watch here"),
     ("dormantlist",    "dormant wallets that bought a watched token"),
-    ("dailyreport",    "the last 24h across the tokens this room tracks"),
-
-    # The tracked wallets.
-    ("trackedwallets", "your own tracked wallets: tracking, alerts"),
-    ("status",         "what's running, and the last 24h"),
-    ("wallet",         "one tracked wallet: /wallet <address>"),
-    ("settings",       "this chat's alert thresholds"),
-    ("set",            "change a threshold: /set <key> <value>"),
-    ("add",            "save a named wallet: /add <wallet> <name>"),
-    ("remove",         "drop it from your list: /remove <wallet>"),
-    ("flag",           "label a wallet: /flag <address> kol|bot|mm"),
-    ("unflag",         "remove a label: /unflag <address>"),
-    ("flaglist",       "every flagged wallet, with buttons"),
+    ("dailyreport",    "the last 24h across the tokens this room watches"),
 
     # Touched once.
     ("redeem",         "unlock this chat: /redeem <code>"),
@@ -92,13 +97,13 @@ ADMIN_COMMANDS = [
 # sits in exactly one group -- tested, so adding a command here without
 # placing it fails rather than leaving it out of the help.
 SECTIONS = (
-    ("Ask it something", ("price", "scan", "walletcheck", "holders")),
+    ("Your wallets", ("trackedwallets", "add", "remove", "wallet", "status",
+                      "settings", "set")),
+    ("Find wallets", ("topwallets", "walletalpha", "walletcheck", "flag",
+                      "unflag", "flaglist")),
+    ("Check a token", ("price", "scan", "holders", "bundle", "cluster")),
     ("Watch a token", ("watch", "unwatch", "watchlist", "dormantlist",
                        "dailyreport")),
-    ("Wallets & intelligence", ("walletalpha", "trackedwallets", "status",
-                                "wallet",
-                                "settings", "set", "add", "remove", "flag",
-                                "unflag", "flaglist", "bundle", "cluster")),
     ("Getting started", ("help", "redeem")),
 )
 
@@ -148,12 +153,16 @@ def main() -> int:
             print(f"setMyCommands admin {admin} -> {r.get('ok')} "
                   f"{r.get('description', '')}")
 
+        # The old text described A-tier and B-tier registry alerts, which
+        # have not existed since per-person lists (.154): a stranger's first
+        # read of the bot was a description of a different bot.
         call(c, "setMyDescription",
-             description="Alerts on wallets verified profitable on-chain. "
-                         "A-tier buys fire individually; B-tier surfaces only "
-                         "when several wallets buy the same token at once.")
+             description="Track the wallets you choose and get alerted when "
+                         "they trade. Find wallets worth following, and audit "
+                         "any token or wallet on Solana, Ethereum, Base, BNB "
+                         "Chain and Robinhood Chain.")
         call(c, "setMyShortDescription",
-             short_description="On-chain-verified Solana wallet alerts.")
+             short_description="Wallet tracking and token audits, on-chain.")
 
         info = call(c, "getWebhookInfo").get("result", {})
         print(f"\nwebhook   {info.get('url')}")

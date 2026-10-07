@@ -8,8 +8,10 @@ Formatting rules learned from live use:
   * Say where a number comes from. Holdings are read from chain; cost basis
     is only what this bot has watched, and is labelled as such.
 """
-import html, math, sys, time, httpx
+import html, sys, time, httpx
 from config import TELEGRAM_TOKEN, CHAT_IDS
+from audit.render import (fit, money as _r_money, token_price as _r_price,
+                          _ticker)
 import enrich, store
 import db
 import alertprefs
@@ -28,21 +30,17 @@ def _safe_print(text: str) -> None:
 
 
 def fmt_usd(v: float) -> str:
-    """Memecoin prices run to 1e-9; never render them as '$0.'."""
-    if not v:
-        return "$0"
-    neg = "-" if v < 0 else ""
-    v = abs(v)
-    if v >= 1_000_000:
-        return f"{neg}${v / 1_000_000:.1f}M"
-    if v >= 1_000:
-        return f"{neg}${v / 1_000:.1f}K"
-    if v >= 1:
-        return f"{neg}${v:,.2f}".rstrip("0").rstrip(".")
-    if v >= 0.01:
-        return f"{neg}${v:.4f}".rstrip("0")
-    dp = min(12, abs(int(math.floor(math.log10(v)))) + 3)
-    return f"{neg}${v:.{dp}f}".rstrip("0")
+    """A dollar AMOUNT (a size, a market cap, a P&L), through the one helper
+    every card uses (`render.money`). This file had its own formatter, so the
+    same $61,710 cap read "$61.7K" on a wallet alert and "$61.7k" on a watch
+    alert, and the two cards looked like they disagreed."""
+    return _r_money(v)
+
+
+def fmt_price(v: float) -> str:
+    """A per-token PRICE. Memecoin prices run to 1e-9 and must never round
+    to "$0" or "<$1", so they go through `render.token_price`, not money()."""
+    return _r_price(v)
 
 
 _fmt_usd = fmt_usd          # kept for existing callers
@@ -99,7 +97,7 @@ def stats_line(w: dict) -> str:
 def _market(tok: dict, seen_ts: int | None) -> str:
     bits = []
     if tok.get("price_usd"):
-        bits.append(f"now {fmt_usd(tok['price_usd'])}")
+        bits.append(f"now {fmt_price(tok['price_usd'])}")
     if tok.get("mcap"):
         bits.append(f"MC {fmt_usd(tok['mcap'])}")
     if seen_ts:
@@ -188,6 +186,28 @@ async def send(client: httpx.AsyncClient, text: str, mint: str,
     return landed
 
 
+# What a wallet card may spend, leaving room for what `deliver` adds to it:
+# the per-recipient header (an escaped name of up to personal.NAME_MAX) and
+# TESTING_NOTICE. A card fitted to the full 4096 and THEN given both would be
+# over Telegram's limit, and an over-long message is refused whole.
+ALERT_CAP = 3700
+
+
+def with_header(card: str, head: str) -> str:
+    """The card with the recipient's header as its SECOND line, and the
+    notice at the foot.
+
+    The header ("👤 UncleWhale · your tracked wallet") used to go ABOVE the
+    card, so the first line of every tracked-wallet alert -- the one a phone
+    shows in the notification and the one a reader scans -- said whose list
+    it came from instead of what happened. The event line stays first; who
+    tracks it follows directly under it.
+    """
+    first, nl, rest = card.partition("\n")
+    return (first + "\n" + head + (nl + rest if nl else "")
+            + "\n\n" + TESTING_NOTICE)
+
+
 async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                   recipients: list[dict], *, event_id: str, kind: str,
                   wallet: str | None = None, leg: dict | None = None,
@@ -209,7 +229,7 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
     left = store.muted()
     if left or not TELEGRAM_TOKEN:
         return []
-    body = text.rstrip() + "\n\n" + TESTING_NOTICE
+    body = text.rstrip()
     landed = []
     for r in recipients:
         to = r["deliver_to"]
@@ -234,11 +254,12 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
         # the room reads it. Named for where it was tracked instead.
         what = ("your tracked wallet" if r["chat_id"] == r["user_id"]
                 else "tracked in this group")
-        head = (f"👤 <b>{name}</b> · {what}\n"
-                if name else f"👤 <i>{what[0].upper() + what[1:]}</i>\n")
+        head = (f"👤 <b>{name}</b> · {what}"
+                if name else f"👤 <i>{what[0].upper() + what[1:]}</i>")
         try:
             resp = await client.post(API.format(TELEGRAM_TOKEN), timeout=20, json={
-                "chat_id": to, "text": head + body, "parse_mode": "HTML",
+                "chat_id": to, "text": with_header(body, head),
+                "parse_mode": "HTML",
                 "disable_web_page_preview": True,
                 "reply_markup": {"inline_keyboard":
                                  enrich.links(mint) + _track_row(to, mint)}})
@@ -268,56 +289,148 @@ def _quoted(rows: list[str]) -> str:
     return ("<blockquote>" + "\n".join(rows) + "</blockquote>") if rows else ""
 
 
+def _paid(usd, sol) -> str:
+    """A trade's size in USD, with the SOL it was paid in beside it.
+
+    `usd` is SOL times the SOL price, so when the SOL price could not be read
+    it arrives as 0 -- and "$0" there is a claim about a real trade the data
+    does not support. The SOL figure is the measured one; say it, and that
+    the dollar value is what is missing.
+    """
+    if usd:
+        return f"<b>{fmt_usd(usd)}</b>" + (f" ({sol:.3g} SOL)" if sol else "")
+    if sol:
+        return f"<b>{sol:.3g} SOL</b> <i>(USD price unavailable)</i>"
+    return "<i>an unpriced amount</i>"
+
+
+def ledger_record(wallet: str, chain: str = "solana") -> dict | None:
+    """The wallet's record from the ledger, for the WHY line of its card.
+
+    It read `store.get(wallet)` -- the legacy registry, which nothing outside
+    tests writes -- so the stats line was either absent or a SOL figure from a
+    file no live path updates. `services.wallet_ledger` is the one place
+    trades become money, the same book /wallet, /walletcheck and the
+    dashboard read. ONE replay per alert (not per recipient): `app` builds the
+    card once and `deliver` fans it out.
+
+    None when the ledger could not be read -- a failed read, said as one, and
+    never rendered as an empty record.
+    """
+    try:
+        from services import wallet_ledger as _wl
+        book = _wl.ledger(chain, wallet)
+        if not book or "totals" not in book:
+            return None
+        hz = (_wl.horizons(book, wanted=("all",)) or {}).get("all") or {}
+    except Exception:                                        # noqa: BLE001
+        return None
+    t = book.get("totals") or {}
+    return {"trades": t.get("trades") or 0, "tokens": t.get("tokens"),
+            "realised_usd": hz.get("realised_usd"),
+            "win_rate": hz.get("win_rate"),
+            "graded_sells": hz.get("graded_sells") or 0}
+
+
+def record_rows(rec: dict | None) -> list[str]:
+    """WHY IT MATTERS for a tracked wallet: what RayTrack has recorded of it.
+
+    Three different statements, never merged: the record could not be read;
+    RayTrack has no trade on record (which is not "no history" -- nothing
+    before tracking is read); or the measured record, with its denominators.
+    """
+    if rec is None:
+        return ["📒 <i>Its RayTrack record could not be read just now — not "
+                "the same as having none.</i>"]
+    if not rec.get("trades"):
+        return ["📒 <i>RayTrack has no trade on record for it yet — its "
+                "history before tracking is not read.</i>"]
+    bits = [f"{rec['trades']} trade{'' if rec['trades'] == 1 else 's'}"]
+    if rec.get("tokens"):
+        bits.append(f"{rec['tokens']} token{'' if rec['tokens'] == 1 else 's'}")
+    if rec.get("realised_usd") is not None:
+        r = rec["realised_usd"]
+        bits.append(f"realised <b>{'+' if r >= 0 else '−'}{fmt_usd(abs(r))}</b>")
+    if rec.get("win_rate") is not None:
+        bits.append(f"{rec['win_rate']:.0f}% wins of {rec['graded_sells']} "
+                    "graded sells")
+    return ["📒 <b>RayTrack record</b> — " + " · ".join(bits)]
+
+
+def _quoted_titled(title: str, rows: list[str]) -> str:
+    rows = [r for r in rows if r]
+    return _quoted([title] + rows) if rows else ""
+
+
 def buy_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
              venue: str, pos: dict, held: float, seen_ts: int | None,
-             sol_px: float) -> str:
-    """A tracked wallet's buy, event first (.190, the hardening brief's rule:
-    who, which token, what, how much, at what MC -- before anything else).
-    The trade is one line with its ENTRY MC (the trade's own price times the
-    supply); the position and what the wallet has done here sit in one quote
-    under the addresses."""
-    sym = html.escape(tok["symbol"])
+             sol_px: float, record: dict | None | bool = False) -> str:
+    """A tracked wallet's buy, in the order a reader needs it (§46):
+    WHAT HAPPENED (one headline: bought, which token, how much), WHO, TOKEN,
+    the ACTION and SIZE with its entry MC, the CONTEXT (market, what it holds
+    now) and WHY IT MATTERS (its RayTrack record, from the ledger).
+
+    `alerts.deliver` puts the recipient's header ("👤 Name · your tracked
+    wallet") under the headline, never above it, so the event is the first
+    thing on the screen. Ends with `fit()` at ALERT_CAP, leaving the header
+    and the notice room. `record` is `ledger_record(wallet)`; left out, it is
+    read here.
+    """
+    sym = _ticker(tok.get("symbol"))
+    esym = html.escape(sym)
     price = (usd / qty) if qty else tok.get("price_usd") or 0
     mc = _mc_at(price, tok)
-    head = f"🟢 <b>BUY · ${sym}</b>" + (f" · {html.escape(venue)}" if venue else "")
-    event = (f"<b>{sol:.3g} SOL</b> ({fmt_usd(usd)}) → <b>{fmt_qty(qty)}</b> {sym}"
-             + (f" at <b>{fmt_usd(mc)}</b> entry MC" if mc else f" at {fmt_usd(price)}"))
+    head = (f"🟢 <b>BUY {esym}</b> · {_paid(usd, sol)}"
+            + (f" · {html.escape(venue)}" if venue else ""))
+    action = (f"Bought <b>{fmt_qty(qty)}</b> {esym} for {_paid(usd, sol)}"
+              + (f" at <b>{fmt_usd(mc)}</b> entry MC" if mc
+                 else f" at {fmt_price(price)}" if price
+                 else " <i>· entry MC unavailable</i>"))
     box = []
     mkt = _market(tok, seen_ts)
     if mkt:
         box.append(mkt[:1].upper() + mkt[1:])
     # Holdings come from chain; cost basis only from trades we have watched.
     if held > 0:
-        line = f"Holds <b>{fmt_qty(held)}</b> {sym}"
+        line = f"Holds <b>{fmt_qty(held)}</b> {esym}"
         if tok.get("supply"):
             line += f" ({100 * held / tok['supply']:.2f}% of supply)"
         if tok.get("price_usd"):
             line += f" · worth {fmt_usd(held * tok['price_usd'])}"
         box.append(line)
-        if pos.get("buys", 0) > 1 and pos.get("avg_cost_sol"):
+        if pos.get("buys", 0) > 1 and pos.get("avg_cost_sol") and sol_px:
             avg_usd = pos["avg_cost_sol"] * sol_px
             delta = ((price / avg_usd - 1) * 100) if avg_usd else 0
-            box.append(f"Avg {fmt_usd(avg_usd)} over {pos['buys']} buys "
+            box.append(f"Avg {fmt_price(avg_usd)} over {pos['buys']} buys "
                        f"({delta:+.1f}%) <i>watched only</i>")
-    stats = stats_line(store.get(wallet) or {})
-    if stats:
-        box.append(f"<i>{stats}</i>")
-    out = [head, event, f"👤 <b>Buyer</b>  <code>{wallet}</code>",
-           f"🪙 <b>CA</b>  <code>{tok['mint']}</code>", _quoted(box)]
-    return "\n".join(x for x in out if x)
+    rec = ledger_record(wallet) if record is False else record
+    out = [head,
+           f"👤 <b>Buyer</b>  <code>{wallet}</code>",
+           f"🪙 <b>CA</b>  <code>{tok['mint']}</code>",
+           action,
+           _quoted(box),
+           _quoted_titled("💡 <b>WHY IT MATTERS</b>", record_rows(rec))]
+    return fit([x for x in out if x], cap=ALERT_CAP)
 
 
 def sell_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
               venue: str, pos: dict, held: float, seen_ts: int | None,
-              sol_px: float) -> str:
-    """A tracked wallet's sell, event first: what it sold, for how much, at
-    what MC, then its P&L on the position RayTrack watched it open."""
-    sym = html.escape(tok["symbol"])
+              sol_px: float, record: dict | None | bool = False) -> str:
+    """A tracked wallet's sell, in the same order as the buy: WHAT HAPPENED,
+    WHO, TOKEN, ACTION and SIZE at the exit MC, CONTEXT (its P&L on the
+    position RayTrack watched it open, what it still holds, the market) and
+    WHY IT MATTERS (its RayTrack record). USD first; a P&L whose dollar value
+    cannot be read says so rather than printing $0."""
+    sym = _ticker(tok.get("symbol"))
+    esym = html.escape(sym)
     price = (usd / qty) if qty else tok.get("price_usd") or 0
     mc = _mc_at(price, tok)
-    head = f"🔴 <b>SELL · ${sym}</b>" + (f" · {html.escape(venue)}" if venue else "")
-    event = (f"<b>{fmt_qty(qty)}</b> {sym} ({fmt_usd(usd)}) → <b>{sol:.3g} SOL</b>"
-             + (f" at <b>{fmt_usd(mc)}</b> exit MC" if mc else f" at {fmt_usd(price)}"))
+    head = (f"🔴 <b>SELL {esym}</b> · {_paid(usd, sol)}"
+            + (f" · {html.escape(venue)}" if venue else ""))
+    action = (f"Sold <b>{fmt_qty(qty)}</b> {esym} for {_paid(usd, sol)}"
+              + (f" at <b>{fmt_usd(mc)}</b> exit MC" if mc
+                 else f" at {fmt_price(price)}" if price
+                 else " <i>· exit MC unavailable</i>"))
     box = []
     # Only claim a P&L when we actually watched the buy that opened it.
     if pos.get("buy_qty", 0) > 0:
@@ -326,22 +439,31 @@ def sell_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
         cost = pos["avg_cost_sol"] * min(pos["sell_qty"], pos["buy_qty"])
         pct = (realized / cost * 100) if cost else 0
         icon = "🟩" if realized >= 0 else "🟥"
-        box += [f"📉 Sold <b>{sold_pct:.0f}%</b> of watched position",
-                f"{icon} P&amp;L <b>{realized:+.3g} SOL</b> "
-                f"({fmt_usd(realized * sol_px)}, {pct:+.1f}%)"]
+        pnl = (f"<b>{'+' if realized >= 0 else '−'}"
+               f"{fmt_usd(abs(realized * sol_px))}</b> "
+               f"({realized:+.3g} SOL, {pct:+.1f}%)" if sol_px
+               else f"<b>{realized:+.3g} SOL</b> ({pct:+.1f}%) "
+                    "<i>· USD price unavailable</i>")
+        box += [f"📉 Sold <b>{sold_pct:.0f}%</b> of the watched position",
+                f"{icon} P&amp;L {pnl}"]
         if held > 0:
-            box.append(f"Still holds {fmt_qty(held)} {sym}")
+            box.append(f"Still holds {fmt_qty(held)} {esym}")
     elif held > 0:
-        box += [f"Still holds {fmt_qty(held)} {sym}",
+        box += [f"Still holds {fmt_qty(held)} {esym}",
                 "<i>bought before tracking — no cost basis</i>"]
     else:
         box.append("📉 Position closed <i>(opened before tracking)</i>")
     mkt = _market(tok, seen_ts)
     if mkt:
         box.append(mkt[:1].upper() + mkt[1:])
-    out = [head, event, f"👤 <b>Seller</b>  <code>{wallet}</code>",
-           f"🪙 <b>CA</b>  <code>{tok['mint']}</code>", _quoted(box)]
-    return "\n".join(x for x in out if x)
+    rec = ledger_record(wallet) if record is False else record
+    out = [head,
+           f"👤 <b>Seller</b>  <code>{wallet}</code>",
+           f"🪙 <b>CA</b>  <code>{tok['mint']}</code>",
+           action,
+           _quoted(box),
+           _quoted_titled("💡 <b>WHY IT MATTERS</b>", record_rows(rec))]
+    return fit([x for x in out if x], cap=ALERT_CAP)
 
 
 def cluster(members: list[dict], tok: dict, sol_px: float,
@@ -357,13 +479,15 @@ def cluster(members: list[dict], tok: dict, sol_px: float,
     total = sum(m["sol"] for m in members)
     span = max(1, int((time.time() - min(m["ts"] for m in members)) / 60))
     head = "🔥🔥 <b>CONVICTION ESCALATED" if escalated else "🔥 <b>CONVICTION"
+    # USD first through `_paid`, which says "USD price unavailable" rather
+    # than "$0" when the SOL price could not be read.
     out = [f"{head} · {n} wallets · ${sym}</b>",
-           f"<b>{total:.3g} SOL</b> ({fmt_usd(total * sol_px)}) in <b>{span}m</b>"
+           f"{_paid(total * sol_px, total)} in <b>{span}m</b>"
            + (f" at <b>{fmt_usd(tok['mcap'])}</b> MC" if tok.get("mcap") else "")]
     rows = []
     for i, m in enumerate(members[:8], 1):
         a = m["wallet"]
-        rows.append(f"{i}. <b>{m['sol']:.3g} SOL</b> ({fmt_usd(m['sol'] * sol_px)}) · "
+        rows.append(f"{i}. {_paid(m['sol'] * sol_px, m['sol'])} · "
                     f"{_ago(m['ts'])} · "
                     f'<a href="https://gmgn.ai/sol/address/{a}">{a[:6]}…{a[-4:]}</a>')
     if n > 8:
@@ -378,7 +502,7 @@ def cluster(members: list[dict], tok: dict, sol_px: float,
         out.append(f"<i>{mkt[:1].upper() + mkt[1:]}</i>")
     out.append(_quoted_fold(["📋 <b>Wallets</b> <i>· tap to copy</i>"]
                             + [f"<code>{m['wallet']}</code>" for m in members[:12]]))
-    return NL.join(x for x in out if x)
+    return fit([x for x in out if x], cap=ALERT_CAP)
 
 
 NL = chr(10)
@@ -430,7 +554,7 @@ def _cluster_intel_block(intel: dict | None) -> list[str]:
 
 def followup_card(f: dict, tok: dict, sol_px: float) -> str:
     """Posted as a reply to the original alert, one hour later."""
-    sym = html.escape(tok.get("symbol") or f.get("symbol") or "?")
+    sym = html.escape(_ticker(tok.get("symbol") or f.get("symbol")))
     p0 = f.get("price0") or 0
     p1 = tok.get("price_usd") or 0
     mins = int((time.time() - f["created_ts"]) / 60)
@@ -438,9 +562,9 @@ def followup_card(f: dict, tok: dict, sol_px: float) -> str:
     # both as "price unavailable" threw away a figure that was in hand: a
     # token can be priced now and simply have had no price recorded when it
     # was alerted on.
-    head = f"⏱ <b>{_span(time.time() - f['created_ts'])} later</b> · <b>${sym}</b>"
+    head = f"⏱ <b>{_span(time.time() - f['created_ts'])} later</b> · <b>{sym}</b>"
     if p1 and not p0:
-        line = [f"now {fmt_usd(p1)}"]
+        line = [f"now {fmt_price(p1)}"]
         if tok.get('mcap'):
             line.append(f"{fmt_usd(tok['mcap'])} mc")
         return (head + '\n\n' + " · ".join(line) + '\n\n'
@@ -453,16 +577,21 @@ def followup_card(f: dict, tok: dict, sol_px: float) -> str:
     icon = "🟩" if pct >= 0 else "🟥"
     verdict = ("mooned" if pct >= 100 else "up" if pct >= 5 else
                "flat" if pct > -5 else "down" if pct > -50 else "rugged")
-    out = [f"⏱ <b>{mins}m later</b>  ·  <b>${sym}</b>  {icon} <b>{pct:+.1f}%</b>", "",
-           f"then  {fmt_usd(p0)}", f"now   {fmt_usd(p1)}"]
+    out = [f"⏱ <b>{mins}m later</b>  ·  <b>{sym}</b>  {icon} <b>{pct:+.1f}%</b>", "",
+           f"then  {fmt_price(p0)}", f"now   {fmt_price(p1)}"]
     if f.get("mcap0") and tok.get("mcap"):
         out.append(f"MC    {fmt_usd(f['mcap0'])} → {fmt_usd(tok['mcap'])}")
     if f.get("sol_spent"):
         pnl = f["sol_spent"] * (pct / 100)
-        out += ["", f"following that buy: <b>{pnl:+.3g} SOL</b> "
-                    f"({fmt_usd(pnl * sol_px)}) on {f['sol_spent']:.3g} SOL"]
+        # USD first, like every other card; without a SOL price the dollar
+        # figure is unknown and says so, never "$0".
+        out += ["", (f"following that buy: <b>{'+' if pnl >= 0 else '−'}"
+                     f"{fmt_usd(abs(pnl * sol_px))}</b> ({pnl:+.3g} SOL) on "
+                     f"{f['sol_spent']:.3g} SOL" if sol_px else
+                     f"following that buy: <b>{pnl:+.3g} SOL</b> on "
+                     f"{f['sol_spent']:.3g} SOL <i>· USD price unavailable</i>")]
     out += ["", f"<i>{verdict}</i>"]
-    return "\n".join(out)
+    return fit(out)
 
 
 def _track_row(chat_id: int, mint: str) -> list:

@@ -113,8 +113,11 @@ async def main():
     # Help is a panel of sections now, not a flat list of slash commands.
     r = await run("/help")
     check("/help opens the help panel", "Help" in r, r)
+    # .386 retired launch tracking and .387 regrouped /help, so the four
+    # jobs are these now -- and the retired one must stay gone.
     check("/help names the four jobs",
-          all(w in r for w in ("Tracking", "Auditing", "Watching", "Deployments")), r)
+          all(w in r for w in ("Tracking", "Wallets", "Auditing", "Watching"))
+          and "Deployments" not in r, r)
 
     # Retired commands. /id, /tier and /mute were removed from the bot; they
     # must stay silent rather than raise or reply with a half-working answer.

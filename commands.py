@@ -1987,10 +1987,66 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             "mcapAtWatch": 1_980_000.0,
         }
         card = audit_render.watch_alert(hit)
-        await reply(client, chat_id,
-                    "🧪 <b>SAMPLE ALERT</b> — not a real signal. Nothing "
-                    "was bought; this is the card format, rendered by the "
-                    "same code a real alert uses." + NL2 + card, mid)
+        text = ("🧪 <b>SAMPLE ALERT</b> — not a real signal. Nothing "
+                "was bought; this is the card format, rendered by the "
+                "same code a real alert uses." + NL2 + card)
+        # THROUGH THE REAL DELIVERY PATH, not a reply. This used to answer
+        # in the chat it was typed in, so it proved the card and nothing
+        # else -- while every routed alert was failing in the sender. It
+        # now goes where a real wallet alert goes (the WALLET family, the
+        # home rooms' rules, the same `_send`), and the reply says where
+        # it arrived and why anything did not.
+        rows, why = [], None
+        try:
+            from ops import delivery as _del
+            from ops import destinations as _dst
+            # A SUBJECT OF ITS OWN per test. Two facts about one subject in
+            # one 180s window are one card (§12), so a second /testalert a
+            # minute later was folded into the first and sent nothing --
+            # right for a whale buying twice, wrong for a delivery check.
+            tag = f"testalert:{uid}:{chat_id}:{now}"
+            got = await _del.dispatch(
+                "WHALE_BUY", chain="solana", subject=tag, event=tag,
+                text=text, meta={"test": True})
+            rows = got.get("rows") or []
+            if got.get("state") != "RAN":
+                why = got.get("why") or got.get("state")
+            names = {int(d["id"]): (d.get("name") or d.get("kind") or "room")
+                     for d in (_dst.all_rows() or [])}
+            where = {int(d["id"]): str(d.get("address"))
+                     for d in (_dst.all_rows() or [])}
+        except Exception as e:                               # noqa: BLE001
+            why, names, where = f"delivery raised {type(e).__name__}", {}, {}
+        sent = [r for r in rows if r.get("state") == "SENT"]
+        failed = [r for r in rows if r.get("state") == "FAILED"]
+        skipped = [r for r in rows if r.get("state") not in ("SENT", "FAILED")]
+        L = ["🧪 <b>Test alert — delivery check</b>"]
+        if why:
+            L.append(f"Not routed: <i>{audit_render.esc(why)}</i>")
+        L.append(f"✅ Delivered to <b>{len(sent)}</b> room(s)"
+                 + (": " + ", ".join(audit_render.esc(names.get(
+                     int(r["destination_id"]), "room")) for r in sent)
+                    if sent else ""))
+        for r in failed:
+            L.append(f"❌ {audit_render.esc(names.get(int(r['destination_id']), 'room'))}"
+                     f" — <i>{audit_render.esc(r.get('why') or 'failed')}</i>")
+        # Every other room, grouped by the delivery layer's own reason --
+        # not a guess at one.
+        why_skip: dict = {}
+        for r in skipped:
+            w = str(r.get("why") or r.get("state") or "not sent")
+            why_skip[w] = why_skip.get(w, 0) + 1
+        for w, n in sorted(why_skip.items(), key=lambda kv: -kv[1])[:3]:
+            L.append(f"<i>{n} room(s) not sent one: "
+                     f"{audit_render.esc(w[:120])}</i>")
+        await reply(client, chat_id, "\n".join(L), mid)
+        # The card itself, here too, when this room was not one it went to.
+        # Its own message: the card is already fitted to Telegram's limit,
+        # and a summary prepended to it could push the whole thing over,
+        # which Telegram refuses outright.
+        if not any(where.get(int(r["destination_id"])) == str(chat_id)
+                   for r in sent):
+            await reply(client, chat_id, text, mid)
 
     elif cmd == "wallet":
         # REBUILT ON THE LEDGER. This read `store` -- the legacy registry

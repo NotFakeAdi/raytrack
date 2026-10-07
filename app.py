@@ -2587,8 +2587,14 @@ async def _ops_send(kind: str, address: str, text: str, meta: dict):
     """
     if kind == "DISCORD_CHANNEL":
         return None                  # the Discord mirror is not a sink yet
-    got = await commands.tg("sendMessage", chat_id=int(address), text=text,
-                            parse_mode="HTML",
+    # THE CLIENT FIRST. `tg(client, method, **payload)`: this called
+    # `tg("sendMessage", ...)`, so "sendMessage" was taken as the client and
+    # every routed alert raised TypeError before reaching Telegram -- 110
+    # FAILED of 110 home-room sends in a day on .392, and no Telegram refusal
+    # on /health because Telegram was never asked. The tests stubbed SENDER,
+    # so this function had never run under one.
+    got = await commands.tg(client, "sendMessage", chat_id=int(address),
+                            text=text, parse_mode="HTML",
                             disable_web_page_preview=True)
     if isinstance(got, dict) and got.get("ok") is False:
         # tg() RETURNS {"ok": false, "description": ...} on a refusal
@@ -2612,7 +2618,7 @@ async def _ops_notify(category: str, text: str, meta: dict | None = None):
 
 async def _ops_read_commands():
     """What Telegram says is published. Used to VERIFY a republish."""
-    got = await commands.tg("getMyCommands")
+    got = await commands.tg(client, "getMyCommands")   # client first, as above
     if isinstance(got, dict):
         return got.get("result") or []
     return got or []

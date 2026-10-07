@@ -39,6 +39,7 @@ import hashlib
 import json
 import time
 
+from audit.redact import redact
 from data import engine
 from data.repo import safe
 
@@ -315,7 +316,10 @@ async def dispatch(category: str, *, chain: str | None = None,
             mid = await _send(dest["kind"], dest["address"], body,
                               {**meta, "category": category, "priority": pr})
         except Exception as e:                               # noqa: BLE001
-            why = f"{type(e).__name__}: {str(e)[:120]}"
+            # REDACTED before it is stored: these reasons are published on
+            # /health, and an HTTP error's text can carry the request URL,
+            # which has the bot token in its path.
+            why = f"{type(e).__name__}: {redact(str(e))[:120]}"
             _settle(row_id, FAILED, why, now=now)
             D.record_delivery(dest_id, False, why, now=now)
             out["failed"] += 1
@@ -401,6 +405,15 @@ def health(window_s: int = 86400, now: int | None = None) -> dict:
     facts = int(engine.scalar(
         "SELECT COUNT(DISTINCT dedup_key) FROM ops_deliveries "
         "WHERE created_at >= ?", (since,), default=0) or 0)
+    # THE REASONS, not only the counts. "0 sent, 110 failed, 935
+    # suppressed" was all /health could say on .392, and every guess about
+    # why was wrong: the failures were one TypeError in the sender, and the
+    # suppressions were rooms that never asked for the alert. The `why`
+    # column already held both; it was simply never read back out.
+    reasons = engine.query(
+        "SELECT state, why, COUNT(*) AS n FROM ops_deliveries "
+        "WHERE created_at >= ? AND state IN (?,?) GROUP BY state, why "
+        "ORDER BY n DESC LIMIT 6", (since, FAILED, SUPPRESSED)) or []
     state = c.HEALTHY
     if not c.enabled():
         state = c.OFF
@@ -423,6 +436,9 @@ def health(window_s: int = 86400, now: int | None = None) -> dict:
         "suppressed": by_state.get(SUPPRESSED, 0),
         # The noise ratio §52 asks for: facts in, messages out.
         "messages_per_fact": (round(sent / facts, 3) if facts else None),
+        "reasons": [{"state": r["state"], "n": int(r["n"]),
+                     "why": redact(str(r.get("why") or ""))[:140]}
+                    for r in reasons],
         "delivering": c.routing_enabled(),
         "why": ("routing is recording but not delivering "
                 "(OPS_ROUTING_ENABLED is not 1)"

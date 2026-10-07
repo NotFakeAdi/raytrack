@@ -274,6 +274,20 @@ def _alpha_with_reason(_sup) -> dict:
         out["why"] = (f"{n} routed, none sent: observe mode "
                       f"(OPS_ROUTING_ENABLED=0) is holding them")
     else:
+        # THE GATES BEING OPEN IS NOT THE SEND WORKING. This branch said
+        # "the path is open ... the next one goes out" on .392 while every
+        # one of 110 home-room sends in the same day had FAILED in the
+        # sender itself. A failure newer than the last delivery is the
+        # answer, and it is named in its own words.
+        from . import delivery as DEL
+        last_fail = (DEL.recent(limit=1, state=DEL.FAILED) or [{}])[0]
+        if last_fail and int(last_fail.get("created_at") or 0) > int(
+                out.get("delivered_at") or 0):
+            out["state"] = "BLOCKED"
+            out["why"] = (f"{n} routed, none sent: the routes are open but "
+                          f"the send itself is failing -- "
+                          f"{last_fail.get('why') or 'no reason recorded'}")
+            return out
         # NOT a failure any more. Those dispatches are from before the
         # path opened, and saying "degraded" about them for another
         # twenty-four hours is how a fixed thing keeps reading as broken.

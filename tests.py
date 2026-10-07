@@ -30020,6 +30020,123 @@ def test_observe_mode_routes_everything_and_delivers_nothing():
 
 
 @_restores_ops_env
+def test_a_routed_alert_reaches_telegram_through_the_real_sender():
+    """.392 on production: 1,045 routed, 0 sent, 110 FAILED -- every send to
+    the two home rooms -- while /health said "the path is open".
+
+    `app._ops_send` called `commands.tg("sendMessage", ...)`, and `tg` takes
+    the HTTP CLIENT first, so "sendMessage" became the client and every
+    routed alert raised TypeError before Telegram was asked. Every delivery
+    test stubbed SENDER, so the real sender had never run once. This runs
+    it, and then runs /testalert through the real dispatch.
+    """
+    import asyncio
+    import app
+    import commands
+    from ops import contract as c, delivery as DEL, routing as R, worker as W
+
+    calls = []
+
+    class Resp:
+        status_code = 200
+
+        def __init__(self, body):
+            self._b = body
+
+        def json(self):
+            return self._b
+
+    class Client:
+        def __init__(self, body):
+            self.body = body
+
+        async def post(self, url, json=None, timeout=None):
+            calls.append((url.rsplit("/", 1)[-1], json))
+            return Resp(self.body)
+
+    keep = app.client
+    try:
+        app.client = Client({"ok": True, "result": {"message_id": 77}})
+        mid = asyncio.run(app._ops_send("TELEGRAM_GROUP", "-100111",
+                                        "<b>hi</b>", {}))
+        check("the real sender reaches Telegram and returns its message id",
+              (mid, calls[-1][0]), (77, "sendMessage"))
+        check("to the room, as HTML",
+              (calls[-1][1]["chat_id"], calls[-1][1]["parse_mode"]),
+              (-100111, "HTML"))
+        app.client = Client({"ok": False, "error_code": 400,
+                             "description": "Bad Request: chat not found"})
+        try:
+            asyncio.run(app._ops_send("TELEGRAM_GROUP", "-100111", "x", {}))
+            refused = ""
+        except RuntimeError as e:
+            refused = str(e)
+        check("a refusal raises in Telegram's own words",
+              "chat not found" in refused, True)
+        app.client = Client({"ok": True, "result": [{"command": "help"}]})
+        check("the command read passes the client too",
+              asyncio.run(app._ops_read_commands()), [{"command": "help"}])
+    finally:
+        app.client = keep
+
+    # THE LEDGER SAYS WHY, and the verdict does not call a failing path open.
+    ids = _ops_store("ops-sender.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    R.set_route(group, c.WALLET, c.IMMEDIATE, "tester")
+    send = _sink()
+    send.fail = "tg() missing 1 required positional argument: 'method'"
+    DEL.SENDER = send
+    asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana", subject="TOK",
+                             event="e1", text="x"))
+    h = DEL.health()
+    check("/health names the failure in its own words",
+          any("missing 1 required" in r["why"] for r in h["reasons"]
+              if r["state"] == DEL.FAILED), True)
+    alpha = W._alpha_with_reason(None)
+    check("and the verdict says the send is failing, not that the path is open",
+          (alpha.get("state"), "send itself is failing" in
+           (alpha.get("why") or "")), ("BLOCKED", True))
+
+    # /testalert GOES THROUGH THE REAL DISPATCH, not a reply in this chat.
+    send.fail = None
+    said = []
+
+    async def fake_reply(client, chat_id, text, reply_to=None, markup=None):
+        said.append((chat_id, text))
+        return {"ok": True}
+    import access
+    real_reply = commands.reply
+    commands.reply = fake_reply
+
+    def run(chat, kind):
+        said.clear()
+        asyncio.run(commands.handle(None, {
+            "chat": {"id": chat, "type": kind}, "from": {"id": 5550001},
+            "text": "/testalert", "message_id": 1}))
+    try:
+        run(-100111, "supergroup")          # from the home room itself
+        check("the sample reached the home room through the delivery layer",
+              [(s["address"], "SAMPLE ALERT" in s["text"])
+               for s in send.sent], [("-100111", True)])
+        check("and the reply says where it went",
+              any("Delivered to <b>1</b> room" in t for _c, t in said), True)
+        check("without a second copy of the card in the room that got it",
+              sum("SAMPLE ALERT" in t for _c, t in said), 0)
+        check("and delivered_at is set once a send succeeds",
+              bool((W._alpha_with_reason(None) or {}).get("delivered_at")),
+              True)
+        access.allow_chat(5550001)
+        access.set_agreed(5550001)
+        run(5550001, "private")             # from the admin's DM
+        check("from a DM it still goes to the home room, as a new delivery",
+              [s["address"] for s in send.sent], ["-100111", "-100111"])
+        check("and the DM is shown the card it did not receive",
+              sum("SAMPLE ALERT" in t for _c, t in said), 1)
+    finally:
+        commands.reply = real_reply
+
+
+@_restores_ops_env
 @_restores_admin_env
 def test_a_dead_worker_is_restarted_and_an_unproven_restart_is_not_a_repair():
     """§15 and §68's first bullet. The action ran; the check decides

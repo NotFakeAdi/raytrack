@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.393",
+        "headline": "Alerts reach the home group now — the sender itself was broken",
+        "fixed": [
+            "<b>Not one routed alert had ever been sent.</b> The last step — "
+            "the call that hands a card to Telegram — was written wrongly "
+            "and failed every time, before Telegram was even asked. 110 "
+            "alerts in a day, all failed at that one line. It is fixed and "
+            "now has a test that runs the real thing.",
+            "<b>/testalert proves delivery now.</b> It sends a sample card "
+            "through the same path a real alert takes, to the rooms that "
+            "receive real alerts, and replies with where it arrived and why "
+            "anywhere else did not.",
+            "<b>/health says why an alert did not arrive</b>, in the words "
+            "that were recorded, and no longer reports the path as open "
+            "while every send is failing.",
+        ],
+        "notes": [
+            "The rooms that redeemed a code still get nothing unasked, and "
+            "the admin DM still gets system messages only — that was "
+            "working as intended.",
+        ],
+    },
+    {
         "version": "2026.09.25.392",
         "headline": "History is read for the wallets you have seen, not every address in passing",
         "fixed": [

@@ -73,6 +73,14 @@ do, so a substring search found the rule and called it the violation.
   reloads it back. Without that, `config.CHAT_IDS` kept a test's chat ids and
   nine unrelated tests failed several names away.
 
+- **`commands.tg` takes the client FIRST** (`tg(client, method, **kw)`).
+  `app._ops_send` called `tg("sendMessage", ...)`, so every routed alert
+  raised TypeError before Telegram was asked -- 110 of 110 home-room sends
+  FAILED on `.392` while /health said "the path is open". Every delivery
+  test stubbed `SENDER`; `test_a_routed_alert_reaches_telegram_through_the_real_sender`
+  runs the real one. `/testalert` dispatches through `delivery.dispatch`,
+  so it proves delivery rather than the card.
+
 ## Producers: what can actually fire
 
 `ops/producers.py` is the ONE carrier between the intelligence that already

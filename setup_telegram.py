@@ -35,7 +35,6 @@ COMMANDS = [
     ("set",            "change a threshold: /set <key> <value>"),
 
     # Wallets worth following.
-    ("topwallets",     "best measured wallets: /topwallets 30d"),
     ("walletalpha",    "followed wallets, what they buy, new finds"),
     ("walletcheck",    "a wallet read live: /walletcheck <address>"),
     ("flag",           "label a wallet: /flag <address> kol|bot|mm"),
@@ -77,6 +76,7 @@ ADMIN_COMMANDS = [
     ("usage",          "Helius spend this month"),
     ("list",           "the system wallet registry: /list a | /list b"),
     ("top",            "registry wallets by profit"),
+    ("topwallets",     "best measured wallets: /topwallets 30d"),
     # Operations. Admin-scoped, so a trading room is never offered them.
     #
     # `/alerts` is NOT here: it has been an alias for /trackedwallets since
@@ -99,7 +99,7 @@ ADMIN_COMMANDS = [
 SECTIONS = (
     ("Your wallets", ("trackedwallets", "add", "remove", "wallet", "status",
                       "settings", "set")),
-    ("Find wallets", ("topwallets", "walletalpha", "walletcheck", "flag",
+    ("Find wallets", ("walletalpha", "walletcheck", "flag",
                       "unflag", "flaglist")),
     ("Check a token", ("price", "scan", "holders", "bundle", "cluster")),
     ("Watch a token", ("watch", "unwatch", "watchlist", "dormantlist",

@@ -870,6 +870,19 @@ async def wallet_alpha_worker() -> None:
             # neither has ever read a radar candidate. They walk
             # `token_watches`, which is the wallet-first product.
             from services import watch_passes as _passes
+            # SAMPLE FIRST. Tokens a tracked wallet bought were auto-watched
+            # and then never priced again, so no forward return, peak or
+            # drawdown after a wallet's buy could ever be computed -- and the
+            # volume check below read nothing. One batched read per thirty
+            # tokens, wallet-bought watches first, anything sampled in the
+            # last half hour skipped.
+            try:
+                sp = await _passes.snapshot_pass(client=client)
+                if sp.get("stored") or sp.get("error"):
+                    print("[wallet-alpha] snapshots", sp)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] snapshot pass failed",
+                      type(e).__name__, str(e)[:90])
             try:
                 cp = await _passes.coordination_pass()
                 if cp.get("groups"):

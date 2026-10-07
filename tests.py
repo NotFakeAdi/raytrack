@@ -40904,6 +40904,7 @@ def test_help_names_no_retired_system_and_no_false_dm_promise():
     import re
     import helpmenu
     import intro
+    import commands
     import setup_telegram as st
     pages = []
     for admin in (False, True):
@@ -40925,13 +40926,22 @@ def test_help_names_no_retired_system_and_no_false_dm_promise():
           "alerts in that group" in helpmenu.panel("track"), True)
     check("BNB is not called unsupported", "BNB is not supported" in text,
           False)
-    check("/topwallets is in the menu and in exactly one index group",
-          ("topwallets" in [c for c, _ in st.COMMANDS],
-           sum("topwallets" in names for _, names in st.SECTIONS)), (True, 1))
-    check("and documented on a hand-written page with its real periods",
-          "/topwallets</b> [30d|60d" in helpmenu.panel("wallets"), True)
+    # ADMIN-ONLY. Its rows come from the shared trade ledger, which every
+    # person's privately tracked wallets feed, so a public /topwallets would
+    # show one user's research to another (section 47).
+    check("/topwallets is an admin command, published apart from the public menu",
+          ("topwallets" in [c for c, _ in st.ADMIN_COMMANDS],
+           "topwallets" in [c for c, _ in st.COMMANDS]), (True, False))
+    check("and refused to everybody else", "topwallets" in commands.ADMIN_ONLY,
+          True)
+    admin_page = helpmenu.panel("admin", is_admin=True)
+    check("documented on the admin page with its real periods",
+          "/topwallets</b> [30d|60d" in admin_page, True)
+    check("and on no page a normal user sees",
+          "/topwallets" in " ".join(helpmenu.panel(w, is_admin=False)
+                                    for w in helpmenu.PAGES), False)
     check("7d is offered nowhere, because top_wallets has no 7d",
-          "7d" in helpmenu.panel("wallets").lower(), False)
+          "7d" in admin_page.split("/topwallets")[1][:40].lower(), False)
     check("the setup intro names no retired system either",
           bool(retired.search(re.sub(r"<[^>]+>", "", intro.GREETING))), False)
     check("the published bot description no longer describes A/B tiers",
@@ -41134,7 +41144,7 @@ def test_topwallets_lists_measured_wallets_with_the_periods_it_offers():
     import commands
     import setup_telegram as st
     from services import top_wallets as tw
-    say, press, sent, restore = _tg_room()
+    say, press, sent, restore = _tg_room(admins=(1101,))
     G = -100777004
     GROUP = {"id": G, "type": "supergroup", "title": "Room"}
     asked = []
@@ -41154,6 +41164,13 @@ def test_topwallets_lists_measured_wallets_with_the_periods_it_offers():
     real = tw.top_wallets
     tw.top_wallets = fake
     try:
+        # Refused to anyone who is not an admin (section 47): the rows come
+        # from a ledger every person's private list feeds.
+        # Its own message id: the router treats a repeated id in one chat
+        # as a redelivered update and ignores it.
+        refused = say(GROUP, {"id": 2202}, "/topwallets 60d", message_id=8)
+        check("a non-admin is not shown the system leaderboard",
+              any("+$15.2k" in (m.get("text") or "") for m in refused), False)
         out = say(GROUP, {"id": 1101}, "/topwallets 60d")
         card, kb = out[0]["text"], out[0]["markup"]
         check("it asks top_wallets for the period typed",
@@ -41173,13 +41190,16 @@ def test_topwallets_lists_measured_wallets_with_the_periods_it_offers():
               kb["inline_keyboard"],
               commands.audit_render.fit_rows(
                   [b for r in kb["inline_keyboard"] for b in r]))
-        edit = press(GROUP, {"id": 2202}, "tpw|90d")
-        check("a period press redraws the card in place",
+        # A non-admin's press must not page the system leaderboard either.
+        check("a non-admin's period press changes nothing",
+              press(GROUP, {"id": 2202}, "tpw|90d"), [])
+        edit = press(GROUP, {"id": 1101}, "tpw|90d")
+        check("an admin's period press redraws the card in place",
               (edit[0]["method"], asked[-1].get("period"),
                "TOP WALLETS</b> · 90D" in edit[0]["text"]),
               ("editMessageText", "90d", True))
-        check("/topwallets is published and routed",
-              ("topwallets" in [c for c, _ in st.COMMANDS],
+        check("/topwallets is published to admins and routed",
+              ("topwallets" in [c for c, _ in st.ADMIN_COMMANDS],
                "topwallets" in commands.KNOWN), (True, True))
         tw.top_wallets = lambda **kw: (_ for _ in ()).throw(RuntimeError("x"))
         broke = say(GROUP, {"id": 1101}, "/topwallets")[0]["text"]

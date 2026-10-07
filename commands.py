@@ -710,6 +710,15 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
 
     if data.startswith("tpw|"):
         # /topwallets' period switch: the same card, redrawn in place.
+        # Admin-only like the command: a period button on a card an admin
+        # posted must not become a way for anyone else to page the
+        # system-wide leaderboard.
+        if not access.is_admin((cq.get("from") or {}).get("id")):
+            await tg(client, "answerCallbackQuery",
+                     callback_query_id=cq.get("id"),
+                     text="Only an admin can change this view.",
+                     show_alert=False)
+            return
         text, kb = _topwallets_card(data.split("|", 1)[1])
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
                  text=text, parse_mode="HTML", disable_web_page_preview=True,
@@ -1076,6 +1085,12 @@ ADMIN_ONLY = {"lockdown", "newcode", "chats", "lock", "terminatebot", "selftest"
               # The system registry. Shown to everybody it read as "the
               # wallets you track" -- the inheritance per-person lists end.
               "list", "top",
+              # SYSTEM-WIDE LEADERBOARD. Its rows come from the shared trade
+              # ledger, which every person's privately tracked wallets feed:
+              # shown to any room, it would hand one user's research to
+              # another. Section 47 of the brief, and the reason /list and
+              # /top above are admin-only too.
+              "topwallets", "topwallet",
               # Operations. Routing decides what every room hears, so a
               # non-admin changing it would change other people's rooms.
               "notifications", "notify", "routing", "ops", "opsstatus",

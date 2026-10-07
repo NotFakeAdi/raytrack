@@ -17,9 +17,10 @@ import config
 from audit.classify import DEFAULTS
 
 # The four jobs, in the order the home page names them. "wallets" is its own
-# page because finding wallets worth following (/topwallets, /walletalpha,
-# /walletcheck) is the product, and it used to be split between Tracking and
-# Auditing where neither page said what it was for.
+# page because finding wallets worth following (/walletalpha, /walletcheck)
+# is the product, and it used to be split between Tracking and Auditing where
+# neither page said what it was for. /topwallets is on the ADMIN page: it is
+# a system-wide leaderboard over a ledger every person's private list feeds.
 TOPICS = (("track", "📡 Tracking"), ("wallets", "🏆 Wallets"),
           ("audit", "🔍 Auditing"), ("watch", "👀 Watching"))
 
@@ -112,12 +113,9 @@ def _topwallet_periods() -> str:
 
 
 def _wallets() -> list[str]:
-    periods = _topwallet_periods()
     return [
         "🏆 <b>WALLETS</b> — who is worth following",
         "",
-        f"<b>/topwallets</b> [{html.escape(periods)}] — the best measured "
-        "wallets: P&amp;L, win rate, trades",
         "<b>/walletalpha</b> — the wallets RayTrack follows, what they are "
         "buying, and new wallets found from winners",
         "<b>/walletcheck</b> &lt;address&gt; — net worth, holdings, win rate, "
@@ -235,6 +233,8 @@ def _admin() -> list[str]:
         "<b>/newcode</b> — mint an access code",
         "<b>/list</b> [a|b] · <b>/top</b> [n] — the system wallet registry "
         "(intelligence records, not anybody's tracking)",
+        f"<b>/topwallets</b> [{html.escape(_topwallet_periods())}] — the best "
+        "measured wallets: P&amp;L, win rate, trades",
         "<b>/lock</b> &lt;chat id&gt; — revoke a chat",
         "<b>/lockdown</b> — stop the bot everywhere but here; "
         "<code>/lockdown off</code> resumes",

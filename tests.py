@@ -22979,8 +22979,13 @@ def test_walletcheck_shows_what_raytrack_already_holds():
     rec = wallet_intel.stored_record("solana", addr)
     check("a met wallet is known", rec["known"], True)
     check("with its lifecycle status", rec["status"], "REVIEWED")
+    # The installed reader is wallet_intel's record plus the stored verdict
+    # (section 46, test_wallet_and_walletcheck_show_the_stored_verdict).
     check("commands.py installed the reader",
-          audit_cmd.stored_record is wallet_intel.stored_record, True)
+          audit_cmd.stored_record is commands._walletcheck_record, True)
+    check("which is wallet_intel's record, verdict beside it",
+          {k: v for k, v in audit_cmd.stored_record("solana", addr).items()
+           if k != "verdict"}, rec)
 
     base = {"address": addr, "chain": "solana", "positions": [],
             "usdTotal": 0, "positionCount": 0}
@@ -37971,6 +37976,216 @@ def test_the_legacy_store_gives_pruned_pages_back_to_the_volume():
               src.index("db.reclaim()") > src.index("db.prune()"), True)
     finally:
         db.reset_for_tests(saved_path)
+
+
+# ------------------------------- crowds count linked wallets once (s.26) --
+
+def _crowd_token(now):
+    """Five tracked wallets buy one token within 12 seconds, through the real
+    trade writer, on a watch built by the real watch writers: a trio funded
+    by one PRIVATE address and a pair funded by Binance's hot wallet."""
+    from types import SimpleNamespace as NS
+    from data import repo, universe as U
+    T = "CrowdTok" + "t" * 36
+    F = "PrivTrioFunder" + "f" * 30
+    trio = ["TrioA" + "a" * 39, "TrioB" + "b" * 39, "TrioC" + "c" * 39]
+    pair = ["CexPairX" + "x" * 36, "CexPairY" + "y" * 36]
+    for k, w in enumerate(trio):
+        _op_fund(F, w, f"cf{k}", now - 5000 + k)
+    for k, w in enumerate(pair):
+        _op_fund(_BINANCE_SOL, w, f"cx{k}", now - 4000 + k)
+    wid = U.open_watch("solana", T, reason=U.TRACKED_WALLET_BUY, symbol="CRWD",
+                       first_wallet=trio[0], mc=500_000.0)
+    for k, w in enumerate(trio + pair):
+        ts = now - 600 + k * 3
+        repo.record_trade(NS(chain="solana", tx_hash=f"crowd{k}", wallet=w,
+                             token=T, side="buy", qty=100.0, usd=400.0,
+                             price_usd=4.0, quote_symbol="SOL", ts=ts,
+                             venue="pump", source="test"))
+        U.join_watch(wid, "solana", T, w, side="buy", usd=400.0, mc=500_000.0,
+                     ts=ts, tags=[])
+    return T, trio, pair
+
+
+def test_a_funder_linked_trio_counts_once_wherever_a_crowd_is_counted():
+    """Section 26. "5 wallets bought this" read as five opinions when three
+    shared a private funder. Token consensus, early cohorts, the multiple-
+    wallet card and the coordinated-buy card now print both numbers -- '5
+    (3 independent - 3 share a funder)' -- from ONE batched read, and an
+    exchange-funded pair stays two, because an exchange is not a
+    relationship. Evidence words only: nothing says 'one owner'."""
+    import asyncio
+    import time as _t
+    from data import engine, universe as U
+    from ops import delivery as DEL
+    from services import (operators as ops, token_intel as TI,
+                          wallet_alpha as WA, wallet_alpha_alerts as A,
+                          watch_passes as P)
+    _fresh_store()
+    now = int(_t.time())
+    T, trio, pair = _crowd_token(now)
+    ops.derive(now=now)
+    check("the operator pass linked the trio and not the pair",
+          (len({v["operator_id"] for v in
+                ops.assignments("solana", trio).values()}),
+           sorted(ops.assignments("solana", pair))), (1, []))
+
+    con = TI.consensus("solana", T)
+    check("consensus: five wallets, three independent",
+          (con["all"]["wallets"], con["all"]["independent"],
+           con["all"]["buying_independent"]), (5, 3, 3))
+    check("and says why in evidence words",
+          con["crowd"]["words"], "5 wallets (3 independent — 3 share a funder)")
+    coh = TI.early_cohorts("solana", T)
+    first = coh["buckets"][0]
+    check("early cohorts: the first bucket is 5 buyers, 3 independent",
+          (first["wallets"], first["independent"]), (5, 3))
+    check("the exchange-funded pair alone stays two, with no claim",
+          (TI.crowd("solana", pair)["independent"],
+           TI.crowd_words(TI.crowd("solana", pair))), (2, "2 wallets"))
+    check("the watch detail carries the same count",
+          (WA.describe("solana", T)["crowd"] or {}).get("independent"), 3)
+
+    # One batched read, never one per wallet.
+    seen = []
+    real_q = engine.query
+
+    def counting(sql, *a, **kw):
+        seen.append(str(sql))
+        return real_q(sql, *a, **kw)
+    engine.query = counting
+    try:
+        TI.crowd("solana", trio + pair)
+    finally:
+        engine.query = real_q
+    op_reads = [s for s in seen if "wallet_operators" in s]
+    check("the crowd costs one IN-list read plus one for the link's evidence",
+          (len(op_reads), "IN (" in op_reads[0]), (2, True))
+
+    # The cards, through the calls the worker makes.
+    sent = []
+
+    async def fake_dispatch(cat, **kw):
+        sent.append((cat, kw))
+        return {"sent": 0}
+    real_d = DEL.dispatch
+    DEL.dispatch = fake_dispatch
+    try:
+        asyncio.run(A.announce_pass({}))
+        asyncio.run(P.coordination_pass())
+    finally:
+        DEL.dispatch = real_d
+    multi = [kw for cat, kw in sent if kw["event"].startswith("multi:")]
+    coord = [kw for cat, kw in sent if kw["event"].startswith("coord:")]
+    check("the crowd card and the coordinated card were both built",
+          (len(multi), len(coord)), (1, 1))
+    check("the crowd card counts the trio once",
+          "<b>5</b> tracked wallets (<b>3</b> independent — 3 share a funder)"
+          in multi[0]["text"], True)
+    check("and carries the independent count in its meta",
+          (multi[0]["meta"]["wallets"], multi[0]["meta"]["independent"]), (5, 3))
+    check("the coordinated card counts the trio once",
+          "<b>5</b> wallets (<b>3</b> independent — 3 share a funder)"
+          in coord[0]["text"], True)
+    for kw in multi + coord:
+        low = kw["text"].lower()
+        check("never an accusation, and the limit is printed",
+              (any(w in low for w in ("same owner", "one person", "controlled",
+                                      "owned by")),
+               "not proof of common ownership" in low), (False, True))
+
+
+def test_wallet_and_walletcheck_show_the_stored_verdict():
+    """Section 46 on the Telegram wallet cards. /wallet and /walletcheck
+    print the STORED verdict (`data.wallet_verdicts`, one primary-key read)
+    in the alert cards' words; a wallet nobody assessed says so and gets no
+    quality word; a store that cannot be read shows no verdict section; and
+    neither command ever runs `assess`."""
+    import time as _t
+    import commands
+    from data import engine, wallet_verdicts as V
+    from data.repo import safe
+    from audit import render, command as audit_cmd
+    from services import wallet_quality as Q
+    _fresh_store()
+    now = int(_t.time())
+    good, bare = "VerdGood" + "1" * 36, "VerdBare" + "2" * 36
+    _verdict_wallet_trades(good, now)
+    _verdict_wallet_trades(bare, now, start=20)
+    _stored_verdict(wallet=good)
+
+    seen = []
+    real_q, real_assess, real_iter = engine.query, Q.assess, Q.iter_wallets
+    built = {"n": 0}
+
+    def counting(sql, *a, **kw):
+        seen.append(str(sql))
+        return real_q(sql, *a, **kw)
+
+    def refuse(*a, **kw):
+        built["n"] += 1
+        raise AssertionError("a Telegram command built a verdict")
+    engine.query = counting
+    Q.assess = Q.iter_wallets = refuse
+    try:
+        card = commands._wallet_card(-1, None, [good])
+        v_reads = [s for s in seen if "wallet_verdicts" in s]
+        seen.clear()
+        rec = audit_cmd.stored_record("solana", good)
+        wc_reads = [s for s in seen if "wallet_verdicts" in s]
+        plain_card = commands._wallet_card(-1, None, [bare])
+        plain_rec = audit_cmd.stored_record("solana", bare)
+    finally:
+        engine.query = real_q
+        Q.assess, Q.iter_wallets = real_assess, real_iter
+    check("each command reads the verdict once, batched",
+          (len(v_reads), len(wc_reads), "IN (" in v_reads[0]), (1, 1, True))
+    check("and neither ever runs assess()", built["n"], 0)
+
+    check("/wallet shows the verdict section in the alert cards' words",
+          ("RAYTRACK VERDICT" in card, "PROVEN WALLET" in card,
+           "Trader quality — <b>PROVEN</b>" in card), (True, True, True))
+    check("with signal quality, data confidence and the characteristics",
+          ("Signal quality — <b>USEFUL</b>" in card,
+           "Data confidence — <b>VERIFIED</b>" in card,
+           "DORMANT, WHALE" in card and "not how good" in card),
+          (True, True, True))
+    check("the short why line, and no second (possibly older) PnL figure "
+          "beside the ledger's own",
+          ("44 closed positions; profit factor 2.1" in card,
+           "42.6k" in card.lower()), (True, False))
+    check("/walletcheck carries the same stored verdict",
+          (rec.get("verdict") or {}).get("trader_quality"), "PROVEN")
+    wc = render.wallet_check({"address": good, "chain": "solana",
+                              "positions": [], "usdTotal": 0,
+                              "positionCount": 0, "raytrack": rec}, "o")
+    check("and its card prints it",
+          ("RAYTRACK VERDICT" in wc, "Trader quality — <b>PROVEN</b>" in wc),
+          (True, True))
+
+    check("an unassessed wallet says it has not been assessed",
+          ("not assessed yet" in plain_card,
+           "not assessed yet" in render.wallet_check(
+               {"address": bare, "chain": "solana", "positions": [],
+                "usdTotal": 0, "positionCount": 0, "raytrack": plain_rec}, "o")),
+          (True, True))
+    for word in ("Trader quality", "UNPROVEN", "PROVEN", "Signal quality"):
+        check(f"and invents no {word!r}", word in plain_card, False)
+
+    @safe({})
+    def broken(chain, wallets):
+        raise RuntimeError("store down")
+    real_fa = V.for_alert
+    V.for_alert = broken
+    try:
+        dead = audit_cmd.stored_record("solana", good)
+        dead_card = commands._wallet_card(-1, None, [good])
+    finally:
+        V.for_alert = real_fa
+    check("a verdict read that failed is not 'not assessed'",
+          ("verdict" in dead, "RAYTRACK VERDICT" in dead_card,
+           "not assessed" in dead_card), (False, False, False))
+
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

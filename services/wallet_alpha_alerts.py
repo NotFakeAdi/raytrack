@@ -70,14 +70,20 @@ async def multiple_wallets(watch: dict) -> dict:
     name = _name(watch)
     base, latest = watch.get("first_mc"), watch.get("latest_mc")
     mult = f"{latest / base:.1f}x" if (base and latest and base > 0) else None
+    every = U.watch_wallets(watch.get("chain"), watch.get("token")) or []
+    # Section 26: three wallets sharing a funder are not three opinions. The
+    # count stays (it is the watch row's), the independent count rides
+    # beside it, from ONE batched read over every participant -- this runs
+    # on the wallet-alpha clock, never on the watch-alert path.
+    crowd = _crowd(watch.get("chain"), [w.get("wallet") for w in every], n)
     lines = [f"<b>MULTIPLE TRACKED WALLETS</b> — {name}",
              "",
-             f"<b>{n}</b> tracked wallets · "
+             f"{crowd['words']} · "
              f"{_usd(watch.get('tracked_capital_usd'))} in total"]
     if base:
         lines.append(f"First seen at {_usd(base)}"
                      + (f", now {_usd(latest)} ({mult})" if mult else ""))
-    wallets = U.watch_wallets(watch.get("chain"), watch.get("token"))[:6]
+    wallets = every[:6]
     for w in wallets:
         lines.append(f"· <code>{(w.get('wallet') or '')[:10]}…</code> "
                      f"{_usd(w.get('first_buy_usd'))} at "
@@ -85,11 +91,36 @@ async def multiple_wallets(watch: dict) -> dict:
     ctx = _context(wallets)
     if ctx:
         lines += ["", f"<i>{ctx}</i>"]
+    if crowd.get("note"):
+        lines += ["", f"<i>Linked: {crowd['note']}</i>"]
     return await DEL.dispatch(
         c.MULTIPLE_WALLET_BUY, chain=watch.get("chain"),
         subject=watch.get("token"), event=f"multi:{watch.get('token')}:{n}",
         text="\n".join(lines),
-        meta={"wallets": n, "capital": watch.get("tracked_capital_usd")})
+        meta={"wallets": n, "independent": crowd["independent"],
+              "capital": watch.get("tracked_capital_usd")})
+
+
+def _crowd(chain, wallets: list, n: int, noun: str = "tracked wallet") -> dict:
+    """`token_intel.crowd` with its words, bold for a card. Falls back to the
+    bare count -- the card as it read before groups existed -- if the crowd
+    cannot be read, and never claims independence it did not measure."""
+    try:
+        from services import token_intel as TI
+        cr = TI.crowd(chain, wallets)
+        # The watch row's count leads: it is what the event key and the
+        # delivery ledger already use, so the card cannot disagree with it.
+        # A participant the list did not return is unlinked as far as
+        # anything here knows, so it is one more independent wallet.
+        if n > cr["wallets"]:
+            cr = {**cr, "wallets": n,
+                  "independent": cr["independent"] + n - cr["wallets"]}
+        return {**cr, "words": TI.crowd_words(cr, noun, bold=True)}
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet-alpha crowd]", type(e).__name__, str(e)[:100])
+        return {"wallets": n, "independent": n, "linked_groups": [],
+                "note": None,
+                "words": f"<b>{n}</b> {noun}{'' if n == 1 else 's'}"}
 
 
 def _context(wallets: list) -> str:
@@ -181,8 +212,15 @@ async def coordinated_buy(watch: dict, group: dict) -> dict:
     the basis is printed, and the word verified never appears.
     """
     name = _name(watch)
+    n = int(group.get("wallets") or 0)
+    # Section 26: the operator pass's stored links, counted once, from ONE
+    # read over the group's members. The coordination itself is this pass's
+    # finding; the links are older evidence, and both are printed as what
+    # they are.
+    crowd = _crowd(watch.get("chain"), list(group.get("members") or []), n,
+                   noun="wallet")
     lines = [f"<b>[{group.get('kind', 'COORDINATED')}]</b> — {name}", "",
-             f"<b>{group.get('wallets')}</b> wallets · "
+             f"{crowd['words']} · "
              f"{_usd(group.get('usd'))} combined",
              f"Within <b>{group.get('span_seconds')}s</b> of each other"]
     if group.get("shared_funder"):
@@ -193,6 +231,8 @@ async def coordinated_buy(watch: dict, group: dict) -> dict:
     # The limitation, every time, in the card itself.
     lines += ["", f"<i>{group.get('basis')}. "
                   f"{group.get('verified_why')}.</i>"]
+    if crowd.get("note"):
+        lines.append(f"<i>Linked: {crowd['note']}</i>")
     return await DEL.dispatch(
         c.BUNDLE_LIKE, chain=watch.get("chain"), subject=watch.get("token"),
         # Keyed on the group's FIRST trade, so the same group found again
@@ -200,7 +240,8 @@ async def coordinated_buy(watch: dict, group: dict) -> dict:
         # alert about one event.
         event=f"coord:{watch.get('token')}:{group.get('first_ts')}",
         text="\n".join(lines),
-        meta={"wallets": group.get("wallets"), "usd": group.get("usd"),
+        meta={"wallets": group.get("wallets"),
+              "independent": crowd["independent"], "usd": group.get("usd"),
               "verified": 0})
 
 

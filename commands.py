@@ -19,9 +19,42 @@ from audit import watch
 from audit import command as audit_cmd
 # Part 41: /walletcheck shows the stored RayTrack record. Handed across here
 # because `audit/` may not import `services/`.
+def _stored_verdict(chain: str, addr: str) -> tuple[bool, dict | None]:
+    """(read, verdict) -- the wallet's STORED quality verdict (section 46),
+    one primary-key read of `data.wallet_verdicts`. Never `assess` on a
+    Telegram command: the wallet-alpha clock builds verdicts off this path.
+    `read` is False when the store could not be reached, so a card prints
+    "not assessed yet" only after a read that answered."""
+    try:
+        from data import wallet_verdicts as _wv
+        from data.models import norm_address as _norm
+        a = _norm(chain, addr)
+        # The same read the alert path makes, unwrapped from `@safe`: its
+        # default `{}` on a failed read is indistinguishable from "no row",
+        # and "not assessed yet" said over a dead store is a claim from our
+        # own failure.
+        read = getattr(_wv.for_alert, "__wrapped__", _wv.for_alert)
+        return True, (read(chain, [a]) or {}).get(a)
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet verdict]", type(e).__name__, str(e)[:100])
+        return False, None
+
+
+def _walletcheck_record(chain: str, addr: str) -> dict | None:
+    """/walletcheck's stored record: `wallet_intel.stored_record`, plus the
+    stored verdict under `verdict` (absent when it could not be read, so the
+    card then shows no verdict section rather than "not assessed")."""
+    rec = _wallet_intel.stored_record(chain, addr)
+    if isinstance(rec, dict):
+        read, v = _stored_verdict(chain, addr)
+        if read:
+            rec["verdict"] = v
+    return rec
+
+
 try:
     from services import wallet_intel as _wallet_intel
-    audit_cmd.stored_record = _wallet_intel.stored_record
+    audit_cmd.stored_record = _walletcheck_record
     # .200: and the owner's category for the wallet itself, from the one
     # module that owns those bands (services/wallet_discovery.py).
     audit_cmd.categorise = _wallet_intel.categorise
@@ -1039,9 +1072,15 @@ def _wallet_card(chat_id, me, args: list) -> str:
     traded = [(c, q) for c, q in ok if seen(q)]
     pick = max(traded, key=lambda cq: seen(cq[1])) if traded else ok[0]
     others = [c for c, _ in traded if c != pick[0]]
+    # Section 46: the stored verdict for the chain shown, one primary-key
+    # read; only for a wallet with recorded trades, because the evaluator
+    # never assesses one without (a verdict over nothing is no verdict).
+    v_read, verdict = (_stored_verdict(pick[0], addr) if seen(pick[1])
+                       else (False, None))
     return audit_render.wallet_record_card(
         pick[1], addr, chain=pick[0], name=name,
-        searched=[c for c, _ in ok], others=others)
+        searched=[c for c, _ in ok], others=others,
+        verdict=verdict, verdict_read=v_read)
 
 
 def _topwallets_card(period: str) -> tuple[str, dict]:

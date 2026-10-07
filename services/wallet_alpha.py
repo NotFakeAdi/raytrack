@@ -165,6 +165,10 @@ def describe(chain: str, token: str) -> dict:
         else None,
         "milestone": w.get("milestone"),
         "tracked_wallets": w.get("tracked_wallets") or 0,
+        # Section 26: linked participants count once. One batched read over
+        # every participant; `crowd` never raises and claims nothing when
+        # the operator table cannot be read.
+        "crowd": _crowd(chain, wallets),
         "tracked_capital_usd": w.get("tracked_capital_usd"),
         "wallets": wallets,
         # Section 11: the judges' verdicts, counted, as context.
@@ -172,6 +176,17 @@ def describe(chain: str, token: str) -> dict:
         "expires_at": w.get("expires_at"),
         "history": U.watch_history(int(w["id"]), limit=20),
     }
+
+
+def _crowd(chain: str, wallets: list[dict]) -> dict:
+    """The participants as independent entities (`token_intel.crowd`)."""
+    try:
+        from services import token_intel as TI
+        cr = TI.crowd(chain, [r.get("wallet") for r in wallets or []])
+        return {**cr, "words": TI.crowd_words(cr, "tracked wallet")}
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet_alpha crowd]", type(e).__name__, str(e)[:100])
+        return None
 
 
 def _context_counts(wallets: list[dict]) -> dict:

@@ -37896,6 +37896,82 @@ def test_top_wallets_offers_the_engines_sorts_periods_and_toggles():
           "setOffset(0)" in page, False)
 
 
+
+def test_the_legacy_store_gives_pruned_pages_back_to_the_volume():
+    """`db.prune()` deleted a week of rows every pass, and db.py's file never
+    returned a byte: 158MB on production, with no way to tell live rows from
+    the pages prune had emptied. The main store had the same gap and was
+    fixed with incremental vacuum; the legacy file had neither the mode nor
+    a reclaim call.
+
+    Real file, real pages: rows are inserted and deleted, the freelist must
+    grow, and reclaim must take it back off the file -- first through the
+    one-time rebuild (an existing file is still in NONE mode), then through
+    the bounded incremental pass.
+    """
+    import io
+    import os
+    import tempfile
+    import time as _t
+    import db
+    saved_path = db.DB_PATH
+    path = os.path.join(tempfile.mkdtemp(), "legacy.db")
+    try:
+        db.reset_for_tests(path)
+        # A FILE CREATED BEFORE THE FIX: force it back to NONE, which is what
+        # every production file is until the rebuild runs.
+        with db._lock, db.conn() as c:
+            c.execute("PRAGMA auto_vacuum=NONE")
+            c.commit()
+            c.execute("VACUUM")
+        old = int(_t.time()) - 30 * 86400
+        blob = "x" * 900
+        with db._lock, db.conn() as c:
+            c.executemany(
+                "INSERT INTO events(sig, wallet, mint, side, sol, ts) "
+                "VALUES(?, ?, ?, ?, ?, ?)",
+                [(f"sig{i}{blob}", "W", "M", "buy", 1.0, old)
+                 for i in range(40000)])
+        before = db.disk()
+        check("the file starts in NONE mode, like production",
+              before.get("auto_vacuum"), "NONE")
+        db.prune()
+        pruned = db.disk()
+        check("prune empties pages without shrinking the file",
+              pruned["free_pages_mb"] > 16 and
+              pruned["file_mb"] >= before["file_mb"] - 1, True)
+
+        got = db.reclaim()
+        after = db.disk()
+        check("the first reclaim rebuilds the file once", got.get("rebuilt"),
+              True)
+        check("and hands the emptied pages back", got["freed_mb"] > 16, True)
+        check("the file is actually smaller",
+              after["file_mb"] < pruned["file_mb"] - 16, True)
+        check("and it is now in INCREMENTAL mode", after["auto_vacuum"],
+              "INCREMENTAL")
+
+        # From now on it is the bounded pass, never a second rebuild.
+        with db._lock, db.conn() as c:
+            c.executemany(
+                "INSERT INTO events(sig, wallet, mint, side, sol, ts) "
+                "VALUES(?, ?, ?, ?, ?, ?)",
+                [(f"new{i}{blob}", "W", "M", "buy", 1.0, old)
+                 for i in range(20000)])
+        db.prune()
+        again = db.reclaim(mb=4)
+        check("a later pass is incremental, not a rebuild",
+              (again.get("rebuilt"), again.get("mode")), (None, 2))
+        check("and bounded by the mb it was given",
+              0 < again["freed_mb"] <= 4.1, True)
+        check("/health reports the legacy file on its own",
+              '"legacy_db"' in io.open("app.py", encoding="utf-8").read(), True)
+        src = io.open("app.py", encoding="utf-8").read()
+        check("and the worker calls the reclaim after prune",
+              src.index("db.reclaim()") > src.index("db.prune()"), True)
+    finally:
+        db.reset_for_tests(saved_path)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

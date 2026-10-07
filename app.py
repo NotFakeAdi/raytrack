@@ -1042,6 +1042,8 @@ _worker_beat = [0.0]
 # When `api_usage` was last pruned. A list for the same reason
 # `_worker_beat` is one: the worker writes it without a global.
 _usage_pruned = [0.0]
+# When db.py's own file last handed pages back. Hourly, beside the prune.
+_legacy_reclaimed = [0.0]
 
 
 # When tracking shipped (commit 099ebf1, 2026-09-09 08:06 IST).
@@ -1570,6 +1572,20 @@ async def followup_worker() -> None:
                           f"chat={f['chat_id']} attempt={attempts} {state}: "
                           f"{type(e).__name__} {str(e)[:120]}")
             db.prune()
+            # AND GIVE THE SPACE BACK. `prune` empties a week of pages every
+            # pass and the legacy file never returned one: 158MB on
+            # production with no way to tell live rows from emptied pages.
+            # Hourly, bounded, and a one-time rebuild into incremental mode
+            # only when enough is free to be worth the pause.
+            if time.time() - _legacy_reclaimed[0] > 3600:
+                _legacy_reclaimed[0] = time.time()
+                try:
+                    got = db.reclaim()
+                    if got.get("freed_mb") or got.get("error"):
+                        print("[db] legacy reclaim", got)
+                except Exception as e:                       # noqa: BLE001
+                    print("[db] legacy reclaim failed", type(e).__name__,
+                          str(e)[:90])
             # The OTHER prune. `db.prune` above is db.py's, over
             # follow-ups; this one is the retention policy on
             # `api_usage`, which nothing called for the table's
@@ -2968,6 +2984,9 @@ def _health_doc():
         # cheap to compute and both were invisible before: "which API is
         # consuming the most" could not be answered at all.
         "store":       _timed(_t, "store", datastore.health),
+        # db.py's own file, apart from the durable store: its size, the pages
+        # `prune` emptied and whether they are being handed back.
+        "legacy_db":   _timed(_t, "legacy_db", db.disk),
         "claude":      _timed(_t, "claude", _claude_health),
         "api":         _timed(_t, "api", _api_health),
         # v35 providers and the backfill queue. Configured-or-not and states

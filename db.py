@@ -84,7 +84,13 @@ def conn():
     if _shared is None:
         _shared = sqlite3.connect(DB_PATH, timeout=15, check_same_thread=False)
         _shared.row_factory = sqlite3.Row
-        for pragma in ("PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL"):
+        # auto_vacuum FIRST, before the journal mode -- the order data/engine.py
+        # learned. On a fresh file it takes effect at once; on an existing one
+        # it is recorded and takes effect after the one-time VACUUM in
+        # `reclaim()`. Without it `prune()` deleted a week of rows every pass
+        # and the file never gave a byte back.
+        for pragma in ("PRAGMA auto_vacuum=INCREMENTAL",
+                       "PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL"):
             try:
                 _shared.execute(pragma)
             except sqlite3.Error as e:
@@ -444,6 +450,90 @@ def prune(days: int = 7):
         c.execute("DELETE FROM seen   WHERE ts<?", (cutoff,))
         c.execute("DELETE FROM alerts WHERE ts<?", (cutoff,))
         c.execute("DELETE FROM followups WHERE done=1 AND created_ts<?", (cutoff,))
+
+
+#: MB handed back per `reclaim()` pass. Bounded for the same reason as
+#: data/retention.RECLAIM_MB_PER_PASS: the pragma holds this module's ONE
+#: lock while it runs, and every webhook event takes that lock for dedup.
+RECLAIM_MB_PER_PASS = 32
+
+#: Free space that justifies the one-time rebuild into INCREMENTAL mode.
+#: Below it a VACUUM costs more pause than it saves bytes.
+REBUILD_MIN_FREE_MB = 16
+
+
+def disk() -> dict:
+    """The legacy file's size, its free pages and its vacuum mode.
+
+    /health reported this file as one opaque number (158MB on production)
+    with no way to tell live rows from pages `prune()` had emptied.
+    """
+    try:
+        with _lock, conn() as c:
+            size = int(c.execute("PRAGMA page_size").fetchone()[0] or 0)
+            pages = int(c.execute("PRAGMA page_count").fetchone()[0] or 0)
+            free = int(c.execute("PRAGMA freelist_count").fetchone()[0] or 0)
+            mode = int(c.execute("PRAGMA auto_vacuum").fetchone()[0] or 0)
+    except sqlite3.Error as e:
+        return {"error": f"{type(e).__name__}"}
+    return {"file_mb": round(size * pages / 1048576, 1),
+            "free_pages_mb": round(size * free / 1048576, 1),
+            "auto_vacuum": {0: "NONE", 1: "FULL", 2: "INCREMENTAL"}.get(mode, mode)}
+
+
+def reclaim(mb: int = RECLAIM_MB_PER_PASS) -> dict:
+    """Give the pages `prune()` emptied back to the volume.
+
+    THE SAME GAP data/retention.incremental_reclaim closed for the main
+    store: a DELETE moves a page to the freelist and nothing else, so the
+    file sat at its high-water mark for ever on a volume billed by the
+    gigabyte.
+
+    Two shapes. A file already in INCREMENTAL mode hands back at most `mb`
+    per pass. A file still in NONE (every file created before this) is
+    rebuilt ONCE with VACUUM, which also switches it to INCREMENTAL because
+    `conn()` set the pragma first -- but only when there is enough free
+    space to be worth the pause.
+    """
+    try:
+        with _lock, conn() as c:
+            size = int(c.execute("PRAGMA page_size").fetchone()[0] or 0)
+            free = int(c.execute("PRAGMA freelist_count").fetchone()[0] or 0)
+            mode = int(c.execute("PRAGMA auto_vacuum").fetchone()[0] or 0)
+            if not size or not free:
+                return {"freed_mb": 0.0, "mode": mode}
+            if mode != 2:
+                if free * size < REBUILD_MIN_FREE_MB * 1048576:
+                    return {"freed_mb": 0.0, "mode": mode,
+                            "why": "too little free space to justify a rebuild"}
+                # Outside any transaction: `conn()` commits at the end of
+                # every block, so nothing is open here, and VACUUM refuses
+                # to run inside one.
+                c.commit()
+                # SET HERE, not only in conn(). VACUUM rebuilds into whatever
+                # mode the connection currently holds, and relying on the
+                # first-open pragma meant anything that touched it since
+                # would silently rebuild back into NONE -- a full pause that
+                # left the file unable to reclaim again.
+                c.execute("PRAGMA auto_vacuum=INCREMENTAL")
+                c.execute("VACUUM")
+                after = int(c.execute("PRAGMA freelist_count").fetchone()[0] or 0)
+                return {"freed_mb": round(max(0, free - after) * size / 1048576, 1),
+                        "mode": int(c.execute("PRAGMA auto_vacuum").fetchone()[0] or 0),
+                        "rebuilt": True}
+            pages = min(free, max(1, int(mb) * 1048576 // size))
+            # FETCHED, not just executed: SQLite frees one page per STEP of
+            # this pragma, and an undriven statement frees nothing. The main
+            # store measured 1052 pages left by execute() alone, 52 with
+            # fetchall().
+            c.execute(f"PRAGMA incremental_vacuum({pages})").fetchall()
+            # `is None`, not `or`: a fully drained freelist is a real 0.
+            row = c.execute("PRAGMA freelist_count").fetchone()
+            after = free if row is None else int(row[0])
+            return {"freed_mb": round(max(0, free - after) * size / 1048576, 1),
+                    "mode": 2}
+    except sqlite3.Error as e:
+        return {"freed_mb": 0.0, "error": f"{type(e).__name__}: {e}"}
 
 
 def stats(hours: int = 24):

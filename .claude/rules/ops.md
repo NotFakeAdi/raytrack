@@ -94,7 +94,6 @@ FAVORABLE_EVIDENCE, the AUTONOMOUS and LEARNING families).
 | Hook | Where | Categories |
 |---|---|---|
 | `data.record.ON_ALERT` | after `watch_alert` writes the row | WHALE_BUY, FRESHIE_BUY, DORMANT_REENTRY, LARGE_SELL, CONVICTION |
-| `services.deploy_worker.ON_SENT` | after `funnel.SENT` | NEW_DEPLOYMENT, HIGH_VALUE_DEPLOYER, DEPLOYER_REPETITION |
 
 Rules that hold for all of them:
 
@@ -103,8 +102,8 @@ Rules that hold for all of them:
   asserts none of the three imports it.
 - **At the WRITER, not the caller.** `watch_alert` has three call sites in
   `app.py`; a caller-side hook would be missing from one within a month.
-- **After delivery, never before.** The deployment hook fires past
-  `funnel.SENT`, so a launch the risk gate blocked cannot be routed --
+- **After delivery, never before.** A hook fires past the point where the
+  subsystem decided to send, so something a gate blocked cannot be routed --
   wiring it earlier would change what the product alerts on.
 - **The producer translates, it does not decide.** No threshold, no score
   and no numeric comparison is defined in `producers.py`; a test parses the
@@ -118,13 +117,12 @@ Rules that hold for all of them:
   message. (The retired autonomous engine raised the same whale buy a
   second time after investigating; this is what folded the pair.)
 
-`producers.NOT_WIRED` is the other half and is the more important one: 12
+`producers.NOT_WIRED` is the other half and is the more important one: the
 categories with the reason each has no producer. `VERIFIED_BUNDLE` is
 DECLARED because `audit/coordination.py` **deliberately** sets `verified=0`
-with a `verified_why`; `DEPLOYMENT_RISK` because the deployment layer
-deliberately does not send blocked launches; `ALPHA_CANDIDATE` because
-`wallet_intel.alpha` is a filtered READ of events other producers already
-emit. Do not raise the LIVE count by inventing one.
+with a `verified_why`; `ALPHA_CANDIDATE` because `wallet_intel.alpha` is a
+filtered READ of events other producers already emit. Do not raise the LIVE
+count by inventing one.
 
 ## Notification routing
 
@@ -179,9 +177,9 @@ lives. Do not put it back on the home page.
 
 ## Sidebar budget
 
-Five groups, at most FIVE primary entries each (the budget `ops/qa.py`
-defines and `tests.py` reads -- one number, not two), no two pages sharing
-a title.
+Four groups since the radar's went (Home, Monitor, Intelligence, System), at
+most FIVE primary entries each (the budget `ops/qa.py` defines and `tests.py`
+reads -- one number, not two), no two pages sharing a title.
 `test_the_sidebar_is_small_and_nothing_became_unreachable` measures it. Every
 non-primary page belongs to a `WORKSPACES` entry and is rendered as a tab by
 `App.tsx`, so **no page component knows it is in a workspace** and joining one

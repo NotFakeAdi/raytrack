@@ -16,6 +16,47 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.389",
+        "headline": "Linked wallets count once, and the wallet clean-up is on the dashboard",
+        "added": [
+            "<b>Wallets that are probably one operator count once</b> "
+            "everywhere a crowd is counted — token consensus, early "
+            "buyers and the multiple-wallets and coordinated-buy cards now "
+            "say how many are independent. Two wallets set up by the same "
+            "private funder no longer trigger a “multiple wallets” "
+            "card at all: that is one operator, not a crowd.",
+            "<b>/wallet and /walletcheck</b> show RayTrack's verdict on the "
+            "wallet — its evidence level, trading and signal quality, "
+            "and how complete its history is — or say it has not been "
+            "assessed yet.",
+            "<b>Dashboard: Wallet Clean-up.</b> Sort the whole wallet "
+            "population into notable, proven, measured, poor, insufficient, "
+            "infrastructure and linked, see why each wallet landed where it "
+            "did, and only then confirm — it takes wallets out of the "
+            "rankings and never out of the database.",
+            "<b>Dashboard: Operators</b> (groups of linked wallets and the "
+            "evidence behind each) and <b>Sources</b> (how many wallets each "
+            "way of finding them later proved worth following).",
+            "<b>Every wallet page</b> now shows whether its buys were worth "
+            "following: the move after each buy, how much of the peak it "
+            "caught, and how much was left for someone a few minutes "
+            "behind. Top Wallets can sort by it.",
+        ],
+        "fixed": [
+            "<b>The old database file gave nothing back.</b> A week of old "
+            "rows was deleted every pass and the file never shrank; it now "
+            "returns the space to the volume.",
+        ],
+        "notes": [
+            "Dormant wallets are never removed or taken out of rankings by "
+            "the clean-up.",
+        ],
+        "known": [
+            "Operator groups are evidence of a link, not proof of common "
+            "ownership, and a shared exchange never links anyone.",
+        ],
+    },
+    {
         "version": "2026.09.25.388",
         "headline": "Find the best traders of any token, and see whether a wallet's buys were worth following",
         "added": [

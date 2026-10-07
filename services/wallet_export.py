@@ -1751,6 +1751,19 @@ TOP_COLUMNS = [
     ("outlier_share_pct", "best position % of PnL"),
     ("form_90d", "recent form (90d)"), ("form_90d_usd", "90d realised $"),
     ("signal_quality", "signal quality"), ("data_confidence", "confidence"),
+    # What happened AFTER the wallet's buys (services/forward_returns). The
+    # page shows these four columns; a file that dropped them would be a
+    # research export missing the one measure of whether a wallet is worth
+    # following rather than merely profitable. Blank means not measured.
+    ("fwd_episodes", "forward-measured buys"),
+    ("fwd_hit_rate_24h", "fwd hit rate +24h"),
+    ("fwd_median_24h_pct", "fwd median +24h %"),
+    ("fwd_hit_rate_1h", "fwd hit rate +1h"),
+    ("fwd_median_mfe_pct", "fwd median MFE %"),
+    ("fwd_median_mae_pct", "fwd median MAE %"),
+    ("fwd_median_peak_capture", "median peak capture"),
+    ("fwd_follow_5m", "followability +5m"),
+    ("operator_id", "operator group"),
     # The WHY beside each verdict, so the file is as checkable as the page:
     # what earned the wallet its place, and what the next rung still needs.
     ("why_notable", "why notable"),

@@ -212,6 +212,23 @@ def _component_of() -> dict:
     return {r["path"]: r["component"] for r in RT.routed()}
 
 
+def _path_of(literal: str) -> str:
+    """The endpoint a page's path literal names, with its parameters kept.
+
+    A `${...}` that OPENS a path segment is a route parameter:
+    `/intel/operators/group/${id}` is the `/intel/operators/group/{}`
+    endpoint, which `_endpoint_exists` matches against the template's
+    `{operator_id}`. This cut every literal at the first `$`, so that page
+    was reported as reading `/intel/operators/group` -- a route nobody
+    serves -- and the page had to hide its path in a variable to pass.
+    A `${...}` anywhere else is a query string glued on (`/alerts?${q}`,
+    or `/alerts${qs}` with the `?` inside `qs`), and the path ends there.
+    """
+    raw = literal.split("?")[0]
+    raw = re.sub(r"/\$\{[^}]*\}", "/{}", raw)
+    return raw.split("$")[0].rstrip("/")
+
+
 @functools.lru_cache(maxsize=256)
 def apis_for(route: str) -> dict:
     """Which admin endpoints this page reads, parsed from its source."""
@@ -238,9 +255,7 @@ def apis_for(route: str) -> dict:
             # different answers.
             dynamic += 1
             continue
-        # A template literal's interpolation is the query string, not the
-        # route: `/alerts?${q}` is the `/alerts` endpoint.
-        path = m.group(1).split("?")[0].split("$")[0].rstrip("/")
+        path = _path_of(m.group(1))
         if path:
             found.add(path)
     return {"component": comp, "apis": sorted(found),

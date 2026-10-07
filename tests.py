@@ -38478,6 +38478,32 @@ def test_the_wallet_intelligence_screens_are_registered_and_careful():
           "<StaleNote" in tt and "isEmpty:" in tt, True)
 
 
+
+def test_a_page_path_parameter_is_a_parameter_not_the_end_of_the_path():
+    """ops/qa.apis_for cut every path literal at the first `$`.
+
+    So `/intel/operators/group/${id}` was read as `/intel/operators/group`,
+    which no route serves: the semantic audit reported the Operators page as
+    reading a missing endpoint, and the page had to hide its path in a
+    variable to pass -- a QA tool that punishes the normal way of writing a
+    path. A segment-opening `${...}` is a route parameter; anywhere else it
+    is a query string and the path ends there.
+    """
+    from ops import qa
+    check("a path parameter is kept as a parameter",
+          qa._path_of("/intel/operators/group/${id}"),
+          "/intel/operators/group/{}")
+    check("two of them, with a literal after",
+          qa._path_of("/intel/wallets/${c}/${a}/coverage"),
+          "/intel/wallets/{}/{}/coverage")
+    check("a query string after ? is not the route",
+          qa._path_of("/alerts?${q}"), "/alerts")
+    check("nor is one glued on without a slash",
+          qa._path_of("/alerts${qs}"), "/alerts")
+    check("and a parameterised export keeps its parameter",
+          qa._path_of("/toptraders/runs/${runId}/export?fmt=${fmt}"),
+          "/toptraders/runs/{}/export")
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

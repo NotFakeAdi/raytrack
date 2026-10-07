@@ -257,33 +257,57 @@ async def coordinated_buy(watch: dict, group: dict) -> dict:
               "verified": 0})
 
 
-async def candidate(row: dict) -> dict:
-    """Section 78: a wallet the system found, with why.
+async def candidate(row: dict, verdict: dict | None = None,
+                    winners: list | None = None) -> dict:
+    """Section 78: a wallet the system found, with why -- and a button.
 
     The evidence IS the card. A candidate with no reason to look at it is
     noise with provenance attached, which is the thing section 22 refuses.
+    So it leads with the WINNERS the wallet was early in, then the stored
+    verdict on its whole record (`data.wallet_verdicts`, never assessed
+    here), and offers [➕ Track Wallet] rather than tracking anything itself.
     """
+    from html import escape as esc
     addr = row.get("address") or ""
-    lines = [f"<b>NEW WALLET CANDIDATE</b>", "",
-             f"<code>{addr}</code>",
-             f"Why: {row.get('found_reason') or 'proposed'}"]
-    if row.get("early_entries"):
+    v = verdict or {}
+    lines = ["🆕 <b>WALLET CANDIDATE</b>", "", f"<code>{esc(addr)}</code>"]
+    if winners:
+        lines.append(f"Early in <b>{len(winners)}</b> winners:")
+        for w in winners[:5]:
+            lines.append(f"  • {esc(str(w.get('symbol') or w.get('token', '')[:8]))}"
+                         f" — buyer #{w.get('rank')}, reached "
+                         f"{esc(str(w.get('milestone') or 'a milestone'))}")
+    elif row.get("early_entries"):
         lines.append(f"Early in {row['early_entries']} winner(s)")
-    if row.get("win_rate") is not None:
-        lines.append(f"Win rate {float(row['win_rate']) * 100:.0f}% "
-                     f"over a sample of {row.get('sample') or 0}")
+    if v:
+        lines.append(f"Evidence: <b>{esc(str(v.get('evidence_state') or '?'))}</b>"
+                     f" · trading {esc(str(v.get('trader_quality') or '?'))}"
+                     f" · signal {esc(str(v.get('signal_quality') or '?'))}")
+        if v.get("realised_usd") is not None:
+            # "Verified" only on a complete history -- the same rule the
+            # GOOD DORMANT BUY card follows.
+            basis = ("verified, full history" if v.get("history_complete")
+                     else "on the trades RayTrack has read")
+            lines.append(f"Realised P&L {_usd(v['realised_usd'])} over "
+                         f"{v.get('graded_positions') or 0} closed positions "
+                         f"({basis})")
+        if v.get("why"):
+            lines.append(f"Why: {esc(str(v['why']))[:200]}")
     else:
         # Unknown, said once, because a blank line reads as zero.
-        lines.append(f"Win rate not yet measured "
-                     f"(sample {row.get('sample') or 0})")
-    if row.get("trader_type") and row["trader_type"] != "UNKNOWN":
-        lines.append(f"Looks like: {row['trader_type'].replace('_', ' ').lower()}")
-    lines += ["", "<i>Proposed, not tracked. Promote it to start "
-                  "following.</i>"]
+        lines.append("Its record has not been assessed yet.")
+    lines += ["", "<i>Proposed, not tracked. Press Track to add it to your "
+                  "list here.</i>"]
+    kb = ({"inline_keyboard": [[{"text": "➕ Track Wallet",
+                                 "callback_data": f"wc|t|{int(row['id'])}"}]]}
+          if row.get("id") else None)
     return await DEL.dispatch(
         c.NEW_WALLET_CANDIDATE, chain=row.get("chain"), subject=addr,
-        event=f"candidate:{addr}", text="\n".join(lines),
-        meta={"sample": row.get("sample")})
+        # Once a day at most: a card that failed to deliver is offered again
+        # tomorrow, never twice in one day.
+        event=f"candidate:{addr}:{_now() // 86400}", text="\n".join(lines),
+        meta={"sample": row.get("sample"),
+              **({"reply_markup": kb} if kb else {})})
 
 
 async def lifecycle(chain: str, address: str, to_status: str,

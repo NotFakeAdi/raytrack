@@ -779,6 +779,41 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                  disable_web_page_preview=True, reply_markup=_settings_keyboard(adv))
         return
 
+    # [➕ Track Wallet] on a candidate card (`wallet_alpha_alerts.candidate`).
+    # The SAME tracking /add does -- the presser's own list in this room,
+    # tracking on, alerts left for them to choose on the card that comes
+    # back -- plus the candidate recorded as promoted, by whom.
+    if data.startswith("wc|"):
+        parts = (data.split("|") + ["", ""])[:3]
+        uid = _from.get("id")
+        if parts[1] != "t" or not parts[2].isdigit():
+            return
+        if not uid:
+            await reply(client, chat_id, ANON_LIST, None)
+            return
+        from services import wallet_import as _wi
+        cand = _wi.candidate_by_id(int(parts[2]))
+        if not cand:
+            await reply(client, chat_id, "⚠️ That candidate is no longer on "
+                        "record — it went 14 days without another winner.",
+                        None)
+            return
+        before = personal.tracked_addresses("solana")
+        ok, outcome, entry = personal.add(chat_id, uid, cand["address"],
+                                          "Early winner buyer")
+        if not ok:
+            await reply(client, chat_id, f"⚠️ {html.escape(outcome)}", None)
+            return
+        addr = personal.norm(cand["address"])
+        if not entry.get("tracking"):
+            personal.set_state(chat_id, uid, addr, tracking=True)
+            entry = personal.get(chat_id, uid, addr) or entry
+        _wi.approve(cand, by=pressed_by)
+        text, kb = tracked.added_card(entry, addr, outcome, chat_id, uid)
+        await reply(client, chat_id, text, None, markup=kb)
+        await _resync_if_changed(client, before)
+        return
+
     if data.startswith("tw|"):
         parts = (data.split("|") + ["", "", "", "", ""])[:6]
         uid = ((cq.get("from") or {}).get("id"))

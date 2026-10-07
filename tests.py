@@ -30178,6 +30178,143 @@ def test_observe_mode_routes_everything_and_delivers_nothing():
 
 
 @_restores_ops_env
+def test_a_three_winner_candidate_is_offered_and_one_press_tracks_it():
+    """Candidates were never promoted: `promote_ready` had no caller, and
+    could not have promoted one -- it read the sample from `wallet_metrics`,
+    written only for wallets already in the universe.
+
+    Now a candidate early in 3 DISTINCT winners in 30 days, whose stored
+    verdict is MEASURED or better, gets ONE card with [➕ Track Wallet]
+    through the delivery layer; a press puts it in the presser's own list
+    with tracking on and records it PROMOTED. Below MEASURED it waits; with
+    no verdict its history read is raised. Nothing is tracked without a
+    press, and a candidate no winner touched in 14 days is dropped.
+    """
+    import asyncio
+    import time as _t
+    import app
+    import commands
+    from data import engine as e, universe as U, wallet_verdicts as WV
+    from data import retention
+    from ops import contract as c, delivery as DEL, routing as R
+    from services import wallet_import as WI
+
+    ids = _ops_store("ops-candidates.db")
+    R.set_route(ids["TELEGRAM_GROUP:-100111"], c.INTELLIGENCE, c.IMMEDIATE,
+                "tester")
+    send = _sink()
+    DEL.SENDER = send
+    now = int(_t.time())
+
+    def winner(tok):
+        e.execute(
+            "INSERT INTO token_watches(chain,token,symbol,reason,status,"
+            "started_at,milestone,milestone_at,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", tok, tok[:4], "TRACKED_WALLET_BUY", "WATCHING",
+             now - 7200, "5x", now - 60, now, now), write=True)
+    toks = ["T%d" % i + "t" * 39 for i in range(3)]
+    for t in toks:
+        winner(t)
+    # Valid base58 (no 0, O, I or l), or `personal.add` rightly refuses them.
+    good, weak, unread, two = (x + "w" * 41 for x in ("GDD", "WKK", "UNR", "TWW"))
+    for w, n in ((good, 3), (weak, 3), (unread, 3), (two, 2)):
+        U.record_buyers("solana", toks[0], [{"wallet": w, "rank": 4}])
+        for t in toks[1:n]:
+            U.record_buyers("solana", t, [{"wallet": w, "rank": 9}])
+        U.put_candidate("solana", w, found_reason="WINNER_EXCAVATION: early",
+                        early_entries=n)
+    WV.put("solana", good, {"evidence_state": "MEASURED",
+                            "trader_quality": "PROMISING",
+                            "signal_quality": "UNPROVEN"},
+           evidence_mark="m", realised_usd=12_500.0, graded_positions=14)
+    WV.put("solana", weak, {"evidence_state": "INSUFFICIENT"},
+           evidence_mark="m")
+
+    got = asyncio.run(WI.candidate_pass(now=now))
+    check("three distinct winners make a candidate ripe; two do not",
+          got["ripe"], 3)
+    check("one card, for the measured wallet only",
+          (got["offered"], got["below"], got["waiting"], len(send.sent)),
+          (1, 1, 1, 1))
+    card = send.sent[0]
+    cid = int(e.scalar("SELECT id FROM wallet_candidates WHERE address=?",
+                       (good,), default=0))
+    check("the card names the winners and the record, with the button",
+          ("WALLET CANDIDATE" in card["text"], "3</b> winners" in card["text"],
+           "$12.5K" in card["text"],
+           card["meta"]["reply_markup"]["inline_keyboard"][0][0]
+           ["callback_data"]), (True, True, True, f"wc|t|{cid}"))
+    check("a wallet with no verdict has its history read raised",
+          (e.one("SELECT priority FROM wallet_backfills WHERE wallet=?",
+                 (unread,)) or {}).get("priority"), WI.OFFER_BACKFILL_PRIORITY)
+    check("an offered candidate is not offered again",
+          (asyncio.run(WI.candidate_pass(now=now))["offered"], len(send.sent)),
+          (0, 1))
+
+    # The routed sender carries the button to Telegram.
+    calls = []
+
+    class Client:
+        async def post(self, url, json=None, timeout=None):
+            calls.append(json)
+
+            class R_:
+                status_code = 200
+
+                def json(self):
+                    return {"ok": True, "result": {"message_id": 5}}
+            return R_()
+    keep = app.client
+    app.client = Client()
+    try:
+        asyncio.run(app._ops_send("TELEGRAM_GROUP", "-100111", "x",
+                                  card["meta"]))
+    finally:
+        app.client = keep
+    check("the delivered card keeps its button",
+          bool((calls[-1] or {}).get("reply_markup")), True)
+
+    # ONE PRESS TRACKS IT, in the presser's own list here.
+    personal, saved = _personal_sandbox()
+    said = []
+
+    async def fake_reply(client, chat_id, text, reply_to=None, markup=None):
+        said.append(text)
+        return {"ok": True}
+
+    async def fake_tg(client, method, **kw):
+        return {"ok": True}
+    real = (commands.reply, commands.tg)
+    commands.reply, commands.tg = fake_reply, fake_tg
+    try:
+        asyncio.run(commands.handle_callback(None, {
+            "id": "cb", "data": f"wc|t|{cid}",
+            "from": {"id": 5550001, "username": "boss"},
+            "message": {"chat": {"id": -100111}, "message_id": 5}}))
+        entry = personal.get(-100111, 5550001, good) or {}
+    finally:
+        commands.reply, commands.tg = real
+        _personal_restore(saved)
+    check("the press puts it in the presser's list with tracking on",
+          (bool(entry), entry.get("tracking")), (True, True))
+    check("and records the candidate as promoted, onto probation",
+          ((e.one("SELECT state FROM wallet_candidates WHERE id=?", (cid,))
+            or {}).get("state"),
+           (U.get_wallet("solana", good) or {}).get("status")),
+          ("PROMOTED", U.PROBATION))
+    check("with the saved card back", any("Saved" in s for s in said), True)
+
+    # BOUNDED: a candidate no winner touched in 14 days goes; a decision stays.
+    e.execute("UPDATE wallet_candidates SET updated_at=? WHERE address IN "
+              "(?,?)", (now - 15 * 86400, two, good), write=True)
+    check("a stale undecided candidate is dropped, a promoted one kept",
+          (retention.prune_stale_candidates(now=now),
+           e.scalar("SELECT COUNT(*) AS n FROM wallet_candidates WHERE "
+                    "address IN (?,?)", (two, good), default=0)), (1, 1))
+
+
+@_restores_ops_env
 def test_a_routed_alert_reaches_telegram_through_the_real_sender():
     """.392 on production: 1,045 routed, 0 sent, 110 FAILED -- every send to
     the two home rooms -- while /health said "the path is open".

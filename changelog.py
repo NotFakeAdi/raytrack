@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.395",
+        "headline": "Wallets that keep finding winners now ask to be tracked",
+        "added": [
+            "<b>A wallet early in three different winners in 30 days</b>, "
+            "whose record is MEASURED or better, now arrives here as a card: "
+            "the winners it found, how early it was in each, its record and "
+            "realised profit — and a <b>➕ Track Wallet</b> button.",
+            "<b>One press adds it to your list here with tracking on</b>, "
+            "the same as /add, and alerts are yours to switch on from the "
+            "card that comes back. Nothing is tracked without a press.",
+            "<b>A candidate whose record has not been read yet</b> has its "
+            "history moved up the queue first, so the card can say what it "
+            "has actually done rather than just that it was early.",
+        ],
+        "notes": [
+            "Candidates that go 14 days without another winner are cleared "
+            "out. What was recorded about each winner's early buyers stays, "
+            "so one that comes back is picked up again.",
+        ],
+    },
+    {
         "version": "2026.09.25.394",
         "headline": "Winning coins now bring in new wallets on their own",
         "added": [

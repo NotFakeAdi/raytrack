@@ -156,6 +156,35 @@ def prune_operator_assignments(max_rows: int | None = None) -> int:
     return len(rows)
 
 
+#: A candidate with no NEW winner in this long is dropped. `updated_at`
+#: moves every time a further winner proposes it again, so this is "no
+#: subsequent win in 14 days", not "14 days old".
+CANDIDATE_STALE_S = 14 * 86400
+
+
+@safe(0)
+def prune_stale_candidates(now: int | None = None) -> int:
+    """Delete PENDING and OFFERED candidates no winner has touched lately.
+
+    Safe to delete rather than mark, unlike most of this store: a
+    candidate row is DERIVED. The evidence it was built from -- the
+    wallet's place among each winner's first buyers -- stays in
+    `winner_buyers`, so a wallet that turns up early in another winner is
+    proposed again with its whole history. PROMOTED and REJECTED rows are
+    decisions somebody made and are kept.
+    """
+    import time as _time
+    cutoff = int(now or _time.time()) - CANDIDATE_STALE_S
+    n = int(engine.scalar(
+        "SELECT COUNT(*) AS n FROM wallet_candidates WHERE state IN "
+        "('PENDING','OFFERED') AND updated_at < ?", (cutoff,), default=0) or 0)
+    if n:
+        engine.execute(
+            "DELETE FROM wallet_candidates WHERE state IN ('PENDING','OFFERED')"
+            " AND updated_at < ?", (cutoff,), write=True)
+    return n
+
+
 @safe(0)
 def prune_cleanup_runs(keep: int | None = None) -> int:
     """Keep the newest cleanup runs. A run row is written per click; the
@@ -264,6 +293,7 @@ def run_all() -> dict:
             "forward_returns": prune_forward_returns(),
             "operator_assignments": prune_operator_assignments(),
             "cleanup_runs": prune_cleanup_runs(),
+            "stale_candidates": prune_stale_candidates(),
             # LAST, AND IT IS THE ONLY STEP THAT RETURNS BYTES TO THE
             # VOLUME. Everything above frees PAGES, which SQLite keeps for
             # its own reuse; the file itself never shrinks by a single

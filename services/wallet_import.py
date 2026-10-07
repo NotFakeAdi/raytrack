@@ -398,6 +398,154 @@ def propose_from_winners(chain: str, token: str) -> dict:
     return {"candidates": made, "skipped": skipped}
 
 
+# ----------------------------------------------------- offering a candidate --
+#
+# NOT `promote_ready`, which never ran and could not have: it read the
+# candidate's sample from `wallet_metrics`, which is written only for wallets
+# already in the universe, so every candidate's sample was 0 against a floor
+# of 5. The record that exists for a candidate is the quality engine's stored
+# verdict (`data.wallet_verdicts`), filled once its history has been read.
+
+#: A candidate is offered once it was early in this many DISTINCT winners
+#: inside the window -- three, because two winners can still be luck or a
+#: sniper bot that buys everything, and this is the step a person acts on.
+OFFER_MIN_WINNERS = 3
+OFFER_WINDOW_S = 30 * 86400
+#: The evidence a verdict must reach. A wallet below MEASURED has not been
+#: shown to be anything yet, however early it was.
+OFFER_EVIDENCE = ("MEASURED", "CONSISTENT", "PROVEN", "NOTABLE")
+#: Cards a pass may send, and the history-read priority a waiting candidate
+#: is raised to (lower is sooner; /walletcheck is 1, Discovery 3).
+OFFER_PER_PASS = 3
+OFFER_BACKFILL_PRIORITY = 2
+OFFERED = "OFFERED"
+
+_LAST_OFFER: dict = {}
+
+
+def last_offer_pass() -> dict:
+    return dict(_LAST_OFFER)
+
+
+def ripe_candidates(limit: int = 20, now: int | None = None) -> list[dict]:
+    """PENDING candidates early in OFFER_MIN_WINNERS distinct winners lately."""
+    t = int(now or _now())
+    try:
+        return engine.query(
+            "SELECT c.id, c.chain, c.address, c.found_reason, c.early_entries, "
+            "c.sample, c.trader_type, COUNT(DISTINCT b.token) AS wins "
+            "FROM wallet_candidates c "
+            "JOIN winner_buyers b ON b.chain=c.chain AND b.wallet=c.address "
+            "JOIN token_watches w ON w.chain=b.chain AND w.token=b.token "
+            "WHERE c.state='PENDING' AND w.milestone IS NOT NULL "
+            "AND b.found_at >= ? "
+            "GROUP BY c.id, c.chain, c.address, c.found_reason, "
+            "c.early_entries, c.sample, c.trader_type "
+            "HAVING COUNT(DISTINCT b.token) >= ? "
+            "ORDER BY COUNT(DISTINCT b.token) DESC, c.id ASC LIMIT ?",
+            (t - OFFER_WINDOW_S, OFFER_MIN_WINNERS, int(limit))) or []
+    except Exception as e:                                   # noqa: BLE001
+        print("[candidates] ripe read failed", type(e).__name__, str(e)[:90])
+        return []
+
+
+def _winners_of(chain: str, wallet: str, since: int) -> list[dict]:
+    return engine.query(
+        "SELECT b.token, b.buy_rank AS rank, w.symbol, w.milestone "
+        "FROM winner_buyers b JOIN token_watches w "
+        "ON w.chain=b.chain AND w.token=b.token "
+        "WHERE b.chain=? AND b.wallet=? AND w.milestone IS NOT NULL "
+        "AND b.found_at >= ? ORDER BY b.found_at DESC",
+        (chain, wallet, since)) or []
+
+
+async def candidate_pass(limit: int = OFFER_PER_PASS,
+                         now: int | None = None) -> dict:
+    """Offer the candidates that have earned it. Never adds one by itself.
+
+    Three distinct winners AND a stored verdict of MEASURED or better: a
+    card to the home rooms with [➕ Track Wallet]. Three winners and no
+    verdict yet: its history read is raised in the queue (the backfill
+    worker's own hourly budget paces it) and it waits. The card is the
+    end of the machine's part; tracking is a person's press.
+    """
+    t = int(now or _now())
+    out = {"ripe": 0, "offered": 0, "waiting": 0, "below": 0, "at": t}
+    rows = ripe_candidates(now=t)
+    out["ripe"] = len(rows)
+    by_chain: dict = {}
+    for r in rows:
+        by_chain.setdefault(r["chain"], []).append(r["address"])
+    try:
+        from data import wallet_verdicts as WV
+        verdicts = {(ch, w): v for ch, addrs in by_chain.items()
+                    for w, v in (WV.for_alert(ch, addrs) or {}).items()}
+    except Exception:                                        # noqa: BLE001
+        verdicts = {}
+    from services import wallet_alpha_alerts as A
+    for r in rows:
+        v = verdicts.get((r["chain"], r["address"]))
+        state = (v or {}).get("evidence_state")
+        if not v:
+            out["waiting"] += 1
+            try:
+                from services import wallet_backfill as _bf
+                _bf.request(r["chain"], r["address"],
+                            priority=OFFER_BACKFILL_PRIORITY,
+                            reason=f"early in {r['wins']} winners; "
+                                   f"waiting for a verdict",
+                            requested_by="discovery")
+            except Exception:                                # noqa: BLE001
+                pass
+            continue
+        if state not in OFFER_EVIDENCE:
+            out["below"] += 1
+            continue
+        if out["offered"] >= int(limit):
+            break
+        got = await A.candidate(
+            r, verdict=v,
+            winners=_winners_of(r["chain"], r["address"], t - OFFER_WINDOW_S))
+        if (got or {}).get("sent"):
+            U.decide_candidate(r["chain"], r["address"], OFFERED,
+                               f"early in {r['wins']} winners, evidence "
+                               f"{state}; offered in Telegram")
+            out["offered"] += 1
+    _LAST_OFFER.clear()
+    _LAST_OFFER.update(out)
+    return out
+
+
+def candidate_by_id(cid: int) -> dict | None:
+    try:
+        return engine.one("SELECT * FROM wallet_candidates WHERE id=?",
+                          (int(cid),))
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def approve(cand: dict, by) -> dict:
+    """A person pressed Track: the candidate is PROMOTED, on their say-so.
+
+    The wallet joins the universe on PROBATION -- the lifecycle every
+    discovered wallet goes through -- with who approved it recorded. The
+    personal list it lands in is the caller's job (`commands`), because the
+    list is per person and per room.
+    """
+    ch, addr = cand["chain"], cand["address"]
+    if cand.get("state") == "PROMOTED":
+        return {"promoted": False, "why": "already promoted"}
+    U.upsert_wallet(ch, addr, source="discovery",
+                    found_via_token=cand.get("found_via_token"),
+                    found_reason=cand.get("found_reason"))
+    U.set_wallet_status(ch, addr, U.PROBATION,
+                        why=f"approved in Telegram by {by}",
+                        evidence={"early_entries": cand.get("early_entries")},
+                        actor=f"telegram:{by}")
+    U.decide_candidate(ch, addr, "PROMOTED", f"approved in Telegram by {by}")
+    return {"promoted": True}
+
+
 def _adopt(chain: str, wallet: str, token: str, appearances: int) -> None:
     """A candidate into the discovery pipeline: a sighting, so it is
     OBSERVED and gets a verdict, and a history read at the discovery

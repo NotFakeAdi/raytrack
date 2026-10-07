@@ -842,6 +842,17 @@ async def wallet_alpha_worker() -> None:
             except Exception as e:                           # noqa: BLE001
                 print("[wallet-alpha] excavation failed",
                       type(e).__name__, str(e)[:90])
+            # AND OFFER the candidates that earned it: three distinct
+            # winners and a verdict of MEASURED or better get a card with
+            # [Track Wallet]. Nothing is tracked without a press.
+            try:
+                from services import wallet_import as _wi
+                co = await _wi.candidate_pass()
+                if co.get("ripe"):
+                    print("[wallet-alpha] candidates", co)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] candidate pass failed",
+                      type(e).__name__, str(e)[:90])
             # Measure BEFORE judging. Probation reads these metrics, so a
             # pass that decided first would decide on yesterday's numbers --
             # or, on the first run, on none at all.
@@ -2606,9 +2617,14 @@ async def _ops_send(kind: str, address: str, text: str, meta: dict):
     # FAILED of 110 home-room sends in a day on .392, and no Telegram refusal
     # on /health because Telegram was never asked. The tests stubbed SENDER,
     # so this function had never run under one.
+    # A card may carry buttons (the candidate card's "Track Wallet"); the
+    # routed path used to drop them, so a delivered card could not be acted
+    # on from the room it reached.
+    extra = ({"reply_markup": meta["reply_markup"]}
+             if (meta or {}).get("reply_markup") else {})
     got = await commands.tg(client, "sendMessage", chat_id=int(address),
                             text=text, parse_mode="HTML",
-                            disable_web_page_preview=True)
+                            disable_web_page_preview=True, **extra)
     if isinstance(got, dict) and got.get("ok") is False:
         # tg() RETURNS {"ok": false, "description": ...} on a refusal
         # rather than raising. Read, never assumed -- a refused card that
@@ -3140,7 +3156,11 @@ def _winner_excavation() -> dict:
     """The last excavation pass, from memory: no store read on /health."""
     try:
         from services import wallet_import as _wi
-        return _wi.last_pass() or {"looked": 0, "why": "no pass has run yet"}
+        return {**(_wi.last_pass() or {"looked": 0,
+                                       "why": "no pass has run yet"}),
+                # The offer step: ripe candidates, cards sent, and how many
+                # are waiting for a verdict or fell below MEASURED.
+                "offers": _wi.last_offer_pass() or None}
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
 

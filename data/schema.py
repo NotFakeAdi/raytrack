@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 49
+SCHEMA_VERSION = 50
 
 # Tables a deleted subsystem left behind.
 #
@@ -1040,6 +1040,92 @@ CREATE TABLE IF NOT EXISTS wallet_relationships (
   PRIMARY KEY (chain, wallet_a, wallet_b, kind)
 )"""
 
+# Which wallets are PROBABLY one operator (`services/operators.py`).
+#
+# The rankings counted twenty wallets funded by one private address as
+# twenty independent opinions, so "20 wallets agree" could be one person
+# with twenty keys. One row per wallet in a group, never per event: the
+# derivation rewrites a row only when its assignment changes and removes a
+# wallet's row when it is no longer linked -- the WALLET is never touched.
+# `strength` stops at LIKELY; nothing here says verified or owned.
+# `derivation_version` is which rule drew it, so a reader comparing two
+# assignments knows whether they are the same claim. Bounded in
+# `data/retention.py` (`prune_operator_assignments`).
+TABLES["wallet_operators"] = """
+CREATE TABLE IF NOT EXISTS wallet_operators (
+  chain        TEXT_ NOT NULL,
+  wallet       TEXT_ NOT NULL,
+  operator_id  TEXT_ NOT NULL,
+  strength     TEXT_ NOT NULL,
+  size         INT_ NOT NULL DEFAULT 0,
+  evidence     JSON_,
+  links        JSON_,
+  derivation_version INT_ NOT NULL,
+  computed_at  INT_ NOT NULL,
+  first_assigned_at INT_ NOT NULL,
+  PRIMARY KEY (chain, wallet)
+)"""
+
+# The wallet population cleanup (`services/wallet_cleanup.py`): one row per
+# wallet holding its CURRENT classification, the reason, and the ranking
+# flag a person applied. Classification (preview) and the flag (apply) are
+# separate columns on purpose: a preview writes `class`/`proposed_flag` and
+# never `ranking_flag`, so looking can never change a ranking. Nothing here
+# deletes a wallet, and a dormant wallet's flag is never written (section
+# 21). The quality summary columns are copies of `wallet_quality.assess`
+# output at `classified_at`, so discovery effectiveness can be read without
+# replaying 2,600 ledgers inside a GET.
+TABLES["wallet_classes"] = """
+CREATE TABLE IF NOT EXISTS wallet_classes (
+  chain           TEXT_ NOT NULL,
+  wallet          TEXT_ NOT NULL,
+  class           TEXT_ NOT NULL,
+  reason          TEXT_,
+  run_id          INT_,
+  classified_at   INT_ NOT NULL,
+  dormant         BOOL_ NOT NULL DEFAULT 0,
+  dormant_why     TEXT_,
+  operator_id     TEXT_,
+  evidence_state  TEXT_,
+  evidence_rank   INT_,
+  trader_quality  TEXT_,
+  signal_quality  TEXT_,
+  signal_rank     INT_,
+  expectancy_usd  REAL_,
+  graded_positions INT_,
+  strong_plays    INT_,
+  first_source    TEXT_,
+  first_seen_at   INT_,
+  proposed_flag   TEXT_,
+  ranking_flag    TEXT_,
+  flag_changed_at INT_,
+  flag_changed_by TEXT_,
+  flag_run_id     INT_,
+  derivation_version INT_ NOT NULL,
+  PRIMARY KEY (chain, wallet)
+)"""
+
+# One row per cleanup run: who asked, what the preview counted, and who
+# applied it. Grows per click, so it is bounded (`prune_cleanup_runs`).
+TABLES["wallet_cleanup_runs"] = """
+CREATE TABLE IF NOT EXISTS wallet_cleanup_runs (
+  id            PK_,
+  state         TEXT_ NOT NULL,
+  created_at    INT_ NOT NULL,
+  created_by    TEXT_,
+  finished_at   INT_,
+  population    INT_,
+  classified    INT_,
+  counts        JSON_,
+  examples      JSON_,
+  changes       JSON_,
+  applied_at    INT_,
+  applied_by    TEXT_,
+  applied       JSON_,
+  derivation_version INT_ NOT NULL,
+  error         TEXT_
+)"""
+
 TABLES["wallet_clusters"] = """
 CREATE TABLE IF NOT EXISTS wallet_clusters (
   id         PK_,
@@ -2020,6 +2106,13 @@ INDEXES = [
     # removes them from stores that already built them.
     "CREATE INDEX IF NOT EXISTS ix_rel_a ON wallet_relationships(chain, wallet_a)",
     "CREATE INDEX IF NOT EXISTS ix_rel_b ON wallet_relationships(chain, wallet_b)",
+    # The operator list groups by id; the cleanup reads one run's rows and
+    # discovery effectiveness groups by first source.
+    "CREATE INDEX IF NOT EXISTS ix_wop_operator ON wallet_operators(operator_id)",
+    "CREATE INDEX IF NOT EXISTS ix_wop_computed ON wallet_operators(computed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_wclasses_run ON wallet_classes(run_id, class)",
+    "CREATE INDEX IF NOT EXISTS ix_wclasses_source ON wallet_classes(first_source, first_seen_at)",
+    "CREATE INDEX IF NOT EXISTS ix_wcleanup_created ON wallet_cleanup_runs(created_at)",
     "CREATE INDEX IF NOT EXISTS ix_cluster_members ON cluster_members(chain, wallet)",
     "CREATE INDEX IF NOT EXISTS ix_profiles_computed ON wallet_profiles(computed_at)",
     "CREATE INDEX IF NOT EXISTS ix_trades_wallet_token ON trades(chain, wallet, token, ts)",

@@ -1674,6 +1674,117 @@ def intel_repair_relationships(full: bool = Query(False),
             "graph": wallet_intel.graph_health()}
 
 
+# Operators, discovery effectiveness and the population cleanup (spec 26,
+# 27, 33). Every GET is a store read; the two POSTs that write are the
+# operator recompute and the cleanup, and the cleanup records who ran it.
+@router.get("/intel/operators")
+def intel_operators(chain: str | None = None, strength: str | None = None,
+                    limit: int = Query(50, ge=1, le=200),
+                    offset: int = Query(0, ge=0),
+                    authorization: str | None = Header(default=None)):
+    """Wallets that are probably one operator, grouped, with the evidence.
+    POSSIBLE / LIKELY only -- never verified, never an accusation."""
+    _auth(authorization)
+    from services import operators
+    return {"ok": True, **operators.groups(chain=chain or None,
+                                           strength=strength, limit=limit,
+                                           offset=offset)}
+
+
+@router.get("/intel/operators/wallet")
+def intel_operator_of_wallet(chain: str, address: str,
+                             authorization: str | None = Header(default=None)):
+    """The operator group one wallet belongs to, or `group: null`."""
+    _auth(authorization)
+    from services import operators
+    return {"ok": True, "group": operators.of_wallet(chain, address)}
+
+
+@router.get("/intel/operators/group/{operator_id}")
+def intel_operator_group(operator_id: str,
+                         authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    from services import operators
+    got = operators.group(operator_id)
+    if not got:
+        raise HTTPException(404, "no such operator group")
+    return {"ok": True, "group": got}
+
+
+@router.post("/intel/operators/recompute")
+def intel_operators_recompute(force: bool = Query(True),
+                              authorization: str | None = Header(default=None)):
+    """A bounded operator pass now (store reads only, no provider)."""
+    _auth(authorization)
+    from services import operators, top_wallets as _tw
+    got = operators.derive(force=bool(force))
+    _tw.clear_cache()
+    return {"ok": True, **got}
+
+
+@router.get("/intel/discovery-effectiveness")
+def intel_discovery_effectiveness(
+        authorization: str | None = Header(default=None)):
+    """Per discovery source and period: how many wallets later proved out.
+    Reads the stored classification; computes nothing about a wallet."""
+    _auth(authorization)
+    from services import discovery_effectiveness as de
+    return {"ok": True, **de.report()}
+
+
+@router.get("/intel/cleanup/last")
+def intel_cleanup_last(authorization: str | None = Header(default=None)):
+    """The newest cleanup run (preview counts, examples, who applied it)."""
+    _auth(authorization)
+    from services import wallet_cleanup as wc
+    return {"ok": True, "run": wc.last_run(), **wc.vocabulary()}
+
+
+@router.get("/intel/cleanup/wallets")
+def intel_cleanup_wallets(run_id: int | None = None, cls: str | None = None,
+                          limit: int = Query(100, ge=1, le=500),
+                          offset: int = Query(0, ge=0),
+                          authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    from services import wallet_cleanup as wc
+    return {"ok": True, **wc.wallets(run_id=run_id, cls=cls, limit=limit,
+                                     offset=offset)}
+
+
+@router.post("/intel/cleanup/preview")
+async def intel_cleanup_preview(request: Request,
+                                authorization: str | None = Header(default=None)):
+    """Classify the whole population. Changes NO ranking flag. Runs on a
+    thread unless `wait` is true; poll `/intel/cleanup/last`."""
+    _auth(authorization)
+    from services import wallet_cleanup as wc
+    try:
+        body = await request.json()
+    except Exception:                                        # noqa: BLE001
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    return wc.preview(by=body.get("by") or "dashboard",
+                      wait=bool(body.get("wait")))
+
+
+@router.post("/intel/cleanup/apply")
+async def intel_cleanup_apply(request: Request,
+                              authorization: str | None = Header(default=None)):
+    """Apply the newest preview: ACTIVE/EXCLUDED flags only. Never deletes
+    a wallet; never changes a dormant one."""
+    _auth(authorization)
+    from services import wallet_cleanup as wc
+    try:
+        body = await request.json()
+    except Exception:                                        # noqa: BLE001
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    got = wc.apply(run_id=body.get("run_id"), by=body.get("by") or "dashboard")
+    if not got.get("ok"):
+        raise HTTPException(409, got.get("why") or "refused")
+    return got
+
+
 @router.post("/intel/wallets/{chain}/{address}/status")
 async def intel_set_status(chain: str, address: str, request: Request,
                            authorization: str | None = Header(default=None)):

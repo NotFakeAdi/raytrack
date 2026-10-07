@@ -77,7 +77,10 @@ backticks exists.
 | `services/wallet_tracking.py`, `services/wallet_discovery.py`, `services/wallet_export.py` | Wallet tracking, contract → wallets, TXT/CSV/JSON |
 | `services/watch_passes.py` | The periodic checks over WATCHED tokens: volume regime and live coordination. Reads only |
 | `services/query_service.py` | Read-only questions both front ends ask |
-| `services/top_wallets.py` | Top Wallets: ledger P&L per period, sorted server-side over the whole set |
+| `services/top_wallets.py` | Top Wallets: ledger P&L per period, sorted server-side over the whole set; one row per operator group |
+| `services/operators.py` | Wallets that are probably one operator (shared private funder, recurring funding, relationships, repeated coordinated buys): POSSIBLE / LIKELY, `wallet_operators` |
+| `services/wallet_cleanup.py` | The population classification (preview) and the ACTIVE/EXCLUDED ranking flag (apply). Never deletes; never changes a dormant wallet |
+| `services/discovery_effectiveness.py` | Per discovery source and period, how many wallets later proved out, from the stored classification |
 | `services/wallet_dna.py` | Wallet DNA and behaviour change vs its own baseline (descriptive, no score) |
 | `services/token_intel.py` | Token consensus and early-buyer cohorts, from recorded trades |
 | `services/signal_review.py` | Alert postmortems (evidence only) and leader/follower patterns |

@@ -31,7 +31,18 @@ two trades and +800% cannot outrank one with forty graded positions, on ANY
 sort. `evidence_gate=False` gives the raw sort.
 
 Exchanges, routers and machinery are left out of the rows (and counted in
-the universe, with the reason on each); they stay in the store.
+the universe, with the reason on each); they stay in the store. So is a
+wallet a person EXCLUDED through the cleanup (`services/wallet_cleanup`),
+with the class and reason that put it there.
+
+ONE OPERATOR, ONE ROW. Twenty wallets funded by one private address were
+twenty rows and twenty votes in the summary, so "20 wallets in profit" could
+be one person with twenty keys. Each row carries `operator_id` (from
+`services/operators`, POSSIBLE / LIKELY, never verified) and by default the
+list keeps only the best-placed member of each group under the current sort
+-- the others ride on it as `linked_in_view`, named, never silently dropped
+-- and every count below is of independent entities. `dedupe_operators=False`
+is the raw list.
 """
 from __future__ import annotations
 
@@ -139,13 +150,15 @@ def _build(chain: str | None) -> dict:
         groups.setdefault(c["chain"], {})[
             norm_address(c["chain"], c["wallet"])] = c
     for ch, group in groups.items():
+        links = _links_for(ch, list(group))
         try:
             for addr, got in wq.iter_wallets(ch, list(group), now=now):
                 c = group.get(addr)
                 if c is None:
                     continue
                 try:
-                    _rows_for(c, got, capital, by_period, excluded)
+                    _rows_for(c, got, capital, by_period, excluded,
+                              links.get(addr) or {})
                 except Exception:                            # noqa: BLE001
                     continue
         except Exception:                                    # noqa: BLE001
@@ -155,13 +168,53 @@ def _build(chain: str | None) -> dict:
             "excluded": excluded}
 
 
+def _links_for(chain: str, addrs: list) -> dict:
+    """Operator assignment and the cleanup flag for a batch, in two reads
+    per 200 wallets -- never one per wallet (the build's query count is
+    pinned by a test). Missing tables or a failed read leave a wallet
+    unlinked and ACTIVE: a failed read is not a finding."""
+    out: dict = {a: {} for a in addrs}
+    try:
+        from services import operators
+        for a, op in (operators.assignments(chain, addrs) or {}).items():
+            if a in out:
+                out[a].update({"operator_id": op["operator_id"],
+                               "operator_strength": op["strength"],
+                               "operator_size": op["size"]})
+    except Exception:                                        # noqa: BLE001
+        pass
+    try:
+        for i in range(0, len(addrs), 200):
+            part = addrs[i:i + 200]
+            marks = ",".join("?" for _ in part)
+            for r in engine.query(
+                    f"SELECT wallet, class, reason, ranking_flag FROM "
+                    f"wallet_classes WHERE chain=? AND wallet IN ({marks})",
+                    (chain, *part)) or []:
+                if r["wallet"] in out:
+                    out[r["wallet"]].update({
+                        "cleanup_class": r.get("class"),
+                        "cleanup_excluded": r.get("ranking_flag") == "EXCLUDED",
+                        "cleanup_reason": r.get("reason")})
+    except Exception:                                        # noqa: BLE001
+        pass
+    return out
+
+
 def _rows_for(c: dict, got: dict, capital: dict, by_period: dict,
-              excluded: list) -> None:
+              excluded: list, link: dict | None = None) -> None:
     book, hz, cov, q = (got["book"], got["horizons"], got["coverage"],
                         got["quality"])
     t = book.get("totals") or {}
     form = q["form_90d"]
+    link = link or {}
     wallet_fields = {
+        "operator_id": link.get("operator_id"),
+        "operator_strength": link.get("operator_strength"),
+        "operator_size": link.get("operator_size"),
+        "cleanup_class": link.get("cleanup_class"),
+        "cleanup_excluded": bool(link.get("cleanup_excluded")),
+        "cleanup_reason": link.get("cleanup_reason"),
         "observed_from": cov.get("observed_from"),
         "history_complete": bool(cov.get("history_complete")),
         "coverage_mode": cov.get("coverage_mode"),
@@ -260,7 +313,8 @@ def top_wallets(*, chain: str | None = None, period: str = "30d",
                 min_sample: int = 3, order_by: str = "total_pnl_usd",
                 order_dir: str = "desc", limit: int = 50, offset: int = 0,
                 measured_only: bool = True, evidence_gate: bool = True,
-                include_excluded: bool = False) -> dict:
+                include_excluded: bool = False,
+                dedupe_operators: bool = True) -> dict:
     period = period if period in PERIODS else "30d"
     order_by = order_by if order_by in SORTABLE else "total_pnl_usd"
     key = chain or ""
@@ -286,8 +340,13 @@ def top_wallets(*, chain: str | None = None, period: str = "30d",
     # Infrastructure is left out, not deleted: the store keeps every row and
     # the universe below counts them with the reason.
     excluded_rows = [r for r in rows if r.get("excluded_from_rankings")]
+    # A cleanup exclusion is a person's applied decision, counted apart
+    # from infrastructure so the universe says which rule left what out.
+    cleanup_rows = [r for r in rows if r.get("cleanup_excluded")
+                    and not r.get("excluded_from_rankings")]
     if not include_excluded:
-        rows = [r for r in rows if not r.get("excluded_from_rankings")]
+        rows = [r for r in rows if not r.get("excluded_from_rankings")
+                and not r.get("cleanup_excluded")]
     insufficient = [r for r in rows if r["state"] == "insufficient"]
     if measured_only:
         rows = [r for r in rows if r["state"] != "insufficient"]
@@ -303,8 +362,31 @@ def top_wallets(*, chain: str | None = None, period: str = "30d",
         # is not, in either direction. A stable sort, so the order inside
         # each group is the one just computed.
         ordered.sort(key=lambda r: 0 if r.get("ranking_gate_passed") else 1)
+    collapsed = 0
+    groups_in_view = 0
+    if dedupe_operators:
+        # AFTER the sort and the gate, so the member kept is the one this
+        # ordering puts highest. Copies, never the cached rows: the cache
+        # serves every sort and must not carry one sort's grouping.
+        kept: list = []
+        first: dict = {}
+        for r in ordered:
+            op = r.get("operator_id")
+            if not op:
+                kept.append(r)
+                continue
+            if op in first:
+                first[op]["linked_in_view"].append(r["wallet"])
+                collapsed += 1
+                continue
+            row = dict(r, linked_in_view=[])
+            first[op] = row
+            kept.append(row)
+        groups_in_view = sum(1 for v in first.values() if v["linked_in_view"])
+        ordered = kept
     # Over the whole filtered set, not the page: the page is 50 rows of a
-    # sort, and a summary of it would describe the sort.
+    # sort, and a summary of it would describe the sort. With operators
+    # collapsed, every count is of independent entities.
     measured = [r for r in ordered if r.get("total_pnl_usd") is not None]
     summary = {
         "wallets": len(ordered),
@@ -338,11 +420,23 @@ def top_wallets(*, chain: str | None = None, period: str = "30d",
                        "data_confidence": list(wq.DATA_CONFIDENCE),
                        "concerns": list(wq.CONCERNS),
                        "characteristics": list(wq.CHARACTERISTICS)},
+        "operators": {
+            "applied": bool(dedupe_operators),
+            "collapsed_wallets": collapsed,
+            "groups_in_view": groups_in_view,
+            "note": ("Wallets that are probably one operator (shared private "
+                     "funder, recurring funding, repeated coordinated buys) "
+                     "are counted once; the others are listed on the row "
+                     "kept. Not proof of common ownership."
+                     if dedupe_operators else
+                     "Raw list: linked wallets are counted separately."),
+        },
         "universe": {
             "qualified": built["qualified"], "considered": built["considered"],
             "min_trades": MIN_TRADES, "cap": MAX_CANDIDATES,
             "insufficient_period": len(insufficient),
             "excluded_infrastructure": len(excluded_rows),
+            "excluded_by_cleanup": len(cleanup_rows),
             "excluded": (built.get("excluded") or [])[:50],
             "built_at": built["built_at"],
             "note": (f"{built['considered']} of {built['qualified']} wallets with "

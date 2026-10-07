@@ -1737,7 +1737,22 @@ def intel_cleanup_last(authorization: str | None = Header(default=None)):
     """The newest cleanup run (preview counts, examples, who applied it)."""
     _auth(authorization)
     from services import wallet_cleanup as wc
-    return {"ok": True, "run": wc.last_run(), **wc.vocabulary()}
+    run = wc.last_run()
+    # WHO LAST CHANGED THE RANKINGS is a different question from "what is
+    # the newest run": a preview after an apply is the newest run and
+    # carries no applier, so the page would say nobody ever applied one.
+    # One indexed read for the newest APPLIED run, beside it.
+    applied = run if (run or {}).get("applied_at") else None
+    if applied is None:
+        try:
+            from data import engine as _eng
+            r = _eng.one("SELECT id FROM wallet_cleanup_runs WHERE "
+                         "applied_at IS NOT NULL ORDER BY id DESC LIMIT 1")
+            applied = wc._run_row(int(r["id"])) if r else None
+        except Exception:                                    # noqa: BLE001
+            applied = None
+    return {"ok": True, "run": run, "last_applied": applied,
+            **wc.vocabulary()}
 
 
 @router.get("/intel/cleanup/wallets")

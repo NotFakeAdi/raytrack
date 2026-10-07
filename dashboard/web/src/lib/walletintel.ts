@@ -14,6 +14,7 @@
 // never claim a context the store does not hold.
 
 import type { State } from "./ui";
+import type { OperatorGroup } from "./operators";
 
 export const HORIZONS = ["5d", "7d", "30d", "60d", "90d", "180d", "1y", "all"] as const;
 export type Horizon = (typeof HORIZONS)[number];
@@ -223,6 +224,48 @@ export interface WalletQuality {
   observed_from?: number | null;
   coverage_mode?: string | null;
   history_complete?: boolean;
+  /** What the token did after this wallet's own buys (.389). Optional: an
+   *  older response has none, and `stats` null is NEVER MEASURED. */
+  forward_returns?: ForwardSection;
+  /** The operator group the wallet sits in, or null (.389). */
+  operator_group?: OperatorGroup | null;
+}
+
+/** A median with its sample. `n` 0 means unknown -- the value is null. */
+export interface FwdStat { median_pct?: number | null; median_sec?: number | null;
+                           median_share?: number | null; median?: number | null;
+                           n: number }
+
+/** `services/forward_returns.aggregate`, as stored per wallet. */
+export interface ForwardStats {
+  buys: number;
+  episodes: number;
+  with_series: number;
+  horizons: Record<string, FwdStat>;
+  hit_rate_1h: { pct: number | null; n: number };
+  hit_rate_24h: { pct: number | null; n: number };
+  mfe: FwdStat;
+  mae: FwdStat;
+  time_to_peak: FwdStat;
+  peak_capture: FwdStat & { open: number };
+  followability: Record<string, FwdStat>;
+  first_move: FwdStat & { threshold_pct: number; of: number };
+  episode_sec: number;
+  computed_at?: number | null;
+}
+
+export interface ForwardSection {
+  stats: ForwardStats | null;
+  method: {
+    horizons: { label: string; offset_sec: number; tolerance_sec: number }[];
+    follow_delays: { label: string; delay_sec: number; tolerance_sec: number }[];
+    meaningful_move_pct: number;
+    episode_sec: number;
+    peak_window_sec: number;
+    mature_after_sec: number;
+    snapshot_every_sec: number | null;
+    note: string;
+  };
 }
 
 export interface Holding {

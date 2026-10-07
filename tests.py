@@ -38249,6 +38249,235 @@ def test_two_wallets_one_funder_set_up_are_not_announced_as_a_crowd():
     finally:
         A.DEL.dispatch, A._crowd, A.U.watch_wallets = saved
 
+
+
+def _fwd_seed(w, now):
+    """A tracked wallet's buys, through the real trade writer, plus the
+    token snapshots `snapshot_pass` stores -- then the real forward pass.
+    Token A is up 100% at +24h, token B down 20%: two episodes, one hit."""
+    from data import engine, repo
+    from data.models import Trade
+    from services import forward_returns as fr
+    t0 = now - 3 * 86400
+    a, b = "FwA" + w[:6] + "a" * 35, "FwB" + w[:6] + "b" * 35
+
+    def trade(tx, tok, side, qty, price, ts):
+        repo.record_trade(Trade(chain="solana", tx_hash=f"{w[:8]}-{tx}",
+                                wallet=w, token=tok, side=side, qty=qty,
+                                usd=qty * price, price_usd=price, ts=ts,
+                                source="webhook"))
+    trade("a1", a, "buy", 100.0, 1.0, t0)
+    trade("b1", b, "buy", 10.0, 5.0, t0 + 7200)
+    trade("as", a, "sell", 100.0, 2.5, t0 + 30000)
+    for tok, ts, p in ((a, t0 + 3600, 1.5), (a, t0 + 86400, 2.0),
+                       (b, t0 + 7200 + 86400, 4.0)):
+        engine.execute("INSERT INTO token_performance_snapshots(chain,token,"
+                       "ts,price_usd,source) VALUES(?,?,?,?,?)",
+                       ("solana", tok, ts, p, "geckoterminal"), write=True)
+    return fr.forward_pass(now=now)
+
+
+def test_the_wallet_page_shows_forward_returns_and_unknown_stays_unknown():
+    """Spec 15/16 on screen: the wallet page's followability section reads
+    the STORED forward aggregate from the terminal's `quality` section (the
+    page's one request), with the sampling method beside it. A wallet whose
+    buys were never measured forward gets `stats: None` -- unknown -- which
+    the page must not draw as 0% or "no edge". The section is ADDED below
+    the owner's sections, never between them."""
+    import io
+    import time as _t
+    from services import forward_returns as fr, wallet_terminal as wt
+    from services import watch_passes as WP
+    _fresh_store()
+    now = int(_t.time())
+    W, U = "FwdPage" + "1" * 37, "FwdNone" + "2" * 37
+    got = _fwd_seed(W, now)
+    check("the real pass measured both buys", (got["measured"], got["error"]),
+          (2, None))
+    doc = wt.intelligence("solana", W, sections=["quality"])
+    fwd = (doc.get("quality") or {}).get("forward_returns") or {}
+    st = fwd.get("stats") or {}
+    check("the wallet document carries the stored aggregate",
+          (st.get("episodes"), st.get("hit_rate_24h"),
+           st.get("horizons", {}).get("24h", {}).get("median_pct")),
+          (2, {"pct": 50.0, "n": 2}, 40.0))
+    check("an unsampled horizon is unknown with n=0, not 0%",
+          st.get("horizons", {}).get("5m"), {"median_pct": None, "n": 0})
+    check("with the method the measurement used",
+          ([h["label"] for h in fwd["method"]["horizons"]],
+           fwd["method"]["snapshot_every_sec"]),
+          (list(fr.HORIZON_LABELS), WP.SNAPSHOT_EVERY))
+    from data.repo import record_trade
+    from data.models import Trade
+    record_trade(Trade(chain="solana", tx_hash="fwnone", wallet=U,
+                       token="FwZ" + "z" * 41, side="buy", qty=1.0, usd=5.0,
+                       price_usd=5.0, ts=now - 60, source="webhook"))
+    none = wt.intelligence("solana", U, sections=["quality"])
+    check("a wallet never measured forward is None -- unknown",
+          ((none.get("quality") or {}).get("forward_returns") or {}).get(
+              "stats", "missing"), None)
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    comp = io.open("dashboard/web/src/components/ForwardReturns.tsx", encoding="utf-8").read()
+    check("the page renders the section from the same document",
+          "<ForwardReturns f={w.quality?.forward_returns} />" in page, True)
+    order = [s for s in ("found", "money", "performance", "holdings", "results",
+                         "quality", "metrics", "charts", "forward", "linked",
+                         "details")]
+    pos = [page.index(f'["{s}", ') for s in order]
+    check("added below the owner's sections, never between them",
+          pos == sorted(pos), True)
+    check("unknown renders as UNKNOWN and the sampling limit is stated",
+          'state="unknown"' in comp and "Sampled about every" in comp
+          and "short horizons are often unknown" in comp, True)
+
+
+def test_top_wallets_rows_carry_forward_aggregates_from_the_batch():
+    """The Top Wallets signal columns: each row carries the wallet's forward
+    figures from the signal verdict the batched build already made (the
+    `stats_for` read per 200 wallets) -- no read per row -- and a wallet
+    never measured forward carries None, sorted last, never 0."""
+    import io
+    import time as _t
+    from data import engine
+    from services import top_wallets as tw
+    _fresh_store()
+    tw.clear_cache()
+    now = int(_t.time())
+    W = "FwdTop" + "3" * 38
+    _fwd_seed(W, now)
+    token = engine.begin_request()
+    got = tw.top_wallets(period="all", min_sample=1, evidence_gate=False,
+                         measured_only=False, order_by="fwd_hit_rate_24h")
+    n_with, _ = engine.end_request(token)
+    row = next((r for r in got["rows"] if r["wallet"] == W), {})
+    check("the row carries the forward figures",
+          (row.get("fwd_episodes"), row.get("fwd_hit_rate_24h"),
+           row.get("fwd_median_24h_pct"), row.get("fwd_median_mfe_pct")),
+          (2, 50.0, 40.0, 40.0))
+    check("and the server sorts on it", got["order_by"], "fwd_hit_rate_24h")
+    check("an unsampled follow is None, not 0", row.get("fwd_follow_5m"), None)
+    # One more wallet with trades but nothing measured forward: the build's
+    # read count must not grow per wallet.
+    _q_wallet("FwdBare" + "4" * 37, [(f"FB{i}", 100.0, 120.0, 10 - i, 9 - i)
+                                     for i in range(3)], now)
+    tw.clear_cache()
+    token = engine.begin_request()
+    again = tw.top_wallets(period="all", min_sample=1, evidence_gate=False,
+                           measured_only=False, order_by="fwd_hit_rate_24h")
+    n_two, _ = engine.end_request(token)
+    check("no read per wallet for the forward columns", n_two, n_with)
+    bare = next((r for r in again["rows"] if r["wallet"].startswith("FwdBare")), {})
+    check("never measured is None and sorts after the measured one",
+          (bare.get("fwd_hit_rate_24h"), again["rows"][0]["wallet"]), (None, W))
+    page = io.open("dashboard/web/src/pages/TopWallets.tsx", encoding="utf-8").read()
+    check("the page shows them as a signal group, unknown as UNKNOWN",
+          'orderKey: "fwd_hit_rate_24h"' in page and "r.fwd_follow_5m == null" in page
+          and 'state="unknown"' in page, True)
+    tw.clear_cache()
+
+
+@_restores_admin_env
+def test_the_cleanup_page_names_who_last_applied_after_a_newer_preview():
+    """Section 33: the cleanup screen shows who ran the last apply and when.
+    `/intel/cleanup/last` returned only the newest run, so a preview made
+    after an apply -- the normal next step -- had no applier and the page
+    would have said nobody ever applied one. The route carries the newest
+    APPLIED run beside it."""
+    import time as _t
+    from services import wallet_cleanup as wc
+    client, head = _admin_client("cleanlast.db")
+    wc.CHUNK_PAUSE_S = 0
+    try:
+        now = int(_t.time())
+        _q_wallet("ClLast" + "p" * 38, [(f"CL{i}", 1000.0, 400.0, 35.5 - i * 5,
+                                         35 - i * 5) for i in range(8)], now)
+        first = client.post("/admin/api/intel/cleanup/preview", headers=head,
+                            json={"by": "carol", "wait": True}).json()["run"]
+        a = client.post("/admin/api/intel/cleanup/apply", headers=head,
+                        json={"run_id": first["id"], "by": "dave"})
+        check("the apply ran", a.status_code, 200)
+        client.post("/admin/api/intel/cleanup/preview", headers=head,
+                    json={"by": "erin", "wait": True})
+        last = client.get("/admin/api/intel/cleanup/last", headers=head).json()
+        check("the newest run is the new preview, with no applier",
+              (last["run"]["state"], last["run"]["applied_by"]),
+              ("previewed", None))
+        check("and the last apply is still named",
+              (last["last_applied"]["id"], last["last_applied"]["applied_by"],
+               bool(last["last_applied"]["applied_at"])),
+              (first["id"], "dave", True))
+    finally:
+        wc.CHUNK_PAUSE_S = 0.05
+
+
+def test_the_wallet_intelligence_screens_are_registered_and_careful():
+    """Cleanup, Operators and Discovery effectiveness are pages in the
+    registry and the router (ops/routes.py parses both), in the Wallets
+    workspace. Cleanup never applies without a confirm that names how many
+    wallets leave the rankings, and says it never deletes and never touches
+    a dormant wallet; the operator surfaces never print "verified" as a
+    finding; the wallet page shows Linked wallets only for a grouped wallet."""
+    import io
+    import re
+    from ops import routes as R
+    R.reset_for_tests()
+    want = {"operators", "wallet-cleanup", "discovery-effectiveness"}
+    nav = {p["path"]: p for p in R.pages()}
+    check("in the page registry, in the Wallets workspace",
+          sorted(p for p in want if (nav.get(p) or {}).get("workspace") == "wallets"),
+          sorted(want))
+    check("and routed", want <= {r["path"] for r in R.routed()}, True)
+    check("the registry and the router still agree", R.consistency()["ok"], True)
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    clean = src("pages/WalletCleanup.tsx")
+    check("cleanup previews, polls the run, and applies only after a confirm",
+          ('"/intel/cleanup/preview"' in clean and '"/intel/cleanup/last"' in clean
+           and '"/intel/cleanup/apply"' in clean and "setConfirming(true)" in clean
+           and "Yes, apply" in clean and "leave the rankings" in clean), True)
+    check("it says it never deletes and never touches dormant wallets, first",
+          clean.index("Never deletes. Never touches dormant wallets.")
+          < clean.index('"Scan / filter population"'), True)
+    check("and names who last applied", "last_applied" in clean
+          and "applied_by" in clean, True)
+    jsx_verified = re.compile(r">[^<{}]*\bverified\b", re.I)
+    for f in ("pages/Operators.tsx", "components/LinkedWallets.tsx"):
+        check(f"{f} never prints 'verified' as a finding",
+              jsx_verified.search(src(f)) is None, True)
+    check("the shared note says never verified",
+          "never verified" in src("lib/operators.ts"), True)
+    page = src("pages/WalletDetail.tsx")
+    check("Linked wallets reads the group from the page's one document "
+          "(no new clock) and shows only when grouped",
+          "w.quality?.operator_group" in page and "{group && (" in page
+          and "<LinkedWallets" in page
+          and "/intel/operators/wallet" not in page, True)
+    import time as _t
+    from services import operators as ops, wallet_terminal as wt
+    _fresh_store()
+    now = int(_t.time())
+    kids = ["LwKidA" + "a" * 38, "LwKidB" + "b" * 38]
+    for n, k in enumerate(kids):
+        _op_fund("LwFund" + "f" * 38, k, f"lw{n}", now)
+        _q_trade(k, "LwTok", "buy", 100.0, now - 100, n)
+    ops.derive(force=True, now=now)
+    doc = wt.intelligence("solana", kids[0], sections=["quality"])
+    grp = (doc.get("quality") or {}).get("operator_group") or {}
+    check("the wallet document carries its operator group with the evidence",
+          (sorted(grp.get("wallets") or []), grp.get("strength"),
+           bool((grp.get("links") or {}).get(kids[0]))),
+          (sorted(kids), "POSSIBLE", True))
+    solo = wt.intelligence("solana", "LwSolo" + "s" * 38, sections=["quality"])
+    check("an ungrouped wallet carries None -- no panel",
+          (solo.get("quality") or {}).get("operator_group", "missing"), None)
+    eff = src("pages/DiscoveryEffectiveness.tsx")
+    check("discovery effectiveness reads its route and keeps unknown apart",
+          '"/intel/discovery-effectiveness"' in eff and "unknown, not a miss" in eff,
+          True)
+    tt = src("pages/TopTraders.tsx")
+    check("Top Traders says when a refresh failed, and when there is nothing",
+          "<StaleNote" in tt and "isEmpty:" in tt, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

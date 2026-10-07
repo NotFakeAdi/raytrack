@@ -25,6 +25,9 @@ import Watchers from "./pages/Watchers";
 import Rankings from "./pages/Rankings";
 import TopWallets from "./pages/TopWallets";
 import TopTraders from "./pages/TopTraders";
+import Operators from "./pages/Operators";
+import WalletCleanup from "./pages/WalletCleanup";
+import DiscoveryEffectiveness from "./pages/DiscoveryEffectiveness";
 import Compare from "./pages/Compare";
 import Alpha from "./pages/Alpha";
 import Dormant from "./pages/Dormant";
@@ -96,6 +99,9 @@ const router = createBrowserRouter([
       { path: "compare", element: <Compare /> },
       { path: "alpha", element: <Alpha /> },
       { path: "top-traders", element: <TopTraders /> },
+      { path: "operators", element: <Operators /> },
+      { path: "wallet-cleanup", element: <WalletCleanup /> },
+      { path: "discovery-effectiveness", element: <DiscoveryEffectiveness /> },
       { path: "dormant", element: <Dormant /> },
       { path: "coverage", element: <Coverage /> },
       { path: "api", element: <ApiUsage /> },

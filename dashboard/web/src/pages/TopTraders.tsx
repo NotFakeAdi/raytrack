@@ -14,7 +14,7 @@ import { useEffect, useState } from "react";
 import { Column, DataTable } from "../components/DataTable";
 import { ApiError, api, download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Freshly, Panel, Stat, WalletLink, ago, num, pct, price, stamp, usd } from "../lib/ui";
+import { Badge, Body, Freshly, Panel, StaleNote, Stat, WalletLink, ago, num, pct, price, stamp, usd } from "../lib/ui";
 import { useUrlNumber } from "../lib/urlstate";
 
 interface Row {
@@ -123,7 +123,12 @@ export default function TopTraders() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const runs = useLive<RunList>("/toptraders/runs?limit=15", { interval: REFRESH.slow });
+  const runs = useLive<RunList>("/toptraders/runs?limit=15", {
+    interval: REFRESH.slow,
+    // Without this the Body's "No top-traders walk has run yet." could never
+    // show: an empty list was drawn as an empty table instead.
+    isEmpty: (d) => !(d as RunList).runs?.length,
+  });
   // Polls quickly only while the walk is running; a finished run is read once
   // and then on the slow tier (its quality columns move as backfills land).
   const [running, setRunning] = useState(false);
@@ -226,6 +231,10 @@ export default function TopTraders() {
         <span className="spacer" />
         {runId ? <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} /> : null}
       </div>
+      {/* A failed refresh keeps the last good read on screen; this says so
+          above it, for the open run and for the list of walks. */}
+      <StaleNote reads={[...(runId ? [{ what: "this run", ...live }] : []),
+                         { what: "the recent walks", ...runs }]} />
 
       <Panel
         title="Walk a token"

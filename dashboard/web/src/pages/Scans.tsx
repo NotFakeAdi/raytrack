@@ -31,6 +31,7 @@ const FILTER_KEYS = ["chain", "result", "source"] as const;
 
 /** Who asked: the Telegram username when there is one, else the durable id. */
 export function Who({ r }: { r: LedgerRun }) {
+  if (r.source === "TOPTRADERS") return <span className="muted">top traders</span>;
   if (r.source !== "TELEGRAM") return <span className="muted">dashboard</span>;
   if (r.telegram_username) return <span title={`Telegram id ${r.telegram_id}`}>@{r.telegram_username}</span>;
   if (r.telegram_name) return <span title={`Telegram id ${r.telegram_id}`}>{r.telegram_name}</span>;
@@ -86,6 +87,7 @@ export default function Scans() {
           <option value="">all</option>
           <option value="TELEGRAM">Telegram</option>
           <option value="DASHBOARD">Dashboard</option>
+          <option value="TOPTRADERS">Top traders</option>
         </select>
         <label>Chain</label>
         <select value={chain} onChange={(e) => { setOffset(0); setChain(e.target.value); }}>
@@ -115,12 +117,18 @@ export default function Scans() {
             <Table
               head={["Run", "When", "Source", "User", "Token", "CA", "Chain", "Status",
                      "Holders read", "Notable", "Categories", "Took", "What changed"]}
-              onRow={(i) => nav(`/admin/discovery?run=${d.scans[i].id}`)}
+              // A /toptraders run writes no discovery_wallets rows -- on
+              // purpose, Discovery would label every top trader NOT_NOTABLE --
+              // so its detail lives on the Top Traders page, not Discovery's.
+              onRow={(i) => nav(d.scans[i].source === "TOPTRADERS"
+                ? `/admin/top-traders?run=${d.scans[i].id}`
+                : `/admin/discovery?run=${d.scans[i].id}`)}
               rows={d.scans.map((s) => [
                 `#${s.id}`,
                 `${ago(s.started_at)} ago`,
                 <Badge key="s" tone={s.source === "TELEGRAM" ? "info" : "muted"}>
-                  {s.source === "TELEGRAM" ? "Telegram" : "Dashboard"}</Badge>,
+                  {s.source === "TELEGRAM" ? "Telegram"
+                    : s.source === "TOPTRADERS" ? "Top traders" : "Dashboard"}</Badge>,
                 <Who key="w" r={s} />,
                 <TokenLink key="t" chain={s.chain} token={s.token} symbol={s.symbol} />,
                 <span key="ca" className="mono small muted" title={s.token}>{short(s.token, 4, 4)}</span>,

@@ -1,4 +1,9 @@
-"""Periodic checks over the WATCHED tokens. Reads only; no provider call.
+"""Periodic checks over the WATCHED tokens.
+
+Two of them read only. The third, `snapshot_pass`, is the one that spends:
+it samples every open watch's market into `token_performance_snapshots`,
+because nothing else did for a token a tracked wallet bought -- see its
+docstring for the bound and the batch it uses.
 
 These two passes lived in `services/radar.py` for three releases, and only
 because that is where they happened to be written. Neither has ever read a
@@ -44,6 +49,21 @@ COORD_LOOKBACK = 6 * 3600
 
 #: Watched tokens examined per pass. One indexed read each.
 COORD_PER_PASS = 40
+
+#: A token with any snapshot this recent is skipped -- from this pass or
+#: any other writer (the watch sweep, a token read, the alert horizons).
+#: Thirty minutes: fine enough for time-to-peak on a token that runs over
+#: hours, and coarse enough that the pass stays a handful of calls.
+SNAPSHOT_EVERY = 30 * 60
+
+#: Tokens sampled per pass, at most. GeckoTerminal's batch takes 30 per
+#: call per network, so 90 is at most three calls for one chain. The alpha
+#: worker turns every ten minutes, so this covers ~540 open watches inside
+#: one SNAPSHOT_EVERY -- more than the universe holds today.
+SNAPSHOT_PER_PASS = 90
+
+#: What the rows say about themselves (`token_performance_snapshots.source`).
+SNAPSHOT_SOURCE = "geckoterminal"
 
 
 async def coordination_pass(limit: int = COORD_PER_PASS) -> dict:
@@ -154,4 +174,105 @@ async def volume_pass(limit: int = VOLUME_PER_PASS) -> dict:
         except Exception as e:                               # noqa: BLE001
             print("[watch] volume alert failed", str(token)[:12],
                   type(e).__name__, str(e)[:90])
+    return out
+
+
+def snapshot_due(limit: int = SNAPSHOT_PER_PASS, now: int | None = None,
+                 every: int = SNAPSHOT_EVERY) -> list[dict]:
+    """Open watches with no market snapshot in the last `every` seconds.
+
+    Wallet-bought watches first (they are what forward returns are FOR),
+    then the stalest. One query: the newest snapshot per watch is a
+    correlated MAX over the (chain, token, ts) index, and open watches
+    number in the hundreds, not the thousands.
+    """
+    t = int(now or _now())
+    marks = ",".join("?" for _ in U.OPEN_WATCH_STATES)
+    rows = engine.query(
+        f"SELECT w.chain AS chain, w.token AS token, w.reason AS reason, "
+        f"(SELECT MAX(s.ts) FROM token_performance_snapshots s "
+        f" WHERE s.chain=w.chain AND s.token=w.token) AS last_ts "
+        f"FROM token_watches w WHERE w.status IN ({marks})",
+        tuple(U.OPEN_WATCH_STATES)) or []
+    due = [r for r in rows if r.get("chain") and r.get("token")
+           and t - int(r.get("last_ts") or 0) >= int(every)]
+    due.sort(key=lambda r: (0 if r.get("reason") == U.TRACKED_WALLET_BUY
+                            else 1, int(r.get("last_ts") or 0)))
+    return due[:max(0, int(limit))]
+
+
+async def snapshot_pass(limit: int = SNAPSHOT_PER_PASS, *, client=None,
+                        batch=None, now: int | None = None) -> dict:
+    """Sample open watches' market cap, liquidity and volume over time.
+
+    THE GAP. A token auto-watched because a tracked wallet bought it
+    (`TRACKED_WALLET_BUY`) got one market reading -- at the buy -- and
+    then only what a passing trade or the expiry check happened to read,
+    neither of which is stored as a series. So forward returns, MFE/MAE
+    and time-to-peak for a wallet's buys could never be computed: there
+    was no "after" to measure. The chat watch sweep in `app.py` samples
+    `/watch`ed tokens; nothing sampled the universe's.
+
+    BOUNDED AND BATCHED. GeckoTerminal's `tokens/multi` (`audit.market.
+    gecko_batch`) is a real batch -- one entry per token, 30 per call --
+    unlike DexScreener's multi-address call, which caps the WHOLE response
+    at 30 pairs and drops tokens (`market-data.md`). At most `limit`
+    tokens a pass, never one sampled in the last SNAPSHOT_EVERY.
+
+    A token the batch did not answer gets NO row: a failed read is not a
+    reading, and a row of NULLs would read as "measured, nothing there".
+    Every row goes through `repo.snapshot_token` with `repo.cap_of`, so it
+    says whether its cap is a market cap or an FDV.
+
+    `batch` and `client` are injectable so this runs without a socket.
+    """
+    out = {"due": 0, "asked": 0, "stored": 0, "unanswered": 0, "error": None}
+    due = snapshot_due(limit, now=now)
+    out["due"] = len(due)
+    if not due:
+        return out
+    from data import repo
+    if batch is None:
+        from audit.market import gecko_batch as batch
+    own = None
+    if client is None:
+        import httpx
+        own = client = httpx.AsyncClient()
+    # One batch per CHAIN: chain is part of identity, and one EVM address
+    # can be two tokens on two chains -- keyed by address alone, the second
+    # would be stored with the first one's market.
+    by_chain: dict = {}
+    for r in due:
+        by_chain.setdefault(r["chain"], []).append(r["token"])
+    got: dict = {}
+    try:
+        for ch, toks in by_chain.items():
+            out["asked"] += len(toks)
+            try:
+                rows = await batch(client, toks, {t: ch for t in toks}) or {}
+            except Exception as e:                           # noqa: BLE001
+                out["error"] = type(e).__name__
+                continue
+            for t, m in rows.items():
+                got[(ch, t)] = m
+    finally:
+        if own is not None:
+            await own.aclose()
+    for r in due:
+        m = got.get((r["chain"], r["token"]))
+        if not m:
+            out["unanswered"] += 1
+            continue
+        cap, measure = repo.cap_of(m)
+        if cap is None and m.get("priceUsd") is None \
+                and m.get("liquidityUsd") is None:
+            out["unanswered"] += 1
+            continue
+        repo.snapshot_token(r["chain"], r["token"],
+                            price_usd=m.get("priceUsd"), mcap_usd=cap,
+                            measure=measure,
+                            liquidity_usd=m.get("liquidityUsd"),
+                            volume24h=m.get("volume24h"),
+                            source=m.get("source") or SNAPSHOT_SOURCE)
+        out["stored"] += 1
     return out

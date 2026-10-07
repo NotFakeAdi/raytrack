@@ -163,10 +163,14 @@ async def price_history(symbol: str, start: int, end: int, *,
 
 async def transfers(chain: str, wallet: str, *, direction: str,
                     page_key: str | None = None,
+                    from_block: int | None = None,
                     priority: int = 5) -> Result:
     """One page of `alchemy_getAssetTransfers` (newest first), EVM only.
 
     `direction` is "from" or "to" -- Alchemy filters one side per request.
+    `page_key` continues OLDER from the page that returned it (`next`);
+    `from_block` cuts the read at a block already read, so an incremental
+    pass over a finished wallet asks only for what is new.
     """
     net = NETWORKS.get(chain)
     if not net or chain == "solana":
@@ -175,7 +179,8 @@ async def transfers(chain: str, wallet: str, *, direction: str,
     if PROVIDER.is_unsupported(f"rpc:{net}"):
         return Result("unsupported", provider="alchemy",
                       why=f"{net} is not enabled for this Alchemy app")
-    params = {"fromBlock": "0x0", "toBlock": "latest",
+    params = {"fromBlock": hex(max(0, int(from_block or 0))),
+              "toBlock": "latest",
               "category": ["external", "internal", "erc20"],
               "withMetadata": True, "excludeZeroValue": True,
               "maxCount": "0x3e8", "order": "desc",

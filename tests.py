@@ -7363,8 +7363,11 @@ def test_the_evaluator_is_bounded_and_does_not_extend_forever():
 
     def market_for(chain, token):
         calls.append(token)
-        return {"mcap": 500_000 if token.startswith("Moon") else 101_000,
-                "liquidity": 30_000, "holders": 250}
+        # The keys `audit.market.market_for` returns. This stub said "mcap"
+        # and "liquidity", the evaluator read the same wrong keys, and the
+        # milestone this test asserts never happened in production.
+        return {"marketCap": 500_000 if token.startswith("Moon") else 101_000,
+                "liquidityUsd": 30_000, "holders": 250}
 
     import asyncio
     r = asyncio.run(W.evaluate_due(market_for=market_for, now=now))
@@ -7444,7 +7447,10 @@ def test_a_wallet_is_measured_over_what_can_be_measured():
     for tok, base, peak in (("TokA" + "1" * 40, 50_000, 500_000),
                             ("TokB" + "2" * 40, 100_000, 300_000),
                             ("TokC" + "3" * 40, 200_000, 210_000)):
-        wid = U.open_watch("solana", tok, reason=U.TRACKED_WALLET_BUY, mc=base)
+        # first_wallet=W, as `wallet_alpha.observe_trade` writes it: the
+        # watch opened on W's buy, so its opening cap is W's entry.
+        wid = U.open_watch("solana", tok, reason=U.TRACKED_WALLET_BUY, mc=base,
+                           first_wallet=W)
         e.execute("UPDATE token_watches SET peak_mc=? WHERE id=?",
                   (peak, wid), write=True)
     for i, (tok, usd) in enumerate((("TokA" + "1" * 40, 500),
@@ -41214,6 +41220,529 @@ def test_a_watch_alert_says_why_above_the_fold():
     check("the fold's budget is unchanged", render.ALERT_DETAIL_ROOM, 2600)
     bare = render.watch_alert({**hit, "reasons": []})
     check("no reasons, no invented why", "💡 <b>Why</b>" in bare, False)
+
+
+def test_an_alchemy_backfill_pages_by_its_key_and_resumes_from_its_cursor():
+    """The Alchemy fallback read the newest 1,000 transfers each way, stored
+    the literal cursor "more", and on resume ignored it -- so every resume
+    paid for the same newest page and a deep wallet stayed PARTIAL forever.
+    `alchemy.transfers` always took a `page_key`; nothing passed one.
+
+    Now it pages by key, persists a cursor that names a place in history,
+    honours it on resume, and stops when both directions are exhausted.
+    The two directions page independently, so the fixture pages them out
+    of step (three sends a page, two receipts a page): a pairing that
+    trusted each page as it came would split swaps into lone transfers."""
+    import asyncio
+    import time
+    from datetime import datetime, timezone
+    _fresh_store()
+    from data import engine
+    from providers import alchemy, prices as pp
+    from providers.core import Result
+    from services import wallet_backfill as wb
+
+    W, TOK = "0x" + "ab" * 20, "0x" + "cd" * 20
+    now = int(time.time())
+
+    def iso(ts):
+        return datetime.fromtimestamp(ts, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S.000Z")
+
+    outs, ins = [], []
+    for i in range(10):                       # ten swaps, newest first
+        b, ts = 1000 - i, now - 3600 * (i + 1)
+        h = "0x%064x" % b
+        meta = {"blockTimestamp": iso(ts)}
+        outs.append({"hash": h, "from": W, "to": "0x" + "ee" * 20,
+                     "category": "external", "asset": "ETH", "value": 0.1,
+                     "blockNum": hex(b), "metadata": meta, "rawContract": {}})
+        ins.append({"hash": h, "from": "0x" + "ff" * 20, "to": W,
+                    "category": "erc20", "asset": "TOK", "value": 500.0,
+                    "blockNum": hex(b), "metadata": meta,
+                    "rawContract": {"address": TOK}})
+
+    def paged(items, size, tag):
+        keys = [None] + [f"{tag}{n}" for n in range(1, 50)]
+        book = {}
+        for n in range(0, len(items), size):
+            nxt = keys[n // size + 1] if n + size < len(items) else None
+            book[keys[n // size]] = (items[n:n + size], nxt)
+        return book
+
+    book = {"from": paged(outs, 3, "f"), "to": paged(ins, 2, "t")}
+    calls = []
+
+    async def transfers(chain, wallet, *, direction, page_key=None,
+                        from_block=None, priority=5):
+        calls.append((direction, page_key))
+        items, nxt = book[direction][page_key]
+        return Result("ok", {"items": items, "next": nxt}, provider="alchemy")
+
+    async def holdings(chain, wallet, **kw):
+        return {"state": "unavailable", "why": "stubbed"}
+
+    async def native_prices(chain, timestamps):
+        return {int(t): 3000.0 for t in timestamps}
+
+    saved = (alchemy.transfers, wb.snapshot_holdings, pp.native_prices)
+    alchemy.transfers, wb.snapshot_holdings, pp.native_prices = (
+        transfers, holdings, native_prices)
+    try:
+        with _with_env(ALCHEMY_API_KEY="a", ZERION_API_KEY=None,
+                       BACKFILL_MAX_PAGES="2"):
+            wb.request("base", W, priority=1, reason="test")
+            first = asyncio.run(wb.run("base", W))
+            check("the page budget stops the first pass: PARTIAL",
+                  first["state"], "PARTIAL")
+            cur = engine.decode(wb.get("base", W)["cursor"])
+            check("the cursor names a place for each direction, not 'more'",
+                  sorted((cur or {}).get("dirs") or {}), ["from", "to"])
+            check("a later page was asked for BY ITS KEY",
+                  ("to", "t1") in calls, True)
+            n0 = len(calls)
+            want = {(d, s["key"]) for d, s in cur["dirs"].items()
+                    if not s.get("done")}
+            for _ in range(10):
+                if wb.get("base", W)["state"] == "COMPLETE":
+                    break
+                wb.request("base", W, priority=1, force=True)
+                asyncio.run(wb.run("base", W))
+            check("the resume started from the stored keys",
+                  set(calls[n0:n0 + len(want)]), want)
+            row = wb.get("base", W)
+            check("it reached the start and stopped cleanly",
+                  (row["state"], bool(row["reached_start"]), row["cursor"]),
+                  ("COMPLETE", True, None))
+            check("every swap became exactly one buy", engine.one(
+                "SELECT COUNT(*) AS n FROM trades WHERE wallet=? AND "
+                "side='buy'", (W,))["n"], 10)
+            check("no swap was split across a page boundary", engine.one(
+                "SELECT COUNT(*) AS n FROM token_transfers WHERE "
+                "from_address=? OR to_address=?", (W, W))["n"], 0)
+            check("every page of both directions was read",
+                  {k for _, k in calls} >= set(book["from"]) | set(book["to"]),
+                  True)
+    finally:
+        alchemy.transfers, wb.snapshot_holdings, pp.native_prices = saved
+    check("an old 'more' cursor reads as a fresh start, not a place",
+          wb._alchemy_cursor("more"), None)
+
+
+def test_a_discovery_sighting_is_joinable_to_its_run_and_who_asked():
+    """`analyse` recorded each top wallet with a token and a score and no
+    run, no Telegram-or-dashboard, no category, no labels. "Seen as a
+    dormant whale on a Telegram /scan, run #N" was unanswerable from the
+    one table built to answer it. The evidence now carries the provenance,
+    and the source is one the registry actually lists."""
+    from data import registry
+    from services import wallet_discovery as wd
+    ds = _discovery_store("disc_provenance.db")
+    w, tok = "0x" + "a7" * 20, "0x" + "a1" * 20
+    holders = [{"address": w, "labels": ["dormant_7d"], "usd": 150_000,
+                "rank": 1, "pct": 2.5, "scan": {"worth_usd": 400_000}}]
+    rid = wd.start_run("base", tok, symbol="AAA", source="TELEGRAM",
+                       identity={"telegram_id": 42, "chat_id": -100})
+    wd.analyse("base", tok, holders, run_id=rid, symbol="AAA",
+               queue_history=False)
+
+    obs = [o for o in registry.observations("base", w)
+           if o["source"] == registry.WALLET_DISCOVERY]
+    check("the sighting is written under a listed source",
+          (len(obs), registry.WALLET_DISCOVERY in registry.SOURCES), (1, True))
+    ev = ds.engine.decode(obs[0]["evidence"]) or {}
+    check("it names its run", ev.get("run_id"), rid)
+    check("and who asked", (ev.get("scan_source"), ev.get("telegram_id")),
+          ("TELEGRAM", 42))
+    check("and what the wallet was taken for",
+          (ev.get("category"), sorted(ev.get("groups") or [])),
+          ("dormant_whale", ["dormant", "whale"]))
+    check("with the scanner's own labels", ev.get("labels"), ["dormant_7d"])
+    check("and the holding AT THE SCAN", ev.get("position_usd"), 150_000)
+    check("joinable back to the run's own row", ds.engine.scalar(
+        "SELECT COUNT(*) FROM discovery_wallets WHERE run_id=? AND wallet=?",
+        (ev["run_id"], w), default=0), 1)
+    check("SCAN stays only as a legacy name", "SCAN" in registry.LEGACY_SOURCES,
+          True)
+
+
+def test_rescanning_one_token_is_one_piece_of_discovery_evidence():
+    """`refresh_rollups` set `discovery_count = COUNT(*)`, so a token scanned
+    three times made a wallet look three times as discovered as one found
+    once -- and nothing read repeated discovery ACROSS tokens at all. Now
+    the count is distinct evidence (a token once, an alert once), the
+    sightings stay append-only, and a wallet seen in N distinct scanned
+    tokens becomes a CANDIDATE -- one that cannot promote itself, because a
+    scan proves neither early-in-winners nor a measured sample."""
+    from data import registry, universe as U
+    from services import wallet_discovery as wd, wallet_import as WI
+    ds = _discovery_store("disc_distinct.db")
+    w = "0x" + "b7" * 20
+    holders = [{"address": w, "labels": [], "usd": 150_000, "rank": 1,
+                "scan": {"worth_usd": 400_000}}]
+    tokA, tokB, tokC = "0x" + "a1" * 20, "0x" + "b2" * 20, "0x" + "c3" * 20
+
+    def scan(tok):
+        rid = wd.start_run("base", tok, symbol="T", source="DASHBOARD")
+        return wd.analyse("base", tok, holders, run_id=rid, symbol="T",
+                          queue_history=False)
+
+    for _ in range(3):
+        scan(tokA)
+    row = ds.engine.one("SELECT * FROM wallets WHERE chain=? AND address=?",
+                        ("base", w))
+    check("three scans of one token are ONE piece of evidence",
+          row["discovery_count"], 1)
+    check("while every sighting is kept", len(registry.observations("base", w)),
+          3)
+    ev = registry.discovery_evidence("base", [w])[w]
+    check("one token, seen in three runs", (ev["tokens"], ev["runs"]), (1, 3))
+    check("no candidate from one token however often it is scanned",
+          U.candidates("PENDING"), [])
+
+    scan(tokB)
+    out = scan(tokC)
+    row = ds.engine.one("SELECT * FROM wallets WHERE chain=? AND address=?",
+                        ("base", w))
+    check("three distinct tokens, three pieces of evidence",
+          row["discovery_count"], 3)
+    check("the run reports the candidate it made", out["repeat_candidates"], 1)
+    cand = [c for c in U.candidates("PENDING") if c["address"] == w]
+    check("seen in three distinct tokens builds a candidate", len(cand), 1)
+    check("which says why, with its runs",
+          (cand[0]["found_reason"] or "").startswith(
+              "seen in 3 distinct scanned tokens (5 runs"), True)
+    check("and claims no winners and no sample",
+          (cand[0]["early_entries"], cand[0]["sample"]), (None, 0))
+    check("so it does not promote itself", WI.promote_ready()["promoted"], 0)
+
+    # A second producer that knows less must not blank what another measured.
+    U.put_candidate("base", w, winner_appearances=[{"token": "x", "rank": 1}],
+                    early_entries=2, sample=9)
+    U.put_candidate("base", w, found_reason="seen in 4 distinct scanned tokens")
+    c = [c for c in U.candidates("PENDING") if c["address"] == w][0]
+    check("a later write keeps the winners and the sample it did not pass",
+          (len(ds.engine.decode(c["winner_appearances"]) or []),
+           c["early_entries"], c["sample"]), (1, 2, 9))
+    check("and the first token that found it stays the first",
+          c["found_via_token"], tokC)
+
+
+def test_the_watch_evaluator_reads_the_keys_market_for_returns():
+    """It read `mcap` and `liquidity`; `audit.market.market_for` returns
+    `marketCap` and `liquidityUsd`. Every production reading was None, so
+    no watch reached a milestone and `peak_mc` never moved off the opening
+    cap. Asserted through the evaluator with the real shape -- and the old
+    spelling must no longer be what it reads."""
+    import asyncio
+    import importlib
+    import time as _t
+    e, U = _universe_sandbox()
+    from services import watch_evaluator as W
+    importlib.reload(W)
+    now = int(_t.time())
+    T = "Moon" + "9" * 40
+    wid = U.open_watch("solana", T, reason=U.TRACKED_WALLET_BUY, seconds=-10,
+                       mc=40_000, first_wallet="W9" * 8)
+    U.join_watch(wid, "solana", T, "W9" * 8, usd=100, mc=40_000, ts=now)
+
+    def market_for(chain, token):     # what audit.market.market_for returns
+        return {"marketCap": 220_000, "fdv": 300_000, "liquidityUsd": 41_000,
+                "volume24h": 9_000, "priceUsd": 0.0002, "source": "dexscreener"}
+
+    asyncio.run(W.evaluate_due(market_for=market_for, now=now))
+    w = U.get_watch("solana", T)
+    check("the market cap is read", (w["latest_mc"], w["peak_mc"]),
+          (220_000.0, 220_000.0))
+    check("so is liquidity", w["current_liquidity"], 41_000.0)
+    check("and the milestone it earned is recorded", w["milestone"], "5x")
+    check("FDV only when there is no market cap",
+          W.market_numbers({"fdv": 300_000})[0], 300_000.0)
+    check("the old key is not a reading", W.market_numbers({"mcap": 1e6}),
+          (None, None, None))
+
+
+def test_each_wallet_is_judged_from_its_own_entry():
+    """`wallet_evaluator` measured every buyer from the watch's `first_mc`
+    -- the cap when the FIRST tracked wallet bought. A wallet that bought at
+    5x that cap was credited with the whole run before it arrived, and on a
+    watch with no opening cap nobody was measurable, so the probation
+    sample sat near zero. Now each wallet's base is its own
+    `token_watch_wallets.first_buy_mc`, and its peak is read only from
+    snapshots at or after its own first buy."""
+    import importlib
+    import time as _t
+    from types import SimpleNamespace as NS
+    e, U = _universe_sandbox()
+    from data import repo
+    from services import wallet_evaluator as WE
+    importlib.reload(WE)
+    now = int(_t.time())
+    T = "Tok" + "7" * 41
+    W1, W2 = "Early" + "1" * 39, "Late" + "2" * 40
+    wid = U.open_watch("solana", T, reason=U.TRACKED_WALLET_BUY, mc=100_000,
+                       first_wallet=W1)
+    U.join_watch(wid, "solana", T, W1, usd=500, mc=100_000, ts=now - 7200)
+    U.join_watch(wid, "solana", T, W2, usd=500, mc=500_000, ts=now - 3600)
+    e.execute("UPDATE token_watches SET peak_mc=? WHERE id=?",
+              (600_000, wid), write=True)
+    for ts, cap in ((now - 5000, 650_000), (now - 1800, 600_000)):
+        e.execute("INSERT INTO token_performance_snapshots(chain,token,ts,"
+                  "mcap_usd,source,measure) VALUES(?,?,?,?,?,?)",
+                  ("solana", T, ts, cap, "geckoterminal", "market_cap"),
+                  write=True)
+    for i, (wal, ts) in enumerate(((W1, now - 7200), (W2, now - 3600))):
+        repo.record_trade(NS(chain="solana", tx_hash=f"e{i}", wallet=wal,
+                             token=T, side="buy", qty=1, usd=500, price_usd=1,
+                             quote_symbol="SOL", ts=ts, venue="pump",
+                             source="test"))
+    WE.evaluate_wallet("solana", W2, now=now)
+    late = U.metrics("solana", W2, "all")
+    check("the late buyer is measurable", late["sample"], 1)
+    check("from ITS entry, to the peak AFTER it bought: 1.2x, not 6x",
+          round(late["best_multiple"], 2), 1.2)
+    check("so it is not a winner", late["winning_tokens"], 0)
+    WE.evaluate_wallet("solana", W1, now=now)
+    early = U.metrics("solana", W1, "all")
+    check("the wallet the watch opened on keeps its whole run",
+          round(early["best_multiple"], 2), 6.5)
+    check("and is a winner", early["winning_tokens"], 1)
+
+
+def test_a_dormant_wallet_is_never_retired():
+    """Spec section 21: dormant wallets are permanent -- good or bad they
+    stay, classified. Probation retired any wallet with a sample and no
+    winner, dormant or not; and with winners now measured from each
+    wallet's own entry, samples become non-zero for the first time. So a
+    dormant wallet is held (with the reason written down), retirement of
+    anyone else needs MIN_RETIRE_SAMPLE, the store itself refuses an
+    automated retirement of a dormant wallet, and nothing deletes one."""
+    import glob
+    import importlib
+    import inspect
+    import time as _t
+    e, U = _universe_sandbox()
+    from data import registry
+    from services import watch_evaluator as W, wallet_alpha_alerts as A
+    importlib.reload(W)
+    now = int(_t.time())
+
+    def probationer(addr, **metrics):
+        U.upsert_wallet("solana", addr, source="discovery")
+        U.set_wallet_status("solana", addr, U.PROBATION, why="found")
+        e.execute("UPDATE wallet_universe SET probation_until=? "
+                  "WHERE address=?", (now - 1, addr), write=True)
+        U.put_metrics("solana", addr, "all", **metrics)
+
+    SLEEPER = "Sleep" + "1" * 39
+    TAGGED = "Tagd" + "2" * 40
+    BAD = "Bad" + "3" * 41
+    THINBAD = "Thin" + "4" * 40
+    for a in (SLEEPER, TAGGED, BAD):
+        probationer(a, sample=20, winning_tokens=0, hits_2x=0, win_rate=0.0)
+    probationer(THINBAD, sample=9, winning_tokens=0, hits_2x=0)
+    # Dormant by the judge's own alert, and by a tag on a tracked buy.
+    registry.observe("solana", SLEEPER, source="WATCH_ALERT",
+                     alert_type="dormant", token="T1" * 20)
+    wid = U.open_watch("solana", "T2" * 20, reason=U.TRACKED_WALLET_BUY)
+    U.join_watch(wid, "solana", "T2" * 20, TAGGED, usd=10, tags=["dormant"])
+
+    r = W.evaluate_probation(now=now)
+    check("both dormant wallets are kept, not retired",
+          (U.get_wallet("solana", SLEEPER)["status"],
+           U.get_wallet("solana", TAGGED)["status"]),
+          (U.PROBATION, U.PROBATION))
+    check("and said so", r["dormant_kept"], 2)
+    why = U.lifecycle("solana", SLEEPER)[0]["why"] or ""
+    check("with the reason written down", "never retired" in why, True)
+    check("an ordinary wallet with a real sample and no winner retires",
+          U.get_wallet("solana", BAD)["status"], U.RETIRED)
+    check("but not on a sample under MIN_RETIRE_SAMPLE",
+          U.get_wallet("solana", THINBAD)["status"], U.PROBATION)
+
+    # The decision is handed back for the caller to announce through the
+    # delivery gate (`wallet_alpha_alerts.lifecycle` -> ops dispatch); the
+    # judge sends nothing itself.
+    check("the retirement is handed back as a decision",
+          [d["address"] for d in r["decisions"]], [BAD])
+    inspect.signature(A.lifecycle).bind(**r["decisions"][0])
+    check("in exactly the shape the gated announcer takes", True, True)
+    src = inspect.getsource(W)
+    check("the judge itself never sends",
+          any(s in src for s in ("dispatch(", "send_message", "broadcast")),
+          False)
+
+    # The floor under every other automated caller.
+    check("the store refuses a machine retirement of a dormant wallet",
+          U.set_wallet_status("solana", SLEEPER, U.RETIRED, why="x"), False)
+    check("so it is still on probation",
+          U.get_wallet("solana", SLEEPER)["status"], U.PROBATION)
+    check("an operator's own decision is still possible, and recorded",
+          U.set_wallet_status("solana", SLEEPER, U.RETIRED, why="by hand",
+                              actor="operator"), True)
+    offenders = [p for p in glob.glob("**/*.py", recursive=True)
+                 if "node_modules" not in p and not p.endswith("tests.py")
+                 and "DELETE FROM wallet_universe" in
+                 open(p, encoding="utf-8", errors="ignore").read()]
+    check("nothing deletes a wallet from the universe", offenders, [])
+
+
+def test_open_watches_get_batched_market_snapshots():
+    """A token auto-watched because a tracked wallet bought it got one market
+    reading and no series, so forward returns, MFE/MAE and time-to-peak for
+    wallet buys could never be computed. `snapshot_pass` samples open
+    watches through GeckoTerminal's `tokens/multi` -- a REAL batch, unlike
+    DexScreener's multi-address call -- bounded per pass, skipping tokens
+    sampled recently, and writing nothing for a token the batch did not
+    answer."""
+    import asyncio
+    import time as _t
+    e, U = _universe_sandbox()
+    from services import watch_passes as WP
+    now = int(_t.time())
+    BOUGHT, MANUAL = "Bght" + "1" * 40, "0x" + "2a" * 20
+    FRESH, SILENT = "Frsh" + "3" * 40, "Slnt" + "4" * 40
+    U.open_watch("solana", BOUGHT, reason=U.TRACKED_WALLET_BUY)
+    U.open_watch("base", MANUAL, reason=U.MANUAL_WATCH)
+    U.open_watch("solana", FRESH, reason=U.TRACKED_WALLET_BUY)
+    U.open_watch("solana", SILENT, reason=U.TRACKED_WALLET_BUY)
+    e.execute("INSERT INTO token_performance_snapshots(chain,token,ts,"
+              "mcap_usd,source) VALUES(?,?,?,?,?)",
+              ("solana", FRESH, now - 300, 1.0, "watch sweep"), write=True)
+    calls = []
+
+    async def batch(client, mints, on):
+        calls.append((sorted(mints), dict(on)))
+        known = {BOUGHT: {"marketCap": 250_000.0, "liquidityUsd": 30_000.0,
+                          "priceUsd": 0.00025, "volume24h": 80_000.0,
+                          "source": "geckoterminal"},
+                 MANUAL: {"marketCap": None, "fdv": 1_000_000.0,
+                          "liquidityUsd": 90_000.0, "priceUsd": 1.0,
+                          "volume24h": None, "source": "geckoterminal"}}
+        return {m: known[m] for m in mints if m in known}
+
+    out = asyncio.run(WP.snapshot_pass(client=object(), batch=batch))
+    check("the recently sampled token is skipped", out["due"], 3)
+    check("one batch per chain, each told its chain",
+          sorted((c[0], sorted(set(c[1].values()))) for c in calls),
+          sorted([([MANUAL], ["base"]), (sorted([BOUGHT, SILENT]), ["solana"])]))
+    check("two stored, one unanswered", (out["stored"], out["unanswered"]),
+          (2, 1))
+    row = e.one("SELECT * FROM token_performance_snapshots WHERE token=?",
+                (BOUGHT,))
+    check("cap, liquidity and volume are stored, with which cap it is",
+          (row["mcap_usd"], row["liquidity_usd"], row["volume24h"],
+           row["measure"], row["source"]),
+          (250_000.0, 30_000.0, 80_000.0, "market_cap", "geckoterminal"))
+    check("an FDV is stored as an FDV", e.one(
+        "SELECT measure FROM token_performance_snapshots WHERE token=?",
+        (MANUAL,))["measure"], "fdv")
+    check("a token the batch did not answer gets no row", e.scalar(
+        "SELECT COUNT(*) FROM token_performance_snapshots WHERE token=?",
+        (SILENT,), default=0), 0)
+    check("bounded: with room for one, a wallet-bought token goes first",
+          [r["reason"] for r in WP.snapshot_due(1, now=now + 3600)],
+          [U.TRACKED_WALLET_BUY])
+
+    # And the batch really is one call for many tokens, carrying liquidity.
+    from audit import market
+    urls = []
+
+    class R:
+        status_code = 200
+
+        def __init__(self, data):
+            self._d = data
+
+        def json(self):
+            return self._d
+
+    class Client:
+        async def get(self, url, timeout=None):
+            urls.append(url)
+            return R({"data": [{"attributes": {
+                "address": m, "market_cap_usd": None, "fdv_usd": "5000",
+                "total_reserve_in_usd": "1200", "price_usd": "0.5",
+                "volume_usd": {"h24": "77"}}} for m in ("Aa1", "Bb2", "Cc3")]})
+
+    got = asyncio.run(market.gecko_batch(Client(), ["Aa1", "Bb2", "Cc3"],
+                                         {"Aa1": "solana", "Bb2": "solana",
+                                          "Cc3": "solana"}))
+    check("three tokens, ONE call", len(urls), 1)
+    check("with liquidity and the FDV kept apart from the cap",
+          (got["Bb2"]["liquidityUsd"], got["Bb2"]["fdv"],
+           got["Bb2"]["marketCap"]), (1200.0, 5000.0, None))
+    urls.clear()
+    check("gecko_caps still answers the FDV when there is no cap",
+          asyncio.run(market.gecko_caps(Client(), ["Aa1"], {"Aa1": "solana"})),
+          {"Aa1": 5000.0})
+
+
+def test_a_dormant_wallet_reads_deeper_within_the_same_hourly_allowance():
+    """Spec section 21: dormant wallets get the deepest history the budget
+    allows. A dormant read goes first among background reads of its kind,
+    reads DORMANT_PASS_PAGES a pass and resumes to its own ceiling (30, not
+    Discovery's 9) -- and the hourly Helius allowance is UNCHANGED, because
+    the shared key runs ~35% rate-limited on a bad hour and carries the
+    webhooks. Priority moves which wallet gets the hour, never how much."""
+    import asyncio
+    import time
+    _fresh_store()
+    from data import engine
+    from services import wallet_backfill as wb
+    now = int(time.time())
+    D, O = "Dorm" + "d" * 40, "Ordi" + "o" * 40
+
+    with _with_env(BACKFILL_SOLANA_PAGES_PER_HOUR=None,
+                   DORMANT_BACKFILL_MAX_PAGES=None,
+                   DISCOVERY_BACKFILL_MAX_PAGES=None):
+        check("the hourly allowance is what it was",
+              wb.solana_background_pages_per_hour(), 40)
+        wb.request("solana", O, priority=3, reason="discovery run #1",
+                   requested_by="discovery")
+        wb.request("solana", D, priority=3, reason="discovery run #2",
+                   requested_by="discovery", dormant=True)
+        engine.execute("UPDATE wallet_backfills SET requested_ts=? WHERE "
+                       "wallet=?", (now - 900, O), write=True)
+        check("a dormant read is marked", wb.is_dormant_job(wb.get("solana", D)),
+              True)
+        check("and goes before an older ordinary one at the same priority",
+              (wb.next_job(now=now + 1) or {}).get("wallet"), D)
+        wb.request("solana", D, priority=3, reason="discovery run #3",
+                   requested_by="discovery")
+        check("the mark survives a later request that did not know",
+              wb.is_dormant_job(wb.get("solana", D)), True)
+        check("it reads more a pass",
+              (wb.pass_pages(wb.get("solana", D)),
+               wb.pass_pages(wb.get("solana", O))),
+              (wb.DORMANT_PASS_PAGES, wb.DISCOVERY_PASS_PAGES))
+
+        # Past Discovery's ceiling: the ordinary wallet stops, the dormant
+        # one keeps going.
+        for who in (D, O):
+            txs = [_sol_swap(f"{who[:4]}{i}", now - 100 * (i + 1), who,
+                             "Tok" + "q" * 41, "buy", 1.0, 10)
+                   for i in range(3)]
+            pages = {None: ([txs[0]], "c1"), "c1": ([txs[1]], "c2"),
+                     "c2": ([txs[2]], None)}
+            _, restore = _patch_backfill(pages)
+            try:
+                with _with_env(HELIUS_API_KEY="h", ZERION_API_KEY=None,
+                               SOLSCAN_API_KEY=None):
+                    engine.execute("UPDATE wallet_backfills SET pages=12 "
+                                   "WHERE wallet=?", (who,), write=True)
+                    asyncio.run(wb.run("solana", who, pages=1))
+            finally:
+                restore()
+        d, o = wb.get("solana", D), wb.get("solana", O)
+        dd, od = engine.decode(d["detail"]), engine.decode(o["detail"])
+        check("the ordinary Discovery wallet stops at its 9-page ceiling",
+              (o["state"], o["next_run_ts"], "9-page" in od.get("resume", "")),
+              ("PARTIAL", None, True))
+        check("the dormant one is scheduled to read on",
+              (d["state"], d["next_run_ts"] is not None,
+               dd.get("dormant_depth")),
+              ("PARTIAL", True, wb.dormant_max_total_pages()))
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

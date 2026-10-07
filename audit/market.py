@@ -579,7 +579,30 @@ async def gecko_caps(client: httpx.AsyncClient, mints: list, on: dict | None = N
     Only what came back is in the result, so a caller can still tell a token
     this could not price from one it priced at nothing.
     """
+    rows = await gecko_batch(client, mints, on)
+    # Market cap first, FDV only in its absence -- the same order and the
+    # same preference as the single-token read, so the two cannot report
+    # different valuations for one token.
     out: dict[str, float] = {}
+    for m, r in rows.items():
+        cap = r.get("marketCap") or r.get("fdv")
+        if cap:
+            out[m] = cap
+    return out
+
+
+async def gecko_batch(client: httpx.AsyncClient, mints: list,
+                      on: dict | None = None) -> dict:
+    """{mint: {marketCap, fdv, liquidityUsd, priceUsd, volume24h, source}} from
+    GeckoTerminal's `tokens/multi` -- the one real batch (30 per call).
+
+    The same call `gecko_caps` makes, keeping the fields that call already
+    returned and threw away: the watch snapshot pass needs liquidity and
+    volume beside the cap, and a second parser of the same response would
+    be two places deciding one valuation. Still NOT a market row (no pools),
+    and only tokens that came back are in the result.
+    """
+    out: dict[str, dict] = {}
     want = [m for m in dict.fromkeys(mints) if m]
     if not want:
         return out
@@ -631,12 +654,18 @@ async def gecko_caps(client: httpx.AsyncClient, mints: list, on: dict | None = N
                 addr = (a.get("address") or "").lower()
                 if addr not in asked:
                     continue
-                # Market cap first, FDV only in its absence -- the same order
-                # and the same preference as the single-token read, so the two
-                # cannot report different valuations for one token.
-                cap = num(a.get("market_cap_usd")) or num(a.get("fdv_usd"))
-                if cap:
-                    out[asked[addr]] = cap
+                # Cap and FDV kept APART here, so a writer can store which
+                # one it holds (`repo.cap_of`); `gecko_caps` applies the
+                # market-cap-first order every other reader uses.
+                row = {"marketCap": num(a.get("market_cap_usd")) or None,
+                       "fdv": num(a.get("fdv_usd")) or None,
+                       "liquidityUsd": num(a.get("total_reserve_in_usd")),
+                       "priceUsd": num(a.get("price_usd")),
+                       "volume24h": num((a.get("volume_usd") or {}).get("h24")),
+                       "source": "geckoterminal"}
+                if any(row[k] is not None for k in
+                       ("marketCap", "fdv", "liquidityUsd", "priceUsd")):
+                    out[asked[addr]] = row
     return out
 
 

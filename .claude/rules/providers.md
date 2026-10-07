@@ -94,6 +94,20 @@ waits (`next_run_ts`, which QUEUED rows now honour) and anything more urgent
 runs first; investigations and tracked wallets are never held back. Raise the
 allowance only after checking Helius's 429 count on /health.
 
+**Dormant wallets read deepest (section 21).** A read whose `reason` starts
+`dormant` (set by `request(dormant=True)`, or found by
+`registry.known_dormant`, and kept across later requests) goes first among
+background reads after never-read wallets, reads `DORMANT_PASS_PAGES` (5) a
+pass, resumes to `DORMANT_BACKFILL_MAX_PAGES` (30), and may queue to twice
+`BACKGROUND_QUEUE_CAP`. The hourly allowance and FIRST_READ_RESERVE are
+UNCHANGED: priority moves which wallet gets the hour, never how many pages.
+
+**Alchemy pages by `pageKey`.** The cursor is JSON (per direction: key,
+done, `again`; plus `below`, the block floor already released). "from" and
+"to" page independently, so a page releases only transfers above the floor
+both unfinished lists cover. The old literal cursor `"more"` reads as a
+fresh start.
+
 Until the ledger has a wallet, `run_records` carries what the scan read --
 GMGN's 30 days (30D window ONLY), this token's realised and open P&L at the
 scan -- as separate, labelled fields; they are never summed into the

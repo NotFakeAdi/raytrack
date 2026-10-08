@@ -1894,8 +1894,8 @@ def wallet_one_xlsx(bundle: dict) -> bytes:
 # were empty in every file -- and labelled the TOTAL (realised + unrealised)
 # "realised PnL $". Every key below is one the page's own rows carry.
 TOP_COLUMNS = [
-    ("chain", "chain"), ("wallet", "address"), ("period", "period"),
-    ("state", "measurement state"), ("source", "source"),
+    ("chain", "chain"), ("wallet", "address"), ("nickname", "nickname"),
+    ("period", "period"), ("state", "measurement state"), ("source", "source"),
     ("universe_status", "universe status"),
     ("characteristics", "category"), ("behaviour", "behaviour"),
     ("evidence_state", "evidence"), ("trader_quality", "trader quality"),
@@ -1950,7 +1950,7 @@ TOP_COLUMNS = [
 # record is many trades or one lucky one. Keys the page's rows carry, plus
 # the registry read `_registry_bulk` makes once per chunk.
 TOP_COLUMNS += [
-    ("nickname", "nickname"), ("observations", "observations"),
+    ("observations", "observations"),
     ("first_seen", "first seen"), ("last_seen", "last seen"),
     ("graded_positions", "graded positions (sample)"),
     ("graded_tokens", "graded tokens"),
@@ -2075,7 +2075,7 @@ def gather_candidates(*, tab=None, chain=None, limit: int = MAX_ROWS,
 # filters, writes every matching row up to MAX_ROWS (and says when it
 # stopped), and carries the verdict columns beside its own.
 
-def _named(rows: list, addr_key: str = "wallet") -> list:
+def _with_nickname(rows: list, addr_key: str = "wallet") -> list:
     """The one nickname store's name on every row, including wallets the
     ledger has no book for (they get no verdict columns, but they still
     have the name a person gave them)."""
@@ -2134,7 +2134,7 @@ def gather_inbox(*, view: str = "qualified", chain=None,
         x.pop("realised_usd", None)
         x["created_ts"], x["decided_ts"] = r.get("created_at"), r.get("decided_at")
         rows.append(x)
-    rows = _attach_verdicts(_named(rows, "address"), addr_key="address")
+    rows = _attach_verdicts(_with_nickname(rows, "address"), addr_key="address")
     for x in rows:
         for k, v in (x.pop("_stored", None) or {}).items():
             if x.get(k) is None:
@@ -2222,7 +2222,7 @@ def gather_operators(*, chain=None, strength=None, limit: int = MAX_ROWS,
     groups_total = got.get("total")
     every = len(rows) if groups_total is not None and \
         groups_total <= len(got.get("rows") or []) else None
-    rows = _attach_verdicts(_named(rows[:cap]))
+    rows = _attach_verdicts(_with_nickname(rows[:cap]))
     return {"rows": rows, "meta": {
         "kind": "operators", "chain": chain, "strength": strength,
         "groups": groups_total, **_capped(rows, every, cap),

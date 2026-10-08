@@ -120,10 +120,17 @@ function NicknamePopover({
     };
   }, [anchor]);
 
+  // Focus once the box is PLACED: on the first render it is
+  // visibility:hidden (no position yet), and a hidden field refuses focus,
+  // so focusing on mount left the caret on the pencil and Enter closed the
+  // box instead of saving what was typed.
+  const focused = useRef(false);
   useEffect(() => {
+    if (!pos || focused.current) return;
+    focused.current = true;
     field.current?.focus();
     field.current?.select();
-  }, []);
+  }, [pos]);
 
   // A press anywhere else closes it, the way a menu does.
   useEffect(() => {

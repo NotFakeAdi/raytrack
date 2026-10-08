@@ -45,6 +45,8 @@ backticks exists.
 | `intel/dormancy.py`, `intel/significance.py`, `intel/signal.py` | Dormancy verdict, buy significance, the SIGNAL SCORE |
 | `data/record.py` | Alert → durable rows (`watch_alert`, buy evidence) |
 | `data/followup.py`, `services/tracking_service.py` | What the wallet did after the alert, and who asked to hear it |
+| `services/tracked_wallets.py` | THE Track: `/add`, the dashboard Track modal and Candidates all call `track()`; rooms are Home + Godfather only (`personal.tracking_rooms`); `performance()` feeds Tracked Wallet Performance |
+| `services/confluence.py` | Tracked-wallet confluence (2+ independent wallets buying one token in a window) and distribution (3+ selling): one detector over live `trades`, one card per tier |
 
 ## Telegram, Discord and other output
 
@@ -92,6 +94,8 @@ backticks exists.
 | `services/signal_review.py` | Alert postmortems (evidence only) and leader/follower patterns |
 | `services/coverage.py` | What the store can and cannot answer, per component |
 | `data/registry.py` | Permanent wallet record (sightings, why we know it) |
+| `data/nicknames.py` | THE wallet nickname store (`wallet_nicknames`), held in process; `render.NICKNAME` and `dashboard/web/src/lib/nicknames.ts` read it |
+| `services/metric_methods.py` | One sentence per metric on how it is computed (provenance hovers, column hints) |
 | `intel/trust.py` | How much to believe our own conclusions about a wallet |
 | `intel/style.py` | What kind of trader a wallet behaves like, when there is enough to say |
 | `intel/discovery.py` | How much a wallet has been worth to US |

@@ -20194,9 +20194,11 @@ def test_the_dashboard_reaches_every_new_feature():
     dist = os.path.join(root, "dist", "assets")
     check("a production bundle is committed",
           any(f.endswith(".js") for f in os.listdir(dist)), True)
-    bundle = max((os.path.join(dist, f) for f in os.listdir(dist)
-                  if f.endswith(".js")), key=os.path.getmtime)
-    js = _io.open(bundle, encoding="utf-8", errors="replace").read()
+    # Every chunk, not the newest file: since .397 each page is its own
+    # lazily loaded chunk (section 55), so a call lives in its page's file.
+    js = "".join(_io.open(os.path.join(dist, f), encoding="utf-8",
+                          errors="replace").read()
+                 for f in os.listdir(dist) if f.endswith(".js"))
     for needle in ("/intel/wallets", "/intel/candidates", "/intel/rankings",
                    "/intel/alpha", "/intel/tracking/vocabulary",
                    "/intel/compare", "/intel/export"):
@@ -43055,7 +43057,7 @@ def test_tracked_wallet_performance_reads_the_ledger_and_never_zeroes_unknowns()
     main = io.open("dashboard/web/src/main.tsx", encoding="utf-8").read()
     check("the page is in the registry, as a Wallets tab",
           ('{ path: "tracked", title: "Tracked Wallet Performance",' in nav,
-           '"discovery-effectiveness", "tracked"]' in nav), (True, True))
+           '"compare", "tracked",' in nav), (True, True))
     check("and routed", '{ path: "tracked", element: <TrackedWallets /> }' in main, True)
     routes.pages.cache_clear()
     check("ops QA sees it", any(p["path"] == "tracked" and p["workspace"] == "wallets"

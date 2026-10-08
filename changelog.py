@@ -16,6 +16,61 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.397",
+        "headline": "Track wallets in one step, name them everywhere, and hear when your wallets move together",
+        "added": [
+            "<b>Tracked wallets moving together are now one alert.</b> When 2 "
+            "or more of your tracked wallets put real money into the same "
+            "coin within an hour, you get ONE <b>TRACKED CONFLUENCE</b> card: "
+            "each wallet, what it spent, the combined total, the time window "
+            "and why it matters. Wallets that share a funder count once. A "
+            "new card only comes when more wallets join, never for every "
+            "top-up.",
+            "<b>A warning when 3 or more tracked wallets sell the same coin</b> "
+            "together: one <b>TRACKED DISTRIBUTION</b> card with what each sold "
+            "and how much of its bag.",
+            "<b>Nicknames, everywhere.</b> Name a wallet once — with the pencil "
+            "on the dashboard or <code>/nick &lt;wallet&gt; &lt;name&gt;</code> — "
+            "and that name shows on every alert, /scan, /toptraders, every "
+            "dashboard list and every export.",
+            "<b>Track from the dashboard in one step.</b> The Track button opens "
+            "a small window: nickname, which alerts you want (important buys, "
+            "important sells, a new position, heavy buying in a row, a large "
+            "position change), the dollar size each needs, and the room — "
+            "Home or Godfather only. /add uses the same tracking.",
+            "<b>Tracked Wallet Performance</b> on the dashboard: every tracked "
+            "wallet with its open positions, recent buys and sells, repeat "
+            "buying, realised and unrealised P&amp;L and when it last traded.",
+            "<b>Top Traders from Plays</b>: wallets found because they did well "
+            "on a specific coin, and the ones that keep doing it across "
+            "several. Strong ones go to Candidates for you to judge.",
+            "<b>Every wallet now says FOLLOW, WATCH or DO NOT FOLLOW</b>, and "
+            "its lifetime record separately from its recent form — a proven "
+            "wallet in a bad quarter reads exactly that. A new top level, "
+            "EXCEPTIONAL, sits above NOTABLE.",
+        ],
+        "fixed": [
+            "<b>The wallets section is simpler.</b> Tabs are now Overview, Top "
+            "Traders, From Plays, Dormant, Freshies, Whales, Watchers, "
+            "Compare and Tracked; the technical pages moved under More. The "
+            "overview shows who is good, why, and on how much evidence, "
+            "instead of internal counters.",
+            "<b>Wide tables keep the wallet column in view</b> while you "
+            "scroll sideways, and say when there are more columns. Every "
+            "wallet list exports to Excel in full, nickname included.",
+            "<b>Money alerts are sized in dollars.</b> A buy paid in USDC used "
+            "to count as $0 towards a group alert.",
+            "<b>The dashboard opens faster</b>: each page loads on its own "
+            "instead of all forty at once.",
+        ],
+        "notes": [
+            "Every wallet is re-assessed once under the new rules over the "
+            "next few hours. Room settings changed with the group alert: "
+            "<code>cluster_min_usd</code> replaces <code>cluster_min_sol</code>; "
+            "/settings lists the dollar sizes for each alert type.",
+        ],
+    },
+    {
         "version": "2026.09.25.396",
         "headline": "No more candidate cards here — they are reviewed on the dashboard now",
         "fixed": [

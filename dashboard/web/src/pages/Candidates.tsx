@@ -57,7 +57,7 @@ const INBOX_VIEWS: [string, string][] = [
   ["qualified", "Qualified"], ["tracked", "Tracked"], ["rejected", "Rejected"],
 ];
 const EVIDENCE = ["NEW", "INSUFFICIENT", "EARLY_EVIDENCE", "MEASURED",
-                  "CONSISTENT", "PROVEN", "NOTABLE"];
+                  "CONSISTENT", "PROVEN", "NOTABLE", "EXCEPTIONAL"];
 const MEASURED = EVIDENCE.indexOf("MEASURED");
 
 function InboxActions({ row, onDone }: { row: InboxRow; onDone: () => void }) {
@@ -126,7 +126,7 @@ function CandidateInbox() {
     `/candidates?status=${view}`, { interval: 90 });
   const counts = live.data?.counts ?? {};
   const columns: Column<InboxRow>[] = [
-    { key: "wallet", label: "Wallet",
+    { key: "wallet", label: "Wallet", sticky: true,
       cell: (r) => <WalletLink chain={r.chain} address={r.address} from="candidates" /> },
     { key: "trigger", label: "Trigger token",
       hint: "the winners it was early in, with its buyer rank in each",
@@ -156,13 +156,20 @@ function CandidateInbox() {
   return (
     <Panel title="Qualified candidates"
            note="wallets early in winners — triaged here, never sent to Telegram"
-           live={{ state: live.state, updatedAt: live.updatedAt, error: live.error }}>
+           live={{ state: live.state, updatedAt: live.updatedAt, error: live.error }}
+           actions={
+             // Section 57: the inbox view on screen, every row of it (not
+             // the 200 the panel reads), with the verdicts beside each.
+             <ExportMenu label="Export" run={(fmt) => download(
+               `/candidates/export?fmt=${fmt}&view=${view}`)} />
+           }>
       <div className="filter-row">
         <Segmented label="Inbox" value={view} onChange={setView}
                    options={INBOX_VIEWS.map(([v, l]) =>
                      [v, `${l} ${counts[v] ?? "—"}`] as [string, string])} />
       </div>
       <DataTable rows={live.data?.rows ?? []} columns={columns} dense pageSize={25}
+                 tableId="candidate-inbox"
                  rowKey={(r) => `${r.chain}:${r.address}`}
                  initialSort={{ key: "hits", dir: "desc" }}
                  empty={view === "qualified"

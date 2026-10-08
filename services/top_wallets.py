@@ -51,6 +51,7 @@ import time
 
 from data import engine
 from data.models import norm_address
+from services import metric_methods
 from services import wallet_ledger as wl
 from services import wallet_quality as wq
 
@@ -350,12 +351,47 @@ def _sort_value(r: dict, order_by: str):
     return r.get(order_by)
 
 
+#: The follow verdict's rungs, best first, for the filter's options. Read
+#: from the ROWS (`follow_state`, written by the quality engine) rather than
+#: offered blind: a select whose every option matches nothing is a control
+#: that cannot fire (services.md).
+FOLLOW_ORDER = ("FOLLOW", "WATCH", "DO_NOT_FOLLOW", "UNPROVEN")
+
+
+def _filter_rows(rows: list, *, behaviour: str | None,
+                 characteristic: str | None, min_evidence: str | None,
+                 follow: str | None) -> list:
+    """The owner's wallet filters (section 35): behaviour, characteristic,
+    an evidence floor and the follow verdict. Each reads one field the row
+    already carries; a row without the field does not match (unknown is not
+    a member), except `follow=any`, which is no filter at all."""
+    beh = (behaviour or "").strip().upper()
+    char = (characteristic or "").strip().upper()
+    floor = (min_evidence or "").strip().upper()
+    fol = (follow or "").strip().upper()
+    if beh:
+        rows = [r for r in rows if (r.get("behaviour") or "").upper() == beh]
+    if char:
+        rows = [r for r in rows if char in (r.get("characteristics") or [])]
+    if floor in wq.EVIDENCE_RANK:
+        need = wq.EVIDENCE_RANK[floor]
+        rows = [r for r in rows
+                if wq.EVIDENCE_RANK.get(r.get("evidence_state") or "", -1) >= need]
+    if fol and fol != "ANY":
+        rows = [r for r in rows if (r.get("follow_state") or "").upper() == fol]
+    return rows
+
+
 def top_wallets(*, chain: str | None = None, period: str = "30d",
                 min_sample: int = 3, order_by: str = "total_pnl_usd",
                 order_dir: str = "desc", limit: int = 50, offset: int = 0,
                 measured_only: bool = True, evidence_gate: bool = True,
                 include_excluded: bool = False,
-                dedupe_operators: bool = True) -> dict:
+                dedupe_operators: bool = True,
+                behaviour: str | None = None,
+                characteristic: str | None = None,
+                min_evidence: str | None = None,
+                follow: str | None = None) -> dict:
     period = period if period in PERIODS else "30d"
     order_by = order_by if order_by in SORTABLE else "total_pnl_usd"
     key = chain or ""
@@ -376,8 +412,14 @@ def top_wallets(*, chain: str | None = None, period: str = "30d",
                 built = hit[1]
     else:
         built = hit[1]
-    rows = [r for r in built["periods"].get(period, [])
-            if r["trades"] >= int(min_sample or 0)]
+    every = built["periods"].get(period, [])
+    rows = [r for r in every if r["trades"] >= int(min_sample or 0)]
+    # BEFORE the sort, the gate and the operator collapse, so the member of
+    # a group the list keeps is the best one that MATCHES, and every count
+    # below describes the filtered set.
+    rows = _filter_rows(rows, behaviour=behaviour,
+                        characteristic=characteristic,
+                        min_evidence=min_evidence, follow=follow)
     # Infrastructure is left out, not deleted: the store keeps every row and
     # the universe below counts them with the reason.
     excluded_rows = [r for r in rows if r.get("excluded_from_rankings")]
@@ -460,7 +502,19 @@ def top_wallets(*, chain: str | None = None, period: str = "30d",
                        "signal_quality": list(wq.SIGNAL_QUALITY),
                        "data_confidence": list(wq.DATA_CONFIDENCE),
                        "concerns": list(wq.CONCERNS),
-                       "characteristics": list(wq.CHARACTERISTICS)},
+                       "characteristics": list(wq.CHARACTERISTICS),
+                       "behaviours": _behaviours(),
+                       # Only the follow verdicts some row in this period
+                       # actually carries: none at all means no filter.
+                       "follow_states": _follow_states(every)},
+        "filters": {"behaviour": behaviour or None,
+                    "characteristic": characteristic or None,
+                    "min_evidence": min_evidence or None,
+                    "follow": follow or None},
+        # PROVENANCE (section 59): where every figure came from and how each
+        # is computed, once per payload rather than once per cell.
+        "source": metric_methods.SOURCE,
+        "methods": metric_methods.methods(),
         "operators": {
             "applied": bool(dedupe_operators),
             "collapsed_wallets": collapsed,
@@ -491,6 +545,21 @@ def top_wallets(*, chain: str | None = None, period: str = "30d",
                               "yet: it needs each token's launch time beside "
                               "each buy.",
     }
+
+
+def _behaviours() -> list:
+    try:
+        from intel import style as _style
+        return list(_style.BEHAVIOURS)
+    except Exception:                                        # noqa: BLE001
+        return []
+
+
+def _follow_states(rows: list) -> list:
+    seen = {(r.get("follow_state") or "").upper() for r in rows}
+    seen.discard("")
+    return ([s for s in FOLLOW_ORDER if s in seen]
+            + sorted(seen - set(FOLLOW_ORDER)))
 
 
 def clear_cache() -> None:

@@ -38,6 +38,14 @@ export interface PageDef {
    * `workspaceTabs` still honours it.
    */
   hidden?: boolean;
+  /**
+   * A tab that lives behind the strip's "More" menu instead of on it.
+   * Section 35: the Wallets strip is the owner's eight categories, and the
+   * engine's internals (operators, cleanup, sources, rankings, behaviour,
+   * candidates) stay one click further in -- routed, searchable, listed
+   * in the workspace (QA reads `pages:`), just not primary tabs.
+   */
+  secondary?: boolean;
   /** The workspace this page is a tab of, by key. */
   workspace?: string;
   /** Its label in the tab strip, when the page title is too long for one. */
@@ -89,10 +97,14 @@ export interface WorkspaceDef {
 export const WORKSPACES: WorkspaceDef[] = [
   { key: "tokens", home: "tokens", title: "Tokens",
     pages: ["tokens", "live-tokens", "live", "watches"] },
+  // The owner's eight categories in their order, then the `secondary`
+  // pages the strip's More menu holds (section 35). Every one stays in
+  // this list: ops/qa.py reads `pages:` to find a page's workspace.
   { key: "wallets", home: "wallets", title: "Wallets",
-    pages: ["wallets", "top-wallets", "dormant", "watchers", "rankings",
-            "compare", "intelligence", "candidates", "operators",
-            "wallet-cleanup", "discovery-effectiveness", "tracked"] },
+    pages: ["wallets", "top-wallets", "top-traders", "dormant", "freshies",
+            "whales", "watchers", "compare", "tracked", "candidates",
+            "rankings", "intelligence", "operators", "wallet-cleanup",
+            "discovery-effectiveness"] },
   { key: "scans", home: "scans", title: "Scans",
     pages: ["scans"] },
   { key: "alerts", home: "alerts", title: "Alerts",
@@ -145,13 +157,33 @@ export const PAGES: PageDef[] = [
   { path: "wallets", title: "Wallets", icon: "wallet", group: "Monitor",
     primary: true, workspace: "wallets", tabLabel: "Overview",
     keywords: ["wallet", "address"] },
-  { path: "top-wallets", title: "Top Wallets", icon: "trophy",
+  // Section 35 names it TOP TRADERS; "top wallets" stays a search word so
+  // the old name still finds it.
+  { path: "top-wallets", title: "Top Traders", icon: "trophy",
     group: "Monitor", workspace: "wallets",
-    keywords: ["best", "pnl", "profit", "performance", "30d", "60d",
-               "winners"] },
+    keywords: ["top wallets", "best", "pnl", "profit", "performance", "30d",
+               "60d", "winners", "behaviour", "rankings", "proven",
+               "notable", "consistent"] },
+  // A token's best HISTORICAL traders (section 6), sold out or holding --
+  // not its holders. Its runs are also in Scan History, as TOPTRADERS.
+  // A Wallets tab since section 35, no longer its own sidebar entry.
+  { path: "top-traders", title: "Top Traders from Plays", icon: "trophy",
+    group: "Monitor", workspace: "wallets", tabLabel: "From Plays",
+    keywords: ["toptraders", "best traders", "historical", "pnl", "token",
+               "sold", "early buyers", "winners", "plays"] },
   { path: "dormant", title: "Dormant", icon: "moon", group: "Monitor",
     workspace: "wallets",
     keywords: ["woke", "sleeper", "gap", "re-entry"] },
+  // Section 69: the overview's characteristic tiles, each a real list of
+  // the stored verdicts it counts.
+  { path: "freshies", title: "Freshies", icon: "sparkles", group: "Monitor",
+    workspace: "wallets",
+    keywords: ["fresh", "freshie", "new wallet", "first transaction",
+               "young"] },
+  { path: "whales", title: "Whales", icon: "wallet", group: "Monitor",
+    workspace: "wallets",
+    keywords: ["whale", "rich", "big", "worth", "100k", "20k", "size"],
+    tabs: { whale: "Whales", rich: "Rich" } },
   // "Watchers" was two different pages in two different groups, which Part 4
   // names explicitly. This one is the wallets we monitor; the engine's is
   // now "Pool Watchers", after what it actually watches.
@@ -159,35 +191,37 @@ export const PAGES: PageDef[] = [
     group: "Monitor", workspace: "wallets", tabLabel: "Watchers",
     keywords: ["monitoring", "approved", "watchers"] },
   { path: "rankings", title: "Rankings", icon: "trophy", group: "Monitor",
-    workspace: "wallets",
+    workspace: "wallets", secondary: true,
     keywords: ["top", "best", "leaderboard"] },
   { path: "compare", title: "Compare", icon: "columns", group: "Monitor",
     workspace: "wallets",
     keywords: ["versus", "side by side"] },
   { path: "intelligence", title: "Behaviour", icon: "cpu", group: "Monitor",
-    workspace: "wallets",
+    workspace: "wallets", secondary: true,
     keywords: ["bot", "automation", "intelligence", "style", "dna"] },
   // The other half of the duplicate pair: wallet candidates for promotion,
   // not pattern candidates awaiting validation.
   { path: "candidates", title: "Wallet Candidates", icon: "usercheck",
     group: "Monitor", workspace: "wallets", tabLabel: "Candidates",
+    secondary: true,
     keywords: ["suggested", "approve", "promote", "lifecycle",
-               "candidates"] },
+               "candidates", "inbox"] },
   // Owner section 43: every tracked wallet with positions, recent trades,
   // DCA and realised/unrealised P&L from the one ledger.
   { path: "tracked", title: "Tracked Wallet Performance", icon: "binoculars", group: "Monitor", workspace: "wallets", tabLabel: "Tracked", keywords: ["tracked", "track", "pnl", "positions", "dca", "my wallets", "performance", "nickname"] },
   // .389: the wallet-intelligence backends on screen (sections 26, 27, 33).
   { path: "operators", title: "Operators", icon: "users", group: "Monitor",
-    workspace: "wallets",
+    workspace: "wallets", secondary: true,
     keywords: ["linked", "operator", "group", "same funder", "sybil",
                "coordinated", "cluster"] },
   { path: "wallet-cleanup", title: "Wallet Cleanup", icon: "filter",
     group: "Monitor", workspace: "wallets", tabLabel: "Cleanup",
+    secondary: true,
     keywords: ["cleanup", "classify", "exclude", "population", "filter",
                "infrastructure", "poor"] },
   { path: "discovery-effectiveness", title: "Discovery Effectiveness",
     icon: "target", group: "Monitor", workspace: "wallets",
-    tabLabel: "Sources",
+    tabLabel: "Sources", secondary: true,
     keywords: ["source", "effectiveness", "scan", "toptraders", "yield",
                "which source"] },
 
@@ -213,12 +247,6 @@ export const PAGES: PageDef[] = [
   { path: "alpha", title: "Alpha", icon: "sparkles", group: "Intelligence",
     primary: true,
     keywords: ["alpha feed", "events", "interesting", "high value"] },
-  // A token's best HISTORICAL traders (section 6), sold out or holding --
-  // not its holders. Its runs are also in Scan History, as TOPTRADERS.
-  { path: "top-traders", title: "Top Traders", icon: "trophy",
-    group: "Intelligence", primary: true,
-    keywords: ["toptraders", "best traders", "historical", "pnl", "token",
-               "sold", "early buyers", "winners"] },
 
   // ------------------------------------------------------------- System --
   { path: "health", title: "Health", icon: "heart", group: "System",
@@ -306,9 +334,18 @@ export function workspaceTabs(ws: WorkspaceDef): PageDef[] {
   // A hidden page is out of the TAB STRIP as well as the sidebar.
   // Leaving it as a tab would be hiding it from the one place
   // nobody looks and showing it in the one place they do.
+  // A `secondary` page is out of the STRIP and in its More menu
+  // (`workspaceMore`), still in the workspace and still routed.
   return ws.pages
     .map((p) => pageByPath(p))
-    .filter((p): p is PageDef => Boolean(p) && !p!.hidden);
+    .filter((p): p is PageDef => Boolean(p) && !p!.hidden && !p!.secondary);
+}
+
+/** The pages a workspace keeps behind its strip's "More" menu, in order. */
+export function workspaceMore(ws: WorkspaceDef): PageDef[] {
+  return ws.pages
+    .map((p) => pageByPath(p))
+    .filter((p): p is PageDef => Boolean(p) && !p!.hidden && !!p!.secondary);
 }
 
 export const tabLabel = (p: PageDef) => p.tabLabel ?? p.title;

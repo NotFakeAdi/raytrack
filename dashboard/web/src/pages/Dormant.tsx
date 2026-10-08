@@ -18,6 +18,7 @@ import Pager from "../components/Pager";
 import ClearFilters from "../components/ClearFilters";
 import DormantCohorts from "../components/DormantCohorts";
 import DormantSplit from "../components/DormantSplit";
+import WalletSetTable from "../components/WalletSetTable";
 import { usePeek } from "../components/QuickView";
 import { SavedViews } from "../components/Workspace";
 import { ExportMenu, WalletActions } from "../components/WalletActions";
@@ -177,9 +178,12 @@ export default function Dormant() {
   // `unproven` (bad / unproven), a classification of every dormant wallet
   // with the evidence that decided it. Classification only -- nothing on
   // either tab can delete or retire a wallet.
+  // `classified` (section 36): the wallets whose stored verdict is DORMANT,
+  // the exact set the Wallets overview's Dormant tile counts and opens.
   const [view, setView] = useUrlState<string>(
     "view", "sightings",
-    ["sightings", "proven", "unproven", "best", "good", "bad", "all"],
+    ["sightings", "proven", "unproven", "best", "good", "bad", "all",
+     "classified"],
     ["offset"]);
   const split = view === "proven" || view === "unproven";
   const query = { ...f, limit: PAGE, offset };
@@ -204,6 +208,7 @@ export default function Dormant() {
     {
       key: "wallet",
       label: "Wallet",
+      sticky: true,
       cell: (r) => (
         <span>
           <WalletLink chain={r.chain} address={r.wallet} from="dormant" /> <Chain chain={r.chain} />
@@ -387,16 +392,23 @@ export default function Dormant() {
         <Tabs value={view} onChange={setView}
               options={[["sightings", "Sightings"], ["proven", "Good / proven"],
                         ["unproven", "Bad / unproven"], ["best", "Best"], ["good", "Good"],
-                        ["bad", "Bad"], ["all", "All wallets"]]} />
+                        ["bad", "Bad"], ["all", "All wallets"], ["classified", "Classified"]]} />
         {view !== "sightings" && (
           <span className="note">System intelligence watch — not anybody's tracked wallets.</span>
         )}
-        {view !== "sightings" && (
+        {view !== "sightings" && view !== "classified" && (
           <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
         )}
       </div>
 
-      {split ? (
+      {view === "classified" ? (
+        <WalletSetTable
+          label="DORMANT"
+          title="Dormant wallets"
+          from="dormant"
+          blurb="Each row is a stored verdict marked DORMANT: quiet now against its own trading rhythm, or carrying a stored dormancy label. Classified, never deleted or retired."
+        />
+      ) : split ? (
         <DormantSplit side={view as "proven" | "unproven"} chain={String(f.chain || "")} />
       ) : view !== "sightings" ? (
         <DormantCohorts cohort={view} chain={String(f.chain || "")} />

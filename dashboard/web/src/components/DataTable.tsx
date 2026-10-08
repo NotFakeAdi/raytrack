@@ -10,8 +10,20 @@
 // which is honest for a page of 50 and would be a lie for a page of 50 out of
 // 5,000, so the header says which one you are looking at and the server-side
 // `order_by` is what the filter bar drives.
+//
+// SECTION 56, WIDE TABLES. Top Traders has twenty-five columns, and on a
+// laptop the wallet scrolled out of view by the fourth: a row of numbers
+// nobody could attribute. So a column can be `sticky` (the identity stays
+// put while the rest scrolls), a long header can carry a short `abbr` with
+// its full name and meaning on a keyboard-focusable hint, the wrap says
+// which edge has more (`useScrollFade`) and the foot says how many columns
+// are off screen with a button that scrolls to them, and `tableId` gives
+// any table the column chooser without the page wiring one.
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ColumnChooser, useColumnChoice } from "../lib/columns";
+import { scrollBehavior, useScrollFade } from "../lib/motion";
+import { Tip } from "../lib/ui";
 
 export interface Column<T> {
   key: string;
@@ -21,8 +33,14 @@ export interface Column<T> {
   /** What to sort on. Return null/undefined for "absent". */
   sort?: (row: T) => number | string | null | undefined;
   align?: "left" | "right";
-  /** Shown in the header's title attribute — what this column actually means. */
+  /** What this column actually means: a focusable hint on the header. */
   hint?: string;
+  /** A short header ("FWD HIT +24H") for a long label; the label and hint
+   *  go in the header's tooltip. */
+  abbr?: string;
+  /** Keep this column in view while the table scrolls sideways. The first
+   *  sticky column is pinned to the left edge: the row's identity. */
+  sticky?: boolean;
   width?: number;
   /**
    * The backend `order_by` key this column maps to, when the DATABASE can
@@ -48,9 +66,73 @@ export interface ServerSort {
   set: (by: string, dir: "asc" | "desc") => void;
 }
 
+/**
+ * How many columns sit off either edge of a scrolling table, measured from
+ * the header cells against the wrap (sticky ones excluded: they never
+ * leave). Re-measured on scroll, on resize of the wrap or the table, and
+ * whenever the rows or columns change -- one rAF per burst.
+ */
+function useOffscreen(deps: unknown[]) {
+  const wrap = useRef<HTMLDivElement | null>(null);
+  const [off, setOff] = useState({ left: 0, right: 0 });
+  const frame = useRef(0);
+  const measure = useCallback(() => {
+    cancelAnimationFrame(frame.current);
+    frame.current = requestAnimationFrame(() => {
+      const el = wrap.current;
+      if (!el) return;
+      if (el.scrollWidth - el.clientWidth <= 1) {
+        setOff((o) => (o.left || o.right ? { left: 0, right: 0 } : o));
+        return;
+      }
+      const box = el.getBoundingClientRect();
+      const ths = Array.from(el.querySelectorAll<HTMLElement>("thead th"));
+      const pinned = ths.filter((th) => th.classList.contains("sticky-col")
+                                        || th.classList.contains("sticky-pick"));
+      const edge = pinned.reduce((m, th) => Math.max(m, th.getBoundingClientRect().right),
+                                 box.left);
+      let left = 0, right = 0;
+      for (const th of ths) {
+        if (pinned.includes(th)) continue;
+        const r = th.getBoundingClientRect();
+        if (r.right > box.right + 1) right += 1;
+        else if (r.left < edge - 1) left += 1;
+      }
+      setOff((o) => (o.left === left && o.right === right ? o : { left, right }));
+    });
+  }, []);
+  const fade = useScrollFade<HTMLDivElement>();
+  const cleanup = useRef<(() => void) | null>(null);
+  const ref = useCallback((el: HTMLDivElement | null) => {
+    fade(el);
+    cleanup.current?.();
+    cleanup.current = null;
+    wrap.current = el;
+    if (!el) return;
+    el.addEventListener("scroll", measure, { passive: true });
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    ro?.observe(el);
+    if (el.firstElementChild) ro?.observe(el.firstElementChild);
+    measure();
+    cleanup.current = () => {
+      el.removeEventListener("scroll", measure);
+      ro?.disconnect();
+      cancelAnimationFrame(frame.current);
+    };
+  }, [fade, measure]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(measure, deps);
+  const scroll = (dir: 1 | -1) =>
+    // `scrollBehavior()`: a jump under reduced motion, never a hard-coded
+    // smooth scroll (the section 44 guard).
+    wrap.current?.scrollBy({ left: dir * wrap.current.clientWidth * 0.75,
+                             behavior: scrollBehavior() });
+  return { ref, off, scroll };
+}
+
 export function DataTable<T>({
   rows,
-  columns,
+  columns: given,
   onRow,
   empty = "Nothing recorded yet.",
   pageSize = 0,
@@ -62,6 +144,7 @@ export function DataTable<T>({
   rowKey,
   note,
   serverSort,
+  tableId,
 }: {
   rows: T[];
   columns: Column<T>[];
@@ -77,11 +160,26 @@ export function DataTable<T>({
   rowKey?: (row: T) => string;
   note?: string;
   serverSort?: ServerSort;
+  /**
+   * Give the table its own COLUMNS control, remembered per browser under
+   * this id. Sticky columns and the row's actions can never be hidden: a
+   * row nobody can identify or act on is not a shorter table, it is a
+   * broken one. A page that already runs `useColumnChoice` leaves it unset.
+   */
+  tableId?: string;
 }) {
   const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" } | null>(
     initialSort ?? null,
   );
   const [page, setPage] = useState(0);
+  // Always called (a hook), used only when the table has an id.
+  const choice = useColumnChoice<Column<T>>(
+    tableId ?? "", given, () => true,
+    (c) => !!c.sticky || c.key === "actions",
+  );
+  const columns = tableId ? choice.visible : given;
+  const stickyKey = columns.find((c) => c.sticky)?.key;
+  const over = useOffscreen([rows, columns.length]);
 
   const sorted = useMemo(() => {
     if (!sort) return rows;
@@ -109,13 +207,18 @@ export function DataTable<T>({
 
   if (!rows.length) return <p className="empty">{empty}</p>;
 
+  const pinned = (c: Column<T>) => (c.key === stickyKey ? "sticky-col" : "");
   return (
     <>
-      <div className="table-wrap">
-        <table className={dense ? "dense sortable" : "sortable"}>
+      {tableId && (
+        <div className="table-tools"><ColumnChooser choice={choice} /></div>
+      )}
+      <div className="table-wrap" ref={over.ref}>
+        <table className={[dense ? "dense" : "", "sortable",
+                           selectable && stickyKey ? "has-pick" : ""].join(" ")}>
           <thead>
             <tr>
-              {selectable && <th className="pick" />}
+              {selectable && <th className={stickyKey ? "pick sticky-pick" : "pick"} />}
               {columns.map((c) => {
                 // A column the database can order by is driven by the query,
                 // whatever local sort the page also knows how to do.
@@ -134,11 +237,23 @@ export function DataTable<T>({
                 // hundred rows already fetched -- which on page 1 of
                 // 3,654 is a different answer to the same question.
                 const pageOnly = clickable && !onServer;
+                // The full name and meaning on a focusable hint (the dotted
+                // underline says one is there); the native title keeps only
+                // what the sort does, so hovering never shows the hint twice.
+                const named = typeof c.label === "string" && c.label ? c.label : c.key;
+                const explained = !!(c.hint || (c.abbr && c.abbr !== c.label));
+                const head = explained ? (
+                  <Tip label={`${named}${c.hint ? `: ${c.hint}` : ""}`}
+                       tip={<><span className="hc-line"><b>{named}</b></span>
+                         {c.hint && <span className="hc-line">{c.hint}</span>}</>}>
+                    <span className="th-hint">{c.abbr ?? c.label}</span>
+                  </Tip>
+                ) : c.label;
                 return (
                   <th
                     key={c.key}
                     title={[
-                      c.hint,
+                      explained ? null : c.hint,
                       pageOnly
                         ? "Sorts the rows on this page only — the database "
                           + "cannot order by this column."
@@ -153,6 +268,7 @@ export function DataTable<T>({
                       onServer ? "server-sorted" : "",
                       pageOnly ? "page-sorted" : "",
                       active ? `sorted ${dir}` : "",
+                      pinned(c),
                     ].join(" ")}
                     onClick={
                       onServer
@@ -174,7 +290,7 @@ export function DataTable<T>({
                           : undefined
                     }
                   >
-                    {c.label}
+                    {head}
                     {clickable && (
                       <i className="sort-mark">
                         {active ? (dir === "asc" ? "▲" : "▼") : "⇅"}
@@ -203,7 +319,8 @@ export function DataTable<T>({
                   } : undefined}
                 >
                   {selectable && (
-                    <td className="pick" onClick={(e) => e.stopPropagation()}>
+                    <td className={stickyKey ? "pick sticky-pick" : "pick"}
+                        onClick={(e) => e.stopPropagation()}>
                       <input
                         type="checkbox"
                         checked={selected?.has(key) ?? false}
@@ -212,7 +329,9 @@ export function DataTable<T>({
                     </td>
                   )}
                   {columns.map((c) => (
-                    <td key={c.key} className={c.align === "right" ? "right" : ""}>
+                    <td key={c.key}
+                        className={[c.align === "right" ? "right" : "", pinned(c)].join(" ").trim()
+                          || undefined}>
                       {c.cell ? c.cell(r, i) : String((r as never)[c.key] ?? "—")}
                     </td>
                   ))}
@@ -224,6 +343,21 @@ export function DataTable<T>({
       </div>
 
       <div className="table-foot">
+        {/* THE SCROLL CUE, said in words and pressable: the fade on the
+            right edge shows there is more, this says how much and goes
+            there. Absent when the table fits. */}
+        {over.off.left > 0 && (
+          <button type="button" className="ghost tiny scroll-cue"
+                  onClick={() => over.scroll(-1)}>
+            ← {over.off.left} column{over.off.left === 1 ? "" : "s"} back
+          </button>
+        )}
+        {over.off.right > 0 && (
+          <button type="button" className="ghost tiny scroll-cue more"
+                  onClick={() => over.scroll(1)}>
+            scroll for {over.off.right} more column{over.off.right === 1 ? "" : "s"} →
+          </button>
+        )}
         {note && <span className="note">{note}</span>}
         {/*
           Two different claims, and printing the wrong one is the bug this

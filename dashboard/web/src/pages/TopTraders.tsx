@@ -528,7 +528,7 @@ export default function TopTraders() {
   const chain = d?.chain ?? "solana";
   const columns: Column<Row>[] = [
     { key: "rank", label: "#", align: "right", sort: (r) => r.rank, cell: (r) => r.rank },
-    { key: "wallet", label: "Wallet",
+    { key: "wallet", label: "Wallet", sticky: true,
       cell: (r) => <WalletLink chain={chain} address={r.wallet} from="Top Traders from Plays" /> },
     { key: "realised", label: "Realised on token", align: "right", sort: (r) => r.realised_usd,
       hint: "Realised P&L on this token only, over the priced share of each sale.",
@@ -703,6 +703,7 @@ export default function TopTraders() {
                     rows={run.rows}
                     columns={columns}
                     dense
+                    tableId="top-traders-run"
                     rowKey={(r) => r.wallet}
                     empty="No wallet has a realised result on this token in what was read."
                     note="Ranked by realised P&L on this token only. A strong play becomes a candidate only when the wallet's own record is measured and not poor. A blank quality column means the wallet's own history has not been read yet — it is queued — not that it is poor."

@@ -34,9 +34,10 @@ import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { REFRESH, type Live, useLive } from "../lib/refresh";
 import { Link } from "react-router-dom";
 import {
-  Badge, Body, Chain, Freshly, Panel, StaleNote, Stat, Table, Tabs, WalletLink, Worth,
-  ago, num, pct, usd,
+  Badge, Body, Chain, DataState, Freshly, Panel, Prov, StaleNote, Stat, Table, Tabs,
+  WalletLink, Worth, ago, num, pct, usd,
 } from "../lib/ui";
+import { QUALITY_TONES, VerdictChip } from "../components/WalletQuality";
 import ChainTabs from "../components/ChainTabs";
 import ClearFilters from "../components/ClearFilters";
 import Pager from "../components/Pager";
@@ -95,7 +96,10 @@ interface RankBatch {
  *  Written without a quoted path on purpose: the test that checks every
  *  route the app calls exists scans these files for one, and it cannot
  *  tell a sentence about a path from a call to it. */
-const STRIP_KINDS = ["discovery", "early", "dormant", "profit_takers"];
+//  "Top discovery" was the fourth strip and went in section 36: worth to US
+//  is not trading skill, and it read as "the best wallets" at the top of
+//  the page.
+const STRIP_KINDS = ["early", "dormant", "profit_takers"];
 
 /** The ranking strips above the table (§3). Each links to its full page. */
 function RankStrip({
@@ -140,23 +144,64 @@ function RankStrip({
   );
 }
 
+interface Leader {
+  chain: string;
+  wallet: string;
+  nickname?: string | null;
+  evidence_state: string | null;
+  evidence_next?: string | null;
+  trader_quality: string | null;
+  follow_state?: string | null;
+  recent_form?: string | null;
+  form_90d?: string | null;
+  why: string[];
+  graded_positions: number | null;
+  closed_positions?: number | null;
+  graded_tokens: number | null;
+  days_covered: number | null;
+  data_confidence: string | null;
+  total_pnl_usd: number | null;
+}
+
 interface Overview {
   ok?: boolean;
   observed: number;
-  evidence: { by_state: Record<string, number>; measured: number; proven: number;
-              notable: number; examined: number; qualified: number;
-              complete: boolean; note: string };
+  evidence: { by_state: Record<string, number>; measured: number;
+              consistent?: number; proven: number; notable: number;
+              examined: number; qualified: number; leaders?: Leader[];
+              built_at?: number | null; complete: boolean; note: string };
   characteristics: { dormant: number; freshie: number; whale: number; rich: number;
                      examined: number; of: number; complete: boolean; note: string };
+  source?: string | null;
+  methods?: Record<string, string>;
   built_at: number;
 }
 
+/** Where each tile goes: the list that holds exactly the wallets it counts.
+ *  The evidence rungs open Top Traders with the page's own defaults and
+ *  only the rung added -- the server counts them with those same
+ *  arguments (`wallet_overview.LIST_ARGS`). */
+const RUNG_LINK = (rung: string) => `/admin/top-wallets?period=all&min_evidence=${rung}`;
+
+/** A tile's link on the chain the overview is counting: the ALL-chains
+ *  list under a Solana-only count would be a different set again. */
+const onChain = (to: string, chain: string) =>
+  chain ? `${to}${to.includes("?") ? "&" : "?"}chain=${encodeURIComponent(chain)}` : to;
+
+const word = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLowerCase();
+
 /**
- * The counts above both views: wallets per evidence state and per
- * characteristic, counted by the SERVER from the quality engine
- * (`/intel/top-wallets/overview`) -- never by fetching every row here. A
- * count over a partial universe is printed as a floor ("≥"), with the
- * universe in its hint.
+ * WHO IS GOOD, WHY, AND ON HOW MUCH EVIDENCE (section 36).
+ *
+ * Seven tiles, the owner's -- Proven, Notable, Consistent, Dormant,
+ * Freshies, Whales, Rich -- each counted by the SERVER
+ * (`/intel/top-wallets/overview`) with the same reader as the list it
+ * opens, so a tile never says 12 over a list of 9. Then the wallets
+ * themselves: the measured-or-better leaders with their evidence, verdict
+ * and the reasons that earned it. The engine's internal counters
+ * (assessed, machines, candidates awaiting a call) are not here; scoring
+ * progress is on /health. A count over a partial universe is a floor
+ * ("≥"), with the universe in its hint.
  */
 function WalletsOverview({ chain }: { chain: string }) {
   const q = chain ? `?chain=${encodeURIComponent(chain)}` : "";
@@ -171,41 +216,109 @@ function WalletsOverview({ chain }: { chain: string }) {
         {(d) => {
           const e = d.evidence;
           const c = d.characteristics;
+          const m = d.methods ?? {};
           return (
             <>
               <div className="stats overview-tiles">
-                <Stat label="Observed" value={num(d.observed)}
-                      hint="every wallet recorded, kept forever"
-                      to="/admin/wallets?view=all" />
-                <Stat label="Measured" value={floor(e.complete, e.measured)} tone="ok"
-                      hint="evidence MEASURED or better"
-                      to="/admin/top-wallets?period=all&order_by=consistency" />
                 <Stat label="Proven" value={floor(e.complete, e.proven)} tone="ok"
-                      hint="evidence PROVEN or better"
-                      to="/admin/top-wallets?period=all&order_by=consistency" />
+                      hint="evidence PROVEN or above" to={onChain(RUNG_LINK("PROVEN"), chain)} />
                 <Stat label="Notable" value={floor(e.complete, e.notable)} tone="ok"
-                      hint="evidence NOTABLE"
-                      to="/admin/top-wallets?period=all&order_by=consistency" />
+                      hint="evidence NOTABLE or above" to={onChain(RUNG_LINK("NOTABLE"), chain)} />
+                <Stat label="Consistent" value={floor(e.complete, e.consistent)} tone="ok"
+                      hint="evidence CONSISTENT or above"
+                      to={onChain(RUNG_LINK("CONSISTENT"), chain)} />
                 <Stat label="Dormant" value={floor(c.complete, c.dormant)}
                       hint="quiet against their own rhythm"
-                      to="/admin/dormant?view=proven" />
+                      to={onChain("/admin/dormant?view=classified", chain)} />
                 <Stat label="Freshies" value={floor(c.complete, c.freshie)}
-                      hint="bought early in their own life" />
+                      hint="bought early in their own life" to={onChain("/admin/freshies", chain)} />
                 <Stat label="Whales" value={floor(c.complete, c.whale)}
-                      hint="$100K+, largest known figure"
-                      to={`/admin/wallets?view=all&min_worth=${WHALE_USD}`} />
+                      hint="$100K+, largest known figure" to={onChain("/admin/whales", chain)} />
                 <Stat label="Rich" value={floor(c.complete, c.rich)}
-                      hint="$20K–$100K, largest known figure" />
+                      hint="$20K–$100K, largest known figure"
+                      to={onChain("/admin/whales?tab=rich", chain)} />
               </div>
-              {/* What each half examined, said once rather than on every tile. */}
+              {/* What each half examined and how a rung is earned, said once
+                  -- one hover on the line, not a paragraph on every tile. */}
               <p className="muted small overview-note">
-                Evidence: {e.note} Characteristics: {c.note}
+                <Prov source={d.source ?? "RayTrack ledger"} at={d.built_at}
+                      method={["proven", "notable", "consistent"]
+                        .map((r) => m[`evidence_${r}`]).filter(Boolean).join(" ") || m.evidence_state}
+                      basis={`${num(d.observed)} wallets observed; ${num(e.measured)} measured or better`}>
+                  How these are counted
+                </Prov>
+                {" · "}Evidence: {e.note} Characteristics: {c.note}
               </p>
+              <Leaders rows={e.leaders ?? []} builtAt={e.built_at ?? d.built_at}
+                       methods={m} chain={chain} />
             </>
           );
         }}
       </Body>
     </>
+  );
+}
+
+/** The wallets the overview is about: measured or better, best evidence
+ *  first, each with WHY and the size of the record behind the verdict. */
+function Leaders({ rows, builtAt, methods, chain }: {
+  rows: Leader[]; builtAt?: number | null; methods: Record<string, string>; chain: string;
+}) {
+  const columns: Column<Leader>[] = [
+    { key: "wallet", label: "Wallet", sticky: true,
+      cell: (r) => (
+        <span className="stack">
+          <WalletLink chain={r.chain} address={r.wallet} from="Wallets overview" />
+          <Chain chain={r.chain} />
+        </span>
+      ) },
+    { key: "evidence", label: "Evidence", hint: methods.evidence_state,
+      cell: (r) => (
+        <VerdictChip label="Evidence" state={r.evidence_state}
+                     tone={QUALITY_TONES.evidence[r.evidence_state ?? ""]}
+                     why={r.why} next={r.evidence_next} />
+      ) },
+    { key: "quality", label: "Trader", hint: methods.trader_quality,
+      cell: (r) => (
+        <VerdictChip label="Trader quality" state={r.trader_quality}
+                     tone={QUALITY_TONES.quality[r.trader_quality ?? ""]} />
+      ) },
+    { key: "form", label: "Recent form", abbr: "Form", hint: methods.form_90d,
+      cell: (r) => {
+        const f = r.recent_form ?? r.form_90d;
+        return f ? <Badge tone={/STRONG|GOOD|POSITIVE/.test(f) ? "ok"
+                                : /WEAK|NEGATIVE/.test(f) ? "bad" : "muted"}>{word(f)}</Badge>
+                 : <DataState state="unknown" />;
+      } },
+    { key: "why", label: "Why",
+      cell: (r) => (r.why.length
+        ? <ul className="why-list">{r.why.map((w) => <li key={w}>{w}</li>)}</ul>
+        : <span className="muted small">no positive evidence recorded</span>) },
+    { key: "evidence_size", label: "On how much", abbr: "Sample",
+      hint: "Graded positions (a fully known result), the tokens they span, the days RayTrack has seen the wallet, and how much of its record could be read.",
+      cell: (r) => (
+        <span className="small">
+          {num(r.graded_positions)} graded · {num(r.graded_tokens)} tokens
+          {" · "}{r.days_covered != null ? `${Math.round(r.days_covered)}d` : "—"}
+          {" · "}<VerdictChip label="Data confidence" state={r.data_confidence}
+                              tone={QUALITY_TONES.confidence[r.data_confidence ?? ""]} />
+        </span>
+      ) },
+    { key: "pnl", label: "P&L (all time)", abbr: "P&L", align: "right",
+      hint: methods.total_pnl_usd,
+      cell: (r) => (r.total_pnl_usd == null ? <DataState state="not_measured" /> : (
+        <Prov source="RayTrack ledger" at={builtAt} chain={r.chain} subject={r.wallet}
+              method={methods.total_pnl_usd} basis="lifetime, every recorded trade">
+          <span className={r.total_pnl_usd >= 0 ? "ok" : "bad"}>{usd(r.total_pnl_usd)}</span>
+        </Prov>)) },
+  ];
+  return (
+    <Panel title="Who is good" note="measured or better, best evidence first"
+           actions={<Link to={onChain(`${RUNG_LINK("MEASURED")}&order_by=consistency`, chain)}>all →</Link>}>
+      <DataTable rows={rows} columns={columns} dense
+                 rowKey={(r) => `${r.chain}:${r.wallet}`}
+                 empty={`No wallet has reached MEASURED yet. ${methods.evidence_measured ?? ""} The ledger fills as tracked wallets trade and histories are read.`} />
+    </Panel>
   );
 }
 
@@ -252,20 +365,12 @@ export default function Wallets() {
   // dashes -- is one click away and stops polling while it is not shown.
   const [view, setView] = useUrlState<string>("view", "discovered", ["discovered", "all"]);
 
-  // SKIPPED ON THE DEFAULT VIEW, where nothing renders it. The six Stats
-  // these numbers fill live inside `view === "all"`, and this polled every
-  // two minutes regardless -- a clock running for a panel that is not on
-  // screen, on the view the page opens with. The same rule the list below
-  // already follows.
-  const counts = useLive<{ wallets: number; scored: number; watchers: number;
-                           bots: number; discovered_24h: number;
-                           assessed?: number; with_trades?: number;
-                           measured_plus?: number;
-                           history_never_read?: number | null;
-                           status: Record<string, number> }>(
-    "/intel/counts", { interval: 120, skip: view !== "all" });
+  // The tile row that counted Observed, Candidates, Watchers, Interesting,
+  // Assessed and Machines read `/intel/counts` here. Section 36 took it off
+  // the page -- internal engine states, not an answer to who is good -- and
+  // its clock with it. Scoring progress is on /health (`wallet_scoring`).
 
-  // ONE read for the four Highlights strips, on the one view that renders
+  // ONE read for the Highlights strips, on the one view that renders
   // them. Four `useLive` calls inside `RankStrip` meant four requests,
   // four authentications and four cache entries for four queries over the
   // same table -- and the shared store folds readers of one PATH, so
@@ -349,6 +454,7 @@ export default function Wallets() {
     {
       key: "address",
       label: "Wallet",
+      sticky: true,
       cell: (w) => (
         <span>
           <WalletLink chain={w.chain} address={w.address} /> <Chain chain={w.chain} />
@@ -524,16 +630,15 @@ export default function Wallets() {
   );
   const columns: Column<WalletRow>[] = choice.visible;
   const total = live.data?.total ?? 0;
-  const st = counts.data?.status ?? {};
 
   return (
     <>
       <div className="page-head">
         <h1>Wallets</h1>
         <span className="sub">
-          The inventory: every wallet RayTrack has observed, kept forever. Being listed is not a
-          qualification — judge a wallet by its measured columns (Top Wallets ranks by P&amp;L;
-          Discovery shows why a scan surfaced one).
+          Who is good, why, and on how much evidence — then every wallet RayTrack has observed,
+          kept forever. Being listed is not a qualification: judge a wallet by its measured
+          record (Top Traders ranks by P&amp;L; Discovery shows why a scan surfaced one).
         </span>
         <span className="spacer" />
         {view === "all" && <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />}
@@ -558,39 +663,12 @@ export default function Wallets() {
       {view === "discovered" ? <DiscoveredWallets chain={String(f.chain || "")} /> : (
       <>
 
-      <div className="stats">
-        <Stat label="Observed" value={num(counts.data?.wallets)} big
-              hint={`${num(counts.data?.discovered_24h)} found in the last 24h`} />
-        <Stat label="Candidates" big value={num(counts.data ? (st.CANDIDATE ?? 0) : null)}
-              to="/admin/candidates" hint="suggested, awaiting your call" />
-        <Stat label="Watchers" big value={num(counts.data?.watchers)}
-              to="/admin/watchers" hint="under ongoing watch" />
-        <Stat label="Interesting" big value={num(counts.data ? (st.INTERESTING ?? 0) : null)}
-              to="/admin/wallets?status=INTERESTING" hint="flagged by a person" />
-        {/* THE QUALITY ENGINE'S COVERAGE. This tile counted the older
-            discovery value ("needs 3 sightings") under the word SCORED, so
-            it read as wallets scored while almost none had a verdict. A
-            wallet with no recorded trade has nothing to judge until its
-            history is read, which the hint says rather than hides. */}
-        <Stat label="Assessed" big value={num(counts.data?.assessed ?? null)}
-              to="/admin/top-wallets"
-              hint={counts.data?.assessed == null
-                ? "not measured yet"
-                : `${num(counts.data?.measured_plus ?? null)} measured or better · `
-                  + `${num(counts.data?.with_trades ?? null)} have trades · `
-                  + `${num(counts.data?.history_never_read ?? null)} SOL awaiting history`} />
-        <Stat label="Machines" big value={num(counts.data?.bots)}
-              hint="60+ on automation, hidden by default" />
-      </div>
-
-      {/* Part 19's grouped sections: four questions, four short lists. Each
-          is its own ranking with its own floor, and links to the full one. */}
+      {/* Part 19's grouped sections: three questions, three short lists.
+          Each is its own ranking with its own floor, and links to the full
+          one. */}
       <div className="section-head"><h2>Highlights</h2><span className="spacer" />
         <Link to="/admin/rankings">all rankings →</Link></div>
-      <div className="grid four">
-        <RankStrip title="Top discovery" kind="discovery" live={strips}
-                   note="Worth to us, not trading skill."
-                   format={(v) => <ScoreChip value={v} />} />
+      <div className="grid three">
         <RankStrip title="Best early buyers" kind="early" live={strips}
                    note="Average peak AFTER we saw them enter. The wallet's own page carries a median."
                    format={(v) => (v == null ? <span className="muted">—</span>

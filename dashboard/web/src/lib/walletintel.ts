@@ -264,6 +264,11 @@ export interface WalletQuality {
   observed_from?: number | null;
   coverage_mode?: string | null;
   history_complete?: boolean;
+  /** Provenance (section 59): the source, when the section was read, and
+   *  one sentence per figure on how it is computed (metric_methods). */
+  source?: string;
+  read_at?: number;
+  methods?: Record<string, string>;
   /** What the token did after this wallet's own buys (.389). Optional: an
    *  older response has none, and `stats` null is NEVER MEASURED. */
   forward_returns?: ForwardSection;

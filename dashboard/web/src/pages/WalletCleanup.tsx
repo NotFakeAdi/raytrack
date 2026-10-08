@@ -70,7 +70,7 @@ const PAGE = 50;
 
 /** What each class means, in the service's own terms. */
 const CLASS_WORDS: Record<string, string> = {
-  notable: "evidence NOTABLE — the top rung",
+  notable: "evidence NOTABLE or EXCEPTIONAL — the top rungs",
   proven: "evidence PROVEN",
   measured: "measured on the evidence ladder",
   poor: "enough graded positions, expectancy at or below $0",
@@ -280,7 +280,7 @@ export default function WalletCleanup() {
             <Body live={list} rows={8}>
               {(l) => (
                 <Table
-                  dense
+                  dense stickyFirst
                   head={["Wallet", "Reason", "Evidence", "Proposed", "Now", ""]}
                   rows={l.rows.map((r) => [
                     <span className="stack"><WalletLink chain={r.chain} address={r.wallet} from="Cleanup" /><Chain chain={r.chain} /></span>,

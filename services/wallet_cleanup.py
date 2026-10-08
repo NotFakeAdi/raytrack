@@ -331,9 +331,9 @@ def classify(q: dict | None, *, dormant: bool, linked_through: str | None,
     ev = (q or {}).get("evidence_state")
     rank = wq.EVIDENCE_RANK.get(ev or "NEW", 0)
     why_good = "; ".join(((q or {}).get("why_notable") or [])[:3])
-    # NOTABLE and the rung above it (EXCEPTIONAL) share the top class: the
-    # class list is the cleanup page's, the rung is in the reason.
-    if rank >= wq.EVIDENCE_RANK["NOTABLE"]:
+    # NOTABLE OR ABOVE: a rung appended past NOTABLE (EXCEPTIONAL) must not
+    # fall through to "measured" for the crime of being better.
+    if ev and rank >= wq.EVIDENCE_RANK.get("NOTABLE", len(wq.EVIDENCE_RANK)):
         return "notable", f"evidence {ev}: {why_good or 'top rung'}"
     if ev == "PROVEN":
         return "proven", f"evidence PROVEN: {why_good or 'proven rung'}"

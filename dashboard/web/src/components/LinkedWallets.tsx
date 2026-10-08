@@ -62,7 +62,7 @@ export function LinkedWallets({ chain, address, group }: {
       )}
       <p className="muted small">
         Group {group.operator_id}
-        {group.computed_at ? ` · derived ${ago(group.computed_at)} ago` : ""}. Top Wallets lists
+        {group.computed_at ? ` · derived ${ago(group.computed_at)} ago` : ""}. Top Traders lists
         the group once, through its best-placed member.
       </p>
     </Panel>

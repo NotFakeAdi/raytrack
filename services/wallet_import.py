@@ -459,6 +459,9 @@ OFFER_EVIDENCE = _wq.EVIDENCE_STATES[_wq.EVIDENCE_RANK[_wq.RANKING_GATE]:]
 VIEWS = {"qualified": ("PENDING", "OFFERED", "INSUFFICIENT"),
          "tracked": ("PROMOTED",),
          "rejected": ("REJECTED",)}
+#: The most rows one inbox read returns: the export's ceiling
+#: (`wallet_export.MAX_ROWS`), so the file is the whole view.
+INBOX_MAX = 5000
 
 _LAST_OFFER: dict = {}
 
@@ -563,7 +566,9 @@ def inbox(view: str = "qualified", chain: str | None = None,
             f"early_entries, created_at, updated_at, decided_at, decided_why "
             f"FROM wallet_candidates WHERE {' AND '.join(where)} "
             f"ORDER BY COALESCE(early_entries,0) DESC, created_at DESC "
-            f"LIMIT ?", (*args, max(1, min(int(limit), 500)))) or []
+            # The page asks for at most 500 (its route caps it); the
+            # export asks for the whole view, up to the export ceiling.
+            f"LIMIT ?", (*args, max(1, min(int(limit), INBOX_MAX)))) or []
         counts = {k: 0 for k in VIEWS}
         for c in engine.query(
                 "SELECT state, COUNT(*) AS n FROM wallet_candidates "

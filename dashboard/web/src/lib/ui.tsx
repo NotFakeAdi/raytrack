@@ -6,7 +6,7 @@
 // nothing", when the truth may be that nothing has been measured yet. `num()`
 // and `pct()` return a dash for null and undefined, and only for those.
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, api } from "./api";
 import { Freshness, useAgeSeconds } from "./refresh";
@@ -356,6 +356,104 @@ export function NoteTip({ text }: { text: React.ReactNode }) {
 }
 
 /**
+ * A card drawn at viewport coordinates, so no scrolling table can clip it.
+ *
+ * A CSS hover card opened inside `.table-wrap` (`overflow-x: auto`) was cut
+ * at the wrapper's edges -- the reason `WalletQuality`'s chips float theirs.
+ * `main` is a size container and so the containing block of a FIXED child
+ * (dashboard.md), so the card is placed, measured, and moved by however far
+ * it actually landed from where it was asked to go. Nothing is mounted
+ * until somebody hovers or focuses.
+ */
+function useFloatTip(width = 300) {
+  const [want, setWant] = useState<{ x: number; y: number; up: boolean } | null>(null);
+  const [shift, setShift] = useState({ dx: 0, dy: 0 });
+  const card = useRef<HTMLSpanElement | null>(null);
+  const open = (e: React.SyntheticEvent<HTMLElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+    const up = r.bottom > window.innerHeight * 0.66;
+    setShift({ dx: 0, dy: 0 });
+    setWant({ x, y: up ? r.top - 4 : r.bottom + 4, up });
+  };
+  useLayoutEffect(() => {
+    if (!want || !card.current) return;
+    const got = card.current.getBoundingClientRect();
+    const dx = want.x - got.left, dy = want.y - (want.up ? got.bottom : got.top);
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)
+      setShift((s) => ({ dx: s.dx + dx, dy: s.dy + dy }));
+  }, [want]);
+  const at: React.CSSProperties | null = want && {
+    left: want.x + shift.dx, top: want.y + shift.dy, width,
+    transform: want.up ? "translateY(-100%)" : undefined,
+  };
+  return { at, card, open, close: () => setWant(null) };
+}
+
+/**
+ * Something with an explanation one hover -- or one keyboard focus -- away.
+ * Focusable on purpose: a `title` attribute is mouse-only, and a column
+ * whose meaning only a mouse can read is a column a keyboard cannot use.
+ */
+export function Tip({ children, tip, label, className }: {
+  children: React.ReactNode;
+  tip: React.ReactNode;
+  /** What a screen reader hears on focus. */
+  label: string;
+  className?: string;
+}) {
+  const f = useFloatTip();
+  return (
+    <span className={`tip ${className ?? ""}`} tabIndex={0} aria-label={label}
+          onMouseEnter={f.open} onMouseLeave={f.close}
+          onFocus={f.open} onBlur={f.close}>
+      {children}
+      {f.at && <span className="float-card" role="tooltip" ref={f.card} style={f.at}>{tip}</span>}
+    </span>
+  );
+}
+
+/**
+ * PROVENANCE (section 59): a figure's source, when it was read, its chain
+ * and wallet or token, and how it is computed -- on hover or focus, never
+ * as a label on every cell. Every line is optional and an absent one is
+ * left out rather than printed as "unknown"; with none at all the value is
+ * returned bare, so a figure is never decorated with nothing.
+ */
+export function Prov({ children, source, at, chain, subject, method, basis }: {
+  children: React.ReactNode;
+  /** Where the figure came from ("RayTrack ledger"). */
+  source?: string | null;
+  /** When it was read or built (epoch seconds). */
+  at?: number | null;
+  chain?: string | null;
+  /** The wallet or token it is about. */
+  subject?: string | null;
+  /** How it is computed, one sentence (`services/metric_methods`). */
+  method?: string | null;
+  /** The figure's own coverage or caveat ("30D, full period"). */
+  basis?: string | null;
+}) {
+  const lines = [
+    method ? { k: "How", v: method } : null,
+    source ? { k: "Source", v: source } : null,
+    at ? { k: "Read", v: `${ago(at)} ago (${stamp(at)})` } : null,
+    chain || subject ? { k: "Of", v: [chain, subject ? short(subject, 6, 4) : null]
+      .filter(Boolean).join(" · ") } : null,
+    basis ? { k: "Basis", v: basis } : null,
+  ].filter(Boolean) as { k: string; v: string }[];
+  if (!lines.length) return <>{children}</>;
+  return (
+    <Tip className="prov" label={`Where this figure comes from: ${lines.map((l) => `${l.k}: ${l.v}`).join(". ")}`}
+         tip={lines.map((l) => (
+           <span key={l.k} className="hc-line"><b>{l.k}</b> {l.v}</span>
+         ))}>
+      {children}
+    </Tip>
+  );
+}
+
+/**
  * The five states, said out loud.
  *
  * §4 of the brief, and the reason it is a component rather than a convention:
@@ -477,6 +575,7 @@ export function Table({
   empty = "Nothing recorded yet.",
   onRow,
   dense,
+  stickyFirst,
 }: {
   head: React.ReactNode[];
   rows: React.ReactNode[][];
@@ -484,15 +583,22 @@ export function Table({
   /** Makes the whole row clickable. §33: important tables are not dead ends. */
   onRow?: (i: number) => void;
   dense?: boolean;
+  /** Section 56: keep the first column (the row's identity) in view while
+   *  the rest scrolls sideways. */
+  stickyFirst?: boolean;
 }) {
+  // The right-edge fade says a wide table has more to the side (section
+  // 56); before the early return, because it is a hook.
+  const fade = useScrollFade<HTMLDivElement>();
   if (!rows.length) return <p className="empty">{empty}</p>;
+  const pin = (j: number) => (stickyFirst && j === 0 ? "sticky-col" : undefined);
   return (
-    <div className="table-wrap">
+    <div className="table-wrap" ref={fade}>
       <table className={dense ? "dense" : ""}>
         <thead>
           <tr>
             {head.map((h, i) => (
-              <th key={i}>{h}</th>
+              <th key={i} className={pin(i)}>{h}</th>
             ))}
           </tr>
         </thead>
@@ -511,7 +617,7 @@ export function Table({
               } : undefined}
             >
               {r.map((c, j) => (
-                <td key={j}>{c}</td>
+                <td key={j} className={pin(j)}>{c}</td>
               ))}
             </tr>
           ))}

@@ -64,7 +64,7 @@ export default function DormantCohorts({ cohort, chain }: { cohort: string; chai
   const c = live.data?.counts ?? {};
 
   const columns: Column<Row>[] = [
-    { key: "wallet", label: "Wallet",
+    { key: "wallet", label: "Wallet", sticky: true,
       cell: (r) => (
         <span className="stack">
           <WalletLink chain={r.chain} address={r.wallet} from="Dormant cohorts" />
@@ -116,7 +116,7 @@ export default function DormantCohorts({ cohort, chain }: { cohort: string; chai
       <Body live={live}
             empty="No dormant wallet has enough graded re-entries for this cohort yet. It fills in as re-entry alerts are graded.">
         {(d) => (
-          <DataTable rows={d.rows} columns={columns} dense
+          <DataTable rows={d.rows} columns={columns} dense tableId="dormant-cohorts"
                      rowKey={(r) => `${r.chain}:${r.wallet}`}
                      onRow={(r) => peek("wallet", r.chain, r.wallet)}
                      note={`Sorted by median outcome over the whole cohort. A wallet needs ${d.min_graded}+ graded re-entries to be classified.`} />

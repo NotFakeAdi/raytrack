@@ -47,6 +47,8 @@ _TAB = re.compile(r'(\w+):\s*"([^"]+)"')
 _TABOF = re.compile(r'tabOf:\s*\{\s*path:\s*"([^"]+)",\s*tab:\s*"([^"]+)"')
 _WORKSPACE = re.compile(r'workspace:\s*"([^"]+)"')
 _PRIMARY = re.compile(r'primary:\s*true')
+# Section 35: a workspace page kept behind its strip's "More" menu.
+_SECONDARY = re.compile(r'secondary:\s*true')
 
 # `{ path: "tokens/:chain/:token", element: <TokenDetail /> },`
 _ROUTE = re.compile(r'\{\s*path:\s*"([^"]+)",\s*element:\s*<(\w+)')
@@ -107,6 +109,7 @@ def pages() -> list[dict]:
                        if of else None),
             "workspace": ws.group(1) if ws else None,
             "primary": bool(_PRIMARY.search(chunk)),
+            "secondary": bool(_SECONDARY.search(chunk)),
             "url": "/admin/" + m.group(1) if m.group(1) else "/admin/",
         })
     return out

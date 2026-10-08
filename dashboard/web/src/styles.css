@@ -2065,6 +2065,7 @@ tbody tr:focus-within { background: var(--hover); }
    it. */
 .ws-bar { display: flex; align-items: center; gap: 6px; margin: 0 0 16px; min-width: 0; }
 .ws-bar > .ws-tabs { margin: 0; min-width: 0; flex: 0 1 auto; }
+.ws-tabs + .ws-bar { margin-top: -8px; }
 .ws-more { position: relative; flex: none; }
 .ws-more > summary { list-style: none; display: inline-flex; align-items: center;
   gap: 6px; height: 36px; padding: 0 12px; border: 1px solid var(--line);

@@ -69,7 +69,7 @@ export default function Operators() {
         <span className="sub">
           Wallets that observable evidence suggests are probably run by one operator — a shared
           funder, a recurring funding path, the same deployer, coordinated buys. A group counts
-          once in Top Wallets. Not proof of common ownership.
+          once in Top Traders. Not proof of common ownership.
         </span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />

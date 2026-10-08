@@ -2029,14 +2029,21 @@ def gather_inbox(*, view: str = "qualified", chain=None,
             f"#{w['rank'] if w.get('rank') is not None else '?'}"
             for w in (r.get("winners") or [])) or None
         x.pop("winners", None)
-        # The inbox's stored-verdict copy is dropped: the verdict columns
+        # The inbox's stored-verdict copy is set aside: the verdict columns
         # below are the ledger's own, and two "evidence" cells from two
         # reads of one wallet would disagree the moment either is stale.
-        for k in ("evidence", "trader_quality", "realised_usd"):
-            x.pop(k, None)
+        # It fills the cell only where the ledger has no book to read --
+        # the verdict the page shows, rather than a blank beside it.
+        x["_stored"] = {"evidence_state": x.pop("evidence", None),
+                        "trader_quality": x.pop("trader_quality", None)}
+        x.pop("realised_usd", None)
         x["created_ts"], x["decided_ts"] = r.get("created_at"), r.get("decided_at")
         rows.append(x)
     rows = _attach_verdicts(_named(rows, "address"), addr_key="address")
+    for x in rows:
+        for k, v in (x.pop("_stored", None) or {}).items():
+            if x.get(k) is None:
+                x[k] = v
     v = got.get("view") or view
     total = (got.get("counts") or {}).get(v)
     return {"rows": rows, "meta": {

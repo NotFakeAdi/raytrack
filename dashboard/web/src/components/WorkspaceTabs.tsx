@@ -18,7 +18,7 @@
 // own: Patterns lives inside the Engine, and without the parent row there
 // was no way back to Signals from Archetypes except the browser's Back.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
   pageByPath, tabLabel, workspaceByKey, workspaceMore, workspaceOf,
@@ -108,10 +108,26 @@ export default function WorkspaceTabs() {
 function More({ ws, current }: { ws: WorkspaceDef; current: string }) {
   const pages = workspaceMore(ws);
   const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDetailsElement | null>(null);
   useEffect(() => setOpen(false), [current]);
+  // A menu left open over the page after a click elsewhere, or that Escape
+  // cannot close, is a menu that hides the table under it.
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
   const lit = pages.find((p) => p.path === current);
   return (
-    <details className={lit ? "ws-more active" : "ws-more"} open={open}
+    <details ref={box} className={lit ? "ws-more active" : "ws-more"} open={open}
              onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
       <summary>More{lit ? ` · ${tabLabel(lit)}` : ""}</summary>
       <nav className="ws-more-menu" aria-label={`More ${ws.title} sections`}>

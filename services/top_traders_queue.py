@@ -80,7 +80,7 @@ def enqueue(discovery_run_id: int, chain: str, token: str, *, origin: str,
     engine.execute(
         "INSERT INTO top_traders_requests(discovery_run_id,chain,token,origin,"
         "identity,state,requested_at) VALUES(?,?,?,?,?,?,?) "
-        "ON CONFLICT (discovery_run_id) DO NOTHING",
+        "ON CONFLICT (chain, discovery_run_id) DO NOTHING",
         (int(discovery_run_id), chain, norm_address(chain, token), origin,
          engine.encode(identity) if identity else None, QUEUED, _now()),
         write=True)
@@ -99,7 +99,7 @@ def record_started(discovery_run_id: int, chain: str, token: str, *,
         "INSERT INTO top_traders_requests(discovery_run_id,chain,token,origin,"
         "identity,state,requested_at,started_at,finished_at,walk_run_id,"
         "reused) VALUES(?,?,?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT (discovery_run_id) DO NOTHING",
+        "ON CONFLICT (chain, discovery_run_id) DO NOTHING",
         (int(discovery_run_id), chain, norm_address(chain, token), origin,
          engine.encode(identity) if identity else None,
          DONE if reused else RUNNING, t, t, t if reused else None,

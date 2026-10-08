@@ -2196,7 +2196,8 @@ CREATE TABLE IF NOT EXISTS discovery_queue (
 # also the link both ways: which discovery run asked, and which walk
 # answered it (`walk_run_id`, a TOPTRADERS discovery_runs row; a walk of
 # the same token inside REUSE_SECONDS is reused, `reused=1`).
-# UNIQUE (discovery_run_id), NOT NULL: one request per run, so recording
+# UNIQUE (chain, discovery_run_id), NOT NULL: one request per run (a run
+# has one chain, and every key here names its chain first), so recording
 # a scan twice cannot queue a second walk.
 TABLES["top_traders_requests"] = """
 CREATE TABLE IF NOT EXISTS top_traders_requests (
@@ -2213,7 +2214,7 @@ CREATE TABLE IF NOT EXISTS top_traders_requests (
   walk_run_id      INT_,
   reused           BOOL_ NOT NULL DEFAULT 0,
   error            TEXT_,
-  UNIQUE (discovery_run_id)
+  UNIQUE (chain, discovery_run_id)
 )"""
 INDEXES = [
     # RayTrack 2.0. Each serves a query the engine makes on every pass: the
@@ -2295,6 +2296,8 @@ INDEXES = [
     # list's "tokens a discovery request walked".
     "CREATE INDEX IF NOT EXISTS ix_ttreq_state ON top_traders_requests(state, requested_at)",
     "CREATE INDEX IF NOT EXISTS ix_ttreq_token ON top_traders_requests(chain, token)",
+    "CREATE INDEX IF NOT EXISTS ix_ttreq_run ON top_traders_requests(discovery_run_id)",
+    "CREATE INDEX IF NOT EXISTS ix_ttreq_walk ON top_traders_requests(walk_run_id)",
     "CREATE INDEX IF NOT EXISTS ix_activity_ts ON user_activity(ts)",
     "CREATE INDEX IF NOT EXISTS ix_commands_ts ON commands(ts)",
     "CREATE INDEX IF NOT EXISTS ix_commands_user ON commands(telegram_id, ts)",

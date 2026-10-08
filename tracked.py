@@ -20,6 +20,7 @@ import html
 import time
 
 import personal
+import trackprefs
 from audit.render import fit, nickname
 
 CAP = 4096
@@ -62,6 +63,23 @@ def _name(e: dict, addr: str) -> str:
     -- when they gave none -- its ONE nickname (section 38), so a wallet
     the owner named is not "Unnamed" in somebody's list."""
     return (e or {}).get("name") or nickname(addr) or ""
+
+
+def _alerts_line(e: dict) -> str | None:
+    """Which categories alert, when alerts are on. A list saved before
+    categories existed alerts as it always did, and says so."""
+    if e.get("chain") != "solana" or not e.get("alerts"):
+        return None
+    on = e.get("alerts_on")
+    if on is None:
+        return ("<i>Alerts on its buys (and sells where this chat switched "
+                "them on), each behind this chat's bars.</i>")
+    names = [trackprefs.ALERT_KINDS[k]["label"] for k in on
+             if k in trackprefs.ALERT_KINDS]
+    if not names:
+        return "<i>No alert category is ticked, so nothing is sent.</i>"
+    return ("Alerts on: <b>" + esc(", ".join(names)) + "</b> <i>· each behind "
+            "its dollar bar (/settings)</i>")
 
 
 def panel(scope, user_id, page: int = 0, note: str | None = None,
@@ -138,6 +156,7 @@ def detail(scope, user_id, idx, check) -> tuple[str, dict] | None:
               f"Alerts: <b>{'ON' if e.get('alerts') else 'OFF'}</b>"
               + (f" — since {_date(e.get('activated'))}" if e.get("alerts") else "")]
         if e.get("alerts"):
+            L.append(_alerts_line(e) or "")
             L.append("<i>Only what it does from now on is sent. Nothing earlier "
                      "is replayed.</i>")
     else:
@@ -192,6 +211,8 @@ def added_card(entry: dict, address: str, outcome: str, scope,
             "unchanged": "ℹ️ <b>Already saved</b>"}.get(outcome, "✅ <b>Saved</b>")
     L = [f"{head} · {name}", f"<code>{esc(address)}</code>", "",
          _state_line(entry)]
+    if _alerts_line(entry):
+        L.append(_alerts_line(entry))
     kb = []
     idx = next((i for i, (a, _) in enumerate(
         personal.listing(scope, user_id)) if a == address), None)

@@ -127,12 +127,14 @@ def _filters(f: dict) -> tuple[str, list]:
         where.append("w.worth_usd >= ?")
         args.append(f["min_worth"])
     if f.get("tracked"):
-        # TRACKED lives in the webhook list (`store.py`), not in
-        # wallet_status, so it is an address set rather than a status value.
-        # The same list Candidates' Tracked tab reads.
+        # TRACKED lives in the webhook list, not in wallet_status, so it is
+        # an address set rather than a status value -- and it is the set the
+        # webhook STREAMS (`personal`), the one Candidates' Tracked tab reads
+        # (`_tracked_rows`). This read `store.py`, the old registry nobody
+        # chose, so the Wallets filter and its export disagreed with that tab.
         try:
-            import store as _tracked
-            addrs = sorted(_tracked.all())
+            import personal as _tracked
+            addrs = sorted(_tracked.tracked_addresses("solana"))
         except Exception:                                    # noqa: BLE001
             addrs = []
         if addrs:
@@ -542,13 +544,14 @@ def stored_record(chain: str, wallet: str) -> dict | None:
         "FROM wallets WHERE chain=? AND address=?", (chain, addr)) or {}
     st = registry.status_of(chain, addr)
     watcher = registry.get_watcher(chain, addr)
+    # Tracked = the webhook streams it (`personal`), not "in the old
+    # store.py registry". A personal list carries no tier: a name somebody
+    # chose is not a rating.
     tier = None
     if chain == "solana":
         try:
-            import store as _tracked
-            t = _tracked.get(addr)
-            tier = (t or {}).get("tier") if t else None
-            tracked = t is not None
+            import personal as _tracked
+            tracked = addr in _tracked.tracked_addresses("solana")
         except Exception:                                    # noqa: BLE001
             tracked = False
     else:
@@ -656,8 +659,9 @@ def _ledger_summary(chain: str, addr: str) -> dict | None:
 # say 12 while its list shows 3.
 #
 # TRACKED is not a registry status. It is the bot's webhook list -- a
-# different store (`store.py`), Solana only -- so it gets its own branch in
-# `_candidate_rows` and its own count, both from that store.
+# different store (`personal`, what the webhook streams), Solana only -- so
+# it gets its own branch in `_candidate_rows` and its own count, both from
+# that store.
 CANDIDATE_TABS = {"suggested": None, "all": None, "candidate": "CANDIDATE",
                   "approved": "REVIEWED", "watcher": "WATCHER",
                   "tracked": "TRACKED",
@@ -1000,12 +1004,13 @@ def dossier(chain: str, wallet: str) -> dict:
     # wallets the Telegram bot follows and alerts on. A watcher is checked on
     # a schedule; a tracked wallet streams through the webhook. The page used
     # to show neither distinction.
+    # From `personal` -- what the webhook streams -- never `store.py`.
     try:
-        import store as _tracked
-        t = _tracked.get(addr) if chain == "solana" else None
-        out["tracked"] = ({"tier": t.get("tier"),
-                           "added": t.get("added_ts") or t.get("added")}
-                          if t else None)
+        import personal as _tracked
+        since = (_tracked.tracked_since(addr) if chain == "solana"
+                 else None)
+        out["tracked"] = ({"tier": None, "added": since}
+                          if since is not None else None)
     except Exception:                                        # noqa: BLE001
         out["tracked"] = None
 
@@ -1526,8 +1531,8 @@ def counts() -> dict:
     # list the webhook streams -- so it is read from there, and reported as
     # unknown rather than zero if that store cannot be read.
     try:
-        import store as _tracked
-        out["tracked"] = len(_tracked.all())
+        import personal as _tracked
+        out["tracked"] = len(_tracked.tracked_addresses("solana"))
     except Exception:                                        # noqa: BLE001
         out["tracked"] = None
     return out

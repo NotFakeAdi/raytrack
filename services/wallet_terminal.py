@@ -670,15 +670,16 @@ def tracked_of(chain: str, addr: str) -> dict | None:
     """Whether the webhook streams this wallet, and since when. Shared by the
     page and the batched Top Wallets coverage so both judge a period from the
     same start."""
+    # From `personal`, the set the webhook actually streams. This read
+    # `store.py`, the old registry nobody chose: a wallet tracked from the
+    # dashboard or /add showed as untracked here (and its periods were
+    # judged as `alerted_buys_only`), while a registry wallet the webhook
+    # never streams was badged "every swap is streamed". `added` is when
+    # streaming began (`tracked_since`), the start of the complete window.
     try:
-        import store as _tracked
-        t = _tracked.get(addr) if chain == "solana" else None
-        # `added_ts` is what store.py writes. Reading `added` -- which
-        # three call sites did -- returns None, and here that silently
-        # shortens every period this wallet can be judged over.
-        return ({"tier": t.get("tier"),
-                 "added": t.get("added_ts") or t.get("added")}
-                if t else None)
+        import personal as _tracked
+        since = _tracked.tracked_since(addr) if chain == "solana" else None
+        return {"tier": None, "added": since} if since is not None else None
     except Exception:                                        # noqa: BLE001
         return None
 

@@ -48,7 +48,21 @@ def _now() -> int:
 #: A chat id, not a secret: it is a destination the bot posts to, and it is
 #: already in `access.json` on the volume. Nothing here may ever hold a
 #: token or a key.
+#:
+#: The value lives in `config.GODFATHER_CHAT_ID` now: tracked-wallet alerts
+#: may go to this group too, and services/ cannot import ops/. This name is
+#: kept for the readers that already use it; `discovered()` reads the config
+#: at call time, like every other ceiling here.
 FALLBACK_HOME_CHAT = "-1004402212651"
+
+
+def _fallback_home() -> str:
+    try:
+        import config
+        gf = getattr(config, "GODFATHER_CHAT_ID", None)
+        return str(gf) if gf else FALLBACK_HOME_CHAT
+    except Exception:                                        # noqa: BLE001
+        return FALLBACK_HOME_CHAT
 
 
 def discovered() -> list[dict]:
@@ -82,7 +96,7 @@ def discovered() -> list[dict]:
             # destination list is indistinguishable from one that
             # never fired, and that ambiguity is what hid 33 live
             # producers emitting zero for the life of the feature.
-            home = [FALLBACK_HOME_CHAT]
+            home = [_fallback_home()]
         for cid in home:
             add(group_kind, cid, "Home room", c.FROM_ENV)
         # An admin id is a USER id, and a user id is their DM chat id on

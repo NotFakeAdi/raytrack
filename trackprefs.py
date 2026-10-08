@@ -162,6 +162,8 @@ def stamp(chat_id) -> None:
 # everyone before any chat is considered, and making those per chat would mean
 # running the whole pipeline once per room.
 PER_CHAT_KEYS = ("min_buy_sol", "min_sell_sol", "alert_a_sells",
+                 "min_buy_usd", "min_sell_usd", "min_new_usd", "min_dca_usd",
+                 "min_change_usd",
                  "cluster_min_wallets", "cluster_min_sol")
 
 
@@ -222,3 +224,182 @@ def passes(chat_id, leg: dict | None, cluster_n: int = 0, cluster_sol: float = 0
     if side == "sell":
         return bool(setting(chat_id, "alert_a_sells")) and sol >= setting(chat_id, "min_sell_sol")
     return sol >= setting(chat_id, "min_buy_sol")
+
+
+# ------------------------------------------- tracked-wallet alert categories --
+#
+# Owner sections 39-40: a tracked wallet alerts by CATEGORY, each measured in
+# DOLLARS against its own bar, and only a category that can actually fire is
+# offered anywhere (`services/tracked_wallets.vocabulary` reads this table).
+# Every category is decided in `app.evaluate` from facts it already reads for
+# the card -- the leg, the legacy `db.position` running view and the balance
+# read after the trade -- so the alert path gains no query and no call.
+#
+# Transfers, mints and airdrops are deliberately absent. The webhook RECORDS
+# them for streamed wallets (`token_transfers`), but it is registered for
+# SWAP transactions only and an inbound token carries no price, so an alert
+# on them would be a checkbox that almost never fires and cannot say how big
+# the thing was. They are shown as recorded, not alerted.
+
+#: Buys of one token inside the window that make it "heavy DCA".
+DCA_MIN_BUYS = 3
+#: `db.prune` keeps the legacy events table this many days, which is the
+#: window `db.position` -- and therefore the DCA count -- covers.
+DCA_WINDOW_DAYS = 7
+#: A trade that moves a position by at least this share of it.
+LARGE_CHANGE_PCT = 50.0
+#: Held before a buy at or under this share of what it bought = held none.
+NEW_POSITION_DUST = 0.01
+#: `app.evaluate`'s cheap pre-filter for a leg paid in stablecoins, which
+#: moves no SOL and used to be dropped at the SOL floor before it was sized.
+MIN_LEG_USD = 10.0
+
+
+def _ordinal(n: int) -> str:
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(
+        n % 10, "th")
+    return f"{n}{suffix}"
+
+
+ALERT_KINDS: dict[str, dict] = {
+    "buy": {"label": "Important buys", "usd_key": "min_buy_usd",
+            "sol_key": "min_buy_sol",
+            "what": "a buy at or over the buy bar"},
+    "sell": {"label": "Important sells", "usd_key": "min_sell_usd",
+             "sol_key": "min_sell_sol",
+             "what": "a sell at or over the sell bar"},
+    "new_position": {"label": "New meaningful token position",
+                     "usd_key": "min_new_usd", "sol_key": "min_buy_sol",
+                     "what": "a buy into a token it held none of before -- "
+                             "read from its balance after the trade, never "
+                             "assumed from history RayTrack did not see"},
+    "dca": {"label": "Heavy DCA", "usd_key": "min_dca_usd",
+            "sol_key": "min_buy_sol",
+            "what": f"its {_ordinal(DCA_MIN_BUYS)} or later buy of one token inside "
+                    f"the last {DCA_WINDOW_DAYS} days RayTrack streamed, "
+                    "with at least the DCA bar bought across them"},
+    "large_change": {"label": "Large position change",
+                     "usd_key": "min_change_usd", "sol_key": None,
+                     "what": f"one trade moving a position by "
+                             f"{LARGE_CHANGE_PCT:.0f}% or more, at or over "
+                             "the change bar"},
+}
+
+#: What a new Track starts with: every category, each behind its bar.
+DEFAULT_ALERTS = list(ALERT_KINDS)
+
+#: The USD settings a per-wallet override may name.
+USD_KEYS = tuple(dict.fromkeys(k["usd_key"] for k in ALERT_KINDS.values()))
+
+
+def signals(side: str, *, qty, held, pos: dict | None, usd, sol,
+            sol_px=None) -> dict:
+    """The categories ONE leg belongs to, each with the size its bar is
+    measured against: {kind: {"usd", "sol", "note"}}.
+
+    `held` is the on-chain balance read AFTER the trade; `enrich.holdings`
+    answers 0.0 when it could not read, so a buy leaving a balance of 0 is
+    an unread balance and no position fact is claimed from it. `pos` is
+    `db.position`, which counts the legs streamed in the last week and
+    includes this one. `usd` is None for an unpriced leg -- never 0.
+    """
+    qty = float(qty or 0.0)
+    held = float(held or 0.0)
+    pos = pos or {}
+    sol = float(sol or 0.0)
+    base = {"usd": usd, "sol": sol}
+    out: dict = {}
+    if side == "buy":
+        out["buy"] = {**base, "note": None}
+        if held > 0 and qty > 0:
+            before = held - qty
+            if before <= qty * NEW_POSITION_DUST:
+                out["new_position"] = {**base, "note": "new position"}
+            else:
+                pct = 100.0 * qty / before
+                if pct >= LARGE_CHANGE_PCT:
+                    out["large_change"] = {**base, "pct": round(pct, 1),
+                                           "note": f"position +{pct:.0f}%"}
+        n = int(pos.get("buys") or 0)
+        if n >= DCA_MIN_BUYS and "new_position" not in out:
+            window_sol = float(pos.get("buy_sol") or 0.0)
+            total = (window_sol * float(sol_px)
+                     if (sol_px and window_sol) else None)
+            # A leg paid in stables moved no SOL, so the running view does
+            # not hold it; add its own dollars. Still a floor: earlier
+            # stable-paid adds are missing from the SOL sum too.
+            if not sol and usd is not None:
+                total = (total or 0.0) + float(usd)
+            out["dca"] = {"usd": total, "sol": window_sol, "buys": n,
+                          "note": f"heavy DCA: {_ordinal(n)} buy in "
+                                  f"{DCA_WINDOW_DAYS}d"}
+        return out
+    out["sell"] = {**base, "note": None}
+    if qty > 0:
+        pct = None
+        if held > 0:
+            pct = 100.0 * qty / (held + qty)
+        elif (float(pos.get("buy_qty") or 0) > 0
+              and float(pos.get("held_qty") or 0)
+              <= float(pos.get("buy_qty") or 0) * 0.001):
+            # The balance read says nothing, and the position RayTrack watched
+            # it open is flat: that much is known, and only that much.
+            pct = 100.0
+        if pct is not None and pct >= LARGE_CHANGE_PCT:
+            out["large_change"] = {**base, "pct": -round(pct, 1),
+                                   "note": f"sold {pct:.0f}% of the position"}
+    return out
+
+
+def legacy_alerts(chat_id) -> list[str]:
+    """What an entry saved before categories existed alerts on: its buys,
+    and its sells where this chat switched sells on -- exactly as before."""
+    out = ["buy"]
+    if setting(chat_id, "alert_a_sells"):
+        out.append("sell")
+    return out
+
+
+def clears(chat_id, kind: str, sig: dict, wallet_bars: dict | None = None,
+           side: str = "buy") -> bool:
+    """Does this category's size clear its bar for this recipient?
+
+    In order: the wallet's own USD bar, this room's USD bar, this room's
+    explicit SOL bar (somebody chose it), the USD default. An UNPRICED leg is
+    never measured as $0: it falls back to the SOL bar on the SOL it moved,
+    and a leg with neither a price nor any SOL cannot be shown to matter.
+    """
+    spec = ALERT_KINDS[kind]
+    usd_key = spec["usd_key"]
+    sol_key = spec["sol_key"] or ("min_sell_sol" if side == "sell"
+                                  else "min_buy_sol")
+    own = overrides(chat_id)
+    usd = sig.get("usd")
+    sol = float(sig.get("sol") or 0.0)
+    mine = (wallet_bars or {}).get(usd_key)
+    if usd is not None:
+        if mine is not None:
+            return float(usd) >= float(mine)
+        if usd_key in own:
+            return float(usd) >= float(own[usd_key])
+        if sol_key in own and sol > 0:
+            return sol >= float(own[sol_key])
+        return float(usd) >= float(setting(chat_id, usd_key))
+    return sol > 0 and sol >= float(setting(chat_id, sol_key))
+
+
+def significant(chat_id, sigs: dict, alerts_on, wallet_bars: dict | None = None,
+                side: str = "buy") -> tuple[list[str], str]:
+    """(categories that fire for this recipient, why none did).
+
+    `alerts_on` None is a list from before categories (`legacy_alerts`). A
+    category nobody ticked never fires, whatever its size."""
+    on = legacy_alerts(chat_id) if alerts_on is None else list(alerts_on)
+    wanted = [k for k in sigs if k in on and k in ALERT_KINDS]
+    if not wanted:
+        return [], "not a category this wallet alerts on"
+    fired = [k for k in wanted
+             if clears(chat_id, k, sigs[k], wallet_bars, side)]
+    if not fired:
+        return [], "below this chat's threshold"
+    return fired, ""

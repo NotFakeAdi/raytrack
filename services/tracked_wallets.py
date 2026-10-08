@@ -1,0 +1,708 @@
+"""Tracked wallets: ONE implementation for every Track (owner sections 39-43).
+
+The dashboard's Track modal, Telegram's `/add` and the candidate inbox's
+`+ Track` all land here, so a wallet tracked from any of them is the same
+entry in the same store with the same categories, bars and room. Before
+this there were three writers -- `/add` (personal.py), the candidate inbox
+(`wallet_import.track`, which overwrote the owner's name with "Early winner
+buyer") and the wallet page's form (`wallet_tracking`, a second system that
+polled stored rows, never touched the webhook and sent to a TYPED chat id).
+
+WHERE IT LIVES. `personal.py` is the live store the webhook streams from,
+keyed by (chat, user). The owner's tracking is recorded in the owner's list
+in a TRACKING ROOM -- the home room(s) and the Godfather group, from
+configuration (`personal.tracking_rooms`). Nothing here accepts any other
+room: a typed chat id is somebody else's group receiving the owner's wallets.
+
+WHAT IS RECORDED VS WHAT ALERTS. A streamed (Solana) wallet has every swap
+recorded as a trade, and the transfers, airdrops and mints the stream carries
+recorded beside them; DCA and position changes are read from those trades.
+Only the categories that can FIRE are offered as alerts
+(`trackprefs.ALERT_KINDS`); transfers, mints and airdrops are recorded, not
+alerted. EVM wallets are saved, not streamed: no alert box is offered.
+
+NICKNAMES. An explicit name from the dashboard or from an ADMIN is written to
+`data/nicknames` -- the canonical label every surface shows. A non-admin's
+`/add` name stays in their own list (privacy). A default label is never
+written over a chosen one.
+"""
+from __future__ import annotations
+
+import threading
+import time
+
+import config
+import personal
+import trackprefs
+
+#: `alerts=KEEP`: leave the alert switch as it is (a new entry: off). What
+#: the old candidate-card button does -- it never chose alerts.
+KEEP = "keep"
+
+#: What a streamed wallet has recorded, and how. Shown read-only in the
+#: modal: the webhook records all of it for every streamed wallet, so a
+#: checkbox here would be a control that changes nothing.
+RECORD_KINDS: list[dict] = [
+    {"key": "buys", "label": "Buys", "how": "every swap into a token, "
+     "recorded as a trade from the webhook", "alert": "buy"},
+    {"key": "sells", "label": "Sells", "how": "every swap out of a token, "
+     "recorded as a trade", "alert": "sell"},
+    {"key": "transfers", "label": "Transfers", "how": "token transfers the "
+     "stream carries, in token_transfers. The webhook is registered for swap "
+     "transactions, so a plain wallet-to-wallet transfer is usually NOT "
+     "seen", "alert": None},
+    {"key": "mints", "label": "Token mints", "how": "a mint inside a "
+     "streamed transaction, in token_transfers (same limit as transfers)",
+     "alert": None},
+    {"key": "dca", "label": "DCA / accumulation", "how": "read from its "
+     "trades: repeated buys into one open position", "alert": "dca"},
+    {"key": "airdrops", "label": "Airdrops", "how": "one transaction handing "
+     "a token to 3+ wallets, in token_transfers (same limit as transfers); "
+     "never counted as trading profit", "alert": None},
+    {"key": "position_changes", "label": "Large position changes",
+     "how": "read from its trades and the balance after each one",
+     "alert": "large_change"},
+]
+
+NOT_ALERTED_WHY = (
+    "Transfers, token mints and airdrops are recorded, not alerted: the "
+    "stream carries swap transactions, and an inbound token has no price, "
+    "so an alert could neither fire reliably nor say how big it was.")
+
+EVM_WHY = (
+    "EVM wallets are saved, not streamed: nothing reads their trades live, so "
+    "no alert can fire. Their history comes from on-demand reads only.")
+
+#: Ceiling on a per-wallet USD bar: a typo of an extra six zeros means "a
+#: lot", not "never".
+MAX_BAR_USD = 1_000_000_000.0
+
+
+# ------------------------------------------------------------ vocabulary --
+
+def _bar_rows(chat_id=None) -> list[dict]:
+    """Each USD bar with its default -- this room's value when one is given."""
+    out = []
+    for kind, spec in trackprefs.ALERT_KINDS.items():
+        key = spec["usd_key"]
+        attr, _cast = config.TUNABLE[key]
+        value = (trackprefs.setting(chat_id, key) if chat_id is not None
+                 else getattr(config, attr))
+        out.append({"key": key, "kind": kind, "label": f"{spec['label']} over",
+                    "unit": "$", "default": float(value), "min": 0.0,
+                    "max": MAX_BAR_USD})
+    return out
+
+
+def vocabulary() -> dict:
+    """Everything the Track modal renders, from the code that decides it.
+
+    The modal asks rather than keeping a list, so an alert box appears there
+    only by existing in `trackprefs.ALERT_KINDS` -- which is the list
+    `app.evaluate` fires from."""
+    return {
+        "record": [dict(r) for r in RECORD_KINDS],
+        "alerts": [{"key": k, "label": v["label"], "what": v["what"],
+                    "usd_key": v["usd_key"]}
+                   for k, v in trackprefs.ALERT_KINDS.items()],
+        "defaults": {"alerts_on": list(trackprefs.DEFAULT_ALERTS)},
+        "thresholds": _bar_rows(),
+        "not_alerted": [r["key"] for r in RECORD_KINDS if not r["alert"]],
+        "not_alerted_why": NOT_ALERTED_WHY,
+        "evm": EVM_WHY,
+        "rules": {"dca_min_buys": trackprefs.DCA_MIN_BUYS,
+                  "dca_window_days": trackprefs.DCA_WINDOW_DAYS,
+                  "large_change_pct": trackprefs.LARGE_CHANGE_PCT,
+                  "unpriced": "an unpriced trade is measured against the "
+                              "SOL bar on the SOL it moved, never as $0"},
+    }
+
+
+def rooms() -> list[dict]:
+    """The rooms tracking may reach, each with its own effective USD bars.
+    Ids are strings: a chat id is an identifier, not a number to round."""
+    return [{"id": str(r["id"]), "label": r["label"], "kind": r["kind"],
+             "thresholds": {b["key"]: b["default"] for b in _bar_rows(r["id"])}}
+            for r in personal.tracking_rooms()]
+
+
+def owner_id() -> int | None:
+    admins = list(getattr(config, "ADMIN_IDS", None) or [])
+    return int(admins[0]) if admins else None
+
+
+def resolve_room(room=None) -> int | None:
+    """A tracking room's id, or None for anything that is not one. No room
+    given means the first (the home room)."""
+    ids = [r["id"] for r in personal.tracking_rooms()]
+    if room in (None, ""):
+        return ids[0] if ids else None
+    try:
+        r = int(str(room).strip())
+    except (TypeError, ValueError):
+        return None
+    return r if r in ids else None
+
+
+def owner_scope(room=None) -> tuple:
+    """(room, owner) for the dashboard: the owner's list in a tracking room.
+    (None, None) when no owner is configured or the room is not one."""
+    who = owner_id()
+    where = resolve_room(room)
+    if who is None or where is None:
+        return None, None
+    return where, who
+
+
+# ------------------------------------------------------------- the verbs --
+
+def clean_alerts_on(raw, family: str = "solana") -> list[str]:
+    """Known categories only, in the vocabulary's order. EVM has none."""
+    if family != "solana":
+        return []
+    want = {str(k) for k in (raw or [])}
+    return [k for k in trackprefs.ALERT_KINDS if k in want]
+
+
+def clean_thresholds(raw) -> dict:
+    """{usd_key: dollars} for the keys that exist; blank means "the room's".
+    A negative or unreadable value is dropped rather than guessed."""
+    out = {}
+    for k, v in (raw or {}).items():
+        if k not in trackprefs.USD_KEYS or v in (None, ""):
+            continue
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            continue
+        if f < 0:
+            continue
+        out[k] = min(f, MAX_BAR_USD)
+    return out
+
+
+def describe(address: str, e: dict | None) -> dict | None:
+    """One entry in the shape every caller shows."""
+    if not e:
+        return None
+    fam = e.get("chain")
+    return {"address": personal.norm(address), "chain": fam,
+            "name": e.get("name") or None,
+            "tracking": bool(e.get("tracking")),
+            "alerts": bool(e.get("alerts")),
+            "alerts_on": (list(e["alerts_on"]) if e.get("alerts_on")
+                          is not None else None),
+            "thresholds": dict(e.get("thresholds") or {}),
+            "streamed": fam == "solana" and bool(e.get("tracking")),
+            "added": e.get("added"), "tracked_since": e.get("tracked_since"),
+            "activated": e.get("activated"), "v": e.get("v")}
+
+
+def _name_canonically(addr: str, name: str, by) -> bool:
+    try:
+        from data import nicknames
+        return bool(nicknames.set(addr, name, by=by))
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
+def save(address: str, *, scope, user_id, nickname=None,
+         canonical_name: bool = False, by=None) -> dict:
+    """Name a wallet in one person's list without changing what it streams
+    or alerts -- what `/add` does outside the tracking rooms, exactly as it
+    always has."""
+    fam = personal.chain_of(address)
+    if not fam:
+        return {"ok": False, "outcome": "not a Solana or EVM address"}
+    addr = personal.norm(address)
+    name = personal.clean_name(nickname) if nickname else ""
+    ok, outcome, entry = personal.add(scope, user_id, addr, name or None)
+    if not ok:
+        return {"ok": False, "outcome": outcome}
+    named = bool(canonical_name and name and _name_canonically(addr, name, by))
+    return {"ok": True, "outcome": outcome, "address": addr, "chain": fam,
+            "scope": scope, "entry": entry, "named": named,
+            "webhook_changed": False}
+
+
+def track(address: str, *, scope, user_id, nickname=None, alerts_on=None,
+          thresholds=None, alerts=None, canonical_name: bool = False,
+          by=None) -> dict:
+    """THE Track. Every front end calls this; none writes `personal` itself.
+
+    - The wallet lands in `user_id`'s list in `scope`, named only if a name
+      was given (an existing name is never replaced by a default).
+    - `alerts_on`: the categories to alert on. None keeps the entry's own,
+      or the defaults for an entry that never chose.
+    - `thresholds`: per-wallet USD bars; None keeps them, {} clears them.
+    - `alerts`: None = on exactly when a category is ticked; KEEP = leave
+      the switch; True/False = as given (True still needs a category).
+    - Solana is streamed (tracking on); EVM is saved only, with no alerts.
+    Returns {ok, outcome, address, chain, scope, entry, named,
+    webhook_changed}: `named` when the canonical nickname was written; the
+    caller resyncs the webhook when it changed (it holds the client).
+    """
+    fam = personal.chain_of(address)
+    if not fam:
+        return {"ok": False, "outcome": "not a Solana or EVM address"}
+    addr = personal.norm(address)
+    before = personal.tracked_addresses("solana")
+    existing = personal.get(scope, user_id, addr)
+    name = personal.clean_name(nickname) if nickname else ""
+    ok, outcome, entry = personal.add(scope, user_id, addr, name or None)
+    if not ok:
+        return {"ok": False, "outcome": outcome}
+
+    if alerts_on is None:
+        cats = (existing or {}).get("alerts_on")
+        cats = list(trackprefs.DEFAULT_ALERTS) if cats is None else list(cats)
+    else:
+        cats = list(alerts_on)
+    cats = clean_alerts_on(cats, fam)
+    bars = clean_thresholds(thresholds) if thresholds is not None else None
+    personal.set_prefs(scope, user_id, addr, alerts_on=cats, thresholds=bars)
+
+    if fam == "solana":
+        if alerts == KEEP:
+            want = bool((existing or {}).get("alerts")) and bool(cats)
+        elif alerts is None:
+            want = bool(cats)
+        else:
+            want = bool(alerts) and bool(cats)
+        entry = personal.set_state(scope, user_id, addr, tracking=True,
+                                   alerts=want)
+    else:
+        # A switch that cannot fire must not exist: nothing streams an EVM
+        # wallet, so it is saved with tracking and alerts both off.
+        entry = personal.get(scope, user_id, addr)
+    named = bool(canonical_name and name and _name_canonically(addr, name, by))
+    return {"ok": True, "outcome": outcome, "address": addr, "chain": fam,
+            "scope": scope, "entry": entry, "named": named,
+            "webhook_changed": personal.tracked_addresses("solana") != before}
+
+
+def untrack(address: str, *, scope, user_id) -> dict:
+    """Stop streaming and alerting. The entry -- and everything RayTrack
+    recorded about the wallet -- is kept."""
+    addr = personal.norm(address)
+    before = personal.tracked_addresses("solana")
+    entry = personal.set_state(scope, user_id, addr, tracking=False)
+    if entry is None:
+        return {"ok": False, "outcome": "not in this list"}
+    return {"ok": True, "outcome": "stopped", "address": addr,
+            "scope": scope, "entry": entry,
+            "webhook_changed": personal.tracked_addresses("solana") != before}
+
+
+def get(address: str, *, scope, user_id) -> dict | None:
+    return describe(address, personal.get(scope, user_id, address))
+
+
+def owner_entries(address: str | None = None) -> list[dict]:
+    """The owner's entries in the tracking rooms (optionally one wallet),
+    each with the room's label -- what the modal pre-fills from."""
+    who = owner_id()
+    if who is None:
+        return []
+    labels = {r["id"]: r["label"] for r in personal.tracking_rooms()}
+    want = personal.norm(address) if address else None
+    out = []
+    for e in personal.entries():
+        if e["user_id"] != who or e["chat_id"] not in labels:
+            continue
+        if want and e["address"] != want:
+            continue
+        d = describe(e["address"], e)
+        out.append({**d, "room": str(e["chat_id"]),
+                    "room_label": labels[e["chat_id"]]})
+    return out
+
+
+def listing(chain: str | None = None) -> list[dict]:
+    """The owner's tracked wallets across the tracking rooms."""
+    fam = None if not chain else ("solana" if chain == "solana" else "evm")
+    return [r for r in owner_entries() if fam is None or r["chain"] == fam]
+
+
+# ------------------------------------------------- tracked wallet performance --
+#
+# Owner section 43. Every tracked wallet with what it holds and how it is
+# doing, from the ONE ledger (`wallet_ledger.ledgers`, batched once per
+# chain). Stored reads only -- the ledger's prices are stored readings -- so
+# the page can poll it; a 45-second cache means five open tabs cost one
+# build. Unknown stays None: a wallet RayTrack has no trades for has no P&L,
+# not a P&L of $0.
+
+PERF_TTL = 45
+POSITIONS_SHOWN = 8
+RECENT_SHOWN = 10
+DAY = 86400
+_perf_cache: dict = {}
+_perf_lock = threading.Lock()
+
+
+def _evm_chains() -> list[str]:
+    try:
+        from audit import chains as _chains
+        return [c.key for c in _chains.ALL if c.is_evm]
+    except Exception:                                        # noqa: BLE001
+        return ["ethereum", "base", "bnb", "robinhood"]
+
+
+def _evm_chains_with_trades(addrs: list) -> dict | None:
+    """{address: [chains it has recorded trades on]} in one read, so the
+    ledger is asked only where there is something to replay. None when the
+    read failed -- which is not "no trades"."""
+    if not addrs:
+        return {}
+    try:
+        from data import engine
+        out: dict = {}
+        for i in range(0, len(addrs), 200):
+            part = addrs[i:i + 200]
+            marks = ",".join("?" for _ in part)
+            for r in engine.query(
+                    f"SELECT DISTINCT chain, wallet FROM trades WHERE "
+                    f"chain != 'solana' AND wallet IN ({marks})",
+                    tuple(part)) or []:
+                out.setdefault(r["wallet"], []).append(r["chain"])
+        return out
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def _position_row(b: dict) -> dict:
+    return {"token": b.get("token"), "symbol": b.get("symbol"),
+            "qty": b.get("qty"), "cost_basis_usd": b.get("cost_basis_usd"),
+            "value_usd": b.get("value_usd"),
+            "unrealised_usd": b.get("unrealised_usd"),
+            "realised_usd": b.get("realised_usd"),
+            "roi_pct": b.get("roi_pct"), "hold_seconds": b.get("hold_seconds"),
+            "buys": b.get("buys"), "sells": b.get("sells"),
+            "first_buy_ts": b.get("first_buy_ts"),
+            "last_buy_ts": b.get("last_buy_ts"),
+            "price_state": b.get("price_state"),
+            "price_age": b.get("price_age"),
+            "held_state": b.get("held_state")}
+
+
+def _book_view(book: dict | None, now: int) -> dict:
+    """What one ledger says, in the page's shape. None for every number the
+    ledger could not establish."""
+    if not book:
+        return {"read": False, "totals": None, "positions": [], "recent": [],
+                "buys_7d": None, "sells_7d": None, "dca_adds_7d": None,
+                "dca_tokens": [], "last_activity_ts": None}
+    from services import wallet_ledger
+    t = book.get("totals") or {}
+    books = book.get("books") or {}
+    open_books = [b for b in books.values() if b.get("open")]
+    open_books.sort(key=lambda b: (b.get("value_usd") is None,
+                                   -(b.get("value_usd") or 0),
+                                   -(b.get("last_buy_ts") or 0)))
+    week = now - 7 * DAY
+    trades = book.get("trades") or []
+    recent = [x for x in trades if (x.get("ts") or 0) >= week]
+    # A DCA ADD is a buy into a position that was already open -- the
+    # replay's own `qty_before`, so a re-entry after a full exit is not one.
+    adds: dict = {}
+    for e in book.get("events") or []:
+        if (e.get("side") == "buy" and (e.get("ts") or 0) >= week
+                and (e.get("qty_before") or 0) > 0):
+            adds[e.get("token")] = adds.get(e.get("token"), 0) + 1
+    syms = book.get("symbols") or {}
+    rows = wallet_ledger.trade_rows(book, limit=RECENT_SHOWN).get("rows") or []
+    # Win rate over the CLOSED positions whose result is known. A position
+    # sold from a bag of unknown cost realised an unknown, so it is neither
+    # a win nor a loss -- and with none graded the rate is None, not 0%.
+    graded = [b.get("realised_usd") for b in books.values()
+              if not b.get("open") and b.get("realised_usd") is not None]
+    won = sum(1 for x in graded if x > 0)
+    return {
+        "read": True,
+        "totals": {**{k: t.get(k) for k in (
+            "realised_usd", "unrealised_usd", "total_pnl_usd", "value_usd",
+            "cost_basis_usd", "invested_usd", "open_positions",
+            "closed_positions", "valued_positions", "unvalued_positions",
+            "positions_without_cost", "unbacked_proceeds_usd", "trades",
+            "buys", "sells", "first_trade_ts", "last_trade_ts")},
+            "graded_closed": len(graded), "won_closed": won,
+            "win_rate_pct": (round(100.0 * won / len(graded), 1)
+                             if graded else None)},
+        "positions": [_position_row(b) for b in open_books[:POSITIONS_SHOWN]],
+        "positions_more": max(0, len(open_books) - POSITIONS_SHOWN),
+        "recent": [{"ts": r.get("ts"), "side": r.get("side"),
+                    "token": r.get("token"), "symbol": r.get("symbol"),
+                    "qty": r.get("qty"), "usd": r.get("usd"),
+                    "price_usd": r.get("price_usd"),
+                    "position_before": r.get("position_before"),
+                    "position_after": r.get("position_after"),
+                    "usd_basis": r.get("usd_basis"),
+                    "tx_hash": r.get("tx_hash")} for r in rows],
+        "buys_7d": sum(1 for x in recent if x.get("side") == "buy"),
+        "sells_7d": sum(1 for x in recent if x.get("side") == "sell"),
+        "dca_adds_7d": sum(adds.values()),
+        "dca_tokens": [{"token": k, "symbol": syms.get(k), "adds": n}
+                       for k, n in sorted(adds.items(), key=lambda kv: -kv[1])
+                       if n >= 1][:5],
+        "last_activity_ts": t.get("last_trade_ts"),
+        "truncated": bool(book.get("truncated")),
+    }
+
+
+def _coverage(fam: str, streamed: bool, since) -> dict:
+    if fam != "solana":
+        return {"mode": "not_streamed", "observed_from": None,
+                "note": EVM_WHY}
+    if streamed:
+        return {"mode": "tracked", "observed_from": since,
+                "note": "Streamed: every swap it makes from the start of "
+                        "tracking is recorded. Before that, only what a "
+                        "history read found."}
+    return {"mode": "paused", "observed_from": since,
+            "note": "Saved with tracking off: nothing new is streamed, so "
+                    "figures stop at the last trade RayTrack saw."}
+
+
+def _build(chain: str | None, who: str, now: int) -> dict:
+    from services import wallet_ledger
+    try:
+        from data import nicknames
+        names_of = nicknames.many
+    except Exception:                                        # noqa: BLE001
+        names_of = lambda addrs: {}                          # noqa: E731
+    owner = owner_id()
+    admins = {int(a) for a in (getattr(config, "ADMIN_IDS", None) or [])}
+    labels = {r["id"]: r["label"] for r in personal.tracking_rooms()}
+
+    by_addr: dict = {}
+    for e in personal.entries():
+        mine = e["user_id"] in admins
+        if who == "mine" and not mine:
+            continue
+        # Somebody else's list counts only while it streams: a wallet they
+        # merely named is their private note, not something RayTrack tracks.
+        if not mine and not e.get("tracking"):
+            continue
+        fam = e.get("chain") or personal.chain_of(e["address"]) or "solana"
+        if chain and (("solana" if chain == "solana" else "evm") != fam):
+            continue
+        row = by_addr.setdefault(e["address"], {
+            "address": e["address"], "family": fam, "lists": [],
+            "others": 0, "own_name": None})
+        if mine:
+            row["lists"].append({
+                "room": str(e["chat_id"]),
+                "room_label": labels.get(e["chat_id"]) or (
+                    "your DM" if e["chat_id"] == e["user_id"] else "another chat"),
+                "owner": e["user_id"] == owner,
+                "tracking": bool(e.get("tracking")),
+                "alerts": bool(e.get("alerts")),
+                "alerts_on": e.get("alerts_on"),
+                "thresholds": dict(e.get("thresholds") or {}),
+                "since": e.get("tracked_since") or e.get("added")})
+            row["own_name"] = row["own_name"] or (e.get("name") or None)
+        else:
+            row["others"] += 1
+
+    addrs = list(by_addr)
+    names = names_of(addrs) or {}
+    sol_addrs = [a for a in addrs if by_addr[a]["family"] == "solana"]
+    evm_addrs = [a for a in addrs if by_addr[a]["family"] != "solana"]
+    books: dict = {}
+    read_ok: dict = {}
+    if sol_addrs:
+        got = wallet_ledger.ledgers("solana", sol_addrs)
+        for a in sol_addrs:
+            books[(a, "solana")] = (got or {}).get(a)
+            read_ok[a] = bool(got)
+    evm_seen = _evm_chains_with_trades(evm_addrs)
+    evm_where = evm_seen or {}
+    for ch in _evm_chains():
+        part = [a for a in evm_addrs if ch in (evm_where.get(a) or [])]
+        if not part:
+            continue
+        got = wallet_ledger.ledgers(ch, part)
+        for a in part:
+            books[(a, ch)] = (got or {}).get(a)
+
+    rows = []
+    for a in addrs:
+        r = by_addr[a]
+        fam = r["family"]
+        chains = (["solana"] if fam == "solana"
+                  else (evm_where.get(a) or []))
+        # One book per wallet: Solana's, or the EVM chain with the most
+        # recent trade (an EVM address is the same on all four chains).
+        book, used = None, (chains[0] if chains else None)
+        for ch in chains:
+            b = books.get((a, ch))
+            if b and (book is None or ((b.get("totals") or {}).get(
+                    "last_trade_ts") or 0) > ((book.get("totals") or {}).get(
+                    "last_trade_ts") or 0)):
+                book, used = b, ch
+        view = _book_view(book, now)
+        if fam == "solana" and not read_ok.get(a):
+            view["read_error"] = "the ledger could not be read"
+        elif fam != "solana" and not chains:
+            if evm_seen is None:
+                view["read_error"] = "the trade store could not be read"
+            else:
+                # Read, and there is nothing: RayTrack holds no trade for it.
+                view["read"] = True
+                view["no_trades"] = True
+        streamed = fam == "solana" and any(x["tracking"] for x in r["lists"])
+        if not r["lists"] and fam == "solana":
+            streamed = True            # somebody else streams it
+        starts = [int(x["since"]) for x in r["lists"] if x.get("since")]
+        if not starts and fam == "solana" and personal.tracked_since(a):
+            starts = [personal.tracked_since(a)]
+        since = min(starts) if starts else None
+        rows.append({
+            "address": a,
+            "chain": used or ("solana" if fam == "solana" else "evm"),
+            "family": fam,
+            "nickname": names.get(a) or r["own_name"],
+            "nickname_source": ("nickname" if names.get(a) else
+                                "your list" if r["own_name"] else None),
+            "lists": r["lists"],
+            "tracked_by_others": r["others"],
+            "tracking": streamed,
+            "alerts": any(x["alerts"] for x in r["lists"]),
+            "coverage": _coverage(fam, streamed, since),
+            **view,
+        })
+    rows.sort(key=lambda x: (x.get("last_activity_ts") is None,
+                             -(x.get("last_activity_ts") or 0)))
+
+    def total(key):
+        vals = [(x.get("totals") or {}).get(key) for x in rows]
+        known = [v for v in vals if v is not None]
+        return sum(known) if known else None
+
+    dca = [x["dca_adds_7d"] for x in rows if x.get("dca_adds_7d") is not None]
+
+    return {
+        "ok": True, "generated_at": now, "who": who, "chain": chain,
+        "rows": rows,
+        "summary": {
+            "wallets": len(rows),
+            "streamed": sum(1 for x in rows if x["tracking"]),
+            "alerting": sum(1 for x in rows if x["alerts"]),
+            "realised_usd": total("realised_usd"),
+            "unrealised_usd": total("unrealised_usd"),
+            "value_usd": total("value_usd"),
+            "open_positions": total("open_positions"),
+            "active_24h": sum(1 for x in rows if x.get("last_activity_ts")
+                              and x["last_activity_ts"] >= now - DAY),
+            "dca_adds_7d": sum(dca) if dca else None,
+            "with_pnl": sum(1 for x in rows if (x.get("totals") or {}).get(
+                "total_pnl_usd") is not None),
+        },
+        "rooms": [{"id": str(k), "label": v} for k, v in labels.items()],
+        "note": ("Money is RayTrack's own ledger of the trades it recorded: "
+                 "streamed wallets from the start of tracking, plus anything "
+                 "a history read found. A blank is a figure RayTrack cannot "
+                 "establish, never a zero."),
+        "provider_calls": 0,
+    }
+
+
+def performance(chain: str | None = None, who: str = "mine", *,
+                fresh: bool = False, now: int | None = None) -> dict:
+    """Tracked Wallet Performance. `who`: "mine" (the admins' lists) or
+    "all" (every streamed wallet; other people's are counted, never named
+    from their private lists)."""
+    who = "all" if who == "all" else "mine"
+    chain = (chain or None) if chain not in ("all", "") else None
+    key = (chain, who)
+    at = int(now or time.time())
+    hit = _perf_cache.get(key)
+    if hit and not fresh and at - hit[0] < PERF_TTL:
+        return hit[1]
+    with _perf_lock:
+        hit = _perf_cache.get(key)
+        if hit and not fresh and at - hit[0] < PERF_TTL:
+            return hit[1]
+        try:
+            out = _build(chain, who, at)
+        except Exception as e:                               # noqa: BLE001
+            return {"ok": False, "reason": f"could not build the tracked "
+                    f"wallet view: {type(e).__name__}"}
+        _perf_cache[key] = (at, out)
+        if len(_perf_cache) > 16:
+            _perf_cache.clear()
+            _perf_cache[key] = (at, out)
+        return out
+
+
+def forget_cache() -> None:
+    _perf_cache.clear()
+
+
+# ----------------------------------------------------------------- export --
+
+EXPORT_COLUMNS = [
+    ("nickname", "Nickname"), ("address", "Wallet"), ("chain", "Chain"),
+    ("rooms", "Rooms"), ("tracking", "Streamed"), ("alerts", "Alerts on"),
+    ("open_positions", "Open positions"), ("value_usd", "Value (USD)"),
+    ("realised_usd", "Realised P&L (USD)"),
+    ("unrealised_usd", "Unrealised P&L (USD)"),
+    ("total_pnl_usd", "Total P&L (USD)"),
+    ("win_rate_pct", "Win rate % (closed)"), ("buys_7d", "Buys 7d"),
+    ("sells_7d", "Sells 7d"), ("dca_adds_7d", "DCA adds 7d"),
+    ("last_activity_ts", "Last activity"), ("coverage", "Coverage"),
+]
+
+
+def export_rows(data: dict) -> list[dict]:
+    out = []
+    for r in data.get("rows") or []:
+        t = r.get("totals") or {}
+        out.append({
+            "nickname": r.get("nickname"), "address": r.get("address"),
+            "chain": r.get("chain"),
+            "rooms": ", ".join(x["room_label"] for x in r.get("lists") or [])
+                     or (f"{r['tracked_by_others']} other list(s)"
+                         if r.get("tracked_by_others") else None),
+            "tracking": bool(r.get("tracking")),
+            "alerts": bool(r.get("alerts")),
+            "open_positions": t.get("open_positions"),
+            "value_usd": t.get("value_usd"),
+            "realised_usd": t.get("realised_usd"),
+            "unrealised_usd": t.get("unrealised_usd"),
+            "total_pnl_usd": t.get("total_pnl_usd"),
+            "win_rate_pct": t.get("win_rate_pct"),
+            "buys_7d": r.get("buys_7d"), "sells_7d": r.get("sells_7d"),
+            "dca_adds_7d": r.get("dca_adds_7d"),
+            "last_activity_ts": r.get("last_activity_ts"),
+            "coverage": (r.get("coverage") or {}).get("mode"),
+        })
+    return out
+
+
+def export(fmt: str, chain: str | None = None, who: str = "mine"):
+    """(body, media_type, filename), or None for a format this box cannot
+    write. Every matching wallet, never just the visible page."""
+    from services import wallet_export as wx
+    fmt = (fmt or "xlsx").lower()
+    if fmt not in wx.FORMATS:
+        return None
+    data = performance(chain, who)
+    rows = export_rows(data)
+    day = time.strftime("%Y%m%d", time.gmtime())
+    stem = f"raytrack-tracked-wallets-{chain or 'all'}-{day}"
+    if fmt == "xlsx":
+        body = wx._xlsx(rows, EXPORT_COLUMNS, "Tracked wallets",
+                        about=[("who", who), ("chain", chain or "all"),
+                               ("note", data.get("note") or "")])
+    elif fmt == "json":
+        body = wx.as_json(data)
+    else:
+        body = wx._csv(rows, EXPORT_COLUMNS)
+    media = {"txt": "text/plain; charset=utf-8",
+             "csv": "text/csv; charset=utf-8",
+             "json": "application/json",
+             "xlsx": "application/vnd.openxmlformats-officedocument"
+                     ".spreadsheetml.sheet"}[fmt]
+    return body, media, f"{stem}.{fmt}"

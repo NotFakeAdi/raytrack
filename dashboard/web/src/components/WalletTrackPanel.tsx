@@ -10,11 +10,18 @@
 // tracker reads stored rows, so it sees the wallet on tokens RayTrack watches
 // and nowhere else; somebody who configures it believing otherwise will read
 // the silence as a broken bot.
+//
+// It is the SCHEDULED DIGEST (a watcher), not the live Track: live tracking
+// with alerts is the Track modal (`TrackWalletModal`), which streams the
+// wallet through the webhook. And its room is a select of the tracking rooms
+// (`/tracked/rooms`: Home, Godfather) -- it took a typed chat id once, and
+// the worker sent there raw, past every whitelist.
 
 import { useEffect, useState } from "react";
 import { ApiError } from "../lib/api";
 import { setTracking, type Tracking } from "../lib/intel";
 import { useLive } from "../lib/refresh";
+import type { TrackRoom } from "../lib/tracked";
 import { Badge, Panel, num } from "../lib/ui";
 
 interface Vocab {
@@ -47,6 +54,10 @@ export function WalletTrackPanel({
   onChanged: () => void;
 }) {
   const vocab = useLive<Vocab>("/intel/tracking/vocabulary", {});
+  const rooms = useLive<{ rooms: TrackRoom[] }>("/tracked/rooms");
+  const roomList = rooms.data?.rooms ?? [];
+  const roomLabel = (id: number | null | undefined) =>
+    roomList.find((r) => r.id === String(id))?.label ?? null;
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -133,7 +144,7 @@ export function WalletTrackPanel({
 
   return (
     <Panel
-      title="Track this wallet"
+      title="Scheduled digest (watcher)"
       note={v?.cost}
       actions={
         on ? (
@@ -165,7 +176,10 @@ export function WalletTrackPanel({
           <span className="field">
             <span className="field-label">Room</span>
             <span className="field-value">
-              {state!.chat_id ?? "none — checked but not sent anywhere"}
+              {state!.chat_id == null
+                ? "none — checked but not sent anywhere"
+                : roomLabel(state!.chat_id)
+                  ?? "not a tracking room — checked, never sent"}
             </span>
           </span>
           <span className="field">
@@ -180,7 +194,7 @@ export function WalletTrackPanel({
 
       <div className="detail-actions" style={{ marginTop: 8 }}>
         {!open && (
-          <button onClick={openForm}>{on ? "Change" : "Start tracking"}</button>
+          <button onClick={openForm}>{on ? "Change" : "Start digest"}</button>
         )}
         {on && (
           <>
@@ -239,11 +253,13 @@ export function WalletTrackPanel({
               ))}
             </select>
             <h4>Send to</h4>
-            <input
-              placeholder="telegram chat id (blank = check only)"
-              value={chat}
-              onChange={(e) => setChat(e.target.value)}
-            />
+            <select value={roomLabel(chat ? Number(chat) : null) ? chat : ""}
+                    onChange={(e) => setChat(e.target.value)}>
+              <option value="">nowhere — check only</option>
+              {roomList.map((r) => (
+                <option key={r.id} value={r.id}>{r.label}</option>
+              ))}
+            </select>
           </div>
 
           <div className="track-col">
@@ -271,7 +287,7 @@ export function WalletTrackPanel({
               disabled={busy || !events.length}
               onClick={() => act(on ? "update" : "start")}
             >
-              {busy ? "saving…" : on ? "Save changes" : "Start tracking"}
+              {busy ? "saving…" : on ? "Save changes" : "Start digest"}
             </button>
             <button onClick={() => setOpen(false)}>Cancel</button>
             {err && <span className="action failed">{err}</span>}

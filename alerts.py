@@ -212,16 +212,24 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                   recipients: list[dict], *, event_id: str, kind: str,
                   wallet: str | None = None, leg: dict | None = None,
                   cluster_n: int = 0, cluster_sol: float = 0.0,
-                  recheck=None) -> list[tuple[int, int]]:
+                  recheck=None, signals: dict | None = None) -> list[tuple[int, int]]:
     """Send a tracked-wallet alert to exactly the people who asked for it.
 
     Every recipient goes through the same gate, in this order, and every
     decision lands in the notification ledger (db.notifications), so "why did
     this send?" and "why did that not?" both have an answer:
 
-      paused -> below this chat's threshold -> already sent (dedup on
-      event_id) -> subscription changed while the card was being built
-      (`recheck`) -> Telegram refused.
+      paused -> not a category this wallet alerts on / below this chat's
+      threshold -> already sent (dedup on event_id) -> subscription changed
+      while the card was being built (`recheck`) -> Telegram refused.
+
+    `signals` is `trackprefs.signals(...)` for a single wallet's trade: the
+    categories it belongs to (buy, new position, heavy DCA, large change,
+    sell) with the dollars each is measured by. Each recipient's own ticked
+    categories and USD bars (`alerts_on`, `thresholds`, riding on the
+    recipient from `personal.recipients`) decide; a category nobody ticked
+    never sends. Without `signals` (a cluster) the room's bars decide, as
+    they always did.
 
     `recipients` come from personal.recipients(), which has already dropped
     anybody whose alerts were switched on after the event happened.
@@ -239,7 +247,15 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
         if not alertprefs.awake({to: None}):
             db.notify_skip(to, event_id, kind, "paused", **common)
             continue
-        if not trackprefs.passes(r["chat_id"], leg, cluster_n, cluster_sol):
+        fired: list[str] = []
+        if signals is not None:
+            fired, why = trackprefs.significant(
+                r["chat_id"], signals, r.get("alerts_on"),
+                r.get("thresholds"), side=(leg or {}).get("side") or kind)
+            if not fired:
+                db.notify_skip(to, event_id, kind, why, **common)
+                continue
+        elif not trackprefs.passes(r["chat_id"], leg, cluster_n, cluster_sol):
             db.notify_skip(to, event_id, kind, "below this chat's threshold",
                            **common)
             continue
@@ -256,6 +272,13 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                 else "tracked in this group")
         head = (f"👤 <b>{name}</b> · {what}"
                 if name else f"👤 <i>{what[0].upper() + what[1:]}</i>")
+        # Which of the categories THIS recipient ticked made it worth a
+        # message, beyond the trade itself (the headline already says BUY or
+        # SELL): "🆕 new position", "heavy DCA: 4th buy in 7d".
+        notes = [str(signals[k].get("note")) for k in fired
+                 if signals and (signals.get(k) or {}).get("note")]
+        if notes:
+            head += " · " + html.escape(" · ".join(notes))
         try:
             resp = await client.post(API.format(TELEGRAM_TOKEN), timeout=20, json={
                 "chat_id": to, "text": with_header(body, head),

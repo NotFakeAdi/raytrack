@@ -11,6 +11,7 @@ import { useNavigate } from "react-router-dom";
 import { ApiError } from "../lib/api";
 import { exportWallet, setStatus, setWatcher, type Status } from "../lib/intel";
 import { Copy, explorer } from "../lib/ui";
+import { TrackButton } from "./TrackWalletModal";
 
 export function ExportMenu({
   label = "Export",
@@ -205,19 +206,10 @@ export function WalletActions({
       <button className="tiny" onClick={() => nav(`/admin/wallets/${chain}/${address}`)}>
         open
       </button>
-      <button
-        className="tiny"
-        title="Configure tracking on the wallet's own page"
-        // `?more=lifecycle`, NOT `#track`. There is no element with
-        // id="track" anywhere in the app, so this landed on the wallet
-        // page with the tracking form still collapsed and nothing to
-        // say why -- the button looked broken rather than absent. The
-        // form lives in the lifecycle section, which the page opens from
-        // the `more` key in the URL.
-        onClick={() => nav(`/admin/wallets/${chain}/${address}?more=lifecycle`)}
-      >
-        track
-      </button>
+      {/* Owner section 39: Track opens the small in-page modal (nickname,
+          alerts, bars, room) and posts to the ONE tracking service -- it
+          used to navigate to the wallet page's scheduled-digest form. */}
+      <TrackButton chain={chain} address={address} onTracked={() => onDone?.()} />
       <StatusControl chain={chain} address={address} current={status}
                      onDone={onDone} compact />
       <ExportMenu label="" run={(f) => exportWallet(chain, address, f)} />

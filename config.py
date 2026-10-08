@@ -121,6 +121,15 @@ else:
 # code per channel. Discord only; empty means "per-channel, like Telegram".
 GUILD_IDS = _ids(os.getenv("DISCORD_GUILD_IDS", "")) if IS_DISCORD else []
 
+# The owner's testing / grandfather ("Godfather") group. It was a constant in
+# ops/destinations (FALLBACK_HOME_CHAT) and only reachable as the last-resort
+# home room; tracked-wallet alerts need it too, and services/ may not import
+# ops/, so the one value lives here and both read it. Tracking may ONLY go to
+# the home rooms (CHAT_IDS) and this group -- `personal.tracking_rooms()`.
+# Set GODFATHER_CHAT_ID="" to have no such group.
+_GODFATHER = _ids(os.getenv("GODFATHER_CHAT_ID", "-1004402212651"))
+GODFATHER_CHAT_ID = _GODFATHER[0] if _GODFATHER else None
+
 
 def is_group(chat_id) -> bool:
     """Is this a room with other people in it, or one person's DM?
@@ -154,6 +163,16 @@ def note_chat_kind(chat_id, is_dm: bool) -> None:
 MIN_BUY_SOL       = _f("MIN_BUY_SOL", 1.0)
 ALERT_A_SELLS     = os.getenv("ALERT_A_SELLS", "false").lower() == "true"
 MIN_SELL_SOL      = _f("MIN_SELL_SOL", 2.0)
+
+# Tracked-wallet alerts in DOLLARS, one bar per category (owner section 40).
+# A priced leg is measured against these; an UNPRICED one falls back to the
+# SOL bars above and is never treated as $0. A room's explicit SOL override
+# (`/set min_buy_sol 5`) still wins over these defaults -- it was a choice.
+MIN_BUY_USD          = _f("MIN_BUY_USD", 200.0)     # an important buy
+MIN_SELL_USD         = _f("MIN_SELL_USD", 400.0)    # an important sell
+MIN_NEW_POSITION_USD = _f("MIN_NEW_POSITION_USD", 500.0)  # a new position
+MIN_DCA_USD          = _f("MIN_DCA_USD", 1000.0)    # bought across the DCA adds
+MIN_CHANGE_USD       = _f("MIN_CHANGE_USD", 1000.0)  # a large position change
 
 CLUSTER_WINDOW_MIN  = _i("CLUSTER_WINDOW_MIN", 30)
 CLUSTER_MIN_WALLETS = _i("CLUSTER_MIN_WALLETS", 2)
@@ -207,6 +226,11 @@ TUNABLE = {
     "min_buy_sol":         ("MIN_BUY_SOL", float),
     "min_sell_sol":        ("MIN_SELL_SOL", float),
     "alert_a_sells":       ("ALERT_A_SELLS", bool),
+    "min_buy_usd":         ("MIN_BUY_USD", float),
+    "min_sell_usd":        ("MIN_SELL_USD", float),
+    "min_new_usd":         ("MIN_NEW_POSITION_USD", float),
+    "min_dca_usd":         ("MIN_DCA_USD", float),
+    "min_change_usd":      ("MIN_CHANGE_USD", float),
     "cluster_window_min":  ("CLUSTER_WINDOW_MIN", int),
     "cluster_min_wallets": ("CLUSTER_MIN_WALLETS", int),
     "cluster_min_sol":     ("CLUSTER_MIN_SOL", float),

@@ -535,18 +535,64 @@ def request(chain: str, wallet: str, *, priority: int = 5,
     return {**status(chain, addr), "requeued": True}
 
 
+# WHO GETS THE HOUR, IN ORDER (.402). Asked as "tracked wallets and inbox
+# candidates jump to the front": 0 an investigation, 1 a tracked wallet, 2 a
+# qualified inbox candidate, 3 a /scan or Discovery wallet (holders, top-30
+# traders, winners' early buyers), 4 the rest -- counterparties the registry
+# sweep reads once. Worked out when a job is PICKED, not stored: a wallet
+# tracked or offered after it was queued moves up at once, and its stored
+# priority -- what the hourly allowance reads -- is untouched. This moves
+# WHICH wallet gets the hour, never how much.
+TIERS = {0: "investigation", 1: "tracked", 2: "candidate",
+         3: "scan/discovery", 4: "counterparty"}
+
+
+def _tier_sql() -> tuple[str, tuple]:
+    """The tier as a SQL expression over `wallet_backfills`, and its args."""
+    try:
+        import personal
+        # ponytail: tracked addresses bound inline; join a table if the
+        # tracked set ever nears SQLite's 32k-variable limit.
+        tracked = sorted(personal.tracked_addresses(None))
+    except Exception:                                        # noqa: BLE001
+        tracked = []
+    try:
+        from services.wallet_import import VIEWS
+        qualified = tuple(VIEWS["qualified"])
+    except Exception:                                        # noqa: BLE001
+        qualified = ()
+    is_tracked = (f"wallet IN ({','.join('?' * len(tracked))})"
+                  if tracked else "0=1")
+    is_candidate = (
+        "EXISTS (SELECT 1 FROM wallet_candidates c WHERE "
+        "c.chain=wallet_backfills.chain AND c.address=wallet_backfills.wallet "
+        f"AND c.state IN ({','.join('?' * len(qualified))}))"
+        if qualified else "0=1")
+    return (f"CASE WHEN COALESCE(priority, 5) <= 1 THEN 0 "
+            f"WHEN {is_tracked} THEN 1 WHEN {is_candidate} THEN 2 "
+            f"WHEN priority = 2 THEN 1 WHEN priority = 3 THEN 3 ELSE 4 END",
+            (*tracked, *qualified))
+
+
 @safe(None)
 def next_job(now: int | None = None) -> dict | None:
     """The most urgent job that is due: QUEUED, or a retry whose time came.
 
     A RUNNING row older than STALE_RUNNING belongs to a process that died
     mid-run; it is picked up again rather than left RUNNING forever.
+
+    A RATE_LIMITED row is due again whatever its attempts (.402). A 429 is
+    the key being busy, not the wallet being unreadable, and counting it
+    against MAX_ATTEMPTS dropped 132 wallets from the queue for good on
+    production. Its backoff still doubles, capped at an hour.
     """
     now = now or _now()
+    tier, tier_args = _tier_sql()
     return engine.one(
         "SELECT * FROM wallet_backfills WHERE "
-        "((state=? AND COALESCE(next_run_ts,0)<=?) OR (state IN (?,?) AND attempts<? AND "
-        "COALESCE(next_run_ts,0)<=?) OR (state=? AND started_ts<?) "
+        "((state=? AND COALESCE(next_run_ts,0)<=?) OR (state=? AND attempts<? AND "
+        "COALESCE(next_run_ts,0)<=?) OR (state=? AND COALESCE(next_run_ts,0)<=?) "
+        "OR (state=? AND started_ts<?) "
         "OR (state=? AND next_run_ts IS NOT NULL AND next_run_ts<=?)) "
         # A first read before a resume at the same priority: on .186's first
         # boot, 36 old partial reads took the hour's whole allowance and the
@@ -555,11 +601,46 @@ def next_job(now: int | None = None) -> dict | None:
         # get the deepest history the hour allows). `reason` is TEXT on
         # both backends, so a prefix LIKE is portable; `detail` is JSONB
         # on Postgres and could not carry the mark.
-        "ORDER BY priority ASC, CASE WHEN state=? THEN 1 ELSE 0 END ASC, "
+        f"ORDER BY {tier} ASC, priority ASC, "
+        "CASE WHEN state=? THEN 1 ELSE 0 END ASC, "
         "CASE WHEN reason LIKE ? THEN 0 ELSE 1 END ASC, "
         "requested_ts ASC LIMIT 1",
-        (QUEUED, now, FAILED, RATE_LIMITED, MAX_ATTEMPTS, now, RUNNING,
-         now - STALE_RUNNING, PARTIAL, now, PARTIAL, DORMANT_REASON + "%"))
+        (QUEUED, now, FAILED, MAX_ATTEMPTS, now, RATE_LIMITED, now, RUNNING,
+         now - STALE_RUNNING, PARTIAL, now, *tier_args, PARTIAL,
+         DORMANT_REASON + "%"))
+
+
+@safe(None)
+def _park(job: dict, until: int) -> None:
+    """Hold back every background Solana read the hour refuses, together.
+
+    Parking only the job asked about (before .402) made the queue take
+    turns: each parked job had its own three-minute timer, so the hour's
+    next free pages went to whichever timer ran out first, not to the most
+    urgent job -- and the hour is spent within minutes of opening. Parked
+    together, they all come due at once and `next_job`'s order decides.
+
+    With pages still left (held back by FIRST_READ_RESERVE) only resumes
+    wait; first reads may use the reserve. With another provider able to
+    take a held-back read (`_fallback_ok`), only this job waits, so the
+    rest of the line can still go to it.
+    """
+    if _spare_providers("solana"):
+        engine.execute("UPDATE wallet_backfills SET next_run_ts=? WHERE "
+                       "chain=? AND wallet=?",
+                       (until, job["chain"], job["wallet"]), write=True)
+        return
+    states = ((PARTIAL,) if background_room() > 0
+              else (QUEUED, PARTIAL, FAILED, RATE_LIMITED))
+    # A PARTIAL with no resume time has stopped for a stated reason; parking
+    # would schedule it, so only rows that already have a turn are moved.
+    engine.execute(
+        "UPDATE wallet_backfills SET next_run_ts=? WHERE chain='solana' "
+        "AND COALESCE(priority, 5) >= 3 "
+        f"AND state IN ({','.join('?' * len(states))}) "
+        "AND (state=? OR next_run_ts IS NOT NULL) "
+        "AND COALESCE(next_run_ts, 0) < ?",
+        (until, *states, QUEUED, until), write=True)
 
 
 def _claim(chain: str, addr: str, now: int) -> bool:
@@ -1778,14 +1859,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                 # a job parked for ten is a job that is not due when the
                 # reserve frees up, which is how first reads ended up behind
                 # resumes that were never parked at all.
-                try:
-                    engine.execute(
-                        "UPDATE wallet_backfills SET next_run_ts=? WHERE "
-                        "chain=? AND wallet=?",
-                        (_now() + HELD_BACK_RETRY, job["chain"],
-                         job["wallet"]), write=True)
-                except Exception:                            # noqa: BLE001
-                    pass
+                _park(job, _now() + HELD_BACK_RETRY)
                 await asyncio.sleep(poll)
                 continue
         try:
@@ -1873,6 +1947,16 @@ def metrics(window: int = 86400) -> dict:
     by_priority = {int(r["priority"]): r["n"] for r in engine.query(
         "SELECT priority, COUNT(*) AS n FROM wallet_backfills WHERE state=? "
         "GROUP BY priority", (QUEUED,)) or []}
+    # Everything still waiting for a turn, by who it is for -- the order
+    # `next_job` serves (.402). A rate-limited row is waiting, not failed.
+    tier, tier_args = _tier_sql()
+    by_tier = {TIERS.get(int(r["tier"]), str(r["tier"])): r["n"]
+               for r in engine.query(
+        f"SELECT {tier} AS tier, COUNT(*) AS n FROM wallet_backfills WHERE "
+        "state IN (?,?) OR (state=? AND next_run_ts IS NOT NULL) "
+        "OR (state=? AND attempts<?) GROUP BY 1 ORDER BY 1",
+        (*tier_args, QUEUED, RATE_LIMITED, PARTIAL, FAILED, MAX_ATTEMPTS))
+        or []}
     oldest = engine.one("SELECT MIN(requested_ts) AS t FROM wallet_backfills "
                         "WHERE state=?", (QUEUED,)) or {}
     done = engine.query(
@@ -1895,6 +1979,7 @@ def metrics(window: int = 86400) -> dict:
         "queue_depth": by_state.get(QUEUED, 0),
         "queued_by_priority": {PRIORITIES.get(k, str(k)): v
                                for k, v in sorted(by_priority.items())},
+        "waiting_by_tier": by_tier,
         "oldest_queued_s": (now - oldest["t"]) if oldest.get("t") else None,
         "by_state": by_state,
         "finished_24h": len(done),

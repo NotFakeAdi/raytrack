@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.402",
+        "headline": "Your tracked wallets and inbox candidates get their history read first",
+        "changed": [
+            "<b>History reads now go in a strict order:</b> wallets you track, "
+            "then candidates waiting in the dashboard inbox, then wallets a "
+            "/scan or Discovery run found (holders and top 30 traders), and "
+            "only then the counterparties seen in passing. A wallet you track "
+            "or that reaches the inbox after it was queued moves to the front "
+            "straight away.",
+        ],
+        "fixed": [
+            "<b>The queue was taking turns instead of keeping order.</b> The "
+            "hour's history pages run out within minutes, and each waiting "
+            "read had its own retry timer, so the next free pages went to "
+            "whichever timer ran out first. They now wait together, and the "
+            "most important read goes first.",
+            "<b>132 wallets had dropped out of the queue for good</b> after "
+            "being told \"too many requests\" five times. A busy key is not "
+            "an unreadable wallet: they now wait (up to an hour at a time) "
+            "and try again, and are back in line.",
+        ],
+        "notes": [
+            "Same speed as before: 40 history pages an hour on the shared "
+            "Helius key. This changes which wallets are read first, not how "
+            "many. /health shows the line by kind under "
+            "providers → backfill → waiting_by_tier.",
+        ],
+    },
+    {
         "version": "2026.09.25.401",
         "headline": "Market cap and prices fixed for coins whose biggest pool is against a stablecoin",
         "fixed": [

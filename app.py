@@ -3043,7 +3043,8 @@ def _provider_health() -> dict:
         q = wallet_backfill.metrics()
         return {"sources": rows,
                 "backfill": {k: q.get(k) for k in
-                             ("queue_depth", "oldest_queued_s", "by_state",
+                             ("queue_depth", "waiting_by_tier",
+                              "oldest_queued_s", "by_state",
                               "run_p50_s", "run_p95_s", "failure_rate_24h",
                               "stale_running")}}
     except Exception as e:                                   # noqa: BLE001

@@ -95,6 +95,20 @@ waits (`next_run_ts`, which QUEUED rows now honour) and anything more urgent
 runs first; investigations and tracked wallets are never held back. Raise the
 allowance only after checking Helius's 429 count on /health.
 
+**Who gets the hour is a TIER, worked out at pick time (`.402`).**
+`next_job` orders by `_tier_sql()` before the stored priority:
+investigation, tracked (`personal.tracked_addresses`), qualified inbox
+candidate (`wallet_import.VIEWS["qualified"]`), scan/Discovery (P3), the
+rest (P4+). The stored priority is NOT raised, so a tracked wallet first
+read by the registry sweep jumps the line but stays under the allowance.
+Two traps it fixed: a spent hour parked each job on its OWN 180s timer, so
+the queue took turns by whose timer expired first -- `_park` now parks the
+whole background line together (resumes only, under the reserve; just the
+job, when another provider can take the rest). And a RATE_LIMITED row is
+due whatever its `attempts`: counting 429s against MAX_ATTEMPTS had
+dropped 132 wallets for good. `/health` providers.backfill
+`waiting_by_tier` is the line.
+
 **Dormant wallets read deepest (section 21).** A read whose `reason` starts
 `dormant` (set by `request(dormant=True)`, or found by
 `registry.known_dormant`, and kept across later requests) goes first among

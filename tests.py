@@ -35576,6 +35576,113 @@ def test_a_dormant_wallet_reads_deeper_within_the_same_hourly_allowance():
               ("PARTIAL", True, wb.dormant_max_total_pages()))
 
 
+def test_tracked_wallets_and_inbox_candidates_get_the_hour_before_counterparties():
+    """.402, asked as "active tracked wallets and inbox candidates jump to the
+    front of the queue", with /health showing 132 history reads parked as
+    RATE_LIMITED for good. Three things were wrong: the order knew nothing of
+    tracking or the inbox (a tracked wallet first read by the registry sweep
+    sat at priority 4 among counterparties); a spent hour parked each job on
+    its own three-minute timer, so the next free pages went to whichever
+    timer ran out first, not the most urgent job; and a 429 counted against
+    MAX_ATTEMPTS, so five busy hours dropped a wallet for good. The hourly
+    allowance is unchanged: the order moves WHICH wallet gets the hour."""
+    import inspect
+    import time
+    import personal
+    _fresh_store()
+    from data import engine
+    from services import wallet_backfill as wb
+    now = int(time.time())
+    T, Q, S, C = ("Trak" + "t" * 40, "Cand" + "c" * 40, "Scan" + "s" * 40,
+                  "Cpty" + "p" * 40)
+    real_tracked, real_spare = personal.tracked_addresses, wb._spare_providers
+    personal.tracked_addresses = lambda chain="solana": {T}
+    wb._spare_providers = lambda chain: []
+    try:
+        with _with_env(BACKFILL_SOLANA_PAGES_PER_HOUR=None):
+            for i, (w, p, by) in enumerate(((C, 4, "registry"), (T, 4, "registry"),
+                                            (Q, 4, "registry"), (S, 3, "discovery"))):
+                wb.request("solana", w, priority=p, reason="test",
+                           requested_by=by, dormant=False)
+                engine.execute("UPDATE wallet_backfills SET requested_ts=? WHERE "
+                               "wallet=?", (now - 1000 + i, w), write=True)
+            engine.execute(
+                "INSERT INTO wallet_candidates(chain,address,state,created_at,"
+                "updated_at) VALUES('solana',?,'PENDING',?,?)", (Q, now, now),
+                write=True)
+
+            order = []
+            for _ in range(4):
+                job = wb.next_job(now=now)
+                order.append(job["wallet"])
+                engine.execute("UPDATE wallet_backfills SET state='COMPLETE' "
+                               "WHERE wallet=?", (job["wallet"],), write=True)
+            check("tracked, then the inbox, then a scan's wallet, then a "
+                  "counterparty -- whatever the stored priority says",
+                  order, [T, Q, S, C])
+            check("the tracked wallet keeps its stored priority, so the "
+                  "hourly allowance still holds it back",
+                  (wb.get("solana", T)["priority"],
+                   wb.solana_background_pages_per_hour()), (4, 40))
+
+            engine.execute("UPDATE wallet_backfills SET state='QUEUED', "
+                           "next_run_ts=?", (now,), write=True)
+            check("waiting_by_tier names each tier's line",
+                  wb.metrics()["waiting_by_tier"],
+                  {"tracked": 1, "candidate": 1, "scan/discovery": 1,
+                   "counterparty": 1})
+
+            # A spent hour: every background read waits TOGETHER, so the
+            # next free pages go to the front of the line.
+            wb._bg_pages[:] = [(time.time(), 40)]
+            stopped = "Stop" + "s" * 40
+            wb.request("solana", stopped, priority=4, reason="test",
+                       requested_by="registry", dormant=False)
+            engine.execute("UPDATE wallet_backfills SET state='PARTIAL', "
+                           "next_run_ts=NULL WHERE wallet=?", (stopped,), write=True)
+            wb._park(wb.next_job(now=now), now + wb.HELD_BACK_RETRY)
+            check("nothing is handed out while the line is parked",
+                  wb.next_job(now=now), None)
+            check("a stopped read is not scheduled by parking",
+                  wb.get("solana", stopped)["next_run_ts"], None)
+            check("and when the park ends the most urgent job goes first",
+                  wb.next_job(now=now + wb.HELD_BACK_RETRY)["wallet"], T)
+            check("the worker parks the line, not one job",
+                  "_park(job, _now() + HELD_BACK_RETRY)" in inspect.getsource(wb.worker),
+                  True)
+
+            # Pages left, but only the reserve: first reads go on, resumes wait.
+            wb._bg_pages[:] = [(time.time(), 40 - wb.FIRST_READ_RESERVE)]
+            engine.execute("UPDATE wallet_backfills SET next_run_ts=? WHERE "
+                           "wallet IN (?,?,?,?)", (now, T, Q, S, C), write=True)
+            engine.execute("UPDATE wallet_backfills SET state='PARTIAL' WHERE "
+                           "wallet=?", (T,), write=True)
+            wb._park(wb.get("solana", T), now + wb.HELD_BACK_RETRY)
+            check("the reserve parks resumes only; the first read goes",
+                  wb.next_job(now=now)["wallet"], Q)
+            wb._bg_pages[:] = []
+
+            # A 429 is a busy key, not an unreadable wallet.
+            engine.execute("UPDATE wallet_backfills SET state='COMPLETE'",
+                           write=True)
+            engine.execute("UPDATE wallet_backfills SET state='RATE_LIMITED', "
+                           "attempts=9, next_run_ts=? WHERE wallet=?",
+                           (now - 1, C), write=True)
+            engine.execute("UPDATE wallet_backfills SET state='FAILED', "
+                           "attempts=9, next_run_ts=? WHERE wallet=?",
+                           (now - 1, S), write=True)
+            check("a rate-limited read comes back whatever its attempts; a "
+                  "failed one out of retries does not",
+                  (wb.next_job(now=now) or {}).get("wallet"), C)
+            engine.execute("UPDATE wallet_backfills SET next_run_ts=? WHERE "
+                           "wallet=?", (now + 600, C), write=True)
+            check("and it still waits out its backoff",
+                  wb.next_job(now=now), None)
+    finally:
+        personal.tracked_addresses, wb._spare_providers = real_tracked, real_spare
+        wb._bg_pages[:] = []
+
+
 # ------------------------------------------------ wallet quality engine --
 
 def _q_trade(w, tok, side, usd, ts, n, chain="solana", qty=100.0):

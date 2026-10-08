@@ -22,7 +22,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
-import { useScrollFade } from "../lib/motion";
+import { scrollBehavior, useScrollFade } from "../lib/motion";
 import { Tip } from "../lib/ui";
 
 export interface Column<T> {
@@ -123,7 +123,10 @@ function useOffscreen(deps: unknown[]) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(measure, deps);
   const scroll = (dir: 1 | -1) =>
-    wrap.current?.scrollBy({ left: dir * wrap.current.clientWidth * 0.75, behavior: "smooth" });
+    // `scrollBehavior()`: a jump under reduced motion, never a hard-coded
+    // smooth scroll (the section 44 guard).
+    wrap.current?.scrollBy({ left: dir * wrap.current.clientWidth * 0.75,
+                             behavior: scrollBehavior() });
   return { ref, off, scroll };
 }
 

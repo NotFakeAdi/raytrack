@@ -171,6 +171,7 @@ def _meta(key: str):
                          (key,), default=None)
 
 
+@safe(None)
 def _set_meta(key: str, value: str, now: int) -> None:
     engine.execute(
         "INSERT INTO schema_meta(key, value, updated_at) VALUES(?,?,?) "
@@ -179,7 +180,7 @@ def _set_meta(key: str, value: str, now: int) -> None:
 
 
 @safe({"state": BUILDING, "older": None, "built_version": None,
-               "built_at": None})
+       "built_at": None})
 def baseline(count: bool = False) -> dict:
     """Which baseline state holds now (module docstring). `count` adds how
     many reachable verdicts are still on an older version (for /health);

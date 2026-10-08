@@ -2186,6 +2186,36 @@ CREATE TABLE IF NOT EXISTS discovery_queue (
   error        TEXT_,
   UNIQUE (chain, token)
 )"""
+
+# ---- scantraders ----
+# Every /scan and dashboard Discovery run on a Solana token also walks that
+# token's top 30 historical traders (`services/top_traders_queue.py`). One
+# walk at a time (the Helius key it spends is the alert path's), so a
+# request that arrives while another walk runs WAITS here, durably, and is
+# drained one at a time -- never dropped, never two at once. The row is
+# also the link both ways: which discovery run asked, and which walk
+# answered it (`walk_run_id`, a TOPTRADERS discovery_runs row; a walk of
+# the same token inside REUSE_SECONDS is reused, `reused=1`).
+# UNIQUE (chain, discovery_run_id), NOT NULL: one request per run (a run
+# has one chain, and every key here names its chain first), so recording
+# a scan twice cannot queue a second walk.
+TABLES["top_traders_requests"] = """
+CREATE TABLE IF NOT EXISTS top_traders_requests (
+  id               PK_,
+  discovery_run_id INT_ NOT NULL,
+  chain            TEXT_ NOT NULL,
+  token            TEXT_ NOT NULL,
+  origin           TEXT_ NOT NULL,
+  identity         JSON_,
+  state            TEXT_ NOT NULL,
+  requested_at     INT_ NOT NULL,
+  started_at       INT_,
+  finished_at      INT_,
+  walk_run_id      INT_,
+  reused           BOOL_ NOT NULL DEFAULT 0,
+  error            TEXT_,
+  UNIQUE (chain, discovery_run_id)
+)"""
 INDEXES = [
     # RayTrack 2.0. Each serves a query the engine makes on every pass: the
     # activity worker asks "is this wallet tracked", the watch worker asks
@@ -2262,6 +2292,12 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_fwdret_wallet ON buy_forward_returns(chain, wallet, buy_ts)",
     "CREATE INDEX IF NOT EXISTS ix_fwdret_capture ON buy_forward_returns(capture_state, capture_checked_at)",
     "CREATE INDEX IF NOT EXISTS ix_dqueue_state ON discovery_queue(state, requested_at)",
+    # ---- scantraders ---- the drain's "oldest waiting", and the Discovery
+    # list's "tokens a discovery request walked".
+    "CREATE INDEX IF NOT EXISTS ix_ttreq_state ON top_traders_requests(state, requested_at)",
+    "CREATE INDEX IF NOT EXISTS ix_ttreq_token ON top_traders_requests(chain, token)",
+    "CREATE INDEX IF NOT EXISTS ix_ttreq_run ON top_traders_requests(discovery_run_id)",
+    "CREATE INDEX IF NOT EXISTS ix_ttreq_walk ON top_traders_requests(walk_run_id)",
     "CREATE INDEX IF NOT EXISTS ix_activity_ts ON user_activity(ts)",
     "CREATE INDEX IF NOT EXISTS ix_commands_ts ON commands(ts)",
     "CREATE INDEX IF NOT EXISTS ix_commands_user ON commands(telegram_id, ts)",

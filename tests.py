@@ -44100,6 +44100,417 @@ def test_top_traders_say_where_each_wallet_was_found_and_scroll_in_their_own_box
     check("and its header row stays on top",
           ".table-wrap.box thead th { position: sticky; top: 0;" in css, True)
 
+# ---- scantraders ----
+# Owner, .399: "/scan is finding notable wallets, I want it to also find top
+# traders, like top 30 and log it on this category, but also log into
+# discovered wallets ... if I add any ca to discovery, it check both top
+# holders and top traders, logs both wallets".
+
+def _st_reset():
+    """Every module-level piece of the walk machinery back to idle."""
+    from services import top_traders as tt, top_traders_queue as Q
+    from services import wallet_discovery as wd
+    tt._ACTIVE.clear()
+    tt.SPAWN = None
+    Q._LOOP = None
+    Q._TASKS.clear()
+    wd._DISCOVERED_CACHE.clear()
+
+
+def _st_scan_result(token: str, now: int, *, chain: str = "solana") -> dict:
+    """A full scan result, card-ready, from the ledger fixture."""
+    p = _scan_payload(token, now)
+    p["token"].update({"chain": chain, "mintAuthority": None,
+                       "freezeAuthority": None, "mintedTs": now - 3600})
+    p["stats"].update({"pooledPct": 9.8, "scanned": 20, "notable": 9,
+                       "notablePct": 13.2, "flaggedPct": 0})
+    for h in p["holders"]:
+        h.setdefault("labels", [])        # the scanners always send the list
+    return p
+
+
+def test_owner_scan_also_finds_the_top_30_traders_and_logs_them_with_discovery():
+    """Through the REAL Telegram /scan path (`audit.command.run` -> the card
+    -> `_record` -> the `record_scan` hook, in a thread): the card carries
+    ONE line saying the token's top 30 traders are being read, recording the
+    scan CALLS `request_top_traders`, the request waits durably (a thread
+    has no loop to walk on), the drain starts the walk in the background,
+    and every one of the 30 lands in the one wallet store as a TOP_TRADERS
+    sighting naming the /scan run that asked -- with From Plays listing the
+    walk as "/scan"."""
+    import asyncio
+    import commands  # noqa: F401  (installs the audit hooks)
+    from audit import command as ac, render
+    from data import engine
+    from services import plays as PS, top_traders as tt
+    from services import top_traders_queue as Q, wallet_discovery as wd
+    os.environ.pop("HELIUS_API_KEY", None)
+    os.environ.pop("SCAN_TOP_TRADERS", None)
+    now = _scan_store("scantraders_tg")
+    _st_reset()
+    check("commands.py installs the card's hook",
+          ac.scan_top_traders is wd.scan_top_traders, True)
+    asked, edits, spawned = [], [], []
+    real_req = wd.request_top_traders
+
+    def spy(*a, **k):
+        asked.append((a, k))
+        return real_req(*a, **k)
+
+    async def fake_scan(mint, params, paint):
+        return _st_scan_result(mint, now)
+
+    async def fake_edit(client, tg, chat_id, mid, text, markup=None, preview=None):
+        edits.append(text)
+
+    async def fake_reply(client, chat_id, text, mid=None, markup=None):
+        return {"result": {"message_id": 5}}
+
+    async def no_chart(client, mint):
+        return None
+    saved = (ac.run_scan, ac._safe_edit, ac.record_scan, ac.scan_top_traders,
+             ac._scan_chart)
+    ac.run_scan, ac._safe_edit, ac._scan_chart = fake_scan, fake_edit, no_chart
+    ac.record_scan, ac.scan_top_traders = wd.record_scan, wd.scan_top_traders
+    wd.request_top_traders = spy
+    tt.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        asyncio.run(ac.run(None, -100777, _TT_MINT, fake_reply, None,
+                           user_id=4242,
+                           who={"username": "op", "chat_type": "group"}))
+    finally:
+        (ac.run_scan, ac._safe_edit, ac.record_scan, ac.scan_top_traders,
+         ac._scan_chart) = saved
+        wd.request_top_traders = real_req
+    card = edits[-1]
+    check("the /scan card says, in one line, its top 30 traders are being read",
+          ("🏆 Its <b>top 30 traders</b> are being read in the background" in card,
+           "reported in the home group" in card,
+           card.count("top 30 traders")), (True, True, 1))
+    check("and stays HTML Telegram accepts, ending on its Notes",
+          (_tg_html_errors(card), card.rstrip().endswith("</blockquote>")),
+          ([], True))
+    run_id = engine.scalar("SELECT id FROM discovery_runs WHERE source='TELEGRAM' "
+                           "ORDER BY id DESC LIMIT 1")
+    check("recording the /scan CALLED the request, for its own run",
+          [(a, k.get("discovery_run_id"), k.get("source")) for a, k in asked],
+          [(("solana", _TT_MINT), run_id, "SCAN")])
+    req = Q.for_run(run_id)
+    check("recorded in a thread, it waits durably -- nothing walked yet",
+          (req["state"], req["origin"], req["walk_run_id"], len(spawned)),
+          ("QUEUED", "SCAN", None, 0))
+    block = wd.top_traders_of(run_id)
+    check("and the run's panel says it is queued, first in line",
+          (block["state"], block["position"], block["found_via"]),
+          ("queued", 1, "/scan"))
+
+    out = asyncio.run(Q.drain())
+    check("the drain starts exactly one walk, in the background",
+          (out["started"], len(spawned)), (1, 1))
+    req = Q.for_run(run_id)
+    walk = req["walk_run_id"]
+    ctx = engine.decode(engine.one("SELECT token_context FROM discovery_runs "
+                                   "WHERE id=?", (walk,))["token_context"])
+    check("linked both ways: the walk names the /scan run, the run the walk",
+          (req["state"], ctx.get("discovery_run_id"), ctx.get("asked_from"),
+           wd.run(run_id)["stages"]["top_traders"].get("run_id")),
+          ("RUNNING", run_id, "SCAN", walk))
+    txs, who = _tt_history()
+    restore = _tt_stub(txs)
+    try:
+        asyncio.run(spawned[0])
+    finally:
+        restore()
+        tt.SPAWN = None
+    check("when the walk ends the request is DONE", Q.for_run(run_id)["state"],
+          "DONE")
+    check("and the walk kept who asked (its context was merged, not replaced)",
+          engine.decode(engine.one("SELECT token_context FROM discovery_runs "
+                                   "WHERE id=?", (walk,))["token_context"])
+          .get("discovery_run_id"), run_id)
+    obs = engine.query("SELECT wallet, evidence FROM wallet_observations "
+                       "WHERE source='TOP_TRADERS' AND token=?", (_TT_MINT,))
+    evs = [engine.decode(o["evidence"]) for o in obs]
+    check("all 30 in the one wallet store, each naming the /scan run",
+          (len(obs), {e.get("discovery_run_id") for e in evs},
+           {e.get("found_via") for e in evs}), (30, {run_id}, {"/scan"}))
+    block = wd.top_traders_of(run_id)
+    check("the run's panel: done, its 30 ranked, a stored verdict on each",
+          (block["state"], len(block["rows"]), block["rows"][0]["wallet"],
+           block["rows"][0]["realised_usd"],
+           all("verdict" in r for r in block["rows"])),
+          ("done", 30, who["A"], 200.0, True))
+    listed = tt.runs()["runs"]
+    check("From Plays lists the walk with where it came from",
+          [(r["id"], r["found_via"], r["discovery_run_id"]) for r in listed],
+          [(walk, "/scan", run_id)])
+    check("and so does the walk itself",
+          (tt.result(walk) or {}).get("found_via"), "/scan")
+    plays = PS.plays_page({"basis": "all"}, limit=50)["rows"]
+    check("every play of the walk says it came via /scan",
+          {r["evidence"].get("found_via") for r in plays}, {"/scan"})
+    check("a second scan inside the half hour says the read is recent",
+          render.scan_top_traders_line(wd.scan_top_traders("solana", _TT_MINT)),
+          "🏆 Its <b>top 30 traders</b> were read in the last half hour · "
+          "good wallets are reported in the home group")
+    check("no line without the hook's answer (tests, no store)",
+          "top 30 traders" in render.summary(_st_scan_result(_TT_MINT, now)),
+          False)
+    _st_reset()
+
+
+def test_owner_top_trader_walks_go_one_at_a_time_queued_never_dropped():
+    """One walk at a time (the Helius key it spends is the alerts'): a
+    request that meets a running walk is QUEUED, a drain while it runs
+    starts nothing, and the walk ENDING drains the next -- one walk
+    answering every ask for that token. A token walked inside
+    REUSE_SECONDS is reused, never walked again."""
+    import asyncio
+    from services import top_traders as tt, top_traders_queue as Q
+    from services import wallet_discovery as wd
+    os.environ.pop("HELIUS_API_KEY", None)
+    os.environ.pop("SCAN_TOP_TRADERS", None)
+    _scan_store("scantraders_busy")
+    _st_reset()
+    spawned = []
+    tt.SPAWN = lambda coro: spawned.append(coro)
+    other = "OtherWalkMint" + "o" * 31
+    first = tt.start("solana", other, source="TELEGRAM")   # a walk is running
+
+    def run_row(src):
+        rid = wd.start_run("solana", _TT_MINT, source=src)
+        wd.finish_run(rid, counts={})
+        return rid
+    r1, r2, r3, r4 = (run_row("DASHBOARD"), run_row("TELEGRAM"),
+                      run_row("DASHBOARD"), run_row("DASHBOARD"))
+
+    async def ask(rid, src):
+        return wd.request_top_traders("solana", _TT_MINT, discovery_run_id=rid,
+                                      source=src)
+    a = asyncio.run(ask(r1, "DISCOVERY"))                    # on the loop
+    b = wd.request_top_traders("solana", _TT_MINT, discovery_run_id=r2,
+                               source="SCAN")                # in a thread
+    check("both asks meet the running walk and wait, durably",
+          (a["state"], b["state"], Q.waiting(), len(spawned)),
+          ("QUEUED", "QUEUED", 2, 0))
+    d = asyncio.run(Q.drain())
+    check("a drain while a walk runs starts nothing", (d["busy"], d["started"],
+                                                       len(spawned)), (True, 0, 0))
+    txs, who = _tt_history()
+    gap = Q.GAP_SECONDS
+    Q.GAP_SECONDS = 0
+
+    async def finish(coro):
+        await coro
+        for _ in range(10):
+            await asyncio.sleep(0)
+    restore = _tt_stub(txs)
+    try:
+        asyncio.run(finish(tt.execute(first["run_id"], "solana", other)))
+        check("the running walk ENDING starts the next one -- exactly one",
+              len(spawned), 1)
+        w = Q.for_run(r1)["walk_run_id"]
+        check("one walk answers both asks for the token",
+              [(Q.for_run(x)["state"], Q.for_run(x)["walk_run_id"]) for x in (r1, r2)],
+              [("RUNNING", w), ("RUNNING", w)])
+        check("and both runs are linked to it",
+              [wd.run(x)["stages"]["top_traders"].get("run_id") for x in (r1, r2)],
+              [w, w])
+        c = asyncio.run(ask(r3, "DISCOVERY"))
+        check("never two at once: a third ask while it walks waits",
+              (c["state"], len(spawned)), ("QUEUED", 1))
+        asyncio.run(finish(spawned[0]))
+    finally:
+        restore()
+        Q.GAP_SECONDS = gap
+    check("the walk done, the waiting ask is answered by it -- reused, no walk",
+          ([Q.for_run(x)["state"] for x in (r1, r2, r3)],
+           Q.for_run(r3)["walk_run_id"], bool(Q.for_run(r3)["reused"]),
+           len(spawned)), (["DONE", "DONE", "DONE"], w, True, 1))
+    e = asyncio.run(ask(r4, "DISCOVERY"))
+    check("inside REUSE_SECONDS an ask is answered at once from the store",
+          (e["state"], e["run_id"], e["reused"], len(spawned),
+           Q.for_run(r4)["state"]), ("REUSED", w, True, 1, "DONE"))
+    check("and the run's panel shows that walk's rows",
+          (wd.top_traders_of(r4)["state"], len(wd.top_traders_of(r4)["rows"]),
+           wd.top_traders_of(r4)["reused"]), ("done", 30, True))
+    check("nothing was dropped: no request is left waiting", Q.waiting(), 0)
+    _st_reset()
+
+
+def test_owner_evm_scans_record_top_traders_unsupported_and_walk_nothing():
+    """No free source lists an EVM token's past swaps, so a Base /scan
+    records UNSUPPORTED with top_traders' own reason on its run, queues no
+    walk, and its card says nothing about traders."""
+    from audit import render
+    from services import top_traders_queue as Q, wallet_discovery as wd
+    os.environ.pop("SCAN_TOP_TRADERS", None)
+    now = _scan_store("scantraders_evm")
+    _st_reset()
+    tok = "0x" + "ab" * 20
+    rid = wd.record_scan(_st_scan_result(tok, now, chain="base"),
+                         source="TELEGRAM", identity={"telegram_id": 7})
+    link = (wd.run(rid)["stages"] or {}).get("top_traders") or {}
+    check("the run records UNSUPPORTED, with the reason",
+          (link.get("state"), "96 blocks" in (link.get("why") or ""),
+           link.get("run_id")), ("UNSUPPORTED", True, None))
+    check("and nothing is queued", (Q.for_run(rid), Q.waiting()), (None, 0))
+    check("the panel says why", (wd.top_traders_of(rid)["state"],
+                                 "96 blocks" in wd.top_traders_of(rid)["why"]),
+          ("unsupported", True))
+    check("the card hook answers nothing for an EVM token",
+          (wd.scan_top_traders("base", tok),
+           render.scan_top_traders_line(wd.scan_top_traders("base", tok))),
+          (None, ""))
+    os.environ["SCAN_TOP_TRADERS"] = "0"
+    try:
+        off = wd.record_scan(_st_scan_result("OffMint" + "f" * 37, now),
+                             source="TELEGRAM")
+        check("switched off, a Solana scan records OFF and queues nothing",
+              (wd.top_traders_of(off)["state"], Q.for_run(off),
+               wd.scan_top_traders("solana", "OffMint" + "f" * 37)),
+              ("off", None, None))
+    finally:
+        os.environ.pop("SCAN_TOP_TRADERS", None)
+    _st_reset()
+
+
+@_restores_admin_env
+def test_owner_discovery_ca_checks_both_top_holders_and_top_traders():
+    """A contract added on the Discovery page reads its top holders AND asks
+    for its top 30 traders (`run_pipeline` CALLS the request; the POST never
+    waits on the walk). Both sets land in ONE list -- Wallets' 'from
+    Discovery' -- one row per wallet, `found_as` holder | trader |
+    holder+trader, filtered on the server and exported with the filter.
+    Every GET (the run, its panel, the list, its export) reads the store
+    only. A bulk re-scan from the queue does not walk (cost), and says so."""
+    import asyncio
+    import csv as _csv
+    import io
+    from providers import solana_history as sh, prices as pp
+    from services import top_traders as tt, top_traders_queue as Q
+    from services import wallet_discovery as wd
+    os.environ.pop("HELIUS_API_KEY", None)
+    os.environ.pop("SCAN_TOP_TRADERS", None)
+    client, H = _admin_client("scantraders_dash.db")
+    _st_reset()
+    now = int(time.time())
+    txs, who = _tt_history()
+    payload = _st_scan_result(_TT_MINT, now)
+    # The #1 trader also holds it as a whale: found as BOTH.
+    payload["holders"][0]["owner"] = who["A"]
+    asked, spawned = [], []
+    real_req, real_read = wd.request_top_traders, wd.read_holders_and_token
+
+    def spy(*a, **k):
+        asked.append(k.get("source"))
+        return real_req(*a, **k)
+
+    async def fake_read(chain, token, *, client=None):
+        return wd.rows_from_scan(payload)
+    wd.request_top_traders, wd.read_holders_and_token = spy, fake_read
+    tt.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        r = client.post("/admin/api/discovery/runs", headers=H,
+                        json={"chain": "solana", "token": _TT_MINT})
+        body = r.json()
+        check("the POST answers at once, having asked for the walk",
+              (r.status_code, asked, (body.get("top_traders") or {}).get("state"),
+               len(spawned)), (200, ["DISCOVERY"], "RUNNING", 1))
+        q = asyncio.run(wd.run_pipeline("solana", _TT_MINT, source="QUEUE"))
+        check("a bulk re-scan from the queue does not ask, and says why",
+              (asked, q["top_traders"]["state"],
+               wd.top_traders_of(q["run_id"])["state"]),
+              (["DISCOVERY"], "NOT_REQUESTED", "not_requested"))
+    finally:
+        wd.request_top_traders, wd.read_holders_and_token = real_req, real_read
+    restore = _tt_stub(txs)
+    try:
+        asyncio.run(spawned[0])
+    finally:
+        restore()
+        tt.SPAWN = None
+    run_id = body["run_id"]
+    calls = {"n": 0}
+
+    async def boom(*a, **k):
+        calls["n"] += 1
+        raise AssertionError("a GET reached a provider")
+    saved = (sh.signature_block, sh.parse_page, pp.native_prices)
+    sh.signature_block = sh.parse_page = pp.native_prices = boom
+    wd._DISCOVERED_CACHE.clear()
+    try:
+        got = client.get(f"/admin/api/discovery/runs/{run_id}", headers=H).json()
+        panel = client.get(f"/admin/api/discovery/runs/{run_id}/top-traders",
+                           headers=H).json()
+        lst = {fa: client.get(f"/admin/api/discovery/wallets?found_as={fa}&limit=200",
+                              headers=H).json() for fa in ("all", "holder", "trader")}
+        exp = client.get("/admin/api/discovery/wallets/export?fmt=csv&found_as=trader",
+                         headers=H)
+    finally:
+        sh.signature_block, sh.parse_page, pp.native_prices = saved
+    check("no GET reached a provider", calls["n"], 0)
+    tb = got.get("top_traders") or {}
+    check("the run payload carries the linked walk, done, with its 30",
+          (tb.get("state"), tb.get("walk_run_id") == Q.for_run(run_id)["walk_run_id"],
+           len(tb.get("rows") or []), tb.get("found_via"),
+           (tb.get("page") or "").startswith("/admin/top-traders?run=")),
+          ("done", True, 30, "Discovery", True))
+    check("and the panel's own route says the same",
+          (panel.get("state"), len(panel.get("rows") or [])), ("done", 30))
+    rows = lst["all"]["rows"]
+    wallets = [x["wallet"] for x in rows]
+    check("ONE row per wallet, holders and traders in one list",
+          len(wallets), len(set(wallets)))
+    by = {x["wallet"]: x for x in rows}
+    a = by[who["A"]]
+    check("the wallet found both ways is one row, holder+trader, with both ranks",
+          (a["found_as"], a["holder_rank"], a["trader"]["rank"],
+           a["trader"]["token"], a["trader"]["realised_usd"]),
+          ("holder+trader", 1, 1, _TT_MINT, 200.0))
+    trader_only = [x for x in rows if x["found_as"] == "trader"]
+    check("a trader no scan kept: its worth was never read -- None, not $0",
+          (len(trader_only), {(x["worth_usd"], x["position_usd"]) for x in trader_only}),
+          (29, {(None, None)}))
+    counts = lst["all"]["counts"]
+    check("found_as filters on the server, inclusive of 'both'",
+          (lst["trader"]["total"], lst["holder"]["total"],
+           lst["all"]["total"],
+           all(x["found_as"] in ("trader", "holder+trader") for x in lst["trader"]["rows"]),
+           all(x["found_as"] in ("holder", "holder+trader") for x in lst["holder"]["rows"])),
+          (30, counts["holder"] + counts["holder+trader"],
+           counts["holder"] + counts["trader"] + counts["holder+trader"], True, True))
+    lines = list(_csv.reader(io.StringIO(exp.text)))
+    check("the export takes the filter and writes the whole filtered set",
+          (exp.status_code, "found as" in lines[0], len(lines) - 1), (200, True, 30))
+    _st_reset()
+
+
+def test_health_reports_the_top_traders_queue_and_the_alpha_loop_drains_it():
+    """/health carries {queued, running, last_done_at} (counts only), and the
+    wallet-alpha loop drains the queue every pass after the excavation."""
+    import app
+    from services import wallet_discovery as wd
+    os.environ.pop("SCAN_TOP_TRADERS", None)
+    _scan_store("scantraders_health")
+    _st_reset()
+    rid = wd.start_run("solana", _TT_MINT, source="TELEGRAM")
+    wd.finish_run(rid, counts={})
+    wd.request_top_traders("solana", _TT_MINT, discovery_run_id=rid,
+                           source="SCAN")
+    check("the block counts what waits",
+          app._top_traders_queue(),
+          {"queued": 1, "running": 0, "last_done_at": None})
+    src = open("app.py", encoding="utf-8").read()
+    check("and /health includes it",
+          '"top_traders_queue": _timed(_t, "top_traders_queue"' in src, True)
+    loop = _alpha_loop_src()
+    check("the wallet-alpha loop drains it, after the excavation's own walk",
+          ("_ttq.drain()" in loop,
+           loop.index("_wi.excavation_pass()") < loop.index("_ttq.drain()")),
+          (True, True))
+    _st_reset()
+
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

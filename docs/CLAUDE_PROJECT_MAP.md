@@ -82,6 +82,7 @@ backticks exists.
 | `services/forward_returns.py` | What happened AFTER each tracked-wallet buy (+5m..+24h, MFE/MAE, time to peak, peak capture, followability), from stored snapshots only; `buy_forward_returns`, `wallet_forward_stats` |
 | `data/wallet_verdicts.py` | Each wallet's stored quality verdict, refreshed by the evaluator; the ONE read the alert path makes for it |
 | `services/top_traders.py` | `/toptraders <CA>`: the best historical traders of one token from a bounded mint-history walk; the 30 candidates enter the discovery pipeline as `TOP_TRADERS`, with entry/exit quality, consistency and a STRONG flag; `promote_pass` (wallet-alpha loop) turns strong, measured, not-poor ones into Candidates |
+| `services/top_traders_queue.py` | Every /scan and Discovery run's top-30 walk (`wallet_discovery.request_top_traders`): `top_traders_requests` is the durable queue AND the link run <-> walk; one walk at a time, drained when a walk ends and from the wallet-alpha loop; `/health` `top_traders_queue` |
 | `data/plays.py`, `services/plays.py` | Top Traders from Plays: `wallet_plays` (one row per wallet x token x source; the ONE writer is `record` in `data/plays.py`), the per-play page, repeat traders across plays, the export, the one-time backfill |
 | `services/wallet_overview.py` | Server-side counts for the Wallets overview (evidence states, characteristics) |
 | `services/query_service.py` | Read-only questions both front ends ask |

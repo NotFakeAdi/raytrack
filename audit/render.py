@@ -1243,8 +1243,25 @@ def summary(data: dict) -> str:
     # scan path attached and renders nothing at all without one, so a scan with
     # no durable store behind it is the card it has always been.
     L += scan_changes(data.get("diff"))
+    L.append(scan_top_traders_line(data.get("topTraders")))
     L.append(folded(notes))
     return blocks(L)
+
+
+def scan_top_traders_line(tt: dict | None) -> str:
+    """---- scantraders ---- The /scan card's ONE line about its token's
+    top-30 historical traders (.399): read in the background after the card
+    is sent, never another message. Empty -- no line at all -- when the scan
+    will not ask for a walk (an EVM chain, or switched off): a promise of a
+    read nobody makes is a claim the data does not support."""
+    if not tt:
+        return ""
+    # "in the background", not "now": the walk may wait its turn behind
+    # another one (one at a time), and the card cannot know how long.
+    when = ("were read in the last half hour" if tt.get("recent")
+            else "are being read in the background")
+    return (f"🏆 Its <b>top 30 traders</b> {when} · good wallets are "
+            f"reported in the home group")
 
 
 # ---------------- coordination (bundle-like, clusters) ----------------

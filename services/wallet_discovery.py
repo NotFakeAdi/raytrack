@@ -1090,7 +1090,10 @@ def _persist(run_id: int, chain: str, rows: list) -> int:
 # ------------------------------------------------------------- reading --
 
 @safe(None)
-def run(run_id: int) -> dict | None:
+def run(run_id: int, *, with_top_traders: bool = False) -> dict | None:
+    """One run row. `with_top_traders` adds the run's linked top-30 walk
+    (`top_traders_of`) -- the run page's payload; the routes that only ask
+    "does this run exist" leave it off and pay nothing for it."""
     r = engine.one("SELECT * FROM discovery_runs WHERE id=?", (run_id,))
     if not r:
         return None
@@ -1100,6 +1103,8 @@ def run(run_id: int) -> dict | None:
         from services import query_service as _qs
         r["symbol"] = (_qs.token_labels([(r["chain"], r["token"])])
                        .get((r["chain"], r["token"])) or {}).get("symbol")
+    if with_top_traders:
+        r["top_traders"] = top_traders_of(run_id, row=r)
     return r
 
 
@@ -1368,18 +1373,79 @@ RESULT_ORDERS = {"rank": "rank ASC", "alpha": "alpha_quality DESC",
                  "bot": "bot_score ASC"}
 
 
+#: How a wallet came to be in Discovery's list (.399): a top HOLDER a scan
+#: kept, one of the top 30 TRADERS of a token a /scan or Discovery run had
+#: walked, or both. The filter is inclusive: "holder" lists every wallet
+#: found as a holder, those also found as a trader included.
+HOLDER, TRADER, BOTH = "holder", "trader", "holder+trader"
+FOUND_AS = ("all", HOLDER, TRADER)
+
+
+def _pairs_query(sql: str, pairs: list, size: int = 400) -> list:
+    """`sql` with one `{marks}` slot for `(chain, wallet) IN (...)`, run in
+    chunks: a holder list and thirty traders per walked token, every one of
+    them, is past what one statement should bind."""
+    out: list = []
+    for i in range(0, len(pairs), size):
+        part = pairs[i:i + size]
+        marks = ",".join("(?,?)" for _ in part)
+        out += engine.query(sql.format(marks=marks),
+                            tuple(x for p in part for x in p)) or []
+    return out
+
+
+def _discovery_traders(chain: str | None) -> dict:
+    """{(chain, wallet): its newest trader play} for every token a Discovery
+    request (/scan or the Discovery page) had walked -- the `wallet_plays`
+    rows, written by the walk; no second wallet list. Linked by TOKEN, not
+    by walk id: a token walked again from /toptraders moves its plays to the
+    newer walk, and they are still the traders of a token Discovery asked
+    about."""
+    where = ["p.source=?", "p.role=?"]
+    args: list = ["TOP_TRADERS", "trader"]
+    if chain:
+        where.append("p.chain=?")
+        args.append(chain)
+    rows = engine.query(
+        "SELECT p.chain, p.wallet, p.token, p.symbol, p.rank, p.realised_usd, "
+        "p.return_pct, p.invested_usd, p.strong, p.run_id, p.found_at, "
+        "p.updated_at FROM wallet_plays p JOIN (SELECT DISTINCT chain AS qc, "
+        "token AS qt FROM top_traders_requests WHERE walk_run_id IS NOT NULL) "
+        "q ON q.qc = p.chain AND q.qt = p.token WHERE "
+        + " AND ".join(where), tuple(args)) or []
+    out: dict = {}
+    tokens: dict = {}
+    for r in rows:
+        key = (r["chain"], r["wallet"])
+        tokens.setdefault(key, set()).add(r["token"])
+        best = out.get(key)
+        if best is None or ((r.get("updated_at") or 0), r.get("found_at") or 0) \
+                > ((best.get("updated_at") or 0), best.get("found_at") or 0):
+            out[key] = r
+    for key, r in out.items():
+        r["tokens"] = len(tokens.get(key) or ())
+    return out
+
+
 @safe({"rows": [], "total": 0})
 def discovered_wallets(*, chain: str | None = None, order: str = "recent",
-                       limit: int = 50, offset: int = 0) -> dict:
-    """Every TOP wallet Discovery has found, once each (its latest run).
+                       limit: int = 50, offset: int = 0,
+                       found_as: str | None = "all") -> dict:
+    """Every wallet Discovery has found, once each: the TOP holders its
+    scans kept (latest run) and -- since .399 -- the top 30 traders of every
+    token a /scan or Discovery run had walked, ONE row per wallet with
+    `found_as` holder | trader | holder+trader.
 
     The Wallets page's default view. The general inventory holds every wallet
     RayTrack ever glimpsed -- 965 of them, most with one sighting and nothing
     else, so its columns were dashes. These are the ones the top-wallet rule
     kept (runs recorded under it: `notable IS NOT NULL`), with what the scan
     read, what category put them there, and what RayTrack has since learned
-    of their trades. Sorted over the whole set, not the page.
+    of their trades. Sorted over the whole set, not the page; `found_as`
+    (all / holder / trader) filters it on the server, so the pager's total
+    and the export are the filtered set's.
     """
+    fa = found_as if found_as in FOUND_AS else "all"
     # BUILT ONCE PER WINDOW, PAGED FROM THE RESULT.
     #
     # The sort keys come out of `token_metrics`, which is JSON, so a global
@@ -1396,9 +1462,7 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     ck = (chain or "", order or "recent")
     hit = _DISCOVERED_CACHE.get(ck)
     if hit and time.time() - hit[0] < _DISCOVERED_TTL:
-        ordered = hit[1]
-        return {"rows": ordered[offset:offset + limit], "total": len(ordered),
-                "orders": list(DISCOVERED_ORDERS)}
+        return _discovered_page(hit[1], fa, limit, offset)
 
     where = ["d.excluded=0", "r.notable IS NOT NULL"]
     args: list = []
@@ -1416,35 +1480,67 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
         f"      GROUP BY d2.chain, d2.wallet) g "
         f"ON g.gc = d.chain AND g.gw = d.wallet AND g.grid = d.run_id "
         f"WHERE {clause}", tuple(args)) or []
-    if not rows:
-        return {"rows": [], "total": 0, "orders": list(DISCOVERED_ORDERS)}
-    pairs = [(r["chain"], r["wallet"]) for r in rows]
-    marks = ",".join("(?,?)" for _ in pairs)
-    flat = [x for p in pairs for x in p]
-    trades = {(t["chain"], t["wallet"]): t for t in (engine.query(
-        f"SELECT chain, wallet, COUNT(*) AS n, MAX(ts) AS last_ts FROM trades "
-        f"WHERE (chain, wallet) IN ({marks}) GROUP BY chain, wallet",
-        tuple(flat)) or [])}
-    realised = {(p["chain"], p["wallet"]): p for p in (engine.query(
-        f"SELECT chain, wallet, SUM(realised_usd) AS realised, "
-        f"SUM(CASE WHEN closed_ts IS NULL AND qty > 0 THEN 1 ELSE 0 END) AS open "
-        f"FROM positions WHERE (chain, wallet) IN ({marks}) "
-        f"GROUP BY chain, wallet", tuple(flat)) or [])}
-    history = {(b["chain"], b["wallet"]): b["state"] for b in (engine.query(
-        f"SELECT chain, wallet, state FROM wallet_backfills "
-        f"WHERE (chain, wallet) IN ({marks})", tuple(flat)) or [])}
+    # The top 30 traders of every token Discovery walked (.399), merged in
+    # below: one row per wallet, never a second list beside this one.
+    traders = _discovery_traders(chain)
+    if not rows and not traders:
+        return _discovered_page([], fa, limit, offset)
+    pairs = list(dict.fromkeys([(r["chain"], r["wallet"]) for r in rows]
+                               + list(traders)))
+    trades = {(t["chain"], t["wallet"]): t for t in _pairs_query(
+        "SELECT chain, wallet, COUNT(*) AS n, MAX(ts) AS last_ts FROM trades "
+        "WHERE (chain, wallet) IN ({marks}) GROUP BY chain, wallet", pairs)}
+    realised = {(p["chain"], p["wallet"]): p for p in _pairs_query(
+        "SELECT chain, wallet, SUM(realised_usd) AS realised, "
+        "SUM(CASE WHEN closed_ts IS NULL AND qty > 0 THEN 1 ELSE 0 END) AS open "
+        "FROM positions WHERE (chain, wallet) IN ({marks}) "
+        "GROUP BY chain, wallet", pairs)}
+    history = {(b["chain"], b["wallet"]): b["state"] for b in _pairs_query(
+        "SELECT chain, wallet, state FROM wallet_backfills "
+        "WHERE (chain, wallet) IN ({marks})", pairs)}
+
+    def ledger(key) -> dict:
+        t = trades.get(key) or {}
+        p = realised.get(key) or {}
+        return {
+            "trades": int(t.get("n") or 0),
+            "last_trade_ts": t.get("last_ts"),
+            "realised_usd": (round(float(p["realised"]), 2)
+                             if t.get("n") and p.get("realised") is not None
+                             else None),
+            "open_positions": p.get("open"),
+            "history": history.get(key) or "NOT_STARTED",
+        }
+
+    def trader_of(tp: dict | None) -> dict | None:
+        # What the walk measured ON THAT TOKEN -- the play, never the
+        # wallet's verdict (that is its own ledger's, a separate question).
+        if not tp:
+            return None
+        return {"token": tp["token"], "symbol": tp.get("symbol"),
+                "rank": tp.get("rank"), "run_id": tp.get("run_id"),
+                "realised_usd": tp.get("realised_usd"),
+                "return_pct": tp.get("return_pct"),
+                "invested_usd": tp.get("invested_usd"),
+                "strong": bool(tp.get("strong")),
+                "found_at": tp.get("found_at"), "tokens": tp.get("tokens")}
+
     out = []
+    seen: set = set()
     for r in rows:
         tm = engine.decode(r.get("token_metrics")) or {}
         sc = tm.get("scan") or {}
         key = (r["chain"], r["wallet"])
-        t = trades.get(key) or {}
-        p = realised.get(key) or {}
+        seen.add(key)
+        tp = traders.get(key)
         because = tm.get("selected_because") or []
         out.append({
             "chain": r["chain"], "wallet": r["wallet"], "run_id": r["run_id"],
             "found_on": {"token": r["token"], "symbol": r["symbol"]},
             "found_at": r["observed_at"], "runs": r["runs"],
+            "found_as": BOTH if tp else HOLDER,
+            "holder_rank": tm.get("rank"),
+            "trader": trader_of(tp),
             "categories": tm.get("categories") or [],
             # The owner's category, by the one rule, whatever the run stored.
             "category": category_of([c for c in (tm.get("categories") or [])
@@ -1453,14 +1549,27 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
             "worth_usd": sc.get("worth_usd"),
             "position_usd": tm.get("usd"),
             "stable_usd": sc.get("stable_usd"),
-            "trades": int(t.get("n") or 0),
-            "last_trade_ts": t.get("last_ts"),
-            "realised_usd": (round(float(p["realised"]), 2)
-                             if t.get("n") and p.get("realised") is not None
-                             else None),
-            "open_positions": p.get("open"),
-            "history": history.get(key) or "NOT_STARTED",
+            **ledger(key),
             "evidence": r.get("label"),
+        })
+    for key, tp in traders.items():
+        if key in seen:
+            continue
+        # A trader no scan kept as a holder: what the holder scan reads
+        # (worth, holding, stables, category) was never read for it, so
+        # those are None -- not read, never $0.
+        out.append({
+            "chain": key[0], "wallet": key[1], "run_id": None,
+            "found_on": {"token": tp["token"], "symbol": tp.get("symbol")},
+            "found_at": tp.get("found_at"), "runs": 0,
+            "found_as": TRADER, "holder_rank": None,
+            "trader": trader_of(tp),
+            "categories": [], "category": None,
+            "because": (f"top trader #{tp['rank']} on this token"
+                        if tp.get("rank") is not None else "top trader"),
+            "worth_usd": None, "position_usd": None, "stable_usd": None,
+            **ledger(key),
+            "evidence": None,
         })
     keys = {"recent": lambda x: x["found_at"] or 0,
             "worth": lambda x: x["worth_usd"],
@@ -1479,8 +1588,28 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
         for old in sorted(_DISCOVERED_CACHE,
                           key=lambda k: _DISCOVERED_CACHE[k][0])[:20]:
             _DISCOVERED_CACHE.pop(old, None)
-    return {"rows": ordered[offset:offset + limit], "total": len(ordered),
-            "orders": list(DISCOVERED_ORDERS)}
+    return _discovered_page(ordered, fa, limit, offset)
+
+
+def _discovered_page(ordered: list, found_as: str, limit: int,
+                     offset: int) -> dict:
+    """One page of the ordered list under the found-as filter. The cache
+    holds the whole ordered set per (chain, order); the filter is applied
+    here, so a filter change costs no rebuild and the total is the
+    filtered set's."""
+    counts = {HOLDER: 0, TRADER: 0, BOTH: 0}
+    for x in ordered:
+        counts[x.get("found_as") or HOLDER] = counts.get(
+            x.get("found_as") or HOLDER, 0) + 1
+    if found_as == HOLDER:
+        rows = [x for x in ordered if x.get("found_as") in (HOLDER, BOTH)]
+    elif found_as == TRADER:
+        rows = [x for x in ordered if x.get("found_as") in (TRADER, BOTH)]
+    else:
+        rows = ordered
+    return {"rows": rows[offset:offset + limit], "total": len(rows),
+            "orders": list(DISCOVERED_ORDERS), "found_as": found_as,
+            "found_as_options": list(FOUND_AS), "counts": counts}
 
 
 # The ordered list, per (chain, order). See `discovered_wallets`.
@@ -1803,8 +1932,23 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
                   token_context=context)
     set_cost(run_id, duration_ms=(_time.time() - started) * 1000,
              provider_calls=summary.get("provider_calls"))
+    # THE OTHER HALF OF THE CONTRACT (.399): its top 30 TRADERS, not only
+    # its holders -- the wallets that made the most usually sold, which a
+    # holder list cannot show. Started in the background (never awaited
+    # here) or queued behind the walk running now. A person's Discovery
+    # run asks; a bulk re-scan from the queue does not, because forty-one
+    # queued contracts would be forty-one 20-call walks on the alert key.
+    if source == "DASHBOARD":
+        tt = request_top_traders(ch.key, token, discovery_run_id=run_id,
+                                 source="DISCOVERY")
+    else:
+        tt = {"state": "NOT_REQUESTED",
+              "why": "bulk re-scans from the queue do not walk top traders "
+                     "(each walk is up to 20 Helius calls); run the "
+                     "contract from Discovery or the Top Traders page"}
+        link_top_traders(run_id, tt)
     return {"ok": True, "run_id": run_id, "symbol": sym,
-            **(out or {"counts": {}})}
+            **(out or {"counts": {}}), "top_traders": tt}
 
 
 async def read_holders_and_token(chain: str, token: str, *,
@@ -1962,6 +2106,9 @@ def record_scan(result: dict | None, *, source: str, identity: dict | None = Non
         finish_run(run_id, counts={}, status=FAILED,
                    error=str(error or "the scan did not finish")[:200],
                    duration_ms=int(duration_ms) if duration_ms else None)
+        # No walk for a scan that never read the token: it may not be one.
+        link_top_traders(run_id, {"state": "NOT_REQUESTED",
+                                  "why": "the scan did not finish"})
         return run_id
     holders, summary = rows_from_scan(result)
     set_token(run_id, symbol=summary.get("symbol"),
@@ -1980,4 +2127,255 @@ def record_scan(result: dict | None, *, source: str, identity: dict | None = Non
             queue_history=(source == "DASHBOARD" or telegram_runs_read_history()))
     set_cost(run_id, duration_ms=int(duration_ms or 0),
              provider_calls=summary.get("provider_calls"))
+    # AND ITS TOP 30 TRADERS (.399): "/scan is finding notable wallets, I
+    # want it to also find top traders". This runs in a thread after the
+    # card is sent, so the request is QUEUED durably and the drain starts
+    # it on the event loop -- the scan never waits on a walk.
+    request_top_traders(chain, token, discovery_run_id=run_id,
+                        source="SCAN", identity=identity)
     return run_id
+
+
+# ------------------------------------------------- top traders (.399) --
+#
+# Every /scan and every dashboard Discovery run on a Solana token also asks
+# for that token's top-30 walk (`services/top_traders`), so one contract
+# yields both its top HOLDERS and its top TRADERS, in the one wallet store
+# (`wallet_observations` sightings + `wallet_plays`), told apart by how
+# each was found (`discovered_wallets`, `found_as`). The queue and the
+# one-walk-at-a-time rule are `services/top_traders_queue`.
+
+def scan_walks_traders() -> bool:
+    """A /scan or Discovery run asks for its token's top-30 walk unless
+    SCAN_TOP_TRADERS=0 (the switch if the Helius key needs the room: each
+    walk is up to 20 calls)."""
+    return os.environ.get("SCAN_TOP_TRADERS", "").strip() != "0"
+
+
+@safe(False)
+def link_top_traders(run_id: int, link: dict) -> bool:
+    """The discovery run's side of the link: `stages.top_traders` =
+    {run_id (the walk), state, reused, queued_at, ...}, merged into what is
+    there. Read-modify-write of the one JSON column, after `finish_run`
+    froze the rest of the stages."""
+    r = engine.one("SELECT stages FROM discovery_runs WHERE id=?",
+                   (int(run_id),))
+    if r is None:
+        return False
+    st = engine.decode(r.get("stages")) or {}
+    if not isinstance(st, dict):
+        st = {}
+    cur = st.get("top_traders") if isinstance(st.get("top_traders"), dict) \
+        else {}
+    st["top_traders"] = {**cur, **(link or {})}
+    return engine.execute("UPDATE discovery_runs SET stages=? WHERE id=?",
+                          (engine.encode(st), int(run_id)), write=True)
+
+
+def request_top_traders(chain: str | None, token: str, *,
+                        discovery_run_id: int, source: str,
+                        identity: dict | None = None) -> dict:
+    """THE one way a /scan or a Discovery run asks for its token's top 30
+    historical traders. Called by `record_scan` (Telegram, in a thread) and
+    `run_pipeline` (the dashboard, on the event loop) after the run is
+    recorded. Never blocks the caller and never raises.
+
+      * not Solana -> UNSUPPORTED with `top_traders`' own reason; no walk;
+      * on the loop with the walk slot free -> started in the background
+        (or a walk of the same token inside REUSE_SECONDS is reused);
+      * another walk running, or called off the loop -> QUEUED durably and
+        drained one at a time (`top_traders_queue`), never dropped.
+
+    The link is recorded both ways: the run's `stages.top_traders` and the
+    `top_traders_requests` row; the walk carries this run's id."""
+    from services import top_traders as TT, top_traders_queue as Q
+    t = _now()
+    out: dict = {"requested_at": t, "origin": source, "run_id": None,
+                 "reused": False}
+    try:
+        tok = (token or "").strip()
+        ch = TT.chain_of(tok, chain)
+        if not discovery_run_id or not tok:
+            return {**out, "state": "FAILED",
+                    "why": "no recorded run or token to walk"}
+        if not scan_walks_traders():
+            out.update(state="OFF", why="scan-triggered top-trader walks "
+                                        "are switched off (SCAN_TOP_TRADERS=0)")
+            link_top_traders(discovery_run_id, out)
+            return out
+        ok, why = TT.supported(ch)
+        if not ok or tok.lower().startswith("0x"):
+            out.update(state=TT.UNSUPPORTED,
+                       why=why or "that is an EVM address, not a Solana mint")
+            link_top_traders(discovery_run_id, out)
+            return out
+        tok = norm_address(ch, tok)
+        try:
+            import asyncio as _aio
+            _aio.get_running_loop()
+            on_loop = True
+            Q.remember_loop()
+        except RuntimeError:
+            on_loop = False
+        # FIRST IN LINE ONLY: a request that finds others waiting queues
+        # behind them rather than taking the slot they are waiting for.
+        if on_loop and not TT.busy() and not Q.waiting():
+            st = TT.start(ch, tok, source=source, identity=identity,
+                          context={"discovery_run_id": int(discovery_run_id)})
+            if st.get("state") == TT.OK:
+                reused = bool(st.get("reused"))
+                Q.record_started(discovery_run_id, ch, tok, origin=source,
+                                 walk_run_id=st["run_id"], reused=reused,
+                                 identity=identity)
+                if not reused:
+                    try:
+                        TT.spawn(st["run_id"], st["chain"], st["token"],
+                                 pause_s=TT.BACKGROUND_PAUSE_S)
+                    except Exception as e:                   # noqa: BLE001
+                        TT.release(st["chain"], st["token"])
+                        out.update(state="FAILED", run_id=st["run_id"],
+                                   why=f"the walk could not be started: "
+                                       f"{type(e).__name__}")
+                        link_top_traders(discovery_run_id, out)
+                        return out
+                out.update(state="REUSED" if reused else "RUNNING",
+                           run_id=st["run_id"], reused=reused, started_at=t)
+                link_top_traders(discovery_run_id, out)
+                return out
+            if st.get("state") != TT.BUSY:
+                out.update(state=st.get("state") or "FAILED",
+                           why=st.get("why"))
+                link_top_traders(discovery_run_id, out)
+                return out
+        row = Q.enqueue(discovery_run_id, ch, tok, origin=source,
+                        identity=identity)
+        if not row:
+            out.update(state="FAILED", why="the store would not queue it")
+            link_top_traders(discovery_run_id, out)
+            return out
+        out.update(state="QUEUED", queued_at=row.get("requested_at") or t)
+        link_top_traders(discovery_run_id, out)
+        if on_loop:
+            Q.schedule_drain()
+        else:
+            Q.kick()
+        return out
+    except Exception as e:                                   # noqa: BLE001
+        print("[discovery] top traders", type(e).__name__, str(e)[:120])
+        return {**out, "state": "FAILED", "why": f"{type(e).__name__}"}
+
+
+#: What the Discovery panel says a walk's state is, from the stored rows.
+_WALK_STATE = {"done": "done", "failed": "failed", "running": "running",
+               "stalled": "failed"}
+
+
+@safe(None)
+def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
+    """The 'Top traders' panel of one Discovery run: the linked walk's
+    state (queued / running / done / unsupported / failed / off /
+    not_requested, with why) and, once walked, its rows -- realised $ and
+    return % ON THE TOKEN, hold, size, strong -- with each wallet's STORED
+    verdict beside them ("is it good": its own ledger, a separate question
+    from the play). Store reads only; no provider is called."""
+    from services import top_traders as TT, top_traders_queue as Q
+    r = row or engine.one("SELECT id, chain, token, source, stages FROM "
+                          "discovery_runs WHERE id=?", (int(run_id),))
+    if not r or (r.get("source") or "").upper() == TT.RUN_SOURCE:
+        return None
+    stages = r.get("stages")
+    stages = stages if isinstance(stages, dict) else (engine.decode(stages)
+                                                      or {})
+    link = stages.get("top_traders") if isinstance(
+        stages.get("top_traders"), dict) else {}
+    req = Q.for_run(int(run_id)) or {}
+    walk_id = req.get("walk_run_id") or link.get("run_id")
+    origin = req.get("origin") or link.get("origin")
+    out = {"discovery_run_id": int(run_id), "chain": r.get("chain"),
+           "token": r.get("token"), "origin": origin,
+           "found_via": Q.origin_label(origin),
+           "requested_at": req.get("requested_at") or link.get("requested_at"),
+           "queued_at": link.get("queued_at"),
+           "reused": bool(req.get("reused") or link.get("reused")),
+           "walk_run_id": walk_id, "rows": [],
+           "candidate_cap": TT.CANDIDATES,
+           "page": "/admin/top-traders" + (f"?run={walk_id}" if walk_id
+                                           else "")}
+    if not link and not req:
+        out.update(state="not_requested",
+                   why="this run was recorded before scans walked their "
+                       "token's top traders (.399)")
+        return out
+    if walk_id:
+        res = TT.result(int(walk_id), with_quality=False) or {}
+        status = res.get("status")
+        state = _WALK_STATE.get(status, "running")
+        why = None
+        if status == "failed":
+            why = res.get("why") or "the walk failed"
+        elif status == "stalled":
+            why = "the walk stopped without finishing; ask again to walk it"
+        cov = res.get("coverage") or {}
+        rows = [{"chain": res.get("chain") or r.get("chain"),
+                 "wallet": x.get("wallet"), "rank": x.get("rank"),
+                 "realised_usd": x.get("realised_usd"),
+                 "return_pct": x.get("return_pct"),
+                 "invested_usd": x.get("invested_usd"),
+                 "hold_seconds": x.get("hold_seconds"),
+                 "still_holding": x.get("still_holding"),
+                 "first_ts": x.get("first_ts"),
+                 "trades": x.get("trades"), "buys": x.get("buys"),
+                 "sells": x.get("sells"),
+                 "confidence": x.get("confidence"),
+                 "strong": x.get("strong"),
+                 "strong_why": x.get("strong_why")}
+                for x in res.get("rows") or [] if x.get("wallet")]
+        _attach_verdicts(rows)
+        out.update(state=state, why=why, rows=rows,
+                   symbol=res.get("symbol"),
+                   walk_status=status, started_at=res.get("started_at"),
+                   finished_at=res.get("finished_at"),
+                   strong=res.get("strong"), measured=res.get("measured"),
+                   unmeasured=res.get("unmeasured"),
+                   walk_found_via=res.get("found_via"),
+                   coverage={k: cov.get(k) for k in (
+                       "complete", "reached_start", "more_history",
+                       "transactions_read", "signatures_seen",
+                       "unread_transactions", "stopped", "trades",
+                       "traders")} if cov else None)
+        return out
+    state = str(req.get("state") or link.get("state") or "").upper()
+    if state in (Q.QUEUED, Q.RUNNING):
+        ahead = Q.position(req) if req.get("state") == Q.QUEUED else None
+        out.update(state="queued", position=ahead,
+                   why=("waiting for the walk running now; walks go one at "
+                        "a time on the Helius key the alerts use"))
+    elif state == TT.UNSUPPORTED:
+        out.update(state="unsupported", why=link.get("why"))
+    elif state == "OFF":
+        out.update(state="off", why=link.get("why"))
+    elif state == "NOT_REQUESTED":
+        out.update(state="not_requested", why=link.get("why"))
+    else:
+        out.update(state="failed",
+                   why=req.get("error") or link.get("why")
+                   or "the request did not start")
+    return out
+
+
+def scan_top_traders(chain: str | None, token: str | None) -> dict | None:
+    """For the /scan card's one line (the `audit.command.scan_top_traders`
+    hook): whether recording this scan will ask for its token's top-30
+    walk, and whether a walk inside REUSE_SECONDS already answers it. None
+    when it will not ask (EVM, switched off) -- the card then says nothing,
+    rather than promising a read nobody will make."""
+    try:
+        from services import top_traders as TT
+        tok = (token or "").strip()
+        ch = TT.chain_of(tok, chain)
+        if (not tok or not scan_walks_traders() or not TT.supported(ch)[0]
+                or tok.lower().startswith("0x")):
+            return None
+        return {"recent": bool(TT.recent_run(ch, tok))}
+    except Exception:                                        # noqa: BLE001
+        return None

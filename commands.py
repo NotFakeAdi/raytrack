@@ -72,6 +72,8 @@ except Exception:                                            # noqa: BLE001
 try:
     from services import wallet_discovery as _wallet_discovery
     audit_cmd.record_scan = _wallet_discovery.record_scan
+    # .399: the /scan card's one line about its token's top-30 walk.
+    audit_cmd.scan_top_traders = _wallet_discovery.scan_top_traders
 except Exception:                                            # noqa: BLE001
     pass
 

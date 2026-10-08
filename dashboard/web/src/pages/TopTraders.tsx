@@ -112,12 +112,17 @@ interface Run {
   excluded_count: number | null;
   queued: number | null;
   note: string;
+  /** .399: the door the walk came through (/scan, Discovery, /toptraders,
+   *  Top Traders page) and the Discovery run that asked for it. */
+  found_via?: string | null;
+  discovery_run_id?: number | null;
 }
 
 interface RunList {
   runs: { id: number; chain: string; token: string; symbol: string | null;
           status: string; started_at: number; qualified: number;
-          analysed: number; error: string | null }[];
+          analysed: number; error: string | null;
+          found_via?: string | null; discovery_run_id?: number | null }[];
   total: number;
 }
 
@@ -152,7 +157,9 @@ interface Play {
   pnl_state: "measured" | "entry_only" | "unpriced" | string;
   wallet_plays?: number | null;
   found_at: number;
-  evidence?: { strong_why?: string[]; milestone?: string };
+  evidence?: { strong_why?: string[]; milestone?: string;
+               /** .399: the walk's door, e.g. "/scan" or "Discovery". */
+               found_via?: string; discovery_run_id?: number };
   verdict: StoredVerdict | null;
 }
 
@@ -395,10 +402,15 @@ function PlayList() {
     { key: "source", label: "Found by",
       cell: (r) => (r.role === "early_buyer"
         ? <Badge tone="info" title={r.evidence?.milestone ? `a ${r.evidence.milestone} winner` : "a winner"}>early buyer</Badge>
-        : <Badge tone={r.strong ? "ok" : "muted"}
-                 title={(r.evidence?.strong_why ?? []).join("; ") || undefined}>
-            {r.strong ? "strong play" : "top trader"}{r.rank != null ? ` #${r.rank}` : ""}
-          </Badge>) },
+        : <span>
+            <Badge tone={r.strong ? "ok" : "muted"}
+                   title={(r.evidence?.strong_why ?? []).join("; ") || undefined}>
+              {r.strong ? "strong play" : "top trader"}{r.rank != null ? ` #${r.rank}` : ""}
+            </Badge>
+            {r.evidence?.found_via && (
+              <span className="muted small" title="The walk this play came from was asked for by this"> via {r.evidence.found_via}</span>
+            )}
+          </span>) },
     { key: "entry", label: "Entry", align: "right",
       cell: (r) => (
         <span>
@@ -477,6 +489,7 @@ function PlayList() {
 // ------------------------------------------------------------- the page --
 
 export default function TopTraders() {
+  const nav = useNavigate();
   const [runId, setRunId] = useUrlNumber("run", 0);
   const [ca, setCa] = useState("");
   const [fresh, setFresh] = useState(false);
@@ -661,6 +674,16 @@ export default function TopTraders() {
           <Body live={live}>
             {(run) => (
               <>
+                {run.found_via && (
+                  <p className="muted small" style={{ margin: "0 0 6px" }}>
+                    Asked for by <b>{run.found_via}</b>
+                    {run.discovery_run_id ? (
+                      <> · <a href={`/admin/discovery?run=${run.discovery_run_id}`}
+                              onClick={(e) => { e.preventDefault(); nav(`/admin/discovery?run=${run.discovery_run_id}`); }}>
+                        Discovery run #{run.discovery_run_id}</a></>
+                    ) : null}
+                  </p>
+                )}
                 {run.status === "running" && (
                   <p className="muted">Reading the token's history… this updates by itself.</p>
                 )}
@@ -730,6 +753,16 @@ export default function TopTraders() {
                 { key: "id", label: "Run", cell: (r) => `#${r.id}` },
                 { key: "token", label: "Token",
                   cell: (r) => <span className="mono">{r.symbol ?? r.token.slice(0, 10)}</span> },
+                // .399: a /scan or a Discovery run asks for walks now; a
+                // list that could not tell those from a typed /toptraders
+                // read as walks nobody asked for.
+                { key: "from", label: "From",
+                  cell: (r) => (r.found_via
+                    ? <Badge tone={r.found_via === "/scan" || r.found_via === "Discovery" ? "info" : "muted"}
+                             title={r.discovery_run_id ? `Discovery run #${r.discovery_run_id}` : undefined}>
+                        {r.found_via}
+                      </Badge>
+                    : <span className="muted">—</span>) },
                 { key: "status", label: "Status",
                   cell: (r) => (r.status === "done" ? <Badge tone="ok">done</Badge>
                     : r.status === "failed" ? <Badge tone="bad" title={r.error ?? undefined}>failed</Badge>

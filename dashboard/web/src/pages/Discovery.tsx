@@ -79,6 +79,55 @@ interface Run {
   enriched?: number | null;
   not_notable?: number | null;
   what_changed?: LedgerRun["what_changed"];
+  /** .399: the run's linked top-30 walk (`wallet_discovery.top_traders_of`). */
+  top_traders?: TTBlock | null;
+}
+
+/** One of the walk's top 30, with the wallet's STORED verdict beside it. */
+interface TTRow {
+  chain: string;
+  wallet: string;
+  rank: number | null;
+  realised_usd: number | null;
+  return_pct: number | null;
+  invested_usd: number | null;
+  hold_seconds: number | null;
+  still_holding: boolean | null;
+  first_ts: number | null;
+  trades: number | null;
+  buys: number | null;
+  sells: number | null;
+  confidence: string | null;
+  strong?: boolean;
+  strong_why?: string[];
+  verdict: StoredVerdict | null;
+}
+
+/** The 'Top traders' panel: the walk a /scan or Discovery run asked for. */
+interface TTBlock {
+  discovery_run_id: number;
+  state: "queued" | "running" | "done" | "unsupported" | "failed" | "off" | "not_requested" | string;
+  why: string | null;
+  origin: string | null;
+  found_via: string | null;
+  requested_at: number | null;
+  queued_at: number | null;
+  reused: boolean;
+  walk_run_id: number | null;
+  position?: number | null;
+  rows: TTRow[];
+  candidate_cap: number;
+  page: string;
+  symbol?: string | null;
+  started_at?: number | null;
+  finished_at?: number | null;
+  strong?: number | null;
+  measured?: number | null;
+  unmeasured?: number | null;
+  coverage?: { complete?: boolean; reached_start?: boolean; more_history?: boolean;
+               transactions_read?: number; signatures_seen?: number;
+               unread_transactions?: number; stopped?: string | null;
+               trades?: number; traders?: number } | null;
 }
 
 interface DWallet {
@@ -1145,10 +1194,132 @@ export default function Discovery() {
               />
             )}
           </Panel>
+
+          {/* .399: the same contract's top 30 TRADERS -- the wallets that
+              made the most usually sold, which the holder list above cannot
+              show. Walked in the background; keyed by run so its state
+              starts fresh for each one. */}
+          <TopTradersPanel key={run.id} runId={run.id} initial={run.top_traders ?? null} />
         </>
       )}
 
     </>
+  );
+}
+
+const TT_MOVING = (b: TTBlock | null | undefined) =>
+  b?.state === "queued" || b?.state === "running";
+
+function held(r: TTRow): string {
+  if (r.still_holding) return "holding";
+  const s = r.hold_seconds;
+  if (s == null) return "—";
+  if (s >= 86400) return `${Math.round(s / 86400)}d`;
+  if (s >= 3600) return `${Math.round(s / 3600)}h`;
+  return `${Math.max(1, Math.round(s / 60))}m`;
+}
+
+/** The run's top-30 walk: its state (with why) and, once walked, its rows
+ *  with each wallet's stored verdict. Shown from the run payload; it polls
+ *  its own small route ONLY while the walk is queued or running, and stops
+ *  when it ends -- a finished walk is a fixed record. */
+function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock | null }) {
+  const nav = useNavigate();
+  const [watch, setWatch] = useState(TT_MOVING(initial));
+  const [last, setLast] = useState<TTBlock | null>(null);
+  const live = useLive<TTBlock>(`/discovery/runs/${runId}/top-traders`, {
+    skip: !watch, interval: REFRESH.active,
+  });
+  useEffect(() => {
+    if (!live.data) return;
+    setLast(live.data);
+    if (!TT_MOVING(live.data)) setWatch(false);
+  }, [live.data]);
+  const d = last ?? initial;
+  if (!d) return null;
+  const sym = d.symbol ? `$${d.symbol}` : "this token";
+  const cov = d.coverage;
+  return (
+    <Panel
+      title={`Top traders${d.rows.length ? ` — ${d.rows.length} of ${d.candidate_cap}` : ""}`}
+      note={`The ${d.candidate_cap} wallets that made the most trading ${sym}, by realised P&L on it — not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`}
+      actions={
+        <button onClick={() => nav(d.page)}
+                title="Every walk and every play, with filters and exports">
+          Open in From Plays
+        </button>
+      }
+    >
+      <div className="small muted" style={{ marginBottom: 8 }}>
+        {d.found_via ? <>Asked for by {d.found_via}</> : null}
+        {d.requested_at ? <> · {stamp(d.requested_at)}</> : null}
+        {d.reused ? <> · answered by a walk of the same token read in the last half hour</> : null}
+        {d.walk_run_id ? <> · walk #{d.walk_run_id}</> : null}
+      </div>
+      {d.state === "queued" && (
+        <div className="gap-note">
+          <Badge tone="warn">queued</Badge>{" "}
+          {d.position ? <>#{num(d.position)} in line. </> : null}
+          {d.why ?? "Waiting for the walk running now."} This updates by itself.
+        </div>
+      )}
+      {d.state === "running" && (
+        <div className="gap-note">
+          <Badge tone="warn">walking</Badge> Reading the token's history in the background… this updates by itself.
+        </div>
+      )}
+      {d.state === "unsupported" && (
+        <div className="gap-note">
+          <Badge tone="muted">not on this chain</Badge> {d.why ?? "Top traders read Solana only."}
+        </div>
+      )}
+      {d.state === "off" && (
+        <div className="gap-note"><Badge tone="muted">off</Badge> {d.why}</div>
+      )}
+      {d.state === "not_requested" && (
+        <p className="muted small">No walk was asked for: {d.why ?? "no reason was recorded"}.</p>
+      )}
+      {d.state === "failed" && (
+        <p className="bad">
+          The walk failed: {d.why ?? "no reason was recorded"}. A failed read is not a
+          finding — nothing is said about who traded this token.
+        </p>
+      )}
+      {d.state === "done" && cov && (
+        <p className="muted small" style={{ margin: "0 0 8px" }}>
+          {cov.complete ? "Complete walk" : "Partial walk"} · {num(cov.transactions_read ?? null)} of{" "}
+          {num(cov.signatures_seen ?? null)} transactions read · {num(cov.traders ?? null)} traders
+          {d.strong != null ? <> · <b>{num(d.strong)}</b> strong plays</> : null}
+          {!cov.complete ? " · a wallet whose trades fell in the unread part is absent, not unprofitable" : ""}
+        </p>
+      )}
+      {d.state === "done" && (
+        <Table
+          dense
+          stickyFirst
+          head={["Wallet", "#", "Realised on token", "Return", "Held", "Size", "Play", "Is it good"]}
+          empty="No wallet has a realised result on this token in what was read."
+          rows={d.rows.map((r) => [
+            <WalletLink key="w" chain={r.chain} address={r.wallet} from="Top Traders from Plays" />,
+            <span key="k">{r.rank ?? "—"}</span>,
+            r.realised_usd != null
+              ? <b key="p" className={r.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.realised_usd)}</b>
+              : <span key="p" className="muted">not measured</span>,
+            r.return_pct != null
+              ? <span key="r">{`${r.return_pct >= 0 ? "+" : ""}${r.return_pct.toFixed(0)}%`}</span>
+              : <span key="r" className="muted">—</span>,
+            <span key="h" className={r.still_holding ? "muted" : undefined}>{held(r)}</span>,
+            r.invested_usd != null ? usd(r.invested_usd) : <span key="s" className="muted">unpriced</span>,
+            r.strong === undefined
+              ? <span key="g" className="muted">—</span>
+              : <Badge key="g" tone={r.strong ? "ok" : "muted"} title={(r.strong_why ?? []).join("; ")}>
+                  {r.strong ? "strong" : "not strong"}
+                </Badge>,
+            <StoredVerdictChips key="v" v={r.verdict} />,
+          ])}
+        />
+      )}
+    </Panel>
   );
 }
 

@@ -197,6 +197,24 @@ rejected wallet returns only on a NEW strong play). A candidate's
 reads it, so approval keeps `top_traders` / `archaeology` / `discovery`.
 `wallet_cleanup.scheduled_preview` classifies daily but never over a
 person's unapplied preview (apply only takes the NEWEST run).
+
+**Every /scan and Discovery run also walks its token's top 30 (`.399`).**
+`wallet_discovery.request_top_traders` is the ONE entry, called by
+`record_scan` (a thread: always QUEUED) and `run_pipeline` for DASHBOARD
+runs only -- a bulk re-scan from the queue records NOT_REQUESTED, since
+41 queued contracts would be 41 20-call walks on the alert key. EVM is
+UNSUPPORTED on the run; `SCAN_TOP_TRADERS=0` is OFF. Started on the loop
+when the slot is free (paced, `BACKGROUND_PAUSE_S`), else QUEUED in
+`top_traders_requests` and drained ONE at a time (`top_traders_queue`):
+when a walk ends (`execute`'s finally -> `after_walk`, a gap later), from
+the wallet-alpha loop, and by a thread's `kick`. Never two walks; never
+dropped; every queued ask for the walked token rides the one walk. The
+link is both ways: the run's `stages.top_traders` + the request row, and
+the walk's token context (`set_token` MERGES it -- a bare context erased
+who asked). `discovered_wallets` merges the linked tokens' trader plays
+(by TOKEN, not walk id) into ONE row per wallet, `found_as` holder |
+trader | holder+trader; the filter is inclusive and is applied after the
+cached (chain, order) list, so it never multiplies the cache.
 ### One Track (owner sections 39-43)
 
 `services/tracked_wallets.py` is THE Track: Telegram `/add`, the dashboard

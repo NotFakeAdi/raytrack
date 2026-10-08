@@ -783,6 +783,13 @@ def quality(chain: str, addr: str, book: dict, prof: dict, port: dict,
     ctx = _wq.context_for(chain, addr, prof=prof, port=port)
     ctx["coverage_mode"] = prof.get("coverage_mode")
     ctx["history_complete"] = history_complete(prof)
+    if not book.get("trades") and prof.get("coverage_mode") in (
+            COVERAGE_TRACKED, COVERAGE_BACKFILLED):
+        # Section 26: a wallet that moves tokens and never trades is a DO
+        # NOT FOLLOW (not a trader). Asked only of a page with no trade
+        # under full coverage -- a trader's page pays nothing for it.
+        from services import wallet_cleanup as _wc
+        ctx["non_trader"] = (_wc.non_traders(chain, [addr]) or {}).get(addr)
     got = _wq.assess(book, hz, ctx)
     got["observed_from"] = _observed_from(prof, book)
     got["coverage_mode"] = prof.get("coverage_mode")

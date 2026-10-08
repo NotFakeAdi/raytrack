@@ -11,6 +11,10 @@ all of them. This puts each wallet in ONE class with the reason:
     insufficient                  not enough record to judge -- UNKNOWN,
                                   never read as poor
     infrastructure                exchange / router / machinery
+    non_trader                    moves tokens and never trades, seen while
+                                  RayTrack could see every trade (tracked or
+                                  backfilled); "self-transfer only" when every
+                                  counterparty is in its own operator group
     linked                        a member of an operator group that is not
                                   the member the group is counted through
 
@@ -51,14 +55,18 @@ from data.repo import safe
 DERIVATION_VERSION = 1
 
 CLASSES = ("notable", "proven", "measured", "poor", "recent",
-           "insufficient", "infrastructure", "linked")
+           "insufficient", "infrastructure", "linked", "non_trader")
 #: The classes a preview proposes to leave out of rankings. `insufficient`
 #: and `recent` are NOT here: missing history is not negative performance.
-EXCLUDE_CLASSES = ("infrastructure", "poor", "linked")
+EXCLUDE_CLASSES = ("infrastructure", "poor", "linked", "non_trader")
 ACTIVE, EXCLUDED = "ACTIVE", "EXCLUDED"
 
 #: First seen this recently and not yet measured: too new to judge.
 RECENT_DAYS = 14
+#: A wallet with at least this many token transfers or funding hops, not
+#: one recorded trade, and coverage that would have SEEN a trade, is a
+#: non-trader. Fewer is too little to say anything about.
+NON_TRADER_MIN_TRANSFERS = 3
 #: The population's ceiling. Production is ~2,600; past this the run says
 #: it was capped rather than silently classifying a sample.
 MAX_POPULATION = 20000
@@ -151,28 +159,136 @@ def _first_seen_rows(chain: str, part: list) -> dict:
                 f"WHERE chain=? AND address IN ({marks})", (chain, *part)) or []}
 
 
+@safe({})
+def non_traders(chain: str, wallets: list) -> dict:
+    """{wallet: reason} for the wallets that move tokens and never trade
+    (section 26) -- a transfer-only or airdrop-only wallet used to be missing
+    from the rankings only by accident (it has no ledger book) and filed by
+    cleanup as `insufficient`, never named.
+
+    ONLY WHERE "NO TRADE" MEANS SOMETHING. RayTrack records every trade of a
+    wallet the webhook streams (tracked) or whose history it read
+    (backfilled); anywhere else "no trade" is "no trade SEEN", which is
+    unknown, and unknown is not a finding. So a wallet qualifies with that
+    coverage, at least NON_TRADER_MIN_TRANSFERS token transfers or funding
+    hops, and zero recorded trades -- all checked in ONE batched read per
+    200 wallets, trades included, so a caller's list cannot smuggle a trader
+    in. "Self-transfer only" when every counterparty sits in the wallet's
+    own operator group (POSSIBLE/LIKELY -- never a claim of one owner).
+
+    Classifies; never deletes, never changes a flag.
+    """
+    from services import wallet_quality as wq
+    from services import wallet_terminal as wt
+    addrs = list(dict.fromkeys(norm_address(chain, w) for w in wallets or []
+                               if w))
+    if not addrs:
+        return {}
+    cov = wq.coverage_for(chain, addrs, {}) or {}
+    seen = [a for a in addrs if (cov.get(a) or {}).get("coverage_mode")
+            in (wt.COVERAGE_TRACKED, wt.COVERAGE_BACKFILLED)]
+    moves: dict = {}
+    others: dict = {}
+    traded: set = set()
+    # A movement with no recorded counterparty (an airdrop leg, say) still
+    # counts as a movement, but it can never prove "self-transfer only".
+    unnamed: set = set()
+    for i in range(0, len(seen), 200):
+        part = seen[i:i + 200]
+        marks = ",".join("?" for _ in part)
+        args = (chain, *part)
+        # One statement: trades, transfers both ways, funding both ways --
+        # grouped by counterparty so the self-transfer test needs no second
+        # pass over the rows.
+        for r in engine.query(
+                f"SELECT 'x' AS k, wallet AS w, wallet AS o, COUNT(*) AS n "
+                f"FROM trades WHERE chain=? AND wallet IN ({marks}) "
+                f"GROUP BY wallet "
+                f"UNION ALL SELECT 't', from_address, to_address, COUNT(*) "
+                f"FROM token_transfers WHERE chain=? AND from_address IN "
+                f"({marks}) GROUP BY from_address, to_address "
+                f"UNION ALL SELECT 't', to_address, from_address, COUNT(*) "
+                f"FROM token_transfers WHERE chain=? AND to_address IN "
+                f"({marks}) GROUP BY to_address, from_address "
+                f"UNION ALL SELECT 'f', src, dst, COUNT(*) FROM funding_edges "
+                f"WHERE chain=? AND src IN ({marks}) GROUP BY src, dst "
+                f"UNION ALL SELECT 'f', dst, src, COUNT(*) FROM funding_edges "
+                f"WHERE chain=? AND dst IN ({marks}) GROUP BY dst, src",
+                args * 5) or []:
+            w, n = r.get("w"), int(r.get("n") or 0)
+            if r.get("k") == "x":
+                if n:
+                    traded.add(w)
+                continue
+            o = r.get("o")
+            if not w or o == w:
+                continue
+            moves[w] = moves.get(w, 0) + n
+            if o:
+                others.setdefault(w, set()).add(o)
+            else:
+                unnamed.add(w)
+    found = [a for a in seen if a not in traded
+             and moves.get(a, 0) >= NON_TRADER_MIN_TRANSFERS]
+    if not found:
+        return {}
+    try:
+        from services import operators
+        ops = operators.assignments(
+            chain, found + sorted({o for a in found
+                                   for o in others.get(a) or ()})) or {}
+    except Exception:                                        # noqa: BLE001
+        ops = {}
+    out: dict = {}
+    for a in found:
+        mode = (cov.get(a) or {}).get("coverage_mode")
+        n, cps = moves[a], others.get(a) or set()
+        op = (ops.get(a) or {}).get("operator_id")
+        if op and cps and a not in unnamed and all(
+                (ops.get(o) or {}).get("operator_id") == op for o in cps):
+            out[a] = (f"self-transfer only: {n} transfers, every one with a "
+                      f"wallet in its own operator group ({op}), and no trade "
+                      f"while {mode}")
+        else:
+            who = (f" with {len(cps)} counterpart"
+                   f"{'y' if len(cps) == 1 else 'ies'}" if cps else "")
+            out[a] = (f"{n} transfers{who} and no trade while {mode} -- "
+                      f"moves tokens, does not trade")
+    return out
+
+
 # --------------------------------------------------------- classification --
 
 def classify(q: dict | None, *, dormant: bool, linked_through: str | None,
-             first_seen: int | None, now: int) -> tuple[str, str]:
+             first_seen: int | None, now: int,
+             non_trader: str | None = None) -> tuple[str, str]:
     """(class, reason) for one wallet. Pure.
 
     `q` is `wallet_quality.assess` output, or None when the wallet has no
-    recorded trades (no ledger to judge). Precedence: infrastructure, then
-    linked, then the evidence ladder, then poor, then too-new, then
-    insufficient -- each reason names the evidence it rests on.
+    recorded trades (no ledger to judge). `non_trader` is `non_traders`'
+    reason for a wallet with no trade that moves tokens. Precedence:
+    infrastructure, then non-trader, then linked, then the evidence ladder,
+    then poor, then too-new, then insufficient -- each reason names the
+    evidence it rests on. A dormant wallet is classified like any other;
+    `_proposed` is what keeps its flag untouched.
     """
     from services import wallet_quality as wq
     if q and q.get("excluded_from_rankings"):
         return "infrastructure", ((q.get("infrastructure") or {}).get("why")
                                   or "infrastructure, not a trader")
+    # Only for a wallet with no ledger: a stale reason must never relabel a
+    # wallet that has since traded.
+    if non_trader and q is None:
+        return "non_trader", non_trader
     if linked_through:
         return "linked", linked_through
     ev = (q or {}).get("evidence_state")
     rank = wq.EVIDENCE_RANK.get(ev or "NEW", 0)
     why_good = "; ".join(((q or {}).get("why_notable") or [])[:3])
-    if ev == "NOTABLE":
-        return "notable", f"evidence NOTABLE: {why_good or 'top rung'}"
+    # NOTABLE and the rung above it (EXCEPTIONAL) share the top class: the
+    # class list is the cleanup page's, the rung is in the reason.
+    if rank >= wq.EVIDENCE_RANK["NOTABLE"]:
+        return "notable", f"evidence {ev}: {why_good or 'top rung'}"
     if ev == "PROVEN":
         return "proven", f"evidence PROVEN: {why_good or 'proven rung'}"
     poor = next((c for c in ((q or {}).get("concern_detail") or [])
@@ -252,6 +368,7 @@ def _classify_population(run_id: int, now: int) -> dict:
             firsts = _first_sightings(chain, part)
             seen = _first_seen_rows(chain, part)
             plays = _strong_plays(chain, part)
+            idle = non_traders(chain, [a for a in part if a not in quality])
             for a, op in (operators.assignments(chain, part) or {}).items():
                 ops[(chain, a)] = op
             for a in part:
@@ -276,6 +393,7 @@ def _classify_population(run_id: int, now: int) -> dict:
                     "strong_plays": plays.get(a, 0),
                     "first_source": de.source_of(src, ev) if src else None,
                     "first_seen_at": first_at or seen.get(a),
+                    "non_trader": (idle or {}).get(a),
                 }
             if CHUNK_PAUSE_S:
                 time.sleep(CHUNK_PAUSE_S)
@@ -288,7 +406,8 @@ def _classify_population(run_id: int, now: int) -> dict:
     for (chain, a), s in summ.items():
         cls, why = classify(s["q"], dormant=s["dormant"],
                             linked_through=linked.get((chain, a)),
-                            first_seen=s["first_seen_at"], now=now)
+                            first_seen=s["first_seen_at"], now=now,
+                            non_trader=s["non_trader"])
         prop = _proposed(cls, s["dormant"])
         counts[cls] += 1
         if len(examples[cls]) < EXAMPLES_PER_CLASS:

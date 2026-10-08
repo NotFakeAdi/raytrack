@@ -452,8 +452,11 @@ def scoring_progress(now: float | None = None) -> dict:
         key = "dedicated" if _sh.dedicated() else "shared with the webhook"
     except Exception:                                        # noqa: BLE001
         pages, key = None, None
+    # Every rung at or above the ranking gate, read from the ladder itself:
+    # a hard-coded list here missed EXCEPTIONAL the day it was appended.
+    from services import wallet_quality as _wq
     measured_plus = sum(by_evidence.get(k, 0) for k in
-                        ("MEASURED", "CONSISTENT", "PROVEN", "NOTABLE"))
+                        _wq.EVIDENCE_STATES[_wq.EVIDENCE_RANK[_wq.RANKING_GATE]:])
     value = {
         "wallets": int(row.get("wallets") or 0),
         "with_trades": int(row.get("with_trades") or 0),

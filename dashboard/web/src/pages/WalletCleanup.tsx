@@ -78,6 +78,7 @@ const CLASS_WORDS: Record<string, string> = {
   insufficient: "not enough record to judge — unknown, never read as poor",
   infrastructure: "exchange, router or machinery — not a trader",
   linked: "probably the same operator as a wallet counted instead",
+  non_trader: "moves tokens and never trades, under full coverage — not a trader",
 };
 
 const STATE_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted"> = {

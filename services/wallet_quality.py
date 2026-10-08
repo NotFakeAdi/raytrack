@@ -18,6 +18,10 @@ So wealth, trading quality, signal quality, activity and data confidence are
 SEPARATE FIELDS, and nothing here folds them into one number: a 60 meaning
 "rich, untested" and a 60 meaning "tested, small" are different wallets, and
 one number cannot say which (`intel.md`, "a single axis is not a score").
+Beside them (sections 23/25/29): CURRENT ACTIVITY as its own state word,
+LIFETIME QUALITY apart from RECENT FORM ("PROVEN, recent form WEAK"), and a
+FOLLOW verdict -- FOLLOW / WATCH / DO_NOT_FOLLOW / UNPROVEN -- that reads
+the others and says why, the thin-data kind always "not yet".
 
 THE RULES IT KEEPS:
 
@@ -47,20 +51,39 @@ DAY = 86400
 
 # ------------------------------------------------------------ vocabulary --
 
+# APPEND ONLY. `wallet_verdicts` and `wallet_classes` store `evidence_rank`
+# as an index into this tuple, so a rung inserted in the middle would
+# silently re-grade every stored row. EXCEPTIONAL is the owner's eighth
+# stage and went on the end for exactly that reason.
 EVIDENCE_STATES = ("NEW", "INSUFFICIENT", "EARLY_EVIDENCE", "MEASURED",
-                   "CONSISTENT", "PROVEN", "NOTABLE")
+                   "CONSISTENT", "PROVEN", "NOTABLE", "EXCEPTIONAL")
 TRADER_QUALITY = ("UNPROVEN", "PROMISING", "CONSISTENT", "PROVEN",
                   "EXCEPTIONAL")
 CONCERNS = ("POOR", "INCONSISTENT", "DETERIORATING", "ONE_HIT",
-            "OUTLIER_DEPENDENT", "LOW_CONFIDENCE", "HIGH_DRAWDOWN")
+            "OUTLIER_DEPENDENT", "LOW_CONFIDENCE", "HIGH_DRAWDOWN",
+            "TOKEN_DEPENDENT")
 CHARACTERISTICS = ("DORMANT", "FRESHIE", "WHALE", "RICH")
 SIGNAL_QUALITY = ("UNPROVEN", "WEAK", "USEFUL", "STRONG", "HIGH_VALUE")
 DATA_CONFIDENCE = ("INSUFFICIENT", "PARTIAL", "MEASURED", "VERIFIED")
+#: Should anybody copy this wallet? DO_NOT_FOLLOW is a verdict as useful as
+#: FOLLOW (the owner's words) -- and UNPROVEN is "nothing to judge yet",
+#: which is NOT a do-not-follow: missing history is not negative performance.
+FOLLOW_STATES = ("FOLLOW", "WATCH", "DO_NOT_FOLLOW", "UNPROVEN")
+#: Why a follow verdict stands. `insufficient_evidence` is the thin-data
+#: DO_NOT_FOLLOW and is always worded "not yet", never as a bad record.
+FOLLOW_BASES = ("record", "bad_record", "not_a_trader",
+                "insufficient_evidence", "no_record")
+#: The current form, kept apart from the lifetime verdict, so "PROVEN with a
+#: WEAK quarter" can be said rather than averaged into one middling word.
+RECENT_FORM = ("STRONG", "GOOD", "FLAT", "WEAK", "QUIET", "UNKNOWN")
+#: Current activity, its own axis: when it last traded, not how well.
+ACTIVITY_STATES = ("ACTIVE", "RECENT", "QUIET", "DORMANT", "UNKNOWN")
 
 EVIDENCE_RANK = {s: i for i, s in enumerate(EVIDENCE_STATES)}
 QUALITY_RANK = {s: i for i, s in enumerate(TRADER_QUALITY)}
 SIGNAL_RANK = {s: i for i, s in enumerate(SIGNAL_QUALITY)}
 CONFIDENCE_RANK = {s: i for i, s in enumerate(DATA_CONFIDENCE)}
+FOLLOW_RANK = {s: i for i, s in enumerate(FOLLOW_STATES)}
 
 #: The rung a wallet must reach before a ranking may put it above wallets
 #: that have not. Below it the sample is too small to outrank anybody.
@@ -74,20 +97,31 @@ RANKING_GATE = "MEASURED"
 # means distinct tokens with a graded position; "days" is how long RayTrack
 # has been able to see the wallet (the lifetime window's `days_covered`).
 
+#: `token_share_max` is the best TOKEN's share of realised PnL (the ledger's
+#: `best_token_share_pct`), the per-token twin of `outlier_max`: twenty
+#: winning round trips in ONE token pass a per-position outlier test and are
+#: still one bet. A wallet winning across many tokens must outrank one
+#: winning repeatedly on one or two.
 EVIDENCE_GATES: dict[str, dict] = {
     "EARLY_EVIDENCE": {"positions": 5, "tokens": 3},
     "MEASURED": {"positions": 15, "tokens": 5, "days": 30,
                  "confidence": "PARTIAL"},
     "CONSISTENT": {"positions": 25, "tokens": 8, "days": 60,
                    "confidence": "PARTIAL", "expectancy_positive": True,
-                   "profit_factor": 1.3, "outlier_max": 50.0},
+                   "profit_factor": 1.3, "outlier_max": 50.0,
+                   "token_share_max": 50.0},
     "PROVEN": {"positions": 40, "tokens": 12, "days": 90,
                "confidence": "MEASURED", "expectancy_positive": True,
-               "profit_factor": 1.5, "outlier_max": 40.0},
+               "profit_factor": 1.5, "outlier_max": 40.0,
+               "token_share_max": 40.0},
     "NOTABLE": {"positions": 60, "tokens": 20, "days": 120,
                 "confidence": "MEASURED", "expectancy_positive": True,
                 "profit_factor": 2.0, "outlier_max": 25.0,
-                "profitable_tokens_pct": 55.0},
+                "profitable_tokens_pct": 55.0, "token_share_max": 30.0},
+    "EXCEPTIONAL": {"positions": 100, "tokens": 30, "days": 180,
+                    "confidence": "MEASURED", "expectancy_positive": True,
+                    "profit_factor": 2.5, "outlier_max": 20.0,
+                    "profitable_tokens_pct": 60.0, "token_share_max": 25.0},
 }
 
 QUALITY_GATES: dict[str, dict] = {
@@ -95,16 +129,22 @@ QUALITY_GATES: dict[str, dict] = {
                   "profit_factor": 1.2, "form_not_negative": True},
     "CONSISTENT": {"evidence": "MEASURED", "expectancy_positive": True,
                    "profit_factor": 1.5, "profitable_tokens_pct": 50.0,
-                   "outlier_max": 50.0, "form_positive": True},
+                   "outlier_max": 50.0, "token_share_max": 50.0,
+                   "form_positive": True},
     "PROVEN": {"evidence": "PROVEN", "expectancy_positive": True,
                "profit_factor": 1.8, "profitable_tokens_pct": 55.0,
-               "outlier_max": 40.0, "drawdown_max": 60.0,
-               "form_positive": True},
+               "outlier_max": 40.0, "token_share_max": 40.0,
+               "drawdown_max": 60.0, "form_positive": True},
     "EXCEPTIONAL": {"evidence": "NOTABLE", "expectancy_positive": True,
                     "profit_factor": 2.5, "profitable_tokens_pct": 60.0,
-                    "outlier_max": 25.0, "drawdown_max": 40.0,
-                    "form_positive": True},
+                    "outlier_max": 25.0, "token_share_max": 25.0,
+                    "drawdown_max": 40.0, "form_positive": True},
 }
+
+#: The rungs every ladder walks, in order -- read from the gate tables so a
+#: new rung cannot be added to one and forgotten in the loop.
+EVIDENCE_RUNGS = tuple(EVIDENCE_GATES)
+QUALITY_RUNGS = tuple(QUALITY_GATES)
 
 #: 90-day form needs this many graded positions closed in the 90 days to be
 #: a form at all. Fewer is QUIET -- no recent evidence -- never "bad".
@@ -122,6 +162,31 @@ HIGH_DRAWDOWN_PCT = 50.0
 #: A run of consecutive losing positions this long is inconsistency even
 #: inside an overall profit.
 INCONSISTENT_LOSS_STREAK = 8
+#: Best token's share of the realised total at or above which the record
+#: leans on ONE token -- however many round trips it took in it.
+TOKEN_DEPENDENT_PCT = 50.0
+
+#: The concerns that cap trader quality at PROMISING: each says the result
+#: rests on one trade or one token, which is exactly the record that looks
+#: best on a P&L sort.
+CAPPING_CONCERNS = ("ONE_HIT", "OUTLIER_DEPENDENT", "TOKEN_DEPENDENT")
+#: The concerns that make a measured record a DO NOT FOLLOW -- the owner's
+#: list: poor, inconsistent, deteriorating, one-hit. ONE_HIT counts here
+#: only over CONCERN_MIN_POSITIONS graded positions; below that it is "not
+#: yet" (one win is one hit, not a finding about a record).
+DO_NOT_FOLLOW_CONCERNS = ("POOR", "INCONSISTENT", "DETERIORATING", "ONE_HIT")
+#: The concerns that hold a good record at WATCH: real, named, and not a
+#: reason to tell anybody to stay away.
+WATCH_CONCERNS = ("OUTLIER_DEPENDENT", "TOKEN_DEPENDENT", "HIGH_DRAWDOWN")
+
+#: Current activity: a trade inside ACTIVE_DAYS is ACTIVE, inside
+#: RECENT_DAYS is RECENT. Older is QUIET, or DORMANT when the dormancy
+#: characteristic (its OWN rhythm, `intel.dormancy`) says so.
+ACTIVE_DAYS = 7
+RECENT_DAYS = 30
+
+#: The windows recent form is reported over, beside the lifetime verdict.
+FORM_WINDOWS = ("7d", "30d", "90d", "180d", "1y")
 
 #: Measured alert outcomes, one per watch event, before signal quality says
 #: anything. Each rung's floor on events, positive-outcome rate (share of
@@ -288,6 +353,15 @@ def _check(req: dict, life: dict, conf: str, form: str,
         if p is None or p < req["profitable_tokens_pct"]:
             miss.append(f"profitable on {req['profitable_tokens_pct']:.0f}% of "
                         f"tokens (have {'unknown' if p is None else f'{p:.0f}%'})")
+    # Only when the ledger computes the figure at all: a book from before
+    # `best_token_share_pct` existed cannot fail on a number it never had.
+    # Present and None is "not measurable" and fails, like `outlier_max`.
+    if "token_share_max" in req and "best_token_share_pct" in life:
+        s = life.get("best_token_share_pct")
+        if s is None or s >= req["token_share_max"]:
+            miss.append(f"best token under {req['token_share_max']:.0f}% of "
+                        f"realised PnL (have "
+                        f"{'not measurable' if s is None else f'{s:.0f}%'})")
     if "drawdown_max" in req:
         d = life.get("max_drawdown_pct_of_capital")
         if d is None or d > req["drawdown_max"]:
@@ -322,8 +396,7 @@ def evidence_state(life: dict, conf: str, *, refused: str | None = None
     why = [f"{life.get('graded_positions') or 0} graded of "
            f"{life.get('closed_positions')} completed positions"]
     nxt, why_not = None, []
-    for rung in ("EARLY_EVIDENCE", "MEASURED", "CONSISTENT", "PROVEN",
-                 "NOTABLE"):
+    for rung in EVIDENCE_RUNGS:
         miss = _check(EVIDENCE_GATES[rung], life, conf, "QUIET")
         if miss:
             nxt, why_not = rung, miss
@@ -339,15 +412,44 @@ def form_90d(hz: dict) -> dict:
     doing now. A 90D the ledger refuses (seen for fewer days, truncated) is
     UNKNOWN -- never read from a shorter window.
     """
-    h = hz.get("90d") or {}
+    return _form(hz.get("90d") or {}, "90 days", "no 90-day figure",
+                 _has_record(hz))
+
+
+#: How each window's span reads in a sentence.
+_SPAN_WORDS = {"7d": "7 days", "30d": "30 days", "90d": "90 days",
+               "180d": "180 days", "1y": "a year"}
+
+
+def _has_record(hz: dict) -> bool:
+    """Whether the wallet has any recorded trade at all. Only then is an
+    empty window SILENCE (QUIET); with no trade anywhere it is unknown."""
+    return (hz.get("all") or {}).get("state") not in (None, "not_measured")
+
+
+def _form(h: dict, span: str, missing: str, has_record: bool = False) -> dict:
+    """One window's form: POSITIVE / NEGATIVE / FLAT / QUIET / UNKNOWN. The
+    ONE rule, so the 90-day form and the per-window forms beside the
+    lifetime verdict cannot disagree about the same window.
+
+    A window with no recorded trade (`not_measured`) in a wallet that HAS a
+    record is QUIET -- no recent evidence, which is what QUIET means below
+    FORM_MIN_POSITIONS too. It used to read UNKNOWN, which put a wallet
+    silent for two years beside one RayTrack cannot see. A REFUSED window
+    (seen for fewer days than it spans, truncated) stays UNKNOWN: it is
+    never answered from a shorter one."""
+    if h.get("state") == "not_measured" and has_record:
+        return {"state": "QUIET",
+                "why": f"no recorded trade in {span} — no recent form, "
+                       f"which is not a bad one", "graded_positions": 0}
     if h.get("state") != "measured":
-        return {"state": "UNKNOWN",
-                "why": h.get("why") or "no 90-day figure"}
+        return {"state": "UNKNOWN", "why": h.get("why") or missing}
     g = h.get("graded_positions") or 0
     if g < FORM_MIN_POSITIONS:
         return {"state": "QUIET",
-                "why": f"{g} graded positions closed in 90 days — fewer than "
-                       f"{FORM_MIN_POSITIONS}, so there is no recent form"}
+                "why": f"{g} graded positions closed in {span} — fewer than "
+                       f"{FORM_MIN_POSITIONS}, so there is no recent form",
+                "graded_positions": g}
     r = h.get("realised_positions_usd")
     e = h.get("expectancy_usd")
     if r is not None and r > 0 and e is not None and e > 0:
@@ -357,9 +459,55 @@ def form_90d(hz: dict) -> dict:
     else:
         st = "FLAT"
     return {"state": st,
-            "why": f"{g} positions closed in 90 days, realised "
+            "why": f"{g} positions closed in {span}, realised "
                    f"{_fmt_usd(r)}, expectancy {_fmt_usd(e)}/position",
             "realised_usd": r, "expectancy_usd": e, "graded_positions": g}
+
+
+def _form_word(form: dict, life_e) -> str:
+    """POSITIVE splits into STRONG (at or above the wallet's own lifetime
+    expectancy) and GOOD (profitable, below its own standard); NEGATIVE is
+    WEAK. QUIET and UNKNOWN stay what they are: no recent evidence is not
+    weak form (missing history is not negative performance)."""
+    st = form.get("state")
+    if st == "POSITIVE":
+        e = form.get("expectancy_usd")
+        return ("STRONG" if (e is not None and life_e is not None
+                             and e >= life_e) else "GOOD")
+    if st == "NEGATIVE":
+        return "WEAK"
+    return st if st in RECENT_FORM else "UNKNOWN"
+
+
+def recent_form(hz: dict, life: dict, form: dict | None = None) -> dict:
+    """CURRENT FORM, separate from the lifetime verdict.
+
+    The headline is the 90-day window (the one `trader_quality` is gated
+    on), worded STRONG / GOOD / FLAT / WEAK / QUIET / UNKNOWN; every other
+    window (7D, 30D, 180D, 1Y) is reported beside it by the same rule and
+    never substituted for it -- a refused window is UNKNOWN, not read from a
+    shorter one.
+    """
+    life_e = life.get("expectancy_usd")
+    form = form or form_90d(hz)
+    seen = _has_record(hz)
+    windows: dict = {}
+    for w in FORM_WINDOWS:
+        f = (form if w == "90d" else
+             _form(hz.get(w) or {}, _SPAN_WORDS[w], f"no {w.upper()} figure",
+                   seen))
+        windows[w] = {"state": _form_word(f, life_e), "why": f.get("why"),
+                      "realised_usd": f.get("realised_usd"),
+                      "graded_positions": f.get("graded_positions")}
+    state = windows["90d"]["state"]
+    why = [form.get("why") or "no 90-day figure"]
+    if state == "STRONG":
+        why.append(f"at or above its own lifetime expectancy "
+                   f"({_fmt_usd(life_e)}/position)")
+    elif state == "GOOD":
+        why.append(f"profitable, below its own lifetime expectancy "
+                   f"({_fmt_usd(life_e)}/position)")
+    return {"state": state, "basis": "90d", "why": why, "windows": windows}
 
 
 def concerns(life: dict, hz: dict, conf: str, form: str) -> list:
@@ -399,6 +547,19 @@ def concerns(life: dict, hz: dict, conf: str, form: str) -> list:
         add("OUTLIER_DEPENDENT",
             f"without its three best positions the record is "
             f"{_fmt_usd(life['pnl_excl_top3_usd'])}")
+    # The per-TOKEN twin of the outlier test. Read from the ledger's own
+    # figure; a book that does not carry it (None or absent) is unknown, and
+    # unknown names no concern.
+    ts = life.get("best_token_share_pct")
+    if g >= CONCERN_MIN_POSITIONS and ts is not None \
+            and ts >= TOKEN_DEPENDENT_PCT:
+        bt = life.get("best_token") or {}
+        tok = life.get("graded_tokens")
+        add("TOKEN_DEPENDENT",
+            f"one token carries {ts:.0f}% of realised PnL"
+            + (f" ({_fmt_usd(bt.get('usd'))})" if bt.get("usd") is not None
+               else "")
+            + (f" across {tok} tokens" if tok else ""))
     if e is not None and e > 0 and total is not None and total > 0 \
             and form == "NEGATIVE":
         h = hz.get("90d") or {}
@@ -432,28 +593,39 @@ def concerns(life: dict, hz: dict, conf: str, form: str) -> list:
 
 
 def trader_quality(life: dict, evidence: str, conf: str, form: str,
-                   flags: list) -> dict:
+                   flags: list, *, lifetime: bool = False) -> dict:
     """UNPROVEN / PROMISING / CONSISTENT / PROVEN / EXCEPTIONAL.
 
     90-day form is primary (CONSISTENT and above need it POSITIVE), lifetime
     is context (expectancy, profit factor, profitable-token share, outlier
-    dependence, drawdown). One-hit and outlier-dependent records are capped
-    at PROMISING EXPLICITLY, with the reason: a single trade carrying the
-    whole result is exactly the record that looks best on a P&L sort.
+    dependence, drawdown). One-hit, outlier- and token-dependent records are
+    capped at PROMISING EXPLICITLY, with the reason: a single trade (or a
+    single token) carrying the whole result is exactly the record that looks
+    best on a P&L sort.
+
+    `lifetime=True` is the LIFETIME QUALITY: the same ladder with the form
+    requirements taken out, so a wallet proven over years that had a bad
+    quarter reads "PROVEN, recent form WEAK" instead of being pushed down to
+    PROMISING and losing the fact that it was ever proven. The alert cards
+    are named from the form-primary verdict (`audit/render.py`), never this.
     """
     if conf == "INSUFFICIENT":
         return {"state": "UNPROVEN", "why": ["data confidence is INSUFFICIENT"],
                 "why_not": ["a measurable record"], "next": "PROMISING"}
     state, nxt, why_not = "UNPROVEN", None, []
-    for rung in ("PROMISING", "CONSISTENT", "PROVEN", "EXCEPTIONAL"):
-        miss = _check(QUALITY_GATES[rung], life, conf, form, evidence)
+    for rung in QUALITY_RUNGS:
+        req = QUALITY_GATES[rung]
+        if lifetime:
+            req = {k: v for k, v in req.items() if not k.startswith("form_")}
+        miss = _check(req, life, conf, form, evidence)
         if miss:
             nxt, why_not = rung, miss
             break
         state = rung
-    why: list = [f"90-day form {form}", f"evidence {evidence}"]
-    capped = [c["code"] for c in flags
-              if c["code"] in ("ONE_HIT", "OUTLIER_DEPENDENT")]
+    why: list = (["lifetime record (recent form is judged separately)",
+                  f"evidence {evidence}"] if lifetime else
+                 [f"90-day form {form}", f"evidence {evidence}"])
+    capped = [c["code"] for c in flags if c["code"] in CAPPING_CONCERNS]
     if capped and QUALITY_RANK[state] > QUALITY_RANK["PROMISING"]:
         state = "PROMISING"
         nxt = "CONSISTENT"
@@ -463,6 +635,131 @@ def trader_quality(life: dict, evidence: str, conf: str, form: str,
         why.append(f"held at PROMISING by {', '.join(capped)}")
         why_not = [f"no {c} concern" for c in capped] + why_not
     return {"state": state, "why": why, "why_not": why_not, "next": nxt}
+
+
+# --------------------------------------------------------- follow verdict --
+
+def _form_pair(lifetime: str | None, recent: str | None) -> str | None:
+    """'lifetime PROVEN · recent form WEAK' -- the two kept apart, in one
+    line, because either alone misleads."""
+    bits = []
+    if lifetime:
+        bits.append(f"lifetime {lifetime}")
+    if recent:
+        bits.append(f"recent form {recent}")
+    return " · ".join(bits) or None
+
+
+def follow_verdict(*, quality: str, lifetime: str | None, recent: str | None,
+                   evidence: str, confidence: str, flags: list, infra: dict,
+                   graded: int, closed: int,
+                   non_trader: str | None = None,
+                   evidence_missing: list | None = None) -> dict:
+    """FOLLOW / WATCH / DO_NOT_FOLLOW / UNPROVEN, with its basis and why.
+
+    The owner: identify poor, inconsistent, one-hit, deteriorating,
+    low-confidence, infrastructure and non-trader wallets -- "DO NOT FOLLOW
+    is as useful as FOLLOW". Pure: it reads verdicts `assess` already made
+    and decides nothing about money.
+
+    In order, first match wins:
+      1. not_a_trader -- infrastructure (exchange, router, bridge, bot ...)
+         or a wallet that moves tokens and never trades. DO_NOT_FOLLOW.
+      2. bad_record -- POOR, INCONSISTENT, DETERIORATING, or ONE_HIT over a
+         real sample. DO_NOT_FOLLOW, naming each with its number.
+      3. nothing completed to judge -- UNPROVEN. Not a do-not-follow: a
+         wallet with no round trip yet has no record, good or bad.
+      4. insufficient_evidence -- one hit in a tiny sample, or data
+         confidence too low to trust the record. DO_NOT_FOLLOW, worded
+         "not yet" and never as a bad record (missing history is not
+         negative performance). A CONSISTENT-or-better record on partial
+         data is WATCH instead: the record is good, the data is thin.
+      5. below the first evidence rung with clean data -- UNPROVEN.
+      6. trader quality CONSISTENT or better with nothing holding it --
+         FOLLOW. Outlier/token dependence or a high drawdown hold it at
+         WATCH, said.
+      7. everything else with a record -- WATCH.
+    Dormancy is never a reason here: a proven wallet waking up is the thing
+    this product exists to catch.
+    """
+    codes = {c["code"]: c.get("why") for c in flags or []}
+    pair = _form_pair(lifetime, recent)
+
+    def out(state, basis, why):
+        return {"state": state, "basis": basis,
+                "why": [w for w in why if w]}
+
+    if (infra or {}).get("excluded_from_rankings"):
+        return out("DO_NOT_FOLLOW", "not_a_trader",
+                   [f"not a trader: {infra.get('why') or 'infrastructure'}"])
+    if non_trader and not closed:
+        return out("DO_NOT_FOLLOW", "not_a_trader",
+                   [f"not a trader: {non_trader}"])
+    bad = [c for c in DO_NOT_FOLLOW_CONCERNS if c in codes
+           and (c != "ONE_HIT" or graded >= CONCERN_MIN_POSITIONS)]
+    if bad:
+        return out("DO_NOT_FOLLOW", "bad_record",
+                   [f"{c.replace('_', ' ').lower()}: {codes[c]}" for c in bad]
+                   + [pair])
+    if not closed:
+        return out("UNPROVEN", "no_record",
+                   ["nothing completed to judge yet — not a verdict"])
+    if "ONE_HIT" in codes:
+        return out("DO_NOT_FOLLOW", "insufficient_evidence",
+                   [f"not yet: {graded} graded position"
+                    f"{'' if graded == 1 else 's'}, and the profit is one hit "
+                    f"— too few to call a record, good or bad"])
+    good = QUALITY_RANK.get(quality, 0) >= QUALITY_RANK["CONSISTENT"]
+    if "LOW_CONFIDENCE" in codes:
+        if good:
+            return out("WATCH", "record",
+                       [f"trader quality {quality} on {confidence} data — "
+                        f"confirm on a fuller record before following", pair])
+        return out("DO_NOT_FOLLOW", "insufficient_evidence",
+                   [f"not yet: data confidence {confidence} — too thin to "
+                    f"trust the record, which is not the same as a bad one"])
+    if EVIDENCE_RANK.get(evidence, 0) < EVIDENCE_RANK["EARLY_EVIDENCE"]:
+        need = (evidence_missing or [None])[0]
+        return out("UNPROVEN", "no_record",
+                   [f"not judged yet: {graded} graded position"
+                    f"{'' if graded == 1 else 's'}, under the first evidence "
+                    f"rung" + (f" (needs {need})" if need else "")])
+    hold = [c for c in WATCH_CONCERNS if c in codes]
+    held = [f"{c.replace('_', ' ').lower()}: {codes[c]}" for c in hold]
+    if good and not hold:
+        return out("FOLLOW", "record",
+                   [f"trader quality {quality}, evidence {evidence}", pair])
+    if good:
+        return out("WATCH", "record",
+                   [f"trader quality {quality}, held at WATCH by "
+                    f"{', '.join(c.replace('_', ' ').lower() for c in hold)}",
+                    *held, pair])
+    return out("WATCH", "record",
+               [f"trader quality {quality} — CONSISTENT or better is the line "
+                f"for FOLLOW", *held, pair])
+
+
+def activity_state(last_ts: int | None, now: int, dormant: bool) -> dict:
+    """CURRENT ACTIVITY, its own axis -- when the wallet last traded, never
+    how well. ACTIVE (a trade inside ACTIVE_DAYS), RECENT (inside
+    RECENT_DAYS), DORMANT (the dormancy characteristic: quiet against its
+    OWN rhythm), QUIET (older, not dormant), UNKNOWN (no recorded trade --
+    unknown, not inactive). A wallet that woke and traded today is ACTIVE
+    even with a stored dormancy label: that label says how it woke."""
+    if not last_ts:
+        return {"state": "UNKNOWN", "why": "no recorded trade — its activity "
+                                           "is unknown, not nil"}
+    days = max(0.0, (now - int(last_ts)) / DAY)
+    ago = ("last trade under a day ago" if days < 1 else
+           f"last trade {days:.0f} day{'' if round(days) == 1 else 's'} ago")
+    if days <= ACTIVE_DAYS:
+        return {"state": "ACTIVE", "why": ago}
+    if dormant:
+        return {"state": "DORMANT",
+                "why": f"{ago} — quiet against its own trading rhythm"}
+    if days <= RECENT_DAYS:
+        return {"state": "RECENT", "why": ago}
+    return {"state": "QUIET", "why": f"{ago}, not dormant by its own rhythm"}
 
 
 # --------------------------------------------------------- signal quality --
@@ -583,7 +880,8 @@ def infrastructure(ctx: dict) -> dict:
         from services.wallet_discovery import INFRA_LABELS
     except Exception:                                        # noqa: BLE001
         INFRA_LABELS = {"exchange", "pool", "program", "router", "contract",
-                        "lp", "burn", "team", "mm"}
+                        "lp", "burn", "team", "mm", "bridge", "treasury",
+                        "multisig", "vault", "distributor", "airdrop"}
     if ctx.get("is_service"):
         return {"excluded_from_rankings": True, "kind": "exchange",
                 "why": "a known exchange or service address"}
@@ -787,6 +1085,23 @@ def assess(book: dict, hz: dict, ctx: dict | None = None, *,
     infra = infrastructure(ctx)
     last_ts = trade_ts[-1] if trade_ts else None
     tier = next((c for c in chars if c["label"] in ("WHALE", "RICH")), None)
+    # LIFETIME QUALITY and RECENT FORM, kept apart (section 29): the same
+    # ladder without the form gates, and the form on its own scale. Neither
+    # changes `trader_quality`, which the alert cards are named from.
+    lq = trader_quality(life, ev["state"], conf["state"], form["state"],
+                        flags, lifetime=True)
+    rf = recent_form(hz, life, form)
+    dormant = "DORMANT" in [c["label"] for c in chars]
+    act = activity_state(last_ts, now, dormant)
+    # A non-trader is known only from the transfers cleanup reads; it comes
+    # in through the context and counts only while the book has no trade.
+    follow = follow_verdict(
+        quality=tq["state"], lifetime=lq["state"], recent=rf["state"],
+        evidence=ev["state"], confidence=conf["state"], flags=flags,
+        infra=infra, graded=life.get("graded_positions") or 0,
+        closed=life.get("closed_positions") or 0,
+        non_trader=None if trades else ctx.get("non_trader"),
+        evidence_missing=ev.get("why_not"))
 
     return {
         "evidence_state": ev["state"],
@@ -808,6 +1123,9 @@ def assess(book: dict, hz: dict, ctx: dict | None = None, *,
         "ranking_gate_passed": (EVIDENCE_RANK[ev["state"]]
                                 >= EVIDENCE_RANK[RANKING_GATE]),
         "form_90d": form,
+        "lifetime_quality": lq,
+        "recent_form": rf,
+        "follow": follow,
         # The five axes kept apart on purpose: no field below is derived from
         # another, and none of them is a score.
         "wealth": {"tier": tier["label"] if tier else None,
@@ -826,7 +1144,11 @@ def assess(book: dict, hz: dict, ctx: dict | None = None, *,
                                  + ((hz.get(w) or {}).get("sells") or 0)
                                  for w in ("7d", "30d", "90d")
                                  if w in hz},
-            "dormant": "DORMANT" in [c["label"] for c in chars],
+            "dormant": dormant,
+            # CURRENT ACTIVITY as its own state word (section 23); never
+            # read by trader quality.
+            "state": act["state"],
+            "why": act["why"],
             # Section 21, said where it applies: a quiet wallet is classified.
             "note": "Dormant wallets are classified, never deleted or retired.",
         },
@@ -844,13 +1166,24 @@ def assess(book: dict, hz: dict, ctx: dict | None = None, *,
                     "quality": {"next": tq.get("next"),
                                 "missing": tq.get("why_not") or []}},
         "orphan_exits": closed["orphan_exits"],
-        "vocabulary": {"evidence_states": list(EVIDENCE_STATES),
-                       "trader_quality": list(TRADER_QUALITY),
-                       "concerns": list(CONCERNS),
-                       "characteristics": list(CHARACTERISTICS),
-                       "signal_quality": list(SIGNAL_QUALITY),
-                       "data_confidence": list(DATA_CONFIDENCE)},
+        "vocabulary": vocabulary(),
     }
+
+
+def vocabulary() -> dict:
+    """Every verdict's words, served with each assessment and each list so
+    the dashboard never keeps its own copy of a ladder."""
+    return {"evidence_states": list(EVIDENCE_STATES),
+            "trader_quality": list(TRADER_QUALITY),
+            "lifetime_quality": list(TRADER_QUALITY),
+            "recent_form": list(RECENT_FORM),
+            "follow_states": list(FOLLOW_STATES),
+            "follow_bases": list(FOLLOW_BASES),
+            "activity_states": list(ACTIVITY_STATES),
+            "concerns": list(CONCERNS),
+            "characteristics": list(CHARACTERISTICS),
+            "signal_quality": list(SIGNAL_QUALITY),
+            "data_confidence": list(DATA_CONFIDENCE)}
 
 
 # ----------------------------------------------------------------- loaders --

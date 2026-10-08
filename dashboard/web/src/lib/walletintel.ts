@@ -207,7 +207,21 @@ export interface WalletQuality {
   wealth: { tier: string | null; worth_usd: number | null; basis: string | null;
             why: string };
   activity: { last_trade_ts: number | null; days_since_last_trade: number | null;
-              dormant: boolean; note: string };
+              dormant: boolean; note: string;
+              /** ACTIVE / RECENT / QUIET / DORMANT / UNKNOWN (section 23).
+               *  Optional: an older response has none. */
+              state?: string; why?: string };
+  /** FOLLOW / WATCH / DO_NOT_FOLLOW / UNPROVEN, with its basis. A thin-data
+   *  DO_NOT_FOLLOW has basis `insufficient_evidence` and reads "not yet". */
+  follow?: { state: string; basis: string | null; why: string[] };
+  /** The trader-quality ladder without the 90-day form gates (section 29). */
+  lifetime_quality?: QualityRung;
+  /** STRONG / GOOD / FLAT / WEAK / QUIET / UNKNOWN, from the 90-day window,
+   *  with every other window beside it -- never substituted for it. */
+  recent_form?: { state: string; basis: string; why: string[];
+                  windows: Record<string, { state: string; why: string | null;
+                                            realised_usd: number | null;
+                                            graded_positions: number | null }> };
   recency: Record<string, {
     state: string; why: string; closed_positions?: number;
     graded_positions?: number; realised_positions_usd?: number | null;

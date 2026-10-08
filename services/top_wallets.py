@@ -245,6 +245,16 @@ def _rows_for(c: dict, got: dict, capital: dict, by_period: dict,
         # Only a MEASURED 90 days is a form; a refused 90D is unknown, never
         # answered from a shorter window.
         "form_90d_usd": form.get("realised_usd"),
+        # ---- verdicts ---- the separate dimensions (sections 23/25/29),
+        # copied from the assessment the batch already built: zero reads.
+        # Absent on an assessment that lacks them, never defaulted.
+        "follow_state": (q.get("follow") or {}).get("state"),
+        "follow_basis": (q.get("follow") or {}).get("basis"),
+        "follow_why": "; ".join((q.get("follow") or {}).get("why") or [])
+                      or None,
+        "lifetime_quality": (q.get("lifetime_quality") or {}).get("state"),
+        "recent_form": (q.get("recent_form") or {}).get("state"),
+        "activity_state": (q.get("activity") or {}).get("state"),
         "why_notable": q["why_notable"],
         # Scalars, not a nested dict: the export writes rows as columns.
         "fwd_episodes": fwd.get("episodes") or 0,

@@ -274,7 +274,14 @@ EXCLUSION_LABELS = {
 # Imported rather than re-listed would be better; these are the ones neither
 # NOISE_TAGS nor HIDDEN covers, and they are about the ADDRESS not the trader.
 INFRA_LABELS = {"exchange", "pool", "program", "router", "contract", "lp",
-                "burn", "team", "mm"}
+                "burn", "team", "mm",
+                # Section 26: service addresses that move money for others.
+                # A bridge was caught only by the hard-coded address list,
+                # and a treasury, multisig, vault or airdrop distributor
+                # by nothing -- so one could top a trader ranking.
+                # `wallet_quality.infrastructure` reads this same set.
+                "bridge", "treasury", "multisig", "vault", "distributor",
+                "airdrop"}
 
 RUNNING, DONE, FAILED = "running", "done", "failed"
 

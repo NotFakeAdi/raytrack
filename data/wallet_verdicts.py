@@ -42,7 +42,9 @@ from data.repo import safe
 
 #: Bump when `services/wallet_quality`'s rules or this row's meaning change:
 #: every stored verdict then reads as stale and is re-assessed.
-VERSION = 1
+#: 2: EXCEPTIONAL evidence, TOKEN_DEPENDENT, and the follow / lifetime /
+#: recent-form / activity columns -- a version-1 row has none of them.
+VERSION = 2
 
 #: A verdict older than this is re-assessed even with no new trade.
 TTL_SEC = 86400
@@ -52,7 +54,9 @@ ALERT_COLUMNS = ("wallet", "evidence_state", "trader_quality",
                  "signal_quality", "data_confidence", "characteristics",
                  "concerns", "behaviour", "why", "realised_usd",
                  "realised_state", "graded_positions", "coverage_mode",
-                 "history_complete", "assessed_at", "quality_version")
+                 "history_complete", "assessed_at", "quality_version",
+                 "follow_state", "follow_basis", "follow_why",
+                 "lifetime_quality", "recent_form", "activity_state")
 
 #: Addresses per IN-list. An alert names one wallet (a cluster a handful),
 #: so this only bounds a caller handing over a whole pass.
@@ -81,6 +85,23 @@ def why_line(q: dict) -> str | None:
     return "; ".join(bits) or None
 
 
+#: A stored follow reason is one line; the card prints it beside a verdict.
+FOLLOW_WHY_MAX = 200
+
+
+def follow_line(q: dict) -> str | None:
+    """The FIRST reason of the follow verdict, whole sentences only.
+
+    The first bullet is the deciding one (`follow_verdict` lists the deciding
+    reason first); the rest are on the wallet page. Over FOLLOW_WHY_MAX the
+    bullet is dropped rather than cut mid-word -- a stored half-sentence is
+    a claim nobody made. None when there is no reason to give."""
+    why = [str(w) for w in ((q.get("follow") or {}).get("why") or []) if w]
+    if not why or len(why[0]) > FOLLOW_WHY_MAX:
+        return None
+    return why[0]
+
+
 @safe(False)
 def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
         realised_usd: float | None = None, realised_state: str | None = None,
@@ -91,12 +112,15 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
     addr = norm_address(ch, wallet)
     cov = coverage or {}
     t = int(now or time.time())
+    follow = q.get("follow") or {}
     return engine.execute(
         "INSERT INTO wallet_verdicts(chain,wallet,evidence_state,"
         "trader_quality,signal_quality,data_confidence,characteristics,"
         "concerns,behaviour,why,realised_usd,realised_state,graded_positions,"
         "coverage_mode,history_complete,evidence_mark,quality_version,"
-        "assessed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "assessed_at,follow_state,follow_basis,follow_why,lifetime_quality,"
+        "recent_form,activity_state) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chain, wallet) DO UPDATE SET "
         "evidence_state=excluded.evidence_state, "
         "trader_quality=excluded.trader_quality, "
@@ -111,7 +135,13 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
         "history_complete=excluded.history_complete, "
         "evidence_mark=excluded.evidence_mark, "
         "quality_version=excluded.quality_version, "
-        "assessed_at=excluded.assessed_at",
+        "assessed_at=excluded.assessed_at, "
+        "follow_state=excluded.follow_state, "
+        "follow_basis=excluded.follow_basis, "
+        "follow_why=excluded.follow_why, "
+        "lifetime_quality=excluded.lifetime_quality, "
+        "recent_form=excluded.recent_form, "
+        "activity_state=excluded.activity_state",
         (ch, addr, q.get("evidence_state"), q.get("trader_quality"),
          q.get("signal_quality"), q.get("data_confidence"),
          engine.encode(list(q.get("characteristics") or [])),
@@ -121,7 +151,11 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
          realised_state,
          None if graded_positions is None else int(graded_positions),
          cov.get("coverage_mode"), 1 if cov.get("history_complete") else 0,
-         evidence_mark, VERSION, t), write=True)
+         evidence_mark, VERSION, t,
+         follow.get("state"), follow.get("basis"), follow_line(q),
+         (q.get("lifetime_quality") or {}).get("state"),
+         (q.get("recent_form") or {}).get("state"),
+         (q.get("activity") or {}).get("state")), write=True)
 
 
 @safe({})

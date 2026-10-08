@@ -17,6 +17,7 @@ import time
 
 from data import engine, universe as U
 from data.models import norm_address
+from services import wallet_quality as _wq
 
 #: The five chains, and no others.
 CHAINS = ("solana", "ethereum", "base", "bnb", "robinhood")
@@ -418,8 +419,10 @@ OFFER_WINDOW_S = 30 * 86400
 #: The history-read priority a three-winner candidate with no verdict is
 #: raised to (lower is sooner; /walletcheck is 1, Discovery 3).
 OFFER_BACKFILL_PRIORITY = 2
-#: The evidence that reads as "measured or better" on the inbox.
-OFFER_EVIDENCE = ("MEASURED", "CONSISTENT", "PROVEN", "NOTABLE")
+#: The evidence that reads as "measured or better" on the inbox: every rung
+#: from the ranking gate up, read from the ladder so an appended rung
+#: (EXCEPTIONAL) is not silently left out.
+OFFER_EVIDENCE = _wq.EVIDENCE_STATES[_wq.EVIDENCE_RANK[_wq.RANKING_GATE]:]
 
 #: The inbox's three views and the stored states each one covers. One
 #: column (`state`) decides it; a second `status` column beside it would be

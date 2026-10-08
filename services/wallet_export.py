@@ -581,6 +581,10 @@ VERDICT_COLUMNS = [
     ("life_median_hold_hours", "median hold (h)"),
     ("form_90d", "recent form (90d)"), ("form_90d_usd", "90d realised $"),
     ("signal_quality", "signal quality"), ("data_confidence", "confidence"),
+    # ---- verdicts ---- the separate dimensions, each its own column.
+    ("follow_state", "follow?"), ("follow_why", "follow why"),
+    ("lifetime_quality", "lifetime quality"),
+    ("recent_form", "recent form"), ("activity_state", "current activity"),
 ]
 
 
@@ -625,6 +629,11 @@ def verdict_fields(got: dict, universe: dict | None = None) -> dict:
         "form_90d_usd": (q.get("form_90d") or {}).get("realised_usd"),
         "signal_quality": q.get("signal_quality"),
         "data_confidence": q.get("data_confidence"),
+        "follow_state": (q.get("follow") or {}).get("state"),
+        "follow_why": _joined((q.get("follow") or {}).get("why")),
+        "lifetime_quality": (q.get("lifetime_quality") or {}).get("state"),
+        "recent_form": (q.get("recent_form") or {}).get("state"),
+        "activity_state": (q.get("activity") or {}).get("state"),
     }
 
 
@@ -1751,6 +1760,10 @@ TOP_COLUMNS = [
     ("outlier_share_pct", "best position % of PnL"),
     ("form_90d", "recent form (90d)"), ("form_90d_usd", "90d realised $"),
     ("signal_quality", "signal quality"), ("data_confidence", "confidence"),
+    # ---- verdicts ---- the separate dimensions the rows carry.
+    ("follow_state", "follow?"), ("follow_why", "follow why"),
+    ("lifetime_quality", "lifetime quality"),
+    ("recent_form", "recent form"), ("activity_state", "current activity"),
     # What happened AFTER the wallet's buys (services/forward_returns). The
     # page shows these four columns; a file that dropped them would be a
     # research export missing the one measure of whether a wallet is worth

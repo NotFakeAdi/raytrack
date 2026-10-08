@@ -3329,6 +3329,103 @@ def wallet_verdict_section(v: dict | None) -> str:
     return section("🧾", "RAYTRACK VERDICT", rows)
 
 
+# ---------------------------------------------------------------------------
+# The good-wallet roster's Home-group update (.399). Pure: the caller
+# (`services/wallet_roster.digest_pass`) decided which wallets entered and
+# left the good category, netted the window, and read each wallet's nickname
+# and stored verdict; this only chooses the words. The quality words are the
+# verdict's own (PROVEN, CONSISTENT, INCONSISTENT, DO NOT FOLLOW ...), never
+# a new vocabulary.
+# ---------------------------------------------------------------------------
+
+#: Rows per section before "+N more on the dashboard".
+ROSTER_CARD_ROWS = 10
+
+#: Characters a section's rows may use, so ten long reasons cannot push the
+#: Removed section off the card: rows past it are counted, never cut.
+ROSTER_SECTION_ROOM = 1600
+
+
+def _roster_who(r: dict) -> str:
+    chain = r.get("chain") or "solana"
+    a = str(r.get("wallet") or "")
+    link = f'<a href="{_link(chain, "address", a)}">{esc(_short_addr(a))}</a>'
+    who = f"<b>{esc(r['name'])}</b> ({link})" if r.get("name") else link
+    return who + (f" <i>{esc(chain)}</i>" if chain != "solana" else "")
+
+
+def _roster_word(label) -> str:
+    return esc(str(label or "").replace("_", " ")) if label else ""
+
+
+def _roster_realised(r: dict) -> str | None:
+    """The verdict's lifetime realised P&L, or None when none was measured:
+    unknown is not zero. Partial ledgers say so rather than imply a total."""
+    v = r.get("realised_usd")
+    if v is None:
+        return None
+    amt = f"{'+' if v >= 0 else '−'}{money(abs(v))}"
+    if r.get("realised_state") == "measured":
+        return f"realised <b>{amt}</b>"
+    return f"recorded <b>{amt}</b> <i>(some sells unpriced)</i>"
+
+
+def _roster_rows(items: list, fmt) -> list[str]:
+    rows, used, cut = [], 0, 0
+    for i, it in enumerate(items or []):
+        line = fmt(it)
+        if cut or i >= ROSTER_CARD_ROWS or used + len(line) > ROSTER_SECTION_ROOM:
+            cut += 1
+            continue
+        rows.append(line)
+        used += len(line) + 1
+    if cut:
+        rows.append(f"<i>+{cut} more on the dashboard</i>")
+    return rows
+
+
+def roster_update_card(added: list, removed: list, *,
+                       good: int | None) -> str:
+    """'🧭 GOOD WALLETS UPDATE': the wallets that entered the good category
+    and the ones that left it since the last update, then how many are good
+    now. Each row is one wallet: its nickname (or short address), the
+    quality word, and why -- an added wallet with its realised P&L when one
+    was measured, a removed one as 'was X → now Y'. At most
+    ROSTER_CARD_ROWS a section, the rest counted. `good` None means the
+    count could not be read, and is said so rather than printed as 0."""
+    def add_row(r):
+        bits = [_roster_who(r)]
+        if r.get("after"):
+            bits.append(f"<b>{_roster_word(r['after'])}</b>")
+        if (pnl := _roster_realised(r)):
+            bits.append(pnl)
+        if r.get("why"):
+            bits.append(f"<i>{esc(r['why'])}</i>")
+        return " · ".join(bits)
+
+    def rm_row(r):
+        was = _roster_word(r.get("before")) or "good"
+        now = _roster_word(r.get("after")) or "not good"
+        bits = [_roster_who(r), f"was <b>{was}</b> → now <b>{now}</b>"]
+        if r.get("why"):
+            bits.append(f"<i>{esc(r['why'])}</i>")
+        return " · ".join(bits)
+
+    parts = ["🧭 <b>GOOD WALLETS UPDATE</b>"]
+    if added:
+        parts.append(section("🟢", f"ADDED ({len(added)})",
+                             _roster_rows(added, add_row)))
+    if removed:
+        parts.append(section("🔴", f"REMOVED ({len(removed)})",
+                             _roster_rows(removed, rm_row)))
+    parts.append(kv("Good wallets now", esc(f"{good:,}")) if good is not None
+                 else miss("the current good-wallet count could not be read"))
+    parts.append("<i>Judged from each wallet's stored RayTrack verdict. A "
+                 "removed wallet keeps its record and stays in the "
+                 "registry.</i>")
+    return fit(parts)
+
+
 # The badge text a dormant label produces today. Swapped for the assessment's
 # own headline when the evidence does not support it -- intel/dormancy.py owns
 # the vocabulary, this only performs the substitution.

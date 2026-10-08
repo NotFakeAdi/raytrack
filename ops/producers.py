@@ -296,6 +296,13 @@ WIRED: dict = {
         "promotion, with the sample and winners behind it"),
     c.WALLET_RETIRED: (
         "wallet_alpha_alerts.lifecycle", "as WALLET_PROMOTED"),
+    c.WALLET_ROSTER_UPDATE: (
+        "wallet_alpha_alerts.roster_update",
+        "the wallets that entered and left the good category since the "
+        "last update (services/wallet_roster, decided from stored "
+        "verdicts), as ONE periodic card; a wallet that came and went "
+        "inside the window is netted out, and a re-assessment wave after "
+        "a rules change is recorded silently, never announced"),
     c.WHALE_BUY: ("wallet_alert",
                   "audit/watch.py judges it and data.record.watch_alert "
                   "records it"),

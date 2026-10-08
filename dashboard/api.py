@@ -2588,6 +2588,22 @@ def intel_wallets_overview(chain: str | None = None,
     return _wo.overview(chain=chain or None)
 
 
+# ---- roster ----
+#
+# The good-wallet roster (.399): how many wallets are good now and the latest
+# changes -- added to or removed from the good category, the quality word
+# before and after, and why. The Wallets overview's "Good wallets — recent
+# changes" panel. Stored reads only; no provider, no ledger.
+
+@router.get("/wallets/roster")
+def wallets_roster(chain: str | None = None,
+                   limit: int = Query(30, ge=1, le=100),
+                   authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    from services import wallet_roster as _wr
+    return _wr.recent(chain=chain or None, limit=limit)
+
+
 # ---- walletui ----
 #
 # The wallet section the owner asked for (sections 35, 36, 56, 57, 59, 69):

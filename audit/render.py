@@ -3346,6 +3346,138 @@ def wallet_verdict_section(v: dict | None) -> str:
     return section("🧾", "RAYTRACK VERDICT", rows)
 
 
+# ---------------------------------------------------------------------------
+# The good-wallet roster's Home-group update (.399). Pure: the caller
+# (`services/wallet_roster.digest_pass`) decided which wallets entered and
+# left the good category, netted the window, and read each wallet's nickname
+# and stored verdict; this only chooses the words. The quality words are the
+# verdict's own (PROVEN, CONSISTENT, INCONSISTENT, DO NOT FOLLOW ...), never
+# a new vocabulary.
+# ---------------------------------------------------------------------------
+
+#: Rows per section before "+N more on the dashboard".
+ROSTER_CARD_ROWS = 10
+
+#: Characters BOTH sections' rows may use together. Split so neither can
+#: push the other off the card (each keeps at least half when both need
+#: it); rows past a section's share are counted, never cut.
+ROSTER_ROOM = 3400
+
+#: A row's reason keeps whole "; "-separated bullets up to this length --
+#: the first bullet always, whole: a half-sentence is a claim nobody made.
+ROSTER_WHY_ROOM = 140
+
+
+def _roster_who(r: dict) -> str:
+    chain = r.get("chain") or "solana"
+    a = str(r.get("wallet") or "")
+    link = f'<a href="{_link(chain, "address", a)}">{esc(_short_addr(a))}</a>'
+    who = f"<b>{esc(r['name'])}</b> ({link})" if r.get("name") else link
+    return who + (f" <i>{esc(chain)}</i>" if chain != "solana" else "")
+
+
+def _roster_word(label) -> str:
+    return esc(str(label or "").replace("_", " ")) if label else ""
+
+
+def _roster_realised(r: dict) -> str | None:
+    """The verdict's lifetime realised P&L, or None when none was measured:
+    unknown is not zero. Partial ledgers say so rather than imply a total."""
+    v = r.get("realised_usd")
+    if v is None:
+        return None
+    amt = f"{'+' if v >= 0 else '−'}{money(abs(v))}"
+    if r.get("realised_state") == "measured":
+        return f"realised <b>{amt}</b>"
+    return f"recorded <b>{amt}</b> <i>(some sells unpriced)</i>"
+
+
+def _roster_why(why) -> str:
+    """Whole bullets of the stored reason, never a cut one (plain text;
+    escaped where it is placed)."""
+    bits = [b.strip() for b in str(why or "").split("; ") if b.strip()]
+    out = bits[:1]
+    for b in bits[1:]:
+        if len("; ".join(out + [b])) > ROSTER_WHY_ROOM:
+            break
+        out.append(b)
+    return "; ".join(out)
+
+
+def _roster_rows(lines: list[str], total: int, room: int) -> list[str]:
+    """At most ROSTER_CARD_ROWS whole rows inside `room` characters, then
+    how many of `total` were left for the dashboard."""
+    rows, used = [], 0
+    for line in lines[:ROSTER_CARD_ROWS]:
+        if used + len(line) + 1 > room:
+            break
+        rows.append(line)
+        used += len(line) + 1
+    if total > len(rows):
+        rows.append(f"<i>+{total - len(rows)} more on the dashboard</i>")
+    return rows
+
+
+def _roster_rooms(need_a: int, need_r: int) -> tuple[int, int]:
+    """Each section's share of ROSTER_ROOM: what it needs when both fit,
+    otherwise the smaller keeps what it needs (up to half) and the other
+    has the rest."""
+    if need_a + need_r <= ROSTER_ROOM:
+        return need_a, need_r
+    half = ROSTER_ROOM // 2
+    if need_a <= half:
+        return need_a, ROSTER_ROOM - need_a
+    if need_r <= half:
+        return ROSTER_ROOM - need_r, need_r
+    return half, half
+
+
+def roster_update_card(added: list, removed: list, *,
+                       good: int | None) -> str:
+    """'🧭 GOOD WALLETS UPDATE': the wallets that entered the good category
+    and the ones that left it since the last update, then how many are good
+    now. Each row is one wallet: its nickname (or short address), the
+    quality word, and why -- an added wallet with its realised P&L when one
+    was measured, a removed one as 'was X → now Y'. At most
+    ROSTER_CARD_ROWS a section, the rest counted. `good` None means the
+    count could not be read, and is said so rather than printed as 0."""
+    def add_row(r):
+        bits = [_roster_who(r)]
+        if r.get("after"):
+            bits.append(f"<b>{_roster_word(r['after'])}</b>")
+        if (pnl := _roster_realised(r)):
+            bits.append(pnl)
+        if (why := _roster_why(r.get("why"))):
+            bits.append(f"<i>{esc(why)}</i>")
+        return " · ".join(bits)
+
+    def rm_row(r):
+        was = _roster_word(r.get("before")) or "good"
+        now = _roster_word(r.get("after")) or "not good"
+        bits = [_roster_who(r), f"was <b>{was}</b> → now <b>{now}</b>"]
+        if (why := _roster_why(r.get("why"))):
+            bits.append(f"<i>{esc(why)}</i>")
+        return " · ".join(bits)
+
+    add_lines = [add_row(r) for r in (added or [])[:ROSTER_CARD_ROWS]]
+    rm_lines = [rm_row(r) for r in (removed or [])[:ROSTER_CARD_ROWS]]
+    room_a, room_r = _roster_rooms(sum(len(x) + 1 for x in add_lines),
+                                   sum(len(x) + 1 for x in rm_lines))
+    parts = ["🧭 <b>GOOD WALLETS UPDATE</b>"]
+    if added:
+        parts.append(section("🟢", f"ADDED ({len(added)})",
+                             _roster_rows(add_lines, len(added), room_a)))
+    if removed:
+        parts.append(section("🔴", f"REMOVED ({len(removed)})",
+                             _roster_rows(rm_lines, len(removed), room_r)))
+    parts.append(kv("Good wallets now", esc(f"{good:,}")) if good is not None
+                 else miss("the current good-wallet count could not be read"))
+    parts.append("<i>Judged from each wallet's stored RayTrack verdict. A "
+                 "removed wallet keeps its record and stays in the "
+                 "registry.</i>")
+    return fit(parts)
+
+
 # The badge text a dormant label produces today. Swapped for the assessment's
 # own headline when the evidence does not support it -- intel/dormancy.py owns
 # the vocabulary, this only performs the substitution.

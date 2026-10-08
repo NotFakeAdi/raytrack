@@ -320,8 +320,10 @@ def refresh_verdicts(pairs, now: int | None = None,
         ch = (ch or "").strip().lower()
         if ch and addr:
             by_chain.setdefault(ch, []).append(addr)
-    out = {"assessed": 0, "fresh": 0, "deferred": 0, "reasons": {}}
+    out = {"assessed": 0, "fresh": 0, "deferred": 0, "reasons": {},
+           "roster": {}}
     budget = max(0, int(limit))
+    silent = None
     for ch, addrs in by_chain.items():
         due = V.stale(ch, addrs, now=t) or {}
         out["fresh"] += len(set(addrs)) - len(due)
@@ -330,6 +332,12 @@ def refresh_verdicts(pairs, now: int | None = None,
         budget -= len(todo)
         if not todo:
             continue
+        # The verdicts these writes replace, ONE batched read: the roster
+        # prints the old word as "before". It never decides membership --
+        # that is compared against the roster table (`wallet_roster`).
+        before = V.for_alert(ch, todo) or {}
+        if silent is None:
+            silent = _roster_silent()
         for addr, got in Q.iter_wallets(ch, todo, now=t):
             q = got.get("quality") or {}
             life = (got.get("horizons") or {}).get("all") or {}
@@ -341,7 +349,39 @@ def refresh_verdicts(pairs, now: int | None = None,
                      coverage=got.get("coverage") or {}, now=t):
                 out["assessed"] += 1
                 out["reasons"][reason] = out["reasons"].get(reason, 0) + 1
+                change = _roster_observe(ch, addr, before.get(addr),
+                                         silent, t)
+                if change:
+                    out["roster"][change] = out["roster"].get(change, 0) + 1
     return out
+
+
+def _roster_silent() -> bool:
+    """Whether this pass's roster changes are the silent baseline (a
+    re-assessment wave, or no complete roster build yet). Read ONCE a pass."""
+    try:
+        from services import wallet_roster
+        return wallet_roster.silent_now()
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet roster]", type(e).__name__, str(e)[:100])
+        return True
+
+
+def _roster_observe(chain: str, wallet: str, previous: dict | None,
+                    silent: bool, now: int) -> str | None:
+    """After a verdict write: the good-wallet roster compares the STORED row
+    (read back by its primary key, exactly as every reader sees it) with
+    the roster table. Never raises -- a roster that could not be updated
+    costs no verdict, and the next refresh of this wallet catches it up."""
+    try:
+        from data import wallet_verdicts as V
+        from services import wallet_roster
+        stored = (V.for_alert(chain, [wallet]) or {}).get(wallet)
+        return wallet_roster.observe(chain, wallet, stored, previous=previous,
+                                     silent=silent, now=now)
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet roster]", type(e).__name__, str(e)[:100])
+        return None
 
 
 # ------------------------------------------------------- the whole registry --

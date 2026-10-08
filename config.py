@@ -224,6 +224,12 @@ CONFLUENCE_MIN_USD = _f("CONFLUENCE_MIN_USD", 250)
 #: two wallets trimming is routine, three cutting together is a warning.
 CONFLUENCE_MIN_SELLERS = _i("CONFLUENCE_MIN_SELLERS", 3)
 
+# --- the good-wallet roster (services/wallet_roster) ---
+#: Minutes between Home-group updates naming the wallets that entered or
+#: left the good category. Changes inside one window are ONE card, and a
+#: wallet that came and went inside it is netted out.
+ROSTER_DIGEST_MIN = _i("ROSTER_DIGEST_MIN", 60)
+
 TOKEN_COOLDOWN_MIN  = _i("TOKEN_COOLDOWN_MIN", 45)
 
 # Minutes after an alert to re-price the token and reply with the outcome.
@@ -284,6 +290,8 @@ TUNABLE = {
     "confluence_window_min":  ("CONFLUENCE_WINDOW_MIN", int),
     "confluence_min_usd":     ("CONFLUENCE_MIN_USD", float),
     "confluence_min_sellers": ("CONFLUENCE_MIN_SELLERS", int),
+    # The good-wallet roster's Home-group update cadence.
+    "roster_digest_min":      ("ROSTER_DIGEST_MIN", int),
 }
 
 # Quote/base currencies -- the other side of a trade, never the signal.

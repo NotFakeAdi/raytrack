@@ -257,3 +257,28 @@ in `trades`); the home copy goes through ops delivery as
 MULTIPLE_WALLET_BUY / TRACKED_DISTRIBUTION and names only wallets tracked in
 a home room or in the universe -- a DM list's wallet never appears there.
 Solana only: nothing streams EVM tracked wallets.
+
+### The good-wallet roster (`.399`)
+
+`services/wallet_roster.py` is THE definition of a good wallet (`is_good` /
+`judge`), from STORED verdict columns only: trader quality CONSISTENT+ or
+lifetime PROVEN+, vetoed by DO_NOT_FOLLOW, POOR or `not_a_trader`; no
+verdict is UNKNOWN -- never added, never removed. `wallet_roster` is a
+CATEGORY over the one wallet store (one row per good wallet), never a second
+wallet list; leaving it deletes only that row. `refresh_verdicts` calls
+`observe` after each write, compared against the ROSTER TABLE (a previous
+verdict may be in an older rules vocabulary). Traps:
+- **The silent baseline.** Changes are `silent=1` while any verdict the
+  sweep can reach is on an older `wallet_verdicts.VERSION` (a rules-change
+  wave) or before `build` reconciled the roster at this VERSION
+  (`schema_meta` `wallet_roster_baseline`). Without it the first run named
+  every wallet already good. A wave counts only REACHABLE verdicts
+  (registry + trades), or a straggler would hold it silent for ever.
+- **Announced only when delivery ACCEPTED it** (`wallet_alpha_alerts.
+  roster_update`: sent, folded or held for a digest -- not observe mode,
+  not OFF, not every send failing); otherwise PENDING with the why on
+  /health. The dispatch subject is the window's own, so a second update
+  inside the 3-minute coalescing bucket is never "folded" unseen.
+- One card per `ROSTER_DIGEST_MIN`, netted (added and removed inside the
+  window is nothing), ten rows a section, the two sections sharing the
+  card's room so neither is pushed off.

@@ -259,6 +259,29 @@ def prune_wallet_plays(max_rows: int | None = None) -> int:
     return len(ids)
 
 
+#: How long a good-wallet roster change is kept. The roster itself is one
+#: row per good wallet and needs no bound; its event log grows per change.
+ROSTER_EVENTS_KEEP_S = 180 * 86400
+
+
+@safe(0)
+def prune_roster_events(now: int | None = None) -> int:
+    """Delete `wallet_roster_events` older than ROSTER_EVENTS_KEEP_S.
+
+    Only the CHANGE LOG goes: the roster row, the wallet, its verdict and
+    every trade stay, so a dormant wallet loses nothing by this. A change
+    still unannounced after six months goes too -- a card about it would
+    be news about last season, not an update."""
+    import time as _time
+    cutoff = int(now or _time.time()) - ROSTER_EVENTS_KEEP_S
+    n = int(engine.scalar("SELECT COUNT(*) AS n FROM wallet_roster_events "
+                          "WHERE ts < ?", (cutoff,), default=0) or 0)
+    if n:
+        engine.execute("DELETE FROM wallet_roster_events WHERE ts < ?",
+                       (cutoff,), write=True)
+    return n
+
+
 def drop_retired_tables() -> list:
     """Remove the tables a deleted subsystem left behind.
 
@@ -350,6 +373,7 @@ def run_all() -> dict:
             "cleanup_runs": prune_cleanup_runs(),
             "stale_candidates": prune_stale_candidates(),
             "wallet_plays": prune_wallet_plays(),
+            "roster_events": prune_roster_events(),
             # LAST, AND IT IS THE ONLY STEP THAT RETURNS BYTES TO THE
             # VOLUME. Everything above frees PAGES, which SQLite keeps for
             # its own reuse; the file itself never shrinks by a single

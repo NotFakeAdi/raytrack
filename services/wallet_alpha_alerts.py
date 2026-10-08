@@ -180,6 +180,56 @@ async def distribution(conf: dict, *, text: str,
     return await _confluence_dispatch(c.TRACKED_DISTRIBUTION, conf, text, now)
 
 
+# ------------------------------------------------------ good-wallet roster --
+#
+# The owner's request (.399): tell the Home group which wallets were added to
+# the good category and which were removed. `services/wallet_roster` decides
+# and nets the changes and builds the card; this is only the delivery, kept
+# here because this is the ONE services module that dispatches (and so
+# `wallet_roster` never imports `ops`).
+
+#: A row the delivery layer holds for a room: sent, folded into a card
+#: already sent, already there, or held for that room's own digest.
+_ROSTER_TAKEN = (DEL.SENT, DEL.COALESCED, "ALREADY")
+
+
+async def roster_update(text: str, *, event: str,
+                        meta: dict | None = None) -> dict:
+    """ONE good-wallets update card to every room that routes INTELLIGENCE
+    -- the Home group by default, with no route configured
+    (`routing.ensure_home_defaults`, through `_home_routed`).
+
+    Returns the delivery result plus `accepted`: True only when some room
+    now HOLDS the card (sent, folded, already there, or held for a digest
+    the room asked for). Observe mode, a refusal, ops switched off or every
+    send failing is NOT accepted, so the caller keeps its changes pending
+    for the next update rather than marking them announced unseen."""
+    if not text or not event:
+        return {"state": "SKIPPED", "accepted": False, "why": "nothing to send"}
+    _home_routed()
+    # The SUBJECT is this update's own window, not a constant: one shared
+    # subject would let the delivery layer fold a second update sent inside
+    # its three-minute coalescing bucket (or a room cooldown) into the
+    # first card -- recorded as delivered, while its changes were never
+    # shown. The roster's own interval already spaces the updates.
+    got = dict(await DEL.dispatch(c.WALLET_ROSTER_UPDATE,
+                                  subject=f"good-wallets {event}",
+                                  event=event, text=text,
+                                  meta=dict(meta or {})) or {})
+    rows = got.get("rows") or []
+    took = [r for r in rows if r.get("state") in _ROSTER_TAKEN
+            or (r.get("state") == DEL.DEFERRED
+                and r.get("why") != "observe mode")]
+    got["accepted"] = bool(took)
+    got["reached"] = _reached(got)
+    if not took:
+        whys = sorted({str(r.get("why") or r.get("state")) for r in rows})
+        got["why"] = (got.get("why")
+                      or ("no room took it: " + "; ".join(whys) if whys
+                          else "no destination routes it"))
+    return got
+
+
 def _usd(v) -> str:
     if v is None:
         return "unknown"

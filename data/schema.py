@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 52
+SCHEMA_VERSION = 53
 
 # Tables a deleted subsystem left behind.
 #
@@ -1925,6 +1925,45 @@ CREATE TABLE IF NOT EXISTS wallet_verdicts (
   PRIMARY KEY (chain, wallet)
 )"""
 
+# The GOOD-WALLET ROSTER (`services/wallet_roster.py`): one row per wallet
+# whose STORED verdict is good today, and nothing else. It is a category
+# over the one wallet store (wallets + wallet_verdicts), never a second
+# wallet list: a wallet that stops being good loses this row and keeps
+# every other row it has -- its registry entry, verdict, trades and plays.
+# `label` is the quality word it is good on, kept current while it stays
+# good, so a removal can say what it WAS. Bounded by the population.
+TABLES["wallet_roster"] = """
+CREATE TABLE IF NOT EXISTS wallet_roster (
+  chain       TEXT_ NOT NULL,
+  wallet      TEXT_ NOT NULL,
+  entered_at  INT_ NOT NULL,
+  label       TEXT_,
+  reason      TEXT_,
+  updated_at  INT_ NOT NULL,
+  PRIMARY KEY (chain, wallet)
+)"""
+
+# Every change to the roster: a wallet ADDED to or REMOVED from the good
+# category, with the quality word before and after and why. `silent` marks a
+# change made while the verdicts were being re-assessed under new rules, or
+# before the roster's first complete build -- recorded, never announced.
+# `announced_at` is stamped only once ops delivery ACCEPTED the digest card.
+# Key columns are NOT NULL; grows per change, so `retention` keeps 180 days.
+TABLES["wallet_roster_events"] = """
+CREATE TABLE IF NOT EXISTS wallet_roster_events (
+  id            PK_,
+  chain         TEXT_ NOT NULL,
+  wallet        TEXT_ NOT NULL,
+  -- ADDED | REMOVED
+  change        TEXT_ NOT NULL,
+  ts            INT_ NOT NULL,
+  before_label  TEXT_,
+  after_label   TEXT_,
+  why           TEXT_,
+  silent        BOOL_ NOT NULL DEFAULT 0,
+  announced_at  INT_
+)"""
+
 # The ONE human label for a wallet (section 38). Keyed by the address alone:
 # an EVM address is the same wallet on every EVM chain, and Solana and EVM
 # spellings cannot collide; `family` is 'solana' or 'evm'.
@@ -2225,6 +2264,11 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wmetrics_span ON wallet_metrics(span, computed_at)",
     # The evaluator's TTL sweep and the dashboard's "how old are verdicts".
     "CREATE INDEX IF NOT EXISTS ix_wverdicts_assessed ON wallet_verdicts(assessed_at)",
+    # The roster digest's pending read, the dashboard's latest changes and
+    # the 180-day bound; and one wallet's own history of changes.
+    "CREATE INDEX IF NOT EXISTS ix_roster_ev_pending ON wallet_roster_events(announced_at, silent, id)",
+    "CREATE INDEX IF NOT EXISTS ix_roster_ev_ts ON wallet_roster_events(ts)",
+    "CREATE INDEX IF NOT EXISTS ix_roster_ev_wallet ON wallet_roster_events(chain, wallet, ts)",
     "CREATE INDEX IF NOT EXISTS ix_wlifecycle_wallet ON wallet_lifecycle_events(chain, address, ts)",
     "CREATE INDEX IF NOT EXISTS ix_wcand_state ON wallet_candidates(state, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_twatch_status ON token_watches(status, expires_at)",

@@ -978,6 +978,19 @@ async def wallet_alpha_worker() -> None:
             except Exception as e:                           # noqa: BLE001
                 print("[wallet-alpha] top-trader promotion failed",
                       type(e).__name__, str(e)[:90])
+            # THE GOOD-WALLET ROSTER UPDATE, after the sweep so it reports
+            # this pass's verdicts: at most one Home-group card a window
+            # naming wallets that entered or left the good category. Store
+            # work in a thread; its own try.
+            try:
+                from services import wallet_roster as _wr
+                ru = await _wr.digest_pass()
+                if ru.get("built") or ru.get("state") in (
+                        "SENT", "PENDING", "NETTED"):
+                    print("[wallet-alpha] good-wallet roster", ru)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] roster update failed",
+                      type(e).__name__, str(e)[:90])
             # CLASSIFY THE POPULATION ON A CLOCK, at most daily: discovery
             # effectiveness and the Cleanup page were only as fresh as the
             # last button press. A preview only -- it never applies, and it
@@ -3189,6 +3202,10 @@ def _health_doc():
         # waiting, walking, and when the last one finished. Counts only.
         "top_traders_queue": _timed(_t, "top_traders_queue",
                                     _top_traders_queue),
+
+        # The good-wallet roster: how many are good, the day's changes, what
+        # waits for the Home-group update and why, and the silent baseline.
+        "wallet_roster": _timed(_t, "wallet_roster", _wallet_roster),
         "claude":      _timed(_t, "claude", _claude_health),
         "api":         _timed(_t, "api", _api_health),
         # v35 providers and the backfill queue. Configured-or-not and states
@@ -3344,6 +3361,15 @@ def _top_traders_queue() -> dict:
         from services import top_traders_queue as _ttq
         return _ttq.health() or {"queued": None, "running": None,
                                  "last_done_at": None}
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
+
+
+def _wallet_roster() -> dict:
+    """The good-wallet roster for /health. Counts only, stored reads."""
+    try:
+        from services import wallet_roster as _wr
+        return _wr.health()
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
 

@@ -43,6 +43,7 @@ saying "no producer yet" rather than offering a switch that cannot fire.
 | `NEW_WALLET_CANDIDATE` | `wallet_import.propose_from_winners` | **no** | none |
 | `WALLET_PROMOTED` | `wallet_lifecycle_events` | **no** | none |
 | `WALLET_RETIRED` | as above | **no** | none |
+| `WALLET_ROSTER_UPDATE` | `services/wallet_roster` (good-wallet roster changes) | **yes**, one periodic Home card | none — nothing legacy reports roster membership |
 | `MID_TERM_SIGNAL` | nothing yet (§28) | **no** | none |
 | `LONG_TERM_SIGNAL` | nothing yet (§28) | **no** | none |
 

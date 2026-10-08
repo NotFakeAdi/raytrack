@@ -247,6 +247,10 @@ EARLY_BUYER_DISCOVERED = "EARLY_BUYER_DISCOVERED"
 NEW_WALLET_CANDIDATE = "NEW_WALLET_CANDIDATE"
 WALLET_PROMOTED = "WALLET_PROMOTED"
 WALLET_RETIRED = "WALLET_RETIRED"
+#: The good-wallet roster changed: wallets that entered and left the good
+#: category since the last update, as ONE periodic card to the Home group
+#: (`services/wallet_roster.digest_pass`), never one card per wallet.
+WALLET_ROSTER_UPDATE = "WALLET_ROSTER_UPDATE"
 MID_TERM_SIGNAL = "MID_TERM_SIGNAL"
 LONG_TERM_SIGNAL = "LONG_TERM_SIGNAL"
 
@@ -305,6 +309,9 @@ FAMILY_OF = {
     EARLY_BUYER_DISCOVERED: INTELLIGENCE,
     NEW_WALLET_CANDIDATE: INTELLIGENCE,
     WALLET_PROMOTED: INTELLIGENCE, WALLET_RETIRED: INTELLIGENCE,
+    # INTELLIGENCE, which the home room is seeded IMMEDIATE for
+    # (`routing.HOME_DEFAULTS`), so it arrives with no route configured.
+    WALLET_ROSTER_UPDATE: INTELLIGENCE,
     MID_TERM_SIGNAL: INTELLIGENCE, LONG_TERM_SIGNAL: INTELLIGENCE,
     INCIDENT: SYSTEM, PROVIDER_FAILURE: SYSTEM, DATABASE_DEGRADED: SYSTEM,
     QUEUE_BACKLOG: SYSTEM, WATCHER_STALLED: SYSTEM, DELIVERY_FAILURE: SYSTEM,
@@ -380,6 +387,8 @@ DEFAULT_PRIORITY = {
     # worth interrupting somebody for -- §15's "signal, not spam" applied
     # to the one category most able to fire often.
     VOLUME_SURGE: P2,
+    # Routine intelligence on a clock: worth reading, never an interruption.
+    WALLET_ROSTER_UPDATE: P2,
     ALPHA_CANDIDATE: P1, SMART_MONEY_LIKE: P1,
     INCIDENT: P0, PROVIDER_FAILURE: P2, DATABASE_DEGRADED: P0,
     QUEUE_BACKLOG: P2, WATCHER_STALLED: P1, DELIVERY_FAILURE: P1,

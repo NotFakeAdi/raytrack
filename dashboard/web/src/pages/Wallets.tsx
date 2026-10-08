@@ -183,6 +183,11 @@ interface Overview {
  *  arguments (`wallet_overview.LIST_ARGS`). */
 const RUNG_LINK = (rung: string) => `/admin/top-wallets?period=all&min_evidence=${rung}`;
 
+/** A tile's link on the chain the overview is counting: the ALL-chains
+ *  list under a Solana-only count would be a different set again. */
+const onChain = (to: string, chain: string) =>
+  chain ? `${to}${to.includes("?") ? "&" : "?"}chain=${encodeURIComponent(chain)}` : to;
+
 const word = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLowerCase();
 
 /**
@@ -216,20 +221,22 @@ function WalletsOverview({ chain }: { chain: string }) {
             <>
               <div className="stats overview-tiles">
                 <Stat label="Proven" value={floor(e.complete, e.proven)} tone="ok"
-                      hint="evidence PROVEN or above" to={RUNG_LINK("PROVEN")} />
+                      hint="evidence PROVEN or above" to={onChain(RUNG_LINK("PROVEN"), chain)} />
                 <Stat label="Notable" value={floor(e.complete, e.notable)} tone="ok"
-                      hint="evidence NOTABLE or above" to={RUNG_LINK("NOTABLE")} />
+                      hint="evidence NOTABLE or above" to={onChain(RUNG_LINK("NOTABLE"), chain)} />
                 <Stat label="Consistent" value={floor(e.complete, e.consistent)} tone="ok"
-                      hint="evidence CONSISTENT or above" to={RUNG_LINK("CONSISTENT")} />
+                      hint="evidence CONSISTENT or above"
+                      to={onChain(RUNG_LINK("CONSISTENT"), chain)} />
                 <Stat label="Dormant" value={floor(c.complete, c.dormant)}
                       hint="quiet against their own rhythm"
-                      to="/admin/dormant?view=classified" />
+                      to={onChain("/admin/dormant?view=classified", chain)} />
                 <Stat label="Freshies" value={floor(c.complete, c.freshie)}
-                      hint="bought early in their own life" to="/admin/freshies" />
+                      hint="bought early in their own life" to={onChain("/admin/freshies", chain)} />
                 <Stat label="Whales" value={floor(c.complete, c.whale)}
-                      hint="$100K+, largest known figure" to="/admin/whales" />
+                      hint="$100K+, largest known figure" to={onChain("/admin/whales", chain)} />
                 <Stat label="Rich" value={floor(c.complete, c.rich)}
-                      hint="$20K–$100K, largest known figure" to="/admin/whales?tab=rich" />
+                      hint="$20K–$100K, largest known figure"
+                      to={onChain("/admin/whales?tab=rich", chain)} />
               </div>
               {/* What each half examined and how a rung is earned, said once
                   -- one hover on the line, not a paragraph on every tile. */}
@@ -243,7 +250,7 @@ function WalletsOverview({ chain }: { chain: string }) {
                 {" · "}Evidence: {e.note} Characteristics: {c.note}
               </p>
               <Leaders rows={e.leaders ?? []} builtAt={e.built_at ?? d.built_at}
-                       methods={m} />
+                       methods={m} chain={chain} />
             </>
           );
         }}
@@ -254,8 +261,8 @@ function WalletsOverview({ chain }: { chain: string }) {
 
 /** The wallets the overview is about: measured or better, best evidence
  *  first, each with WHY and the size of the record behind the verdict. */
-function Leaders({ rows, builtAt, methods }: {
-  rows: Leader[]; builtAt?: number | null; methods: Record<string, string>;
+function Leaders({ rows, builtAt, methods, chain }: {
+  rows: Leader[]; builtAt?: number | null; methods: Record<string, string>; chain: string;
 }) {
   const columns: Column<Leader>[] = [
     { key: "wallet", label: "Wallet", sticky: true,
@@ -307,7 +314,7 @@ function Leaders({ rows, builtAt, methods }: {
   ];
   return (
     <Panel title="Who is good" note="measured or better, best evidence first"
-           actions={<Link to={`${RUNG_LINK("MEASURED")}&order_by=consistency`}>all →</Link>}>
+           actions={<Link to={onChain(`${RUNG_LINK("MEASURED")}&order_by=consistency`, chain)}>all →</Link>}>
       <DataTable rows={rows} columns={columns} dense
                  rowKey={(r) => `${r.chain}:${r.wallet}`}
                  empty={`No wallet has reached MEASURED yet. ${methods.evidence_measured ?? ""} The ledger fills as tracked wallets trade and histories are read.`} />

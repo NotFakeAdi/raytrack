@@ -553,6 +553,7 @@ export function Table({
   empty = "Nothing recorded yet.",
   onRow,
   dense,
+  stickyFirst,
 }: {
   head: React.ReactNode[];
   rows: React.ReactNode[][];
@@ -560,15 +561,22 @@ export function Table({
   /** Makes the whole row clickable. §33: important tables are not dead ends. */
   onRow?: (i: number) => void;
   dense?: boolean;
+  /** Section 56: keep the first column (the row's identity) in view while
+   *  the rest scrolls sideways. */
+  stickyFirst?: boolean;
 }) {
+  // The right-edge fade says a wide table has more to the side (section
+  // 56); before the early return, because it is a hook.
+  const fade = useScrollFade<HTMLDivElement>();
   if (!rows.length) return <p className="empty">{empty}</p>;
+  const pin = (j: number) => (stickyFirst && j === 0 ? "sticky-col" : undefined);
   return (
-    <div className="table-wrap">
+    <div className="table-wrap" ref={fade}>
       <table className={dense ? "dense" : ""}>
         <thead>
           <tr>
             {head.map((h, i) => (
-              <th key={i}>{h}</th>
+              <th key={i} className={pin(i)}>{h}</th>
             ))}
           </tr>
         </thead>
@@ -587,7 +595,7 @@ export function Table({
               } : undefined}
             >
               {r.map((c, j) => (
-                <td key={j}>{c}</td>
+                <td key={j} className={pin(j)}>{c}</td>
               ))}
             </tr>
           ))}

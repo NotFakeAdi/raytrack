@@ -39218,6 +39218,407 @@ def test_a_wallet_has_one_nickname_every_surface_reads():
     check("not an address is refused", N.set("abc", "x"), False)
 
 
+def _wui_seed():
+    """A CONSISTENT whale (45 graded positions over 15 tokens) and a
+    one-trade freshie, through the writers the bot uses, then the
+    evaluator's verdict pass -- the stored verdicts production lists."""
+    from services import wallet_evaluator
+    _w388_reset()
+    now = int(time.time())
+    W = "Wui" + "1" * 41
+    _w388_alert(W, "WTok" + "1" * 40, ["whale"], worth=250_000.0)
+    _q_consistent(W, now, n=45)
+    _w388_alert("Wfr" + "1" * 41, "WFTk" + "1" * 40, ["fresh"], worth=3_000.0)
+    wallet_evaluator.sweep_verdicts(now=now)
+    _w388_reset()
+    return W
+
+
+def test_the_wallet_strip_is_the_owners_eight_and_the_internals_sit_behind_more():
+    """Section 35: the Wallet section must not expose internal database
+    architecture. The strip is OVERVIEW, TOP TRADERS, TOP TRADERS FROM PLAYS,
+    DORMANT, FRESHIES, WHALES, WATCHERS, COMPARE; Operators, Sources,
+    Cleanup, Rankings, Behaviour and Candidates stay reachable behind a
+    More menu, never as primary tabs."""
+    import io
+    from ops import qa, routes as R
+    R.reset_for_tests()
+    nav = {p["path"]: p for p in R.pages()}
+    wallets = next(ws for ws in qa._workspaces() if ws and ws[0] == "wallets")
+    strip = [p for p in wallets if not (nav.get(p) or {}).get("secondary")]
+    owners = ["wallets", "top-wallets", "top-traders", "dormant", "freshies",
+              "whales", "watchers", "compare"]
+    check("the strip holds the owner's eight, in the owner's order",
+          [p for p in strip if p in owners], owners)
+    inner = {"candidates", "rankings", "intelligence", "operators",
+             "wallet-cleanup", "discovery-effectiveness"}
+    check("the internals stay in the workspace, behind More",
+          (inner <= set(wallets),
+           sorted(p for p in inner if nav[p]["secondary"])), (True, sorted(inner)))
+    check("and none of them is on the strip", sorted(inner & set(strip)), [])
+    check("every one is routed and the registry still agrees",
+          ((set(owners) | inner) <= {r["path"] for r in R.routed()},
+           R.consistency()["ok"]), (True, True))
+    check("the names are the owner's",
+          (nav["top-wallets"]["title"], nav["top-traders"]["title"]),
+          ("Top Traders", "Top Traders from Plays"))
+    src = io.open("dashboard/web/src/lib/nav.ts", encoding="utf-8").read()
+    entry = src.split('path: "top-wallets"', 1)[1].split("},", 1)[0]
+    check("the old name still finds Top Traders", '"top wallets"' in entry, True)
+    check("Whales carries its Rich tab", nav["whales"]["tabs"],
+          {"whale": "Whales", "rich": "Rich"})
+    check("From Plays left the sidebar for the strip",
+          nav["top-traders"]["primary"], False)
+    check("the strip drops secondary pages and the More list keeps them",
+          ("!p!.secondary" in src, "!!p!.secondary" in src), (True, True))
+    tabs = io.open("dashboard/web/src/components/WorkspaceTabs.tsx",
+                   encoding="utf-8").read()
+    bar = tabs.split('className="ws-bar"', 1)[1].split("</div>", 1)[0]
+    check("More is a sibling of the scrolling strip, so it is never clipped",
+          ("<Strip" in bar, "<More" in bar, "<details" in tabs), (True, True, True))
+    for page in ("Freshies", "Whales"):
+        body = io.open(f"dashboard/web/src/pages/{page}.tsx", encoding="utf-8").read()
+        check(f"{page} is a real page over the one shared list",
+              "<WalletSetTable" in body, True)
+
+
+@_restores_admin_env
+def test_the_wallets_overview_names_who_is_good_and_each_tile_opens_what_it_counts():
+    """Section 36: the overview answers WHO IS GOOD, WHY, and on HOW MUCH
+    EVIDENCE with the tiles Proven, Notable, Consistent, Dormant, Freshies,
+    Whales and Rich -- no Machines, Assessed, Observed or 'candidates
+    awaiting your call' -- and (section 69) every tile opens exactly the
+    list it counts."""
+    import io
+    import re
+    from data import nicknames as N
+    from services import top_wallets as tw, wallet_overview as wo
+    client, h = _admin_client("wui-overview.db")
+    N.reload()
+    W = _wui_seed()
+    N.set(W, "Steady Eddie", by="test")
+    wo.clear_cache()
+    got = client.get("/admin/api/intel/top-wallets/overview", headers=h).json()
+    ev, ch = got["evidence"], got["characteristics"]
+    for rung in ("consistent", "proven", "notable"):
+        listed = tw.top_wallets(period="all", min_evidence=rung.upper(), limit=1,
+                                **wo.LIST_ARGS)["total"]
+        check(f"the {rung} tile counts exactly the Top Traders list it opens",
+              ev[rung], listed)
+    check("the fixture is CONSISTENT, so that tile is not vacuous",
+          ev["consistent"], 1)
+    for lab in ("WHALE", "FRESHIE", "RICH", "DORMANT"):
+        page = client.get(f"/admin/api/intel/characteristic/{lab}", headers=h).json()
+        check(f"the {lab.lower()} tile counts exactly the rows its list shows",
+              (ch[lab.lower()], len(page["rows"])), (page["total"], page["total"]))
+    check("the fixture has a whale and a freshie", (ch["whale"], ch["freshie"]), (1, 1))
+    whale = client.get("/admin/api/intel/characteristic/WHALE", headers=h).json()["rows"][0]
+    check("the list names the wallet, with its stored verdict and why",
+          (whale["wallet"], whale["nickname"], whale["evidence_state"], bool(whale["why"])),
+          (W, "Steady Eddie", "CONSISTENT", True))
+    check("an unknown category is refused, never read as everything",
+          client.get("/admin/api/intel/characteristic/MACHINE", headers=h).status_code, 400)
+    lead = (ev.get("leaders") or [{}])[0]
+    check("the leaders say who, why and on how much",
+          (lead.get("wallet"), lead.get("nickname"), lead.get("evidence_state"),
+           0 < len(lead.get("why") or []) <= wo.WHY_BULLETS,
+           (lead.get("graded_positions") or 0) >= 45, bool(lead.get("data_confidence"))),
+          (W, "Steady Eddie", "CONSISTENT", True, True, True))
+    check("and the payload says how a rung is earned, from the ledger",
+          (bool(got["methods"].get("evidence_consistent")), got["source"]),
+          (True, "RayTrack ledger"))
+
+    page = io.open("dashboard/web/src/pages/Wallets.tsx", encoding="utf-8").read()
+    ov = page.split("function WalletsOverview", 1)[1].split("\nfunction ", 1)[0]
+    check("the tiles are the owner's seven, in order",
+          re.findall(r'<Stat label="([^"]+)"', ov),
+          ["Proven", "Notable", "Consistent", "Dormant", "Freshies", "Whales", "Rich"])
+    check("no engine counters anywhere on the page",
+          [x for x in ('label="Machines"', 'label="Assessed"', 'label="Observed"',
+                       'label="Candidates"', 'label="Interesting"',
+                       "awaiting your call", '"/intel/counts"', 'title="Top discovery"')
+           if x in page], [])
+    check("each tile links to the list it counts",
+          all(x in ov for x in ('"/admin/freshies"', '"/admin/whales"',
+                                '"/admin/whales?tab=rich"', '"/admin/dormant?view=classified"',
+                                'RUNG_LINK("PROVEN")', 'RUNG_LINK("NOTABLE")',
+                                'RUNG_LINK("CONSISTENT")')), True)
+    lead_src = page.split("function Leaders", 1)[1].split("\nconst ", 1)[0]
+    check("the Who is good table names the wallet with its evidence and why",
+          ('title="Who is good"' in lead_src, "<WalletLink" in lead_src,
+           "<VerdictChip" in lead_src, "why-list" in lead_src), (True, True, True, True))
+    dormant = io.open("dashboard/web/src/pages/Dormant.tsx", encoding="utf-8").read()
+    check("the Dormant tile's view is the same stored-verdict list",
+          '"classified"' in dormant and 'label="DORMANT"' in dormant, True)
+    _w388_reset()
+
+
+@_restores_admin_env
+def test_top_traders_filters_behaviour_category_evidence_and_follow_on_the_server():
+    """Section 35: Behaviour, Rankings and Rich become filters of Top
+    Traders rather than pages. behaviour=, characteristic=, min_evidence=
+    and follow= are applied on the server before the sort, sent by the
+    page, carried into the export, and an unknown value is refused rather
+    than read as no filter."""
+    import csv
+    import io
+    from services import top_wallets as tw, wallet_export as WX
+    client, h = _admin_client("wui-filters.db")
+    _wui_seed()
+    base = "/admin/api/intel/top-wallets?period=all"
+
+    def total(q):
+        return client.get(base + q, headers=h).json()["total"]
+    check("unfiltered, the measured whale is listed", total(""), 1)
+    check("by category", (total("&characteristic=WHALE"),
+                          total("&characteristic=FRESHIE")), (1, 0))
+    check("by behaviour", (total("&behaviour=SWING"), total("&behaviour=SCALPER")),
+          (1, 0))
+    check("by evidence floor: at or below its rung keeps it, above drops it",
+          (total("&min_evidence=MEASURED"), total("&min_evidence=CONSISTENT"),
+           total("&min_evidence=NOTABLE")), (1, 1, 0))
+    check("a follow verdict no row carries matches nothing; any is no filter",
+          (total("&follow=FOLLOW"), total("&follow=any")), (0, 1))
+    rows = [{"wallet": "a", "follow_state": "FOLLOW"},
+            {"wallet": "b", "follow_state": "WATCH"}, {"wallet": "c"}]
+    check("a row carrying the verdict matches it; a row without does not",
+          [r["wallet"] for r in tw._filter_rows(
+              rows, behaviour=None, characteristic=None, min_evidence=None,
+              follow="follow")], ["a"])
+    check("the follow options are only the verdicts some row carries",
+          tw._follow_states(rows), ["FOLLOW", "WATCH"])
+    check("an unknown value is refused, never read as no filter",
+          [client.get(base + q, headers=h).status_code
+           for q in ("&behaviour=WIZARD", "&characteristic=MACHINE",
+                     "&min_evidence=GREAT", "&follow=MAYBE")], [400] * 4)
+    got = client.get(base + "&behaviour=swing", headers=h).json()
+    check("the payload offers the behaviours and echoes the filter it applied",
+          ("SWING" in got["vocabulary"]["behaviours"], got["filters"]["behaviour"]),
+          (True, "SWING"))
+
+    def exported(q):
+        r = client.get("/admin/api/intel/top-wallets/export?fmt=csv&period=all" + q,
+                       headers=h)
+        return len(list(csv.DictReader(io.StringIO(r.text))))
+    check("the export applies the same filters, so the file is the page",
+          (exported("&characteristic=WHALE"), exported("&characteristic=FRESHIE"),
+           exported("&min_evidence=NOTABLE")), (1, 0, 0))
+    check("through the gatherer's whitelist",
+          {"behaviour", "characteristic", "min_evidence", "follow"} <= set(WX.TOP_FILTERS),
+          True)
+    page = io.open("dashboard/web/src/pages/TopWallets.tsx", encoding="utf-8").read()
+    check("the page offers them as compact selects bound to its URL filters",
+          all(k in page for k in ('id="tw-evidence"', 'id="tw-behaviour"',
+                                  'id="tw-category"', 'set("min_evidence"',
+                                  'set("behaviour"', 'set("characteristic"',
+                                  'set("follow"')), True)
+    check("and the export sends the page's own filters",
+          ("filterParams({ ...f })" in page, "/intel/top-wallets/export?" in page),
+          (True, True))
+    check("the follow, lifetime and recent columns appear only when rows carry them",
+          all(f'rowsHave("{k}")' in page for k in
+              ("follow_state", "lifetime_quality", "recent_form")), True)
+    check("EXCEPTIONAL is on every hard-coded evidence ladder",
+          all('"EXCEPTIONAL"' in io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+              for p in ("pages/TopWallets.tsx", "pages/Candidates.tsx")), True)
+    _w388_reset()
+
+
+def test_wide_wallet_tables_pin_the_wallet_and_say_there_is_more():
+    """Section 56: on Top Traders' ~25 columns the wallet scrolled out of
+    view, nothing said the table scrolled, header hints were mouse-only
+    titles and most wallet tables had no column chooser. Every wallet table
+    pins its wallet column, the table says how many columns are off screen
+    and scrolls to them, long headers abbreviate with a keyboard-focusable
+    hint, and `tableId` gives any table a column chooser."""
+    import io
+    import re
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    dt = src("components/DataTable.tsx")
+    check("DataTable pins the first sticky column",
+          ("sticky?: boolean" in dt, '"sticky-col"' in dt), (True, True))
+    check("and says how many columns are off screen, with a button that goes there",
+          ("scroll for {over.off.right} more column" in dt, "over.scroll(1)" in dt,
+           "useScrollFade" in dt), (True, True, True))
+    check("a long header abbreviates and keeps its meaning on a hint",
+          ("abbr?: string" in dt, "<Tip" in dt, "th-hint" in dt), (True, True, True))
+    ui = src("lib/ui.tsx")
+    tip = ui.split("export function Tip", 1)[1].split("\n}\n", 1)[0]
+    check("the hint opens on keyboard focus, not only on hover",
+          ("tabIndex={0}" in tip, "onFocus" in tip, 'role="tooltip"' in tip),
+          (True, True, True))
+    check("tableId gives a table its own column chooser",
+          ("tableId?: string" in dt, "<ColumnChooser" in dt), (True, True))
+    check("the simple tables show the scroll fade too",
+          "useScrollFade" in ui.split("export function Table", 1)[1].split("\n}\n", 1)[0],
+          True)
+    css = src("styles.css")
+    block = css.split("/* ---- walletui ---- */", 1)[1]
+    check("the pinned column sticks to the left edge",
+          bool(re.search(r"\.sticky-col[^{]*\{[^}]*position: sticky; left: 0", block)), True)
+    check("and the block sits before the reduced-motion guard",
+          css.index("/* ---- walletui ---- */") < css.rindex("prefers-reduced-motion"), True)
+    for f in ("pages/TopWallets.tsx", "pages/Wallets.tsx", "pages/Dormant.tsx",
+              "pages/Rankings.tsx", "pages/Watchers.tsx", "pages/Candidates.tsx",
+              "pages/TopTraders.tsx", "components/DiscoveredWallets.tsx",
+              "components/DormantSplit.tsx", "components/DormantCohorts.tsx",
+              "components/WalletSetTable.tsx"):
+        check(f"{f} pins its wallet column",
+              bool(re.search(r'key: "(wallet|address)",\s*label: "Wallet",\s*sticky: true',
+                             src(f))), True)
+    for f in ("pages/Candidates.tsx", "pages/Watchers.tsx", "pages/TopTraders.tsx",
+              "components/DiscoveredWallets.tsx", "components/WalletSetTable.tsx"):
+        check(f"{f} has a column chooser", "tableId=" in src(f), True)
+    tw = src("pages/TopWallets.tsx")
+    check("Top Traders abbreviates its long headers",
+          all(a in tw for a in ('abbr: "Fwd hit +24h"', 'abbr: "PF"', 'abbr: "Follow +5m"')),
+          True)
+
+
+@_restores_admin_env
+def test_every_wallet_category_exports_its_whole_filtered_list_as_xlsx():
+    """Section 57: every major wallet category exports XLSX of the FULL
+    filtered dataset -- the candidate inbox, Freshies, Whales, Rich,
+    classified Dormant and the operator groups had no file at all -- and
+    the category files carry the owner's columns (nickname, why notable,
+    profitable tokens, 7d/30d/90d P&L, forward hit rate, first/last seen)."""
+    import io
+    import openpyxl
+    from data import nicknames as N, universe as U, wallet_verdicts as WV
+    from services import operators as ops, wallet_export as WX
+    client, h = _admin_client("wui-exports.db")
+    N.reload()
+    W = _wui_seed()
+    now = int(time.time())
+    many = [f"Wx{i:02d}" + "1" * 40 for i in range(57)]
+    for a in many:
+        WV.put("solana", a, {"evidence_state": "NEW", "characteristics": ["WHALE"]},
+               evidence_mark="m", now=now)
+    evm = ["0x" + f"{i:040x}" for i in range(1, 6)]
+    for a in evm:
+        WV.put("base", a, {"evidence_state": "NEW", "characteristics": ["WHALE"]},
+               evidence_mark="m", now=now)
+    N.set(W, "Steady Eddie", by="test")
+    want = 1 + len(many) + len(evm)
+    page = client.get("/admin/api/intel/characteristic/WHALE", headers=h).json()
+    check("the page shows fifty of the whales", (len(page["rows"]), page["total"]),
+          (50, want))
+
+    def sheet(path):
+        r = client.get(path, headers=h)
+        vals = list(openpyxl.load_workbook(io.BytesIO(r.content)).worksheets[0]
+                    .iter_rows(values_only=True))
+        return r, [str(c) for c in vals[0]], vals[1:]
+    r, head, rows = sheet("/admin/api/intel/characteristic/WHALE/export?fmt=xlsx")
+    check("the whale file is XLSX with EVERY whale, not the page",
+          (r.status_code, "spreadsheetml" in r.headers.get("content-type", ""),
+           len(rows), r.headers.get("X-RayTrack-Rows")), (200, True, want, str(want)))
+    check("with the owner's columns",
+          [c for c in ("address", "chain", "nickname", "category", "evidence",
+                       "trader quality", "behaviour", "graded positions", "PnL $",
+                       "profit factor", "expectancy $/position", "max drawdown % of capital",
+                       "why notable", "profitable tokens %", "7d PnL $", "30d PnL $",
+                       "90d PnL $", "fwd hit rate +24h", "first seen", "last seen",
+                       "observations", "confidence", "signal quality") if c not in head], [])
+    named = next(x for x in rows if x[head.index("address")] == W)
+    check("the nickname rides along", named[head.index("nickname")], "Steady Eddie")
+    _r, _h, rows = sheet("/admin/api/intel/characteristic/WHALE/export?fmt=xlsx&chain=base")
+    check("the chain filter travels", len(rows), len(evm))
+    _r, _h, rows = sheet("/admin/api/intel/characteristic/FRESHIE/export?fmt=xlsx")
+    check("Freshies export too", len(rows), 1)
+
+    for i in range(3):
+        U.put_candidate("solana", f"Cnd{i}" + "1" * 40,
+                        found_reason="WINNER_EXCAVATION: early", early_entries=2)
+    listed = client.get("/admin/api/candidates?status=qualified", headers=h).json()
+    r, head, rows = sheet("/admin/api/candidates/export?fmt=xlsx&view=qualified")
+    check("the candidate inbox exports the view on screen, every row",
+          (r.status_code, len(rows), len(rows)), (200, listed["counts"]["qualified"], 3))
+    check("with what found each and the verdict columns",
+          [c for c in ("winners early in", "found because", "evidence", "trader quality")
+           if c not in head], [])
+    check("an unknown view is refused",
+          client.get("/admin/api/candidates/export?view=everything", headers=h).status_code,
+          400)
+
+    for k in range(2):
+        fund = f"WuiFund{k}" + "f" * 36
+        for j in range(3):
+            _op_fund(fund, f"WuiKid{k}{j}" + "k" * 36, f"wf{k}{j}", now - k)
+    ops.derive(force=True, now=now)
+    members = sum(len(g["wallets"]) for g in ops.groups(limit=5000)["rows"])
+    r, head, rows = sheet("/admin/api/intel/operators/export?fmt=xlsx")
+    check("operators export one row per member of every group",
+          (r.status_code, len(rows), members > 0), (200, members, True))
+    check("naming the group and its strength (probably one operator, never verified)",
+          ("operator group" in head, "strength" in head), (True, True))
+
+    check("a window the ledger refused is unknown, never a shorter one's figure",
+          (WX._window_pnl({"90d": {"state": "refused", "total_pnl_usd": 12.0}}, "90d"),
+           WX._window_pnl({"30d": {"state": "measured", "total_pnl_usd": 5.0}}, "30d")),
+          (None, 5.0))
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    check("every primary wallet page has an export",
+          [p for p in ("pages/Wallets.tsx", "pages/TopWallets.tsx", "pages/Dormant.tsx",
+                       "pages/Watchers.tsx", "pages/Compare.tsx",
+                       "components/WalletSetTable.tsx") if "<ExportMenu" not in src(p)], [])
+    check("and the inbox, the lists and the operators call their files",
+          ("/candidates/export?" in src("pages/Candidates.tsx"),
+           "/export?" in src("components/WalletSetTable.tsx"),
+           "/intel/operators/export?" in src("pages/Operators.tsx")), (True, True, True))
+    _w388_reset()
+
+
+def test_every_wallet_figure_says_where_it_came_from():
+    """Section 59: a figure carries its value, source, timestamp, chain,
+    wallet and calculation method one hover away, without clutter. One
+    dictionary (`services/metric_methods`) says how each figure is computed
+    and travels with the Top Traders payload, the wallet page's quality
+    section and the overview -- and covers every key Top Traders sorts by,
+    so a new sort cannot ship without saying what it measures."""
+    import inspect
+    import io
+    from services import metric_methods as MM, top_wallets as tw
+    from services import wallet_quality as wq, wallet_terminal
+    _fresh_store()
+    _w388_reset()
+    check("every sortable key has a method",
+          sorted(k for k in tw.SORTABLE if not MM.METHODS.get(k)), [])
+    got = MM.methods()
+    check("every evidence rung says its floors, from the engine's own gates",
+          sorted(k for k in wq.EVIDENCE_GATES if not got.get(f"evidence_{k.lower()}")), [])
+    gate = wq.EVIDENCE_GATES.get("PROVEN") or {}
+    if gate.get("positions"):
+        check("with the gate's own numbers, not a stale copy",
+              f"{gate['positions']}+ graded positions" in got["evidence_proven"], True)
+    check("USD only, never INR",
+          any("INR" in v or "₹" in v for v in got.values()), False)
+    payload = tw.top_wallets(period="all")
+    check("the Top Traders payload carries the source and the methods",
+          (payload["source"], payload["methods"].get("profit_factor")),
+          ("RayTrack ledger", MM.METHODS["profit_factor"]))
+    check("the wallet page's quality section carries them with when it was read",
+          all(s in inspect.getsource(wallet_terminal.quality)
+              for s in ('got["methods"]', 'got["read_at"]', 'got["source"]')), True)
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    ui = src("lib/ui.tsx")
+    prov = ui.split("export function Prov", 1)[1].split("\n}\n", 1)[0]
+    check("one shared Prov: how, source, when, of what",
+          all(k in prov for k in ('"How"', '"Source"', '"Read"', '"Of"')), True)
+    check("which leaves a figure bare when it knows nothing about it",
+          "if (!lines.length) return <>{children}</>;" in prov, True)
+    page = src("pages/TopWallets.tsx")
+    check("Top Traders' hints and money cells read the server's methods",
+          ("m.profit_factor" in page, "<Prov" in page), (True, True))
+    wq_src = src("components/WalletQuality.tsx")
+    check("the wallet page's figures read the same dictionary",
+          ("q?.methods?.[key]" in wq_src, 'prov={from("profit_factor")}' in wq_src),
+          (True, True))
+    check("the overview says how its tiles are counted",
+          ("<Prov" in src("pages/Wallets.tsx"), "evidence_${r}" in src("pages/Wallets.tsx")),
+          (True, True))
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

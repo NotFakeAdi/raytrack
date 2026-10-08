@@ -279,7 +279,7 @@ export default function WalletCleanup() {
             <Body live={list} rows={8}>
               {(l) => (
                 <Table
-                  dense
+                  dense stickyFirst
                   head={["Wallet", "Reason", "Evidence", "Proposed", "Now", ""]}
                   rows={l.rows.map((r) => [
                     <span className="stack"><WalletLink chain={r.chain} address={r.wallet} from="Cleanup" /><Chain chain={r.chain} /></span>,

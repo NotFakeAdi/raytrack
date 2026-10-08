@@ -44104,7 +44104,7 @@ def test_owner_scan_also_finds_the_top_30_traders_and_logs_them_with_discovery()
         wd.request_top_traders = real_req
     card = edits[-1]
     check("the /scan card says, in one line, its top 30 traders are being read",
-          ("🏆 Its <b>top 30 traders</b> are being read now" in card,
+          ("🏆 Its <b>top 30 traders</b> are being read in the background" in card,
            "reported in the home group" in card,
            card.count("top 30 traders")), (True, True, 1))
     check("and stays HTML Telegram accepts, ending on its Notes",

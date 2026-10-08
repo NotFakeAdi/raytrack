@@ -1256,8 +1256,10 @@ def scan_top_traders_line(tt: dict | None) -> str:
     read nobody makes is a claim the data does not support."""
     if not tt:
         return ""
+    # "in the background", not "now": the walk may wait its turn behind
+    # another one (one at a time), and the card cannot know how long.
     when = ("were read in the last half hour" if tt.get("recent")
-            else "are being read now")
+            else "are being read in the background")
     return (f"🏆 Its <b>top 30 traders</b> {when} · good wallets are "
             f"reported in the home group")
 

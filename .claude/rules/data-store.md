@@ -95,6 +95,22 @@ Three rules the schema enforces, each of which was a bug once:
   outside and are fixed differently. The table counts are measured in a
   thread and only read from cache: a COUNT over 94 tables of a 4GB store
   inside the synchronous health route is its own outage.
+- **The storage audit (`store.measure_all`) runs at boot AND daily** from
+  the worker's retention pass, in a thread: biggest tables by rows and
+  bytes, empty tables, and `measure_duplicates` -- every unique key whose
+  DDL lets a NULL in (`nullable_unique_keys`) with the copies it let
+  through, bounded by a group cap and a time budget (None = not measured,
+  never "clean"). It reports and never deletes. `engine.disk` names
+  `stale_db_files` (database-shaped files that are neither the live store
+  nor `db.py`'s still-written legacy file -- a prefix match once hid
+  `raytrack-data.db.bak`) and `wal_runaway` (`wal_verdict`: over
+  max(512 MB, 25% of the db); None when the db is unsized). The supervisor
+  raises DISK_FULL / DISK_LOW / WAL_RUNAWAY as DATABASE_DEGRADED incidents;
+  the Database page's Storage panel reads `store.storage_report()`, the
+  same cache.
+- **Every schema table needs a writer** (`test_every_table_in_the_schema_
+  has_a_writer`). `transaction_events`, `swaps`, `scans` and `watchlists`
+  had none and no reader, and are in `DROPPED_TABLES`.
 
 `data/cache.py` is the durable cache, and it is the largest API saving in the
 codebase: the wallet and GMGN caches were six-hour in-process dicts on a bot

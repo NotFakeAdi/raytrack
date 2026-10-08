@@ -14,6 +14,7 @@
 
 import { useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { usePresence } from "../lib/motion";
 import { REFRESH, useLive } from "../lib/refresh";
 import { useUrlState } from "../lib/urlstate";
 import { exportToken, exportWallet, type Status } from "../lib/intel";
@@ -41,20 +42,25 @@ export function usePeek(): [
   return [open, (k, c, id) => setRaw(`${k}:${c}:${id}`), () => setRaw("")];
 }
 
-function Drawer({ title, onClose, children }: {
+function Drawer({ title, onClose, children, closing }: {
   title: React.ReactNode; onClose: () => void; children: React.ReactNode;
+  /** Leaving: the exit plays (`data-closing`), and it takes no more input. */
+  closing?: boolean;
 }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
+    if (closing) return;
     closeRef.current?.focus();
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, closing]);
   return (
     <>
-      <div className="peek-veil" onClick={onClose} />
-      <aside className="peek" role="dialog" aria-modal="true">
+      <div className="peek-veil" onClick={onClose}
+           data-closing={closing || undefined} />
+      <aside className="peek" role="dialog" aria-modal="true"
+             data-closing={closing || undefined} aria-hidden={closing || undefined}>
         <header className="peek-head">
           <div className="peek-title">{title}</div>
           <button ref={closeRef} className="ghost tiny" onClick={onClose}
@@ -338,12 +344,18 @@ const TITLES: Record<PeekKind, string> = {
 
 export default function QuickView() {
   const [open, , close] = usePeek();
-  if (!open) return null;
+  // The URL forgets what was open the moment it closes, so the drawer keeps
+  // the last one to show while it slides out.
+  const last = useRef(open);
+  if (open) last.current = open;
+  const { mounted, closing } = usePresence(!!open);
+  const shown = open ?? (mounted ? last.current : null);
+  if (!shown) return null;
   return (
-    <Drawer onClose={close} title={TITLES[open.kind]}>
-      {open.kind === "token" && <TokenBody chain={open.chain} token={open.id} />}
-      {open.kind === "wallet" && <WalletBody chain={open.chain} address={open.id} />}
-      {open.kind === "alert" && <AlertBody id={open.id} />}
+    <Drawer onClose={close} title={TITLES[shown.kind]} closing={closing}>
+      {shown.kind === "token" && <TokenBody chain={shown.chain} token={shown.id} />}
+      {shown.kind === "wallet" && <WalletBody chain={shown.chain} address={shown.id} />}
+      {shown.kind === "alert" && <AlertBody id={shown.id} />}
     </Drawer>
   );
 }

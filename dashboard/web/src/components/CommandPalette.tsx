@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { Icon } from "../lib/icons";
+import { usePresence } from "../lib/motion";
 import { PAGES } from "../lib/nav";
 import { hitHref, type SearchHit as Hit } from "./SearchBox";
 
@@ -149,7 +150,9 @@ export default function CommandPalette() {
 
   useEffect(() => setCursor(0), [items.length]);
 
-  if (!open) return null;
+  // Stays mounted for its exit (`data-closing`), then unmounts.
+  const { mounted, closing } = usePresence(open);
+  if (!mounted) return null;
 
   const go = (i: Item | undefined) => {
     if (!i) return;
@@ -159,9 +162,11 @@ export default function CommandPalette() {
 
   let lastGroup = "";
   return (
-    <div className="palette-veil" onMouseDown={() => setOpen(false)}>
+    <div className="palette-veil" onMouseDown={() => setOpen(false)}
+         data-closing={closing || undefined}>
       <div
         className="palette"
+        data-closing={closing || undefined}
         role="dialog"
         aria-label="Command palette"
         onMouseDown={(e) => e.stopPropagation()}

@@ -17,7 +17,7 @@
 // and the wallet page's smooth section jump -- because each one decided for
 // itself; this file is where that decision lives now.
 
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 /** True when the viewer asked the OS for less motion. Read per call, so a
  *  change of setting applies to the next thing that moves. */
@@ -187,4 +187,39 @@ export function useScrollFade<T extends HTMLElement = HTMLElement>(): (el: T | n
       ro?.disconnect();
     };
   }, []);
+}
+
+// --------------------------------------------------------------- presence --
+
+/** How long an overlay takes to leave. Matches the `*-out` keyframes in
+ *  styles.css (0.12s); quicker than the entrance, so closing never feels
+ *  like waiting. */
+export const EXIT_MS = 120;
+
+/**
+ * Keep an overlay mounted long enough to leave.
+ *
+ * The quick view and the palette unmounted the instant they closed while
+ * arriving with a slide: an entrance with no exit reads as a glitch. When
+ * `open` turns false this keeps `mounted` for `EXIT_MS` with `closing` set
+ * (the component writes `data-closing`, the CSS plays the exit), then lets
+ * go. Under reduced motion it lets go at once. One timer per closing, none
+ * while open or shut.
+ */
+export function usePresence(open: boolean, ms: number = EXIT_MS): {
+  mounted: boolean; closing: boolean;
+} {
+  const [mounted, setMounted] = useState(open);
+  // Opening is immediate, in the same render (React's derived-state form).
+  if (open && !mounted) setMounted(true);
+  useEffect(() => {
+    if (open || !mounted) return;
+    if (reducedMotion()) {
+      setMounted(false);
+      return;
+    }
+    const t = window.setTimeout(() => setMounted(false), ms);
+    return () => window.clearTimeout(t);
+  }, [open, mounted, ms]);
+  return { mounted: open || mounted, closing: !open && mounted };
 }

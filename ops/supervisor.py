@@ -135,7 +135,40 @@ def _observe_store() -> list:
         return [_find("DATABASE_UNREADABLE", "database", c.SEV_CRITICAL,
                       "the store did not answer",
                       playbook="reconnect_database", detail=h)]
-    return []
+    return _observe_disk(h.get("disk") or {})
+
+
+def _observe_disk(d: dict) -> list:
+    """The volume, from the reading /health already takes (30s cache).
+
+    THE FULL VOLUME OF 2026-09-27 REACHED NOBODY. Every write failed, each
+    failure became its caller's default, and the owner read "Tracking
+    could not be saved." for a day -- while /health had the number. These
+    raise an incident instead, with no playbook: freeing space means
+    choosing what to delete, which is a person's call (ESCALATE).
+
+    FULL is P0 (no write can commit, a DELETE included); LOW and a runaway
+    journal are P1 -- still writing, and the window to act is now.
+    """
+    detail = {k: d.get(k) for k in ("free_mb", "total_mb", "used_pct",
+                                    "wal_mb", "wal_limit_mb",
+                                    "stale_db_mb") if d.get(k) is not None}
+    out = []
+    state = d.get("state")
+    if state == "FULL":
+        out.append(_find("DISK_FULL", "database", c.SEV_CRITICAL,
+                         f"the volume is full ({d.get('free_mb')} MB free): "
+                         f"no write can commit", detail=detail))
+    elif state == "LOW":
+        out.append(_find("DISK_LOW", "database", c.SEV_HIGH,
+                         f"the volume is low ({d.get('free_mb')} MB free)",
+                         detail=detail))
+    if d.get("wal_runaway") is True:
+        out.append(_find("WAL_RUNAWAY", "database", c.SEV_HIGH,
+                         f"the write-ahead log is {d.get('wal_mb')} MB, over "
+                         f"its {d.get('wal_limit_mb')} MB limit",
+                         detail=detail))
+    return out
 
 
 @safe([])
@@ -286,6 +319,12 @@ _LIKELY = {
     "WORKER_STALLED": "the worker's pass function; look for a swallowed "
                       "exception inside the loop",
     "DATABASE_UNREADABLE": "data/engine.py :: connect",
+    "DISK_FULL": "/health store.disk and store.biggest_mb_est; "
+                 "data/retention.py :: drop_retired_tables",
+    "DISK_LOW": "/health store.disk and store.biggest_mb_est; "
+                "data/retention.py :: run_all",
+    "WAL_RUNAWAY": "data/engine.py :: checkpoint, and the worker holding "
+                   "a read transaction open",
     "DELIVERY_FAILURE": "ops/delivery.py :: dispatch, and the destination's "
                         "own state",
     "ROUTING_UNCONFIGURED": "ops/routing.py :: configured",
@@ -311,6 +350,9 @@ _KIND_CATEGORY = {
     "WORKER_STALLED": c.WATCHER_STALLED,
     "QUEUE_BACKLOG": c.QUEUE_BACKLOG,
     "DATABASE_UNREADABLE": c.DATABASE_DEGRADED,
+    "DISK_FULL": c.DATABASE_DEGRADED,
+    "DISK_LOW": c.DATABASE_DEGRADED,
+    "WAL_RUNAWAY": c.DATABASE_DEGRADED,
     "DELIVERY_FAILURE": c.DELIVERY_FAILURE,
     "PROVIDER_COOLDOWN": c.PROVIDER_FAILURE,
 }

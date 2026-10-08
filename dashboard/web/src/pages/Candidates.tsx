@@ -23,6 +23,7 @@ import { Segmented } from "../components/Segmented";
 import { StatusControl } from "../components/WalletActions";
 import Lifecycle from "../components/Lifecycle";
 import { useLive } from "../lib/refresh";
+import { toast } from "../lib/toast";
 import {
   Badge, Body, Chain, Freshly, Panel, WalletLink, ago, num, short, usd,
 } from "../lib/ui";
@@ -74,10 +75,15 @@ function InboxActions({ row, onDone }: { row: InboxRow; onDone: () => void }) {
       else await api.post(`/candidates/${who}/reject`, {});
       setState("done");
       setMsg(verb === "track" ? "tracked" : "rejected");
+      // The reload below takes this row (and its inline word) away, so the
+      // result is also said where it stays on screen.
+      toast.ok(`${verb === "track" ? "Tracked" : "Rejected"} ${short(row.address, 4, 4)}`);
       onDone();
     } catch (e) {
       setState("fail");
-      setMsg(e instanceof ApiError ? e.message : String(e));
+      const why = e instanceof ApiError ? e.message : String(e);
+      setMsg(why);
+      toast.err(`${verb === "track" ? "Track" : "Reject"} ${short(row.address, 4, 4)}: ${why}`);
     }
   };
   return (

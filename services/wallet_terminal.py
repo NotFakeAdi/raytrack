@@ -1786,16 +1786,22 @@ def coverage(chain: str, addr: str, book: dict, port: dict, mode: str) -> dict:
 def intelligence(chain: str, wallet: str, *, source: str | None = None,
                  sections=None, trades_limit: int = 50,
                  activity_limit: int = 60, replay_token: str | None = None,
-                 outcome_order: str = "pnl") -> dict:
+                 outcome_order: str = "pnl", book: dict | None = None,
+                 port: dict | None = None) -> dict:
     """One wallet, assembled. The only route a wallet page needs.
 
     Sections are built from one ledger read, so opening a wallet is a handful
     of bounded queries rather than a request per panel -- §23, and the reason
     `test_the_command_centre_is_one_request` exists one page over.
+
+    `book`/`port` are `book_for`'s pair when the caller already has it: the
+    dashboard keeps one replay per wallet for the page AND its paged tables,
+    and replaying it again here was the second of two per page open.
     """
     addr = norm_address(chain, wallet)
     want = set(sections or SECTIONS)
-    book, port = book_for(chain, addr)
+    if book is None or port is None:
+        book, port = book_for(chain, addr)
     prof = profile(chain, addr, book, port)
     mode = prof.get("coverage_mode")
     # The canonical holdings (balance-led, ledger-costed), computed once and

@@ -12,6 +12,7 @@ import { ApiError, api } from "./api";
 import { Freshness, useAgeSeconds } from "./refresh";
 import { useReveal, useScrollFade } from "./motion";
 import { useSecondTick } from "./ticker";
+import { toast } from "./toast";
 
 export function num(v: number | null | undefined, digits = 0): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
@@ -746,14 +747,20 @@ export function Action({
       if (res?.ok === false) {
         setState("fail");
         setMsg(res.reason ?? "refused");
+        toast.err(`${label}: ${res.reason ?? "refused"}`);
       } else {
         setState("ok");
+        // Said in the shared region too: `onDone` often reloads the list
+        // and the row this "done" sits on leaves with it.
+        toast.ok(`${label}: done`);
         onDone?.();
         window.setTimeout(() => setState("idle"), 2500);
       }
     } catch (e) {
       setState("fail");
-      setMsg(e instanceof ApiError ? e.message : String(e));
+      const why = e instanceof ApiError ? e.message : String(e);
+      setMsg(why);
+      toast.err(`${label}: ${why}`);
     }
   };
 

@@ -17,11 +17,13 @@ schema **has no writer at all**:
 | `trades` | `repo.ingest_trade` | alerted buys, and since 2026-09-15 every tracked wallet's webhook buy AND sell |
 | `positions` | folded from those trades | closes for tracked wallets; still never for untracked ones |
 | `transactions` | `repo.record_transaction` | tracked wallets' signed transactions, from the webhook |
-| `transaction_events` | -- | **no writer** |
 | `token_transfers` | `repo.record_flow`, from the webhook | tracked wallets, since 2026-09-18 |
-| `swaps` | `repo.record_swap` | **no caller** |
 | `funding_edges` | `repo.record_funding`, from the webhook | tracked wallets, since 2026-09-18 |
 | `wallet_relationships` | `intel.relations.record` | the co-trading pass, and the funding-cluster pass since .198 |
+
+`transaction_events` and `swaps` were in this table as "no writer" for a
+month and never got one; they are in `schema.DROPPED_TABLES` now, so the
+report no longer lists a table that cannot be filled.
 
 Everything downstream of an empty table returns None and says "not enough
 evidence", which is correct and is also indistinguishable from "we looked and
@@ -217,14 +219,10 @@ SOURCES = {
                   "win rate, realised PnL, hold time, profit capture"),
     "transactions": ("tracked wallets' signed transactions, from the webhook",
                      "bot and machine scores, which need 30 transactions"),
-    "transaction_events": ("nothing — no writer exists",
-                           "the swap decoder, and therefore sells"),
     "token_transfers": ("the Helius webhook, for tracked wallets, and the "
                         "history backfill for investigated ones: transfers, "
                         "airdrops, claims and mints that were not trades",
                         "airdrops, free value, and transfer-based inference"),
-    "swaps": ("nothing — `repo.record_swap` has no caller",
-              "decoded trades, and therefore sells"),
     "funding_edges": ("the Helius webhook, for tracked wallets, and the "
                       "history backfill for investigated ones: native and "
                       "stablecoin movement that was not a trade",

@@ -22,6 +22,31 @@ interface State {
   error: Error | null;
 }
 
+const RELOAD_KEY = "raytrack.chunk-reload";
+
+/** A page chunk the server no longer has: the tab was opened before a
+ *  deploy, and every deploy content-hashes the bundle and deletes the old
+ *  one (`admin_spa` answers a missing asset with a 404, on purpose). */
+export function isStaleChunk(e: unknown): boolean {
+  const m = e instanceof Error ? `${e.name} ${e.message}` : String(e);
+  return /dynamically imported module|Importing a module script failed|error loading dynamically imported|ChunkLoadError|Unable to preload CSS/i
+    .test(m);
+}
+
+/** Reload once to pick up the new build. Never twice inside a minute: a
+ *  chunk that is genuinely missing must show its error, not loop. */
+export function reloadForNewBuild(): boolean {
+  try {
+    const last = Number(sessionStorage.getItem(RELOAD_KEY) || 0);
+    if (Date.now() - last < 60_000) return false;
+    sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
+  } catch {
+    return false;
+  }
+  window.location.reload();
+  return true;
+}
+
 export default class ErrorBoundary extends Component<Props, State> {
   state: State = { error: null };
 
@@ -32,6 +57,8 @@ export default class ErrorBoundary extends Component<Props, State> {
   componentDidCatch(error: Error, info: ErrorInfo) {
     // Kept in the console for whoever opens dev tools; never sent anywhere.
     console.error("[raytrack] page failed to render", error, info.componentStack);
+    // Code splitting's one new failure: a page from the previous deploy.
+    if (isStaleChunk(error)) reloadForNewBuild();
   }
 
   componentDidUpdate(prev: Props) {

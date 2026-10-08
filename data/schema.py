@@ -118,6 +118,29 @@ DROPPED_TABLES = (
     "learning_features",
     "learning_models",
     "learning_examples",
+
+    # TABLES WITH NO WRITER AND NO READER, which is a table only in name:
+    # created on every boot, migrated, counted by every storage pass and
+    # shown on the Database page as an empty row that means nothing.
+    # Each was checked by grep before it went here (2026-10-08):
+    #
+    #   transaction_events  never had a writer; the coverage report
+    #                       listed it as "no writer exists" for a month.
+    #   swaps               `repo.record_swap` existed and nothing called
+    #                       it; trades come from the ledger, not from here.
+    #   scans               dead since .165 -- `discovery_runs` is THE scan
+    #                       ledger, and four surfaces once reported zero
+    #                       scans by reading this one.
+    #   watchlists          never written, never read: watches live in
+    #                       `watch_targets` and `token_watches`.
+    #
+    # `test_every_table_in_the_schema_has_a_writer` keeps the list from
+    # growing back: a table with no writer is an empty row on the
+    # Database page that someone will one day read as a broken pipeline.
+    "transaction_events",
+    "swaps",
+    "scans",
+    "watchlists",
 )
 
 
@@ -239,22 +262,6 @@ CREATE TABLE IF NOT EXISTS transactions (
   UNIQUE (chain, tx_hash)
 )"""
 
-# log_index is part of the key and defaults to -1 for Solana, which has no such
-# thing. Without it a transaction touching one token twice would collapse to
-# one row and the second leg would vanish.
-TABLES["transaction_events"] = """
-CREATE TABLE IF NOT EXISTS transaction_events (
-  id        PK_,
-  chain     TEXT_ NOT NULL,
-  tx_hash   TEXT_ NOT NULL,
-  log_index INT_ NOT NULL DEFAULT -1,
-  kind      TEXT_ NOT NULL,
-  address   TEXT_,
-  payload   JSON_,
-  ts        INT_,
-  UNIQUE (chain, tx_hash, log_index, kind)
-)"""
-
 TABLES["token_transfers"] = """
 CREATE TABLE IF NOT EXISTS token_transfers (
   id           PK_,
@@ -268,24 +275,6 @@ CREATE TABLE IF NOT EXISTS token_transfers (
   amount_ui    REAL_,
   ts           INT_,
   UNIQUE (chain, tx_hash, log_index, token, from_address, to_address)
-)"""
-
-TABLES["swaps"] = """
-CREATE TABLE IF NOT EXISTS swaps (
-  id         PK_,
-  chain      TEXT_ NOT NULL,
-  tx_hash    TEXT_ NOT NULL,
-  log_index  INT_ NOT NULL DEFAULT -1,
-  pool       TEXT_,
-  wallet     TEXT_,
-  token_in   TEXT_,
-  token_out  TEXT_,
-  amount_in  REAL_,
-  amount_out REAL_,
-  usd        REAL_,
-  ts         INT_,
-  venue      TEXT_,
-  UNIQUE (chain, tx_hash, log_index)
 )"""
 
 # A trade is the interpreted form of a swap: which side of it a wallet was on,
@@ -389,15 +378,6 @@ CREATE TABLE IF NOT EXISTS wallet_classifications (
 
 
 # ------------------------------------------------------- watch and alerts --
-
-TABLES["watchlists"] = """
-CREATE TABLE IF NOT EXISTS watchlists (
-  id         PK_,
-  chat_id    INT_ NOT NULL,
-  name       TEXT_,
-  created_ts INT_ NOT NULL,
-  UNIQUE (chat_id, name)
-)"""
 
 TABLES["watch_targets"] = """
 CREATE TABLE IF NOT EXISTS watch_targets (
@@ -888,28 +868,6 @@ CREATE TABLE IF NOT EXISTS commands (
   error       TEXT_,
   duration_ms INT_,
   ts          INT_ NOT NULL
-)"""
-
-# DEAD SINCE .165, kept only so an old volume still migrates. The ONE scan
-# ledger is `discovery_runs`: a Telegram /scan writes it through the
-# `record_scan` hook, a dashboard run through the POST route. Nothing writes
-# this table and NOTHING MAY READ IT -- four surfaces did, and each one
-# reported zero scans while the bot was running them all day. If you are
-# reaching for a scan here, you want `discovery_runs`.
-TABLES["scans"] = """
-CREATE TABLE IF NOT EXISTS scans (
-  id           PK_,
-  chain        TEXT_ NOT NULL,
-  token        TEXT_ NOT NULL,
-  telegram_id  INT_,
-  chat_id      TEXT_,
-  holders_read INT_,
-  notable      INT_,
-  duration_ms  INT_,
-  ok           BOOL_,
-  error        TEXT_,
-  params       JSON_,
-  ts           INT_ NOT NULL
 )"""
 
 
@@ -2195,7 +2153,6 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_tokens_chain ON tokens(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tx_chain_ts ON transactions(chain, ts)",
     "CREATE INDEX IF NOT EXISTS ix_transfers_token ON token_transfers(chain, token, ts)",
-    "CREATE INDEX IF NOT EXISTS ix_swaps_wallet ON swaps(chain, wallet, ts)",
     "CREATE INDEX IF NOT EXISTS ix_trades_wallet ON trades(chain, wallet, ts)",
     "CREATE INDEX IF NOT EXISTS ix_trades_token ON trades(chain, token, ts)",
     "CREATE INDEX IF NOT EXISTS ix_possnap ON position_snapshots(chain, wallet, token, ts)",
@@ -2215,7 +2172,6 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_activity_ts ON user_activity(ts)",
     "CREATE INDEX IF NOT EXISTS ix_commands_ts ON commands(ts)",
     "CREATE INDEX IF NOT EXISTS ix_commands_user ON commands(telegram_id, ts)",
-    "CREATE INDEX IF NOT EXISTS ix_scans_ts ON scans(ts)",
     "CREATE INDEX IF NOT EXISTS ix_usage_ts ON api_usage(ts)",
     "CREATE INDEX IF NOT EXISTS ix_usage_source ON api_usage(source, ts)",
     "CREATE INDEX IF NOT EXISTS ix_cache_expiry ON cache_entries(expires_at)",

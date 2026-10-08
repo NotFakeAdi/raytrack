@@ -10,11 +10,12 @@
 // breadcrumb trail and Back button, and an error boundary around the page
 // alone -- so a panel that throws takes down its page, never the terminal.
 
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 import { api, checkToken, getToken, onUnauthorised, setToken,
          type TokenCheck } from "./lib/api";
-import { setExplorers } from "./lib/ui";
+import { Loading, setExplorers } from "./lib/ui";
+import { Toaster } from "./lib/toast";
 
 /** One row of `/chains`: what the bot links to for this chain. */
 interface ExplorerRow {
@@ -227,6 +228,13 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
               one. Nothing when the page stands alone. */}
           <WorkspaceTabs />
           <ErrorBoundary resetKey={loc.pathname}>
+            {/* §55: every page but the Command Centre is its own chunk
+                (React.lazy in main.tsx), so the first paint stops paying
+                for forty pages. While one arrives the shaped skeleton
+                stands in; the boundary sits OUTSIDE the keyed wrapper so
+                the entrance below plays once, on the page itself, not on
+                the placeholder. */}
+            <Suspense fallback={<Loading rows={6} />}>
             {/* §37: ONE page transition, keyed by the PATH. A new page
                 fades up over ~180ms (opacity and transform only, so it is
                 composited and costs no layout). The search string is not
@@ -239,6 +247,7 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
             <div className="route-view" key={loc.pathname}>
               <Outlet />
             </div>
+            </Suspense>
           </ErrorBoundary>
         </main>
       </div>
@@ -246,6 +255,8 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
       {/* One drawer for the whole app: any page opens any kind with
           `?peek=kind:chain:id`, and Back closes it. */}
       <QuickView />
+      {/* One live region for every action's result (lib/toast.tsx). */}
+      <Toaster />
     </div>
   );
 }

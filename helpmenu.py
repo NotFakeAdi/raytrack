@@ -98,6 +98,16 @@ def _track() -> list[str]:
         "that group, so the room sees those alerts; keep a list in a DM with "
         "the bot to keep it private. Nothing is sent until you switch alerts "
         "on, and nothing earlier is replayed.</i>",
+        "",
+        # Owner section 49: say what alerts a tracked wallet produces. The
+        # window comes from config -- never a copy that drifts from /set.
+        "<b>Several wallets, one token</b> — when "
+        f"{max(2, int(config.CLUSTER_MIN_WALLETS))}+ independent wallets "
+        f"buy one token within {int(config.CONFLUENCE_WINDOW_MIN)} min you "
+        "get ONE confluence card (each wallet, its size, quality); a top-up "
+        f"adds nothing. {max(2, int(config.CONFLUENCE_MIN_SELLERS))}+ selling: "
+        "one distribution warning. Linked wallets count once.",
+        "<i>The home group gets these automatically.</i>",
     ]
 
 
@@ -249,6 +259,8 @@ def _admin() -> list[str]:
         "<b>/usage</b> — Helius spend this month, and whether the pace lasts",
         "<b>/notifications</b> — where each kind of alert is delivered; "
         "<code>rooms</code> lists them, <code>preset</code> sets one",
+        "<b>/testalert</b> — send a SAMPLE alert through the real delivery "
+        "path, to see it as the room will",
         "<b>/ops</b> · <b>/qa</b> — workers and incidents; audit the "
         "dashboard and say what broke",
         "",

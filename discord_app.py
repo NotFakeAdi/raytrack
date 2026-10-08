@@ -72,7 +72,8 @@ async def lifespan(_: FastAPI):
     a, b = store.counts()
     print(f"[boot] tracking {a + b} wallets ({a} A / {b} B), "
           f"min_buy={config.MIN_BUY_SOL} SOL, "
-          f"cluster>={config.CLUSTER_MIN_WALLETS} in {config.CLUSTER_WINDOW_MIN}m, "
+          f"confluence>={config.CLUSTER_MIN_WALLETS} in "
+          f"{config.CONFLUENCE_WINDOW_MIN}m, "
           f"follow-up {config.FOLLOWUP_MIN}m, "
           f"routing to {len(config.CHAT_IDS)} channel(s)")
 

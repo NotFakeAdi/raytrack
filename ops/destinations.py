@@ -63,19 +63,21 @@ def discovered() -> list[dict]:
     out: list[dict] = []
     seen: set[tuple[str, str]] = set()
 
-    def add(kind: str, address, name: str | None, provenance: str) -> None:
+    def add(kind: str, address, name: str | None, provenance: str,
+            **extra) -> None:
         a = str(address).strip()
         if not a or (kind, a) in seen:
             return
         seen.add((kind, a))
         out.append({"kind": kind, "address": a, "name": name,
-                    "provenance": provenance})
+                    "provenance": provenance, **extra})
 
     try:
         import config
         is_discord = getattr(config, "PLATFORM", "telegram") == "discord"
         group_kind = (c.DISCORD_CHANNEL if is_discord else c.TELEGRAM_GROUP)
         home = list(getattr(config, "CHAT_IDS", []) or [])
+        fallback = not home
         if not home:
             # NOTHING CONFIGURED. Alerts go to the owner's group
             # rather than nowhere: a producer firing into an empty
@@ -84,7 +86,10 @@ def discovered() -> list[dict]:
             # producers emitting zero for the life of the feature.
             home = [FALLBACK_HOME_CHAT]
         for cid in home:
-            add(group_kind, cid, "Home room", c.FROM_ENV)
+            # MARKED, so /health and the supervisor can say "the fallback
+            # group is in use" instead of reading as a configured room
+            # (owner section 46: invalid configuration fails loudly).
+            add(group_kind, cid, "Home room", c.FROM_ENV, fallback=fallback)
         # An admin id is a USER id, and a user id is their DM chat id on
         # Telegram. That is the safe admin destination §55 wants for the
         # setup request -- and it is a DM, so it can never be the room a

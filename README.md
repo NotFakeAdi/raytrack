@@ -194,9 +194,10 @@ Admin only:
 | `/unmute` | resume |
 
 `/set` keys: `min_buy_sol`, `min_sell_sol`, `alert_a_sells`,
-`cluster_window_min`, `cluster_min_wallets`, `cluster_min_sol`,
-`token_cooldown_min`, `cluster_escalate_at`. Changes persist in
-`settings.json` and survive restarts.
+`token_cooldown_min`, `followup_min`, and the tracked-wallet confluence
+(`services/confluence.py`): `cluster_min_wallets`, `cluster_min_usd`,
+`confluence_window_min`, `confluence_min_usd`, `confluence_min_sellers`.
+Changes persist in `settings.json` and survive restarts.
 
 **Reading the numbers:** `profit` is realised SOL (buys vs sells on positions
 already closed), `wins` is the share of completed trades that made money, and

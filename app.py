@@ -3,8 +3,10 @@
 Policy (set in config / env):
   A-tier  : every buy >= MIN_BUY_SOL fires immediately.
   B-tier  : silent alone; surfaces only inside a conviction cluster.
-  Cluster : CLUSTER_MIN_WALLETS distinct wallets buying one mint inside
-            CLUSTER_WINDOW_MIN, re-alerting once at CLUSTER_ESCALATE_AT.
+  Confluence: CLUSTER_MIN_WALLETS independent tracked wallets each putting
+            CONFLUENCE_MIN_USD+ into one token inside CONFLUENCE_WINDOW_MIN
+            make ONE card (CONFLUENCE_MIN_SELLERS for a distribution), and
+            again only when the independent count rises (services/confluence).
   Follow-up: OFF unless the room turned tracking on for that token. An alert
             is a signal, not a subscription -- see services/tracking_service.
 
@@ -21,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 import config, db, alerts, enrich, store, commands
 import personal
+import trackprefs
 import flows
 
 # Before anything can log: every secret in the environment is masked out of
@@ -105,7 +108,8 @@ async def lifespan(_: FastAPI):
     a, b = store.counts()
     print(f"[boot] tracking {a + b} wallets ({a} A / {b} B), "
           f"min_buy={config.MIN_BUY_SOL} SOL, "
-          f"cluster>={config.CLUSTER_MIN_WALLETS} in {config.CLUSTER_WINDOW_MIN}m, "
+          f"confluence>={config.CLUSTER_MIN_WALLETS} in "
+          f"{config.CONFLUENCE_WINDOW_MIN}m, "
           f"follow-up {config.FOLLOWUP_MIN}m (tracked tokens only), "
           f"routing to {len(CHAT_IDS)} chat(s)")
     try:
@@ -519,114 +523,176 @@ def _schedule(landed, mint, kind, tok, wallet, sol_spent):
                                  sol_spent, config.FOLLOWUP_MIN)
 
 
-def _cluster_intel(members: list, tok: dict, sol_px: float) -> dict:
-    """Score every wallet in a conviction cluster, not just the biggest one.
+def _warm_sol_price_needed() -> bool:
+    """Is the cached SOL price missing or older than half the age a leg may
+    be valued at? (`_record_leg` refuses one older than LEG_PRICE_MAX_AGE.)"""
+    hit = enrich._cache.get("__sol__")
+    return not hit or time.time() - hit[0] > LEG_PRICE_MAX_AGE / 2
 
-    §11 and §12 of the intelligence brief. Two things this must not do:
 
-      - Silently ignore a wallet nobody can score. `aggregate` counts them and
-        reports "2 of 3 scored", because "smart money 84" and "smart money 84
-        over two of three wallets" are different claims and only one is true.
-      - Let a cluster of wallets that funded each other look like three
-        independent opinions. `relatedness` says how many of the pairs the
-        store already links -- never that they share an owner, which
-        intel/relations.py refuses to claim and so does this.
+async def _warm_sol_price() -> None:
+    """Read the SOL price before a leg is recorded, at most a few times an
+    hour.
 
-    Best-effort and swallowed: a cluster card has always gone out without any
-    of this and still must.
+    The leg used to be recorded AFTER `evaluate`, which read the price as a
+    side effect -- but only for a wallet somebody had alerts on. A tracked
+    wallet with alerts off (every wallet `wallet_import.track` enrols) had
+    its SOL-paid trades stored UNPRICED whenever the cache was cold, and an
+    unpriced trade can never count toward a confluence. Never raises.
     """
+    if not _warm_sol_price_needed():
+        return
     try:
-        from intel import signal, significance
-    except Exception:
-        return {}
+        await enrich.sol_price(client)
+    except Exception as e:                                   # noqa: BLE001
+        print("[sol price]", type(e).__name__)
+
+
+async def _confluence(leg: dict) -> set:
+    """Several tracked wallets moving one token together: ONE card per room
+    that tracks them, and ONE copy for the home group (owner sections
+    44-46). `services/confluence` decides; this only delivers.
+
+    RUNS AFTER `_record_leg`. The detector reads `trades`, so the leg that
+    completes a confluence must already be in it -- run first, the third
+    wallet's buy would never be counted with the first two.
+
+    Returns the delivery chats where a confluence card now covers THIS
+    wallet's trade, so `evaluate` does not post its single card there as
+    well: a member's top-up inside a live confluence is aggregated, never
+    announced again. Never raises: on any failure the single cards behave
+    exactly as they did before confluence existed.
+    """
+    covered: set = set()
+    try:
+        from services import confluence as CF
+        from services import wallet_alpha_alerts as WAA
+    except Exception as e:                                   # noqa: BLE001
+        print("[confluence] unavailable:", type(e).__name__)
+        return covered
     try:
         chain = "solana"
-        mcap = (tok or {}).get("marketCap") or (tok or {}).get("fdv")
-        liq = (tok or {}).get("liquidityUsd")
-        vol = (tok or {}).get("volume24h")
-        events = []
-        for m in members:
-            wallet = m.get("wallet") or ""
-            usd = (m.get("sol") or 0) * (sol_px or 0)
-            q = signal.wallet_quality(chain, wallet)
-            buy = significance.score(
-                buy_usd=usd or None, mcap=mcap, liquidity=liq, volume24h=vol,
-                wallet_worth=None, worth_kind=None,
-                held_before=None, prior_txs=None,
-                token_age_sec=None, age_basis=None)
-            events.append({
-                "wallet": wallet, "buy_usd": usd or None, "buy": buy,
-                "quality": q if q.get("available") else None,
-                "signal": signal.signal_score(
-                    labels=["whale"], buy=buy,
-                    quality=q if q.get("available") else None),
-            })
-        out = {"aggregate": signal.aggregate(events), "wallets": events}
-        out["related"] = signal.relatedness(
-            chain, [e["wallet"] for e in events])
-        return out
-    except Exception as e:
-        print("[cluster intel]", type(e).__name__, str(e)[:100])
-        return {}
+        side, mint, wallet = leg["side"], leg["mint"], leg["wallet"]
+        now = int(leg.get("ts") or time.time())
+        kind = "distribution" if side == "sell" else "confluence"
+        rows = CF.window_rows(chain, mint, side, now=now)
+        quals = CF.qualifying(rows)
+        if len(quals) < CF.floor_wallets(side):
+            return covered
+        crowd = CF.crowd(chain, quals)
+
+        # Each room's own alerting wallets, grouped by where they deliver
+        # (.176): a card names only wallets THAT room tracks, so nobody
+        # learns what somebody else's list holds.
+        rooms: dict = {}
+        for r in rows:
+            for rec in personal.recipients(r["wallet"], ts=r["first_ts"]):
+                slot = rooms.setdefault(rec["deliver_to"],
+                                        {"r": rec, "wallets": set()})
+                slot["wallets"].add(r["wallet"])
+        confs: dict = {}
+        for to, slot in rooms.items():
+            need = trackprefs.setting(slot["r"]["chat_id"],
+                                      "cluster_min_wallets")
+            got = CF.evaluate(rows, side=side, chain=chain, token=mint,
+                              wallets=slot["wallets"], crowd_read=crowd,
+                              need=need)
+            if got:
+                confs[to] = got
+        # ...and the home group's copy, over the wallets home can see, at
+        # the global combined bar (a room's own bar is applied at its send).
+        hchats = WAA.home_chats()
+        home = CF.evaluate(rows, side=side, chain=chain, token=mint,
+                           wallets=CF.home_wallets(hchats, chain),
+                           crowd_read=crowd,
+                           min_combined=config.CLUSTER_MIN_USD)
+        if not confs and not home:
+            return covered
+
+        # The facts every card shares, read once: the token, each wallet's
+        # stored verdict (ONE primary-key read), its canonical nickname.
+        every = sorted({m["wallet"] for x in [home, *confs.values()] if x
+                        for m in (x["wallets"] + x["unpriced"])})
+        tok = await enrich.token(client, mint)
+        verdicts: dict = {}
+        canon: dict = {}
+        try:
+            from data import nicknames as _nick, wallet_verdicts as _wv
+            verdicts = _wv.for_alert(chain, every) or {}
+            canon = _nick.many(every) or {}
+        except Exception as e:                               # noqa: BLE001
+            print("[confluence who]", type(e).__name__)
+        if side == "sell":
+            CF.attach_shares([home, *confs.values()], chain, mint)
+
+        reached: set = set()
+        if home:
+            names = {**personal.names_in(hchats, every), **canon}
+            send = WAA.distribution if side == "sell" else WAA.multiple_wallets
+            got = await send(home, text=alerts.confluence_card(
+                home, tok, names, verdicts), now=now)
+            reached = set(got.get("reached") or ())
+            if CF.member(home, wallet):
+                covered |= reached
+
+        for to, conf in confs.items():
+            slot = rooms[to]
+            key = CF.key_for(conf, now)
+            if to in reached:
+                # The home group's copy is already in this room; a second
+                # card here would be the same fact twice.
+                db.notify_skip(to, key, kind,
+                               "the home group's copy already carries it",
+                               entity=mint, user_id=slot["r"]["user_id"])
+                if CF.member(conf, wallet):
+                    covered.add(to)
+                continue
+            if db.notified_any(to, CF.covering_keys(conf, now)):
+                # Told already at this tier or higher: a top-up by a member
+                # (a DCA) changes nothing worth a message.
+                if CF.member(conf, wallet):
+                    covered.add(to)
+                continue
+            names = {**personal.names_in([to], every), **canon}
+            ws = [m["wallet"] for m in conf["wallets"]]
+            landed = await alerts.deliver(
+                client, alerts.confluence_card(conf, tok, names, verdicts),
+                mint, [slot["r"]], event_id=key, kind=kind, leg=leg,
+                cluster_n=conf["independent"],
+                cluster_usd=conf["combined_usd"],
+                recheck=lambda r, ws=ws: any(
+                    personal.still_wants(r, w) for w in ws))
+            if landed and CF.member(conf, wallet):
+                covered.add(to)
+            if landed and side == "buy":
+                _schedule(landed, mint, "confluence", tok, None, 0.0)
+    except Exception as e:                                   # noqa: BLE001
+        print("[confluence]", type(e).__name__, str(e)[:120])
+    return covered
 
 
-async def evaluate(leg: dict) -> None:
-    """Decide whether this leg is worth a message, then send it."""
+async def evaluate(leg: dict, covered: set | None = None) -> None:
+    """Decide whether this leg is worth a message, then send it.
+
+    `covered` is what `_confluence` returned: rooms where a confluence card
+    already carries this wallet's trade. They do not get the single card as
+    well -- one fact, one card; a member's top-up is aggregated there."""
     mint, wallet, side = leg["mint"], leg["wallet"], leg["side"]
     sol, qty = leg["sol"], leg.get("qty") or 0.0
 
     ts = int(leg.get("ts") or time.time())
-    if side == "buy":
-        members = db.cluster_for(mint, config.CLUSTER_WINDOW_MIN,
-                                 config.CLUSTER_MIN_SOL)
-        n = len(members)
-        if n >= config.CLUSTER_MIN_WALLETS:
-            prev = db.last_alert(mint)
-            seen_n = prev["wallets"] if prev and prev["kind"] == "cluster" else 0
-            escalate = n >= config.CLUSTER_ESCALATE_AT and n > seen_n
-            if escalate or not cooling(mint):
-                # Per person, from THEIR wallets only. A cluster card names
-                # every member, and the members come from several people's
-                # private lists -- one card for everybody would show each of
-                # them the wallets the others track.
-                mine: dict[int, dict] = {}
-                for m in members:
-                    for r in personal.recipients(m["wallet"], ts=ts):
-                        slot = mine.setdefault(r["deliver_to"],
-                                               {"r": r, "members": []})
-                        slot["members"].append(m)
-                sent_any = []
-                tok = px = None
-                bucket = ts // max(60, config.CLUSTER_WINDOW_MIN * 60)
-                for to, slot in mine.items():
-                    own = slot["members"]
-                    if len(own) < config.CLUSTER_MIN_WALLETS:
-                        continue
-                    if tok is None:
-                        tok = await enrich.token(client, mint)
-                        px = await enrich.sol_price(client)
-                    text = alerts.cluster(own, tok, px, escalate,
-                                          db.first_seen(mint),
-                                          intel=_cluster_intel(own, tok, px))
-                    wallets = [m["wallet"] for m in own]
-                    sent_any += await alerts.deliver(
-                        client, text, mint, [slot["r"]],
-                        event_id=f"cluster:{mint}:{len(own)}:{bucket}",
-                        kind="cluster", leg=leg, cluster_n=len(own),
-                        cluster_sol=sum(m["sol"] for m in own),
-                        recheck=lambda r, ws=wallets: any(
-                            personal.still_wants(r, w) for w in ws))
-                if sent_any:
-                    db.log_alert(mint, "cluster", n)
-                    _schedule(sent_any, mint, "cluster", tok, None,
-                              sum(m["sol"] for m in members))
-                    return
-
     # Somebody switched alerts on for this wallet before this trade happened,
     # or nobody hears about it. That replaces the old tier gate ("A-tier
     # alerts, B-tier is cluster-only"), which decided on a rating nobody here
     # asked for.
     recips = personal.recipients(wallet, ts=ts)
+    event_id = f"{side}:{leg.get('sig')}:{wallet}"
+    if covered:
+        for r in [r for r in recips if r["deliver_to"] in covered]:
+            db.notify_skip(r["deliver_to"], event_id, side,
+                           "carried by the confluence card in this room",
+                           entity=wallet, user_id=r["user_id"])
+        recips = [r for r in recips if r["deliver_to"] not in covered]
     if not recips:
         return
     floor = min(config.MIN_BUY_SOL, config.MIN_SELL_SOL, 0.1)
@@ -644,7 +710,7 @@ async def evaluate(leg: dict) -> None:
     build = alerts.sell_card if side == "sell" else alerts.buy_card
     text = build(wallet, tok, sol, sol * px, qty, vname, pos, held, seen, px)
     landed = await alerts.deliver(
-        client, text, mint, recips, event_id=f"{side}:{leg.get('sig')}:{wallet}",
+        client, text, mint, recips, event_id=event_id,
         kind=side, wallet=wallet, leg=leg,
         recheck=lambda r: personal.still_wants(r, wallet))
     if landed:
@@ -2027,6 +2093,28 @@ async def followup_worker() -> None:
         await asyncio.sleep(60)
 
 
+async def _on_leg(leg: dict) -> None:
+    """One tracked wallet's trade leg off the webhook: PRICE, RECORD, THEN
+    DECIDE.
+
+    The leg is valued at a SOL price read here (it used to be read by
+    `evaluate` as a side effect, for alerting wallets only), recorded in
+    `trades`, and only then judged: the confluence detector reads `trades`,
+    so the trade that completes a confluence has to be in it first -- and
+    `evaluate` is told which rooms that confluence card already covers.
+    """
+    db.record(leg["sig"], leg["wallet"], leg["mint"], leg["side"],
+              leg["sol"], leg["ts"], leg.get("qty") or 0.0,
+              leg.get("venue"))
+    await _warm_sol_price()
+    _record_leg(leg)
+    covered = await _confluence(leg)
+    try:
+        await evaluate(leg, covered)
+    except Exception as e:                      # never 500 back at Helius
+        print("[evaluate]", type(e).__name__, e)
+
+
 @app.post("/helius")
 async def hook(req: Request):
     # Constant-time, like the dashboard's `_auth`. `!=` returns at the first
@@ -2061,15 +2149,7 @@ async def hook(req: Request):
         # is kept as records but no longer read here -- nobody chose it.
         read = flows.read(tx, personal.tracked_addresses("solana"))
         for leg in read["legs"]:
-            db.record(leg["sig"], leg["wallet"], leg["mint"], leg["side"],
-                      leg["sol"], leg["ts"], leg.get("qty") or 0.0,
-                      leg.get("venue"))
-            try:
-                await evaluate(leg)
-            except Exception as e:              # never 500 back at Helius
-                print("[evaluate]", type(e).__name__, e)
-            # After the judge, which reads the SOL price the leg is valued at.
-            _record_leg(leg)
+            await _on_leg(leg)
         _record_flows(tx, read)
 
         # Watched tokens ride the same stream. Separate pass because the two ask
@@ -3127,6 +3207,19 @@ def _health_doc():
     except Exception as e:
         state["tracking"] = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
 
+    # Owner section 46: do wallet signals reach the home group, in ONE
+    # sentence at the top of the document, and a refused id is LOUD. A typo
+    # in TELEGRAM_CHAT_IDS used to vanish in `config._ids` and every alert
+    # quietly went to the fallback group. Counts only, never an id.
+    home = _timed(_t, "alerts_home", _alerts_home)
+    errors = int(home.get("config_errors") or 0)
+    if errors:
+        missing.append(f"{errors} malformed id(s) in TELEGRAM_CHAT_IDS / "
+                       f"TELEGRAM_ADMIN_IDS were ignored")
+    if home.get("home_source") == "fallback":
+        missing.append("home alerts go to the fallback group: "
+                       "TELEGRAM_CHAT_IDS is empty or invalid")
+
     # When the worker last completed a pass. A worker that has stopped is
     # otherwise invisible: every other number on this page keeps its last
     # value and looks healthy.
@@ -3149,7 +3242,19 @@ def _health_doc():
 
     return {"ok": not missing, "wallets": a + b, "a_tier": a, "b_tier": b,
             "muted_min": _timed(_t, "store.muted", lambda: store.muted()), "pending_followups": _timed(_t, "db.pending_followups", lambda: db.pending_followups()),
+            "alerts_home": home.get("sentence"), "config_errors": errors,
             "state": state, "config": cfg, "missing": missing}
+
+
+def _alerts_home() -> dict:
+    """`ops.worker.home_alerts`, wrapped: the newest layer must never break
+    the one window into the bot, and its absence is said, not hidden."""
+    try:
+        from ops import worker as _ops
+        return _ops.home_alerts() or {}
+    except Exception as e:                                   # noqa: BLE001
+        return {"sentence": f"UNKNOWN: {type(e).__name__}",
+                "config_errors": config.config_errors()}
 
 
 def _winner_excavation() -> dict:

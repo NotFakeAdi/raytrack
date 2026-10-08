@@ -93,7 +93,11 @@ PLATFORM = (os.getenv("PLATFORM", "").strip().lower()
 IS_DISCORD = PLATFORM == "discord"
 
 
-def _ids(raw: str) -> list[int]:
+def _ids(raw: str, rejects: list | None = None) -> list[int]:
+    """The ids in a comma list. A token that is not an integer is skipped --
+    and, when `rejects` is given, KEPT there, because a home-room id with a
+    typo used to vanish without a word: every alert then went to the
+    fallback group (or nowhere) and nothing said why (owner section 46)."""
     out = []
     for p in raw.replace(";", ",").split(","):
         p = p.strip()
@@ -102,20 +106,45 @@ def _ids(raw: str) -> list[int]:
         try:
             out.append(int(p))
         except ValueError:
-            pass
+            if rejects is not None:
+                rejects.append(p)
     return out
 
+
+#: Tokens of TELEGRAM_CHAT_IDS / TELEGRAM_ADMIN_IDS that are not chat ids.
+#: Only their COUNT is ever published (/health `config_errors`, the boot
+#: line, the supervisor's incident): a malformed value can still be most of
+#: a real id, and ids are not printed on /health.
+CHAT_ID_REJECTS: list[str] = []
+ADMIN_ID_REJECTS: list[str] = []
 
 # Where alerts go. Comma-separated: a group, a DM, or both. On Discord a
 # "chat" is a channel, which keeps every id in the system one kind of thing --
 # the access codes, the alert routing and the watch seats all key off it.
 if IS_DISCORD:
-    CHAT_IDS = _ids(os.getenv("DISCORD_CHANNEL_IDS", os.getenv("DISCORD_CHANNEL_ID", "")))
-    ADMIN_IDS = _ids(os.getenv("DISCORD_ADMIN_IDS", ""))
+    CHAT_IDS = _ids(os.getenv("DISCORD_CHANNEL_IDS", os.getenv("DISCORD_CHANNEL_ID", "")),
+                    CHAT_ID_REJECTS)
+    ADMIN_IDS = _ids(os.getenv("DISCORD_ADMIN_IDS", ""), ADMIN_ID_REJECTS)
 else:
-    CHAT_IDS = _ids(os.getenv("TELEGRAM_CHAT_IDS", os.getenv("TELEGRAM_CHAT_ID", "")))
+    CHAT_IDS = _ids(os.getenv("TELEGRAM_CHAT_IDS", os.getenv("TELEGRAM_CHAT_ID", "")),
+                    CHAT_ID_REJECTS)
     # Who may run mutating commands (/add, /remove, /set, /mute).
-    ADMIN_IDS = _ids(os.getenv("TELEGRAM_ADMIN_IDS", ""))
+    ADMIN_IDS = _ids(os.getenv("TELEGRAM_ADMIN_IDS", ""), ADMIN_ID_REJECTS)
+
+# Loud at boot, by count. Fails diagnostically rather than quietly: the
+# fallback group receiving everything because one id had a stray character
+# is the failure this line names.
+if CHAT_ID_REJECTS:
+    print(f"[boot] {'DISCORD_CHANNEL_IDS' if IS_DISCORD else 'TELEGRAM_CHAT_IDS'}: "
+          f"ignored {len(CHAT_ID_REJECTS)} malformed id(s)")
+if ADMIN_ID_REJECTS:
+    print(f"[boot] {'DISCORD_ADMIN_IDS' if IS_DISCORD else 'TELEGRAM_ADMIN_IDS'}: "
+          f"ignored {len(ADMIN_ID_REJECTS)} malformed id(s)")
+
+
+def config_errors() -> int:
+    """How many configured ids were refused. A count, never the values."""
+    return len(CHAT_ID_REJECTS) + len(ADMIN_ID_REJECTS)
 
 # Guilds whose every channel is allowed, so a server does not have to redeem a
 # code per channel. Discord only; empty means "per-channel, like Telegram".
@@ -155,12 +184,28 @@ MIN_BUY_SOL       = _f("MIN_BUY_SOL", 1.0)
 ALERT_A_SELLS     = os.getenv("ALERT_A_SELLS", "false").lower() == "true"
 MIN_SELL_SOL      = _f("MIN_SELL_SOL", 2.0)
 
-CLUSTER_WINDOW_MIN  = _i("CLUSTER_WINDOW_MIN", 30)
+# --- tracked-wallet confluence (owner sections 44/45, services/confluence) ---
+# Several tracked wallets buying -- or selling -- one token inside a window
+# is ONE fact and ONE card. The old CONVICTION cluster sized in SOL from the
+# legacy event log (a USDC-paid buy read $0), counted linked wallets as
+# independent, and re-alerted on a fixed count; CLUSTER_WINDOW_MIN,
+# CLUSTER_MIN_SOL and CLUSTER_ESCALATE_AT went with it rather than staying
+# as knobs that move nothing.
+#: Independent wallets a BUY confluence needs (per chat: /set).
 CLUSTER_MIN_WALLETS = _i("CLUSTER_MIN_WALLETS", 2)
-CLUSTER_MIN_SOL     = _f("CLUSTER_MIN_SOL", 0.25)
+#: Combined USD a confluence must reach before a room hears it (per chat).
+CLUSTER_MIN_USD = _f("CLUSTER_MIN_USD", 1000)
+#: Buys/sells this many minutes apart are one move.
+CONFLUENCE_WINDOW_MIN = _i("CONFLUENCE_WINDOW_MIN", 60)
+#: A wallet counts only once it has put in (or taken out) this much USD in
+#: the window: a $12 nibble is not conviction, and an unpriced trade is
+#: listed as unpriced, never as $0.
+CONFLUENCE_MIN_USD = _f("CONFLUENCE_MIN_USD", 250)
+#: Independent wallets a DISTRIBUTION warning needs. Higher than for buys:
+#: two wallets trimming is routine, three cutting together is a warning.
+CONFLUENCE_MIN_SELLERS = _i("CONFLUENCE_MIN_SELLERS", 3)
 
 TOKEN_COOLDOWN_MIN  = _i("TOKEN_COOLDOWN_MIN", 45)
-CLUSTER_ESCALATE_AT = _i("CLUSTER_ESCALATE_AT", 4)
 
 # Minutes after an alert to re-price the token and reply with the outcome.
 # 0 disables follow-ups entirely.
@@ -207,12 +252,14 @@ TUNABLE = {
     "min_buy_sol":         ("MIN_BUY_SOL", float),
     "min_sell_sol":        ("MIN_SELL_SOL", float),
     "alert_a_sells":       ("ALERT_A_SELLS", bool),
-    "cluster_window_min":  ("CLUSTER_WINDOW_MIN", int),
-    "cluster_min_wallets": ("CLUSTER_MIN_WALLETS", int),
-    "cluster_min_sol":     ("CLUSTER_MIN_SOL", float),
     "token_cooldown_min":  ("TOKEN_COOLDOWN_MIN", int),
-    "cluster_escalate_at": ("CLUSTER_ESCALATE_AT", int),
     "followup_min":        ("FOLLOWUP_MIN", int),
+    # Tracked-wallet confluence, together.
+    "cluster_min_wallets":    ("CLUSTER_MIN_WALLETS", int),
+    "cluster_min_usd":        ("CLUSTER_MIN_USD", float),
+    "confluence_window_min":  ("CONFLUENCE_WINDOW_MIN", int),
+    "confluence_min_usd":     ("CONFLUENCE_MIN_USD", float),
+    "confluence_min_sellers": ("CONFLUENCE_MIN_SELLERS", int),
 }
 
 # Quote/base currencies -- the other side of a trade, never the signal.

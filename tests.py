@@ -14900,59 +14900,71 @@ def test_automation_lowers_what_a_buy_tells_a_reader():
 
 
 def test_every_wallet_in_a_cluster_is_counted():
-    """§11: three wallets, one unscoreable, is not "smart money 84"."""
-    from intel import signal
+    """§11: three wallets, one unpriceable, is not "three wallets, $X".
 
-    events = [
-        {"wallet": "a", "buy_usd": 1000,
-         "signal": {"score": 91.0}, "quality": {"quality": {"score": 88.0}}},
-        {"wallet": "b", "buy_usd": 500,
-         "signal": {"score": 77.0}, "quality": {"quality": {"score": 70.0}}},
-        {"wallet": "c", "buy_usd": 200,
-         "signal": {"score": None}, "quality": {"quality": {"score": None}}},
-    ]
-    agg = signal.aggregate(events)
-    check("all three wallets are counted", agg["wallets"], 3)
-    check("only two were scored", agg["scored"], 2)
-    check("and the third is reported rather than dropped", agg["unscored"], 1)
-    check("the evidence travels with the number", agg["evidence"], "2/3 wallets scored")
-    check("the strongest wallet is named", agg["strongest"], 91.0)
-    check("wallet quality says its own denominator",
-          agg["wallet_quality_scored"], "2/3")
-    check("the total buy is summed", agg["total_buy_usd"], 1700.0)
-
-    none_scored = signal.aggregate([{"wallet": "x", "signal": {"score": None}}])
-    check("no scoreable wallet produces no score", none_scored["score"], None)
-    check("with the reason attached", bool(none_scored["reason"]), True)
+    CHANGED with owner section 44: this asserted `signal.aggregate`, the
+    CONVICTION cluster's event score, which went with the cluster. The rule
+    it held is the confluence's now: every wallet is LISTED, one nobody
+    could price is said to be unpriced -- never $0 and never dropped -- and
+    only priced wallets over the floor count toward the trigger."""
+    import alerts
+    from services import confluence as CF
+    now = int(time.time())
+    rows = [{"wallet": "A" * 44, "n": 2, "usd": 1000.0, "unpriced": 0,
+             "qty": 10.0, "first_ts": now - 300, "last_ts": now - 200},
+            {"wallet": "B" * 44, "n": 1, "usd": 500.0, "unpriced": 0,
+             "qty": 5.0, "first_ts": now - 250, "last_ts": now - 250},
+            {"wallet": "C" * 44, "n": 1, "usd": None, "unpriced": 1,
+             "qty": 3.0, "first_ts": now - 100, "last_ts": now - 100}]
+    conf = CF.evaluate(rows, side="buy", token="T" * 44, floor=250)
+    check("two priced wallets are counted",
+          [m["wallet"][0] for m in conf["wallets"]], ["A", "B"])
+    check("the unpriced third is reported rather than dropped",
+          [m["wallet"][0] for m in conf["unpriced"]], ["C"])
+    check("and the combined size is over what was priced only",
+          conf["combined_usd"], 1500.0)
+    card = alerts.confluence_card(conf, {"symbol": "TOK", "mint": "T" * 44})
+    check("the card lists it as unpriced, not counted",
+          "unpriced, not counted" in card, True)
+    check("and never prints it as $0", "$0" in card, False)
 
 
 def test_a_cluster_of_linked_wallets_is_not_a_consensus():
-    """§12: six wallets that funded each other are not six opinions."""
-    import tempfile, os
-    from data import store as ds
-    from intel import signal
-    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "rel.db"))
+    """§12: wallets that share a funder are not independent opinions.
 
-    a, b = "0x" + "a1" * 20, "0x" + "b2" * 20
-    lo, hi = sorted([a, b])
-    ds.engine.execute(
-        "INSERT INTO wallet_relationships(chain,wallet_a,wallet_b,kind,score,"
-        "confidence,evidence,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-        ("base", lo, hi, "shared_funder", 0.7, "likely", None,
-         int(time.time())), write=True)
-
-    rel = signal.relatedness("base", [a, b])
-    check("the pair is counted", rel["pairs"], 1)
-    check("and the link is found", rel["linked"], 1)
-    check("the note warns about independence",
-          "fewer independent opinions" in (rel["note"] or ""), True)
+    CHANGED with owner section 44: this asserted `signal.relatedness`, the
+    CONVICTION card's pair count, which went with its only caller. The
+    confluence counts independence through `token_intel.crowd` -- operator
+    groups count ONCE -- and marks the linked wallets on the card, in
+    evidence words, never as one owner."""
+    import alerts
+    from services import confluence as CF
+    now = int(time.time())
+    a, b, c = "A" * 44, "B" * 44, "C" * 44
+    rows = [{"wallet": w, "n": 1, "usd": 900.0, "unpriced": 0, "qty": 1.0,
+             "first_ts": now - 60, "last_ts": now - 60} for w in (a, b, c)]
+    crowd = {"wallets": 3, "independent": 2, "linked_wallets": 2,
+             "linked_groups": [{"operator_id": "op1", "wallets": [a, b],
+                                "evidence": "share a funder"}]}
+    conf = CF.evaluate(rows, side="buy", token="T" * 44, crowd_read=crowd,
+                       floor=250)
+    check("three wallets, two independent opinions",
+          (len(conf["wallets"]), conf["independent"], conf["tier"]),
+          (3, 2, 2))
+    check("the linked pair is marked",
+          sorted(m["wallet"][0] for m in conf["wallets"] if m["linked"]),
+          ["A", "B"])
+    card = alerts.confluence_card(conf, {"symbol": "TOK", "mint": "T" * 44})
+    check("the card says they count once, in evidence words",
+          "share a funder, so each linked group counts once" in card, True)
+    low = card.lower()
     check("it never claims common ownership",
-          "same owner" in (rel["note"] or "").lower()
-          or "owned by" in (rel["note"] or "").lower(), False)
-
-    # Unlinked wallets say nothing rather than something reassuring.
-    quiet = signal.relatedness("base", [a, "0x" + "c3" * 20])
-    check("unlinked wallets produce no note", quiet["note"], None)
+          any(w in low for w in ("same owner", "owned by", "one person")),
+          False)
+    check("two linked wallets alone are not a confluence",
+          CF.evaluate(rows[:2], side="buy", token="T" * 44, crowd_read={
+              "linked_groups": [{"operator_id": "op1", "wallets": [a, b]}]},
+              floor=250), None)
 
 
 def test_the_card_leads_with_the_score_and_says_why():
@@ -16982,19 +16994,28 @@ def test_no_dead_duplicate_of_the_relationship_reader():
     """
     from intel import connections, signal
 
-    check("the wired reader exists", hasattr(signal, "relatedness"), True)
-    check("and the dead duplicate does not",
+    # CHANGED with owner section 44. relatedness() lost its one caller when
+    # the CONVICTION cluster (`app._cluster_intel`) was replaced by the
+    # tracked confluence, whose independence is `token_intel.crowd` --
+    # operator groups counted once. A reader of the same question with no
+    # caller is the dead duplicate this test exists to keep out, so it went
+    # too, and the crowd is asserted as the ONE reader instead.
+    check("the cluster card's reader went with its only caller",
+          hasattr(signal, "relatedness"), False)
+    check("and the dead duplicate does not come back",
           hasattr(connections, "among"), False)
 
     # The functions that ARE used are untouched.
     for name in ("for_wallet", "freshness"):
         check(f"connections.{name} survives", hasattr(connections, name), True)
 
-    # And it is actually wired, not merely present.
+    # And the one independence reader is actually wired, not merely present.
     import inspect
+    from services import confluence as CF
     import app
-    check("relatedness is called from the cluster path",
-          "signal.relatedness(" in inspect.getsource(app._cluster_intel), True)
+    check("the confluence counts independence through token_intel.crowd",
+          "TI.crowd(" in inspect.getsource(CF.crowd)
+          and "CF.crowd(" in inspect.getsource(app._confluence), True)
 
 
 def test_every_card_renderer_is_reachable_from_production():
@@ -25541,15 +25562,22 @@ def test_the_alert_path_asks_who_tracks_the_wallet_not_its_tier():
     import inspect
     import app
     ev = inspect.getsource(app.evaluate)
+    # CHANGED with owner section 44: the per-person cluster moved out of
+    # `evaluate` into `app._confluence` (one detector, services/confluence).
+    # The privacy rule it pinned is unchanged and asserted there.
+    cf = inspect.getsource(app._confluence)
     check("no tier gate", 'w.get("tier") != "A"' in ev, False)
     check("recipients are asked with the trade's time",
           "personal.recipients(wallet, ts=ts)" in ev, True)
-    check("cluster cards are built per person",
-          'slot["members"]' in ev and "alerts.cluster(own" in ev, True)
+    check("confluence cards are built per room from that room's wallets",
+          'slot["wallets"]' in cf and "wallets=slot[\"wallets\"]" in cf
+          and "alerts.confluence_card(conf" in cf, True)
     check("both paths go through the ledgered gate",
-          ev.count("alerts.deliver(") >= 2 and "alerts.send(" not in ev, True)
+          ("alerts.deliver(" in ev, "alerts.deliver(" in cf,
+           "alerts.send(" in ev + cf), (True, True, False))
     check("with a final recheck before each send",
-          ev.count("personal.still_wants") >= 2, True)
+          ("personal.still_wants" in ev, "personal.still_wants" in cf),
+          (True, True))
 
 
 def test_re_enabling_tracking_never_replays_what_happened_while_it_was_off():
@@ -37208,8 +37236,19 @@ def test_an_alert_with_no_verdict_reads_exactly_as_before():
     args = ("VerdictW" + "q" * 36, tok, 1.0, 150.0, 150.0, "", {}, 0.0, None,
             150.0)
     base = alerts.buy_card(*args, record=None, verdict=None)
-    check("a tracked wallet's buy with no verdict is unchanged",
-          alerts.buy_card(*args, record=None, verdict=unproven), base)
+    meh_buy = alerts.buy_card(*args, record=None, verdict=unproven)
+    # CHANGED for owner section 47 (WHO with its quality on every tracked
+    # wallet card). It pinned the two cards byte-identical; now the Buyer
+    # line names the quality -- "not assessed" for no verdict, the rung for
+    # an UNPROVEN one -- and EVERYTHING ELSE is still unchanged: an
+    # unproven verdict still earns no headline and no glance rows.
+    check("a tracked wallet's buy with no verdict is unchanged but its WHO",
+          meh_buy.replace(" · Unproven", " · <i>not assessed</i>"), base)
+    check("no verdict reads 'not assessed', never 'unproven'",
+          ("<i>not assessed</i>" in base, "nproven" in base), (True, False))
+    check("an UNPROVEN verdict is named as what it is",
+          "<b>Buyer</b>  <code>VerdictW" in meh_buy
+          and " · Unproven" in meh_buy.split("\n")[1], True)
     check("its headline is today's", base.split("\n")[0].startswith(
         "🟢 <b>BUY $TOK</b>"), True)
     good = _stored_verdict()
@@ -38414,10 +38453,12 @@ def _crowd_token(now):
                        first_wallet=trio[0], mc=500_000.0)
     for k, w in enumerate(trio + pair):
         ts = now - 600 + k * 3
+        # The live writer's source: the tracked confluence counts webhook
+        # trades only (a backfill must never fabricate one).
         repo.record_trade(NS(chain="solana", tx_hash=f"crowd{k}", wallet=w,
                              token=T, side="buy", qty=100.0, usd=400.0,
                              price_usd=4.0, quote_symbol="SOL", ts=ts,
-                             venue="pump", source="test"))
+                             venue="pump", source="helius_webhook"))
         U.join_watch(wid, "solana", T, w, side="buy", usd=400.0, mc=500_000.0,
                      ts=ts, tags=[])
     return T, trio, pair
@@ -38478,7 +38519,13 @@ def test_a_funder_linked_trio_counts_once_wherever_a_crowd_is_counted():
     check("the crowd costs one IN-list read plus one for the link's evidence",
           (len(op_reads), "IN (" in op_reads[0]), (2, True))
 
-    # The cards, through the calls the worker makes.
+    # The cards, through the calls the real paths make. CHANGED with owner
+    # section 44: the crowd card is the tracked CONFLUENCE now, decided on
+    # the webhook path by `services/confluence` (one rule for rooms and
+    # home) rather than by the ten-minute pass over a watch's lifetime
+    # wallets -- so it is built here the way `app._confluence` builds it.
+    import alerts
+    from services import confluence as CF
     sent = []
 
     async def fake_dispatch(cat, **kw):
@@ -38487,17 +38534,23 @@ def test_a_funder_linked_trio_counts_once_wherever_a_crowd_is_counted():
     real_d = DEL.dispatch
     DEL.dispatch = fake_dispatch
     try:
-        asyncio.run(A.announce_pass({}))
+        rows = CF.window_rows("solana", T, "buy", now=now)
+        conf = CF.evaluate(rows, side="buy", chain="solana", token=T,
+                           crowd_read=CF.crowd("solana", CF.qualifying(rows)))
+        asyncio.run(A.multiple_wallets(conf, text=alerts.confluence_card(
+            conf, {"symbol": "CRWD", "mint": T}), now=now))
         asyncio.run(P.coordination_pass())
     finally:
         DEL.dispatch = real_d
-    multi = [kw for cat, kw in sent if kw["event"].startswith("multi:")]
+    multi = [kw for cat, kw in sent if kw["event"].startswith("conf:buy:")]
     coord = [kw for cat, kw in sent if kw["event"].startswith("coord:")]
     check("the crowd card and the coordinated card were both built",
           (len(multi), len(coord)), (1, 1))
     check("the crowd card counts the trio once",
-          "<b>5</b> tracked wallets (<b>3</b> independent — 3 share a funder)"
-          in multi[0]["text"], True)
+          ("<b>5</b> tracked wallets accumulating (<b>3</b> independent)"
+           in multi[0]["text"],
+           "3 of them share a funder, so each linked group counts once"
+           in multi[0]["text"]), (True, True))
     check("and carries the independent count in its meta",
           (multi[0]["meta"]["wallets"], multi[0]["meta"]["independent"]), (5, 3))
     check("the coordinated card counts the trio once",
@@ -38613,57 +38666,63 @@ def test_two_wallets_one_funder_set_up_are_not_announced_as_a_crowd():
     claim the brief forbids. The trigger now counts opinions. A FAILED
     operator lookup must not suppress a real crowd: no link evidence is not
     evidence of a link, so it falls back to every wallet independent.
+
+    CHANGED with owner section 44: the trigger is `services/confluence` (one
+    rule for every room and the home copy), so this drives it rather than
+    the old lifetime-watch card; the three outcomes it pins are the same.
     """
     import asyncio
-    from services import wallet_alpha_alerts as A
+    import alerts
+    from services import confluence as CF, wallet_alpha_alerts as A
     sent = []
 
     async def fake_dispatch(cat, **kw):
         sent.append((cat, kw))
-        return {"state": "SENT"}
+        return {"state": "SENT", "rows": []}
 
-    saved = (A.DEL.dispatch, A._crowd, A.U.watch_wallets)
-    watch = {"chain": "solana", "token": "T" + "t" * 43, "symbol": "PAIR",
-             "tracked_wallets": 2, "tracked_capital_usd": 9000.0,
-             "first_mc": 100000.0, "latest_mc": 150000.0}
-    pair = [{"wallet": "W1" + "a" * 40, "first_buy_usd": 4500.0,
-             "first_buy_mc": 100000.0},
-            {"wallet": "W2" + "b" * 40, "first_buy_usd": 4500.0,
-             "first_buy_mc": 100000.0}]
+    now = int(time.time())
+    T = "T" + "t" * 43
+    w1, w2 = "W1" + "a" * 40, "W2" + "b" * 40
+    rows = [{"wallet": w, "n": 1, "usd": 4500.0, "unpriced": 0, "qty": 1.0,
+             "first_ts": now - 120, "last_ts": now - 120} for w in (w1, w2)]
+    tok = {"symbol": "PAIR", "mint": T}
+    saved = (A.DEL.dispatch, A._already_said)
     try:
         A.DEL.dispatch = fake_dispatch
-        A.U.watch_wallets = lambda chain, token: pair
+        A._already_said = lambda cat, conf, now: None
+        linked = CF.evaluate(rows, side="buy", token=T, crowd_read={
+            "wallets": 2, "independent": 1,
+            "linked_groups": [{"operator_id": "op", "wallets": [w1, w2],
+                               "evidence": "share a funder"}]})
+        check("a funder-linked pair is not a crowd", linked, None)
+        got = asyncio.run(A.multiple_wallets(linked, text="", now=now))
+        check("and nothing is sent for it",
+              (got["state"], sent), ("SKIPPED", []))
 
-        A._crowd = lambda chain, wallets, n, noun="tracked wallet": {
-            "wallets": 2, "independent": 1, "linked_groups": [["W1", "W2"]],
-            "note": "2 share a funder", "words": "<b>2</b> tracked wallets"}
-        got = asyncio.run(A.multiple_wallets(watch))
-        check("a funder-linked pair is not a crowd", got["state"], "SKIPPED")
-        check("and says why in those words", "one operator" in got["why"], True)
-        check("nothing was sent", sent, [])
-
-        A._crowd = lambda chain, wallets, n, noun="tracked wallet": {
-            "wallets": 2, "independent": 2, "linked_groups": [], "note": None,
-            "words": "<b>2</b> tracked wallets"}
-        got = asyncio.run(A.multiple_wallets(watch))
+        free = CF.evaluate(rows, side="buy", token=T, crowd_read={
+            "wallets": 2, "independent": 2, "linked_groups": []})
+        got = asyncio.run(A.multiple_wallets(
+            free, text=alerts.confluence_card(free, tok), now=now))
         check("two independent wallets still make a crowd",
               (got["state"], len(sent)), ("SENT", 1))
 
         # The REAL fallback, with the lookup failing.
-        A._crowd = saved[1]
         import services.token_intel as TI
         real_crowd = TI.crowd
         TI.crowd = lambda chain, wallets: (_ for _ in ()).throw(
             RuntimeError("operators unreadable"))
         try:
             sent.clear()
-            got = asyncio.run(A.multiple_wallets(watch))
+            fell = CF.evaluate(rows, side="buy", token=T,
+                               crowd_read=CF.crowd("solana", [w1, w2]))
+            got = asyncio.run(A.multiple_wallets(
+                fell, text=alerts.confluence_card(fell, tok), now=now))
         finally:
             TI.crowd = real_crowd
         check("a failed lookup does not suppress a real crowd",
               (got["state"], len(sent)), ("SENT", 1))
     finally:
-        A.DEL.dispatch, A._crowd, A.U.watch_wallets = saved
+        A.DEL.dispatch, A._already_said = saved
 
 
 

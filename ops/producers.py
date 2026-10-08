@@ -263,8 +263,14 @@ WIRED: dict = {
     # cannot duplicate anything.
     c.MULTIPLE_WALLET_BUY: (
         "wallet_alpha_alerts.multiple_wallets",
-        "one card for a token several tracked wallets are in, with the "
-        "total capital -- never one card per wallet"),
+        "one card when several INDEPENDENT tracked wallets buy a token "
+        "inside the confluence window (services/confluence), with each "
+        "wallet's USD and the combined size -- never one card per wallet, "
+        "and a member's top-up sends nothing new"),
+    c.TRACKED_DISTRIBUTION: (
+        "wallet_alpha_alerts.distribution",
+        "the sell twin: several independent tracked wallets cutting one "
+        "token inside the window, as one warning card"),
     c.TOKEN_MILESTONE: (
         "wallet_alpha_alerts.milestone",
         "2x/5x, announced once per milestone; the watch row is the memory"),

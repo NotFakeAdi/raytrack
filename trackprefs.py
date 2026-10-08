@@ -162,7 +162,7 @@ def stamp(chat_id) -> None:
 # everyone before any chat is considered, and making those per chat would mean
 # running the whole pipeline once per room.
 PER_CHAT_KEYS = ("min_buy_sol", "min_sell_sol", "alert_a_sells",
-                 "cluster_min_wallets", "cluster_min_sol")
+                 "cluster_min_wallets", "cluster_min_usd")
 
 
 def setting(chat_id, key: str):
@@ -208,16 +208,24 @@ def clear_setting(chat_id, key: str) -> bool:
     return True
 
 
-def passes(chat_id, leg: dict | None, cluster_n: int = 0, cluster_sol: float = 0.0) -> bool:
+def passes(chat_id, leg: dict | None, cluster_n: int = 0,
+           cluster_usd: float | None = None) -> bool:
     """Does this alert clear the bar THIS chat set?
 
     Applied at the send, so one pipeline run can serve rooms that disagree.
+
+    A confluence (`cluster_n` = its INDEPENDENT wallet count) is judged on
+    combined USD, not SOL: the SOL figure came from the legacy event log,
+    where a USDC-paid buy reads 0. `cluster_usd` None means nothing in it
+    could be priced, which does not clear a dollar bar -- unknown is not a
+    size.
     """
     if not leg:
         return True
     if cluster_n:
         return (cluster_n >= setting(chat_id, "cluster_min_wallets")
-                and cluster_sol >= setting(chat_id, "cluster_min_sol"))
+                and cluster_usd is not None
+                and cluster_usd >= setting(chat_id, "cluster_min_usd"))
     side, sol = leg.get("side"), leg.get("sol") or 0
     if side == "sell":
         return bool(setting(chat_id, "alert_a_sells")) and sol >= setting(chat_id, "min_sell_sol")

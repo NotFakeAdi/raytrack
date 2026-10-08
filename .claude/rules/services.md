@@ -169,12 +169,39 @@ and `/walletalpha` shows a count pointing at the page. The inbox is
 `wallet_import.inbox` (`GET /admin/api/candidates?status=qualified|tracked|
 rejected`, mapped from the ONE `state` column -- no second status column);
 Track/Reject are `POST /admin/api/candidates/{wallet}/track|reject`.
-`wallet_import.track` is the one implementation for the dashboard and the
-old `wc|t|<id>` Telegram button: the owner's list in the home room
-(`TELEGRAM_ADMIN_IDS[0]` in `TELEGRAM_CHAT_IDS[0]`), tracking on, alerts
-off, PROMOTED onto PROBATION; the route resyncs the webhook. `candidate_pass`
+`wallet_import.track` is the candidate half for the dashboard and the
+old `wc|t|<id>` Telegram button: it tracks through `tracked_wallets.track`
+(below) in the owner's list in a tracking room, then PROMOTES onto
+PROBATION; the route resyncs the webhook. With no modal body it leaves
+alerts as they were and writes NO name (a default label shadowed the
+nickname). `candidate_pass`
 only raises the history read of 3-winner candidates with no verdict.
 `promote_ready` is NOT used: it read `wallet_metrics`, which exists only for
 wallets already in the universe. `retention.prune_stale_candidates` deletes
 undecided rows untouched 14 days and REJECTED rows 14 days after rejection;
 `winner_buyers` keeps the evidence, so a wallet can come back.
+
+### One Track (owner sections 39-43)
+
+`services/tracked_wallets.py` is THE Track: Telegram `/add`, the dashboard
+modal (`POST /admin/api/wallets/{chain}/{address}/track`) and the candidate
+inbox all call `track()` and write the same `personal` entry (categories
+`alerts_on`, per-wallet USD `thresholds`, `tracked_since`). An admin's /add
+in a tracking room IS the owner's Track; anyone else's /add elsewhere is
+`save()` -- their own list, exactly as before. An explicit name from the
+dashboard or an admin is the canonical nickname; a member's never is.
+- **Rooms come from configuration, never a typed id.**
+  `personal.tracking_rooms()` = `CHAT_IDS` + `config.GODFATHER_CHAT_ID`;
+  the routes 400 on anything else, and `wallet_tracking` (the scheduled
+  digest) refuses and never sends to a stored typed room.
+- **Only categories that can fire are offered** (`trackprefs.ALERT_KINDS`):
+  buy, sell, new position, heavy DCA, large position change -- all decided
+  in `app.evaluate` from what it already read (`trackprefs.signals`), gated
+  per recipient in `alerts.deliver`. Transfers, mints and airdrops are
+  recorded, NOT alerted (no price, swap-only webhook). EVM is save-only.
+- **Bars are dollars per category**; an unpriced leg falls back to the SOL
+  bar and is never $0. An entry with no `alerts_on` is a pre-category list
+  and keeps its old behaviour (`legacy_alerts`).
+- **Tracked Wallet Performance** (`performance()`, `GET /tracked-wallets`)
+  is the ONE ledger batched per chain, cached 45s, no provider call; a
+  wallet with no trades has None, never $0.

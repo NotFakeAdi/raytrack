@@ -23370,7 +23370,10 @@ def test_wallets_filter_by_whale_worth_and_the_tracked_list_and_export_matches()
     export through FILTER_KEYS -- the list and the file cannot disagree."""
     from data import engine, repo
     from services import wallet_export, wallet_intel
-    import store as tracked_store
+    # The webhook list is `personal` (owner section 41). This stubbed
+    # `store.all`, the old registry the webhook never streams -- which is
+    # exactly the drift that made the filter disagree with Candidates' tab.
+    import personal as tracked_store
     _admin_client("wallet-filters.db")
     for addr, worth in (("RichWal", 250_000.0), ("PoorWal", 900.0), ("NoWorth", None)):
         repo.record_alert("solana", "TokW", "whale", wallets=[
@@ -23381,8 +23384,8 @@ def test_wallets_filter_by_whale_worth_and_the_tracked_list_and_export_matches()
     rows = wallet_intel.leaderboard(min_worth=100_000)["rows"]
     check("whale keeps only a stored worth over the floor",
           [r["address"] for r in rows], ["RichWal"])
-    real = tracked_store.all
-    tracked_store.all = lambda: {"PoorWal"}
+    real = tracked_store.tracked_addresses
+    tracked_store.tracked_addresses = lambda chain="solana": {"PoorWal"}
     try:
         rows = wallet_intel.leaderboard(tracked=True)["rows"]
         check("tracked is the webhook list", [r["address"] for r in rows], ["PoorWal"])
@@ -23391,7 +23394,7 @@ def test_wallets_filter_by_whale_worth_and_the_tracked_list_and_export_matches()
               ([r["address"] for r in got["rows"]], got["meta"]["total_matching"]),
               (["PoorWal"], 1))
     finally:
-        tracked_store.all = real
+        tracked_store.tracked_addresses = real
 
 
 @_restores_admin_env

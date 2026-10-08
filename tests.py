@@ -39262,7 +39262,7 @@ def test_a_wallet_has_one_nickname_every_surface_reads():
 # ---- tracked-wallet confluence (owner sections 44-49, 68) ----
 
 _CONF_T = "ConfTok" + "t" * 37
-_CONF_G = -100777          # a group whose list alerts in the group (.176)
+_CONF_G = -100424201       # a group whose list alerts in the group (.176)
 _CONF_U = 4242             # the member who keeps that list
 
 
@@ -39270,14 +39270,18 @@ def _conf_wallet(k) -> str:
     return f"Conf{k}" + "w" * (40 - len(str(k)))
 
 
-def _conf_rig(*, fresh: bool = True):
+def _conf_rig(*, fresh: bool = True, ops: bool = False):
     """The tracked confluence through the REAL webhook path (`app._on_leg`):
     personal lists in a sandbox, a fresh store and legacy log, Telegram
     replaced by a recorder, the SOL price warm at $150, the token read
     stubbed, and the per-token cooldown off -- so a single card that is
     not sent was suppressed by the confluence, not by the cooldown.
     `rig.trade(...)` drives one leg and returns what Telegram received for
-    it. Always `rig.restore()` in a finally."""
+    it. Always `rig.restore()` in a finally.
+
+    The operations layer is OFF unless `ops=True`: an earlier test can leave
+    OPS_ENABLED and a home chat id in the environment, and a home copy then
+    lands in the recorder as if a room had been sent it."""
     import asyncio
     import pathlib
     import sqlite3
@@ -39289,8 +39293,12 @@ def _conf_rig(*, fresh: bool = True):
     import db
     import enrich
     import trackprefs
+    import os
     if fresh:
         _fresh_store()
+    ops_was = os.environ.get("OPS_ENABLED")
+    if not ops:
+        os.environ.pop("OPS_ENABLED", None)
     personal, psaved = _personal_sandbox()
     posts: list = []
 
@@ -39385,6 +39393,10 @@ def _conf_rig(*, fresh: bool = True):
         else:
             enrich._cache["__sol__"] = saved["sol"]
         config.TOKEN_COOLDOWN_MIN = saved["cool"]
+        if ops_was is None:
+            os.environ.pop("OPS_ENABLED", None)
+        else:
+            os.environ["OPS_ENABLED"] = ops_was
         _personal_restore(psaved)
 
     return types.SimpleNamespace(posts=posts, personal=personal, track=track,
@@ -39802,7 +39814,7 @@ def test_the_home_group_gets_tracked_confluence_with_no_route_configured():
     home = ids["TELEGRAM_GROUP:-100111"]
     check("no route is configured before the first signal",
           R.routes_for(home), [])
-    rig = _conf_rig(fresh=False)
+    rig = _conf_rig(fresh=False, ops=True)
     sink = _sink()
     DEL.SENDER = sink
     try:

@@ -45040,6 +45040,77 @@ def test_the_good_wallet_change_log_is_bounded_and_the_wallets_are_not():
           "roster_events" in retention.run_all(), True)
 
 
+def test_a_token_quoted_in_its_deepest_pool_is_priced_from_its_own_side():
+    """Reported with a Discovery screenshot of $BORDR: "mc is 1.6m ish
+    wrong data" -- the run said MC $49.31M.
+
+    DexScreener lists every pair a token is in, either side, and a pair's
+    priceUsd / marketCap / fdv describe its BASE token. BORDR's deepest pool
+    was JupUSD/BORDR, so the market read took JupUSD's $0.97 and $62.7M as
+    BORDR's, valued each holder ~600x high (a $124M 'position' in a $1.6M
+    token) and filed all 50 holders as whales. gecko_market had this fix
+    already; the source that answers first did not. The deepest pool WHERE
+    THE TOKEN IS THE BASE is used; a token only ever quoted gets its price
+    inverted from the pair and no market cap at all (another token's would
+    be a lie)."""
+    import asyncio
+    import io
+    from audit import market as M
+    MINT = "6Mix12LiHrQFojaQEnfPUC65Qkwd6X4Y5Qg93oFbordr"
+    JUPUSD = "JuprjznTrTSp2UFa3ZBUFgwdAmtZCq4MQCwysN55USD"
+
+    def pair(base, quote, price, native, mc, liq, addr):
+        return {"chainId": "solana", "dexId": "meteora", "pairAddress": addr,
+                "baseToken": {"address": base[0], "symbol": base[1], "name": base[1]},
+                "quoteToken": {"address": quote[0], "symbol": quote[1]},
+                "priceUsd": str(price), "priceNative": str(native),
+                "marketCap": mc, "fdv": mc, "liquidity": {"usd": liq}}
+
+    class _Resp:
+        status_code = 200
+
+        def __init__(self, pairs):
+            self._p = pairs
+
+        def json(self):
+            return {"pairs": self._p}
+
+    class _Client:
+        def __init__(self, pairs):
+            self.pairs = pairs
+
+        async def get(self, *a, **k):
+            return _Resp(self.pairs)
+
+    both = [pair((JUPUSD, "JupUSD"), (MINT, "BORDR"), 0.9707, 600.0,
+                 62670533, 146688.89, "EkPyMqfSQJ"),
+            pair((MINT, "BORDR"), ("So11111111111111111111111111111111111111112", "SOL"),
+                 0.001642, 0.0000107, 1642039, 121504.79, "4xp7kN4nVt")]
+    # An earlier test may have parked DexScreener; this one asks a stub.
+    M._dex_cooldown_until = 0.0
+    M._cache.clear()
+    got = asyncio.run(M._fetch_market(_Client(both), MINT))
+    check("priced from the pool where it is the base, not the deeper quote pool",
+          (got["priceUsd"], got["marketCap"], got["symbol"], got["pairAddress"]),
+          (0.001642, 1642039, "BORDR", "4xp7kN4nVt"))
+    check("the quote pool is still listened to",
+          "EkPyMqfSQJ" in (got.get("pools") or []), True)
+
+    only_quoted = [both[0]]
+    M._cache.clear()
+    q = asyncio.run(M._fetch_market(_Client(only_quoted), MINT))
+    check("a token only ever quoted is priced by inverting the pair",
+          round(q["priceUsd"], 6), round(0.9707 / 600.0, 6))
+    check("and carries no market cap or fdv -- that was JupUSD's",
+          (q["marketCap"], q["fdv"], q["symbol"], q["quoteSide"]),
+          (None, None, "BORDR", True))
+    M._cache.clear()
+
+    src = io.open("enrich.py", encoding="utf-8").read()
+    check("the enrichment fallback filters to base pools too",
+          '(p.get("baseToken") or {}).get("address") == mint' in src, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

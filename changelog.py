@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.401",
+        "headline": "Market cap and prices fixed for coins whose biggest pool is against a stablecoin",
+        "fixed": [
+            "<b>$BORDR showed a $49M market cap; it is about $1.6M.</b> Its "
+            "deepest pool pairs it the other way round (JupUSD/BORDR), and the "
+            "price index answered with JupUSD's $0.97 price and $62.7M market "
+            "cap. Every holder was valued ~600x high, so all 50 read as whales. "
+            "Prices now come only from pools where the coin itself is the one "
+            "being priced.",
+        ],
+        "notes": [
+            "Scans of a coin like this before this release kept the wrong "
+            "figures. Run Discovery or /scan again to replace them.",
+        ],
+    },
+    {
         "version": "2026.09.25.400",
         "headline": "Every scan now also reads the token's top 30 traders, and the home group hears which wallets turned good",
         "added": [

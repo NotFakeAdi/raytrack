@@ -249,6 +249,25 @@ async def _single(flights: dict, key: str, make):
             del flights[key]
 
 
+def _same_token(a, b) -> bool:
+    """One address, compared the way its chain spells it: EVM is
+    case-insensitive, Solana's base58 never is."""
+    a, b = (a or "").strip(), (b or "").strip()
+    if not a or not b:
+        return False
+    if a.lower().startswith("0x") and b.lower().startswith("0x"):
+        return a.lower() == b.lower()
+    return a == b
+
+
+def _num(v) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f > 0 else None
+
+
 async def get_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) -> dict | None:
     hit = _cache.get(mint)
     if hit and time.time() - hit[0] < _CACHE_TTL:
@@ -295,7 +314,20 @@ async def _fetch_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) 
         _note("dex", True)
 
         # Deepest pool is the one that matters; the rest are usually dust forks.
-        best = max(pairs, key=lambda p: (p.get("liquidity") or {}).get("usd") or 0)
+        #
+        # BUT ONLY A POOL WHERE THE TOKEN IS THE BASE. DexScreener lists every
+        # pair the token is in, either side, and its priceUsd / marketCap / fdv
+        # always describe the pair's BASE token. $BORDR's deepest pool was
+        # JupUSD/BORDR, so a Discovery run printed JupUSD's $0.97 price and
+        # $62.7M market cap as BORDR's (real: $0.0016, $1.6M), valued every
+        # holder ~600x high -- a $124M "position" in a $1.6M token -- and
+        # filed all 50 as whales. gecko_market learned this on a $1,079 price
+        # long ago; this, the source that answers first, never had.
+        ours = [p for p in pairs if _same_token(
+            (p.get("baseToken") or {}).get("address"), mint)]
+        quoted = not ours
+        best = max(ours or pairs,
+                   key=lambda p: (p.get("liquidity") or {}).get("usd") or 0)
 
         # The earliest pool across every pair, which is a different pair from the
         # deepest one on any token that has migrated. It is the fallback estimate
@@ -325,10 +357,21 @@ async def _fetch_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) 
         info = best.get("info") or {}
         socials = {s.get("type", "").lower(): s.get("url")
                    for s in (info.get("socials") or []) if s.get("url")}
+        # `us` is our token's side of the pair, `other` the side it trades
+        # against. Only when no pool has it as the base is it the quote: then
+        # its price is the base's USD price over the base's price in quote
+        # units (priceNative), and the pair's market cap and fdv -- the
+        # base's -- are not ours to print.
         base = best.get("baseToken") or {}
+        us = base if not quoted else (best.get("quoteToken") or {})
+        other = (best.get("quoteToken") or {}) if not quoted else base
+        price = _num(best.get("priceUsd"))
+        if quoted:
+            native = _num(best.get("priceNative"))
+            price = price / native if price and native else None
         return {
-            "name": base.get("name"),
-            "symbol": base.get("symbol"),
+            "name": us.get("name"),
+            "symbol": us.get("symbol"),
             "volume1h": vol.get("h1"),
             "volume6h": vol.get("h6"),
             "change5m": chg.get("m5"),
@@ -356,13 +399,16 @@ async def _fetch_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) 
             "source": "dexscreener",
             # The other side of the pair, which an EVM watch needs to read a
             # swap log: which of the two amounts was paid, and in what.
-            "quoteAddress": (best.get("quoteToken") or {}).get("address"),
-            "quoteSymbol": (best.get("quoteToken") or {}).get("symbol"),
+            "quoteAddress": other.get("address"),
+            "quoteSymbol": other.get("symbol"),
             "pairAddress": best.get("pairAddress"),
-            "priceUsd": float(best["priceUsd"]) if best.get("priceUsd") else None,
+            "priceUsd": price,
             "liquidityUsd": liq,
-            "fdv": best.get("fdv"),
-            "marketCap": best.get("marketCap"),
+            "fdv": None if quoted else best.get("fdv"),
+            "marketCap": None if quoted else best.get("marketCap"),
+            # True when no pool has the token as its base and the price was
+            # inverted from the pair; the valuation fields are then absent.
+            "quoteSide": quoted or None,
             "volume24h": ((best.get("volume") or {}).get("h24")),
             "change24h": ((best.get("priceChange") or {}).get("h24")),
             "pairCreatedAt": best.get("pairCreatedAt"),

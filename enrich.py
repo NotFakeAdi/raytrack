@@ -78,7 +78,13 @@ async def _external_price(client: httpx.AsyncClient, mint: str) -> dict:
         r = await client.get(
             f"https://api.dexscreener.com/latest/dex/tokens/{mint}", timeout=8)
         if r.status_code == 200:
-            pairs = (r.json() or {}).get("pairs") or []
+            # Only pools where the token is the BASE: DexScreener's price and
+            # market cap describe the base, and $BORDR's deepest pool was
+            # JupUSD/BORDR -- its $0.97 and $62.7M were read as BORDR's.
+            pairs = [p for p in ((r.json() or {}).get("pairs") or [])
+                     if (p.get("baseToken") or {}).get("address") == mint
+                     or ((p.get("baseToken") or {}).get("address") or "").lower()
+                     == mint.lower() and mint.lower().startswith("0x")]
             if pairs:
                 best = max(pairs, key=lambda p: (p.get("liquidity") or {}).get("usd") or 0)
                 if px := best.get("priceUsd"):

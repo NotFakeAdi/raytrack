@@ -1802,6 +1802,12 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
     want = set(sections or SECTIONS)
     if book is None or port is None:
         book, port = book_for(chain, addr)
+    else:
+        # A SHARED replay: the paged tables read this same cached book,
+        # possibly at this moment, and the peak-cap stamping below writes
+        # into each token's book. It writes into copies instead.
+        book = {**book, "books": {t: dict(b) for t, b
+                                  in (book.get("books") or {}).items()}}
     prof = profile(chain, addr, book, port)
     mode = prof.get("coverage_mode")
     # The canonical holdings (balance-led, ledger-costed), computed once and

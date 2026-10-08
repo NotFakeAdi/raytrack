@@ -39305,6 +39305,13 @@ def test_every_table_in_the_schema_has_a_writer():
           [])
     check("the dead swap writer went with its table",
           "def record_swap" in code, False)
+    # And the other half of "cannot silently restart": no live code creates
+    # or writes ANY dropped table (the retired engines' included), so the
+    # retention pass's DROP is not undone by a revived writer.
+    revived = [t for t in schema.DROPPED_TABLES if re.search(
+        r"(INSERT\s+(OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE|CREATE\s+TABLE"
+        r"(\s+IF\s+NOT\s+EXISTS)?)\s+" + t + r"\b", code)]
+    check("no live code recreates or writes a dropped table", revived, [])
     _fresh_store()
     for t in gone:
         e.execute(f"CREATE TABLE IF NOT EXISTS {t} (id INTEGER PRIMARY KEY, "
@@ -39533,6 +39540,10 @@ def test_the_wallet_page_replays_its_ledger_once():
         wt.book_for = real
     check("the page and its tables answered", codes, [200, 200, 200])
     check("from ONE ledger replay", len(calls), 1)
+    import inspect
+    check("the page stamps peak caps into copies, not the shared replay",
+          '"books": {t: dict(b) for t, b' in inspect.getsource(wt.intelligence),
+          True)
 
     dapi._RESPONSE_CACHE.clear()
     builds, out = [], []

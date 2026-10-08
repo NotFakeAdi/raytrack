@@ -38,6 +38,14 @@ THE RULES IT KEEPS (each of them a way this kind of number has lied):
 Followability, the episode dedupe and every threshold are documented on the
 constants below. `wallet_stats` / `stats_for` are the readers: one indexed
 read each, never a recomputation.
+
+ENTRY QUALITY rides on the same row (owner section 14): the market cap and
+liquidity AT the buy, the token's age at it from a stored launch time, where
+in the move it landed (`entry_timing`), how much of the move was still there
+at +24h (`persistence`) and how near the top the exit sold
+(`exit_efficiency`). `buy_rows` / `wallet_rows` / `rows_for_txs` read the
+rows; `trade_quality` summarises them for the wallet page. Only buys of at
+least MEANINGFUL_BUY_USD are signal samples; every buy is still stored.
 """
 from __future__ import annotations
 
@@ -98,6 +106,45 @@ MEANINGFUL_MOVE_PCT = 20.0
 #: EPISODES: buys of one token within this long of the episode's first buy
 #: collapse to that first buy.
 EPISODE_SEC = 3600
+
+#: A MEANINGFUL BUY, for the owner's "forward performance per meaningful
+#: buy". Every priced buy is still MEASURED and STORED (the row is evidence,
+#: and the per-buy table shows it), but a buy under this many dollars is
+#: never a signal sample: a $3 test buy, a dust swap or a fee-sized fill
+#: crossing the episode floor would let noise climb the signal ladder.
+#: $25 clears dust and fee-sized fills while keeping the small real
+#: positions memecoin wallets do take; an UNKNOWN size is not dust (the pass
+#: only measures priced buys, so this is a guard, not a path).
+MEANINGFUL_BUY_USD = 25.0
+
+#: The market AT the buy, when the trade row did not record one: the nearest
+#: stored snapshot within this of the buy's moment. Tighter than any forward
+#: horizon, because liquidity and cap at the entry are the question and a
+#: reading an hour away is a different market.
+ENTRY_CONTEXT_TOL = 15 * 60
+
+#: ENTRY TIMING -- where in the token's move the buy landed (the owner:
+#: "distinguish good early entry from late entry"). Decided in this order:
+#:   EARLY  the token was under EARLY_AGE_SEC old at the buy (basis "age"),
+#:          or its SAMPLED 24h peak reached EARLY_MOVE_X times the entry --
+#:          the buy came before at least half of what followed ("move");
+#:   LATE   nothing sampled more than LATE_MFE_PCT above the entry in 24h --
+#:          it bought at or near the top of what followed ("move");
+#:   MID    a measured move between the two;
+#:   UNKNOWN no age, and fewer than TIMING_MIN_SAMPLES samples in the 24h.
+#: Never a quality score on its own: an early buy into a token that died is
+#: still early, and the return beside it says how it went.
+EARLY_AGE_SEC = 3600
+EARLY_MOVE_X = 2.0
+LATE_MFE_PCT = 10.0
+TIMING_MIN_SAMPLES = 2
+TIMINGS = ("EARLY", "MID", "LATE", "UNKNOWN")
+
+#: Bumped when `aggregate` gains a figure, so the pass re-reads stored
+#: aggregates written before it (`refresh_stale`), a few per pass -- an old
+#: aggregate would otherwise lack the figure until the wallet's next buy.
+AGG_VERSION = 2
+STALE_PER_PASS = 50
 
 #: Buys measured per pass, at most. Two indexed reads each (the token's
 #: snapshots and the wallet's trades in it). The alpha worker turns every ten
@@ -185,8 +232,11 @@ def measure(entry: float, buy_ts: int, snaps: list) -> dict:
                if t is not None and p is not None and float(p) > 0)
     after = [x for x in s if x[0] > buy_ts]
     out: dict = {"returns": {}, "unknown": {}, "coverage": 0}
+    p24 = None
     for label, off, tol in HORIZONS:
         got = nearest(s, buy_ts + off, tol, after=buy_ts)
+        if got is not None and label == HORIZONS[-1][0]:
+            p24 = got[1]
         if got is None:
             if not after:
                 why = "no snapshot of this token after the buy"
@@ -203,11 +253,11 @@ def measure(entry: float, buy_ts: int, snaps: list) -> dict:
     win = [x for x in after if x[0] <= buy_ts + PEAK_WINDOW]
     out["samples_24h"] = len(win)
     out.update(mfe_pct=None, mae_pct=None, time_to_peak_sec=None,
-               peak_price_usd=None, time_to_move_sec=None,
+               peak_price_usd=None, time_to_move_sec=None, persistence=None,
                follow={lab: None for lab, _, _ in FOLLOW_DELAYS})
     if not win:
         why = "no snapshot in the 24h after the buy"
-        for k in ("mfe", "mae", "time_to_peak", "first_move"):
+        for k in ("mfe", "mae", "time_to_peak", "first_move", "persistence"):
             out["unknown"][k] = why
         for lab, _, _ in FOLLOW_DELAYS:
             out["unknown"][f"follow_{lab}"] = why
@@ -217,6 +267,20 @@ def measure(entry: float, buy_ts: int, snaps: list) -> dict:
     low = min(p for _, p in win)
     out["peak_price_usd"] = peak
     out["mfe_pct"] = _pct(peak, entry)
+    # PERSISTENCE: the share of the sampled move still there at +24h --
+    # (price at +24h - entry) / (peak - entry). 1.0 held all of it, 0.0
+    # gave it all back, below 0 is under the entry. The +24h sample may sit
+    # just past the peak window, so the peak it is measured against is the
+    # higher of the two: a share is never above 1. No upside or no +24h
+    # sample is UNKNOWN, never 0.
+    top = max(peak, p24) if p24 is not None else peak
+    if p24 is None:
+        out["unknown"]["persistence"] = "no +24h snapshot in tolerance"
+    elif top <= entry:
+        out["unknown"]["persistence"] = ("nothing sampled above the entry: "
+                                         "no move to keep")
+    else:
+        out["persistence"] = round((p24 - entry) / (top - entry), 3)
     # MAE as a signed excursion capped at zero: 0.0 is MEASURED ("never
     # sampled below the entry"), which is why it needs at least one sample
     # and is None without one.
@@ -330,15 +394,152 @@ def peak_capture(entry: float, buy_id, buy_ts: int, trip: dict,
         return {"state": CAP_NO_PEAK, "value": None, "exit_price_usd": exit_px,
                 "why": "no snapshot while the position was held"}
     peak = max(float(peak_price), exit_px)
+    # EXIT EFFICIENCY: the exit as a share of the sampled peak price while
+    # held -- how near the top it sold. A different question from capture
+    # (the share of the MOVE kept): a 1.0 -> 10.0 -> 8.0 trip captures 78%
+    # of the move at 80% of the peak price; a 1.0 -> 1.1 -> 0.9 trip has no
+    # capture at all (no upside) and still sold at 82% of the high.
+    eff = round(exit_px / peak, 3) if peak > 0 else None
     if peak <= entry:
         return {"state": CAP_NO_UPSIDE, "value": None,
-                "exit_price_usd": exit_px,
+                "exit_price_usd": exit_px, "exit_efficiency": eff,
                 "why": "nothing sampled above the entry while held"}
     return {"state": CAP_MEASURED, "exit_price_usd": exit_px, "why": None,
+            "exit_efficiency": eff,
             "value": round((exit_px - entry) / (peak - entry), 3)}
 
 
+def entry_timing(age_sec, mfe_pct, samples_24h) -> tuple:
+    """(EARLY | MID | LATE | UNKNOWN, basis) for one buy. Pure.
+
+    The rules and thresholds are on the constants above. `age_sec` is the
+    token's age at the buy (None when no launch time is stored); `mfe_pct`
+    and `samples_24h` are this buy's sampled 24h figures.
+    """
+    if age_sec is not None and 0 <= age_sec < EARLY_AGE_SEC:
+        return "EARLY", (f"age: the token was under {_mins(EARLY_AGE_SEC)} "
+                         f"old at the buy")
+    if mfe_pct is None or (samples_24h or 0) < TIMING_MIN_SAMPLES:
+        return "UNKNOWN", ("no launch time stored and fewer than "
+                           f"{TIMING_MIN_SAMPLES} snapshots in the 24h after "
+                           "the buy — where it bought in the move is unknown")
+    if mfe_pct >= (EARLY_MOVE_X - 1.0) * 100.0:
+        return "EARLY", (f"move: the sampled 24h peak reached "
+                         f"{EARLY_MOVE_X:g}x the entry — it bought before "
+                         f"most of the move")
+    if mfe_pct < LATE_MFE_PCT:
+        return "LATE", (f"move: nothing sampled more than "
+                        f"+{LATE_MFE_PCT:g}% above the entry in 24h — it "
+                        f"bought at or near the top of what followed")
+    return "MID", (f"move: the sampled 24h peak was +{LATE_MFE_PCT:g}% to "
+                   f"{EARLY_MOVE_X:g}x the entry")
+
+
 # ---------------------------------------------------------------- reading --
+
+def _launch_ts(chain: str, token: str, memo: dict | None = None) -> tuple:
+    """(launch ts, basis) from what is STORED, or (None, None).
+
+    Two sources, and each says which it is:
+      contract   `contracts.creation_ts` -- the chain's own creation time
+                 (EVM, from an explorer read somebody already made);
+      watch      `token_watches`: the token's market age when the watch
+                 opened (`token_age_sec`, taken once at `started_at` and
+                 never rewritten), so launch = started_at - token_age_sec.
+    `tokens.first_seen` is when THIS BOT first saw the token, not when it
+    launched, and is deliberately not a source (intel/early.py's trap).
+    """
+    key = (chain, token)
+    if memo is not None and key in memo:
+        return memo[key]
+    got: tuple = (None, None)
+    row = engine.one("SELECT creation_ts FROM contracts WHERE chain=? AND "
+                     "address=? AND creation_ts IS NOT NULL", (chain, token))
+    if row and row.get("creation_ts"):
+        got = (int(row["creation_ts"]), "contract")
+    else:
+        w = engine.one("SELECT started_at, token_age_sec FROM token_watches "
+                       "WHERE chain=? AND token=? AND token_age_sec IS NOT "
+                       "NULL", (chain, token))
+        if w and w.get("started_at") and w.get("token_age_sec") is not None:
+            got = (int(w["started_at"]) - int(w["token_age_sec"]), "watch")
+    if memo is not None:
+        memo[key] = got
+    return got
+
+
+def entry_context(chain: str, buy: dict, *, memo: dict | None = None) -> dict:
+    """The market AT this buy and the token's age at it, from stored rows.
+
+    Entry cap and liquidity: the trade's own recorded reading first; else
+    the nearest snapshot within ENTRY_CONTEXT_TOL of the buy -- the cap
+    scaled to the wallet's own fill (fill price x the supply that snapshot
+    implies), the liquidity as read. Age: buy time minus the launch time
+    `_launch_ts` found, with its basis. Anything not found is None with its
+    reason in `unknown` -- never 0, never the cap at some later moment.
+    """
+    buy_ts = int(buy["ts"])
+    entry = float(buy["price_usd"])
+    out = {"entry_mcap_usd": None, "entry_liq_usd": None,
+           "entry_market_basis": None, "token_age_sec": None,
+           "age_basis": None, "unknown": {}}
+    if buy.get("mcap_usd") is not None:
+        out["entry_mcap_usd"] = float(buy["mcap_usd"])
+        out["entry_liq_usd"] = (float(buy["liq_usd"])
+                                if buy.get("liq_usd") is not None else None)
+        out["entry_market_basis"] = (f"recorded at the buy "
+                                     f"({buy.get('market_basis') or 'trade'})")
+    if out["entry_mcap_usd"] is None or out["entry_liq_usd"] is None:
+        near = engine.query(
+            "SELECT ts, price_usd, mcap_usd, liquidity_usd, measure FROM "
+            "token_performance_snapshots WHERE chain=? AND token=? "
+            "AND ts >= ? AND ts <= ? ORDER BY ts",
+            (chain, buy["token"], buy_ts - ENTRY_CONTEXT_TOL,
+             buy_ts + ENTRY_CONTEXT_TOL)) or []
+        near.sort(key=lambda r: (abs(int(r["ts"]) - buy_ts), int(r["ts"])))
+        if out["entry_mcap_usd"] is None:
+            snap = next((r for r in near if r.get("mcap_usd")), None)
+            if snap:
+                away = _mins(abs(int(snap["ts"]) - buy_ts))
+                px = snap.get("price_usd")
+                # Which number the snapshot's cap was (`.262`): an FDV
+                # fallback says so rather than passing as a market cap.
+                fdv = " (an FDV reading)" if snap.get("measure") == "fdv" else ""
+                if px and float(px) > 0:
+                    out["entry_mcap_usd"] = round(
+                        entry * float(snap["mcap_usd"]) / float(px), 2)
+                    out["entry_market_basis"] = (
+                        f"derived: the fill price x the supply the snapshot "
+                        f"{away} from the buy implies{fdv}")
+                else:
+                    out["entry_mcap_usd"] = float(snap["mcap_usd"])
+                    out["entry_market_basis"] = (f"snapshot {away} from the "
+                                                 f"buy{fdv}")
+            else:
+                out["unknown"]["entry_mcap"] = (
+                    f"no cap recorded at the buy and no snapshot within "
+                    f"±{_mins(ENTRY_CONTEXT_TOL)} of it")
+        if out["entry_liq_usd"] is None:
+            snap = next((r for r in near if r.get("liquidity_usd")), None)
+            if snap:
+                out["entry_liq_usd"] = float(snap["liquidity_usd"])
+            else:
+                out["unknown"]["entry_liq"] = (
+                    f"no liquidity recorded at the buy and no snapshot "
+                    f"within ±{_mins(ENTRY_CONTEXT_TOL)} of it")
+    launch, basis = _launch_ts(chain, buy["token"], memo)
+    if launch is None:
+        out["unknown"]["token_age"] = ("no launch time stored for this token "
+                                       "(no contract creation, no watch age)")
+    elif buy_ts < launch:
+        out["unknown"]["token_age"] = ("the stored launch time is after the "
+                                       "buy — the clocks disagree, so no age "
+                                       "is claimed")
+    else:
+        out["token_age_sec"] = buy_ts - launch
+        out["age_basis"] = basis
+    return out
+
 
 def _snaps(chain: str, token: str, lo: int, hi: int) -> list:
     return [(r["ts"], r["price_usd"]) for r in engine.query(
@@ -386,14 +587,23 @@ _COLS = ("chain", "wallet", "token", "tx_hash", "trade_id", "buy_ts",
          "time_to_peak_sec", "peak_price_usd", "follow_1m", "follow_5m",
          "follow_15m", "time_to_move_sec", "capture_state", "peak_capture",
          "exit_price_usd", "capture_checked_at", "unknown", "coverage",
-         "computed_at")
+         "computed_at",
+         # Entry quality (section 14) and persistence (17).
+         "entry_mcap_usd", "entry_liq_usd", "entry_market_basis",
+         "token_age_sec", "age_basis", "entry_timing", "timing_basis",
+         "persistence", "exit_efficiency")
 _KEY = ("chain", "tx_hash", "wallet", "token")
 
 
-def _store(buy: dict, m: dict, cap: dict, now: int) -> bool:
+def _store(buy: dict, m: dict, cap: dict, now: int,
+           ctx: dict | None = None) -> bool:
     unknown = dict(m["unknown"])
     if cap.get("why"):
         unknown["peak_capture"] = cap["why"]
+    ctx = ctx or {}
+    unknown.update(ctx.get("unknown") or {})
+    timing, timing_why = entry_timing(ctx.get("token_age_sec"),
+                                      m.get("mfe_pct"), m.get("samples_24h"))
     vals = {
         "chain": buy["chain"], "wallet": buy["wallet"], "token": buy["token"],
         "tx_hash": buy["tx_hash"], "trade_id": buy["id"],
@@ -409,6 +619,14 @@ def _store(buy: dict, m: dict, cap: dict, now: int) -> bool:
         "exit_price_usd": cap.get("exit_price_usd"),
         "capture_checked_at": now, "unknown": engine.encode(unknown),
         "coverage": m["coverage"], "computed_at": now,
+        "entry_mcap_usd": ctx.get("entry_mcap_usd"),
+        "entry_liq_usd": ctx.get("entry_liq_usd"),
+        "entry_market_basis": ctx.get("entry_market_basis"),
+        "token_age_sec": ctx.get("token_age_sec"),
+        "age_basis": ctx.get("age_basis"),
+        "entry_timing": timing, "timing_basis": timing_why,
+        "persistence": m.get("persistence"),
+        "exit_efficiency": cap.get("exit_efficiency"),
     }
     sets = ", ".join(
         f"{c}=COALESCE(excluded.{c}, buy_forward_returns.{c})"
@@ -420,8 +638,12 @@ def _store(buy: dict, m: dict, cap: dict, now: int) -> bool:
         tuple(vals[c] for c in _COLS), write=True)
 
 
-def measure_buy(buy: dict, *, now: int | None = None) -> dict:
-    """Measure and store one buy (a `trades` row). Returns what was stored."""
+def measure_buy(buy: dict, *, now: int | None = None,
+                memo: dict | None = None) -> dict:
+    """Measure and store one buy (a `trades` row). Returns what was stored.
+
+    `memo` carries launch-time lookups across one pass, so a ladder of
+    buys in one token asks for its launch once."""
     t = int(now or _now())
     chain = buy["chain"]
     buy_ts = int(buy["ts"])
@@ -429,8 +651,15 @@ def measure_buy(buy: dict, *, now: int | None = None) -> dict:
     snaps = _snaps(chain, buy["token"], buy_ts, buy_ts + MATURE_AFTER)
     m = measure(entry, buy_ts, snaps)
     cap = _capture_for(chain, buy, entry, snaps)
-    _store(buy, m, cap, t)
-    return {"measure": m, "capture": cap}
+    try:
+        ctx = entry_context(chain, buy, memo=memo)
+    except Exception as e:                                   # noqa: BLE001
+        # The entry context is extra evidence. A failed read of it must not
+        # cost the forward row -- or hold the cursor on this buy for ever.
+        ctx = {"unknown": {"entry_context": f"could not be read "
+                                            f"({type(e).__name__})"}}
+    _store(buy, m, cap, t, ctx)
+    return {"measure": m, "capture": cap, "entry": ctx}
 
 
 def _recheck_open(now: int, limit: int = CAPTURE_PER_PASS) -> set:
@@ -456,9 +685,11 @@ def _recheck_open(now: int, limit: int = CAPTURE_PER_PASS) -> set:
             unknown.pop("peak_capture", None)
         engine.execute(
             "UPDATE buy_forward_returns SET capture_state=?, peak_capture=?, "
-            "exit_price_usd=?, capture_checked_at=?, unknown=? WHERE id=?",
-            (cap["state"], cap.get("value"), cap.get("exit_price_usd"), now,
-             engine.encode(unknown), r["id"]), write=True)
+            "exit_price_usd=?, exit_efficiency=?, capture_checked_at=?, "
+            "unknown=? WHERE id=?",
+            (cap["state"], cap.get("value"), cap.get("exit_price_usd"),
+             cap.get("exit_efficiency"), now, engine.encode(unknown),
+             r["id"]), write=True)
         if cap["state"] != CAP_OPEN:
             touched.add((r["chain"], r["wallet"]))
     return touched
@@ -493,17 +724,40 @@ def _hit(vals: list) -> dict:
                     if v else None), "n": len(v)}
 
 
+def is_dust(r: dict) -> bool:
+    """A buy KNOWN to be under MEANINGFUL_BUY_USD. An unknown size is not
+    dust: unknown is not zero."""
+    usd = r.get("entry_usd")
+    return usd is not None and float(usd) < MEANINGFUL_BUY_USD
+
+
 def aggregate(rows: list) -> dict:
     """Per-wallet figures over its stored buys, deduped to episodes. Pure.
 
     Every figure carries its own `n`: a median of three is not a median of
     thirty, and a reader must be able to tell which it was handed. A figure
     with n=0 is None -- unknown, never zero.
+
+    Only MEANINGFUL buys are samples (MEANINGFUL_BUY_USD): `buys` still
+    counts every stored row, `dust_buys` says how many were left out, and
+    `episodes` -- the number the signal ladder gates on -- counts decisions
+    among the meaningful ones only.
     """
-    eps = episodes(rows)
+    real = [r for r in rows if not is_dust(r)]
+    eps = episodes(real)
     caps = [r for r in eps if r.get("capture_state") == CAP_MEASURED]
+    effs = [r for r in eps if r.get("capture_state") in (CAP_MEASURED,
+                                                         CAP_NO_UPSIDE)]
     return {
+        "version": AGG_VERSION,
         "buys": len(rows), "episodes": len(eps),
+        "dust_buys": len(rows) - len(real),
+        "meaningful_buy_usd": MEANINGFUL_BUY_USD,
+        "persistence": _stat([r.get("persistence") for r in eps],
+                             "median_share"),
+        "exit_efficiency": _stat([r.get("exit_efficiency") for r in effs],
+                                 "median_share"),
+        "entry_timing": _timing_mix(eps),
         "with_series": sum(1 for r in eps if (r.get("samples_24h") or 0) > 0),
         "horizons": {h: _stat([r.get(f"ret_{h}_pct") for r in eps],
                               "median_pct") for h in HORIZON_LABELS},
@@ -528,6 +782,76 @@ def aggregate(rows: list) -> dict:
     }
 
 
+def _timing_mix(rows: list) -> dict:
+    """How many of these buys were EARLY / MID / LATE / UNKNOWN, with the
+    share of the CLASSIFIED ones (an unknown is never a late)."""
+    counts = {t: 0 for t in TIMINGS}
+    for r in rows:
+        t = r.get("entry_timing")
+        counts[t if t in counts else "UNKNOWN"] += 1
+    known = sum(counts[t] for t in TIMINGS if t != "UNKNOWN")
+    return {**counts, "classified": known,
+            "early_pct": (round(100.0 * counts["EARLY"] / known, 1)
+                          if known else None),
+            "late_pct": (round(100.0 * counts["LATE"] / known, 1)
+                         if known else None)}
+
+
+def trade_quality(rows: list) -> dict:
+    """The wallet page's TRADE QUALITY figures over stored buy rows. Pure.
+
+    The owner's profile line: entry quality, peak capture, exit efficiency,
+    position size -- each a median WITH its n, so a figure from three buys
+    cannot pass for one from thirty, and n=0 is None (unknown, never 0).
+    Over meaningful buys, deduped to decisions like `aggregate`, except the
+    typical size: a ladder's clips are each a size the wallet chose.
+    """
+    real = [r for r in rows if not is_dust(r)]
+    eps = episodes(real)
+    caps = [r for r in eps if r.get("capture_state") == CAP_MEASURED]
+    effs = [r for r in eps if r.get("capture_state") in (CAP_MEASURED,
+                                                         CAP_NO_UPSIDE)]
+    exits = [r for r in eps if r.get("exit_price_usd")
+             and r.get("entry_price_usd")]
+    return {
+        "buys": len(rows), "meaningful_buys": len(real),
+        "dust_buys": len(rows) - len(real), "episodes": len(eps),
+        "meaningful_buy_usd": MEANINGFUL_BUY_USD,
+        "entry_mcap": _stat([r.get("entry_mcap_usd") for r in eps],
+                            "median_usd"),
+        "entry_liquidity": _stat([r.get("entry_liq_usd") for r in eps],
+                                 "median_usd"),
+        "token_age": _stat([r.get("token_age_sec") for r in eps],
+                           "median_sec"),
+        "entry_timing": _timing_mix(eps),
+        "peak_capture": _stat([r.get("peak_capture") for r in caps],
+                              "median_share"),
+        "exit_efficiency": _stat([r.get("exit_efficiency") for r in effs],
+                                 "median_share"),
+        "exit_return": _stat([_exit_return(r) for r in exits],
+                             "median_pct"),
+        "typical_size": _stat([r.get("entry_usd") for r in real],
+                              "median_usd"),
+        "mfe": _stat([r.get("mfe_pct") for r in eps], "median_pct"),
+        "mae": _stat([r.get("mae_pct") for r in eps], "median_pct"),
+        "persistence": _stat([r.get("persistence") for r in eps],
+                             "median_share"),
+        "thresholds": {"early_age_sec": EARLY_AGE_SEC,
+                       "early_move_x": EARLY_MOVE_X,
+                       "late_mfe_pct": LATE_MFE_PCT,
+                       "timing_min_samples": TIMING_MIN_SAMPLES,
+                       "entry_context_tol_sec": ENTRY_CONTEXT_TOL},
+    }
+
+
+def _exit_return(r: dict):
+    """The round trip's return from THIS buy's fill to the trip's exit, in %."""
+    x, e = r.get("exit_price_usd"), r.get("entry_price_usd")
+    if not x or not e or float(e) <= 0:
+        return None
+    return round((float(x) / float(e) - 1.0) * 100.0, 2)
+
+
 def refresh_stats(chain: str, wallet: str, *, now: int | None = None) -> dict:
     """Recompute and store one wallet's aggregate. Called by the pass only."""
     from data.retention import FORWARD_KEEP_PER_WALLET
@@ -538,13 +862,96 @@ def refresh_stats(chain: str, wallet: str, *, now: int | None = None) -> dict:
     agg = aggregate(rows)
     engine.execute(
         "INSERT INTO wallet_forward_stats(chain, wallet, buys, episodes, "
-        "with_series, stats, computed_at) VALUES(?,?,?,?,?,?,?) "
+        "with_series, stats, computed_at, version) VALUES(?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chain, wallet) DO UPDATE SET buys=excluded.buys, "
         "episodes=excluded.episodes, with_series=excluded.with_series, "
-        "stats=excluded.stats, computed_at=excluded.computed_at",
+        "stats=excluded.stats, computed_at=excluded.computed_at, "
+        "version=excluded.version",
         (chain, wallet, agg["buys"], agg["episodes"], agg["with_series"],
-         engine.encode(agg), int(now or _now())), write=True)
+         engine.encode(agg), int(now or _now()), AGG_VERSION), write=True)
     return agg
+
+
+def refresh_stale(limit: int = STALE_PER_PASS, *,
+                  now: int | None = None) -> int:
+    """Re-aggregate stored aggregates written before AGG_VERSION, a few per
+    pass. Without it a wallet measured before the meaningful-buy floor kept
+    counting its dust as signal episodes -- and lacked persistence and the
+    exit efficiency -- until it happened to buy again."""
+    rows = engine.query(
+        "SELECT chain, wallet FROM wallet_forward_stats "
+        "WHERE version IS NULL OR version < ? ORDER BY computed_at LIMIT ?",
+        (AGG_VERSION, int(limit))) or []
+    for r in rows:
+        refresh_stats(r["chain"], r["wallet"], now=now)
+    return len(rows)
+
+
+# ---------------------------------------------------- per-buy readers --
+
+_ROW_COLS = ("tx_hash, token, trade_id, buy_ts, entry_price_usd, entry_usd, "
+             "ret_5m_pct, ret_15m_pct, ret_30m_pct, ret_1h_pct, ret_4h_pct, "
+             "ret_24h_pct, samples_24h, mfe_pct, mae_pct, time_to_peak_sec, "
+             "peak_price_usd, follow_1m, follow_5m, follow_15m, "
+             "time_to_move_sec, capture_state, peak_capture, exit_price_usd, "
+             "unknown, coverage, computed_at, entry_mcap_usd, entry_liq_usd, "
+             "entry_market_basis, token_age_sec, age_basis, entry_timing, "
+             "timing_basis, persistence, exit_efficiency")
+
+
+def _decorate(r: dict) -> dict:
+    got = dict(r)
+    got["unknown"] = (engine.decode(r.get("unknown"))
+                      if isinstance(r.get("unknown"), str)
+                      else r.get("unknown")) or {}
+    got["meaningful"] = not is_dust(r)
+    got["exit_return_pct"] = _exit_return(r)
+    return got
+
+
+@safe([])
+def wallet_rows(chain: str, wallet: str, *, limit: int | None = None) -> list:
+    """One wallet's stored buy rows, newest first: ONE indexed read, bounded
+    by the retention keep (the same rows the aggregate reads)."""
+    from data.retention import FORWARD_KEEP_PER_WALLET
+    n = FORWARD_KEEP_PER_WALLET if limit is None else int(limit)
+    return [_decorate(r) for r in engine.query(
+        f"SELECT {_ROW_COLS} FROM buy_forward_returns WHERE chain=? "
+        f"AND wallet=? ORDER BY buy_ts DESC, id DESC LIMIT ?",
+        (chain, norm_address(chain, wallet), n)) or []]
+
+
+@safe({"rows": [], "total": 0, "limit": 0, "offset": 0})
+def buy_rows(chain: str, wallet: str, *, limit: int = 50,
+             offset: int = 0) -> dict:
+    """The per-buy entry-quality table, newest first, paged. Stored reads
+    only (two indexed queries); never measures, never asks a provider."""
+    addr = norm_address(chain, wallet)
+    total = int(engine.scalar(
+        "SELECT COUNT(*) FROM buy_forward_returns WHERE chain=? AND wallet=?",
+        (chain, addr)) or 0)
+    rows = [_decorate(r) for r in engine.query(
+        f"SELECT {_ROW_COLS} FROM buy_forward_returns WHERE chain=? "
+        f"AND wallet=? ORDER BY buy_ts DESC, id DESC LIMIT ? OFFSET ?",
+        (chain, addr, int(limit), int(offset))) or []]
+    return {"rows": rows, "total": total, "limit": int(limit),
+            "offset": int(offset), "meaningful_buy_usd": MEANINGFUL_BUY_USD,
+            "timings": list(TIMINGS)}
+
+
+@safe({})
+def rows_for_txs(chain: str, wallet: str, txs: list) -> dict:
+    """{tx_hash: stored buy row} for these transactions -- one read, for
+    joining a table of positions to the entry-quality row of exactly the
+    buy that opened each one."""
+    want = [t for t in dict.fromkeys(txs or []) if t][:200]
+    if not want:
+        return {}
+    marks = ",".join("?" for _ in want)
+    return {r["tx_hash"]: _decorate(r) for r in engine.query(
+        f"SELECT {_ROW_COLS} FROM buy_forward_returns WHERE chain=? "
+        f"AND wallet=? AND tx_hash IN ({marks})",
+        (chain, norm_address(chain, wallet), *want)) or []}
 
 
 def _decode_stats(r: dict) -> dict:
@@ -597,16 +1004,18 @@ def forward_pass(limit: int = PER_PASS, *, now: int | None = None) -> dict:
     """
     t = int(now or _now())
     out = {"measured": 0, "immature": False, "skipped_bad_ts": 0,
-           "rechecked_closed": 0, "wallets": 0, "error": None}
+           "rechecked_closed": 0, "wallets": 0, "restated": 0, "error": None}
     try:
         cid = int((cursors.cursor(JOB) or {}).get("cursor_id") or 0)
         rows = engine.query(
-            "SELECT id, chain, tx_hash, wallet, token, ts, qty, usd, price_usd "
+            "SELECT id, chain, tx_hash, wallet, token, ts, qty, usd, price_usd, "
+            "mcap_usd, liq_usd, market_basis "
             "FROM trades WHERE id > ? AND side='buy' AND usd IS NOT NULL "
             "AND price_usd IS NOT NULL AND price_usd > 0 ORDER BY id LIMIT ?",
             (cid, int(limit))) or []
         last = cid
         touched: set = set()
+        memo: dict = {}
         for r in rows:
             ts = int(r.get("ts") or 0)
             if ts > t + FUTURE_SKEW:
@@ -616,7 +1025,7 @@ def forward_pass(limit: int = PER_PASS, *, now: int | None = None) -> dict:
             if ts > t - MATURE_AFTER:
                 out["immature"] = True
                 break
-            measure_buy(r, now=t)
+            measure_buy(r, now=t, memo=memo)
             out["measured"] += 1
             touched.add((r["chain"], r["wallet"]))
             last = int(r["id"])
@@ -628,6 +1037,7 @@ def forward_pass(limit: int = PER_PASS, *, now: int | None = None) -> dict:
         for chain, wallet in touched:
             refresh_stats(chain, wallet, now=t)
         out["wallets"] = len(touched)
+        out["restated"] = refresh_stale(now=t)
     except Exception as e:                                   # noqa: BLE001
         # Never raised into the worker: the passes after this one (and the
         # alerts) do not depend on it. Reported, so "off" and "failing" do

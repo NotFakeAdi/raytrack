@@ -778,9 +778,25 @@ def wallet_outcomes(chain: str, address: str, order: str = "pnl",
     """Wins and losses with a custom query: since a date, a capital floor,
     how many, and the order. Filters over the one ledger."""
     _auth(authorization)
-    from services import wallet_ledger as _wl
-    return _wl.outcomes(_book(chain, address), order_by=order, limit=limit,
-                        since=since, min_capital=min_capital)
+    return wallet_terminal.outcomes_for(
+        chain, address, _book(chain, address), order_by=order, limit=limit,
+        since=since, min_capital=min_capital)
+
+
+# ---- metrics ----
+@router.get("/wallets/{chain}/{address}/entries")
+def wallet_entries(chain: str, address: str,
+                   limit: int = Query(50, ge=1, le=200),
+                   offset: int = Query(0, ge=0),
+                   authorization: str | None = Header(default=None)):
+    """Entry quality per buy (section 14): the market and the token's age
+    at the buy, where in the move it landed, MFE/MAE, time to peak, the
+    exit, capture, exit efficiency and persistence -- newest first, paged.
+    STORED reads only (`forward_returns.buy_rows`): a dashboard GET never
+    measures and never asks a provider."""
+    _auth(authorization)
+    from services import forward_returns as _fr
+    return _fr.buy_rows(chain, address, limit=limit, offset=offset)
 
 
 @router.post("/wallets/{chain}/{address}/holdings/refresh")
@@ -915,8 +931,8 @@ def wallet_intelligence_outcomes(chain: str, address: str,
     _auth(authorization)
     if order_by not in ("pnl", "roi", "capital"):
         raise HTTPException(400, "order_by must be pnl, roi or capital")
-    return wallet_ledger.outcomes(_book(chain, address), order_by=order_by,
-                                  limit=limit)
+    return wallet_terminal.outcomes_for(chain, address, _book(chain, address),
+                                        order_by=order_by, limit=limit)
 
 
 @router.post("/wallets/{chain}/{address}/backfill")

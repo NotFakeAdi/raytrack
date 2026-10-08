@@ -79,7 +79,18 @@ _POSITION_FIELDS = (
     "max_drawdown_pct_of_capital", "longest_loss_streak", "avg_hold_seconds",
     "median_hold_seconds", "profitable_tokens", "profitable_tokens_pct",
     "graded_tokens", "pnl_excl_best_usd", "pnl_excl_top3_usd",
-    "outlier_share_pct", "realised_positions_usd", "graded_cost_usd")
+    "outlier_share_pct", "realised_positions_usd", "graded_cost_usd",
+    # Every other stat `_position_stats` computes, so a list row and the
+    # wallet page carry the same figures (metrics: sections 8/19).
+    "avg_win_usd", "median_win_usd", "avg_loss_usd", "median_loss_usd",
+    "avg_win_pct", "median_win_pct", "avg_loss_pct", "median_loss_pct",
+    "min_hold_seconds", "max_hold_seconds", "losing_tokens",
+    "losing_tokens_pct", "best_token", "best_token_share_pct",
+    "downside_deviation_pct", "best_position", "worst_position",
+    "breakeven_positions", "graded_roi_pct", "transferred_out_positions",
+    "profit_factor_note")
+# NOT "open_positions": the row already carries the wallet's open positions
+# from the book, and the horizon's window-touched count would overwrite it.
 
 _cache: dict[str, tuple[float, dict]] = {}
 _lock = threading.Lock()

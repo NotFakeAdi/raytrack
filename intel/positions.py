@@ -125,6 +125,17 @@ class Position:
     # figure can be complete-looking and still be a floor.
     unpriced_exits: int = 0
 
+    # Tokens that LEFT by transfer, not by sale (`side="transfer_out"`). A
+    # transfer is not a trade: it takes its pro-rata share of quantity and
+    # cost basis out of the bag and realises nothing. Before these existed
+    # the ledger never saw a transfer, so a bag sent to the wallet's own
+    # second wallet stayed "open" here for ever and was marked to today's
+    # price as unrealised profit on tokens it no longer had.
+    transfers_out: int = 0
+    transferred_out_qty: float = 0.0
+    transferred_cost_usd: float = 0.0
+    last_transfer_ts: int | None = None
+
 
 def build(trades: list, *, chain: str = "", wallet: str = "",
           token: str = "") -> Position:
@@ -170,6 +181,11 @@ def replay(trades: list, *, chain: str = "", wallet: str = "",
     the entry and overstates the profit. The priced share is tracked
     separately, the sale is split along it, and the proceeds of the unpriced
     share are reported as `unbacked_proceeds_usd` rather than as profit.
+
+    A row with `side="transfer_out"` (the ledger passes these from
+    `token_transfers`; trades never carry it) is a third kind of event: it
+    reduces the bag and its cost pro rata and realises nothing -- see that
+    branch below. A caller passing only trades gets exactly the old replay.
     """
     rows = sorted(trades, key=lambda t: (_ts(t) or 0, _get(t, "tx_hash") or ""))
     # Spelled out rather than as a conditional expression: `a or b if c else d`
@@ -247,6 +263,31 @@ def replay(trades: list, *, chain: str = "", wallet: str = "",
                 p.evidence["unbacked_sells"] += 1
             if ts and (p.last_exit_ts is None or ts > p.last_exit_ts):
                 p.last_exit_ts = ts
+        elif side == "transfer_out":
+            # NOT A SALE. The tokens left, so their share of the quantity AND
+            # of the cost basis leaves with them -- pro rata over the whole
+            # bag, priced and unpriced parts alike, so the average entry of
+            # what stays is unchanged. Nothing is realised and nothing is
+            # proceeds: what the tokens fetched (if anything) happened in
+            # another wallet. A transfer of more than is held only moves what
+            # is held; the rest arrived in history this ledger never saw.
+            moved = min(qty, p.qty) if p.qty > 0 else 0.0
+            if moved <= 0:
+                p.evidence.setdefault("unbacked_transfers", 0)
+                p.evidence["unbacked_transfers"] += 1
+                continue
+            share = moved / p.qty
+            cost_out = p.cost_basis_usd * share
+            p.transfers_out += 1
+            p.transferred_out_qty += moved
+            p.transferred_cost_usd += cost_out
+            p.priced_qty = max(0.0, p.priced_qty - p.priced_qty * share)
+            p.cost_basis_usd = max(0.0, p.cost_basis_usd - cost_out)
+            p.qty = max(0.0, p.qty - moved)
+            if ts and (p.last_transfer_ts is None or ts > p.last_transfer_ts):
+                p.last_transfer_ts = ts
+            # Whatever the transfer row says it was worth is not proceeds.
+            usd = None
 
         out.append({
             "trade": t, "ts": ts, "side": side, "qty": qty, "usd": usd,

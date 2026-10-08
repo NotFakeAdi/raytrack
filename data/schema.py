@@ -830,6 +830,18 @@ CREATE TABLE IF NOT EXISTS buy_forward_returns (
   unknown            JSON_,
   coverage           INT_ NOT NULL DEFAULT 0,
   computed_at        INT_ NOT NULL,
+  -- Entry quality (section 14): the market at the buy, the token's age at
+  -- it, where in the move it landed, and what was kept. Each NULL means not
+  -- found, with the reason in `unknown`; each basis says where it came from.
+  entry_mcap_usd     REAL_,
+  entry_liq_usd      REAL_,
+  entry_market_basis TEXT_,
+  token_age_sec      INT_,
+  age_basis          TEXT_,
+  entry_timing       TEXT_,
+  timing_basis       TEXT_,
+  persistence        REAL_,
+  exit_efficiency    REAL_,
   UNIQUE (chain, tx_hash, wallet, token)
 )"""
 
@@ -845,6 +857,9 @@ CREATE TABLE IF NOT EXISTS wallet_forward_stats (
   with_series  INT_,
   stats        JSON_,
   computed_at  INT_ NOT NULL,
+  -- forward_returns.AGG_VERSION the row was written under; older (or NULL)
+  -- rows are re-aggregated a few per pass (`refresh_stale`).
+  version      INT_,
   PRIMARY KEY (chain, wallet)
 )"""
 

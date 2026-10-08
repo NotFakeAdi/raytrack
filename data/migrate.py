@@ -183,6 +183,18 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # One excavation per winner; see the schema comment.
     ("token_watches", "ADD COLUMN excavated_at INT_"),
     ("token_watches", "ADD COLUMN excavation TEXT_"),
+    # ---- metrics ---- entry quality per buy (section 14), persistence
+    # (17), exit efficiency, and the aggregate's version; see the schema.
+    ("buy_forward_returns", "ADD COLUMN entry_mcap_usd REAL_"),
+    ("buy_forward_returns", "ADD COLUMN entry_liq_usd REAL_"),
+    ("buy_forward_returns", "ADD COLUMN entry_market_basis TEXT_"),
+    ("buy_forward_returns", "ADD COLUMN token_age_sec INT_"),
+    ("buy_forward_returns", "ADD COLUMN age_basis TEXT_"),
+    ("buy_forward_returns", "ADD COLUMN entry_timing TEXT_"),
+    ("buy_forward_returns", "ADD COLUMN timing_basis TEXT_"),
+    ("buy_forward_returns", "ADD COLUMN persistence REAL_"),
+    ("buy_forward_returns", "ADD COLUMN exit_efficiency REAL_"),
+    ("wallet_forward_stats", "ADD COLUMN version INT_"),
 ]
 
 

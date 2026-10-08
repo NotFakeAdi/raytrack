@@ -788,6 +788,10 @@ def quality(chain: str, addr: str, book: dict, prof: dict, port: dict,
     got["coverage_mode"] = prof.get("coverage_mode")
     got["history_complete"] = history_complete(prof)
     got["forward_returns"] = forward_section(chain, addr, ctx)
+    # TRADE QUALITY (sections 14/15/31): entry quality, capture, exit
+    # efficiency and size from the stored per-buy rows, plus how the book
+    # was reconstructed. Same request, one indexed read -- no new clock.
+    got["trade_quality"] = trade_quality_section(chain, addr, book)
     # The operator group this wallet sits in (POSSIBLE / LIKELY, never
     # verified), for the page's Linked wallets panel. Here rather than a
     # second route because the wallet page is pinned to its reads -- a panel
@@ -843,6 +847,69 @@ def forward_section(chain: str, addr: str, ctx: dict | None = None) -> dict:
                      "sampled; buys of one token within an hour count once."),
         },
     }
+
+
+@safe({})
+def trade_quality_section(chain: str, addr: str, book: dict) -> dict:
+    """The wallet page's Trade quality section: the owner's profile line
+    "entry quality, peak capture, exit efficiency, position size", each a
+    median with its n, from the STORED per-buy rows (`forward_returns`) --
+    plus how this wallet's book was reconstructed (section 31), so a reader
+    can see what the figures above it do and do not count.
+
+    Stored reads only: one indexed read of the buy rows; the reconstruction
+    figures come off the book the page already built.
+    """
+    from services import forward_returns as fr
+    rows = fr.wallet_rows(chain, addr)
+    out = fr.trade_quality(rows)
+    totals = book.get("totals") or {}
+    cp = ledger.closed_positions(book)
+    out["measured"] = bool(rows)
+    out["reconstruction"] = {
+        "trades": totals.get("trades"),
+        "transfers_out": totals.get("transfers_out"),
+        "internal_transfers": totals.get("internal_transfers"),
+        "transferred_positions": len(cp.get("transferred") or []),
+        "transfers_read": totals.get("transfers_read"),
+        "orphan_exits": cp.get("orphan_exits"),
+        "unbacked_proceeds_usd": totals.get("unbacked_proceeds_usd"),
+        "positions_without_cost": totals.get("positions_without_cost"),
+        "note": ("One trade per (transaction, wallet, token, side): the same "
+                 "swap seen by the webhook and by a history read is stored "
+                 "once. A token sent out is not a sale — it takes its share "
+                 "of the cost out of the position, realises nothing and is "
+                 "never graded; one sent to a linked wallet (same operator "
+                 "group) is internal. A sell with no recorded buy before it "
+                 "has no entry to measure and is not a position; its "
+                 "proceeds are never profit."),
+    }
+    return out
+
+
+def outcomes_for(chain: str, addr: str, book: dict, **kw) -> dict:
+    """`wallet_ledger.outcomes`, each row joined to the stored ENTRY QUALITY
+    of exactly the buy that opened it (by its transaction): timing, MFE,
+    capture. One read for the whole table. A row whose first buy was never
+    measured forward carries `entry` None with the reason -- never a zero."""
+    from services import forward_returns as fr
+    got = ledger.outcomes(book, **kw)
+    rows = [*(got.get("wins") or []), *(got.get("losses") or [])]
+    found = fr.rows_for_txs(chain, addr,
+                            [r.get("first_buy_tx") for r in rows]) or {}
+    keep = ("buy_ts", "entry_usd", "meaningful", "entry_mcap_usd",
+            "entry_liq_usd", "entry_market_basis", "token_age_sec",
+            "age_basis", "entry_timing", "timing_basis", "mfe_pct", "mae_pct",
+            "time_to_peak_sec", "capture_state", "peak_capture",
+            "exit_efficiency", "persistence", "exit_return_pct")
+    for r in rows:
+        e = found.get(r.get("first_buy_tx"))
+        r["entry"] = {k: e.get(k) for k in keep} if e else None
+        r["entry_why"] = (None if e else
+                          "this position's first buy has no forward "
+                          "measurement stored — unpriced, under a day old, "
+                          "or bought before measuring began")
+    return got
 
 
 def financials(book: dict, port: dict, reported: dict | None,
@@ -1873,11 +1940,17 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
                 "entry_mcap_basis": b["entry_market"].get("basis"),
                 "exit_mcap": b["exit_market"].get("mcap_usd"),
                 "exit_mcap_basis": b["exit_market"].get("basis"),
+                # Section 31: emptied by a transfer, not a sale -- the row
+                # state the positions table prints, with why it has no grade.
+                "closed_by": b.get("closed_by"),
+                "transfer_note": b.get("transfer_note"),
+                "internal_transfers": b.get("internal_transfers") or 0,
             } for b in closed],
             "holding_verified": _holding_verified(mode, port),
         }
     if "outcomes" in want:
-        out["outcomes"] = ledger.outcomes(book, order_by=outcome_order)
+        out["outcomes"] = outcomes_for(chain, addr, book,
+                                       order_by=outcome_order)
     if "tokens" in want:
         out["token_performance"] = ledger.token_rows(book, limit=50)
     if "trades" in want:

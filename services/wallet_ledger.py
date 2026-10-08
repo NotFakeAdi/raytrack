@@ -416,13 +416,115 @@ def ledgers(chain: str, wallets: list, *, held: dict | None = None) -> dict:
 
     pre = {"trades": by_wallet, "truncated": truncated,
            "truncated_after_ts": cut_after,
-           "market": market, "symbols": syms}
+           "market": market, "symbols": syms,
+           # The batch's tokens SENT OUT, one read per 200 wallets -- the
+           # same rows `ledger` would read alone (see `transfers_out`).
+           "transfers": transfers_out(chain, addrs)}
     return {a: ledger(chain, a, held=held, prefetch=pre) for a in addrs}
 
 
 def _wallet_chunks(addrs: list, size: int = 100):
     for i in range(0, len(addrs), size):
         yield addrs[i:i + size]
+
+
+# How many wallets one transfer read covers.
+TRANSFER_CHUNK = 200
+
+
+def transfers_out(chain: str, wallets: list) -> dict | None:
+    """Every token each wallet SENT that was not a sale: {wallet: [rows]}.
+
+    Section 31, reconstruction accuracy. `flows.read` classifies a movement
+    that was not a trade (`kind='transfer_out'`) and the webhook and the
+    backfill both store it in `token_transfers` -- but the ledger read
+    trades only, so a bag a wallet sent to its own second wallet stayed
+    OPEN here for ever, marked to today's price as unrealised profit on
+    tokens it no longer had, and its round trip never closed.
+
+    Only `transfer_out`. A burn, an LP deposit or a stake is a different
+    movement with a different meaning and is left alone rather than
+    guessed at. One indexed read (`ix_transfers_from`) per TRANSFER_CHUNK
+    wallets, never one per wallet. None when the read FAILED, which the
+    book reports (`transfers_read`) -- a failed read is not "no transfers".
+    """
+    addrs = list(dict.fromkeys(norm_address(chain, w) for w in wallets or []
+                               if w))
+    out: dict = {a: [] for a in addrs}
+    try:
+        for i in range(0, len(addrs), TRANSFER_CHUNK):
+            part = addrs[i:i + TRANSFER_CHUNK]
+            marks = ",".join("?" for _ in part)
+            for r in engine.query(
+                    f"SELECT from_address, to_address, tx_hash, token, "
+                    f"amount_ui, ts FROM token_transfers WHERE chain=? "
+                    f"AND kind='transfer_out' AND from_address IN ({marks}) "
+                    f"AND amount_ui IS NOT NULL AND amount_ui > 0 "
+                    f"ORDER BY ts ASC, id ASC", (chain, *part)) or []:
+                rows = out.get(r["from_address"])
+                if rows is not None:
+                    rows.append(dict(r))
+    except Exception as e:                                   # noqa: BLE001
+        print("[ledger transfers]", type(e).__name__, str(e)[:120])
+        return None
+    _tag_internal(chain, out)
+    return out
+
+
+def _tag_internal(chain: str, by_wallet: dict) -> None:
+    """Mark each transfer `internal` when its counterparty sits in the
+    sender's own operator group (POSSIBLE / LIKELY, `services/operators`) --
+    the same operator moving its own bag, the case section 31 names.
+
+    ONE batched read for the whole set (`assignments` reads 200 addresses a
+    query), and none at all when nothing was sent. Never a claim of common
+    ownership: the tag says "a linked wallet", in the operators' own words.
+    A failed read tags nothing -- internal is a finding, external is not.
+    """
+    pairs = [(w, r) for w, rows in by_wallet.items() for r in rows]
+    for _, r in pairs:
+        r["internal"] = False
+    if not pairs:
+        return
+    addrs = {w for w, _ in pairs} | {r["to_address"] for _, r in pairs
+                                     if r.get("to_address")}
+    try:
+        from services import operators as _ops
+        got = _ops.assignments(chain, list(addrs)) or {}
+    except Exception:                                        # noqa: BLE001
+        return
+    for w, r in pairs:
+        mine = (got.get(w) or {}).get("operator_id")
+        theirs = (got.get(r.get("to_address")) or {}).get("operator_id")
+        r["internal"] = bool(mine and mine == theirs)
+
+
+def _transfer_rows(chain: str, wallet: str, sent: list, trades: list) -> list:
+    """Transfer-out rows shaped for `intel.positions.replay`, deduplicated.
+
+    Two observations of one movement are one movement: the webhook and the
+    backfill can both store a transaction, so rows are kept once per
+    (tx, token). And a transaction that is ALSO a recorded trade of this
+    wallet in this token is the trade -- a provider that read the same
+    swap as a plain transfer must not take the tokens out a second time.
+    Only tokens the wallet has a recorded trade in are kept: a transfer of
+    a token it never bought (an airdrop passed on) is not a position.
+    """
+    traded = {(t.get("tx_hash"), t.get("token")) for t in trades}
+    tokens = {t.get("token") for t in trades}
+    out, seen = [], set()
+    for r in sent:
+        key = (r.get("tx_hash"), r.get("token"))
+        if key in seen or key in traded or r.get("token") not in tokens:
+            continue
+        seen.add(key)
+        out.append({"id": None, "tx_hash": r.get("tx_hash"),
+                    "token": r.get("token"), "side": "transfer_out",
+                    "qty": r.get("amount_ui"), "usd": None, "price_usd": None,
+                    "ts": r.get("ts"), "counterparty": r.get("to_address"),
+                    "internal": bool(r.get("internal")),
+                    "source": "token_transfers"})
+    return out
 
 
 @safe({})
@@ -468,10 +570,20 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None,
     else:
         market = market_map(chain, tokens)
         syms = symbols(chain, tokens)
+    # Tokens SENT OUT (not sold), beside the trades: see `transfers_out`.
+    # Read only when the wallet has trades -- with none there is no bag for
+    # a transfer to leave.
+    sent_all = ((pre["transfers"] if "transfers" in pre
+                 else transfers_out(chain, [addr])) if trades else {})
+    transfers_read = sent_all is not None
+    sent = _transfer_rows(chain, addr, (sent_all or {}).get(addr) or [],
+                          trades) if trades else []
 
     by_token: dict = {}
     for t in trades:
         by_token.setdefault(t["token"], []).append(t)
+    for t in sent:
+        by_token[t["token"]].append(t)
 
     books: dict = {}
     events: list = []
@@ -509,6 +621,35 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None,
         first_buy = next((e for e in replay if e["side"] == "buy"), None)
         last_sell = next((e for e in reversed(replay)
                           if e["side"] == "sell"), None)
+        moved_out = [e for e in replay if e["side"] == "transfer_out"]
+        # Closed BY a transfer: the event that emptied the bag was one. It
+        # left; it was not sold, so it has no result to grade.
+        closed_by = None
+        if moved_out and not p.is_open:
+            last_move = next((e for e in reversed(replay)
+                              if e["qty_before"] > e["qty_after"]), None)
+            closed_by = ("transfer" if last_move
+                         and last_move["side"] == "transfer_out" else "sell")
+        elif not p.is_open and p.sells:
+            closed_by = "sell"
+        internal_moves = sum(1 for e in moved_out
+                             if (e.get("trade") or {}).get("internal"))
+        # ROI over the cost that stayed to be TRADED: the part that left by
+        # transfer took its cost with it and earned nothing here. With no
+        # transfer this is the old formula exactly.
+        traded_cost = ((p.invested_usd or 0.0) - p.transferred_cost_usd)
+        if not moved_out:
+            roi = ((100.0 * ((p.realised_usd if (p.priced_sells and
+                                                  p.priced_buys) else 0)
+                             + (unrealised or 0)) / p.invested_usd)
+                   if p.invested_usd else None)
+        else:
+            known = bool(p.priced_sells and p.priced_buys) \
+                or unrealised is not None
+            roi = ((100.0 * ((p.realised_usd if (p.priced_sells and
+                                                  p.priced_buys) else 0)
+                             + (unrealised or 0)) / traded_cost)
+                   if (known and traded_cost > 1e-9) else None)
         entry_market = _trade_market(first_buy["trade"], market) if first_buy else {}
         exit_market = _trade_market(last_sell["trade"], market) if last_sell else {}
 
@@ -569,11 +710,29 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None,
                              else None),
             "unpriced_exits": p.unpriced_exits,
             "evidence": p.evidence or None,
-            "roi_pct": (100.0 * ((p.realised_usd if backed else 0)
-                                 + (unrealised or 0)) / p.invested_usd)
-                       if p.invested_usd else None,
+            "roi_pct": roi,
+            # Section 31: what left by transfer rather than by sale.
+            "transfers_out": p.transfers_out,
+            "transferred_out_qty": p.transferred_out_qty or None,
+            "transferred_cost_usd": (p.transferred_cost_usd
+                                     if p.transfers_out else None),
+            "internal_transfers": internal_moves,
+            "closed_by": closed_by,
+            "transfer_note": (
+                None if not moved_out else
+                ("sent to a linked wallet (same operator group) — a transfer, "
+                 "not a sale: its cost left the bag, nothing was realised and "
+                 "it is never graded"
+                 if internal_moves == len(moved_out) else
+                 "sent to another wallet — a transfer, not a sale: its cost "
+                 "left the bag, nothing was realised and it is never graded")),
         }
         for e in replay:
+            # The wallet-wide event list stays TRADES: every period, the
+            # trade ledger and the activity readers count buys and sells,
+            # and a transfer is neither. The per-token replay keeps it.
+            if e["side"] not in ("buy", "sell"):
+                continue
             events.append({**e, "token": token, "symbol": syms.get(token)})
 
     events.sort(key=lambda e: (e.get("ts") or 0))
@@ -628,6 +787,15 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None,
             "priced_trades": sum(1 for t in trades if t.get("usd") is not None),
             "first_trade_ts": trades[0]["ts"] if trades else None,
             "last_trade_ts": trades[-1]["ts"] if trades else None,
+            # Section 31. Transfers out are not trades and are not counted
+            # in `trades`, `buys` or `sells` above; they are counted here.
+            "transfers_out": len(sent),
+            "internal_transfers": sum(1 for t in sent if t.get("internal")),
+            "transferred_positions": sum(1 for b in books.values()
+                                         if b.get("closed_by") == "transfer"),
+            # False when the transfer read FAILED: "no transfer" would then
+            # be a claim made from our own failure.
+            "transfers_read": transfers_read,
         },
     }
 
@@ -663,6 +831,7 @@ def closed_positions(book: dict) -> dict:
     there is no entry to measure it against.
     """
     rows: list = []
+    transferred: list = []
     orphans = 0
     for token, b in (book.get("books") or {}).items():
         cyc = None
@@ -675,11 +844,32 @@ def closed_positions(book: dict) -> dict:
                            "opened_ts": e.get("ts"), "cost_usd": 0.0,
                            "buys": 0, "priced_buys": 0, "sells": 0,
                            "proceeds_usd": 0.0, "realised": [],
-                           "ungraded_sells": 0}
+                           "ungraded_sells": 0, "transfers_out": 0,
+                           "internal_transfers": 0,
+                           "transferred_cost_usd": 0.0}
                 cyc["buys"] += 1
                 if e.get("usd") is not None:
                     cyc["cost_usd"] += e["usd"]
                     cyc["priced_buys"] += 1
+            elif e["side"] == "transfer_out":
+                # Section 31: tokens that LEFT, not sold. The cost they took
+                # with them is not capital this round trip traded, so a later
+                # sale is graded over the cost that stayed. A round trip that
+                # a transfer EMPTIED is not a completed trade at all: it is
+                # listed apart (`transferred`), never graded, never in a win
+                # rate, never in a "last 100".
+                if cyc is None:
+                    continue
+                cyc["transfers_out"] += 1
+                cyc["transferred_cost_usd"] += max(
+                    0.0, (e.get("cost_before") or 0.0)
+                    - (e.get("cost_after") or 0.0))
+                if (e.get("trade") or {}).get("internal"):
+                    cyc["internal_transfers"] += 1
+                if (e.get("qty_after") or 0.0) <= max(1e-9,
+                                                      bought_total * 1e-9):
+                    transferred.append(_finish_transferred(cyc, e.get("ts")))
+                    cyc = None
             elif e["side"] == "sell":
                 if cyc is None:
                     orphans += 1
@@ -696,13 +886,41 @@ def closed_positions(book: dict) -> dict:
                     rows.append(_finish_position(cyc, e.get("ts")))
                     cyc = None
     rows.sort(key=lambda r: (r["closed_ts"] or 0, r["token"]))
-    return {"rows": rows, "orphan_exits": orphans}
+    transferred.sort(key=lambda r: (r["closed_ts"] or 0, r["token"]))
+    return {"rows": rows, "orphan_exits": orphans, "transferred": transferred}
+
+
+def _finish_transferred(c: dict, closed_ts) -> dict:
+    """A round trip a TRANSFER emptied: listed, explained, never graded."""
+    internal = bool(c["internal_transfers"])
+    return {
+        "token": c["token"], "symbol": c["symbol"],
+        "opened_ts": c["opened_ts"], "closed_ts": closed_ts,
+        "buys": c["buys"], "sells": c["sells"],
+        "cost_usd": c["cost_usd"] if c["priced_buys"] else None,
+        "transferred_cost_usd": (c["transferred_cost_usd"]
+                                 if c["priced_buys"] else None),
+        "transfers_out": c["transfers_out"],
+        "internal": internal,
+        "graded": False, "state": "transferred_out",
+        "realised_usd": None, "return_pct": None,
+        "why": ("the bag was sent to a linked wallet (same operator group); "
+                "a transfer is not a sale, so this position has no result "
+                "to grade" if internal else
+                "the bag was sent to another wallet; a transfer is not a "
+                "sale, so this position has no result to grade"),
+    }
 
 
 def _finish_position(c: dict, closed_ts) -> dict:
     graded = bool(c["sells"] and not c["ungraded_sells"] and c["cost_usd"] > 0
                   and c["realised"])
     realised = sum(c["realised"]) if graded else None
+    # The cost this round trip actually TRADED: what went in, less what a
+    # transfer took out (section 31). Equal to `cost_usd` with no transfer.
+    traded = c["cost_usd"] - c.get("transferred_cost_usd", 0.0)
+    if graded and traded <= 1e-9:
+        graded, realised = False, None
     return {
         "token": c["token"], "symbol": c["symbol"],
         "opened_ts": c["opened_ts"], "closed_ts": closed_ts,
@@ -726,7 +944,10 @@ def _finish_position(c: dict, closed_ts) -> dict:
         # Over the priced cost that went in. A bag bought partly in trades
         # nobody could price realises over the priced share only (v36), so
         # this is the return on the money that is actually accounted for.
-        "return_pct": (100.0 * realised / c["cost_usd"]) if graded else None,
+        # Less any cost a transfer took out, which earned nothing here.
+        "return_pct": (100.0 * realised / traded) if graded else None,
+        "traded_cost_usd": traded if c["priced_buys"] else None,
+        "transfers_out": c.get("transfers_out", 0),
     }
 
 
@@ -772,14 +993,29 @@ def _position_stats(positions: list) -> dict:
             longest = max(longest, streak)
         else:
             streak = 0
-    capital = sum(p["cost_usd"] or 0.0 for p in graded)
+    capital = sum((p.get("traded_cost_usd", p["cost_usd"]) or 0.0)
+                  for p in graded)
 
     by_token: dict = {}
+    syms: dict = {}
     for p in graded:
         by_token[p["token"]] = by_token.get(p["token"], 0.0) + p["realised_usd"]
+        syms.setdefault(p["token"], p.get("symbol"))
     profitable = sum(1 for v in by_token.values() if v > 0)
+    losing = sum(1 for v in by_token.values() if v < 0)
     ranked = sorted(pnl, reverse=True)
     best = ranked[0] if ranked else None
+    best_tok = (max(by_token.items(), key=lambda kv: (kv[1], kv[0]))
+                if by_token else None)
+    # DOWNSIDE DEVIATION: the root mean square of the graded returns below
+    # zero, over EVERY graded position (a win contributes 0). It is how far
+    # the bad trades go, which a win rate cannot say: two wallets losing 40%
+    # of the time, one cutting at -10% and one riding to -90%. A wallet with
+    # graded positions and no loss has a MEASURED 0 -- nothing went below
+    # zero -- the same reasoning as MAE's 0.0; with nothing graded it is
+    # None, unknown.
+    downside = ((sum(min(r, 0.0) ** 2 for r in rets) / len(rets)) ** 0.5
+                if rets else None)
 
     return {
         "closed_positions": len(positions),
@@ -823,6 +1059,22 @@ def _position_stats(positions: list) -> dict:
         "profitable_tokens": profitable if by_token else None,
         "profitable_tokens_pct": (round(100.0 * profitable / len(by_token), 1)
                                   if by_token else None),
+        # Per TOKEN, all its graded round trips summed: a token traded five
+        # times at a small loss each is one losing token, not five.
+        "losing_tokens": losing if by_token else None,
+        "losing_tokens_pct": (round(100.0 * losing / len(by_token), 1)
+                              if by_token else None),
+        "best_token": ({"token": best_tok[0], "symbol": syms.get(best_tok[0]),
+                        "usd": best_tok[1]} if best_tok else None),
+        # The best TOKEN's share of the realised total -- the per-token twin
+        # of `outlier_share_pct`, which one lucky token traded in several
+        # clips would escape. The same rule: only while both are profits.
+        "best_token_share_pct": (
+            round(100.0 * best_tok[1] / total, 1)
+            if (best_tok and total and total > 0 and best_tok[1] > 0)
+            else None),
+        "downside_deviation_pct": (round(downside, 2)
+                                   if downside is not None else None),
         # What is left when the luckiest trade is taken away. Undefined when
         # nothing would be left: "excluding its only position, it made $0"
         # is a claim about positions that do not exist.
@@ -892,7 +1144,9 @@ def horizons(book: dict, wanted=None, observed_from: int | None = None,
     events = book.get("events") or []
     books = book.get("books") or {}
     first = observed_from or (book.get("totals") or {}).get("first_trade_ts")
-    closed = closed_positions(book)["rows"]
+    cp = closed_positions(book)
+    closed = cp["rows"]
+    moved = cp.get("transferred") or []
     out: dict = {}
 
     for name in (wanted or (*HORIZONS, *COUNT_WINDOWS)):
@@ -1022,6 +1276,12 @@ def horizons(book: dict, wanted=None, observed_from: int | None = None,
                             if worst else None),
             "max_position_cost_usd": max(
                 [e["cost_after"] for e in rows] + [0.0]) or None,
+            # Open positions this window touched, and round trips a TRANSFER
+            # emptied inside it -- counted, never graded (section 31).
+            "open_positions": len(open_now),
+            "transferred_out_positions": sum(
+                1 for p in moved
+                if cut is None or (p["closed_ts"] or 0) >= cut),
             # Deliberately not computed. Turnover needs the capital that was
             # available, and a wallet's balance history is not something this
             # bot records -- a ratio against cost basis would be a different
@@ -1063,13 +1323,25 @@ def outcomes(book: dict, *, order_by: str = "pnl", limit: int = 10,
             continue
         if min_capital and (b.get("invested_usd") or 0) < min_capital:
             continue
+        # The cost that stayed to be traded: a part sent away by transfer
+        # took its cost with it and earned nothing here (section 31).
+        traded = ((b["invested_usd"] or 0.0)
+                  - (b.get("transferred_cost_usd") or 0.0))
+        first_buy = next((e for e in b.get("events") or []
+                          if e["side"] == "buy"), None)
         rows.append({
             "token": b["token"], "symbol": b["symbol"],
             "capital_usd": b["invested_usd"],
             "realised_usd": b["realised_usd"],
             "realised_state": b["realised_state"],
-            "roi_pct": (100.0 * b["realised_usd"] / b["invested_usd"]
-                        if b["invested_usd"] else None),
+            "roi_pct": (100.0 * b["realised_usd"] / traded
+                        if b["invested_usd"] and traded > 1e-9 else None),
+            "transferred_cost_usd": b.get("transferred_cost_usd"),
+            # The entry's own transaction, so the wallet page can join the
+            # stored entry-quality row of exactly that buy -- not whichever
+            # buy of the token happened to be measured.
+            "first_buy_tx": ((first_buy.get("trade") or {}).get("tx_hash")
+                             if first_buy else None),
             "entry_mcap": b["entry_market"].get("mcap_usd"),
             "entry_mcap_basis": b["entry_market"].get("basis"),
             "exit_mcap": b["exit_market"].get("mcap_usd"),
@@ -1263,6 +1535,80 @@ def behaviour(book: dict) -> dict:
             "note": ("Multiples are average exit over average entry, over the "
                      "priced trades only."),
         },
+        "size": size_profile(book),
+    }
+
+
+# Position-size bands, in dollars put in: (key, floor, ceiling).
+SIZE_BANDS: tuple = (("under_100", 0.0, 100.0), ("100_1k", 100.0, 1_000.0),
+                     ("1k_10k", 1_000.0, 10_000.0),
+                     ("10k_100k", 10_000.0, 100_000.0),
+                     ("100k_plus", 100_000.0, None))
+
+
+def _dist(values: list) -> dict:
+    """avg / median / p90 / max with the sample. Nothing in it is None-for-0:
+    an empty sample is n=0 with every figure None."""
+    v = sorted(float(x) for x in values if x is not None)
+    if not v:
+        return {"n": 0, "avg": None, "median": None, "p90": None, "max": None}
+    # Nearest-rank p90: a value that actually occurred, never interpolated.
+    rank = max(1, -(-9 * len(v) // 10))
+    return {"n": len(v), "avg": sum(v) / len(v), "median": _median(v),
+            "p90": v[rank - 1], "max": v[-1]}
+
+
+def size_profile(book: dict) -> dict:
+    """How BIG this wallet trades, and whether it scales in and out.
+
+    The owner's line: "$100 10x is not $20,000 3x." A win rate and a median
+    return treat those as the same trade, so the size of every buy and sell
+    (priced ones only -- an unpriced buy has no size, not a size of $0), the
+    completed positions by size band WITH what each band realised, and how
+    many buys and sells a position takes (scaling in / out) sit beside the
+    returns. Descriptive, never graded, like the rest of `behaviour`.
+    """
+    evs = book.get("events") or []
+    buys = [e for e in evs if e["side"] == "buy"]
+    sells = [e for e in evs if e["side"] == "sell"]
+    rounds = closed_positions(book)["rows"]
+    sized = [p for p in rounds if p.get("cost_usd") is not None]
+    bands = {}
+    for key, lo, hi in SIZE_BANDS:
+        inb = [p for p in sized
+               if p["cost_usd"] >= lo and (hi is None or p["cost_usd"] < hi)]
+        graded = [p for p in inb if p["graded"]]
+        bands[key] = {
+            "floor_usd": lo, "ceiling_usd": hi,
+            "count": len(inb),
+            "pct": (round(100.0 * len(inb) / len(sized), 1) if sized else None),
+            "graded": len(graded),
+            "realised_usd": (sum(p["realised_usd"] for p in graded)
+                             if graded else None),
+            "median_return_pct": _median([p["return_pct"] for p in graded]),
+        }
+    return {
+        "buy_usd": _dist([e["usd"] for e in buys]),
+        "sell_usd": _dist([e["usd"] for e in sells]),
+        "unpriced_buys": sum(1 for e in buys if e.get("usd") is None),
+        "unpriced_sells": sum(1 for e in sells if e.get("usd") is None),
+        "position_usd": _dist([p["cost_usd"] for p in sized]),
+        "positions": len(rounds),
+        "positions_unknown_size": len(rounds) - len(sized),
+        "bands": bands,
+        # Scaling in = buys per completed position; scaling out = sells.
+        "avg_buys_per_position": _mean([p["buys"] for p in rounds]),
+        "avg_sells_per_position": _mean([p["sells"] for p in rounds]),
+        "scaled_in_pct": (round(100.0 * sum(1 for p in rounds if p["buys"] > 1)
+                                / len(rounds), 1) if rounds else None),
+        "scaled_out_pct": (round(100.0 * sum(1 for p in rounds
+                                             if p["sells"] > 1)
+                                 / len(rounds), 1) if rounds else None),
+        "note": ("Sizes are the dollars of PRICED buys and sells; an unpriced "
+                 "one is counted apart, never as $0. Bands are completed "
+                 "positions by the dollars put in, each with what it "
+                 "realised — a $100 position that went 10x and a $20,000 one "
+                 "that went 3x are different trades."),
     }
 
 
@@ -1350,7 +1696,10 @@ def token_rows(book: dict, *, status: str | None = None,
         if b["realised_usd"] is not None or b["unrealised_usd"] is not None:
             total = (b["realised_usd"] or 0) + (b["unrealised_usd"] or 0)
         state = ("OPEN" if b["open"] and not b["sells"] else
-                 "PARTIAL" if b["open"] else "CLOSED")
+                 "PARTIAL" if b["open"] else
+                 # Emptied by a transfer, not a sale (section 31).
+                 "TRANSFERRED" if b.get("closed_by") == "transfer" else
+                 "CLOSED")
         rows.append({
             "token": b["token"], "symbol": b["symbol"],
             "buys": b["buys"], "sells": b["sells"],
@@ -1410,6 +1759,10 @@ def replay_for(book: dict, token: str) -> dict:
             phase = "FIRST BUY"
         elif e["side"] == "sell":
             phase = "FINAL EXIT" if e["qty_after"] <= 0 else "PARTIAL SELL"
+        elif e["side"] == "transfer_out":
+            # Not an exit: the tokens left without a sale (section 31).
+            phase = ("SENT TO A LINKED WALLET" if t.get("internal")
+                     else "TRANSFERRED OUT")
         if not peak_seen and e["qty_after"] >= peak_qty > 0:
             phase += " · POSITION PEAK"
             peak_seen = True

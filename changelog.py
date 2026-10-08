@@ -16,6 +16,33 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.400",
+        "headline": "Every scan now also reads the token's top 30 traders, and the home group hears which wallets turned good",
+        "added": [
+            "<b>/scan and dashboard Discovery now check both sides of a token</b>: "
+            "its top holders, as before, AND its top 30 historical traders, "
+            "read in the background so the scan reply is not slowed. A token "
+            "read in the last half hour is not read again, and the reads run "
+            "one at a time.",
+            "<b>All of them land in one place</b>, each marked as found as a "
+            "holder, a trader, or both. Dashboard → Wallets → Top wallets from "
+            "Discovery has a <b>Found as</b> filter; a scanned token's page "
+            "shows its top traders beside its holders; From Plays says which "
+            "scan asked for each read.",
+            "<b>A GOOD WALLETS UPDATE in this group</b>: once an hour at most, "
+            "one message naming the wallets that joined the good list (a "
+            "consistent or proven record that does not read DO NOT FOLLOW) "
+            "and the ones that dropped off, with what changed and why. The "
+            "dashboard's Wallets page lists the same changes.",
+        ],
+        "notes": [
+            "The first build of the good list is quiet: every wallet is still "
+            "being re-scored under the new rules, and announcing that would "
+            "list every good wallet at once. Updates start after it. A "
+            "Solana scan now spends up to 20 more Helius calls.",
+        ],
+    },
+    {
         "version": "2026.09.25.399",
         "headline": "Every column of a big table is reachable, and each wallet says where it was found",
         "fixed": [

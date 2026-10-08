@@ -1895,6 +1895,7 @@ def wallet_one_xlsx(bundle: dict) -> bytes:
 # "realised PnL $". Every key below is one the page's own rows carry.
 TOP_COLUMNS = [
     ("chain", "chain"), ("wallet", "address"), ("nickname", "nickname"),
+    ("found_from_text", "found from"),
     ("period", "period"), ("state", "measurement state"), ("source", "source"),
     ("universe_status", "universe status"),
     ("characteristics", "category"), ("behaviour", "behaviour"),

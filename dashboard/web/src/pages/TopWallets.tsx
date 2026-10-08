@@ -14,6 +14,7 @@
 // from off.
 
 import { Column, DataTable } from "../components/DataTable";
+import { FoundFrom, type FoundEntry } from "../components/FoundFrom";
 import ChainTabs from "../components/ChainTabs";
 import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
@@ -36,6 +37,10 @@ const PAGE = 50;
 interface Row {
   chain: string;
   wallet: string;
+  /** Where RayTrack found it (services/found_from): plays, scans, runs,
+   *  alerts -- newest first, capped; the total counts them all. */
+  found_from?: FoundEntry[];
+  found_from_total?: number;
   state: string;
   why: string;
   days_covered: number | null;
@@ -229,6 +234,11 @@ export default function TopWallets() {
           )}
         </span>
       ) },
+    // WHERE IT WAS FOUND, next to who it is: the play, scan or alert that
+    // surfaced it. Why it was found -- never whether it is good.
+    { key: "found_from", label: "Found from",
+      hint: m.found_from ?? "Where RayTrack found this wallet: the /scan or Discovery run, the top-traders walk or the winner it was early in (with its rank and return there), or the alert that first named it. Hover for the full list.",
+      cell: (r) => <FoundFrom chain={r.chain} entries={r.found_from} total={r.found_from_total} /> },
     // The engine's follow / lifetime / recent verdicts, when it sends them.
     ...(rowsHave("follow_state") ? [{
       key: "follow", label: "Follow",

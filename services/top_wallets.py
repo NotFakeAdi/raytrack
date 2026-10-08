@@ -213,6 +213,20 @@ def _links_for(chain: str, addrs: list) -> dict:
                         "cleanup_reason": r.get("reason")})
     except Exception:                                        # noqa: BLE001
         pass
+    # WHERE IT WAS FOUND: the scans, Discovery runs, top-trader walks,
+    # winners and alerts that surfaced the wallet -- a fixed number of reads
+    # per 200 wallets (`services/found_from`), so the pinned build count
+    # holds. Asked for with the Top Traders table: "add Found from and list
+    # where this wallet was found, like if any specific play".
+    try:
+        from services import found_from
+        for a, ff in (found_from.for_wallets(chain, addrs) or {}).items():
+            if a in out:
+                out[a].update({"found_from": ff["entries"],
+                               "found_from_total": ff["total"],
+                               "found_from_text": ff["text"]})
+    except Exception:                                        # noqa: BLE001
+        pass
     return out
 
 
@@ -237,6 +251,9 @@ def _rows_for(c: dict, got: dict, capital: dict, by_period: dict,
         "cleanup_class": link.get("cleanup_class"),
         "cleanup_excluded": bool(link.get("cleanup_excluded")),
         "cleanup_reason": link.get("cleanup_reason"),
+        "found_from": link.get("found_from") or [],
+        "found_from_total": link.get("found_from_total") or 0,
+        "found_from_text": link.get("found_from_text"),
         "observed_from": cov.get("observed_from"),
         "history_complete": bool(cov.get("history_complete")),
         "coverage_mode": cov.get("coverage_mode"),

@@ -2194,7 +2194,8 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 /* Section 56: wide tables. The identity column stays in view while the
    rest scrolls; it needs its own background or the scrolled cells show
    through it. */
-.table-tools { display: flex; justify-content: flex-end; margin: -4px 0 6px; }
+.table-tools { display: flex; justify-content: flex-end; margin: -4px 0 6px;
+  gap: 10px; align-items: center; flex-wrap: wrap; }
 .table-wrap .sticky-col, .table-wrap .sticky-pick { position: sticky; left: 0; z-index: 2;
   background: var(--panel); }
 .table-wrap thead th.sticky-col, .table-wrap thead th.sticky-pick { z-index: 3; }
@@ -2278,6 +2279,41 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 .toast[data-leaving] { animation: toast-out 0.12s ease-in forwards; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
 @keyframes toast-out { to { opacity: 0; transform: translateY(4px); } }
+
+/* ---- boxed tables + found from ---- */
+/* A long table scrolls INSIDE its own box, both ways, with the header row
+   pinned to the top and the wallet column to the left. The sideways
+   scrollbar of a fifty-row table used to sit under row fifty, so the
+   columns on the right could not be reached ("I still can't see what's in
+   the right"). No edge mask here: it would fade the vertical scrollbar;
+   the jump buttons above say which way there is more. */
+.table-wrap.box { overflow: auto; max-height: min(72vh, 880px);
+  overscroll-behavior-x: contain; scrollbar-width: thin;
+  scrollbar-color: rgba(130, 150, 190, 0.5) rgba(255, 255, 255, 0.03);
+  -webkit-mask-image: none !important; mask-image: none !important; }
+/* No left gutter in a box: the pinned wallet column sticks to the box's
+   edge, and the 16px bleed beside it let scrolled cells show through. */
+.table-wrap.box { margin-left: 0; padding-left: 0; }
+.table-wrap.box::-webkit-scrollbar { width: 10px; height: 10px; }
+.table-wrap.box::-webkit-scrollbar-thumb { background: rgba(130, 150, 190, 0.45);
+  border-radius: 6px; }
+.table-wrap.box::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.03); }
+.table-wrap.box thead th { position: sticky; top: 0; z-index: 2; }
+.table-wrap.box thead th.sticky-col, .table-wrap.box thead th.sticky-pick { z-index: 4; }
+.table-nav { display: inline-flex; gap: 4px; align-items: center; margin-right: auto; }
+.table-nav > button { min-width: 28px; padding: 2px 6px; }
+.table-nav > button:disabled { opacity: 0.35; cursor: default; }
+.found-from { display: inline-flex; flex-wrap: wrap; gap: 4px; max-width: 260px;
+  white-space: normal; }
+.ff-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px;
+  border: 1px solid var(--line); border-radius: 999px; font-size: 11px;
+  font-weight: 500; color: var(--dim); background: rgba(255, 255, 255, 0.02); }
+.ff-chip.ok { border-color: rgba(52, 211, 153, 0.35); }
+.ff-chip.info { border-color: rgba(96, 165, 250, 0.35); }
+.ff-kind { color: var(--muted); }
+.ff-tok { color: var(--text); font-weight: 600; }
+.ff-rank { color: var(--muted); font-variant-numeric: tabular-nums; }
+.ff-more { font-size: 11px; color: var(--muted); align-self: center; }
 
 /* §44 REDUCED MOTION: the global guard, LAST so nothing above outranks it.
    The audit found three leaks, each a place that decided for itself: the

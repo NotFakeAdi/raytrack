@@ -74,15 +74,26 @@ export interface ServerSort {
  */
 function useOffscreen(deps: unknown[]) {
   const wrap = useRef<HTMLDivElement | null>(null);
-  const [off, setOff] = useState({ left: 0, right: 0 });
+  const [off, setOff] = useState({ left: 0, right: 0, up: false, down: false });
   const frame = useRef(0);
+  const later = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const measure = useCallback(() => {
     cancelAnimationFrame(frame.current);
-    frame.current = requestAnimationFrame(() => {
+    clearTimeout(later.current);
+    // rAF batches a burst of scroll events -- but a page that is not being
+    // drawn (a background tab, a hidden pane) gets no frames at all, and
+    // the jump buttons then never appeared. The timeout is the fallback;
+    // running twice is harmless (the state write is guarded).
+    const run = () => {
       const el = wrap.current;
       if (!el) return;
+      // Vertical too: a boxed table scrolls inside itself (`box`), and the
+      // up/down jump buttons need to know which way there is more.
+      const up = el.scrollTop > 1;
+      const down = el.scrollTop + el.clientHeight < el.scrollHeight - 1;
       if (el.scrollWidth - el.clientWidth <= 1) {
-        setOff((o) => (o.left || o.right ? { left: 0, right: 0 } : o));
+        setOff((o) => (o.left || o.right || o.up !== up || o.down !== down
+          ? { left: 0, right: 0, up, down } : o));
         return;
       }
       const box = el.getBoundingClientRect();
@@ -98,8 +109,11 @@ function useOffscreen(deps: unknown[]) {
         if (r.right > box.right + 1) right += 1;
         else if (r.left < edge - 1) left += 1;
       }
-      setOff((o) => (o.left === left && o.right === right ? o : { left, right }));
-    });
+      setOff((o) => (o.left === left && o.right === right && o.up === up
+        && o.down === down ? o : { left, right, up, down }));
+    };
+    frame.current = requestAnimationFrame(run);
+    later.current = setTimeout(run, 160);
   }, []);
   const fade = useScrollFade<HTMLDivElement>();
   const cleanup = useRef<(() => void) | null>(null);
@@ -118,6 +132,7 @@ function useOffscreen(deps: unknown[]) {
       el.removeEventListener("scroll", measure);
       ro?.disconnect();
       cancelAnimationFrame(frame.current);
+      clearTimeout(later.current);
     };
   }, [fade, measure]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -127,8 +142,16 @@ function useOffscreen(deps: unknown[]) {
     // smooth scroll (the section 44 guard).
     wrap.current?.scrollBy({ left: dir * wrap.current.clientWidth * 0.75,
                              behavior: scrollBehavior() });
-  return { ref, off, scroll };
+  const edge = (to: "top" | "bottom") => {
+    const el = wrap.current;
+    if (el) el.scrollTo({ top: to === "top" ? 0 : el.scrollHeight,
+                          behavior: scrollBehavior() });
+  };
+  return { ref, off, scroll, edge };
 }
+
+/** Rows past which a table scrolls inside its own box (see `box`). */
+export const BOX_ROWS = 12;
 
 export function DataTable<T>({
   rows,
@@ -145,6 +168,7 @@ export function DataTable<T>({
   note,
   serverSort,
   tableId,
+  box,
 }: {
   rows: T[];
   columns: Column<T>[];
@@ -167,6 +191,15 @@ export function DataTable<T>({
    * broken one. A page that already runs `useColumnChoice` leaves it unset.
    */
   tableId?: string;
+  /**
+   * Scroll INSIDE the table's own box, both ways: a fixed height with the
+   * header row pinned to the top and the identity column to the left, and
+   * jump buttons above it. Default: on for any table longer than
+   * `BOX_ROWS`, because the sideways scrollbar of a fifty-row table sat
+   * under row fifty -- "I still can't see what's in the right" (Top
+   * Traders, reported with a screenshot).
+   */
+  box?: boolean;
 }) {
   const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" } | null>(
     initialSort ?? null,
@@ -208,12 +241,39 @@ export function DataTable<T>({
   if (!rows.length) return <p className="empty">{empty}</p>;
 
   const pinned = (c: Column<T>) => (c.key === stickyKey ? "sticky-col" : "");
+  const boxed = box ?? view.length > BOX_ROWS;
+  const o = over.off;
+  const canMove = o.left > 0 || o.right > 0 || o.up || o.down;
   return (
     <>
-      {tableId && (
-        <div className="table-tools"><ColumnChooser choice={choice} /></div>
+      {(tableId || (boxed && canMove)) && (
+        <div className="table-tools">
+          {boxed && canMove && (
+            // JUMPS, for a mouse with no sideways wheel and a box whose
+            // scrollbars are easy to miss. Each is disabled when there is
+            // nothing that way.
+            <span className="table-nav" role="group" aria-label="Move around the table">
+              <button type="button" className="ghost tiny" disabled={!o.left}
+                      aria-label="Scroll left" title={o.left ? `${o.left} column${o.left === 1 ? "" : "s"} to the left` : "At the left edge"}
+                      onClick={() => over.scroll(-1)}>◀</button>
+              <button type="button" className="ghost tiny" disabled={!o.right}
+                      aria-label="Scroll right" title={o.right ? `${o.right} more column${o.right === 1 ? "" : "s"} to the right` : "At the right edge"}
+                      onClick={() => over.scroll(1)}>▶</button>
+              <button type="button" className="ghost tiny" disabled={!o.up}
+                      aria-label="Jump to the top" title="First row"
+                      onClick={() => over.edge("top")}>▲</button>
+              <button type="button" className="ghost tiny" disabled={!o.down}
+                      aria-label="Jump to the bottom" title="Last row"
+                      onClick={() => over.edge("bottom")}>▼</button>
+              {o.right > 0 && (
+                <span className="muted small">{o.right} more column{o.right === 1 ? "" : "s"} →</span>
+              )}
+            </span>
+          )}
+          {tableId && <ColumnChooser choice={choice} />}
+        </div>
       )}
-      <div className="table-wrap" ref={over.ref}>
+      <div className={boxed ? "table-wrap box" : "table-wrap"} ref={over.ref}>
         <table className={[dense ? "dense" : "", "sortable",
                            selectable && stickyKey ? "has-pick" : ""].join(" ")}>
           <thead>

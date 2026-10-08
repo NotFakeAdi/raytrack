@@ -44020,6 +44020,87 @@ def test_a_transfer_stored_twice_through_a_null_key_moves_the_bag_once():
           round(b["qty"], 6), 60.0)
 
 
+def test_top_traders_say_where_each_wallet_was_found_and_scroll_in_their_own_box():
+    """Reported with two screenshots of Top Traders: "I still can't see
+    what's in the right? ... add a internal page scroll for left right top
+    bottom ... also add Found from and list where this wallet was found,
+    like if any specific play".
+
+    Found from: every row names the /scan or Discovery run, the top-traders
+    walk or winner (with rank and return there) and the alerts that
+    surfaced it, read in a fixed number of queries per batch. The table: a
+    long one scrolls inside its own box both ways, the header pinned to the
+    top and the wallet to the left, with jump buttons above it -- the
+    sideways scrollbar of a fifty-row table sat under row fifty."""
+    import io
+    import time as _t
+    from data import engine, registry
+    from data import plays
+    from services import found_from as FF, top_wallets as tw
+    _fresh_store()
+    now = int(_t.time())
+    W = "Found" + "W" * 39
+    SCAN_TOK, RUN_TOK, PLAY_TOK = ("Scn" + "s" * 41, "Run" + "r" * 41,
+                                   "Ply" + "p" * 41)
+    for tok, sym in ((SCAN_TOK, "SCANME"), (RUN_TOK, "RUNME")):
+        engine.execute("INSERT INTO tokens(chain,address,symbol,first_seen,"
+                       "last_seen) VALUES(?,?,?,?,?)",
+                       ("solana", tok, sym, now, now), write=True)
+    for src, tok, rank in (("TELEGRAM", SCAN_TOK, 4), ("DASHBOARD", RUN_TOK, 9)):
+        engine.execute("INSERT INTO discovery_runs(chain,token,started_at,"
+                       "status,source) VALUES(?,?,?,?,?)",
+                       ("solana", tok, now - 50, "done", src), write=True)
+        rid = engine.scalar("SELECT MAX(id) FROM discovery_runs", default=0)
+        engine.execute("INSERT INTO discovery_wallets(run_id,chain,wallet,"
+                       "rank,observed_at) VALUES(?,?,?,?,?)",
+                       (rid, "solana", W, rank,
+                        now - (30 if src == "TELEGRAM" else 40)), write=True)
+    plays.record("solana", PLAY_TOK, "TOP_TRADERS",
+                 [{"wallet": W, "rank": 3, "return_pct": 240.0,
+                   "strong": True}], role="trader", symbol="PLAYME")
+    registry.observe("solana", W, source="WATCH_ALERT", token="Alr" + "a" * 41,
+                     observed_at=now - 10)
+    got = FF.for_wallets("solana", [W, "Nobody" + "n" * 38])[W]
+    kinds = [e["kind"] for e in got["entries"]]
+    check("a play leads, then the scans, then the alert",
+          kinds, ["top_traders", "scan", "discovery", "alert"])
+    check("the play carries its token, rank and return",
+          FF.words(got["entries"][0]), "Top traders · PLAYME #3 +240%")
+    check("a Telegram scan reads /scan, a dashboard run Discovery",
+          (FF.words(got["entries"][1]), FF.words(got["entries"][2])),
+          ("/scan · SCANME #4", "Discovery · RUNME #9"))
+    check("a wallet with nothing recorded gets no entry, not 'nowhere'",
+          "Nobody" + "n" * 38 in FF.for_wallets("solana", ["Nobody" + "n" * 38]),
+          False)
+
+    # The table rows carry it, and the build's reads stay fixed.
+    src = io.open("services/top_wallets.py", encoding="utf-8").read()
+    check("Top Traders rows are given found_from in the batched link read",
+          ("found_from.for_wallets(chain, addrs)" in src,
+           '"found_from": link.get("found_from") or []' in src), (True, True))
+    from services import wallet_export as WX
+    check("and the export has a found-from column",
+          ("found_from_text", "found from") in WX.TOP_COLUMNS, True)
+    page = io.open("dashboard/web/src/pages/TopWallets.tsx", encoding="utf-8").read()
+    check("the page shows it beside the wallet",
+          ('key: "found_from", label: "Found from"' in page,
+           "<FoundFrom chain={r.chain}" in page), (True, True))
+
+    dt = io.open("dashboard/web/src/components/DataTable.tsx", encoding="utf-8").read()
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    check("a long table is boxed by default",
+          ("const boxed = box ?? view.length > BOX_ROWS;" in dt,
+           '"table-wrap box"' in dt), (True, True))
+    check("with jump buttons left, right, top and bottom",
+          all(f'aria-label="{w}"' in dt for w in
+              ("Scroll left", "Scroll right", "Jump to the top",
+               "Jump to the bottom")), True)
+    check("the box scrolls both ways under a height cap",
+          ".table-wrap.box { overflow: auto; max-height:" in css, True)
+    check("and its header row stays on top",
+          ".table-wrap.box thead th { position: sticky; top: 0;" in css, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

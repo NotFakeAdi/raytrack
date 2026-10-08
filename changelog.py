@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.399",
+        "headline": "Every column of a big table is reachable, and each wallet says where it was found",
+        "fixed": [
+            "<b>Long tables now scroll inside their own box</b>, left-right and "
+            "up-down, with the column names pinned on top and the wallet "
+            "pinned on the left — so the columns on the right of Top Traders "
+            "are always reachable. ◀ ▶ ▲ ▼ buttons above each table jump "
+            "sideways or to the first and last row, and say how many columns "
+            "are still to the right.",
+        ],
+        "added": [
+            "<b>Found from</b> on Top Traders, right after the wallet: the /scan "
+            "or Discovery run, the top-traders walk or the winner it was early "
+            "in (with its rank and return there), or the alert that first "
+            "named it. Hover for the full list; it is in the Excel export too.",
+        ],
+    },
+    {
         "version": "2026.09.25.398",
         "headline": "A token sent away is counted once, even when it was stored twice",
         "fixed": [

@@ -26,7 +26,7 @@ import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, DataState, Freshly, Metric, Panel, StaleNote, Stat, Tabs,
+  Badge, Body, Chain, DataState, Freshly, Metric, Panel, Prov, StaleNote, Stat, Tabs,
   WalletLink, ago, num, pct, type State, usd,
 } from "../lib/ui";
 import { useUrlFilters, useUrlNumber } from "../lib/urlstate";
@@ -87,6 +87,11 @@ interface Row {
   fwd_median_24h_pct?: number | null;
   fwd_median_mfe_pct?: number | null;
   fwd_follow_5m?: number | null;
+  // The quality engine's follow / lifetime / recent verdicts (section 35's
+  // contract): drawn as columns only when the rows carry them.
+  follow_state?: string | null;
+  lifetime_quality?: string | null;
+  recent_form?: string | null;
 }
 
 interface Payload {
@@ -95,7 +100,13 @@ interface Payload {
   sortable: string[];
   periods: string[];
   universe: { note: string; qualified: number; considered: number;
-              excluded_infrastructure?: number; insufficient_period?: number };
+              excluded_infrastructure?: number; insufficient_period?: number;
+              built_at?: number };
+  vocabulary?: { evidence_states?: string[]; characteristics?: string[];
+                 behaviours?: string[]; follow_states?: string[] };
+  /** How each figure is computed (services/metric_methods), and its source. */
+  methods?: Record<string, string>;
+  source?: string;
   summary?: { wallets: number; measured: number; in_profit: number; in_loss: number;
               total_pnl_usd: number | null; capital_usd: number | null };
   evidence_gate?: { applied: boolean; gate: string; passed: number; note: string };
@@ -128,6 +139,11 @@ const SORTS: [string, string][] = [
 ];
 const FLOORS = ["1", "3", "5", "10", "20", "50"];
 
+/** The evidence ladder, for the floor filter while the server's own
+ *  vocabulary has not arrived. EXCEPTIONAL is the rung above NOTABLE. */
+const EVIDENCE = ["NEW", "INSUFFICIENT", "EARLY_EVIDENCE", "MEASURED",
+                  "CONSISTENT", "PROVEN", "NOTABLE", "EXCEPTIONAL"];
+
 const empty = {
   chain: "",
   period: "30d",
@@ -137,7 +153,14 @@ const empty = {
   include_excluded: false,
   order_by: "total_pnl_usd",
   order_dir: "desc",
+  // Section 35: behaviour, rankings and rich are filters here, not pages.
+  behaviour: "",
+  characteristic: "",
+  min_evidence: "",
+  follow: "",
 };
+
+const word = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLowerCase();
 
 /** A money cell that says WHY it is blank instead of printing a dash. */
 function Money({ v, state }: { v: number | null | undefined; state?: string | null }) {
@@ -175,20 +198,48 @@ export default function TopWallets() {
   const periods = (live.data?.periods?.length ? live.data.periods : DEFAULT_PERIODS)
     .map((p) => [p, PERIOD_LABEL[p] ?? p.toUpperCase()] as [string, string]);
   const sortable = live.data?.sortable ?? SORTS.map(([k]) => k);
+  // PROVENANCE (section 59): every column hint and money cell reads the
+  // server's one dictionary of methods, so this page and the wallet page
+  // cannot describe one figure two ways. A key the server has not sent
+  // falls back to the page's own sentence.
+  const m = live.data?.methods ?? {};
+  const vocab = live.data?.vocabulary ?? {};
+  const builtAt = live.data?.universe?.built_at ?? null;
+  const source = live.data?.source ?? "RayTrack ledger";
+  const periodWord = PERIOD_LABEL[String(f.period)] ?? String(f.period).toUpperCase();
+  const prov = (r: Row, key: string, v: React.ReactNode) => (
+    <Prov source={source} at={builtAt} chain={r.chain} subject={r.wallet}
+          method={m[key]}
+          basis={r.state === "insufficient"
+            ? `${periodWord}: ${r.why || `only ${r.days_covered ?? "?"} days seen`}`
+            : `${periodWord}, the whole period covered`}>
+      {v}
+    </Prov>
+  );
+  const rowsHave = (k: keyof Row) => !!live.data?.rows?.some((r) => r[k]);
 
   const columns: Column<Row>[] = [
-    { key: "wallet", label: "Wallet",
+    { key: "wallet", label: "Wallet", sticky: true,
       cell: (r) => (
         <span className="stack">
-          <WalletLink chain={r.chain} address={r.wallet} from="Top Wallets" />
+          <WalletLink chain={r.chain} address={r.wallet} from="Top Traders" />
           <Chain chain={r.chain} />
           {r.excluded_from_rankings && (
             <Badge tone="warn" title={r.exclusion_reason ?? undefined}>infrastructure</Badge>
           )}
         </span>
       ) },
+    // The engine's follow / lifetime / recent verdicts, when it sends them.
+    ...(rowsHave("follow_state") ? [{
+      key: "follow", label: "Follow",
+      hint: m.follow_state ?? "Whether the record supports following this wallet's buys: FOLLOW, WATCH, DO NOT FOLLOW or UNPROVEN.",
+      cell: (r: Row) => (r.follow_state
+        ? <Badge tone={r.follow_state === "FOLLOW" ? "ok" : r.follow_state === "DO_NOT_FOLLOW" ? "bad" : "muted"}>
+            {word(r.follow_state)}</Badge>
+        : <DataState state="not_measured" />),
+    }] : []),
     { key: "evidence", label: "Evidence",
-      hint: "How much the record can bear (NEW → NOTABLE). Hover for what earned it and what the next level needs.",
+      hint: m.evidence_state ?? "How much the record can bear (NEW → NOTABLE → EXCEPTIONAL). Hover for what earned it and what the next level needs.",
       cell: (r) => (
         <VerdictChip label="Evidence" state={r.evidence_state}
                      tone={QUALITY_TONES.evidence[r.evidence_state ?? ""]}
@@ -196,8 +247,23 @@ export default function TopWallets() {
                      next={r.evidence_next}
                      empty="The quality engine has no verdict for this row." />
       ) },
+    ...(rowsHave("lifetime_quality") ? [{
+      key: "lifetime", label: "Lifetime quality", abbr: "Lifetime",
+      hint: m.lifetime_quality ?? "The verdict on the wallet's whole recorded history.",
+      cell: (r: Row) => (r.lifetime_quality
+        ? <Badge tone={QUALITY_TONES.quality[r.lifetime_quality] ?? "muted"}>{word(r.lifetime_quality)}</Badge>
+        : <DataState state="not_measured" />),
+    }] : []),
+    ...(rowsHave("recent_form") ? [{
+      key: "recent", label: "Recent form", abbr: "Form",
+      hint: m.recent_form ?? "How the wallet is doing lately, apart from its lifetime record.",
+      cell: (r: Row) => (r.recent_form
+        ? <Badge tone={/STRONG|GOOD/.test(r.recent_form) ? "ok" : /WEAK/.test(r.recent_form) ? "bad" : "muted"}>
+            {word(r.recent_form)}</Badge>
+        : <DataState state="unknown" />),
+    }] : []),
     { key: "quality", label: "Trader", orderKey: "consistency",
-      hint: "Trader quality from the ledger (UNPROVEN → EXCEPTIONAL). Sorts by the verdict, then by the evidence behind it.",
+      hint: m.consistency ?? "Trader quality from the ledger (UNPROVEN → EXCEPTIONAL). Sorts by the verdict, then by the evidence behind it.",
       cell: (r) => (
         <VerdictChip label="Trader quality" state={r.trader_quality}
                      tone={QUALITY_TONES.quality[r.trader_quality ?? ""]}
@@ -209,47 +275,51 @@ export default function TopWallets() {
     { key: "concerns", label: "Concerns",
       cell: (r) => <ConcernChips codes={r.concerns} /> },
     { key: "characteristics", label: "Category",
-      hint: "DORMANT, FRESHIE, WHALE, RICH — what the wallet is, not how good it is.",
+      hint: m.characteristics ?? "DORMANT, FRESHIE, WHALE, RICH — what the wallet is, not how good it is.",
       cell: (r) => <CharacteristicChips labels={r.characteristics} /> },
-    { key: "behaviour", label: "Behaviour",
+    { key: "behaviour", label: "Behaviour", hint: m.behaviour,
       cell: (r) => (r.behaviour && r.behaviour !== "UNKNOWN"
         ? <Badge tone="info">{r.behaviour.toLowerCase()}</Badge>
         : <DataState state="insufficient" note="Too few completed positions to name how it trades." />) },
     { key: "total", label: "Total P&L", align: "right", orderKey: "total_pnl_usd",
-      hint: "Realised in the period plus unrealised on what is still open.",
-      cell: (r) => <b><Money v={r.total_pnl_usd} /></b> },
+      hint: m.total_pnl_usd ?? "Realised in the period plus unrealised on what is still open.",
+      cell: (r) => (r.total_pnl_usd == null ? <Money v={null} />
+        : prov(r, "total_pnl_usd", <b><Money v={r.total_pnl_usd} /></b>)) },
     { key: "realised", label: "Realised", align: "right", orderKey: "realised_usd",
-      cell: (r) => <Money v={r.realised_usd} state={r.realised_state} /> },
+      hint: m.realised_usd,
+      cell: (r) => (r.realised_usd == null ? <Money v={null} state={r.realised_state} />
+        : prov(r, "realised_usd", <Money v={r.realised_usd} state={r.realised_state} />)) },
     { key: "unrealised", label: "Unrealised", align: "right", orderKey: "unrealised_usd",
+      hint: m.unrealised_usd,
       cell: (r) => <Money v={r.unrealised_usd} state={r.unrealised_state} /> },
     { key: "roi", label: "ROI", align: "right", orderKey: "roi_pct",
-      hint: "Total P&L over the buy capital in the period.",
+      hint: m.roi_pct ?? "Total P&L over the buy capital in the period.",
       cell: (r) => (r.roi_pct == null ? <DataState state="not_measured" /> : pct(r.roi_pct)) },
-    { key: "pf", label: "PF", align: "right", orderKey: "profit_factor",
-      hint: "Profit factor: gross win over gross loss on completed positions in the period.",
+    { key: "pf", label: "Profit factor", abbr: "PF", align: "right", orderKey: "profit_factor",
+      hint: m.profit_factor ?? "Profit factor: gross win over gross loss on completed positions in the period.",
       cell: (r) => (r.profit_factor == null
         ? <DataState state="insufficient" note="No losing position, or no completed one, in the period." />
-        : r.profit_factor.toFixed(2)) },
-    { key: "exp", label: "Expectancy", align: "right", orderKey: "expectancy_usd",
-      hint: "Average result per completed position in the period.",
+        : prov(r, "profit_factor", r.profit_factor.toFixed(2))) },
+    { key: "exp", label: "Expectancy", abbr: "Exp/pos", align: "right", orderKey: "expectancy_usd",
+      hint: m.expectancy_usd ?? "Average result per completed position in the period.",
       cell: (r) => <Money v={r.expectancy_usd} state="insufficient" /> },
-    { key: "dd", label: "Drawdown", align: "right", orderKey: "lowest_drawdown",
-      hint: "Worst realised drawdown as a share of the capital its positions put in. Sorting puts the smallest first.",
+    { key: "dd", label: "Max drawdown", abbr: "Drawdown", align: "right", orderKey: "lowest_drawdown",
+      hint: m.max_drawdown_pct_of_capital ?? "Worst realised drawdown as a share of the capital its positions put in. Sorting puts the smallest first.",
       cell: (r) => (r.max_drawdown_pct_of_capital == null
         ? <DataState state="insufficient" />
         : <span className={r.max_drawdown_pct_of_capital >= 50 ? "bad" : ""}>{r.max_drawdown_pct_of_capital.toFixed(0)}%</span>) },
-    { key: "form", label: "90D form", align: "right", orderKey: "form_90d_usd",
-      hint: "Realised over the last 90 days -- only a MEASURED 90 days; a refused one is unknown, never a shorter window.",
+    { key: "form", label: "90-day form", abbr: "90D form", align: "right", orderKey: "form_90d_usd",
+      hint: m.form_90d_usd ?? "Realised over the last 90 days -- only a MEASURED 90 days; a refused one is unknown, never a shorter window.",
       cell: (r) => (r.form_90d_usd == null
         ? <Badge tone="muted" title={r.form_90d ?? undefined}>{(r.form_90d ?? "unknown").toLowerCase()}</Badge>
         : <Money v={r.form_90d_usd} />) },
     { key: "win", label: "Win rate", align: "right", orderKey: "win_rate",
-      hint: "Share of sells that realised a gain, over the sells whose cost was known.",
+      hint: m.win_rate ?? "Share of sells that realised a gain, over the sells whose cost was known.",
       cell: (r) => (r.win_rate == null
         ? <span className="muted">{r.sells ? "cost unknown" : "no sells"}</span>
         : <span>{r.win_rate.toFixed(0)}% <span className="muted">of {r.graded_sells}</span></span>) },
-    { key: "signal", label: "Signal", orderKey: "signal_quality",
-      hint: "How the bot's alerts on this wallet turned out, one per watch event.",
+    { key: "signal", label: "Signal quality", abbr: "Signal", orderKey: "signal_quality",
+      hint: m.signal_quality ?? "How the bot's alerts on this wallet turned out, one per watch event.",
       cell: (r) => (
         <VerdictChip label="Signal quality" state={r.signal_quality}
                      tone={QUALITY_TONES.signal[r.signal_quality ?? ""]}
@@ -257,37 +327,41 @@ export default function TopWallets() {
       ) },
     // THE SIGNAL GROUP (.389): forward returns after the wallet's own buys,
     // sampled from stored snapshots. Unknown is said, never drawn as 0.
-    { key: "fwd_hit", label: "Fwd hit +24h", align: "right", orderKey: "fwd_hit_rate_24h",
-      hint: "Share of its buys (one per token episode) the token was up 24h later, from stored snapshots.",
+    { key: "fwd_hit", label: "Forward hit rate +24h", abbr: "Fwd hit +24h", align: "right",
+      orderKey: "fwd_hit_rate_24h",
+      hint: m.fwd_hit_rate_24h ?? "Share of its buys (one per token episode) the token was up 24h later, from stored snapshots.",
       cell: (r) => (r.fwd_hit_rate_24h == null
         ? <DataState state="unknown" note={r.fwd_episodes ? "Too few buys with a +24h sample." : "No buy of it measured forward yet."} />
         : <span>{r.fwd_hit_rate_24h.toFixed(0)}% <span className="muted">of {num(r.fwd_episodes ?? 0)}</span></span>) },
-    { key: "fwd_med", label: "Fwd median +24h", align: "right", orderKey: "fwd_median_24h_pct",
-      hint: "Median return 24h after its buys, over the buys with a +24h sample.",
+    { key: "fwd_med", label: "Forward median +24h", abbr: "Fwd med +24h", align: "right",
+      orderKey: "fwd_median_24h_pct",
+      hint: m.fwd_median_24h_pct ?? "Median return 24h after its buys, over the buys with a +24h sample.",
       cell: (r) => (r.fwd_median_24h_pct == null
         ? <DataState state="unknown" note="No buy with a +24h sample." />
         : <span className={r.fwd_median_24h_pct >= 0 ? "ok" : "bad"}>{pct(r.fwd_median_24h_pct)}</span>) },
-    { key: "fwd_mfe", label: "Fwd MFE", align: "right",
-      hint: "Median best sampled price within 24h of its buys.",
+    { key: "fwd_mfe", label: "Forward max favourable excursion", abbr: "Fwd MFE", align: "right",
+      hint: m.fwd_median_mfe_pct ?? "Median best sampled price within 24h of its buys.",
       cell: (r) => (r.fwd_median_mfe_pct == null
         ? <DataState state="unknown" note="No snapshot in the 24h after any buy." />
         : pct(r.fwd_median_mfe_pct)) },
-    { key: "fwd_follow", label: "Follow +5m", align: "right",
-      hint: "Median share of the wallet's sampled move still ahead of somebody buying 5 minutes later. Often unknown: snapshots are ~30 min apart.",
+    { key: "fwd_follow", label: "Followability +5m", abbr: "Follow +5m", align: "right",
+      hint: m.fwd_follow_5m ?? "Median share of the wallet's sampled move still ahead of somebody buying 5 minutes later. Often unknown: snapshots are ~30 min apart.",
       cell: (r) => (r.fwd_follow_5m == null
         ? <DataState state="unknown" note="No snapshot near +5m after a buy that went up; sampling is ~30 min." />
         : `${Math.round(r.fwd_follow_5m * 100)}%`) },
     { key: "confidence", label: "Confidence",
-      hint: "How much of the record could be read: INSUFFICIENT, PARTIAL, MEASURED, VERIFIED.",
+      hint: m.data_confidence ?? "How much of the record could be read: INSUFFICIENT, PARTIAL, MEASURED, VERIFIED.",
       cell: (r) => (
         <VerdictChip label="Data confidence" state={r.data_confidence}
                      tone={QUALITY_TONES.confidence[r.data_confidence ?? ""]} />
       ) },
-    { key: "trades", label: "Trades", align: "right", orderKey: "trades",
+    { key: "trades", label: "Trades", align: "right", orderKey: "trades", hint: m.trades,
       cell: (r) => <span>{num(r.trades)} <span className="muted">{r.buys}b/{r.sells}s</span></span> },
     { key: "capital", label: "Capital", align: "right", orderKey: "capital_usd",
+      hint: m.capital_usd,
       cell: (r) => (r.capital_usd == null ? <span className="muted">no priced buys</span> : usd(r.capital_usd)) },
-    { key: "open", label: "Open", align: "right", orderKey: "open_positions",
+    { key: "open", label: "Open positions", abbr: "Open", align: "right", orderKey: "open_positions",
+      hint: m.open_positions,
       cell: (r) => num(r.open_positions) },
     { key: "coverage", label: "Coverage", align: "right",
       cell: (r) => (r.state === "insufficient"
@@ -313,11 +387,11 @@ export default function TopWallets() {
   return (
     <>
       <div className="page-head">
-        <h1>Top Wallets</h1>
+        <h1>Top Traders</h1>
         <span className="sub">
           What wallets made or lost, per period, from the RayTrack ledger, with the quality
           engine's verdicts beside each. Sorted over every matching wallet — not just this page.
-          No combined score.
+          No combined score. Behaviour, category and evidence are filters here.
         </span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
@@ -355,6 +429,49 @@ export default function TopWallets() {
             Include partial periods
           </label>
         </div>
+        {/* SECTION 35: behaviour, category (rich, whale, ...) and the
+            evidence floor are FILTERS of this one list rather than pages
+            of their own -- applied on the server before the sort, sent to
+            the export, and each option a value the engine produces. The
+            follow verdict appears only once some row carries one: a select
+            whose every option matches nothing is a control that cannot
+            fire. */}
+        <div className="filter-row compact-selects">
+          <label htmlFor="tw-evidence">Evidence ≥</label>
+          <select id="tw-evidence" value={String(f.min_evidence)}
+                  onChange={(e) => set("min_evidence", e.target.value)}>
+            <option value="">any</option>
+            {(vocab.evidence_states?.length ? vocab.evidence_states : EVIDENCE)
+              .filter((s) => s !== "NEW" && s !== "INSUFFICIENT")
+              .map((s) => <option key={s} value={s}>{word(s)}</option>)}
+          </select>
+          <label htmlFor="tw-behaviour">Behaviour</label>
+          <select id="tw-behaviour" value={String(f.behaviour)}
+                  onChange={(e) => set("behaviour", e.target.value)}>
+            <option value="">any</option>
+            {(vocab.behaviours ?? []).filter((b) => b !== "UNKNOWN")
+              .map((b) => <option key={b} value={b}>{word(b)}</option>)}
+          </select>
+          <label htmlFor="tw-category">Category</label>
+          <select id="tw-category" value={String(f.characteristic)}
+                  onChange={(e) => set("characteristic", e.target.value)}>
+            <option value="">any</option>
+            {(vocab.characteristics ?? ["DORMANT", "FRESHIE", "WHALE", "RICH"])
+              .map((c) => <option key={c} value={c}>{word(c)}</option>)}
+          </select>
+          {(!!vocab.follow_states?.length || !!f.follow) && (
+            <>
+              <label htmlFor="tw-follow">Follow</label>
+              <select id="tw-follow" value={String(f.follow)}
+                      onChange={(e) => set("follow", e.target.value)}>
+                <option value="">any</option>
+                {(vocab.follow_states ?? []).map((s) => (
+                  <option key={s} value={s}>{word(s)}</option>
+                ))}
+              </select>
+            </>
+          )}
+        </div>
       </div>
 
       {live.data?.summary && (
@@ -382,6 +499,13 @@ export default function TopWallets() {
         title={`${num(live.data?.total)} wallets`}
         note={uni?.note}
         actions={<>
+          {builtAt ? (
+            <Prov source={source} at={builtAt}
+                  method="Every figure is the ledger's own: one replay per wallet feeds every period, cached ten minutes."
+                  basis={uni?.note}>
+              <span className="muted small">built {ago(builtAt)} ago</span>
+            </Prov>
+          ) : null}
           {/* THE PAGE'S OWN FILTERS, minus paging: the file is what
               MATCHED, not the rows that happened to be on screen. Same
               reader both ends, so the two cannot disagree -- and the

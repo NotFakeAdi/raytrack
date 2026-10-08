@@ -72,6 +72,7 @@ export default function Watchers() {
     {
       key: "wallet",
       label: "Wallet",
+      sticky: true,
       cell: (w) => (
         <span>
           <WalletLink chain={w.chain} address={w.wallet} from="watchers" /> <Chain chain={w.chain} />
@@ -258,6 +259,7 @@ export default function Watchers() {
               rows={d.rows}
               columns={columns}
               dense
+              tableId="watchers"
               rowKey={(w) => `${w.chain}:${w.wallet}`}
               onRow={(w) => peek("wallet", w.chain, w.wallet)}
             />

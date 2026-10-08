@@ -77,7 +77,7 @@ export default function DormantSplit({ side, chain }: {
   const c = live.data?.counts ?? {};
 
   const columns: Column<Row>[] = [
-    { key: "wallet", label: "Wallet",
+    { key: "wallet", label: "Wallet", sticky: true,
       cell: (r) => (
         <span className="stack">
           <WalletLink chain={r.chain} address={r.wallet} from="dormant" />
@@ -169,7 +169,7 @@ export default function DormantSplit({ side, chain }: {
                 ? "No dormant wallet has proven itself yet: none has 3+ graded re-entries that gained, or a CONSISTENT-or-better ledger. They stay on the other tab until one does."
                 : "Every dormant wallet examined is proven. Nothing is unproven or bad right now."}>
           {(d) => (
-            <DataTable rows={d.rows} columns={columns} dense
+            <DataTable rows={d.rows} columns={columns} dense tableId={`dormant-${side}`}
                        rowKey={(r) => `${r.chain}:${r.wallet}`}
                        onRow={(r) => peek("wallet", r.chain, r.wallet)}
                        note={side === "proven"

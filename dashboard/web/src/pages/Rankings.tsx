@@ -270,6 +270,7 @@ export default function Rankings() {
     {
       key: "wallet",
       label: "Wallet",
+      sticky: true,
       cell: (r) => (
         <span>
           <WalletLink chain={r.chain} address={r.wallet} from="rankings" /> <Chain chain={r.chain} />

@@ -788,6 +788,13 @@ def quality(chain: str, addr: str, book: dict, prof: dict, port: dict,
     got["coverage_mode"] = prof.get("coverage_mode")
     got["history_complete"] = history_complete(prof)
     got["forward_returns"] = forward_section(chain, addr, ctx)
+    # PROVENANCE (section 59): every figure the quality and metrics panels
+    # print names its source, when it was read and how it is computed --
+    # the same sentences Top Traders' column hints read, one dictionary.
+    from services import metric_methods as _mm
+    got["source"] = _mm.SOURCE
+    got["read_at"] = int(time.time())
+    got["methods"] = _mm.methods()
     # The operator group this wallet sits in (POSSIBLE / LIKELY, never
     # verified), for the page's Linked wallets panel. Here rather than a
     # second route because the wallet page is pinned to its reads -- a panel

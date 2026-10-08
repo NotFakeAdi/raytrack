@@ -38141,7 +38141,11 @@ def test_the_wallets_overview_is_counted_by_the_server_from_the_engine():
     """Section 34: counts by evidence state and characteristic come from the
     API -- never from a page that fetched every row to count them -- and a
     count over a partial universe says so."""
-    from services import wallet_overview
+    # CHANGED DELIBERATELY (section 36/69): the characteristic tiles count
+    # the STORED verdicts the Freshies / Whales / Dormant lists read, so the
+    # evaluator's pass runs first, as it does in production; and the rungs
+    # gained CONSISTENT and the leaders that say who is good and why.
+    from services import wallet_evaluator, wallet_overview
     client, h = _admin_client("w388-overview.db")
     _w388_reset()
     now = int(time.time())
@@ -38149,18 +38153,24 @@ def test_the_wallets_overview_is_counted_by_the_server_from_the_engine():
     _w388_alert(W, "OTok" + "1" * 40, ["whale"], worth=250_000.0)
     _q_consistent(W, now, n=45)
     _w388_alert("Fres" + "1" * 40, "FTok" + "1" * 40, ["fresh"], worth=3_000.0)
+    wallet_evaluator.sweep_verdicts(now=now)
     got = wallet_overview.overview()
+    ev = got["evidence"]
     check("observed is every wallet recorded", got["observed"], 2)
     check("the measured trader counts at MEASURED or better",
-          got["evidence"]["measured"] >= 1, True)
-    check("and the rungs nest: notable <= proven <= measured",
-          got["evidence"]["notable"] <= got["evidence"]["proven"] <= got["evidence"]["measured"],
-          True)
+          ev["measured"] >= 1, True)
+    check("and the rungs nest: notable <= proven <= consistent <= measured",
+          ev["notable"] <= ev["proven"] <= ev["consistent"] <= ev["measured"], True)
     check("the whale is counted by the engine's one decider",
           got["characteristics"]["whale"], 1)
     check("and the freshie too", got["characteristics"]["freshie"], 1)
-    check("each half says what it examined",
-          bool(got["evidence"]["note"]) and got["characteristics"]["examined"] == 2, True)
+    check("each half says what it examined (every stored verdict)",
+          bool(ev["note"]) and got["characteristics"]["examined"] == 2, True)
+    lead = (ev.get("leaders") or [{}])[0]
+    check("the leaders name who is good, with why and on how much",
+          (lead.get("wallet"), bool(lead.get("why")),
+           (lead.get("graded_positions") or 0) >= 45, bool(lead.get("evidence_state"))),
+          (W, True, True, True))
     r = client.get("/admin/api/intel/top-wallets/overview", headers=h).json()
     check("the route serves it", r.get("observed"), 2)
     import io
@@ -38845,6 +38855,12 @@ def test_the_wallet_intelligence_screens_are_registered_and_careful():
     check("and routed", want <= {r["path"] for r in R.routed()}, True)
     check("the registry and the router still agree", R.consistency()["ok"], True)
     src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    # Section 35 (changed deliberately): they stay in the workspace but
+    # behind its More menu, never primary tabs of the wallet strip.
+    nav_src = src("lib/nav.ts")
+    check("and secondary: in the More menu, not the strip",
+          all("secondary: true" in nav_src.split(f'path: "{p}"', 1)[1].split("},", 1)[0]
+              for p in want), True)
     clean = src("pages/WalletCleanup.tsx")
     check("cleanup previews, polls the run, and applies only after a confirm",
           ('"/intel/cleanup/preview"' in clean and '"/intel/cleanup/last"' in clean
@@ -39010,11 +39026,16 @@ def test_every_registry_wallet_with_trades_gets_a_verdict_not_only_the_universe(
     check("the worker runs the sweep, off the event loop",
           "asyncio.to_thread(wallet_evaluator.sweep_verdicts)" in src, True)
     check("/health reports the progress", '"wallet_scoring"' in src, True)
+    # CHANGED DELIBERATELY (section 36): the owner asked for no engine
+    # counters on the Wallets overview -- no Assessed, no Machines, no
+    # "awaiting your call". Scoring progress stays on /health (asserted
+    # above), and the old discovery-value tile stays gone.
     tsx = io.open("dashboard/web/src/pages/Wallets.tsx", encoding="utf-8").read()
-    check("the Wallets tile counts verdicts, not the old discovery value",
-          ('label="Assessed"' in tsx,
+    check("the Wallets page carries no engine counters",
+          ('label="Assessed"' in tsx, 'label="Machines"' in tsx,
+           "awaiting your call" in tsx,
            'hint="have a discovery value — needs 3 sightings"' in tsx),
-          (True, False))
+          (False, False, False, False))
 
 
 def test_every_never_read_solana_wallet_is_queued_below_discovery():

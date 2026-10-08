@@ -15,6 +15,8 @@ import { Link } from "react-router-dom";
 import ChainTabs from "../components/ChainTabs";
 import Pager from "../components/Pager";
 import { Segmented } from "../components/Segmented";
+import { ExportMenu } from "../components/WalletActions";
+import { download } from "../lib/api";
 import {
   OPERATOR_NOTE, STRENGTH_TONE, kindWord, type OperatorGroup,
 } from "../lib/operators";
@@ -105,6 +107,10 @@ export default function Operators() {
       <Panel title={live.data?.total === 1 ? "1 group" : `${num(live.data?.total ?? null)} groups`}
              note={live.data?.note || OPERATOR_NOTE}
              actions={<>
+               {/* Section 57: one row per member of every group the filters
+                   match -- the whole set, not this page of groups. */}
+               <ExportMenu label="Export" run={(fmt) => download(
+                 `/intel/operators/export?${filterParams({ ...f, fmt })}`)} />
                <Action label="Recompute" path="/intel/operators/recompute" body={{}}
                        onDone={() => { live.reload(); one.reload(); }} />
                <Pager offset={offset} limit={PAGE} total={live.data?.total ?? null}

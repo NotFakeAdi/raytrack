@@ -182,6 +182,10 @@ export function useScrollFade<T extends HTMLElement = HTMLElement>(): (el: T | n
     el.addEventListener("scroll", apply, { passive: true });
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
     ro?.observe(el);
+    // AND WHAT IT HOLDS. A table wrap keeps its width while the table inside
+    // grows a column or a page of wider rows; observing the wrap alone left
+    // the fade saying "fits" over a table that had started to scroll.
+    if (el.firstElementChild) ro?.observe(el.firstElementChild);
     cleanup.current = () => {
       el.removeEventListener("scroll", apply);
       ro?.disconnect();

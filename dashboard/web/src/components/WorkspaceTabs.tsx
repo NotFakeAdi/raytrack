@@ -18,10 +18,11 @@
 // own: Patterns lives inside the Engine, and without the parent row there
 // was no way back to Signals from Archetypes except the browser's Back.
 
+import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
-  pageByPath, tabLabel, workspaceByKey, workspaceOf, workspaceTabs,
-  type WorkspaceDef,
+  pageByPath, tabLabel, workspaceByKey, workspaceMore, workspaceOf,
+  workspaceTabs, type WorkspaceDef,
 } from "../lib/nav";
 import { useScrollFade } from "../lib/motion";
 
@@ -75,10 +76,54 @@ export default function WorkspaceTabs() {
   const ws = workspaceOf(rel);
   if (!ws) return null;
   const parent = ws.parent ? workspaceByKey(ws.parent) : null;
+  const more = workspaceMore(ws);
   return (
     <>
       {parent && <Strip ws={parent} current={rel} label={`${parent.title} sections`} />}
-      <Strip ws={ws} current={rel} />
+      {more.length ? (
+        // THE MORE MENU IS A SIBLING OF THE STRIP, never inside it: the strip
+        // scrolls (`overflow-x: auto`), and a menu opened inside a scrolling
+        // box is clipped at its edge -- half a list, at 375 none of it.
+        <div className="ws-bar">
+          <Strip ws={ws} current={rel} />
+          <More ws={ws} current={rel} />
+        </div>
+      ) : (
+        <Strip ws={ws} current={rel} />
+      )}
     </>
+  );
+}
+
+/**
+ * Section 35: the pages a workspace keeps one click further in.
+ *
+ * The Wallets strip is the owner's eight categories; candidates, rankings,
+ * behaviour, operators, cleanup and sources are real pages a person still
+ * needs, just not the first thing to read. A native `<details>`, so it
+ * opens from the keyboard with no focus trap to get wrong. It closes when
+ * a page is chosen and whenever the route changes, and while one of its
+ * pages is open it says which ("More · Operators") and is lit like a tab.
+ */
+function More({ ws, current }: { ws: WorkspaceDef; current: string }) {
+  const pages = workspaceMore(ws);
+  const [open, setOpen] = useState(false);
+  useEffect(() => setOpen(false), [current]);
+  const lit = pages.find((p) => p.path === current);
+  return (
+    <details className={lit ? "ws-more active" : "ws-more"} open={open}
+             onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
+      <summary>More{lit ? ` · ${tabLabel(lit)}` : ""}</summary>
+      <nav className="ws-more-menu" aria-label={`More ${ws.title} sections`}>
+        {pages.map((p) => (
+          <Link key={p.path} to={`/admin/${p.path}`}
+                className={p.path === current ? "active" : ""}
+                aria-current={p.path === current ? "page" : undefined}
+                onClick={() => setOpen(false)}>
+            {tabLabel(p)}
+          </Link>
+        ))}
+      </nav>
+    </details>
   );
 }

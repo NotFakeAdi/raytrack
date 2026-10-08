@@ -70,7 +70,7 @@ const PAGE = 50;
 
 /** What each class means, in the service's own terms. */
 const CLASS_WORDS: Record<string, string> = {
-  notable: "evidence NOTABLE — the top rung",
+  notable: "evidence NOTABLE or EXCEPTIONAL — the top rungs",
   proven: "evidence PROVEN",
   measured: "measured on the evidence ladder",
   poor: "enough graded positions, expectancy at or below $0",

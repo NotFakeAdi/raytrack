@@ -583,6 +583,42 @@ VERDICT_COLUMNS = [
     ("signal_quality", "signal quality"), ("data_confidence", "confidence"),
 ]
 
+# Section 57: the rest of what the owner asked every category file to carry
+# -- who the wallet is (nickname, observations, first and last seen), WHY it
+# is listed, whether the record is many trades or one lucky one, the money
+# per recent window and what its own buys did afterwards. Appended here so
+# every gatherer that goes through `_plus_verdicts` gains them at once.
+# Unknown stays None (an empty cell): a refused 90D is not a 90D of zero.
+VERDICT_COLUMNS += [
+    ("nickname", "nickname"), ("observations", "observations"),
+    ("first_seen", "first seen"), ("last_seen", "last seen"),
+    ("why_notable", "why notable"),
+    ("life_profitable_tokens_pct", "profitable tokens %"),
+    ("life_outlier_share_pct", "best position % of PnL"),
+    ("life_pnl_excl_best_usd", "PnL excl. best position $"),
+    ("life_median_return_pct", "median position return %"),
+    ("pnl_7d_usd", "7d PnL $"), ("pnl_30d_usd", "30d PnL $"),
+    ("pnl_90d_usd", "90d PnL $"),
+    ("fwd_hit_rate_24h", "fwd hit rate +24h"),
+    ("fwd_median_24h_pct", "fwd median +24h %"),
+    ("fwd_median_peak_capture", "median peak capture"),
+    ("first_trade_ts", "first recorded trade"),
+    ("last_trade_ts", "last recorded trade"),
+]
+
+#: Recent windows the verdict columns carry, each from its own horizon row.
+VERDICT_WINDOWS = ("7d", "30d", "90d")
+
+
+def _window_pnl(hz: dict, window: str):
+    """A window's total P&L only when the ledger covers it. A refused window
+    holds the figure of a SHORTER span, and printing it under this label is
+    the 60D-answered-with-30D substitution (`wallet-ledger.md`)."""
+    h = (hz or {}).get(window) or {}
+    if h.get("state") not in ("measured", "partial"):
+        return None
+    return h.get("total_pnl_usd")
+
 
 def _joined(v):
     """A list as one readable cell; None stays None (an empty cell)."""
@@ -599,10 +635,25 @@ def verdict_fields(got: dict, universe: dict | None = None) -> dict:
     """One wallet's verdict columns, from a `wallet_quality.iter_wallets`
     entry. Unknown stays None so the cell is empty, never a zero."""
     q = got.get("quality") or {}
-    life = (got.get("horizons") or {}).get("all") or {}
+    hz = got.get("horizons") or {}
+    life = hz.get("all") or {}
     t = (got.get("book") or {}).get("totals") or {}
     u = universe or {}
+    fwd = (q.get("signal") or {}).get("forward") or {}
+    stamps = [int(x["ts"]) for x in ((got.get("book") or {}).get("trades") or [])
+              if x.get("ts")]
     return {
+        "why_notable": _joined(q.get("why_notable")),
+        "life_profitable_tokens_pct": life.get("profitable_tokens_pct"),
+        "life_outlier_share_pct": life.get("outlier_share_pct"),
+        "life_pnl_excl_best_usd": life.get("pnl_excl_best_usd"),
+        "life_median_return_pct": life.get("median_return_pct"),
+        **{f"pnl_{w}_usd": _window_pnl(hz, w) for w in VERDICT_WINDOWS},
+        "fwd_hit_rate_24h": fwd.get("hit_rate_24h"),
+        "fwd_median_24h_pct": fwd.get("median_24h_pct"),
+        "fwd_median_peak_capture": fwd.get("median_peak_capture"),
+        "first_trade_ts": min(stamps) if stamps else None,
+        "last_trade_ts": max(stamps) if stamps else None,
         "source": u.get("source"), "universe_status": u.get("status"),
         "characteristics": _joined(q.get("characteristics")),
         "behaviour": q.get("behaviour"),
@@ -644,11 +695,34 @@ def _universe_bulk(chain: str, addrs: list) -> dict:
 
 
 @safe({})
+def _registry_bulk(chain: str, addrs: list) -> dict:
+    """Who each wallet is to RayTrack -- its nickname (the one store,
+    `data/nicknames`), how often it was observed and when it was first and
+    last seen -- one registry read per chunk, never one per row."""
+    from data import nicknames as _nn
+    names = _nn.many(addrs) or {}
+    out: dict = {a: {"nickname": names.get(a), "observations": None,
+                     "first_seen": None, "last_seen": None} for a in addrs}
+    for chunk, marks in _in_chunks(addrs):
+        for r in engine.query(
+                f"SELECT address, discovery_count, first_seen, last_seen "
+                f"FROM wallets WHERE chain=? AND address IN ({marks})",
+                (chain, *chunk)) or []:
+            out.setdefault(r["address"], {"nickname": names.get(r["address"])})
+            out[r["address"]].update({
+                "observations": r.get("discovery_count"),
+                "first_seen": r.get("first_seen"),
+                "last_seen": r.get("last_seen")})
+    return out
+
+
+@safe({})
 def verdicts_bulk(chain: str, addrs: list) -> dict:
     """{address: verdict columns} for many wallets, batched."""
     from services import wallet_quality as _wq
     uni = _universe_bulk(chain, addrs)
-    return {a: verdict_fields(got, uni.get(a))
+    reg = _registry_bulk(chain, [norm_address(chain, a) for a in addrs]) or {}
+    return {a: {**verdict_fields(got, uni.get(a)), **(reg.get(a) or {})}
             for a, got in _wq.iter_wallets(chain, addrs)}
 
 
@@ -1776,6 +1850,25 @@ TOP_COLUMNS = [
     ("history_complete", "history complete"),
 ]
 
+# Section 57's checklist, on the Top Traders file: the wallet's name and
+# record with RayTrack, the sample behind every ratio, and whether the
+# record is many trades or one lucky one. Keys the page's rows carry, plus
+# the registry read `_registry_bulk` makes once per chunk.
+TOP_COLUMNS += [
+    ("nickname", "nickname"), ("observations", "observations"),
+    ("first_seen", "first seen"), ("last_seen", "last seen"),
+    ("graded_positions", "graded positions (sample)"),
+    ("graded_tokens", "graded tokens"),
+    ("profitable_tokens_pct", "profitable tokens %"),
+    ("pnl_excl_best_usd", "PnL excl. best position $"),
+    ("median_return_pct", "median position return %"),
+]
+
+#: Top Traders' own filters, so the file is the page (section 35).
+TOP_FILTERS = ("min_sample", "order_by", "order_dir", "measured_only",
+               "evidence_gate", "include_excluded", "behaviour",
+               "characteristic", "min_evidence", "follow")
+
 
 def _flatten_top(r: dict, universe: dict | None = None) -> dict:
     out = dict(r)
@@ -1805,20 +1898,22 @@ def gather_top(*, chain=None, period="30d", limit: int = MAX_ROWS,
     from services import top_wallets as TW
     got = TW.top_wallets(chain=chain, period=period, limit=int(limit),
                          **{k: v for k, v in filters.items()
-                            if k in ("min_sample", "order_by", "order_dir",
-                                     "measured_only", "evidence_gate",
-                                     "include_excluded")}) or {}
+                            if k in TOP_FILTERS}) or {}
     rows = got.get("rows") or got.get("wallets") or []
     by_chain: dict = {}
     for r in rows:
         by_chain.setdefault(r.get("chain"), []).append(r.get("wallet"))
     uni = {ch: _universe_bulk(ch, addrs) for ch, addrs in by_chain.items()}
+    reg = {ch: _registry_bulk(ch, addrs) or {} for ch, addrs in by_chain.items()}
     # Copies, flattened for a flat file: the page's cached rows are shared
     # with every other reader and must not be rewritten by an export.
     rows = [_flatten_top(r, (uni.get(r.get("chain")) or {}).get(r.get("wallet")))
             for r in rows]
     for r in rows:
         r.setdefault("period", period)
+        who = (reg.get(r.get("chain")) or {}).get(r.get("wallet")) or {}
+        for k in ("nickname", "observations", "first_seen", "last_seen"):
+            r[k] = who.get(k)
     total = got.get("total")
     return {"rows": rows, "meta": {
         "kind": "top", "chain": chain, "period": period, "count": len(rows),
@@ -1826,9 +1921,7 @@ def gather_top(*, chain=None, period="30d", limit: int = MAX_ROWS,
         "complete": total is not None and len(rows) >= total,
         "capped_at": int(limit) if total is not None and total > len(rows)
         else None,
-        **{k: filters.get(k) for k in ("min_sample", "order_by", "order_dir",
-                                       "measured_only", "evidence_gate",
-                                       "include_excluded")},
+        **{k: filters.get(k) for k in TOP_FILTERS},
         "universe": (got.get("universe") or {}).get("note"),
         "generated_at": int(time.time())}}
 
@@ -1875,6 +1968,193 @@ def gather_candidates(*, tab=None, chain=None, limit: int = MAX_ROWS,
                      "count": len(rows),
                      "capped_at": int(limit) if len(rows) >= int(limit) else None,
                      "generated_at": int(time.time())}}
+
+
+# ------------------------------------------ section 57: the missing files --
+#
+# Three wallet lists had no file at all: the candidate INBOX (wallets early
+# in winners, triaged on the dashboard -- the page's old export read the
+# retired lifecycle queue, `gather_candidates` above), each CHARACTERISTIC
+# list (Freshies, Whales, Rich, classified Dormant) and the OPERATOR groups.
+# Each gatherer reads through the page's own reader with the page's own
+# filters, writes every matching row up to MAX_ROWS (and says when it
+# stopped), and carries the verdict columns beside its own.
+
+def _named(rows: list, addr_key: str = "wallet") -> list:
+    """The one nickname store's name on every row, including wallets the
+    ledger has no book for (they get no verdict columns, but they still
+    have the name a person gave them)."""
+    try:
+        from data import nicknames as _nn
+        names = _nn.many([r.get(addr_key) for r in rows if r.get(addr_key)]) or {}
+    except Exception:                                        # noqa: BLE001
+        names = {}
+    for r in rows:
+        r.setdefault("nickname", names.get(r.get(addr_key)))
+    return rows
+
+
+def _capped(rows: list, total, cap: int) -> dict:
+    return {"wallets": len(rows), "total_matching": total,
+            "complete": total is not None and len(rows) >= total,
+            "capped_at": cap if total is not None and total > len(rows)
+            else None}
+
+
+INBOX_COLUMNS = [
+    ("chain", "chain"), ("address", "address"), ("nickname", "nickname"),
+    ("state", "state"), ("status", "inbox view"),
+    ("hits", "winners early in"),
+    ("winners_text", "winners (symbol #buyer rank)"),
+    ("trigger_token", "trigger token"), ("found_reason", "found because"),
+    ("history_complete", "history complete"),
+    ("created_ts", "proposed"), ("decided_ts", "decided"),
+    ("decided_why", "decision"),
+]
+
+
+@safe({"rows": [], "meta": {}})
+def gather_inbox(*, view: str = "qualified", chain=None,
+                 limit: int = MAX_ROWS, **_ignored) -> dict:
+    """The candidate inbox's view, through `wallet_import.inbox` -- the
+    reader the Candidates page shows -- with the verdicts beside each."""
+    from services import wallet_import as _wi
+    cap = max(1, min(int(limit), MAX_ROWS))
+    got = _wi.inbox(view, chain=chain or None, limit=cap) or {}
+    rows = []
+    for r in got.get("rows") or []:
+        x = dict(r)
+        x["winners_text"] = "; ".join(
+            f"{w.get('symbol') or w.get('token')} "
+            f"#{w['rank'] if w.get('rank') is not None else '?'}"
+            for w in (r.get("winners") or [])) or None
+        x.pop("winners", None)
+        # The inbox's stored-verdict copy is dropped: the verdict columns
+        # below are the ledger's own, and two "evidence" cells from two
+        # reads of one wallet would disagree the moment either is stale.
+        for k in ("evidence", "trader_quality", "realised_usd"):
+            x.pop(k, None)
+        x["created_ts"], x["decided_ts"] = r.get("created_at"), r.get("decided_at")
+        rows.append(x)
+    rows = _attach_verdicts(_named(rows, "address"), addr_key="address")
+    v = got.get("view") or view
+    total = (got.get("counts") or {}).get(v)
+    return {"rows": rows, "meta": {
+        "kind": "inbox", "view": v, "chain": chain, **_capped(rows, total, cap),
+        "error": got.get("error"), "generated_at": int(time.time())}}
+
+
+CHARACTERISTIC_COLUMNS = [
+    ("chain", "chain"), ("wallet", "address"), ("nickname", "nickname"),
+    ("characteristics", "category"), ("evidence_state", "evidence"),
+    ("trader_quality", "trader quality"), ("behaviour", "behaviour"),
+    ("signal_quality", "signal quality"), ("data_confidence", "confidence"),
+    ("why_stored", "why (stored verdict)"),
+    ("realised_usd", "realised PnL $ (stored verdict)"),
+    ("graded_positions", "graded positions"),
+    ("worth_usd", "worth $ (largest known figure)"),
+    ("worth_kind", "worth basis"), ("tx_count", "transactions"),
+    ("first_tx_ts", "first transaction"), ("observations", "observations"),
+    ("first_seen", "first seen"), ("last_seen", "last seen"),
+    ("coverage_mode", "coverage"), ("history_complete", "history complete"),
+    ("assessed_ts", "verdict assessed"),
+]
+
+
+@safe({"rows": [], "meta": {}})
+def gather_characteristic(*, label: str, chain=None, order: str = "evidence",
+                          limit: int = MAX_ROWS, **_ignored) -> dict:
+    """One characteristic list (FRESHIE, WHALE, RICH, DORMANT), through
+    `wallet_overview.members` -- the rows the overview tile counts and the
+    page lists -- in the page's order, with the verdicts beside each."""
+    from services import wallet_overview as _wo
+    cap = max(1, min(int(limit), MAX_ROWS))
+    got = _wo.members(label, chain or None, limit=cap, offset=0,
+                      order=order) or {}
+    rows = []
+    for r in got.get("rows") or []:
+        x = dict(r)
+        x["characteristics"] = _joined(r.get("characteristics"))
+        x["concerns"] = _joined(r.get("concerns"))
+        x["why_stored"] = _joined(r.get("why"))
+        x.pop("why", None)
+        x["assessed_ts"] = r.get("assessed_at")
+        rows.append(x)
+    rows = _attach_verdicts(rows)
+    return {"rows": rows, "meta": {
+        "kind": "characteristic", "label": got.get("label") or label,
+        "chain": chain, "order": got.get("order") or order,
+        **_capped(rows, got.get("total"), cap), "error": got.get("error"),
+        "source": got.get("source"), "generated_at": int(time.time())}}
+
+
+OPERATOR_COLUMNS = [
+    ("operator_id", "operator group"), ("strength", "strength"),
+    ("size", "wallets in group"), ("chain", "chain"), ("wallet", "address"),
+    ("nickname", "nickname"), ("families", "evidence families"),
+    ("summary", "evidence"), ("computed_ts", "derived"),
+]
+
+
+@safe({"rows": [], "meta": {}})
+def gather_operators(*, chain=None, strength=None, limit: int = MAX_ROWS,
+                     **_ignored) -> dict:
+    """One row per member of every operator group the page's filters match,
+    through `operators.groups` (biggest first). POSSIBLE / LIKELY only --
+    the file says probably one operator, never verified."""
+    from services import operators as _ops
+    cap = max(1, min(int(limit), MAX_ROWS))
+    got = _ops.groups(chain=chain or None, strength=strength or None,
+                      limit=MAX_ROWS, offset=0) or {}
+    rows = []
+    for g in got.get("rows") or []:
+        ev = g.get("evidence") or {}
+        for w in g.get("wallets") or []:
+            rows.append({
+                "operator_id": g.get("operator_id"),
+                "strength": g.get("strength"), "size": g.get("size"),
+                "chain": g.get("chain"), "wallet": w,
+                "families": _joined(ev.get("families")),
+                "summary": g.get("summary"),
+                "computed_ts": g.get("computed_at")})
+    groups_total = got.get("total")
+    every = len(rows) if groups_total is not None and \
+        groups_total <= len(got.get("rows") or []) else None
+    rows = _attach_verdicts(_named(rows[:cap]))
+    return {"rows": rows, "meta": {
+        "kind": "operators", "chain": chain, "strength": strength,
+        "groups": groups_total, **_capped(rows, every, cap),
+        "note": got.get("note"), "generated_at": int(time.time())}}
+
+
+def inbox_csv(bundle: dict) -> str:
+    return _csv(bundle.get("rows") or [], _plus_verdicts(INBOX_COLUMNS))
+
+
+def inbox_xlsx(bundle: dict) -> bytes:
+    return _xlsx(bundle.get("rows") or [], _plus_verdicts(INBOX_COLUMNS),
+                 "Candidate inbox", _about(bundle.get("meta")))
+
+
+def characteristic_csv(bundle: dict) -> str:
+    return _csv(bundle.get("rows") or [],
+                _plus_verdicts(CHARACTERISTIC_COLUMNS))
+
+
+def characteristic_xlsx(bundle: dict) -> bytes:
+    label = str((bundle.get("meta") or {}).get("label") or "wallets").title()
+    return _xlsx(bundle.get("rows") or [],
+                 _plus_verdicts(CHARACTERISTIC_COLUMNS), label,
+                 _about(bundle.get("meta")))
+
+
+def operators_csv(bundle: dict) -> str:
+    return _csv(bundle.get("rows") or [], _plus_verdicts(OPERATOR_COLUMNS))
+
+
+def operators_xlsx(bundle: dict) -> bytes:
+    return _xlsx(bundle.get("rows") or [], _plus_verdicts(OPERATOR_COLUMNS),
+                 "Operators", _about(bundle.get("meta")))
 
 
 #: The Wallets page's DEFAULT view -- the top wallets Discovery kept -- had
@@ -2130,6 +2410,21 @@ def render(kind: str, fmt: str, bundle: dict) -> tuple[str, str, str] | None:
         stem = f"raytrack-candidates-{m.get('tab') or 'all'}-{day}"
         body = {"txt": candidates_csv, "csv": candidates_csv,
                 "json": as_json, "xlsx": candidates_xlsx}[fmt](bundle)
+    elif kind == "inbox":
+        stem = (f"raytrack-candidate-inbox-{m.get('view') or 'qualified'}-"
+                f"{m.get('chain') or 'all'}-{day}")
+        body = {"txt": inbox_csv, "csv": inbox_csv, "json": as_json,
+                "xlsx": inbox_xlsx}[fmt](bundle)
+    elif kind == "characteristic":
+        stem = (f"raytrack-{str(m.get('label') or 'wallets').lower()}-"
+                f"{m.get('chain') or 'all'}-{day}")
+        body = {"txt": characteristic_csv, "csv": characteristic_csv,
+                "json": as_json, "xlsx": characteristic_xlsx}[fmt](bundle)
+    elif kind == "operators":
+        stem = (f"raytrack-operators-{(m.get('strength') or 'all').lower()}-"
+                f"{m.get('chain') or 'all'}-{day}")
+        body = {"txt": operators_csv, "csv": operators_csv, "json": as_json,
+                "xlsx": operators_xlsx}[fmt](bundle)
     elif kind == "compare":
         n = len(bundle.get("rows") or [])
         stem = f"raytrack-compare-{n}-wallets-{day}"

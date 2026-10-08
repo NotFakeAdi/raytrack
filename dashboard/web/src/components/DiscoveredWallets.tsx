@@ -52,7 +52,7 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
   });
 
   const columns: Column<Row>[] = [
-    { key: "wallet", label: "Wallet",
+    { key: "wallet", label: "Wallet", sticky: true,
       cell: (r) => (
         <span className="stack">
           <WalletLink chain={r.chain} address={r.wallet} from={`discovery:${r.run_id}`} />
@@ -109,7 +109,7 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
             empty="No top wallets yet. Run a Discovery scan on a contract; the wallets it keeps land here.">
         {(d) => (
           <DataTable
-            rows={d.rows} columns={columns} dense
+            rows={d.rows} columns={columns} dense tableId="discovered-wallets"
             rowKey={(r) => `${r.chain}:${r.wallet}`}
             onRow={(r) => peek("wallet", r.chain, r.wallet)}
             serverSort={{ by: order, dir: "desc",

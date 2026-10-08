@@ -31,6 +31,8 @@ import DiscoveryEffectiveness from "./pages/DiscoveryEffectiveness";
 import Compare from "./pages/Compare";
 import Alpha from "./pages/Alpha";
 import Dormant from "./pages/Dormant";
+import Freshies from "./pages/Freshies";
+import Whales from "./pages/Whales";
 import Coverage from "./pages/Coverage";
 import ApiUsage from "./pages/ApiUsage";
 import Health from "./pages/Health";
@@ -103,6 +105,8 @@ const router = createBrowserRouter([
       { path: "wallet-cleanup", element: <WalletCleanup /> },
       { path: "discovery-effectiveness", element: <DiscoveryEffectiveness /> },
       { path: "dormant", element: <Dormant /> },
+      { path: "freshies", element: <Freshies /> },
+      { path: "whales", element: <Whales /> },
       { path: "coverage", element: <Coverage /> },
       { path: "api", element: <ApiUsage /> },
       { path: "health", element: <Health /> },

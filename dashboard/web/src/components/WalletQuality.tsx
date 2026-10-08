@@ -13,7 +13,7 @@
 
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { HBars, LineChart } from "../lib/charts";
-import { Badge, DataState, Panel, Table, ago, num, pct, stamp, usd } from "../lib/ui";
+import { Badge, DataState, Panel, Prov, Table, num, pct, stamp, usd } from "../lib/ui";
 import type { HorizonRow, Intel } from "../lib/walletintel";
 import { dur } from "./WalletIntel";
 
@@ -23,7 +23,8 @@ type Tone = "ok" | "warn" | "bad" | "info" | "muted";
  *  replacement for it -- every chip still prints the verdict. */
 export const QUALITY_TONES: Record<string, Record<string, Tone>> = {
   evidence: { NEW: "muted", INSUFFICIENT: "muted", EARLY_EVIDENCE: "info",
-              MEASURED: "info", CONSISTENT: "ok", PROVEN: "ok", NOTABLE: "ok" },
+              MEASURED: "info", CONSISTENT: "ok", PROVEN: "ok", NOTABLE: "ok",
+              EXCEPTIONAL: "ok" },
   quality: { UNPROVEN: "muted", PROMISING: "info", CONSISTENT: "ok",
              PROVEN: "ok", EXCEPTIONAL: "ok" },
   signal: { UNPROVEN: "muted", WEAK: "warn", USEFUL: "info", STRONG: "ok",
@@ -269,21 +270,22 @@ export function QualityPanel({ q, generatedAt }: {
 }
 
 /** Where the figures came from, when, and how far to trust them -- one
- *  hover, not a label on every cell. */
+ *  hover, not a label on every cell. The shared `Prov` (lib/ui), so this
+ *  panel, Top Traders' cells and the overview say it the same way. */
 function Provenance({ q, generatedAt }: { q: Intel["quality"]; generatedAt?: number | null }) {
-  const lines = [
-    "Source: the RayTrack ledger (recorded trades), compared by the quality engine.",
-    generatedAt ? `Read ${ago(generatedAt)} ago (${stamp(generatedAt)}).` : null,
-    q?.coverage_mode ? `Coverage: ${word(q.coverage_mode)}${q.history_complete ? ", whole history read" : ""}.` : null,
+  const basis = [
+    q?.coverage_mode ? `Coverage ${word(q.coverage_mode)}${q.history_complete ? ", whole history read" : ""}.` : null,
     q?.observed_from ? `Visible from ${stamp(q.observed_from)}.` : null,
-    q?.data_confidence ? `Confidence: ${word(q.data_confidence)}.` : null,
-  ].filter(Boolean) as string[];
+    q?.data_confidence ? `Confidence ${word(q.data_confidence)}.` : null,
+  ].filter(Boolean).join(" ");
   return (
-    <span className="chip-hover provenance" tabIndex={0} aria-label="Where these figures come from">
-      <span className="muted small">ledger · {word(q?.data_confidence) || "unknown"}</span>
-      <span className="hover-card">
-        {lines.map((l) => <span key={l} className="hc-line">{l}</span>)}
-      </span>
+    <span className="provenance">
+      <Prov source={`${q?.source ?? "the RayTrack ledger"} (recorded trades), compared by the quality engine`}
+            at={generatedAt ?? q?.read_at ?? null}
+            method="Separate verdicts over the ledger's own figures -- never one score."
+            basis={basis || null}>
+        <span className="muted small">ledger · {word(q?.data_confidence) || "unknown"}</span>
+      </Prov>
     </span>
   );
 }
@@ -308,13 +310,17 @@ function Usd({ v, tone, state = "not_measured", note }: {
   return <span className={tone ? (v >= 0 ? "ok" : "bad") : ""}>{usd(v)}</span>;
 }
 
-function Figure({ label, value, hint }: {
-  label: string; value: React.ReactNode; hint?: React.ReactNode;
+/** Where one figure came from and how it is computed (section 59). */
+interface FigProv { source?: string | null; at?: number | null;
+                    method?: string | null; basis?: string | null }
+
+function Figure({ label, value, hint, prov }: {
+  label: string; value: React.ReactNode; hint?: React.ReactNode; prov?: FigProv;
 }) {
   return (
     <div className="q-fig">
       <span className="q-fig-label">{label}</span>
-      <span className="q-fig-value">{value}</span>
+      <span className="q-fig-value">{prov ? <Prov {...prov}>{value}</Prov> : value}</span>
       {hint && <span className="q-fig-hint">{hint}</span>}
     </div>
   );
@@ -331,6 +337,12 @@ export function WalletMetrics({ p, q }: {
   const life: Partial<HorizonRow> = p?.horizons?.all ?? {};
   const graded = life.graded_positions ?? 0;
   const thin = graded < 5;
+  // Each figure's provenance, from the quality section's one dictionary of
+  // methods (services/metric_methods) -- the sentences Top Traders' column
+  // hints read, so the two pages describe a profit factor one way.
+  const from = (key: string, basis = `lifetime, over ${num(graded)} graded positions`): FigProv => ({
+    source: q?.source ?? "RayTrack ledger", at: q?.read_at ?? null,
+    method: q?.methods?.[key] ?? null, basis });
   return (
     <>
       <div className="grid two">
@@ -344,25 +356,31 @@ export function WalletMetrics({ p, q }: {
           ) : (
             <div className="q-figs">
               <Figure label="PnL" value={<Usd v={life.total_pnl_usd} tone />}
-                      hint="realised + unrealised" />
+                      hint="realised + unrealised"
+                      prov={from("total_pnl_usd", "lifetime, every recorded trade")} />
               <Figure label="Realised (positions)" value={<Usd v={life.realised_positions_usd} tone />}
-                      hint={`${num(graded)} graded`} />
+                      hint={`${num(graded)} graded`} prov={from("graded_positions")} />
               <Figure label="Win rate"
                       value={life.position_win_rate != null ? `${life.position_win_rate.toFixed(0)}%` : <DataState state="insufficient" />}
-                      hint={`${num(life.winning_positions)} won / ${num(life.losing_positions)} lost`} />
+                      hint={`${num(life.winning_positions)} won / ${num(life.losing_positions)} lost`}
+                      prov={from("position_win_rate")} />
               <Figure label="Profit factor"
                       value={life.profit_factor != null ? life.profit_factor.toFixed(2)
                         : <span className="muted small" title={life.profit_factor_note ?? undefined}>undefined</span>}
-                      hint={life.profit_factor == null ? life.profit_factor_note ?? undefined : "gross win / gross loss"} />
+                      hint={life.profit_factor == null ? life.profit_factor_note ?? undefined : "gross win / gross loss"}
+                      prov={from("profit_factor")} />
               <Figure label="Expectancy" value={<Usd v={life.expectancy_usd} tone />}
-                      hint={life.expectancy_pct != null ? `${pct(life.expectancy_pct)} per position` : "per position"} />
+                      hint={life.expectancy_pct != null ? `${pct(life.expectancy_pct)} per position` : "per position"}
+                      prov={from("expectancy_usd")} />
               <Figure label="Max drawdown"
                       value={life.max_drawdown_usd != null ? <span className="bad">{usd(-Math.abs(life.max_drawdown_usd))}</span> : <DataState state="insufficient" />}
-                      hint={life.max_drawdown_pct_of_capital != null ? `${pctOf(life.max_drawdown_pct_of_capital)} of capital` : undefined} />
+                      hint={life.max_drawdown_pct_of_capital != null ? `${pctOf(life.max_drawdown_pct_of_capital)} of capital` : undefined}
+                      prov={from("max_drawdown_pct_of_capital")} />
               <Figure label="Max gain" value={life.max_gain_pct != null ? <span className="ok">{pct(life.max_gain_pct)}</span> : <DataState state="insufficient" />}
-                      hint="best return on one position" />
+                      hint="best return on one position" prov={from("max_gain_pct")} />
               <Figure label="Max loss" value={life.max_loss_pct != null ? <span className="bad">{pct(life.max_loss_pct)}</span> : <DataState state="insufficient" />}
-                      hint={life.longest_loss_streak ? `longest losing run ${life.longest_loss_streak}` : undefined} />
+                      hint={life.longest_loss_streak ? `longest losing run ${life.longest_loss_streak}` : undefined}
+                      prov={from("max_loss_pct")} />
             </div>
           )}
           {thin && !!graded && (
@@ -376,22 +394,25 @@ export function WalletMetrics({ p, q }: {
             <div className="q-figs">
               <Figure label="Profitable tokens"
                       value={life.profitable_tokens_pct != null ? `${life.profitable_tokens_pct.toFixed(0)}%` : <DataState state="insufficient" />}
-                      hint={`${num(life.profitable_tokens)} of ${num(life.graded_tokens)} tokens`} />
+                      hint={`${num(life.profitable_tokens)} of ${num(life.graded_tokens)} tokens`}
+                      prov={from("profitable_tokens_pct")} />
               <Figure label="PnL excl. best"
                       value={<Usd v={life.pnl_excl_best_usd} tone state="insufficient"
                                   note="Needs at least two graded positions." />}
-                      hint="without its single best position" />
+                      hint="without its single best position" prov={from("pnl_excl_best_usd")} />
               <Figure label="PnL excl. top 3"
                       value={<Usd v={life.pnl_excl_top3_usd} tone state="insufficient"
                                   note="Needs at least four graded positions." />}
-                      hint="without its three best" />
+                      hint="without its three best" prov={from("pnl_excl_top3_usd")} />
               <Figure label="Best trade share"
                       value={life.outlier_share_pct != null ? `${life.outlier_share_pct.toFixed(0)}%` : <DataState state="insufficient" />}
-                      hint="of realised PnL" />
+                      hint="of realised PnL" prov={from("outlier_share_pct")} />
               <Figure label="Median trade"
                       value={life.median_return_pct != null ? pct(life.median_return_pct) : <DataState state="insufficient" />}
-                      hint={life.median_trade_usd != null ? `${usd(life.median_trade_usd)} per sell` : "per position"} />
-              <Figure label="Median hold" value={dur(life.median_hold_seconds)} />
+                      hint={life.median_trade_usd != null ? `${usd(life.median_trade_usd)} per sell` : "per position"}
+                      prov={from("median_return_pct")} />
+              <Figure label="Median hold" value={dur(life.median_hold_seconds)}
+                      prov={from("median_hold_seconds")} />
             </div>
           )}
         </Panel>

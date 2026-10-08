@@ -2045,6 +2045,10 @@ def top_wallets_export(fmt: str = Query("xlsx"), chain: str | None = None,
                        include_partial: int = 0,
                        evidence_gate: int = 1, include_excluded: int = 0,
                        limit: int = Query(5000, le=5000),
+                       behaviour: str | None = None,
+                       characteristic: str | None = None,
+                       min_evidence: str | None = None,
+                       follow: str | None = None,
                        authorization: str | None = Header(default=None)):
     """§11. The same reader the page uses, so the file IS the page.
 
@@ -2060,13 +2064,14 @@ def top_wallets_export(fmt: str = Query("xlsx"), chain: str | None = None,
     keeps working; `include_partial` wins when it is sent.
     """
     _auth(authorization)
+    picked = _walletui_filters(behaviour, characteristic, min_evidence, follow)
     out = wallet_export.render("top", fmt, wallet_export.gather_top(
         chain=chain, period=period, limit=limit, min_sample=min_sample,
         order_by=order_by, order_dir=order_dir,
         measured_only=(not include_partial) and bool(measured_only),
         # The page's own filters, so the file is the page (see above).
         evidence_gate=bool(evidence_gate),
-        include_excluded=bool(include_excluded)))
+        include_excluded=bool(include_excluded), **picked))
     if out is None:
         raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
     body, media, filename = out
@@ -2261,21 +2266,29 @@ def intel_top_wallets(chain: str | None = None, period: str = "30d",
                       limit: int = Query(50, le=200), offset: int = Query(0, ge=0),
                       include_partial: int = 0,
                       evidence_gate: int = 1, include_excluded: int = 0,
+                      behaviour: str | None = None,
+                      characteristic: str | None = None,
+                      min_evidence: str | None = None,
+                      follow: str | None = None,
                       authorization: str | None = Header(default=None)):
     """Top Wallets (Part 44): ledger P&L per period, sorted server-side over
     the whole filtered set. See services/top_wallets.py for the universe.
 
     `evidence_gate=0` is the raw sort (by default tested wallets lead, so a
     tiny sample cannot outrank them); `include_excluded=1` lists the
-    exchanges and machinery the ranking leaves out, with their reason."""
+    exchanges and machinery the ranking leaves out, with their reason.
+    `behaviour`, `characteristic`, `min_evidence` and `follow` are the
+    owner's filters (section 35), applied before the sort; an unknown value
+    is refused, never read as "no filter"."""
     _auth(authorization)
     from services import top_wallets as _tw
+    picked = _walletui_filters(behaviour, characteristic, min_evidence, follow)
     return _tw.top_wallets(chain=chain or None, period=period,
                            min_sample=min_sample, order_by=order_by,
                            order_dir=order_dir, limit=limit, offset=offset,
                            measured_only=not include_partial,
                            evidence_gate=bool(evidence_gate),
-                           include_excluded=bool(include_excluded))
+                           include_excluded=bool(include_excluded), **picked)
 
 
 @router.get("/intel/top-wallets/overview")
@@ -2289,6 +2302,124 @@ def intel_wallets_overview(chain: str | None = None,
     _auth(authorization)
     from services import wallet_overview as _wo
     return _wo.overview(chain=chain or None)
+
+
+# ---- walletui ----
+#
+# The wallet section the owner asked for (sections 35, 36, 56, 57, 59, 69):
+# Top Traders' own filters, the characteristic lists behind the overview's
+# Freshies / Whales / Rich / Dormant tiles (the SAME stored verdicts the
+# tiles count, so tile == list), and the files the candidate inbox, each
+# characteristic list and the operator groups had none of. Every GET is a
+# stored read; nothing here reaches a provider.
+
+def _walletui_filters(behaviour: str | None, characteristic: str | None,
+                      min_evidence: str | None, follow: str | None) -> dict:
+    """The owner's Top Traders filters, upper-cased and checked. An unknown
+    value is a 400 naming what IS accepted -- read as "no filter" it would
+    hand back the whole list under a label that promises a subset."""
+    from services import top_wallets as _tw, wallet_quality as _wq
+    allowed = {
+        "behaviour": set(_tw._behaviours()),
+        "characteristic": set(_wq.CHARACTERISTICS),
+        "min_evidence": set(_wq.EVIDENCE_STATES),
+        "follow": set(_tw.FOLLOW_ORDER) | {"ANY"},
+    }
+    out: dict = {}
+    for name, raw in (("behaviour", behaviour),
+                      ("characteristic", characteristic),
+                      ("min_evidence", min_evidence), ("follow", follow)):
+        v = (raw or "").strip().upper()
+        if not v:
+            continue
+        if v not in allowed[name]:
+            raise HTTPException(400, f"{name} must be one of "
+                                     f"{sorted(allowed[name])}")
+        out[name] = v
+    return out
+
+
+def _walletui_file(kind: str, fmt: str, bundle: dict) -> Response:
+    """One export, with the row count and the truncation flag in headers
+    the menu reads (`download()` in lib/api.ts), like the Rankings file."""
+    out = wallet_export.render(kind, fmt, bundle)
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    meta = bundle.get("meta") or {}
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "X-RayTrack-Rows": str(meta.get("wallets") or 0),
+        "X-RayTrack-Truncated": "1" if meta.get("capped_at") else "0"})
+
+
+def _walletui_label(label: str) -> str:
+    from services import wallet_quality as _wq
+    lab = (label or "").strip().upper()
+    if lab not in _wq.CHARACTERISTICS:
+        raise HTTPException(400, f"label must be one of "
+                                 f"{list(_wq.CHARACTERISTICS)}")
+    return lab
+
+
+@router.get("/intel/characteristic/{label}")
+def intel_characteristic(label: str, chain: str | None = None,
+                         order: str = "evidence",
+                         limit: int = Query(50, ge=1, le=200),
+                         offset: int = Query(0, ge=0),
+                         authorization: str | None = Header(default=None)):
+    """Freshies, Whales, Rich or classified Dormant wallets: the stored
+    verdicts carrying the label -- the rows the overview tile counts."""
+    _auth(authorization)
+    from services import wallet_overview as _wo
+    lab = _walletui_label(label)
+    if order not in _wo.MEMBER_ORDERS:
+        raise HTTPException(400, f"order must be one of {list(_wo.MEMBER_ORDERS)}")
+    return {"ok": True, **_wo.members(lab, chain or None, limit=limit,
+                                      offset=offset, order=order)}
+
+
+@router.get("/intel/characteristic/{label}/export")
+def intel_characteristic_export(label: str, fmt: str = Query("xlsx"),
+                                chain: str | None = None,
+                                order: str = "evidence",
+                                limit: int = Query(5000, ge=1, le=5000),
+                                authorization: str | None = Header(default=None)):
+    """The whole list the page shows, in its order, with the verdicts."""
+    _auth(authorization)
+    from services import wallet_overview as _wo
+    lab = _walletui_label(label)
+    if order not in _wo.MEMBER_ORDERS:
+        raise HTTPException(400, f"order must be one of {list(_wo.MEMBER_ORDERS)}")
+    return _walletui_file("characteristic", fmt, wallet_export.gather_characteristic(
+        label=lab, chain=chain or None, order=order, limit=limit))
+
+
+@router.get("/candidates/export")
+def candidate_inbox_export(fmt: str = Query("xlsx"), view: str = "qualified",
+                           chain: str | None = None,
+                           limit: int = Query(5000, ge=1, le=5000),
+                           authorization: str | None = Header(default=None)):
+    """The candidate inbox view the page shows (qualified, tracked or
+    rejected), every row, with the winners each was early in."""
+    _auth(authorization)
+    from services import wallet_import as _wi
+    if view not in _wi.VIEWS:
+        raise HTTPException(400, f"view must be one of {list(_wi.VIEWS)}")
+    return _walletui_file("inbox", fmt, wallet_export.gather_inbox(
+        view=view, chain=chain or None, limit=limit))
+
+
+@router.get("/intel/operators/export")
+def intel_operators_export(fmt: str = Query("xlsx"), chain: str | None = None,
+                           strength: str | None = None,
+                           limit: int = Query(5000, ge=1, le=5000),
+                           authorization: str | None = Header(default=None)):
+    """Every member of every operator group the page's filters match, one
+    row each. POSSIBLE / LIKELY -- probably one operator, never verified."""
+    _auth(authorization)
+    return _walletui_file("operators", fmt, wallet_export.gather_operators(
+        chain=chain or None, strength=strength or None, limit=limit))
 
 
 @router.get("/intel/rankings")

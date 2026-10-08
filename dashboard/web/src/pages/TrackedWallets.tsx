@@ -121,6 +121,10 @@ function WalletCard({ r, onChanged }: { r: TrackedRow; onChanged: () => void }) 
                   ? r.dca_tokens.map((d) => `${d.symbol ?? short(d.token, 4, 4)} ×${d.adds}`).join(", ")
                   : undefined} />
           <Stat label="Closed positions" value={num(t?.closed_positions ?? null)} />
+          <Stat label="Win rate (closed)" value={t?.win_rate_pct == null ? "—" : `${num(t.win_rate_pct, 1)}%`}
+                hint={t?.graded_closed
+                  ? `${num(t.won_closed)} of ${num(t.graded_closed)} with a known result`
+                  : "no closed position with a known result yet"} />
           {t?.positions_without_cost ? (
             <Stat label="Sold, cost unknown" value={num(t.positions_without_cost)}
                   hint="proceeds are real; the profit on them is unknown" tone="warn" />

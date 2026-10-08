@@ -412,14 +412,23 @@ def _book_view(book: dict | None, now: int) -> dict:
             adds[e.get("token")] = adds.get(e.get("token"), 0) + 1
     syms = book.get("symbols") or {}
     rows = wallet_ledger.trade_rows(book, limit=RECENT_SHOWN).get("rows") or []
+    # Win rate over the CLOSED positions whose result is known. A position
+    # sold from a bag of unknown cost realised an unknown, so it is neither
+    # a win nor a loss -- and with none graded the rate is None, not 0%.
+    graded = [b.get("realised_usd") for b in books.values()
+              if not b.get("open") and b.get("realised_usd") is not None]
+    won = sum(1 for x in graded if x > 0)
     return {
         "read": True,
-        "totals": {k: t.get(k) for k in (
+        "totals": {**{k: t.get(k) for k in (
             "realised_usd", "unrealised_usd", "total_pnl_usd", "value_usd",
             "cost_basis_usd", "invested_usd", "open_positions",
             "closed_positions", "valued_positions", "unvalued_positions",
             "positions_without_cost", "unbacked_proceeds_usd", "trades",
             "buys", "sells", "first_trade_ts", "last_trade_ts")},
+            "graded_closed": len(graded), "won_closed": won,
+            "win_rate_pct": (round(100.0 * won / len(graded), 1)
+                             if graded else None)},
         "positions": [_position_row(b) for b in open_books[:POSITIONS_SHOWN]],
         "positions_more": max(0, len(open_books) - POSITIONS_SHOWN),
         "recent": [{"ts": r.get("ts"), "side": r.get("side"),
@@ -639,7 +648,8 @@ EXPORT_COLUMNS = [
     ("open_positions", "Open positions"), ("value_usd", "Value (USD)"),
     ("realised_usd", "Realised P&L (USD)"),
     ("unrealised_usd", "Unrealised P&L (USD)"),
-    ("total_pnl_usd", "Total P&L (USD)"), ("buys_7d", "Buys 7d"),
+    ("total_pnl_usd", "Total P&L (USD)"),
+    ("win_rate_pct", "Win rate % (closed)"), ("buys_7d", "Buys 7d"),
     ("sells_7d", "Sells 7d"), ("dca_adds_7d", "DCA adds 7d"),
     ("last_activity_ts", "Last activity"), ("coverage", "Coverage"),
 ]
@@ -662,6 +672,7 @@ def export_rows(data: dict) -> list[dict]:
             "realised_usd": t.get("realised_usd"),
             "unrealised_usd": t.get("unrealised_usd"),
             "total_pnl_usd": t.get("total_pnl_usd"),
+            "win_rate_pct": t.get("win_rate_pct"),
             "buys_7d": r.get("buys_7d"), "sells_7d": r.get("sells_7d"),
             "dca_adds_7d": r.get("dca_adds_7d"),
             "last_activity_ts": r.get("last_activity_ts"),

@@ -189,6 +189,11 @@ export interface TrackedRow {
     sells: number | null;
     first_trade_ts: number | null;
     last_trade_ts: number | null;
+    /** Closed positions with a known result, and how many made money. */
+    graded_closed: number;
+    won_closed: number;
+    /** None when no closed position has a known result -- never 0%. */
+    win_rate_pct: number | null;
   } | null;
   positions: TrackedPosition[];
   positions_more?: number;

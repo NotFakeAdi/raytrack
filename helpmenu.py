@@ -87,7 +87,16 @@ def _track() -> list[str]:
         "<b>/wallet</b> &lt;address&gt; — one wallet's recorded P&amp;L, in USD",
         "<b>/status</b> — your list here, the last 24h, scans left today",
         "<b>/settings</b> · <b>/set</b> &lt;key&gt; &lt;value&gt; — this chat's "
-        "alert thresholds",
+        "alert thresholds, in dollars per kind of alert",
+        "",
+        # Owner sections 39-42: an admin's /add in the Home or Godfather group
+        # is the dashboard's Track (`services/tracked_wallets`), so the page
+        # says so rather than promising "nothing is sent" to the one person
+        # for whom something is.
+        "<i>Alerts come by kind: important buys and sells, a new position, "
+        "heavy DCA and a large position change, each only at or over its "
+        "dollar bar. The owner's /add in the Home or Godfather group tracks "
+        "the wallet straight away with those alerts on.</i>",
         "",
         # It said a group list's alerts "arrive in your DM". Not since .176:
         # personal.recipients delivers to the chat the wallet was tracked in,

@@ -39716,6 +39716,17 @@ def test_tracked_wallet_performance_reads_the_ledger_and_never_zeroes_unknowns()
               (r2["totals"]["realised_usd"], r2["totals"]["unrealised_usd"],
                r2["totals"]["total_pnl_usd"], r2["last_activity_ts"]),
               (None, None, None, None))
+        check("and no win rate: nothing closed is not 0%",
+              (r1["totals"]["win_rate_pct"], r2["totals"]["win_rate_pct"]),
+              (None, None))
+        closed = tw._book_view({"totals": {}, "events": [], "trades": [], "books": {
+            "a": {"open": False, "realised_usd": 5.0},
+            "b": {"open": False, "realised_usd": -2.0},
+            "c": {"open": False, "realised_usd": None},   # cost never known
+            "d": {"open": True, "realised_usd": 9.0}}}, now)["totals"]
+        check("win rate over closed positions with a KNOWN result only",
+              (closed["graded_closed"], closed["won_closed"],
+               closed["win_rate_pct"]), (2, 1, 50.0))
         r3 = rows[W3]
         check("an EVM wallet is saved, not streamed, and says so",
               (r3["family"], r3["coverage"]["mode"], r3["tracking"],

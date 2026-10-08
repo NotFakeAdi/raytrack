@@ -2767,8 +2767,9 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
 
         if cmd == "add":
             # /add <wallet> <name>. A NAMED wallet in the sender's own list for
-            # this chat: no tier, no shared registry, and nothing tracked or
-            # alerted until they choose it on the card that comes back.
+            # this chat, no tier, no shared registry. Outside a tracking room
+            # nothing is tracked or alerted until they choose it on the card
+            # that comes back; an admin in one tracks it (see below).
             if not args or not personal.chain_of(args[0]):
                 await reply(client, chat_id,
                             "⚠️ <b>Usage</b>" + NL2

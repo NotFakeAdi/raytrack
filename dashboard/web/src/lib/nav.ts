@@ -92,7 +92,7 @@ export const WORKSPACES: WorkspaceDef[] = [
   { key: "wallets", home: "wallets", title: "Wallets",
     pages: ["wallets", "top-wallets", "dormant", "watchers", "rankings",
             "compare", "intelligence", "candidates", "operators",
-            "wallet-cleanup", "discovery-effectiveness"] },
+            "wallet-cleanup", "discovery-effectiveness", "tracked"] },
   { key: "scans", home: "scans", title: "Scans",
     pages: ["scans"] },
   { key: "alerts", home: "alerts", title: "Alerts",
@@ -173,6 +173,9 @@ export const PAGES: PageDef[] = [
     group: "Monitor", workspace: "wallets", tabLabel: "Candidates",
     keywords: ["suggested", "approve", "promote", "lifecycle",
                "candidates"] },
+  // Owner section 43: every tracked wallet with positions, recent trades,
+  // DCA and realised/unrealised P&L from the one ledger.
+  { path: "tracked", title: "Tracked Wallet Performance", icon: "binoculars", group: "Monitor", workspace: "wallets", tabLabel: "Tracked", keywords: ["tracked", "track", "pnl", "positions", "dca", "my wallets", "performance", "nickname"] },
   // .389: the wallet-intelligence backends on screen (sections 26, 27, 33).
   { path: "operators", title: "Operators", icon: "users", group: "Monitor",
     workspace: "wallets",

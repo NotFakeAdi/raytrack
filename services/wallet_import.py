@@ -619,28 +619,35 @@ def approve(cand: dict, by) -> dict:
     return {"promoted": True}
 
 
-def track(cand: dict, scope, user_id, by) -> dict:
-    """Track a candidate: ONE implementation, for the dashboard and the
-    Telegram button alike.
+def track(cand: dict, scope, user_id, by, *, prefs: dict | None = None) -> dict:
+    """Track a candidate: the candidate's half of a Track, for the dashboard
+    and the Telegram button alike.
 
-    The SAME tracking /add does -- `user_id`'s own list in `scope`, with
-    tracking switched on so the webhook streams it and its buys feed the
-    loop; alerts are left off for its owner to choose, as /add leaves them
-    -- and the candidate PROMOTED onto probation, recorded with who.
-    Returns {"ok", "outcome", "entry", "address"}; the caller resyncs the
-    webhook, because only the caller holds an HTTP client.
+    The tracking itself is `services.tracked_wallets.track` -- the SAME call
+    /add and the wallet page's Track make -- in `user_id`'s own list in
+    `scope`, with tracking switched on so the webhook streams it and its buys
+    feed the loop. `prefs` are the Track modal's choices (nickname,
+    alerts_on, thresholds); without them (the old Telegram button) alerts
+    are left as they were, and nothing is named: a fixed default label was
+    written as the name on every Track and replaced the one the owner chose.
+    Then the candidate is PROMOTED onto probation, recorded with who.
+    Returns {"ok", "outcome", "entry", "address", "webhook_changed"}; the
+    caller resyncs the webhook, because only the caller holds an HTTP client.
     """
-    import personal
-    ok, outcome, entry = personal.add(scope, user_id, cand["address"],
-                                      "Early winner buyer")
-    if not ok:
-        return {"ok": False, "outcome": outcome}
-    addr = personal.norm(cand["address"])
-    if not (entry or {}).get("tracking"):
-        personal.set_state(scope, user_id, addr, tracking=True)
-        entry = personal.get(scope, user_id, addr) or entry
+    from services import tracked_wallets
+    p = prefs or {}
+    got = tracked_wallets.track(
+        cand["address"], scope=scope, user_id=user_id,
+        nickname=p.get("nickname"), alerts_on=p.get("alerts_on"),
+        thresholds=p.get("thresholds"),
+        alerts=None if prefs is not None else tracked_wallets.KEEP,
+        canonical_name=bool(p.get("nickname")), by=by)
+    if not got.get("ok"):
+        return {"ok": False, "outcome": got.get("outcome")}
     approve(cand, by)
-    return {"ok": True, "outcome": outcome, "entry": entry, "address": addr}
+    return {"ok": True, "outcome": got["outcome"], "entry": got["entry"],
+            "address": got["address"],
+            "webhook_changed": got.get("webhook_changed")}
 
 
 def reject(cand: dict, by) -> bool:

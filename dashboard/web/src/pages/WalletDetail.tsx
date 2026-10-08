@@ -32,6 +32,7 @@ import { ScoreChip } from "../components/DataTable";
 import { previousPath, useCrumbName } from "../components/Breadcrumbs";
 import { ExportMenu, StatusControl, WatcherControl } from "../components/WalletActions";
 import { WalletTrackPanel } from "../components/WalletTrackPanel";
+import { TrackWalletModal } from "../components/TrackWalletModal";
 import { QualityPanel, WalletCharts, WalletMetrics } from "../components/WalletQuality";
 import { ForwardReturns } from "../components/ForwardReturns";
 import { LinkedWallets } from "../components/LinkedWallets";
@@ -157,6 +158,7 @@ export default function WalletDetail() {
   // making a separate one.
   useLive<unknown>(intelUrl, { interval: 10, skip: !reading });
   const [asked, setAsked] = useState("");
+  const [trackOpen, setTrackOpen] = useState(false);
   useEffect(() => {
     const key = `${chain}:${address}`;
     // OPENING A WALLET PROMOTES ITS READ, it does not merely start one.
@@ -260,7 +262,15 @@ export default function WalletDetail() {
                                   status={watcher.status}
                                   onDone={() => { d.reload(); dossier.reload(); }} />
                 </span>
-                <button onClick={() => { setDetail("lifecycle"); jump("details"); }}>Track</button>
+                {/* Owner section 39: [Track] opens the small in-page
+                    modal and tracks through the ONE service. The scheduled
+                    digest stays in the lifecycle view below. */}
+                <button aria-haspopup="dialog" onClick={() => setTrackOpen(true)}>Track</button>
+                {trackOpen && (
+                  <TrackWalletModal chain={w.chain} address={w.address}
+                                    onClose={() => setTrackOpen(false)}
+                                    onTracked={() => d.reload()} />
+                )}
                 <Link className="button-link"
                       to={`/admin/compare?w=${w.chain}:${w.address}`}>Compare</Link>
                 <Copy value={w.address} label="copy" />

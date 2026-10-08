@@ -2782,17 +2782,43 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             if not me:
                 await reply(client, chat_id, ANON_LIST, mid)
                 return
-            ok, outcome, entry = personal.add(chat_id, me, args[0], name)
-            if not ok:
-                await reply(client, chat_id, f"⚠️ {html.escape(outcome)}", mid)
+            # ONE tracking service for /add, the dashboard's Track and the
+            # candidate inbox (`services/tracked_wallets`). An admin's /add
+            # in a tracking room (Home, Godfather) IS the owner's Track: the
+            # same entry, categories, bars and alerts the dashboard writes.
+            # Anywhere else /add saves to the sender's own list exactly as it
+            # always has -- per (chat, user), nothing streamed until asked.
+            # An admin's name is the canonical nickname; anybody else's stays
+            # in their own list.
+            from services import tracked_wallets as _tw
+            admin = bool(access.is_admin(me))
+            owner_room = admin and personal.is_tracking_room(chat_id)
+            before = personal.tracked_addresses("solana")
+            if owner_room:
+                got = _tw.track(args[0], scope=chat_id, user_id=me,
+                                nickname=name or None, canonical_name=True,
+                                by=f"telegram:{me}")
+            else:
+                got = _tw.save(args[0], scope=chat_id, user_id=me,
+                               nickname=name or None, canonical_name=admin,
+                               by=f"telegram:{me}")
+            if not got.get("ok"):
+                await reply(client, chat_id,
+                            f"⚠️ {html.escape(str(got.get('outcome')))}", mid)
                 return
-            addr = personal.norm(args[0])
-            text, kb = tracked.added_card(entry, addr, outcome, chat_id, me)
+            addr = got["address"]
+            text, kb = tracked.added_card(got["entry"], addr, got["outcome"],
+                                          chat_id, me)
             if legacy_tier:
                 text += (NL2 + "<i>Tiers are not set by /add any more — a name "
                          "is not a rating. Rename with</i> "
                          f"<code>/add {html.escape(addr)} &lt;name&gt;</code>")
+            if admin and not owner_room:
+                text += (NL2 + "<i>To track it for the Home or Godfather "
+                         "group, /add it there or press Track on the "
+                         "dashboard.</i>")
             await reply(client, chat_id, text, mid, markup=kb)
+            await _resync_if_changed(client, before)
 
         elif cmd == "remove":
             if not args:
@@ -2861,12 +2887,30 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
 # the number and nothing about what moves if you change it, and these are the
 # only knobs anyone tunes.
 SETTING_HELP = {
-    "min_buy_sol": ("Buy size floor",
-                    "A tracked wallet buying at least this much SOL alerts on its own."),
-    "min_sell_sol": ("Sell size floor",
-                     "A sell has to be at least this big to be worth a message."),
+    "min_buy_sol": ("Buy size floor (SOL)",
+                    "Used when a buy cannot be priced in dollars, and instead of the "
+                    "dollar bars when this chat set it itself."),
+    "min_sell_sol": ("Sell size floor (SOL)",
+                     "The same for sells: the bar for an unpriced sell, or this "
+                     "chat's own choice."),
     "alert_a_sells": ("Alert on sells",
-                      "Whether a tracked wallet's sells alert at all, or only its buys."),
+                      "Whether a tracked wallet's sells alert at all, or only its buys "
+                      "(lists saved before alert categories; a wallet tracked with "
+                      "categories ticks Important sells instead)."),
+    "min_buy_usd": ("Important buy",
+                    "A tracked wallet's buy alerts when it is worth at least this. "
+                    "An unpriced buy is measured by the SOL floor, never as $0."),
+    "min_sell_usd": ("Important sell",
+                     "A sell alerts when it is worth at least this."),
+    "min_new_usd": ("New position",
+                    "A buy into a token the wallet held none of alerts when it is "
+                    "worth at least this."),
+    "min_dca_usd": ("Heavy DCA",
+                    "Three or more buys of one token in a week alert when at least "
+                    "this much was bought across them."),
+    "min_change_usd": ("Large position change",
+                       "A trade that moves a position by half or more alerts when it "
+                       "is worth at least this."),
     "cluster_window_min": ("Cluster window",
                            "Buys this many minutes apart still count as the same move."),
     "cluster_min_wallets": ("Cluster size",
@@ -2886,7 +2930,9 @@ SETTING_HELP = {
 # Grouped by the question each answers, rather than by however the dict happens
 # to be ordered.
 SETTING_GROUPS = [
-    ("When one wallet alerts on its own", ["min_buy_sol", "min_sell_sol", "alert_a_sells"]),
+    ("When one wallet alerts on its own", ["min_buy_usd", "min_sell_usd", "min_new_usd",
+                                           "min_dca_usd", "min_change_usd",
+                                           "min_buy_sol", "min_sell_sol", "alert_a_sells"]),
     ("When several wallets together alert",
      ["cluster_min_wallets", "cluster_window_min", "cluster_min_sol", "cluster_escalate_at"]),
     ("Noise control", ["token_cooldown_min", "followup_min"]),
@@ -2970,6 +3016,8 @@ def _setting_words(key: str, value) -> str:
         return "On" if value else "Off"
     if key.endswith("_sol"):
         return f"{value:g} SOL" if isinstance(value, (int, float)) else f"{value} SOL"
+    if key.endswith("_usd"):
+        return f"${value:,.0f}" if isinstance(value, (int, float)) else f"${value}"
     if key.endswith("_min"):
         return f"{value:g} min" if isinstance(value, (int, float)) else f"{value} min"
     if key in ("cluster_min_wallets", "cluster_escalate_at"):

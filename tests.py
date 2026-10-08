@@ -8088,8 +8088,10 @@ def test_the_pages_read_keys_their_routes_actually_send():
     page = open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
     check("Track no longer jumps to an id nothing renders",
           'jump("lifecycle")' in page, False)
-    check("it selects the lifecycle view and scrolls to a real section",
-          'setDetail("lifecycle"); jump("details")' in page, True)
+    # Owner section 39 moved Track again, on purpose: it opens the in-page
+    # Track modal now, and the scheduled digest stays in the lifecycle view.
+    check("Track opens the in-page modal rather than scrolling anywhere",
+          "setTrackOpen(true)" in page and "<TrackWalletModal" in page, True)
     check("and that section really exists",
           'id="details"' in page, True)
 
@@ -19878,10 +19880,14 @@ def test_a_tracked_wallet_is_a_watcher_by_construction():
     `registry.add_watcher`, so there is no path to a subscription the watcher
     list does not show."""
     _fresh_store()
+    import personal
     from data import registry
     from services import wallet_tracking
 
-    wallet_tracking.start("solana", "W1", chat_id=-5, events=["buy"],
+    # A TRACKING room (owner section 42): the typed `-5` this used is now
+    # refused, by `test_tracking_reaches_only_the_home_and_godfather_groups`.
+    room = personal.tracking_rooms()[0]["id"]
+    wallet_tracking.start("solana", "W1", chat_id=room, events=["buy"],
                           intervals=["1h"])
     check("the watcher row exists",
           bool(registry.get_watcher("solana", "W1")), True)
@@ -19905,10 +19911,12 @@ def test_a_wallet_check_reports_only_what_happened_since_the_last_one():
     """
     _fresh_store()
     import time as _t
+    import personal
     from data import engine, registry, repo
     from services import wallet_tracking
 
-    wallet_tracking.start("solana", "W1", chat_id=-5,
+    wallet_tracking.start("solana", "W1",
+                          chat_id=personal.tracking_rooms()[0]["id"],
                           events=["buy", "new_token"],
                           thresholds={"buy_usd": 100}, intervals=["1h"])
     w = registry.get_watcher("solana", "W1")
@@ -20113,9 +20121,11 @@ def test_the_research_api_is_reachable_and_fails_closed():
           c.post("/admin/api/intel/compare", headers=H,
                  json={"wallets": []}).status_code, 200)
 
+    import personal as _personal
+    # A tracking room (owner section 42); a typed `-5` is a 400 now.
     r = c.post("/admin/api/intel/wallets/solana/WalA/tracking", headers=H,
                json={"action": "start", "events": ["buy"], "intervals": ["1h"],
-                     "chat_id": -5})
+                     "chat_id": _personal.tracking_rooms()[0]["id"]})
     check("tracking can be started through the API", r.status_code, 200)
     check("and it took", r.json()["tracking"], True)
     check("a nonsense action is refused",
@@ -39195,6 +39205,578 @@ def test_a_wallet_has_one_nickname_every_surface_reads():
           engine.scalar("SELECT COUNT(*) FROM wallet_nicknames WHERE address=?",
                         (sol,), default=0), 0)
     check("not an address is refused", N.set("abc", "x"), False)
+
+
+def _tracking_env(home, admin):
+    """config with one home room and one owner, and a sandboxed trackprefs
+    file. Returns a restore() -- config attributes are read at call time by
+    personal, tracked_wallets and ops/destinations, so they are set in place
+    rather than through a reload that other tests would inherit."""
+    import pathlib
+    import tempfile
+    import config
+    import trackprefs
+    saved = (config.CHAT_IDS, config.ADMIN_IDS, config.GODFATHER_CHAT_ID,
+             trackprefs.FILE, trackprefs._db)
+    config.CHAT_IDS = [home]
+    config.ADMIN_IDS = [admin]
+    trackprefs.FILE = pathlib.Path(tempfile.mkdtemp()) / "trackprefs.json"
+    trackprefs._db = {}
+
+    def restore():
+        (config.CHAT_IDS, config.ADMIN_IDS, config.GODFATHER_CHAT_ID,
+         trackprefs.FILE, trackprefs._db) = saved
+    return restore
+
+
+@_restores_admin_env
+def test_add_and_dashboard_track_land_in_the_same_personal_entry():
+    """Owner sections 41 and 67: "Dashboard Track and Telegram /add <wallet>
+    must use the SAME canonical tracking service (wallet, nickname,
+    categories, alert preferences, home-group routing, tracking state)".
+    There were three writers -- /add, the candidate inbox (which named every
+    wallet "Early winner buyer" over the owner's name) and the wallet page's
+    form (a second system on a typed chat id). Now the owner's /add in the
+    Home group and the dashboard's Track write the identical entry through
+    `services/tracked_wallets.track`, an explicit name becomes the canonical
+    nickname, and anybody else's /add elsewhere keeps working exactly as it
+    did: their own list, private name, nothing streamed until they ask."""
+    import inspect
+    import commands
+    from data import nicknames
+    from services import tracked_wallets, wallet_import
+    HOME, ADMIN, OTHER, MEMBER = -100424242, 4242, -100535353, 5353
+    W1 = "Trk1" + "w" * 40
+    W2 = "Trk2" + "w" * 40
+    W3 = "Trk3" + "w" * 40
+    cl, H = _admin_client("track-same.db")
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    say, press, sent, restore_tg = _tg_room(admins=(ADMIN,))
+    synced = []
+    real_sync = commands.sync_webhook
+
+    async def no_sync(client):
+        synced.append(1)
+        return "synced"
+    commands.sync_webhook = no_sync
+    try:
+        out = say({"id": HOME, "type": "supergroup", "title": "Home"},
+                  {"id": ADMIN}, f"/add {W1} UncleWhale")
+        r = cl.post(f"/admin/api/wallets/solana/{W2}/track", headers=H,
+                    json={"nickname": "UncleWhale", "room": str(HOME)})
+        check("the dashboard Track answers", (r.status_code, r.json().get("room")),
+              (200, str(HOME)))
+        keys = ("name", "chain", "tracking", "alerts", "alerts_on", "thresholds")
+        a = {k: (personal.get(HOME, ADMIN, W1) or {}).get(k) for k in keys}
+        b = {k: (personal.get(HOME, ADMIN, W2) or {}).get(k) for k in keys}
+        check("/add in the Home group and dashboard Track write the same entry",
+              a, b)
+        check("tracked, alerting, every category that can fire",
+              (a["tracking"], a["alerts"], a["alerts_on"]),
+              (True, True, list(tracked_wallets.trackprefs.DEFAULT_ALERTS)))
+        check("the /add card says which alerts are on",
+              "Alerts on:" in (out[0]["text"] if out else ""), True)
+        check("the webhook was resynced for the new wallet", bool(synced), True)
+        check("an admin's name is the canonical nickname, from both",
+              (nicknames.get(W1), nicknames.get(W2)), ("UncleWhale", "UncleWhale"))
+
+        # Tracking again from the dashboard with no name never renames it.
+        cl.post(f"/admin/api/wallets/solana/{W1}/track", headers=H,
+                json={"room": str(HOME)})
+        check("a Track without a name keeps the chosen one",
+              (personal.get(HOME, ADMIN, W1)["name"], nicknames.get(W1)),
+              ("UncleWhale", "UncleWhale"))
+        check("and lands in the same entry, not a second one",
+              len(personal.listing(HOME, ADMIN)), 2)
+
+        # Anybody else, anywhere else: exactly as before.
+        say({"id": OTHER, "type": "supergroup", "title": "Elsewhere"},
+            {"id": MEMBER}, f"/add {W3} MyPrivateName")
+        e = personal.get(OTHER, MEMBER, W3) or {}
+        check("another member's /add saves to their own list",
+              (e.get("name"), e.get("tracking"), e.get("alerts")),
+              ("MyPrivateName", False, False))
+        check("their name stays private, never the canonical nickname",
+              nicknames.get(W3), None)
+        check("and the owner's list in Home does not see it",
+              personal.get(HOME, ADMIN, W3), None)
+    finally:
+        commands.sync_webhook = real_sync
+        restore_tg()
+        _personal_restore(saved)
+        restore_env()
+
+    src = open(commands.__file__, encoding="utf-8").read()
+    add = src[src.index('if cmd == "add":'):][:3500]
+    check("/add calls the one service", ("_tw.track(" in add, "_tw.save(" in add),
+          (True, True))
+    check("and never writes personal itself", "personal.add(" in add, False)
+    wi = inspect.getsource(wallet_import.track)
+    check("the candidate inbox tracks through the same service",
+          "tracked_wallets.track(" in wi, True)
+    check("and never names a wallet 'Early winner buyer' again",
+          "Early winner buyer" in wi, False)
+
+
+def test_a_tracked_wallet_alerts_only_on_the_categories_it_ticked():
+    """Owner sections 39-40: a tracked wallet alerts by category -- important
+    buys, important sells, a new meaningful position, heavy DCA, a large
+    position change -- each behind its own dollar bar, and a category nobody
+    ticked never sends, however big. Driven through the REAL `app.evaluate`
+    with the legacy store, the recipient gate and the Telegram post, every
+    network read stubbed."""
+    import asyncio
+    import pathlib
+    import sqlite3
+    import tempfile
+    import time as _t
+    import alertprefs
+    import alerts
+    import app
+    import db
+    import enrich
+    import store
+    _fresh_store()
+    personal, saved = _personal_sandbox()
+    restore_env = _tracking_env(-100111222, 1)
+    G, U = -100777100, 77
+    W = "Trk" + "w" * 41
+    keep = (db._shared, alerts.TELEGRAM_TOKEN, alertprefs.awake, store.muted,
+            enrich.token, enrich.sol_price, enrich.holdings, app.client)
+    path = pathlib.Path(tempfile.mkdtemp()) / "legacy.db"
+    db._shared = sqlite3.connect(str(path), check_same_thread=False)
+    db._shared.row_factory = sqlite3.Row
+    db.init()                       # SCHEMA plus the column migrations
+    alerts.TELEGRAM_TOKEN = "t"
+    alertprefs.awake = lambda chats: list(chats)
+    store.muted = lambda: 0
+    held = {"v": 0.0}
+
+    async def tok(c, mint):
+        return {"mint": mint, "symbol": "TST", "price_usd": 0.0001,
+                "mcap": 100_000, "supply": 1e9}
+
+    async def sol_px(c):
+        return 150.0
+
+    async def holding(c, w, m):
+        return held["v"]
+    enrich.token, enrich.sol_price, enrich.holdings = tok, sol_px, holding
+    posts = []
+
+    class Resp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"ok": True, "result": {"message_id": 1}}
+
+    class Client:
+        async def post(self, url, **kw):
+            posts.append(kw.get("json") or {})
+            return Resp()
+    app.client = Client()
+    ts = int(_t.time()) + 5
+
+    def run(sig, mint, side, sol, qty):
+        leg = {"sig": sig, "wallet": W, "mint": mint, "side": side, "sol": sol,
+               "usd_quote": 0.0, "qty": qty, "venue": "pump", "ts": ts,
+               "slot": 1, "unpriced": False, "type": "SWAP"}
+        db.record(sig, W, mint, side, sol, ts, qty, "pump")
+        asyncio.run(app.evaluate(leg))
+
+    try:
+        personal.add(G, U, W, "Tester")
+        personal.set_state(G, U, W, alerts=True)
+        personal.set_prefs(G, U, W, alerts_on=["new_position"], thresholds={})
+        # A $300 buy (2 SOL x $150) into a token it held none of: a new
+        # position, but under the $500 new-position bar.
+        held["v"] = 1000.0
+        run("s1", "MintA" + "a" * 39, "buy", 2.0, 1000.0)
+        check("a new position under its dollar bar is not sent", posts, [])
+        personal.set_prefs(G, U, W, thresholds={"min_new_usd": 100})
+        run("s2", "MintB" + "b" * 39, "buy", 2.0, 1000.0)
+        text = posts[0]["text"] if posts else ""
+        check("over the wallet's own bar it is sent, and says why",
+              (len(posts), "new position" in text), (1, True))
+        posts.clear()
+        # $3,000 into a token it already held 4,000 of: not new, +25%, and
+        # the wallet ticked only "new position".
+        held["v"] = 5000.0
+        run("s3", "MintC" + "c" * 39, "buy", 20.0, 1000.0)
+        check("an unticked category does not alert, however big", posts, [])
+        rows = {r["event_id"]: r for r in db.notifications(chat_id=G)}
+        check("and the ledger says why",
+              (rows.get(f"buy:s3:{W}") or {}).get("suppression_reason"),
+              "not a category this wallet alerts on")
+        personal.set_prefs(G, U, W, alerts_on=["buy", "new_position"])
+        run("s4", "MintD" + "d" * 39, "buy", 20.0, 1000.0)
+        check("ticked, the same trade alerts", len(posts), 1)
+        posts.clear()
+        # Heavy DCA: the third buy of one token in the stream's week.
+        personal.set_prefs(G, U, W, alerts_on=["dca"],
+                           thresholds={"min_dca_usd": 1000})
+        M = "MintE" + "e" * 39
+        db.record("e1", W, M, "buy", 4.0, ts, 100.0, "pump")
+        db.record("e2", W, M, "buy", 4.0, ts, 100.0, "pump")
+        held["v"] = 900.0
+        run("e3", M, "buy", 4.0, 100.0)
+        text = posts[0]["text"] if posts else ""
+        check("the third buy of one token is heavy DCA, and says so",
+              (len(posts), "heavy DCA" in text), (1, True))
+    finally:
+        (db._shared, alerts.TELEGRAM_TOKEN, alertprefs.awake, store.muted,
+         enrich.token, enrich.sol_price, enrich.holdings, app.client) = keep
+        _personal_restore(saved)
+        restore_env()
+
+    import inspect
+    ev = inspect.getsource(app.evaluate)
+    check("app.evaluate builds the categories from what it already read",
+          "trackprefs.signals(" in ev and "signals=sigs" in ev, True)
+    check("and values the leg by the one rule, never sol x price alone",
+          "flows.value_leg(leg, px)" in ev, True)
+
+
+def test_a_track_offers_only_alert_categories_that_can_fire():
+    """Owner section 39 and services.md: "A checkbox that cannot fire must
+    not exist." The modal is built from the vocabulary; every alert it
+    offers is one `trackprefs.signals` -- what app.evaluate fires from --
+    can produce, and transfers, mints and airdrops are shown as RECORDED,
+    not alerted (the stream carries swaps; an inbound token has no price).
+    EVM wallets are saved, not streamed, and get no alert box at all."""
+    import io
+    import trackprefs
+    from services import tracked_wallets as tw
+    v = tw.vocabulary()
+    offered = [a["key"] for a in v["alerts"]]
+    check("the modal offers exactly the categories the alert path knows",
+          offered, list(trackprefs.ALERT_KINDS))
+    produced = set()
+    produced |= set(trackprefs.signals("buy", qty=10, held=10, pos={"buys": 1},
+                                       usd=500.0, sol=3.0))
+    produced |= set(trackprefs.signals("buy", qty=10, held=20, pos={"buys": 3,
+                                       "buy_sol": 9.0}, usd=500.0, sol=3.0,
+                                       sol_px=150.0))
+    produced |= set(trackprefs.signals("sell", qty=10, held=1, pos={},
+                                       usd=500.0, sol=3.0))
+    check("and every one of them can actually be produced",
+          sorted(produced), sorted(offered))
+    rec = {r["key"]: r for r in v["record"]}
+    check("the owner's Track list is all recorded",
+          sorted(rec), sorted(["buys", "sells", "transfers", "mints", "dca",
+                               "airdrops", "position_changes"]))
+    check("transfers, mints and airdrops are recorded, not alerted",
+          sorted(v["not_alerted"]), ["airdrops", "mints", "transfers"])
+    check("and no alert category pretends otherwise",
+          [k for k in offered if k in ("transfer", "airdrop", "mint")], [])
+    check("an EVM wallet gets no alert category",
+          tw.clean_alerts_on(["buy", "sell"], "evm"), [])
+    check("unknown categories are dropped, not stored",
+          tw.clean_alerts_on(["buy", "teleport"]), ["buy"])
+    modal = io.open("dashboard/web/src/components/TrackWalletModal.tsx",
+                    encoding="utf-8").read()
+    check("the modal builds its boxes from the vocabulary, not a list of its own",
+          '"/tracked/vocabulary"' in modal and "v.alerts.map(" in modal, True)
+    check("and says recorded, not alerted",
+          "recorded, not alerted" in modal, True)
+    check("it is a real dialog: aria-modal, Escape, a focus trap",
+          ('aria-modal="true"' in modal, '"Escape"' in modal,
+           'e.key !== "Tab"' in modal), (True, True, True))
+
+
+def test_tracked_alert_thresholds_are_usd_per_category_and_unpriced_is_not_zero():
+    """Owner section 40: "Tracking must be significance-based: sensible USD
+    thresholds per category ... configurable, no spam." The bars are
+    dollars per category, per room (`/set min_buy_usd 500`) and per wallet
+    (the Track modal), and a leg nobody could price is measured against the
+    SOL bar on the SOL it moved -- never read as $0, which would either
+    alert on nothing or hide a whale."""
+    import commands
+    import config
+    import trackprefs
+    restore = _tracking_env(-100909, 1)
+    try:
+        C = -100808
+        buy = {"usd": 250.0, "sol": 1.5}
+        check("a $250 buy clears the $200 default",
+              trackprefs.clears(C, "buy", buy), config.MIN_BUY_USD <= 250.0)
+        check("the wallet's own bar wins",
+              trackprefs.clears(C, "buy", buy, {"min_buy_usd": 1000}), False)
+        ok, _why = trackprefs.set_setting(C, "min_buy_usd", "300")
+        check("a room sets its own dollar bar", ok, True)
+        check("and it applies there", trackprefs.clears(C, "buy", buy), False)
+        check("not in any other room", trackprefs.clears(-100707, "buy", buy),
+              config.MIN_BUY_USD <= 250.0)
+        trackprefs.clear_setting(C, "min_buy_usd")
+        trackprefs.set_setting(C, "min_buy_sol", "5")
+        check("a room's own SOL bar is still honoured over the dollar default",
+              trackprefs.clears(C, "buy", buy), False)
+        trackprefs.clear_setting(C, "min_buy_sol")
+        check("an unpriced leg is measured by SOL, not as $0",
+              (trackprefs.clears(C, "buy", {"usd": None, "sol": 3.0}),
+               trackprefs.clears(C, "buy", {"usd": None, "sol": 0.0})),
+              (True, False))
+        sig = trackprefs.signals("buy", qty=10, held=10, pos={}, usd=None, sol=2.0)
+        check("an unpriced leg's size is None, never 0", sig["buy"]["usd"], None)
+        check("each category has its own bar",
+              len(set(trackprefs.USD_KEYS)), len(trackprefs.ALERT_KINDS))
+        check("every bar is a per-chat setting",
+              all(k in trackprefs.PER_CHAT_KEYS and k in config.TUNABLE
+                  for k in trackprefs.USD_KEYS), True)
+        fired, why = trackprefs.significant(C, {"buy": {"usd": 50.0, "sol": 0.3}},
+                                            ["buy"])
+        check("a small trade is below the bar, said so",
+              (fired, why), ([], "below this chat's threshold"))
+        card = commands._settings_card(C)
+        check("/settings shows the dollar bars",
+              ("Important buy" in card, "$200" in card or "$" in card), (True, True))
+        check("the per-wallet bars are validated: unknown keys and negatives drop",
+              __import__("services.tracked_wallets", fromlist=["x"]).clean_thresholds(
+                  {"min_buy_usd": "750", "min_moon_usd": 1, "min_sell_usd": -5}),
+              {"min_buy_usd": 750.0})
+    finally:
+        restore()
+
+
+@_restores_admin_env
+def test_tracking_reaches_only_the_home_and_godfather_groups():
+    """Owner section 42: "Tracking may ONLY go to the designated Home Group
+    and Godfather Group from existing configuration -- never arbitrary
+    groups, the random current chat or unrelated groups." The rooms come
+    from TELEGRAM_CHAT_IDS and GODFATHER_CHAT_ID (moved from
+    ops/destinations so services can read it); the dashboard offers them as
+    a select, a typed chat id is a 400, and the scheduled digest -- which
+    took a typed chat id and sent there raw -- refuses any other room."""
+    import asyncio
+    import io
+    import app
+    import config
+    from data import engine, registry
+    from ops import destinations as D
+    from services import wallet_tracking
+    HOME, ADMIN = -100313131, 3131
+    W = "Trk9" + "w" * 40
+    cl, H = _admin_client("track-rooms.db")
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    import commands
+    real_sync = commands.sync_webhook
+
+    async def no_sync(client):
+        return "synced"
+    commands.sync_webhook = no_sync
+    try:
+        GF = config.GODFATHER_CHAT_ID
+        rooms = personal.tracking_rooms()
+        check("the rooms are Home and the Godfather group, nothing else",
+              [(r["id"], r["label"]) for r in rooms], [(HOME, "Home"), (GF, "Godfather")])
+        got = cl.get("/admin/api/tracked/rooms", headers=H).json()
+        check("the dashboard is offered exactly those",
+              [r["id"] for r in got["rooms"]], [str(HOME), str(GF)])
+        r = cl.post(f"/admin/api/wallets/solana/{W}/track", headers=H,
+                    json={"room": "-100999888"})
+        check("a typed chat id is refused with 400", r.status_code, 400)
+        check("and nothing was tracked", personal.tracked_addresses("solana"), set())
+        r = cl.post(f"/admin/api/wallets/solana/{W}/track", headers=H,
+                    json={"room": str(GF)})
+        check("the Godfather group is a room", r.status_code, 200)
+        check("recorded under the owner, in that group",
+              (personal.get(GF, ADMIN, W) or {}).get("tracking"), True)
+        check("an EVM address on a Solana route is refused",
+              cl.post("/admin/api/wallets/solana/0x" + "ab" * 20 + "/track",
+                      headers=H, json={}).status_code, 400)
+
+        check("the digest refuses a room outside them",
+              (wallet_tracking.start("solana", "W1", chat_id=-100999888,
+                                     events=["buy"]) or {}).get("ok"), False)
+        check("and so does its route, with 400",
+              cl.post("/admin/api/intel/wallets/solana/W1/tracking", headers=H,
+                      json={"action": "start", "events": ["buy"],
+                            "chat_id": -100999888}).status_code, 400)
+        # A subscription saved while the form took a typed id: checked,
+        # never sent there.
+        wallet_tracking.start("solana", "W2", events=["buy"])
+        engine.execute("UPDATE wallet_watchers SET chat_id=?, next_check_ts=0 "
+                       "WHERE wallet=?", (-100999888, "W2"), write=True)
+        real_eval = wallet_tracking.evaluate
+        wallet_tracking.evaluate = lambda w: {
+            "result": wallet_tracking.EVENT_TRIGGERED,
+            "events": [{"kind": "buy", "detail": "bought 5,000"}],
+            "config": engine.decode(w.get("config")) or {}}
+        sent = []
+
+        async def send(**kw):
+            sent.append(kw)
+            return {"ok": True}
+        try:
+            out = asyncio.run(app.run_wallet_tracking(send))
+        finally:
+            wallet_tracking.evaluate = real_eval
+        check("a stored typed room is never sent to",
+              (sent, out.get("refused")), ([], 1))
+        check("the watcher row is kept", bool(registry.get_watcher("solana", "W2")),
+              True)
+
+        config.CHAT_IDS = []
+        config.GODFATHER_CHAT_ID = -100246810
+        from ops import contract as _oc
+        fallback = [d["address"] for d in D.discovered()
+                    if d["provenance"] == _oc.FROM_ENV]
+        check("ops' fallback home is the configured Godfather group",
+              fallback, [str(-100246810)])
+    finally:
+        commands.sync_webhook = real_sync
+        _personal_restore(saved)
+        restore_env()
+
+    modal = io.open("dashboard/web/src/components/TrackWalletModal.tsx",
+                    encoding="utf-8").read()
+    panel = io.open("dashboard/web/src/components/WalletTrackPanel.tsx",
+                    encoding="utf-8").read()
+    check("the modal picks a room from a list, never types one",
+          ('"/tracked/rooms"' in modal and "<select" in modal
+           and "chat id" not in modal.lower().replace("typed chat id", "")), True)
+    check("the digest form lost its typed chat id field",
+          ('placeholder="telegram chat id' in panel, '"/tracked/rooms"' in panel),
+          (False, True))
+
+
+def test_tracked_wallet_performance_reads_the_ledger_and_never_zeroes_unknowns():
+    """Owner section 43: "TRACKED WALLET PERFORMANCE: per tracked wallet
+    nickname, wallet, chain, current positions, recent buys, recent sells,
+    DCA activity, realized PnL $, unrealized PnL $, current position
+    performance, last activity, holding time, position changes". One read
+    of the ONE ledger per chain, stored rows only (no provider call), and a
+    wallet RayTrack has no trades for has no P&L -- not a P&L of $0.
+    Somebody else's list is counted, never named."""
+    import time as _t
+    from types import SimpleNamespace as NS
+    import httpx
+    from data import repo
+    from services import tracked_wallets as tw
+    _fresh_store()
+    HOME, ADMIN = -100121212, 1212
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    W1 = "Perf1" + "p" * 39
+    W2 = "Perf2" + "p" * 39
+    W3 = "0x" + "cd" * 20
+    W4 = "Perf4" + "p" * 39
+    M = "PerfMint" + "m" * 36
+    now = int(_t.time())
+    calls = []
+    real = (httpx.Client.send, httpx.AsyncClient.send)
+
+    def no_net(self, *a, **k):
+        calls.append(a)
+        raise RuntimeError("no provider call from a dashboard GET")
+    httpx.Client.send = no_net
+    httpx.AsyncClient.send = no_net
+    try:
+        tw.track(W1, scope=HOME, user_id=ADMIN, nickname="Ledger Lad",
+                 canonical_name=True, by="test")
+        tw.track(W2, scope=HOME, user_id=ADMIN)
+        tw.track(W3, scope=HOME, user_id=ADMIN, nickname="Evm One")
+        tw.track(W4, scope=-100555, user_id=999, nickname="Somebody's secret")
+        repo.record_trade(NS(chain="solana", tx_hash="pb", wallet=W1, token=M,
+                             side="buy", qty=10.0, usd=50.0, price_usd=5.0,
+                             quote_symbol="SOL", ts=now - 3600, venue="pump",
+                             source="test"))
+        repo.record_trade(NS(chain="solana", tx_hash="pb2", wallet=W1, token=M,
+                             side="buy", qty=10.0, usd=50.0, price_usd=5.0,
+                             quote_symbol="SOL", ts=now - 1800, venue="pump",
+                             source="test"))
+        repo.record_trade(NS(chain="solana", tx_hash="ps", wallet=W1, token=M,
+                             side="sell", qty=10.0, usd=80.0, price_usd=8.0,
+                             quote_symbol="SOL", ts=now - 600, venue="pump",
+                             source="test"))
+        got = tw.performance(fresh=True)
+        rows = {r["address"]: r for r in got["rows"]}
+        check("every tracked wallet of the owner is a row, and nobody else's",
+              sorted(rows), sorted([W1, W2, W3]))
+        r1 = rows[W1]
+        check("named from the canonical nickname",
+              (r1["nickname"], r1["chain"]), ("Ledger Lad", "solana"))
+        check("realised P&L from the ledger: sold 10 at $8 against $5 cost",
+              r1["totals"]["realised_usd"], 30.0)
+        check("its open position, with its buys (the DCA count)",
+              (len(r1["positions"]), r1["positions"][0]["token"],
+               r1["positions"][0]["buys"]), (1, M, 2))
+        check("recent buys and sells, newest first, with the position change",
+              ([x["side"] for x in r1["recent"]], r1["recent"][0]["position_before"],
+               r1["recent"][0]["position_after"]), (["sell", "buy", "buy"], 20.0, 10.0))
+        check("seven-day counts and a DCA add",
+              (r1["buys_7d"], r1["sells_7d"], r1["dca_adds_7d"]), (2, 1, 1))
+        check("last activity is its last trade", r1["last_activity_ts"], now - 600)
+        check("and a hold time", r1["positions"][0]["hold_seconds"] is not None, True)
+        r2 = rows[W2]
+        check("a wallet with no trades has no P&L -- None, never $0",
+              (r2["totals"]["realised_usd"], r2["totals"]["unrealised_usd"],
+               r2["totals"]["total_pnl_usd"], r2["last_activity_ts"]),
+              (None, None, None, None))
+        r3 = rows[W3]
+        check("an EVM wallet is saved, not streamed, and says so",
+              (r3["family"], r3["coverage"]["mode"], r3["tracking"],
+               r3.get("no_trades"), r3["totals"]), ("evm", "not_streamed", False,
+                                                    True, None))
+        check("the summary adds only what is known",
+              (got["summary"]["realised_usd"], got["summary"]["with_pnl"]), (30.0, 1))
+        everyone = tw.performance(None, "all", fresh=True)
+        r4 = {r["address"]: r for r in everyone["rows"]}.get(W4) or {}
+        check("every streamed wallet: somebody else's is counted, not named",
+              (r4.get("tracked_by_others"), r4.get("nickname"), r4.get("lists")),
+              (1, None, []))
+        check("no provider was called", calls, [])
+    finally:
+        httpx.Client.send, httpx.AsyncClient.send = real
+        _personal_restore(saved)
+        restore_env()
+
+    import io
+    from ops import routes
+    nav = io.open("dashboard/web/src/lib/nav.ts", encoding="utf-8").read()
+    main = io.open("dashboard/web/src/main.tsx", encoding="utf-8").read()
+    check("the page is in the registry, as a Wallets tab",
+          ('{ path: "tracked", title: "Tracked Wallet Performance",' in nav,
+           '"discovery-effectiveness", "tracked"]' in nav), (True, True))
+    check("and routed", '{ path: "tracked", element: <TrackedWallets /> }' in main, True)
+    routes.pages.cache_clear()
+    check("ops QA sees it", any(p["path"] == "tracked" and p["workspace"] == "wallets"
+                                for p in routes.pages()), True)
+    page = io.open("dashboard/web/src/pages/TrackedWallets.tsx", encoding="utf-8").read()
+    check("one live read at the active tier",
+          (page.count("useLive<"), "REFRESH.active" in page), (1, True))
+
+
+def test_tracked_means_what_the_webhook_streams_on_every_surface():
+    """Section 41's drift: the Wallets 'tracked' filter and its export, the
+    wallet record, the dossier, the funnel and the wallet page's own
+    'tracked' badge all read `store.py` -- the old registry nobody chose --
+    while Candidates' Tracked tab and the webhook read `personal`. A wallet
+    tracked from the dashboard looked untracked on its own page. Every
+    surface reads `personal` now."""
+    import inspect
+    from services import wallet_intel, wallet_terminal
+    _fresh_store()
+    personal, saved = _personal_sandbox()
+    W = "Drift" + "d" * 39
+    try:
+        check("untracked reads as untracked", wallet_terminal.tracked_of("solana", W),
+              None)
+        personal.add(5, 5, W, "x")
+        personal.set_state(5, 5, W, tracking=True)
+        t = wallet_terminal.tracked_of("solana", W) or {}
+        check("tracked from personal, since tracking began",
+              (t.get("tier"), bool(t.get("added"))), (None, True))
+        check("the stored record agrees",
+              wallet_intel.stored_record("solana", W).get("tracked"), True)
+    finally:
+        _personal_restore(saved)
+    for name, fn in (("wallet_intel", wallet_intel), ("wallet_terminal", wallet_terminal)):
+        check(f"{name} never decides 'tracked' from store.py",
+              "import store as _tracked" in inspect.getsource(fn), False)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse
 import config, db, alerts, enrich, store, commands
 import personal
 import flows
+import trackprefs
 
 # Before anything can log: every secret in the environment is masked out of
 # stdout and stderr (see audit/redact.install_log_redaction).
@@ -630,7 +631,9 @@ async def evaluate(leg: dict) -> None:
     if not recips:
         return
     floor = min(config.MIN_BUY_SOL, config.MIN_SELL_SOL, 0.1)
-    if sol < floor:
+    # A leg paid in USDC moves no SOL, and the SOL floor alone dropped a
+    # $14,000 stablecoin buy here before anything sized it.
+    if sol < floor and float(leg.get("usd_quote") or 0.0) < trackprefs.MIN_LEG_USD:
         return
     if cooling(mint):
         return
@@ -641,12 +644,22 @@ async def evaluate(leg: dict) -> None:
     pos = db.position(wallet, mint)
     seen = db.first_seen(mint)
     vname = enrich.venue(leg.get("venue"))
+    # One valuation rule for the card, the gate and the ledger
+    # (`flows.value_leg`): SOL at its price plus stables at a dollar, and
+    # None -- never $0 -- for a leg nobody can price.
+    usd, _basis = flows.value_leg(leg, px)
+    # Which categories this trade is (owner sections 39-40): an important
+    # buy or sell, a new position, heavy DCA, a large position change. All
+    # from what was just read for the card; each recipient's own ticked
+    # categories and USD bars decide in `alerts.deliver`.
+    sigs = trackprefs.signals(side, qty=qty, held=held, pos=pos, usd=usd,
+                              sol=sol, sol_px=px)
     build = alerts.sell_card if side == "sell" else alerts.buy_card
-    text = build(wallet, tok, sol, sol * px, qty, vname, pos, held, seen, px)
+    text = build(wallet, tok, sol, usd or 0.0, qty, vname, pos, held, seen, px)
     landed = await alerts.deliver(
         client, text, mint, recips, event_id=f"{side}:{leg.get('sig')}:{wallet}",
         kind=side, wallet=wallet, leg=leg,
-        recheck=lambda r: personal.still_wants(r, wallet))
+        recheck=lambda r: personal.still_wants(r, wallet), signals=sigs)
     if landed:
         db.log_alert(mint, side, 1)
         if side == "buy":
@@ -1410,7 +1423,12 @@ async def run_wallet_tracking(send, limit: int = 25) -> dict:
         # A subscription with no room to speak to is still worth CHECKING --
         # the counters and the high-water marks stay honest, and turning a
         # chat on later does not replay a week of history as news.
-        if w.get("chat_id"):
+        # And a room outside the tracking rooms (Home, Godfather) is never
+        # spoken to: rows saved while the form took a TYPED chat id may name
+        # any group at all, and this send bypasses every other whitelist.
+        if w.get("chat_id") and not personal.is_tracking_room(w["chat_id"]):
+            out["refused"] = out.get("refused", 0) + 1
+        elif w.get("chat_id"):
             sub = wallet_tracking.describe(w)
             try:
                 got = await send(chat_id=w["chat_id"],

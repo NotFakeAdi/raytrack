@@ -62,7 +62,10 @@ EVENTS: dict[str, dict] = {
     "sell":          {"label": "Sells", "needs": "rows"},
     "dca":           {"label": "DCA / adds", "needs": "rows"},
     "new_token":     {"label": "New token entry", "needs": "rows"},
-    "large_position": {"label": "Large position", "needs": "rows",
+    # The key is kept (stored subscriptions name it); the LABEL says what it
+    # compares: `wallet_observations.worth_usd` is the wallet's whole worth
+    # at the sighting (data/record.py), not one position.
+    "large_position": {"label": "Wallet worth over", "needs": "rows",
                        "threshold": "position_usd"},
     "score_change":  {"label": "Score change", "needs": "rows",
                       "threshold": "score_delta"},
@@ -72,7 +75,7 @@ EVENTS: dict[str, dict] = {
 THRESHOLDS: dict[str, dict] = {
     "buy_usd":      {"label": "Buy over", "default": 1000.0, "min": 1.0,
                      "max": 10_000_000.0, "unit": "$"},
-    "position_usd": {"label": "Position over", "default": 25_000.0, "min": 10.0,
+    "position_usd": {"label": "Wallet worth over", "default": 25_000.0, "min": 10.0,
                      "max": 100_000_000.0, "unit": "$"},
     "score_delta":  {"label": "Score moves by", "default": 10.0, "min": 1.0,
                      "max": 100.0, "unit": "pts"},
@@ -87,6 +90,9 @@ DEFAULTS = {
 }
 
 ACTIVE, PAUSED, REMOVED = "active", "paused", "removed"
+
+ROOM_REFUSED = ("a digest can only be sent to the Home or Godfather group "
+                "(TELEGRAM_CHAT_IDS, GODFATHER_CHAT_ID), never a typed chat")
 
 COVERAGE_NOTE = (
     "Reads rows the bot already holds, so it costs nothing to run. It sees "
@@ -190,6 +196,15 @@ def start(chain: str, wallet: str, *, chat_id: int | None = None,
     subscription the watcher list does not show, which was the specific failure
     §22 names when it says not to build a dashboard-only watcher.
     """
+    if chat_id not in (None, ""):
+        # Only the tracking rooms (Home, Godfather). The form used to take a
+        # TYPED chat id and the worker sent there raw, past every whitelist.
+        import personal
+        if not personal.is_tracking_room(chat_id):
+            return {"ok": False, "reason": ROOM_REFUSED}
+        chat_id = int(chat_id)
+    else:
+        chat_id = None
     addr = norm_address(chain, wallet)
     now = _now()
     secs = ts.duration_seconds(duration or DEFAULTS["duration"])
@@ -359,7 +374,7 @@ def evaluate(w: dict) -> dict:
                     and o["worth_usd"] >= th.get("position_usd", 25_000.0)):
                 events.append({**base, "kind": "large_position",
                                "usd": o["worth_usd"],
-                               "detail": f"holding {o['worth_usd']:,.0f}"})
+                               "detail": f"wallet worth {o['worth_usd']:,.0f}"})
             if ("buy" in want and o.get("buy_usd") is not None
                     and o["buy_usd"] >= th.get("buy_usd", 1000.0)):
                 events.append({**base, "kind": "buy",

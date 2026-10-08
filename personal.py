@@ -173,6 +173,7 @@ def set_state(chat_id, user_id, address: str, *, tracking=None,
         cur = (_db.get(key(chat_id, user_id)) or {}).get(norm(address))
         if cur is None:
             return None
+        was_tracking = bool(cur.get("tracking"))
         if tracking is not None:
             cur["tracking"] = bool(tracking)
             if not tracking:
@@ -183,9 +184,113 @@ def set_state(chat_id, user_id, address: str, *, tracking=None,
             cur["alerts"] = bool(alerts)
             if alerts:
                 cur["tracking"] = True
+        # When the webhook started streaming it: the start of the window its
+        # trades are complete over. `added` is when it was NAMED, which can be
+        # weeks before anybody switched tracking on.
+        if cur.get("tracking") and not was_tracking:
+            cur["tracked_since"] = int(time.time())
         cur["v"] = int(cur.get("v") or 0) + 1
         _save()
         return dict(cur)
+
+
+def set_prefs(chat_id, user_id, address: str, *, alerts_on=None,
+              thresholds=None) -> dict | None:
+    """Which alert categories this entry wants, and its own USD bars.
+
+    `alerts_on` is a list of category keys (`trackprefs.ALERT_KINDS`); an
+    entry WITHOUT it is a list made before categories existed and keeps the
+    behaviour it always had (buys, and sells where the chat asked for them).
+    `thresholds` is {min_*_usd: dollars}; a key absent means "the room's".
+    Validation is the caller's (`services/tracked_wallets`); this stores."""
+    with _lock:
+        cur = (_db.get(key(chat_id, user_id)) or {}).get(norm(address))
+        if cur is None:
+            return None
+        if alerts_on is not None:
+            cur["alerts_on"] = list(alerts_on)
+        if thresholds is not None:
+            cur["thresholds"] = dict(thresholds)
+        cur["v"] = int(cur.get("v") or 0) + 1
+        _save()
+        return dict(cur)
+
+
+def entries() -> list[dict]:
+    """Every entry, with its owner -- for the admin view only. Callers that
+    show anything to a person must filter to that person's own lists."""
+    out = []
+    for k, own in _db.items():
+        try:
+            chat_id, user_id = (int(x) for x in k.split(":"))
+        except ValueError:
+            continue
+        for addr, e in own.items():
+            out.append({**e, "address": addr, "chat_id": chat_id,
+                        "user_id": user_id})
+    return out
+
+
+def tracked_since(address: str) -> int | None:
+    """The earliest moment anybody's tracking of `address` began, or None
+    when nobody tracks it. Lists from before the stamp existed answer with
+    when the wallet was saved -- the closest thing they recorded."""
+    addr = norm(address)
+    starts = []
+    for own in _db.values():
+        e = own.get(addr)
+        if e and e.get("tracking"):
+            t = e.get("tracked_since") or e.get("added")
+            if t:
+                starts.append(int(t))
+    return min(starts) if starts else None
+
+
+# ------------------------------------------------------------- the rooms --
+#
+# Tracking may ONLY reach the designated rooms: the home room(s) in
+# TELEGRAM_CHAT_IDS and the owner's Godfather group. Discovered from
+# configuration, never typed -- a dashboard field that accepted a chat id
+# would be somebody else's group receiving the owner's wallets.
+
+def tracking_rooms() -> list[dict]:
+    """[{id, label}] -- the home rooms, then the Godfather group, deduped."""
+    out: list[dict] = []
+    seen: dict[int, dict] = {}
+    homes = list(getattr(config, "CHAT_IDS", None) or [])
+    for i, cid in enumerate(homes):
+        try:
+            c = int(cid)
+        except (TypeError, ValueError):
+            continue
+        if c in seen:
+            continue
+        row = {"id": c, "label": "Home" if i == 0 else f"Home {i + 1}",
+               "kind": "home"}
+        seen[c] = row
+        out.append(row)
+    gf = getattr(config, "GODFATHER_CHAT_ID", None)
+    if gf:
+        g = int(gf)
+        if g in seen:
+            seen[g]["label"] += " (Godfather group)"
+            seen[g]["kind"] = "home+godfather"
+        else:
+            row = {"id": g, "label": "Godfather", "kind": "godfather"}
+            seen[g] = row
+            out.append(row)
+    return out
+
+
+def tracking_room_ids() -> set[int]:
+    return {r["id"] for r in tracking_rooms()}
+
+
+def is_tracking_room(chat_id) -> bool:
+    try:
+        return int(chat_id) in tracking_room_ids()
+    except (TypeError, ValueError):
+        return False
 
 
 def tracked_addresses(chain: str | None = "solana") -> set[str]:
@@ -219,9 +324,18 @@ def recipients(address: str, ts: int | None = None) -> list[dict]:
             continue
         chat_id, user_id = (int(x) for x in k.split(":"))
         deliver = chat_id
+        # The entry's own categories and bars ride with it, so the gate in
+        # `alerts.deliver` decides per person without reading this store
+        # again. Two members tracking one wallet in one group make one
+        # message there, and the first entry's choices decide it -- the same
+        # rule the header's name has always followed.
         out.setdefault(deliver, {"deliver_to": deliver, "chat_id": chat_id,
                                  "user_id": user_id, "name": e.get("name") or "",
-                                 "v": e.get("v"), "activated": e.get("activated")})
+                                 "v": e.get("v"), "activated": e.get("activated"),
+                                 "alerts_on": (list(e["alerts_on"])
+                                               if e.get("alerts_on") is not None
+                                               else None),
+                                 "thresholds": dict(e.get("thresholds") or {})})
     return list(out.values())
 
 

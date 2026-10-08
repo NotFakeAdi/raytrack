@@ -1646,36 +1646,64 @@ def candidate_inbox(status: str = "qualified", chain: str | None = None,
     return {"ok": True, **_wi.inbox(status, chain=chain, limit=limit)}
 
 
-def _owner_scope() -> tuple:
-    """Whose list a dashboard Track lands in: the owner's, in the home room.
+def _owner_scope(room=None) -> tuple:
+    """Whose list a dashboard Track lands in: the owner's, in a TRACKING
+    room -- the home room unless the Track modal chose the Godfather group.
 
     The dashboard holds one admin token and no Telegram identity, so the
     configured owner (`TELEGRAM_ADMIN_IDS`, first) is the person, and the
-    home room (`TELEGRAM_CHAT_IDS`, first) is where its alerts would go --
-    the same place the owner's own /add in that room puts it.
+    room is where its alerts go -- the same entry the owner's own /add in
+    that room writes. Never a typed chat: `tracked_wallets.owner_scope`
+    answers (None, None) for any room that is not a tracking room.
     """
-    import config as _config
-    admins = list(getattr(_config, "ADMIN_IDS", None) or [])
-    rooms = list(getattr(_config, "CHAT_IDS", None) or [])
-    if not admins:
-        return None, None
-    return (rooms[0] if rooms else admins[0]), admins[0]
+    from services import tracked_wallets as _tw
+    return _tw.owner_scope(room)
+
+
+async def _track_body(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except Exception:                                        # noqa: BLE001
+        body = None
+    return body if isinstance(body, dict) else {}
+
+
+def _track_room_or_400(body: dict) -> tuple:
+    """(scope, owner) for a Track request, or a 400 that says why."""
+    from services import tracked_wallets as _tw
+    if _tw.owner_id() is None:
+        raise HTTPException(400, "no owner is configured (TELEGRAM_ADMIN_IDS)")
+    room = body.get("room")
+    scope, owner = _owner_scope(room)
+    if scope is None:
+        raise HTTPException(
+            400, "tracking goes only to the Home or Godfather group; "
+                 f"{room!r} is not one of them" if room not in (None, "")
+            else "no tracking room is configured "
+                 "(TELEGRAM_CHAT_IDS, GODFATHER_CHAT_ID)")
+    return scope, owner
 
 
 @router.post("/candidates/{wallet}/track")
-async def candidate_track(wallet: str,
+async def candidate_track(wallet: str, request: Request,
                           authorization: str | None = Header(default=None)):
-    """Track it: the owner's list in the home room, tracking on, and the
-    candidate PROMOTED onto probation. Sends no Telegram message."""
+    """Track it: the owner's list in a tracking room, tracking on, and the
+    candidate PROMOTED onto probation. Sends no Telegram message.
+
+    A body from the Track modal (nickname, alerts_on, thresholds, room)
+    is passed through to the one tracking service; an empty body tracks
+    it in the home room with alerts left as they were."""
     _auth(authorization)
     from services import wallet_import as _wi
     cand = _wi.candidate_by_address(wallet)
     if not cand:
         raise HTTPException(404, "no such candidate")
-    scope, owner = _owner_scope()
-    if owner is None:
-        raise HTTPException(400, "no owner is configured (TELEGRAM_ADMIN_IDS)")
-    got = _wi.track(cand, scope, owner, by="dashboard")
+    body = await _track_body(request)
+    scope, owner = _track_room_or_400(body)
+    prefs = ({k: body.get(k) for k in ("nickname", "alerts_on", "thresholds")}
+             if any(k in body for k in ("nickname", "alerts_on", "thresholds"))
+             else None)
+    got = _wi.track(cand, scope, owner, by="dashboard", prefs=prefs)
     if not got.get("ok"):
         raise HTTPException(400, str(got.get("outcome") or "could not track"))
     # The webhook streams tracked wallets; a list change it was not told
@@ -1688,8 +1716,13 @@ async def candidate_track(wallet: str,
             synced = await _cmd.sync_webhook(c)
     except Exception as e:                                   # noqa: BLE001
         synced = f"webhook not synced: {type(e).__name__}"
+    from services import tracked_wallets as _tw
+    _tw.forget_cache()
     return {"ok": True, "address": got["address"], "outcome": got["outcome"],
             "tracking": bool((got.get("entry") or {}).get("tracking")),
+            "alerts": bool((got.get("entry") or {}).get("alerts")),
+            "room": str(scope),
+            "entry": _tw.describe(got["address"], got.get("entry")),
             "webhook": synced}
 
 
@@ -1703,6 +1736,131 @@ def candidate_reject(wallet: str,
     if not cand:
         raise HTTPException(404, "no such candidate")
     return {"ok": _wi.reject(cand, by="dashboard"), "address": wallet}
+
+
+# ---- tracking ----
+#
+# Owner sections 39-43: ONE Track for the dashboard, Telegram's /add and the
+# candidate inbox (`services/tracked_wallets`), recorded in the owner's list
+# in a TRACKING room. The rooms are the Home and Godfather groups from
+# configuration, offered as a list; anything else is a 400, because a typed
+# chat id is somebody else's group receiving the owner's wallets. GETs read
+# stored rows only and never call a provider.
+
+_TRACK_CHAINS = ("solana", "ethereum", "base", "bnb", "robinhood")
+
+
+async def _resync_webhook() -> str:
+    """The webhook streams tracked wallets; a list change it was not told
+    about is a wallet nobody is actually watching."""
+    try:
+        import httpx
+        import commands as _cmd
+        async with httpx.AsyncClient() as c:
+            return await _cmd.sync_webhook(c)
+    except Exception as e:                                   # noqa: BLE001
+        return f"webhook not synced: {type(e).__name__}"
+
+
+@router.get("/tracked/vocabulary")
+def tracked_vocabulary(authorization: str | None = Header(default=None)):
+    """What the Track modal renders: recorded kinds, the alert categories
+    that can fire, their USD bars and the limits, from the deciding code."""
+    _auth(authorization)
+    from services import tracked_wallets as _tw
+    return _tw.vocabulary()
+
+
+@router.get("/tracked/rooms")
+def tracked_rooms(authorization: str | None = Header(default=None)):
+    """The only rooms tracking may reach, each with its effective bars."""
+    _auth(authorization)
+    from services import tracked_wallets as _tw
+    return {"rooms": _tw.rooms(), "owner_configured": _tw.owner_id() is not None}
+
+
+@router.get("/wallets/{chain}/{address}/track")
+def wallet_track_state(chain: str, address: str,
+                       authorization: str | None = Header(default=None)):
+    """The owner's tracking of this wallet, per tracking room, and its
+    canonical nickname -- what the Track modal pre-fills from."""
+    _auth(authorization)
+    import personal as _personal
+    from services import tracked_wallets as _tw
+    nick = None
+    try:
+        from data import nicknames as _nn
+        nick = _nn.get(address)
+    except Exception:                                        # noqa: BLE001
+        nick = None
+    return {"ok": True, "address": _personal.norm(address),
+            "family": _personal.chain_of(address),
+            "nickname": nick, "entries": _tw.owner_entries(address)}
+
+
+@router.post("/wallets/{chain}/{address}/track")
+async def wallet_track(chain: str, address: str, request: Request,
+                       authorization: str | None = Header(default=None)):
+    """Track this wallet (or, with `{"tracking": false}`, stop) in the
+    owner's list in the chosen tracking room. Body: nickname, alerts_on,
+    thresholds ({min_*_usd: dollars}), room (an id from /tracked/rooms)."""
+    _auth(authorization)
+    import personal as _personal
+    from services import tracked_wallets as _tw
+    chain = (chain or "").lower()
+    if chain not in _TRACK_CHAINS:
+        raise HTTPException(400, f"chain must be one of {list(_TRACK_CHAINS)}")
+    fam = _personal.chain_of(address)
+    if not fam or fam != ("solana" if chain == "solana" else "evm"):
+        raise HTTPException(400, f"not a {chain} wallet address")
+    body = await _track_body(request)
+    scope, owner = _track_room_or_400(body)
+    if body.get("tracking") is False:
+        got = _tw.untrack(address, scope=scope, user_id=owner)
+        if not got.get("ok"):
+            raise HTTPException(404, "this wallet is not tracked in that room")
+    else:
+        got = _tw.track(address, scope=scope, user_id=owner,
+                        nickname=body.get("nickname") or None,
+                        alerts_on=body.get("alerts_on"),
+                        thresholds=body.get("thresholds"),
+                        canonical_name=True, by="dashboard")
+        if not got.get("ok"):
+            raise HTTPException(400, str(got.get("outcome") or "could not track"))
+    webhook = (await _resync_webhook() if got.get("webhook_changed")
+               else "unchanged")
+    _tw.forget_cache()
+    labels = {r["id"]: r["label"] for r in _personal.tracking_rooms()}
+    return {"ok": True, "address": got["address"], "outcome": got["outcome"],
+            "room": str(scope), "room_label": labels.get(scope),
+            "entry": _tw.describe(got["address"], got.get("entry")),
+            "webhook": webhook}
+
+
+@router.get("/tracked-wallets")
+def tracked_wallets_performance(chain: str | None = None, who: str = "mine",
+                                authorization: str | None = Header(default=None)):
+    """Tracked Wallet Performance: every tracked wallet with its positions,
+    recent trades, DCA, realised and unrealised P&L and last activity, from
+    the one ledger. Cached 45s in the service; stored reads only."""
+    _auth(authorization)
+    from services import tracked_wallets as _tw
+    return _tw.performance(chain, who)
+
+
+@router.get("/tracked-wallets/export")
+def tracked_wallets_export(fmt: str = Query("xlsx"), chain: str | None = None,
+                           who: str = "mine",
+                           authorization: str | None = Header(default=None)):
+    """The whole tracked-wallet view as a file -- every wallet, not a page."""
+    _auth(authorization)
+    from services import tracked_wallets as _tw
+    out = _tw.export(fmt, chain, who)
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @router.get("/intel/watchers")
@@ -2574,6 +2732,12 @@ async def intel_wallet_tracking_set(chain: str, address: str, request: Request,
     _auth(authorization)
     body = await request.json()
     action = (body.get("action") or "start").lower()
+    if action == "start" and body.get("chat_id") not in (None, ""):
+        # The digest may speak only to a tracking room (Home, Godfather).
+        # It took a TYPED chat id once, and the worker sent there raw.
+        import personal as _personal
+        if not _personal.is_tracking_room(body.get("chat_id")):
+            raise HTTPException(400, wallet_tracking.ROOM_REFUSED)
     if action == "start":
         out = wallet_tracking.start(
             chain, address, chat_id=body.get("chat_id"),

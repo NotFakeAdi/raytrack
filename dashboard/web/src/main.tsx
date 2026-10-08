@@ -21,6 +21,7 @@ import ScanDetail from "./pages/ScanDetail";
 import Performance from "./pages/Performance";
 import Intelligence from "./pages/Intelligence";
 import Candidates from "./pages/Candidates";
+import TrackedWallets from "./pages/TrackedWallets";
 import Watchers from "./pages/Watchers";
 import Rankings from "./pages/Rankings";
 import TopWallets from "./pages/TopWallets";
@@ -93,6 +94,7 @@ const router = createBrowserRouter([
       { path: "performance", element: <Performance /> },
       { path: "intelligence", element: <Intelligence /> },
       { path: "candidates", element: <Candidates /> },
+      { path: "tracked", element: <TrackedWallets /> },
       { path: "watchers", element: <Watchers /> },
       { path: "rankings", element: <Rankings /> },
       { path: "top-wallets", element: <TopWallets /> },

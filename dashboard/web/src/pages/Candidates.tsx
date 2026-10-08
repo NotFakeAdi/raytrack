@@ -23,6 +23,8 @@ import { Segmented } from "../components/Segmented";
 import { StatusControl } from "../components/WalletActions";
 import Lifecycle from "../components/Lifecycle";
 import { useLive } from "../lib/refresh";
+import { TrackWalletModal } from "../components/TrackWalletModal";
+import type { TrackBody, TrackResult } from "../lib/tracked";
 import {
   Badge, Body, Chain, Freshly, Panel, WalletLink, ago, num, short, usd,
 } from "../lib/ui";
@@ -61,33 +63,55 @@ const MEASURED = EVIDENCE.indexOf("MEASURED");
 function InboxActions({ row, onDone }: { row: InboxRow; onDone: () => void }) {
   const [state, setState] = useState<"idle" | "busy" | "done" | "fail">("idle");
   const [msg, setMsg] = useState("");
+  // '+ Track' opens the Track modal (owner section 39): nickname, alerts,
+  // bars and room, posted to the candidate route, which tracks through the
+  // ONE tracking service and then promotes the candidate.
+  const [modal, setModal] = useState(false);
+  const [tracked, setTracked] = useState(false);
   if (row.status !== "qualified") {
     return <span className="muted small">{row.decided_why ?? row.status}</span>;
   }
-  const act = async (verb: "track" | "reject") => {
+  // Two literal routes, not `/${verb}`: the dashboard QA audit reads each
+  // page's API calls and checks every one against a mounted route.
+  const reject = async () => {
     setState("busy");
-    // Two literal routes, not `/${verb}`: the dashboard QA audit reads each
-    // page's API calls and checks every one against a mounted route.
-    const who = encodeURIComponent(row.address);
     try {
-      if (verb === "track") await api.post(`/candidates/${who}/track`, {});
-      else await api.post(`/candidates/${who}/reject`, {});
+      await api.post(`/candidates/${encodeURIComponent(row.address)}/reject`, {});
       setState("done");
-      setMsg(verb === "track" ? "tracked" : "rejected");
+      setMsg("rejected");
       onDone();
     } catch (e) {
       setState("fail");
       setMsg(e instanceof ApiError ? e.message : String(e));
     }
   };
+  const trackWith = (body: TrackBody) =>
+    api.post<TrackResult>(`/candidates/${encodeURIComponent(row.address)}/track`, body);
   return (
     <>
       <button className="primary" disabled={state === "busy" || state === "done"}
-              title="Add it to the owner's tracked wallets in the home room, tracking on. Sends no Telegram message."
-              onClick={() => act("track")}>+ Track</button>
+              title="Track it: nickname, alerts and room, in the owner's tracked wallets. Sends no Telegram message."
+              aria-haspopup="dialog"
+              onClick={() => setModal(true)}>+ Track</button>
+      {modal && (
+        <TrackWalletModal chain={row.chain} address={row.address}
+                          title="Track candidate" submit={trackWith}
+                          onTracked={() => {
+                            setTracked(true);
+                            setState("done");
+                            setMsg("tracked");
+                          }}
+                          onClose={() => {
+                            setModal(false);
+                            // Reloaded on CLOSE, not on success: the reload
+                            // moves the row to Tracked and would take the
+                            // modal -- and what it said -- with it.
+                            if (tracked) onDone();
+                          }} />
+      )}
       <button className="danger" disabled={state === "busy" || state === "done"}
               title="Take it out of the inbox. Forgotten after 14 days."
-              onClick={() => act("reject")}>Reject</button>
+              onClick={() => void reject()}>Reject</button>
       {state === "busy" && <span className="action busy">…</span>}
       {state === "done" && <span className="action done">{msg}</span>}
       {state === "fail" && <span className="action failed">{msg.slice(0, 48)}</span>}

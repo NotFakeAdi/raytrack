@@ -36781,17 +36781,21 @@ def test_forward_pass_measures_matured_buys_resumes_and_is_read_in_one_query():
     stats = fr.wallet_stats("solana", W)
     n, _ms = engine.end_request(token)
     check("the per-wallet aggregate is one read", n, 1)
-    check("four buys, three episodes (a2 is a1's ladder)",
-          (stats["buys"], stats["episodes"]), (4, 3))
+    # Two episodes, not three, since the meaningful-buy floor: a2 is a1's
+    # ladder, and c1 is a $10 buy -- stored and measured, but under
+    # MEANINGFUL_BUY_USD, so never a signal sample (the owner's "forward
+    # performance per meaningful buy").
+    check("four buys, two meaningful episodes (a2 is a1's ladder, c1 dust)",
+          (stats["buys"], stats["episodes"], stats["dust_buys"]), (4, 2, 1))
     check("medians carry their sample size",
           (stats["horizons"]["5m"]["median_pct"], stats["horizons"]["5m"]["n"],
            stats["peak_capture"]["median"], stats["peak_capture"]["n"]),
           (10.0, 1, 0.5, 1))
     ctx = wq.contexts_for("solana", [W])[W]
     check("the quality engine reads the stored aggregate",
-          ctx["forward"]["episodes"], 3)
+          ctx["forward"]["episodes"], 2)
     sig = wq.signal_quality(ctx["signal_outcomes"], forward=ctx["forward"])
-    check("three episodes is under the forward floor: UNPROVEN",
+    check("two episodes is under the forward floor: UNPROVEN",
           sig["forward"]["state"], "UNPROVEN")
 
 
@@ -40309,6 +40313,674 @@ def test_top_wallets_rows_carry_every_verdict_dimension():
     check("and every column is a key the row carries",
           sorted(k for k in keys if k not in bundle["rows"][0]), [])
     tw.clear_cache()
+
+# --- metrics: performance, entry, exit, signal, size, risk, reconstruction --
+
+def test_every_position_stat_the_ledger_computes_reaches_the_wallet_page_and_top_wallets():
+    """Owner sections 8/10: "average/median win, average/median loss, ...
+    average/median/shortest/longest holding time ... all calculated and
+    shown". The audit found the ledger computed avg/median win and loss ($
+    and %), the mean return, the shortest/longest hold and the best/worst
+    position -- and the wallet page typed and printed none of them. Every key
+    `_position_stats` returns is now on the HorizonRow type, printed by the
+    wallet page's EXISTING Performance/Consistency panels (`life.<key>`), and
+    copied onto Top Wallets rows. The Recency table covers every window the
+    ledger computes, 60D and Last 100 included."""
+    import io
+    import re
+    from services import top_wallets as tw
+    from services import wallet_ledger as wl
+    keys = set(wl._position_stats([]))
+    ts = io.open("dashboard/web/src/lib/walletintel.ts", encoding="utf-8").read()
+    body = ts[ts.index("export interface HorizonRow"):
+              ts.index("export interface PositionRef")]
+    check("every _position_stats key is typed on HorizonRow",
+          sorted(k for k in keys if not re.search(rf"\b{k}\??:", body)), [])
+    q = io.open("dashboard/web/src/components/WalletQuality.tsx",
+                encoding="utf-8").read()
+    check("and printed by the wallet page's metrics panels",
+          sorted(k for k in keys if f"life.{k}" not in q), [])
+    panels = q[q.index("export function WalletMetrics"):
+               q.index("function Histogram")]
+    check("inside the existing panels -- no new Panel was added",
+          re.findall(r'<Panel title="([^"]+)"', panels),
+          ["Performance", "Consistency", "Recency", "Confidence"])
+    check("Top Wallets rows carry every stat too",
+          sorted(k for k in keys if k not in tw._POSITION_FIELDS
+                 and k not in ("closed_positions",)), [])
+    rec = q[q.index("const RECENCY"):q.index("];", q.index("const RECENCY"))]
+    check("Recency lists every window the ledger computes",
+          [k for k in (*wl.HORIZONS, *wl.COUNT_WINDOWS)
+           if k != "5d" and f'["{k}", ' not in rec], [])
+    check("in order, 60D beside 30D and Last 100 before Lifetime",
+          (rec.index('"30d"') < rec.index('"60d"') < rec.index('"90d"'),
+           rec.index('"1y"') < rec.index('"last100"') < rec.index('"all"')),
+          (True, True))
+
+
+def test_losing_tokens_and_the_best_tokens_share_are_counted_per_token():
+    """Owner section 8/12: consistency per TOKEN, not per clip. A token
+    traded twice (+$100 then -$20) is ONE winning token at +$80, so the
+    losing-token count, the best token and its share of the realised total
+    are summed per token -- and they reach the wallet document and Top
+    Wallets from the same horizon table."""
+    import time as _t
+    from services import top_wallets as tw
+    from services import wallet_terminal as wt
+    _fresh_store()
+    tw.clear_cache()
+    now = int(_t.time())
+    W = "PerTok" + "p" * 38
+    _q_wallet(W, [("PtA", 100.0, 200.0, 10, 9), ("PtA", 100.0, 80.0, 8, 7),
+                  ("PtB", 100.0, 90.0, 6, 5), ("PtC", 100.0, 130.0, 4, 3)], now)
+    doc = wt.intelligence("solana", W, sections=["performance"])
+    life = doc["performance"]["horizons"]["all"]
+    check("three graded tokens, one losing (PtB), the twice-traded one a win",
+          (life["graded_tokens"], life["losing_tokens"],
+           life["losing_tokens_pct"]), (3, 1, 33.3))
+    check("the best TOKEN is PtA at +$80 (its two trades summed)",
+          (life["best_token"]["token"], life["best_token"]["usd"]),
+          ("PtA", 80.0))
+    check("80% of the +$100 realised total", life["best_token_share_pct"], 80.0)
+    check("the single best position is a different figure (+$100)",
+          (life["best_position"]["usd"], life["outlier_share_pct"]),
+          (100.0, 100.0))
+    _q_wallet("PerTokL" + "l" * 37, [("PlA", 100.0, 50.0, 4, 3),
+                                     ("PlB", 100.0, 120.0, 2, 1)], now)
+    lose = wt.intelligence("solana", "PerTokL" + "l" * 37,
+                           sections=["performance"])["performance"]["horizons"]["all"]
+    check("a losing total has no 'share' -- the best token is still named",
+          (lose["best_token_share_pct"], lose["best_token"]["token"]),
+          (None, "PlB"))
+    none = wt.intelligence("solana", "PerTokN" + "n" * 37,
+                           sections=["performance"])["performance"]["horizons"]["all"]
+    check("nothing graded: unknown, never zero",
+          (none.get("losing_tokens"), none.get("best_token"),
+           none.get("best_token_share_pct")), (None, None, None))
+    got = tw.top_wallets(period="all", min_sample=1, evidence_gate=False,
+                         measured_only=False)
+    row = next((r for r in got["rows"] if r["wallet"] == W), {})
+    check("the Top Wallets row carries the same per-token figures",
+          (row.get("losing_tokens"), row.get("best_token_share_pct")), (1, 80.0))
+    tw.clear_cache()
+
+
+def test_risk_figures_are_measured_and_downside_deviation_is_unknown_without_a_grade():
+    """Owner section 19: max drawdown, average/median/worst loss, loss streak,
+    downside behaviour. Downside deviation is the root mean square of the
+    graded returns below zero over every graded position: two wallets losing
+    equally often, one cutting at -10% and one riding to -90%, differ here
+    and nowhere else. With graded positions and no loss it is a MEASURED 0;
+    with nothing graded it is None."""
+    import time as _t
+    from services import wallet_ledger as wl
+    from services import wallet_terminal as wt
+    _fresh_store()
+    now = int(_t.time())
+    W = "Risky" + "r" * 39
+    # Returns in close order: +100%, -20%, -10%, +30%.
+    _q_wallet(W, [("RkA", 100.0, 200.0, 10, 9), ("RkA", 100.0, 80.0, 8, 7),
+                  ("RkB", 100.0, 90.0, 6, 5), ("RkC", 100.0, 130.0, 4, 3)], now)
+    life = wt.intelligence("solana", W, sections=["performance"])[
+        "performance"]["horizons"]["all"]
+    check("downside deviation = sqrt((20^2 + 10^2) / 4)",
+          life["downside_deviation_pct"], round((500 / 4) ** 0.5, 2))
+    check("average and median loss in dollars and percent",
+          (life["avg_loss_usd"], life["median_loss_usd"], life["avg_loss_pct"],
+           life["median_loss_pct"]), (-15.0, -15.0, -15.0, -15.0))
+    check("worst loss, losing run and drawdown on the realised series",
+          (life["max_loss_pct"], life["longest_loss_streak"],
+           life["max_drawdown_usd"], life["worst_position"]["usd"]),
+          (-20.0, 2, 30.0, -20.0))
+    winners = [{"graded": True, "realised_usd": 10.0, "return_pct": 10.0,
+                "cost_usd": 100.0, "token": "x", "closed_ts": 1,
+                "hold_seconds": 5}]
+    check("graded with no loss: a measured 0, not unknown",
+          wl._position_stats(winners)["downside_deviation_pct"], 0.0)
+    check("nothing graded: None",
+          wl._position_stats([{**winners[0], "graded": False,
+                               "realised_usd": None, "return_pct": None}])
+          ["downside_deviation_pct"], None)
+
+
+def test_behaviour_reports_buy_and_sell_sizes_size_bands_and_scaling():
+    """Owner section 18: "$100 10x is not $20,000 3x". Behaviour now carries
+    a size block: priced buy and sell sizes (avg / median / p90 / max), the
+    completed positions by size band WITH what each band realised, and how
+    many buys and sells a position takes (scaling in / out). An unpriced buy
+    has no size and is counted apart, never as $0. Shown in the existing
+    behaviour panels."""
+    import io
+    import time as _t
+    from services import wallet_terminal as wt
+    _fresh_store()
+    now = int(_t.time())
+    W = "Sizer" + "s" * 39
+    d = 86400
+    _q_trade(W, "SzSmall", "buy", 50.0, now - 20 * d, 0)
+    _q_trade(W, "SzSmall", "sell", 500.0, now - 19 * d, 0)
+    _q_trade(W, "SzBig", "buy", 10_000.0, now - 10 * d, 1)
+    _q_trade(W, "SzBig", "buy", 10_000.0, now - 10 * d + 600, 2)
+    _q_trade(W, "SzBig", "sell", 30_000.0, now - 9 * d, 1)
+    _q_trade(W, "SzBig", "sell", 30_000.0, now - 9 * d + 600, 2)
+    _q_trade(W, "SzDark", "buy", None, now - 5 * d, 3)
+    _q_trade(W, "SzDark", "sell", 10.0, now - 4 * d, 3)
+    s = wt.intelligence("solana", W, sections=["behaviour"])["behaviour"]["size"]
+    check("priced buy sizes: n, median, p90, max -- the unpriced one apart",
+          (s["buy_usd"]["n"], s["buy_usd"]["median"], s["buy_usd"]["p90"],
+           s["buy_usd"]["max"], s["unpriced_buys"]),
+          (3, 10_000.0, 10_000.0, 10_000.0, 1))
+    check("sell sizes", (s["sell_usd"]["n"], s["sell_usd"]["median"],
+                         s["sell_usd"]["max"]), (4, 15_250.0, 30_000.0))
+    b = s["bands"]
+    check("the $50 10x and the $20,000 3x sit in different bands, each with "
+          "what it realised",
+          ((b["under_100"]["count"], b["under_100"]["realised_usd"],
+            b["under_100"]["median_return_pct"]),
+           (b["10k_100k"]["count"], b["10k_100k"]["realised_usd"],
+            b["10k_100k"]["median_return_pct"])),
+          ((1, 450.0, 900.0), (1, 40_000.0, 200.0)))
+    check("a position with no known cost has no band -- counted apart",
+          (s["positions"], s["positions_unknown_size"], b["under_100"]["pct"]),
+          (3, 1, 50.0))
+    check("scaling in and out: buys and sells per completed position",
+          (round(s["avg_buys_per_position"], 2), s["scaled_in_pct"],
+           round(s["avg_sells_per_position"], 2), s["scaled_out_pct"]),
+          (1.33, 33.3, 1.33, 33.3))
+    empty = wt.intelligence("solana", "SizeNone" + "n" * 36,
+                            sections=["behaviour"])["behaviour"]["size"]
+    check("no trades: every size unknown, never $0",
+          (empty["buy_usd"], empty["avg_buys_per_position"]),
+          ({"n": 0, "avg": None, "median": None, "p90": None, "max": None}, None))
+    comp = io.open("dashboard/web/src/components/WalletIntel.tsx",
+                   encoding="utf-8").read()
+    beh = comp[comp.index("export function Behaviour"):
+               comp.index("// ------------------------------------------------- funding")]
+    check("shown inside the existing two behaviour panels",
+          ("b.size" in beh and "Buys per position" in beh
+           and "Sells per position" in beh and "s.bands" in beh
+           and beh.count("<Panel ") == 2), True)
+
+
+def test_each_buy_carries_its_entry_quality_and_unknown_age_stays_unknown():
+    """Owner section 14: per reconstructed trade, the token's MC and
+    liquidity at entry, its age, the buy size, the entry timing, the peak
+    after it, time to peak, the exit and the return. The forward pass now
+    stores the entry context on every buy row: the trade's own recorded
+    reading, else the nearest snapshot within 15 minutes (the cap scaled to
+    the wallet's own fill); the age from a STORED launch time with its basis
+    -- and with none stored, the age is None with the reason, never 0 and
+    never the bot's first-seen time."""
+    import time as _t
+    from data import engine, repo
+    from data.models import Trade
+    from services import forward_returns as fr
+    _fresh_store()
+    now = int(_t.time())
+    W = "EntryQ" + "e" * 38
+    A, B, C = "EqA" + "a" * 41, "EqB" + "b" * 41, "EqC" + "c" * 41
+    t0 = now - 3 * 86400
+
+    def snap(tok, ts, price, mcap=None, liq=None):
+        engine.execute("INSERT INTO token_performance_snapshots(chain,token,ts,"
+                       "price_usd,mcap_usd,liquidity_usd,source) "
+                       "VALUES(?,?,?,?,?,?,?)",
+                       ("solana", tok, ts, price, mcap, liq, "test"), write=True)
+    repo.record_trade(Trade(chain="solana", tx_hash="eqa", wallet=W, token=A,
+                            side="buy", qty=100.0, usd=100.0, price_usd=1.0,
+                            ts=t0, source="webhook"),
+                      mcap_usd=500_000.0, liq_usd=40_000.0,
+                      market_basis="read_at_detection")
+    repo.record_trade(Trade(chain="solana", tx_hash="eqb", wallet=W, token=B,
+                            side="buy", qty=100.0, usd=100.0, price_usd=1.0,
+                            ts=t0 + 60, source="webhook"))
+    repo.record_trade(Trade(chain="solana", tx_hash="eqc", wallet=W, token=C,
+                            side="buy", qty=100.0, usd=100.0, price_usd=1.0,
+                            ts=t0 + 120, source="webhook"))
+    # A: a watch opened 10 minutes after the buy on a token then 30 minutes
+    # old -> launched 20 minutes before the buy.
+    engine.execute("INSERT INTO token_watches(chain,token,reason,status,"
+                   "started_at,token_age_sec,created_at,updated_at) "
+                   "VALUES(?,?,?,?,?,?,?,?)",
+                   ("solana", A, "TRACKED_WALLET_BUY", "WATCHING", t0 + 600,
+                    1800, now, now), write=True)
+    snap(A, t0 + 3600, 3.0)
+    snap(A, t0 + 86400, 2.4)
+    # B: a reading 5 minutes BEFORE the buy at twice the fill price, then a
+    # token that never got 10% above the entry.
+    snap(B, t0 + 60 - 300, 2.0, mcap=2_000_000.0, liq=50_000.0)
+    snap(B, t0 + 60 + 3600, 1.05)
+    snap(B, t0 + 60 + 4 * 3600, 1.08)
+    snap(B, t0 + 60 + 86400, 0.9)
+    # C: a single sample -- not enough to place it in the move.
+    snap(C, t0 + 120 + 3600, 1.5)
+    got = fr.forward_pass(now=now)
+    check("the real pass measured all three", (got["measured"], got["error"]),
+          (3, None))
+    rows = {r["token"]: r for r in fr.wallet_rows("solana", W)}
+    a, b, c = rows[A], rows[B], rows[C]
+    check("A: the cap and liquidity recorded at the buy, said so",
+          (a["entry_mcap_usd"], a["entry_liq_usd"],
+           a["entry_market_basis"].startswith("recorded")),
+          (500_000.0, 40_000.0, True))
+    check("A: 20 minutes old at the buy, from the watch -- EARLY by age",
+          (a["token_age_sec"], a["age_basis"], a["entry_timing"],
+           a["timing_basis"].startswith("age")),
+          (1200, "watch", "EARLY", True))
+    check("A: peak, time to peak and how much of it was still there at +24h",
+          (a["mfe_pct"], a["time_to_peak_sec"], a["persistence"]),
+          (200.0, 3600, 0.7))
+    check("B: no recorded reading -- the snapshot 5m away, scaled to the fill",
+          (b["entry_mcap_usd"], b["entry_liq_usd"],
+           b["entry_market_basis"].startswith("derived")),
+          (1_000_000.0, 50_000.0, True))
+    check("B: no launch time stored -- age None with the reason, never 0",
+          (b["token_age_sec"], b["age_basis"],
+           "no launch time" in b["unknown"].get("token_age", "")),
+          (None, None, True))
+    check("B: never 10% above the entry in 24h -- LATE, by the move",
+          (b["mfe_pct"], b["entry_timing"], b["timing_basis"].startswith("move")),
+          (8.0, "LATE", True))
+    check("C: one sample and no age -- UNKNOWN, not late",
+          (c["entry_timing"], c["entry_mcap_usd"],
+           bool(c["unknown"].get("entry_mcap"))), ("UNKNOWN", None, True))
+    st = fr.wallet_stats("solana", W)
+    check("the aggregate counts the timing mix over decisions",
+          {k: st["entry_timing"][k] for k in ("EARLY", "MID", "LATE", "UNKNOWN")},
+          {"EARLY": 1, "MID": 0, "LATE": 1, "UNKNOWN": 1})
+    # A recorded reading two hours from the buy (a cached one) is another
+    # market: it is not called the entry cap.
+    far = fr.entry_context("solana", {
+        "token": C, "ts": t0 + 120, "price_usd": 1.0, "mcap_usd": 9e6,
+        "liq_usd": 1e5, "market_basis": "cached_reading",
+        "market_ts": t0 + 120 - 7200})
+    check("a recorded reading far from the buy is not the entry cap",
+          (far["entry_mcap_usd"], bool(far["unknown"].get("entry_mcap"))),
+          (None, True))
+
+
+def test_entry_timing_tells_an_early_entry_from_a_late_one():
+    """Owner section 14: "distinguish good early entry from late entry".
+    EARLY is a token under an hour old at the buy, or a buy the token later
+    doubled from (before most of the move); LATE is a buy nothing was sampled
+    10% above in 24h (at or near the top of what followed); MID between;
+    UNKNOWN without an age or two samples. An old token is not LATE for its
+    age alone, and an unknown is never counted as late."""
+    from services import forward_returns as fr
+    t = fr.entry_timing
+    check("under an hour old is early whatever followed",
+          (t(1800, 2.0, 5)[0], t(1800, None, 0)[0]), ("EARLY", "EARLY"))
+    check("a token that doubled after the buy: early in the move",
+          t(None, 150.0, 5)[0], "EARLY")
+    check("nothing 10% above in 24h: late", t(None, 5.0, 5)[0], "LATE")
+    check("between: mid", t(None, 40.0, 5)[0], "MID")
+    check("old but bought before a double is still early by the move",
+          t(30 * 86400, 120.0, 4)[0], "EARLY")
+    check("one sample, no age: unknown",
+          (t(None, 150.0, 1)[0], t(None, None, 0)[0]), ("UNKNOWN", "UNKNOWN"))
+    mix = fr._timing_mix([{"entry_timing": "EARLY"}, {"entry_timing": "LATE"},
+                          {"entry_timing": None}, {"entry_timing": "LATE"}])
+    check("the mix's shares are of the CLASSIFIED buys only",
+          (mix["UNKNOWN"], mix["classified"], mix["late_pct"]),
+          (1, 3, 66.7))
+
+
+def test_a_dust_buy_is_measured_but_never_a_signal_sample():
+    """Owner section 16: "forward performance per MEANINGFUL buy". Every
+    priced buy is still measured and stored, but a buy under
+    MEANINGFUL_BUY_USD is never an episode: a $3 test buy crossing the
+    episode floor would let noise climb the signal ladder. Aggregates stored
+    before the floor are re-aggregated by the pass (`refresh_stale`), so an
+    old wallet does not keep counting its dust until it buys again."""
+    import time as _t
+    from data import engine, repo
+    from data.models import Trade
+    from services import forward_returns as fr
+    _fresh_store()
+    now = int(_t.time())
+    W = "DustW" + "d" * 39
+    t0 = now - 3 * 86400
+    for tx, tok, usd, ts in (("dreal", "DuR" + "r" * 41, 100.0, t0),
+                             ("ddust", "DuD" + "d" * 41, 5.0, t0 + 60)):
+        repo.record_trade(Trade(chain="solana", tx_hash=tx, wallet=W, token=tok,
+                                side="buy", qty=usd, usd=usd, price_usd=1.0,
+                                ts=ts, source="webhook"))
+        engine.execute("INSERT INTO token_performance_snapshots(chain,token,ts,"
+                       "price_usd,source) VALUES(?,?,?,?,?)",
+                       ("solana", tok, ts + 86400, 2.0, "test"), write=True)
+    got = fr.forward_pass(now=now)
+    check("both buys are measured and stored",
+          (got["measured"], engine.scalar(
+              "SELECT COUNT(*) FROM buy_forward_returns WHERE wallet=?", (W,))),
+          (2, 2))
+    st = fr.wallet_stats("solana", W)
+    check("only the meaningful one is a sample",
+          (st["buys"], st["episodes"], st["dust_buys"],
+           st["hit_rate_24h"]["n"]), (2, 1, 1, 1))
+    tq = fr.trade_quality(fr.wallet_rows("solana", W))
+    check("and only it sets the typical size",
+          (tq["typical_size"]["median_usd"], tq["typical_size"]["n"]),
+          (100.0, 1))
+    page = fr.buy_rows("solana", W)
+    check("the per-buy table still lists the dust, marked",
+          sorted((r["entry_usd"], r["meaningful"]) for r in page["rows"]),
+          [(5.0, False), (100.0, True)])
+    # An aggregate written before the floor existed (no version).
+    engine.execute("UPDATE wallet_forward_stats SET version=NULL, stats=? "
+                   "WHERE wallet=?", (engine.encode({"buys": 2, "episodes": 2}),
+                                      W), write=True)
+    again = fr.forward_pass(now=now)
+    check("the pass re-aggregates a stale aggregate",
+          (again["restated"] >= 1, fr.wallet_stats("solana", W)["episodes"]),
+          (True, 1))
+
+
+def test_persistence_is_the_share_of_the_peak_still_held_at_24h():
+    """Owner section 17, followability: does the move PERSIST? Persistence is
+    (price at +24h - entry) / (sampled peak - entry): 1.0 kept it all, 0
+    gave it back. The +24h sample can sit past the peak window, so it is
+    measured against the higher of the two and never exceeds 1. No upside
+    or no +24h sample is UNKNOWN with the reason, never 0. Shown on the
+    followability panel."""
+    import io
+    from services import forward_returns as fr
+    T = 1_700_000_000
+    m = fr.measure(1.0, T, [(T + 3600, 3.0), (T + 86400, 2.0)])
+    check("half the sampled move still there at +24h", m["persistence"], 0.5)
+    late = fr.measure(1.0, T, [(T + 3600, 2.0), (T + 86400 + 7200, 3.0)])
+    check("a +24h sample above the in-window peak is all of it, never >1",
+          late["persistence"], 1.0)
+    flat = fr.measure(1.0, T, [(T + 3600, 0.9), (T + 86400, 0.8)])
+    check("no upside: unknown with the reason",
+          (flat["persistence"], "no move" in flat["unknown"]["persistence"]),
+          (None, True))
+    gap = fr.measure(1.0, T, [(T + 3600, 2.0)])
+    check("no +24h sample: unknown", (gap["persistence"],
+                                       "+24h" in gap["unknown"]["persistence"]),
+          (None, True))
+    agg = fr.aggregate([{"buy_ts": T, "token": "a", "entry_usd": 100.0,
+                         "persistence": 0.5, "samples_24h": 2},
+                        {"buy_ts": T, "token": "b", "entry_usd": 100.0,
+                         "persistence": 0.9, "samples_24h": 2}])
+    check("the aggregate carries its median with n",
+          agg["persistence"], {"median_share": 0.7, "n": 2})
+    comp = io.open("dashboard/web/src/components/ForwardReturns.tsx",
+                   encoding="utf-8").read()
+    check("the followability panel prints it",
+          'label="Persistence"' in comp and "s.persistence" in comp, True)
+
+
+def test_exit_efficiency_is_the_exit_over_the_peak_price_while_held():
+    """Owner section 15: exit quality is peak capture, exit efficiency, time
+    to peak, realised vs available move. Exit efficiency is the exit price
+    as a share of the sampled peak price while held -- how near the top it
+    sold -- a different question from capture (the share of the MOVE kept),
+    and defined even when nothing was above the entry. Stored on every buy
+    row and refreshed with the open-position re-check."""
+    import io
+    from services import forward_returns as fr
+    T = 1_700_000_000
+    trades = [{"id": 1, "side": "buy", "qty": 100.0, "price_usd": 1.0, "ts": T},
+              {"id": 2, "side": "sell", "qty": 100.0, "price_usd": 2.5,
+               "ts": T + 3600}]
+    trip = fr.round_trip(trades, 1)
+    cap = fr.peak_capture(1.0, 1, T, trip, 4.0)
+    check("an exit at 2.5 against a 4.0 peak: 62.5% of the peak price, "
+          "50% of the move", (cap["exit_efficiency"], cap["value"]), (0.625, 0.5))
+    low = [dict(t, price_usd=0.8) if t["side"] == "sell" else t for t in trades]
+    flat = fr.peak_capture(1.0, 1, T, fr.round_trip(low, 1), 0.9)
+    check("no upside: no capture, but the exit still sold at 89% of the high",
+          (flat["state"], flat["value"], flat["exit_efficiency"]),
+          ("NO_UPSIDE", None, 0.889))
+    none = fr.peak_capture(1.0, 1, T, trip, None)
+    check("no sample while held: unknown", none.get("exit_efficiency"), None)
+    src = io.open("services/forward_returns.py", encoding="utf-8").read()
+    check("the open-position re-check writes it too",
+          "exit_price_usd=?, exit_efficiency=?" in src, True)
+
+
+@_restores_admin_env
+def test_the_wallet_page_shows_trade_quality_below_followability_with_entries_per_buy():
+    """Owner sections 14/15 and the profile line TRADE QUALITY: entry
+    quality, peak capture, exit efficiency, position size. The wallet
+    document's quality section carries `trade_quality` (medians with n, from
+    the stored buy rows; one read, no new clock), the page renders it in a
+    section ADDED below Followability, the wins/losses table gains the entry
+    timing, MFE and capture of the buy that opened each position (joined by
+    its transaction), and the per-buy table is a stored-reads-only route the
+    section fetches only when opened."""
+    import io
+    import time as _t
+    from services import wallet_terminal as wt
+    client, head = _admin_client("entries.db")
+    now = int(_t.time())
+    W = "TqPage" + "t" * 38
+    _fwd_seed(W, now)
+    doc = wt.intelligence("solana", W, sections=["outcomes", "quality"])
+    tq = (doc.get("quality") or {}).get("trade_quality") or {}
+    check("the document carries trade quality, each figure with its n",
+          (tq.get("measured"), tq.get("episodes"),
+           tq.get("peak_capture"), tq.get("exit_efficiency"),
+           tq.get("typical_size")),
+          (True, 2, {"median_share": 1.0, "n": 1},
+           {"median_share": 1.0, "n": 1}, {"median_usd": 75.0, "n": 2}))
+    check("and how the book was reconstructed",
+          (tq["reconstruction"]["transfers_out"],
+           tq["reconstruction"]["transfers_read"]), (0, True))
+    win = (doc["outcomes"]["wins"] or [{}])[0]
+    check("a win carries the entry quality of the buy that opened it",
+          (win.get("first_buy_tx"), (win.get("entry") or {}).get("mfe_pct"),
+           (win.get("entry") or {}).get("peak_capture")),
+          (f"{W[:8]}-a1", 100.0, 1.0))
+    r = client.get(f"/admin/api/wallets/solana/{W}/entries?limit=1",
+                   headers=head)
+    body = r.json()
+    check("the entries route pages the stored buy rows",
+          (r.status_code, body["total"], len(body["rows"]),
+           "entry_timing" in body["rows"][0]), (200, 2, 1, True))
+    o = client.get(f"/admin/api/wallets/solana/{W}/outcomes", headers=head).json()
+    check("the custom wins/losses query joins the same entry",
+          ((o["wins"] or [{}])[0].get("entry") or {}).get("peak_capture"), 1.0)
+    check("refused without the token",
+          client.get(f"/admin/api/wallets/solana/{W}/entries").status_code, 401)
+    api_src = io.open("dashboard/api.py", encoding="utf-8").read()
+    route = api_src[api_src.index("def wallet_entries"):]
+    route = route[:route.index("\n@router")]
+    check("the route reads stored rows only",
+          ("_fr.buy_rows(" in route and "measure" not in route.split('"""')[2]
+           and "provider" not in route.split('"""')[2]), True)
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    check("the section sits below Followability, never between",
+          page.index('["forward", ') < page.index('["trade-quality", ')
+          < page.index('["linked", ')
+          and page.index('<section id="forward">')
+          < page.index('<section id="trade-quality">')
+          < page.index('<section id="details">'), True)
+    check("from the page's one document -- still four reads",
+          ("t={w.quality?.trade_quality}" in page, page.count("useLive<")),
+          (True, 4))
+    comp = io.open("dashboard/web/src/components/TradeQuality.tsx",
+                   encoding="utf-8").read()
+    check("the section prints each figure with its n, the table on demand",
+          all(s in comp for s in ("Median entry MC", "Entry timing",
+                                  "Peak capture", "Exit efficiency",
+                                  "Typical size", "n=", "/entries?limit=",
+                                  "api.get<EntryPage>"))
+          and "useLive" not in comp, True)
+    wi = io.open("dashboard/web/src/components/WalletIntel.tsx",
+                 encoding="utf-8").read()
+    check("the wins/losses table gains entry columns",
+          all(s in wi for s in ('"Entry timing"', '"MFE 24h"', '"Capture"',
+                                "r.entry?.entry_timing")), True)
+
+
+def test_a_token_sent_to_a_linked_wallet_is_not_a_sell_and_grades_nothing():
+    """Owner section 31, reconstruction accuracy: transfers are not trades,
+    internal transfers are not external trades, no invented PnL. The ledger
+    read trades only, so a bag a wallet SENT to its own second wallet stayed
+    open for ever -- marked to today's price as unrealised profit on tokens
+    it no longer had. Transfer-out rows now leave the bag with their share of
+    the cost, realise nothing, are never graded and never count in a win
+    rate; one to a wallet in the same operator group is INTERNAL. A movement
+    seen twice, or also stored as a trade, leaves once."""
+    import time as _t
+    from data import engine, repo
+    from services import operators as ops
+    from services import wallet_ledger as wl
+    from services import wallet_terminal as wt
+    _fresh_store()
+    now = int(_t.time())
+    A, B = "SendrA" + "a" * 38, "TwinB" + "b" * 39
+    C = "Stranger" + "c" * 36
+    _op_fund("PrivF" + "f" * 39, A, "tf1", now - 90 * 86400)
+    _op_fund("PrivF" + "f" * 39, B, "tf2", now - 90 * 86400)
+    ops.derive(force=True, now=now)
+    T, X, Z = "TrT" + "t" * 41, "TrX" + "x" * 41, "TrZ" + "z" * 41
+    d = 86400
+
+    def sent(tok, sig, to, qty, ts):
+        return repo.record_flow("solana", {
+            "token": tok, "sig": sig, "wallet": A, "direction": "out",
+            "counterparty": to, "qty": qty, "kind": "transfer_out", "ts": ts})
+    # T: bought for $100, then the whole bag sent to the twin.
+    _q_trade(A, T, "buy", 100.0, now - 10 * d, 0)
+    sent(T, "tT", B, 100.0, now - 9 * d)
+    check("a redelivered transfer is stored once",
+          (sent(T, "tT", B, 100.0, now - 9 * d),
+           engine.scalar("SELECT COUNT(*) FROM token_transfers WHERE tx_hash='tT'")),
+          (0, 1))
+    # X: bought for $100, half sent to a stranger, the rest sold for $80.
+    _q_trade(A, X, "buy", 100.0, now - 8 * d, 1)
+    sent(X, "tX", C, 50.0, now - 7 * d)
+    _q_trade(A, X, "sell", 80.0, now - 6 * d, 1, qty=50.0)
+    # The same sell, also read as a plain transfer by another reader.
+    engine.execute("INSERT INTO token_transfers(chain,tx_hash,log_index,token,"
+                   "from_address,to_address,amount_ui,ts,kind) "
+                   "VALUES(?,?,?,?,?,?,?,?,?)",
+                   ("solana", f"{A}-1-sell", 3, X, A, "Pool" + "p" * 40, 50.0,
+                    now - 6 * d, "transfer_out"), write=True)
+    # Z: never bought -- an airdropped token passed on is not a position.
+    sent(Z, "tZ", C, 10.0, now - 5 * d)
+    book = wl.ledger("solana", A)
+    t, x = book["books"][T], book["books"][X]
+    check("T left by transfer: closed, no bag, no cost, nothing realised",
+          (t["open"], t["qty"], t["cost_basis_usd"], t["realised_usd"],
+           t["closed_by"], t["internal_transfers"]),
+          (False, 0.0, 0.0, None, "transfer", 1))
+    check("it is not unrealised profit on tokens it no longer has",
+          (t["unrealised_usd"], t["value_usd"]), (None, None))
+    check("X: half left with half its cost; the sold half realised +$30",
+          (x["transferred_cost_usd"], round(x["realised_usd"], 6),
+           round(x["roi_pct"], 6), x["internal_transfers"]),
+          (50.0, 30.0, 60.0, 0))
+    check("the sell also read as a transfer left once, not twice",
+          (x["transfers_out"], x["qty"]), (1, 0.0))
+    check("a token never bought makes no position", Z in book["books"], False)
+    tot = book["totals"]
+    check("transfers are counted apart from trades",
+          (tot["trades"], tot["buys"], tot["sells"], tot["transfers_out"],
+           tot["internal_transfers"], tot["transferred_positions"],
+           tot["transfers_read"]), (3, 2, 1, 2, 1, 1, True))
+    cp = wl.closed_positions(book)
+    check("the transferred round trip is listed apart, never graded",
+          ([p["token"] for p in cp["transferred"]],
+           cp["transferred"][0]["internal"], cp["transferred"][0]["graded"]),
+          ([T], True, False))
+    check("X is a completed, graded position on the cost it traded",
+          [(p["token"], p["graded"], round(p["return_pct"], 6))
+           for p in cp["rows"]], [(X, True, 60.0)])
+    life = wl.horizons(book)["all"]
+    check("the win rate counts the sale, never the transfer",
+          (life["closed_positions"], life["graded_positions"],
+           life["winning_positions"], life["position_win_rate"],
+           life["transferred_out_positions"]), (1, 1, 1, 100.0, 1))
+    batch = wl.ledgers("solana", [A])[A]
+    check("the batched ledger reads the same transfers",
+          (batch["totals"]["transfers_out"], batch["books"][T]["closed_by"],
+           batch["totals"]["realised_usd"]),
+          (2, "transfer", book["totals"]["realised_usd"]))
+    doc = wt.intelligence("solana", A, sections=["positions", "outcomes",
+                                                 "quality"])
+    closed = {r["token"]: r for r in doc["positions"]["closed"]}
+    check("the wallet page's positions say which left by transfer, and why",
+          (closed[T]["closed_by"], "linked wallet" in closed[T]["transfer_note"]),
+          ("transfer", True))
+    check("outcomes never list the transferred bag",
+          [r["token"] for r in doc["outcomes"]["wins"] + doc["outcomes"]["losses"]],
+          [X])
+    rec = doc["quality"]["trade_quality"]["reconstruction"]
+    check("and the trade quality section states the reconstruction",
+          (rec["transfers_out"], rec["internal_transfers"],
+           rec["transferred_positions"]), (2, 1, 1))
+    # The page READS it: the closed-positions row says "sent away" rather
+    # than printing a realised $0, and the token table does not mark it.
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "dashboard", "web", "src", "components",
+                            "WalletIntel.tsx"), encoding="utf-8").read()
+    check("the positions table renders the transfer state",
+          ('r.closed_by === "transfer"' in src, '"TRANSFERRED"' in src,
+           "transfer_note" in src), (True, True, True))
+
+
+def test_a_trade_seen_by_the_webhook_and_the_backfill_is_one_trade_with_one_book():
+    """Owner section 31: "no duplicate API observations". The webhook stores
+    a swap as it happens and the history backfill reads the same transaction
+    again later; both write through the trades table's unique key, so the
+    second observation adds nothing and the book is identical to one built
+    from a single observation -- the same for a transfer seen twice."""
+    import time as _t
+    from data import engine, repo
+    from data.models import Trade
+    from services import wallet_backfill as wb
+    from services import wallet_ledger as wl
+    _fresh_store()
+    now = int(_t.time())
+    W1, W2 = "DupOne" + "1" * 38, "DupTwo" + "2" * 38
+    T = "DupTok" + "t" * 38
+    for w in (W1, W2):
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"{w[:6]}-b", wallet=w,
+                                token=T, side="buy", qty=1000.0, usd=150.0,
+                                price_usd=0.15, ts=now - 5000,
+                                source="webhook"))
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"{w[:6]}-s", wallet=w,
+                                token=T, side="sell", qty=400.0, usd=120.0,
+                                price_usd=0.3, ts=now - 3000,
+                                source="webhook"))
+        repo.record_flow("solana", {"token": T, "sig": f"{w[:6]}-x",
+                                    "wallet": w, "direction": "out",
+                                    "counterparty": "Else" + "e" * 40,
+                                    "qty": 100.0, "kind": "transfer_out",
+                                    "ts": now - 2000})
+    # The backfill reads W1's same three transactions again.
+    read = {"legs": [
+        {"sig": "DupOne-b", "wallet": W1, "mint": T, "side": "buy",
+         "qty": 1000.0, "sol": 1.0, "usd_quote": 0.0, "ts": now - 5000,
+         "venue": "RAYDIUM", "slot": 1, "unpriced": False},
+        {"sig": "DupOne-s", "wallet": W1, "mint": T, "side": "sell",
+         "qty": 400.0, "sol": 0.8, "usd_quote": 0.0, "ts": now - 3000,
+         "venue": "RAYDIUM", "slot": 2, "unpriced": False}],
+        "transfers": [{"sig": "DupOne-x", "ts": now - 2000, "wallet": W1,
+                       "token": T, "direction": "out",
+                       "counterparty": "Else" + "e" * 40, "qty": 100.0,
+                       "kind": "transfer_out"}],
+        "funding": []}
+    got = wb.write("solana", W1, read, source="backfill",
+                   prices={now - 5000: 150.0, now - 3000: 150.0})
+    check("the backfill's second observation adds nothing",
+          (got["trades"], got["transfers"]), (0, 0))
+    check("one row per trade and per transfer",
+          (engine.scalar("SELECT COUNT(*) FROM trades WHERE wallet=?", (W1,)),
+           engine.scalar("SELECT COUNT(*) FROM token_transfers "
+                         "WHERE from_address=?", (W1,))), (2, 1))
+    one, two = wl.ledger("solana", W1), wl.ledger("solana", W2)
+    keys = ("trades", "buys", "sells", "realised_usd", "cost_basis_usd",
+            "invested_usd", "transfers_out", "open_positions")
+    check("the twice-observed wallet's book is the once-observed one's",
+          {k: one["totals"][k] for k in keys},
+          {k: two["totals"][k] for k in keys})
+    check("and the arithmetic is the single observation's: 1000 in, 400 sold, "
+          "100 sent", (one["books"][T]["qty"], round(one["totals"]["realised_usd"], 6)),
+          (500.0, 60.0))
 
 
 if __name__ == "__main__":

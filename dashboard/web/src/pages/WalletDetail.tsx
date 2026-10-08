@@ -34,6 +34,7 @@ import { ExportMenu, StatusControl, WatcherControl } from "../components/WalletA
 import { WalletTrackPanel } from "../components/WalletTrackPanel";
 import { QualityPanel, WalletCharts, WalletMetrics } from "../components/WalletQuality";
 import { ForwardReturns } from "../components/ForwardReturns";
+import { TradeQuality } from "../components/TradeQuality";
 import { LinkedWallets } from "../components/LinkedWallets";
 import { NicknameEditor } from "../components/NicknameEditor";
 import type { OperatorGroup } from "../lib/operators";
@@ -82,6 +83,8 @@ const SECTIONS: [string, string][] = [
   ["charts", "Charts"],
   // .389, the same rule: added below, never between.
   ["forward", "Followability"],
+  // Metrics, the same rule: below Followability, never between.
+  ["trade-quality", "Trade quality"],
   ["linked", "Linked wallets"],
   ["details", "Details"],
 ];
@@ -399,6 +402,14 @@ export default function WalletDetail() {
                 says so; an unknown horizon is UNKNOWN, never 0%. */}
             <section id="forward">
               <ForwardReturns f={w.quality?.forward_returns} />
+            </section>
+
+            {/* Entry quality, capture, exit efficiency and size, from the
+                same document (no new clock); the per-buy table loads only
+                when opened. Added below Followability, never between. */}
+            <section id="trade-quality">
+              <TradeQuality chain={w.chain} address={w.address}
+                            t={w.quality?.trade_quality} />
             </section>
 
             {/* Only when the wallet is in an operator group: evidence and

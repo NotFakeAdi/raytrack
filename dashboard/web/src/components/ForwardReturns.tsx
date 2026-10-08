@@ -77,7 +77,7 @@ export function ForwardReturns({ f }: { f: ForwardSection | undefined }) {
   return (
     <Panel title="Forward returns & followability" note={note}>
       <div className="q-figs">
-        <Fig label="Buys measured" hint={`${num(s.episodes)} decisions — buys of one token within ${dur(s.episode_sec)} count once`}>
+        <Fig label="Buys measured" hint={`${num(s.episodes)} decisions — buys of one token within ${dur(s.episode_sec)} count once${s.dust_buys ? `; ${num(s.dust_buys)} under $${s.meaningful_buy_usd ?? 25} are stored but never a sample` : ""}`}>
           {num(s.buys)}
         </Fig>
         <Fig label="Hit rate +24h"
@@ -103,6 +103,15 @@ export function ForwardReturns({ f }: { f: ForwardSection | undefined }) {
              hint={`share of the sampled peak its exit kept · ${num(s.peak_capture?.n ?? 0)} closed${s.peak_capture?.open ? `, ${num(s.peak_capture.open)} still open` : ""}`}>
           <Med s={s.peak_capture} fmt={share}
                why="No round trip closed with a sampled peak above the entry yet." />
+        </Fig>
+        {/* PERSISTENCE (section 17): does the move HOLD? The share of the
+            sampled 24h peak still there at +24h -- 100% kept it all, 0%
+            gave it all back. An aggregate stored before it existed has no
+            figure yet: unknown, never 0. */}
+        <Fig label="Persistence"
+             hint={`share of the sampled peak still held at +24h · ${nOf(s.persistence?.n, eps)}`}>
+          <Med s={s.persistence} fmt={share}
+               why="No buy had both a move above its entry and a +24h snapshot in tolerance." />
         </Fig>
         <Fig label={`First +${s.first_move?.threshold_pct ?? m?.meaningful_move_pct ?? 20}% move`}
              hint={s.first_move?.n

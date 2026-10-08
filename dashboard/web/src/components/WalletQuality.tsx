@@ -353,10 +353,21 @@ function Provenance({ q, generatedAt }: { q: Intel["quality"]; generatedAt?: num
 
 // ------------------------------------------------- performance sections --
 
+// Every window the ledger computes (owner: 7D, 30D, 90D primary, 180D, 1Y,
+// the last 100 completed positions, lifetime). 60D sits beside 30D and is
+// never answered by it; Last 100 is counted, not dated.
 const RECENCY: [string, string][] = [
-  ["7d", "7D"], ["30d", "30D"], ["90d", "90D"], ["180d", "180D"], ["1y", "1Y"],
-  ["all", "Lifetime"],
+  ["7d", "7D"], ["30d", "30D"], ["60d", "60D"], ["90d", "90D"],
+  ["180d", "180D"], ["1y", "1Y"], ["last100", "Last 100"], ["all", "Lifetime"],
 ];
+
+/** "$1.2K / $800", each half its own state: an average with no median is
+ *  still half a figure, never a zero. */
+function pair(a: number | null | undefined, b: number | null | undefined,
+              fmt: (v: number) => string) {
+  if (a == null && b == null) return null;
+  return `${a != null ? fmt(a) : "—"} / ${b != null ? fmt(b) : "—"}`;
+}
 
 /** A share of capital, with a decimal while it is small: a $150 drawdown
  *  on $45K printed "0%", which reads as no drawdown at all. */
@@ -409,10 +420,10 @@ export function WalletMetrics({ p, q }: {
               <Figure label="PnL" value={<Usd v={life.total_pnl_usd} tone />}
                       hint="realised + unrealised" />
               <Figure label="Realised (positions)" value={<Usd v={life.realised_positions_usd} tone />}
-                      hint={`${num(graded)} graded`} />
+                      hint={`${num(graded)} graded${life.graded_cost_usd != null ? ` on ${usd(life.graded_cost_usd)}` : ""}${life.graded_roi_pct != null ? ` · ${pct(life.graded_roi_pct)}` : ""}`} />
               <Figure label="Win rate"
                       value={life.position_win_rate != null ? `${life.position_win_rate.toFixed(0)}%` : <DataState state="insufficient" />}
-                      hint={`${num(life.winning_positions)} won / ${num(life.losing_positions)} lost`} />
+                      hint={`${num(life.winning_positions)} won / ${num(life.losing_positions)} lost${life.breakeven_positions ? ` / ${num(life.breakeven_positions)} even` : ""}`} />
               <Figure label="Profit factor"
                       value={life.profit_factor != null ? life.profit_factor.toFixed(2)
                         : <span className="muted small" title={life.profit_factor_note ?? undefined}>undefined</span>}
@@ -426,6 +437,35 @@ export function WalletMetrics({ p, q }: {
                       hint="best return on one position" />
               <Figure label="Max loss" value={life.max_loss_pct != null ? <span className="bad">{pct(life.max_loss_pct)}</span> : <DataState state="insufficient" />}
                       hint={life.longest_loss_streak ? `longest losing run ${life.longest_loss_streak}` : undefined} />
+              {/* Every other figure the ledger computes, in this same panel
+                  (metrics): averages AND medians of the wins and the losses,
+                  in dollars and in percent, the mean return, the best and
+                  worst single positions, the downside spread. */}
+              <Figure label="Avg / median win"
+                      value={pair(life.avg_win_usd, life.median_win_usd, usd) != null
+                        ? <span className="ok">{pair(life.avg_win_usd, life.median_win_usd, usd)}</span>
+                        : <DataState state="insufficient" note="No winning position yet." />}
+                      hint={pair(life.avg_win_pct, life.median_win_pct, pct) ?? "per winning position"} />
+              <Figure label="Avg / median loss"
+                      value={pair(life.avg_loss_usd, life.median_loss_usd, usd) != null
+                        ? <span className="bad">{pair(life.avg_loss_usd, life.median_loss_usd, usd)}</span>
+                        : <DataState state="insufficient" note="No losing position yet." />}
+                      hint={pair(life.avg_loss_pct, life.median_loss_pct, pct) ?? "per losing position"} />
+              <Figure label="Avg return"
+                      value={life.avg_return_pct != null ? pct(life.avg_return_pct) : <DataState state="insufficient" />}
+                      hint={life.median_return_pct != null ? `median ${pct(life.median_return_pct)}` : "per graded position"} />
+              <Figure label="Best position"
+                      value={life.best_position ? <span className={life.best_position.usd >= 0 ? "ok" : "bad"}>{usd(life.best_position.usd)}</span> : <DataState state="insufficient" />}
+                      hint={life.best_position ? `${life.best_position.symbol ?? "token"}${life.best_position.return_pct != null ? ` · ${pct(life.best_position.return_pct)}` : ""}` : undefined} />
+              <Figure label="Worst position"
+                      value={life.worst_position ? <span className={life.worst_position.usd >= 0 ? "ok" : "bad"}>{usd(life.worst_position.usd)}</span> : <DataState state="insufficient" />}
+                      hint={life.worst_position ? `${life.worst_position.symbol ?? "token"}${life.worst_position.return_pct != null ? ` · ${pct(life.worst_position.return_pct)}` : ""}` : undefined} />
+              <Figure label="Downside deviation"
+                      value={life.downside_deviation_pct != null ? `${life.downside_deviation_pct.toFixed(1)}%` : <DataState state="insufficient" />}
+                      hint="spread of returns below 0 (0 = no graded loss)" />
+              <Figure label="Positions"
+                      value={`${num(life.closed_positions ?? 0)} closed · ${num(life.open_positions ?? 0)} open`}
+                      hint={`${num(life.buys)} buys · ${num(life.sells)} sells${life.ungraded_positions ? ` · ${num(life.ungraded_positions)} ungraded` : ""}${life.transferred_out_positions ? ` · ${num(life.transferred_out_positions)} sent away, not graded` : ""}`} />
             </div>
           )}
           {thin && !!graded && (
@@ -455,6 +495,15 @@ export function WalletMetrics({ p, q }: {
                       value={life.median_return_pct != null ? pct(life.median_return_pct) : <DataState state="insufficient" />}
                       hint={life.median_trade_usd != null ? `${usd(life.median_trade_usd)} per sell` : "per position"} />
               <Figure label="Median hold" value={dur(life.median_hold_seconds)} />
+              <Figure label="Losing tokens"
+                      value={life.losing_tokens_pct != null ? `${life.losing_tokens_pct.toFixed(0)}%` : <DataState state="insufficient" />}
+                      hint={`${num(life.losing_tokens ?? 0)} of ${num(life.graded_tokens)} tokens, all trades in each summed`} />
+              <Figure label="Top token share"
+                      value={life.best_token_share_pct != null ? `${life.best_token_share_pct.toFixed(0)}%` : <DataState state="insufficient" note="Only while the best token and the total are both profits." />}
+                      hint={life.best_token ? `${life.best_token.symbol ?? "best token"} · ${usd(life.best_token.usd)}` : "of realised PnL"} />
+              <Figure label="Hold avg · shortest · longest"
+                      value={`${dur(life.avg_hold_seconds)} · ${dur(life.min_hold_seconds)} · ${dur(life.max_hold_seconds)}`}
+                      hint="completed positions" />
             </div>
           )}
         </Panel>

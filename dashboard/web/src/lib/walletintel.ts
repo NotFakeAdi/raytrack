@@ -160,6 +160,32 @@ export interface HorizonRow {
   outlier_share_pct?: number | null;
   best_position?: PositionRef | null;
   worst_position?: PositionRef | null;
+  // Every other figure `_position_stats` computes (metrics, sections 8/19).
+  ungraded_positions?: number;
+  breakeven_positions?: number;
+  avg_win_usd?: number | null;
+  median_win_usd?: number | null;
+  avg_loss_usd?: number | null;
+  median_loss_usd?: number | null;
+  avg_win_pct?: number | null;
+  median_win_pct?: number | null;
+  avg_loss_pct?: number | null;
+  median_loss_pct?: number | null;
+  avg_return_pct?: number | null;
+  avg_hold_seconds?: number | null;
+  min_hold_seconds?: number | null;
+  max_hold_seconds?: number | null;
+  losing_tokens?: number | null;
+  losing_tokens_pct?: number | null;
+  best_token?: { token: string; symbol: string | null; usd: number } | null;
+  best_token_share_pct?: number | null;
+  /** RMS of graded returns below zero; 0 measured when nothing lost. */
+  downside_deviation_pct?: number | null;
+  /** Open positions this window touched. */
+  open_positions?: number;
+  /** Round trips a TRANSFER emptied: counted, never graded (section 31). */
+  transferred_out_positions?: number;
+  positions_requested?: number | null;
 }
 
 export interface PositionRef {
@@ -241,6 +267,9 @@ export interface WalletQuality {
   /** What the token did after this wallet's own buys (.389). Optional: an
    *  older response has none, and `stats` null is NEVER MEASURED. */
   forward_returns?: ForwardSection;
+  /** Entry quality, capture, exit efficiency, size, and how the book was
+   *  reconstructed (sections 14/15/31). Optional: older responses lack it. */
+  trade_quality?: TradeQuality;
   /** The operator group the wallet sits in, or null (.389). */
   operator_group?: OperatorGroup | null;
 }
@@ -248,12 +277,83 @@ export interface WalletQuality {
 /** A median with its sample. `n` 0 means unknown -- the value is null. */
 export interface FwdStat { median_pct?: number | null; median_sec?: number | null;
                            median_share?: number | null; median?: number | null;
+                           median_usd?: number | null;
                            n: number }
+
+/** Where in the move each buy landed (`forward_returns.entry_timing`). */
+export interface TimingMix {
+  EARLY: number; MID: number; LATE: number; UNKNOWN: number;
+  classified: number; early_pct: number | null; late_pct: number | null;
+}
+
+/** `wallet_terminal.trade_quality_section`. */
+export interface TradeQuality {
+  measured: boolean;
+  buys: number;
+  meaningful_buys: number;
+  dust_buys: number;
+  episodes: number;
+  meaningful_buy_usd: number;
+  entry_mcap: FwdStat;
+  entry_liquidity: FwdStat;
+  token_age: FwdStat;
+  entry_timing: TimingMix;
+  peak_capture: FwdStat;
+  exit_efficiency: FwdStat;
+  exit_return: FwdStat;
+  typical_size: FwdStat;
+  mfe: FwdStat;
+  mae: FwdStat;
+  persistence: FwdStat;
+  thresholds: { early_age_sec: number; early_move_x: number; late_mfe_pct: number;
+                timing_min_samples: number; entry_context_tol_sec: number };
+  reconstruction: {
+    trades: number | null; transfers_out: number | null;
+    internal_transfers: number | null; transferred_positions: number | null;
+    transfers_read: boolean | null; orphan_exits: number | null;
+    unbacked_proceeds_usd: number | null; positions_without_cost: number | null;
+    note: string;
+  };
+}
+
+/** One stored buy's entry quality (`forward_returns.buy_rows`). */
+export interface EntryRow {
+  tx_hash: string; token: string; buy_ts: number;
+  entry_price_usd: number; entry_usd: number | null; meaningful: boolean;
+  entry_mcap_usd: number | null; entry_liq_usd: number | null;
+  entry_market_basis: string | null;
+  token_age_sec: number | null; age_basis: string | null;
+  entry_timing: string | null; timing_basis: string | null;
+  mfe_pct: number | null; mae_pct: number | null;
+  time_to_peak_sec: number | null; ret_24h_pct: number | null;
+  capture_state: string | null; peak_capture: number | null;
+  exit_price_usd: number | null; exit_return_pct: number | null;
+  exit_efficiency: number | null; persistence: number | null;
+  unknown: Record<string, string>;
+}
+
+export interface EntryPage {
+  rows: EntryRow[]; total: number; limit: number; offset: number;
+  meaningful_buy_usd: number; timings: string[];
+}
+
+/** The entry-quality brief joined onto a wins/losses row. */
+export type EntryBrief = Pick<EntryRow,
+  "buy_ts" | "entry_usd" | "meaningful" | "entry_mcap_usd" | "entry_liq_usd" |
+  "entry_market_basis" | "token_age_sec" | "age_basis" | "entry_timing" |
+  "timing_basis" | "mfe_pct" | "mae_pct" | "time_to_peak_sec" | "capture_state" |
+  "peak_capture" | "exit_efficiency" | "persistence" | "exit_return_pct">;
 
 /** `services/forward_returns.aggregate`, as stored per wallet. */
 export interface ForwardStats {
   buys: number;
   episodes: number;
+  /** Buys under the meaningful-buy floor: stored, never a sample. */
+  dust_buys?: number;
+  meaningful_buy_usd?: number;
+  persistence?: FwdStat;
+  exit_efficiency?: FwdStat;
+  entry_timing?: TimingMix;
   with_series: number;
   horizons: Record<string, FwdStat>;
   hit_rate_1h: { pct: number | null; n: number };
@@ -392,6 +492,36 @@ export interface OutcomeRow {
   sells: number;
   still_open: boolean;
   unrealised_usd: number | null;
+  /** The opening buy's transaction, and its stored entry quality (null with
+   *  `entry_why` when that buy was never measured forward). */
+  first_buy_tx?: string | null;
+  entry?: EntryBrief | null;
+  entry_why?: string | null;
+  transferred_cost_usd?: number | null;
+}
+
+/** One size distribution (`wallet_ledger._dist`). n 0 = every figure null. */
+export interface SizeDist { n: number; avg: number | null; median: number | null;
+                            p90: number | null; max: number | null }
+
+/** `wallet_ledger.size_profile`: how big it trades, and how it scales. */
+export interface SizeProfile {
+  buy_usd: SizeDist;
+  sell_usd: SizeDist;
+  unpriced_buys: number;
+  unpriced_sells: number;
+  position_usd: SizeDist;
+  positions: number;
+  positions_unknown_size: number;
+  bands: Record<string, { floor_usd: number; ceiling_usd: number | null;
+                          count: number; pct: number | null; graded: number;
+                          realised_usd: number | null;
+                          median_return_pct: number | null }>;
+  avg_buys_per_position: number | null;
+  avg_sells_per_position: number | null;
+  scaled_in_pct: number | null;
+  scaled_out_pct: number | null;
+  note: string;
 }
 
 export interface ActivityRow {
@@ -541,7 +671,10 @@ export interface Intel {
               first_buy_ts: number | null; last_sell_ts: number | null;
               hold_seconds: number | null; entry_mcap: number | null;
               exit_mcap: number | null;
-              entry_mcap_basis?: string | null; exit_mcap_basis?: string | null }[];
+              entry_mcap_basis?: string | null; exit_mcap_basis?: string | null;
+              /** "transfer" when a transfer, not a sale, emptied it. */
+              closed_by?: string | null; transfer_note?: string | null;
+              internal_transfers?: number }[];
     holding_verified: boolean;
   };
   outcomes: { wins: OutcomeRow[]; losses: OutcomeRow[]; order_by: string;
@@ -585,6 +718,9 @@ export interface Intel {
       multiples_measured: number; ladder: Record<string, number>;
       largest_position_usd: number | null; note: string;
     };
+    /** Buy/sell sizes, size bands and scaling (metrics). Optional: older
+     *  responses have none. */
+    size?: SizeProfile;
   };
   funding: {
     rows: Record<string, unknown>[];

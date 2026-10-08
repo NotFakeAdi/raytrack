@@ -130,3 +130,26 @@ trades RayTrack had never seen. Nothing joined them. The rules now:
   `describe_pass` names and sizes them (Helius DAS, 200 per call) and also
   sweeps unnamed Solana tokens in runs, sightings and trades every 15 minutes.
 
+### Transfers out, trade quality, size (metrics)
+
+- **A token sent out is not a sale.** `ledger` reads `token_transfers`
+  rows with `kind='transfer_out'` beside the trades (`transfers_out`, one
+  read per 200 wallets in `ledgers`, internal-tagged in one batched
+  `operators.assignments`) and replays them as side `transfer_out`
+  (`intel/positions.py`): pro-rata quantity AND cost leave, nothing is
+  realised. A round trip a transfer EMPTIED is
+  `closed_positions()["transferred"]` -- never graded, never in a win rate
+  or `last100`; a partly transferred one is graded over `traded_cost_usd`.
+  A transfer whose (tx, token) is also a recorded trade IS the trade; a
+  token never bought makes no position. `book["events"]` stays buys and
+  sells only. The stored `positions` row (`repo.apply_trade_to_position`)
+  still folds trades only.
+- **Every `_position_stats` key is shown** (`life.<key>` in
+  `WalletQuality.tsx`), typed on `HorizonRow` and copied by
+  `top_wallets._POSITION_FIELDS`; a test fails on a key that is not.
+- **Forward rows carry entry quality** (`forward_returns.entry_context`):
+  cap/liquidity recorded at the buy, else the nearest snapshot within 15m;
+  age only from a STORED launch time (`contracts.creation_ts`, or
+  `token_watches.started_at - token_age_sec`), never `tokens.first_seen`.
+  A buy under `MEANINGFUL_BUY_USD` is stored but never an episode.
+

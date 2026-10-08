@@ -651,8 +651,21 @@ export function Positions({ chain, p, onReplay }: {
           rows={(p.closed ?? []).map((r) => [
             <TokenLink chain={chain} token={r.token} symbol={r.symbol} />,
             <Money value={r.invested_usd} />,
-            <Money value={r.realised_usd} tone state={r.realised_state}
-                   missing="no sell of this position could be priced" />,
+            // Section 31: a bag a TRANSFER emptied was not sold. With no sell
+            // there is no result at all -- "sent away", never $0; with sells
+            // first, what they realised stands and the rest is marked sent.
+            r.closed_by === "transfer" && !r.sells
+              ? <span className="muted" title={r.transfer_note ?? undefined}>
+                  {r.internal_transfers ? "sent to a linked wallet" : "sent away"}
+                </span>
+              : r.closed_by === "transfer"
+                ? <span title={r.transfer_note ?? undefined}>
+                    <Money value={r.realised_usd} tone state={r.realised_state}
+                           missing="no sell of this position could be priced" />
+                    <span className="muted small"> · rest sent away</span>
+                  </span>
+                : <Money value={r.realised_usd} tone state={r.realised_state}
+                         missing="no sell of this position could be priced" />,
             r.roi_pct != null ? pct(r.roi_pct) : "—",
             dur(r.hold_seconds),
             <Cap value={r.entry_mcap} basis={r.entry_mcap_basis ?? "reading recorded at the buy"} />,
@@ -667,6 +680,17 @@ export function Positions({ chain, p, onReplay }: {
 }
 
 // ------------------------------------------------------------- the results --
+
+/** Where in the token's move a buy landed (`forward_returns.entry_timing`),
+ *  with its basis on hover. Unknown is UNKNOWN, never LATE. */
+export function TimingBadge({ timing, basis, why }: {
+  timing: string | null | undefined; basis?: string | null; why?: string | null;
+}) {
+  if (!timing) return <span className="muted" title={why ?? "no forward measurement stored for this buy"}>—</span>;
+  const tone = timing === "EARLY" ? "ok" : timing === "LATE" ? "warn"
+    : timing === "MID" ? "info" : "muted";
+  return <Badge tone={tone} title={basis ?? undefined}>{timing.toLowerCase()}</Badge>;
+}
 
 export function Outcomes({ chain, o: stored, order, onOrder, address }: {
   chain: string; o: Intel["outcomes"]; order: string;
@@ -693,7 +717,8 @@ export function Outcomes({ chain, o: stored, order, onOrder, address }: {
     <Table
       dense
       head={["Token", "Capital", "Realised", "ROI", "Entry MC", "Peak MC",
-             "Exit MC", "Held", "Buys", "Sells"]}
+             "Exit MC", "Held", "Buys", "Sells", "Entry timing", "MFE 24h",
+             "Capture"]}
       rows={rows.map((r) => [
         <span>
           <TokenLink chain={chain} token={r.token} symbol={r.symbol} />
@@ -714,6 +739,16 @@ export function Outcomes({ chain, o: stored, order, onOrder, address }: {
         <Cap value={r.peak_mcap} basis={r.peak_mcap_note ?? undefined} />,
         <Cap value={r.exit_mcap} basis={r.exit_mcap_basis ?? "reading recorded at the sell"} />,
         dur(r.hold_seconds), num(r.buys), num(r.sells),
+        // Entry quality of the buy that OPENED this position, joined by its
+        // transaction (metrics). Sampled, and a missing one says why.
+        <TimingBadge timing={r.entry?.entry_timing} basis={r.entry?.timing_basis}
+                     why={r.entry_why} />,
+        r.entry?.mfe_pct != null
+          ? <span title="best sampled price in the 24h after the opening buy">{pct(r.entry.mfe_pct)}</span>
+          : <span className="muted" title={r.entry ? (r.entry.capture_state ?? "no snapshot in the 24h after the buy") : r.entry_why ?? undefined}>—</span>,
+        r.entry?.peak_capture != null
+          ? <span title="share of the sampled move its exit kept">{`${Math.round(r.entry.peak_capture * 100)}%`}</span>
+          : <span className="muted" title={r.entry ? `capture ${(r.entry.capture_state ?? "unknown").toLowerCase().replace(/_/g, " ")}` : r.entry_why ?? undefined}>—</span>,
       ])}
       empty={empty}
     />
@@ -780,8 +815,10 @@ export function TokenPerformance({ chain, t, onReplay, actions }: {
           <Money value={r.capital_usd} />,
           <Money value={r.realised_usd} tone state={r.realised_state}
                  missing="nothing sold, or no sell could be priced" />,
-          r.status === "CLOSED"
-            ? <span className="muted" title="Nothing is held, so there is nothing to mark">—</span>
+          r.status === "CLOSED" || r.status === "TRANSFERRED"
+            ? <span className="muted" title={r.status === "TRANSFERRED"
+                ? "Sent to another wallet, not sold: nothing is held here, so there is nothing to mark"
+                : "Nothing is held, so there is nothing to mark"}>—</span>
             : <Money value={r.unrealised_usd} tone state={r.price_state}
                      missing="no stored price for this token" />,
           <Money value={r.total_pnl_usd} tone />,
@@ -1099,7 +1136,14 @@ export function Inflows({ chain, i }: { chain: string; i: Intel["inflows"] }) {
 // -------------------------------------------------------------- behaviour --
 
 export function Behaviour({ b }: { b: Intel["behaviour"] }) {
-  const e = b.entry, x = b.exit;
+  const e = b.entry, x = b.exit, s = b.size;
+  // Size and conviction (metrics): "$100 10x is not $20,000 3x", so how big
+  // it buys and sells sits beside how it enters and exits, in these same two
+  // panels. An unpriced trade has no size and is counted apart, never as $0.
+  const p90 = (d?: { p90: number | null; max: number | null }) =>
+    d && (d.p90 != null || d.max != null)
+      ? `p90 ${d.p90 != null ? usd(d.p90) : "—"} · max ${d.max != null ? usd(d.max) : "—"}`
+      : undefined;
   return (
     <div className="grid two">
       <Panel title="Entry behaviour" note={e.note}>
@@ -1110,7 +1154,29 @@ export function Behaviour({ b }: { b: Intel["behaviour"] }) {
           <Stat label="Median liquidity" value={<Money value={e.median_liquidity} />} />
           <Stat label="Median position" value={<Money value={e.median_position_usd} />} />
           <Stat label="Average position" value={<Money value={e.avg_position_usd} />} />
+          {s && (<>
+            <Stat label="Median buy" value={<Money value={s.buy_usd.median} />}
+                  hint={`avg ${s.buy_usd.avg != null ? usd(s.buy_usd.avg) : "—"} · ${num(s.buy_usd.n)} priced buys${s.unpriced_buys ? `, ${num(s.unpriced_buys)} unpriced` : ""}`} />
+            <Stat label="Largest buys" value={p90(s.buy_usd) ?? "—"} />
+            <Stat label="Buys per position"
+                  value={s.avg_buys_per_position != null ? s.avg_buys_per_position.toFixed(1) : "—"}
+                  hint={s.scaled_in_pct != null ? `${s.scaled_in_pct.toFixed(0)}% of ${num(s.positions)} completed positions scaled in` : "scaling in"} />
+          </>)}
         </div>
+        {s && (
+          <Table
+            dense
+            head={["Position size", "Positions", "Share", "Realised", "Median return"]}
+            rows={Object.values(s.bands ?? {}).map((v) => [
+              v.ceiling_usd != null ? `${usd(v.floor_usd)}–${usd(v.ceiling_usd)}` : `${usd(v.floor_usd)}+`,
+              num(v.count),
+              v.pct != null ? `${v.pct.toFixed(0)}%` : "—",
+              v.graded ? <Money value={v.realised_usd} tone /> : <span className="muted" title="No completed position in this band has a known result.">—</span>,
+              v.median_return_pct != null ? pct(v.median_return_pct) : "—",
+            ])}
+            empty="No completed position has a known size."
+          />
+        )}
         <Table
           dense
           head={["Bought below", "Positions", "Share"]}
@@ -1136,6 +1202,14 @@ export function Behaviour({ b }: { b: Intel["behaviour"] }) {
           <Stat label="Full exits" value={num(x.full_exits)}
                 hint={`${num(x.partial_exits)} positions partly sold`} />
           <Stat label="Largest position" value={<Money value={x.largest_position_usd} />} />
+          {s && (<>
+            <Stat label="Median sell" value={<Money value={s.sell_usd.median} />}
+                  hint={`avg ${s.sell_usd.avg != null ? usd(s.sell_usd.avg) : "—"} · ${num(s.sell_usd.n)} priced sells${s.unpriced_sells ? `, ${num(s.unpriced_sells)} unpriced` : ""}`} />
+            <Stat label="Largest sells" value={p90(s.sell_usd) ?? "—"} />
+            <Stat label="Sells per position"
+                  value={s.avg_sells_per_position != null ? s.avg_sells_per_position.toFixed(1) : "—"}
+                  hint={s.scaled_out_pct != null ? `${s.scaled_out_pct.toFixed(0)}% scaled out over several sells` : "scaling out"} />
+          </>)}
         </div>
         <Table
           dense

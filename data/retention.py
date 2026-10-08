@@ -210,6 +210,55 @@ def prune_cleanup_runs(keep: int | None = None) -> int:
     return n
 
 
+#: `wallet_plays` grows per wallet x play: about 30 rows per /toptraders
+#: walk and up to 50 per excavated winner. A backstop far above the pace
+#: production writes at, not a working limit.
+PLAYS_MAX_ROWS = 100000
+
+
+@safe(0)
+def prune_wallet_plays(max_rows: int | None = None) -> int:
+    """Keep `wallet_plays` under its ceiling, oldest ORDINARY plays first.
+
+    Never taken, whatever their age (a bound must not break a reader): a
+    STRONG play, a winner's early buy (the excavation's evidence), any play
+    of a wallet with two or more plays (a repeat trader -- the reason the
+    table exists), and any play of a DORMANT wallet (section 21: dormant
+    wallets are permanent, and so is the evidence about them). What can go
+    is a one-off, not-strong top-trader row, which the run's own JSON in
+    `discovery_runs` still holds.
+    """
+    from . import registry
+    cap = PLAYS_MAX_ROWS if max_rows is None else int(max_rows)
+    n = int(engine.scalar("SELECT COUNT(*) AS n FROM wallet_plays",
+                          default=0) or 0)
+    extra = n - cap
+    if extra <= 0:
+        return 0
+    rows = engine.query(
+        "SELECT p.id, p.chain, p.wallet FROM wallet_plays p "
+        "WHERE p.strong=0 AND p.role='trader' AND NOT EXISTS ("
+        "SELECT 1 FROM wallet_plays q WHERE q.chain=p.chain "
+        "AND q.wallet=p.wallet AND q.id<>p.id) "
+        "ORDER BY p.updated_at ASC, p.id ASC LIMIT ?",
+        (min(extra + 500, 20000),)) or []
+    by: dict = {}
+    for r in rows:
+        by.setdefault(r["chain"], set()).add(r["wallet"])
+    dormant = set()
+    for chain, ws in by.items():
+        ws = sorted(ws)
+        for i in range(0, len(ws), 500):
+            dormant |= {(chain, w) for w in
+                        (registry.known_dormant(chain, ws[i:i + 500]) or {})}
+    ids = [r["id"] for r in rows
+           if (r["chain"], r["wallet"]) not in dormant][:extra]
+    for i in range(0, len(ids), 500):
+        engine.executemany("DELETE FROM wallet_plays WHERE id=?",
+                           [(x,) for x in ids[i:i + 500]])
+    return len(ids)
+
+
 def drop_retired_tables() -> list:
     """Remove the tables a deleted subsystem left behind.
 
@@ -300,6 +349,7 @@ def run_all() -> dict:
             "operator_assignments": prune_operator_assignments(),
             "cleanup_runs": prune_cleanup_runs(),
             "stale_candidates": prune_stale_candidates(),
+            "wallet_plays": prune_wallet_plays(),
             # LAST, AND IT IS THE ONLY STEP THAT RETURNS BYTES TO THE
             # VOLUME. Everything above frees PAGES, which SQLite keeps for
             # its own reuse; the file itself never shrinks by a single

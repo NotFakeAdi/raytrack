@@ -1,21 +1,31 @@
-// Top Traders (master spec section 6): a token's best HISTORICAL traders.
+// Top Traders from Plays (owner sections 6 and 7).
 //
-// Not the holder list. The wallets that made the most on a token usually
-// SOLD, which is exactly what a holder list cannot show. The server walks the
-// token's own on-chain history (bounded, and the coverage says how much) and
-// ranks every wallet by realised P&L ON THIS TOKEN. The 30 are a candidate
-// pool for the wallet pipeline, not 30 good wallets: each one's quality
-// columns come from its own ledger, and say nothing until the ledger has it.
+// Wallets RayTrack found BECAUSE OF HOW THEY DID ON A SPECIFIC TOKEN: a
+// /toptraders walk's best historical traders (not its holders -- the
+// wallets that made the most usually SOLD, which a holder list cannot show),
+// and a winner's first buyers. Distinct from holders, from generic top
+// wallets and from Discovery.
 //
-// The POST starts a walk and returns a run id; this page polls the stored
-// run. The GET never calls a provider, so polling costs nothing upstream.
+// Two questions, kept apart on every row: the PLAY says why RayTrack found
+// the wallet (its trades on that token); the VERDICT chips say whether the
+// wallet is any good (its own stored record). The rank on a token is never
+// the verdict.
+//
+// The page has three parts: the runner (POST starts a bounded walk; the page
+// polls the stored run, and the GET never calls a provider), the wallets that
+// repeat across plays, and every play, filtered and paged by the server.
 
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { Column, DataTable } from "../components/DataTable";
+import Pager from "../components/Pager";
+import { Segmented } from "../components/Segmented";
+import { StoredVerdictChips, type StoredVerdict } from "../components/StoredVerdict";
+import { WalletRowActions } from "../components/WalletActions";
 import { ApiError, api, download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Freshly, Panel, StaleNote, Stat, WalletLink, ago, num, pct, price, stamp, usd } from "../lib/ui";
-import { useUrlNumber } from "../lib/urlstate";
+import { Badge, Body, Freshly, Panel, StaleNote, Stat, TokenLink, WalletLink, ago, num, pct, price, stamp, usd } from "../lib/ui";
+import { useUrlNumber, useUrlState } from "../lib/urlstate";
 
 interface Row {
   rank: number;
@@ -40,6 +50,16 @@ interface Row {
   priced_trades: number;
   confidence: string;
   unbacked_sells: number;
+  /** Entry / exit quality and consistency (section 6). Absent on runs
+   *  walked before they existed; null when the read cannot know them. */
+  entry_rank?: number | null;
+  entry_vs_low?: number | null;
+  exit_capture?: number | null;
+  consistency?: number | null;
+  graded_sales?: number;
+  profitable_sales?: number;
+  strong?: boolean;
+  strong_why?: string[];
   backfill_state?: string | null;
   in_ledger?: boolean;
   ledger_trades?: number;
@@ -86,6 +106,8 @@ interface Run {
   candidates: number;
   candidate_cap: number;
   measured: number | null;
+  strong?: number | null;
+  strong_rule?: { min_return_pct: number; min_invested_usd: number; min_priced_share: number };
   unmeasured: number | null;
   excluded_count: number | null;
   queued: number | null;
@@ -98,6 +120,84 @@ interface RunList {
           analysed: number; error: string | null }[];
   total: number;
 }
+
+/** One `wallet_plays` row (GET /plays). */
+interface Play {
+  id: number;
+  chain: string;
+  wallet: string;
+  nickname?: string | null;
+  token: string;
+  symbol: string | null;
+  source: string;
+  source_label?: string;
+  role: "trader" | "early_buyer" | string;
+  rank: number | null;
+  entry_rank: number | null;
+  entry_ts: number | null;
+  exit_ts: number | null;
+  avg_entry_usd: number | null;
+  avg_exit_usd: number | null;
+  entry_vs_low: number | null;
+  exit_capture: number | null;
+  invested_usd: number | null;
+  realised_usd: number | null;
+  return_pct: number | null;
+  hold_seconds: number | null;
+  still_holding: boolean | null;
+  consistency: number | null;
+  trades: number | null;
+  confidence: string | null;
+  strong: boolean;
+  pnl_state: "measured" | "entry_only" | "unpriced" | string;
+  wallet_plays?: number | null;
+  found_at: number;
+  evidence?: { strong_why?: string[]; milestone?: string };
+  verdict: StoredVerdict | null;
+}
+
+interface PlaysPage {
+  ok: boolean;
+  rows: Play[];
+  total: number;
+  limit: number;
+  offset: number;
+  note?: string;
+}
+
+/** One wallet with plays on two or more distinct tokens. */
+interface Repeat {
+  chain: string;
+  wallet: string;
+  nickname?: string | null;
+  plays: number;
+  strong_plays: number;
+  early_plays: number;
+  realised_usd: number | null;
+  priced_plays: number;
+  invested_usd: number | null;
+  median_return_pct: number | null;
+  returns_measured: number;
+  tokens: { token: string; symbol: string | null; source: string; role: string;
+            rank: number | null; entry_rank: number | null;
+            realised_usd: number | null; return_pct: number | null;
+            strong: boolean }[];
+  first_at: number | null;
+  last_at: number | null;
+  verdict: StoredVerdict | null;
+}
+
+interface RepeatPage {
+  ok: boolean;
+  rows: Repeat[];
+  total: number;
+  min_plays: number;
+  basis: string;
+  note?: string;
+}
+
+const PAGE = 50;
+const REPEAT_PAGE = 25;
 
 function hold(s: number | null | undefined): string {
   if (s == null) return "—";
@@ -115,6 +215,266 @@ function Money({ v, why }: { v: number | null; why: string }) {
   if (v == null) return <span className="muted">{why}</span>;
   return <span className={v >= 0 ? "ok" : "bad"}>{usd(v)}</span>;
 }
+
+/** Entry quality: place among the first buyers and the entry over the low. */
+function Entry({ rank, vsLow }: { rank: number | null | undefined; vsLow: number | null | undefined }) {
+  if (rank == null && vsLow == null) {
+    return <span className="muted" title="The read did not reach the launch, or the entry was unpriced">—</span>;
+  }
+  return (
+    <span title="Its first buy's place among the token's buyers, and its average entry over the lowest price read (1.0x = bought the low)">
+      {rank != null ? `#${rank}` : "—"}
+      {vsLow != null && <span className="muted"> · {vsLow.toFixed(1)}x low</span>}
+    </span>
+  );
+}
+
+/** Track (the wallet page's tracking form) plus the row's other actions. */
+function TrackActions({ chain, wallet }: { chain: string; wallet: string }) {
+  const nav = useNavigate();
+  return (
+    <span className="row-actions" onClick={(e) => e.stopPropagation()}>
+      <button className="tiny" title="Track this wallet: the tracking form on its own page"
+              onClick={() => nav(`/admin/wallets/${chain}/${wallet}?more=lifecycle`)}>
+        track
+      </button>
+      <WalletRowActions chain={chain} address={wallet} />
+    </span>
+  );
+}
+
+/** Export the WHOLE filtered set the panel shows, not the visible page. */
+function ExportButtons({ path }: { path: string }) {
+  const [err, setErr] = useState<string | null>(null);
+  const run = async (fmt: "xlsx" | "csv") => {
+    setErr(null);
+    try {
+      await download(`${path}&fmt=${fmt}`);
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : String(e));
+    }
+  };
+  return (
+    <span className="export-menu">
+      <span className="export-label">Export</span>
+      <button className="ghost tiny" onClick={() => run("xlsx")}>xlsx</button>
+      <button className="ghost tiny" onClick={() => run("csv")}>csv</button>
+      {err && <span className="action failed">{err.slice(0, 40)}</span>}
+    </span>
+  );
+}
+
+function qs(o: Record<string, string | number | null | undefined>): string {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(o)) {
+    if (v !== null && v !== undefined && v !== "") p.set(k, String(v));
+  }
+  return p.toString();
+}
+
+// ------------------------------------------------------- repeat traders --
+
+function RepeatTraders() {
+  const [minPlays, setMinPlays] = useUrlState<string>("rmin", "2", ["2", "3", "5"], ["roff"]);
+  const [basis, setBasis] = useUrlState<string>("rbasis", "notable", ["notable", "all"], ["roff"]);
+  const [order, setOrder] = useUrlState<string>("rorder", "plays", ["plays", "realised", "recent"], ["roff"]);
+  const [off, setOff] = useUrlNumber("roff", 0);
+  const q = qs({ min_plays: minPlays, basis, order });
+  const live = useLive<RepeatPage>(`/plays/repeat?${q}&limit=${REPEAT_PAGE}&offset=${off}`, {
+    interval: REFRESH.slow,
+  });
+  const columns: Column<Repeat>[] = [
+    { key: "wallet", label: "Wallet",
+      cell: (r) => <WalletLink chain={r.chain} address={r.wallet} from="Top Traders from Plays" /> },
+    { key: "plays", label: "Plays", align: "right",
+      hint: "Distinct tokens it was found on: strong top-trader plays, and early buys of winners.",
+      cell: (r) => (
+        <span title={`${r.strong_plays} strong top-trader play(s), ${r.early_plays} early buy(s) of a winner`}>
+          <b>{num(r.plays)}</b>{" "}
+          <span className="muted small">{r.strong_plays}s/{r.early_plays}e</span>
+        </span>) },
+    { key: "tokens", label: "Tokens",
+      cell: (r) => (
+        <span className="qchips">
+          {r.tokens.slice(0, 6).map((t) => (
+            <Badge key={`${t.token}:${t.source}`} tone={t.strong ? "ok" : t.role === "early_buyer" ? "info" : "muted"}
+                   title={t.role === "early_buyer"
+                     ? `early buyer #${t.entry_rank ?? "?"} of a winner — its P&L there was never priced`
+                     : `top trader #${t.rank ?? "?"}${t.realised_usd != null ? `, ${usd(t.realised_usd)}` : ""}${t.return_pct != null ? ` (${pct(t.return_pct)})` : ""}`}>
+              {t.symbol ?? t.token.slice(0, 6)}
+            </Badge>
+          ))}
+          {r.tokens.length > 6 && <span className="muted small">+{r.tokens.length - 6}</span>}
+        </span>) },
+    { key: "realised", label: "Realised (priced plays)", align: "right",
+      hint: "Summed over the plays that have a priced result only. An early buy's P&L was never priced: unknown, not $0.",
+      cell: (r) => (
+        <span>
+          <Money v={r.realised_usd} why="no priced play" />{" "}
+          <span className="muted small">{r.priced_plays}/{r.plays}</span>
+        </span>) },
+    { key: "median", label: "Median return", align: "right",
+      hint: "Median of the plays that have a return.",
+      cell: (r) => (r.median_return_pct == null
+        ? <span className="muted">—</span>
+        : <span title={`over ${r.returns_measured} play(s)`}>{pct(r.median_return_pct)}</span>) },
+    { key: "verdict", label: "Is it good",
+      hint: "The wallet's OWN stored record — a separate question from the plays that found it.",
+      cell: (r) => <StoredVerdictChips v={r.verdict} /> },
+    { key: "last", label: "Last play", align: "right",
+      cell: (r) => (r.last_at ? `${ago(r.last_at)} ago` : "—") },
+    { key: "act", label: "",
+      cell: (r) => <TrackActions chain={r.chain} wallet={r.wallet} /> },
+  ];
+  return (
+    <Panel
+      title="Repeat traders across plays"
+      note="Wallets found on two or more distinct tokens — the repeatable ones. Realised is summed over priced plays only; the verdict is the wallet's own record."
+      actions={<ExportButtons path={`/plays/export?view=repeat&${q}`} />}
+    >
+      <div className="filters wrap">
+        <Segmented label="At least" value={minPlays} onChange={setMinPlays}
+                   options={[["2", "2 plays"], ["3", "3 plays"], ["5", "5 plays"]]} />
+        <Segmented label="Plays" value={basis} onChange={setBasis}
+                   options={[["notable", "strong or early"], ["all", "every recorded play"]]}
+                   title="Strong or early: strong top-trader plays and early buys of winners. Every recorded play adds the rest of each /toptraders candidate pool." />
+        <Segmented label="Sort" value={order} onChange={setOrder}
+                   options={[["plays", "most plays"], ["realised", "realised"], ["recent", "recent"]]} />
+      </div>
+      <Body live={live} rows={6}>
+        {(d) => (
+          <>
+            <DataTable
+              rows={d.rows}
+              columns={columns}
+              dense
+              rowKey={(r) => `${r.chain}:${r.wallet}`}
+              empty={`No wallet has ${minPlays}+ ${basis === "notable" ? "strong or early " : ""}plays yet. Plays come from /toptraders walks and from the winner excavation.`}
+            />
+            <Pager offset={off} limit={REPEAT_PAGE} total={d.total} onOffset={setOff} />
+          </>
+        )}
+      </Body>
+    </Panel>
+  );
+}
+
+// ------------------------------------------------------------ every play --
+
+function PlayList() {
+  const [source, setSource] = useUrlState<string>("psrc", "", ["", "TOP_TRADERS", "WINNER_EXCAVATION"]);
+  const [basis, setBasis] = useUrlState<string>("pbasis", "notable", ["notable", "all"]);
+  const [minRet, setMinRet] = useUrlState<string>("pret", "", ["", "0", "50", "100", "300"]);
+  const [order, setOrder] = useUrlState<string>("porder", "recent",
+    ["recent", "realised", "return", "size", "hold", "entry", "consistency"]);
+  const [token, setToken] = useUrlState<string>("ptok", "");
+  const [offset, setOffset] = useUrlNumber("offset", 0);
+  // Typed locally and written after a pause: a filter per keystroke is a
+  // request per keystroke.
+  const [typed, setTyped] = useState(token);
+  useEffect(() => {
+    if (typed === token) return;
+    const t = window.setTimeout(() => setToken(typed.trim()), 400);
+    return () => window.clearTimeout(t);
+  }, [typed, token, setToken]);
+  const q = qs({ source, basis, min_return: minRet, order, token });
+  const live = useLive<PlaysPage>(`/plays?${q}&limit=${PAGE}&offset=${offset}`, {
+    interval: REFRESH.slow,
+  });
+  const columns: Column<Play>[] = [
+    { key: "wallet", label: "Wallet",
+      cell: (r) => (
+        <span>
+          <WalletLink chain={r.chain} address={r.wallet} from="Top Traders from Plays" />
+          {(r.wallet_plays ?? 0) > 1 && (
+            <span className="muted small" title="Distinct tokens this wallet has plays on"> · {r.wallet_plays} plays</span>
+          )}
+        </span>) },
+    { key: "token", label: "Token",
+      cell: (r) => <TokenLink chain={r.chain} token={r.token} symbol={r.symbol} /> },
+    { key: "source", label: "Found by",
+      cell: (r) => (r.role === "early_buyer"
+        ? <Badge tone="info" title={r.evidence?.milestone ? `a ${r.evidence.milestone} winner` : "a winner"}>early buyer</Badge>
+        : <Badge tone={r.strong ? "ok" : "muted"}
+                 title={(r.evidence?.strong_why ?? []).join("; ") || undefined}>
+            {r.strong ? "strong play" : "top trader"}{r.rank != null ? ` #${r.rank}` : ""}
+          </Badge>) },
+    { key: "entry", label: "Entry", align: "right",
+      cell: (r) => (
+        <span>
+          <Entry rank={r.entry_rank} vsLow={r.entry_vs_low} />
+          {r.entry_ts && <div className="muted small">{stamp(r.entry_ts)}</div>}
+        </span>) },
+    { key: "exit", label: "Exit", align: "right",
+      hint: "Its average exit as a share of the highest price read.",
+      cell: (r) => (r.role === "early_buyer"
+        ? <span className="muted">not read</span>
+        : <span>
+            {r.exit_capture != null ? `${r.exit_capture.toFixed(0)}% of high` : <span className="muted">—</span>}
+            {r.exit_ts && <div className="muted small">{stamp(r.exit_ts)}</div>}
+          </span>) },
+    { key: "pnl", label: "PnL $", align: "right",
+      hint: "Realised on this token, over the priced share of its sales. An early buy was never priced.",
+      cell: (r) => <b><Money v={r.realised_usd} why={r.pnl_state === "entry_only" ? "entry only" : "unpriced"} /></b> },
+    { key: "return", label: "Return", align: "right",
+      cell: (r) => (r.return_pct == null ? <span className="muted">—</span> : pct(r.return_pct)) },
+    { key: "hold", label: "Held", align: "right",
+      cell: (r) => (r.still_holding ? <span className="muted">holding</span> : hold(r.hold_seconds)) },
+    { key: "size", label: "Size", align: "right",
+      hint: "Cost of its priced buys on this token.",
+      cell: (r) => <Money v={r.invested_usd} why="—" /> },
+    { key: "conf", label: "Confidence",
+      hint: "How much of its trades on this token carried a price; 'entry only' is an early buy nobody priced.",
+      cell: (r) => (r.confidence ? word(r.confidence) : <span className="muted">—</span>) },
+    { key: "verdict", label: "Is it good",
+      hint: "The wallet's OWN stored record — a separate question from this play.",
+      cell: (r) => <StoredVerdictChips v={r.verdict} /> },
+  ];
+  return (
+    <Panel
+      title="Every play"
+      note={live.data?.note ?? "One row per wallet, token and source."}
+      actions={<ExportButtons path={`/plays/export?view=plays&${q}`} />}
+    >
+      <div className="filters wrap">
+        <Segmented label="Found by" value={source} onChange={setSource}
+                   options={[["", "all"], ["TOP_TRADERS", "/toptraders"], ["WINNER_EXCAVATION", "winner excavation"]]} />
+        <Segmented label="Plays" value={basis} onChange={setBasis}
+                   options={[["notable", "strong or early"], ["all", "every recorded play"]]} />
+        <Segmented label="Return at least" value={minRet} onChange={setMinRet}
+                   options={[["", "any"], ["0", "0%"], ["50", "50%"], ["100", "100%"], ["300", "300%"]]}
+                   title="A play with no measured return is unknown: it does not pass a minimum, and is not counted as failing one." />
+        <span className="filter-group">
+          <label htmlFor="plays-token">Token</label>
+          <input id="plays-token" value={typed} placeholder="address or ticker"
+                 onChange={(e) => setTyped(e.target.value)} />
+        </span>
+        <Segmented label="Sort" value={order} onChange={setOrder}
+                   options={[["recent", "recent"], ["realised", "PnL $"], ["return", "return"],
+                             ["size", "size"], ["entry", "earliest entry"], ["hold", "shortest hold"],
+                             ["consistency", "consistency"]]} />
+      </div>
+      <Body live={live} rows={8}>
+        {(d) => (
+          <>
+            <DataTable
+              rows={d.rows}
+              columns={columns}
+              dense
+              rowKey={(r) => String(r.id)}
+              empty={basis === "notable"
+                ? "No strong or early play matches. 'Every recorded play' adds the rest of each /toptraders pool."
+                : "No play matches these filters."}
+            />
+            <Pager offset={offset} limit={PAGE} total={d.total} onOffset={setOffset} />
+          </>
+        )}
+      </Body>
+    </Panel>
+  );
+}
+
+// ------------------------------------------------------------- the page --
 
 export default function TopTraders() {
   const [runId, setRunId] = useUrlNumber("run", 0);
@@ -169,13 +529,20 @@ export default function TopTraders() {
   const columns: Column<Row>[] = [
     { key: "rank", label: "#", align: "right", sort: (r) => r.rank, cell: (r) => r.rank },
     { key: "wallet", label: "Wallet",
-      cell: (r) => <WalletLink chain={chain} address={r.wallet} from="Top Traders" /> },
+      cell: (r) => <WalletLink chain={chain} address={r.wallet} from="Top Traders from Plays" /> },
     { key: "realised", label: "Realised on token", align: "right", sort: (r) => r.realised_usd,
       hint: "Realised P&L on this token only, over the priced share of each sale.",
       cell: (r) => <b><Money v={r.realised_usd} why="not measured" /></b> },
     { key: "return", label: "Return", align: "right", sort: (r) => r.return_pct,
       hint: "Realised P&L over the cost the priced sales took out of the bag.",
       cell: (r) => (r.return_pct == null ? <span className="muted">—</span> : pct(r.return_pct)) },
+    { key: "strong", label: "Play",
+      hint: "STRONG: made money by a margin, on a real size, mostly priced. The rank is never the verdict.",
+      cell: (r) => (r.strong === undefined
+        ? <span className="muted" title="Walked before the strong rule existed">—</span>
+        : r.strong
+          ? <Badge tone="ok" title={(r.strong_why ?? []).join("; ")}>strong</Badge>
+          : <Badge tone="muted" title={(r.strong_why ?? []).join("; ")}>not strong</Badge>) },
     { key: "trades", label: "Trades", align: "right", sort: (r) => r.trades,
       cell: (r) => <span>{num(r.trades)} <span className="muted">{r.buys}b/{r.sells}s</span></span> },
     { key: "size", label: "Bought", align: "right", sort: (r) => r.invested_usd,
@@ -183,6 +550,17 @@ export default function TopTraders() {
       cell: (r) => <Money v={r.invested_usd} why="unpriced" /> },
     { key: "entry", label: "Entry / exit", align: "right",
       cell: (r) => <span className="mono">{r.avg_entry_usd == null ? "—" : price(r.avg_entry_usd)} / {r.avg_exit_usd == null ? "—" : price(r.avg_exit_usd)}</span> },
+    { key: "entryq", label: "Entry quality", align: "right", sort: (r) => r.entry_rank ?? null,
+      hint: "Its first buy's place among the token's buyers (exact only when the read reached the launch), and its entry over the lowest price read.",
+      cell: (r) => <Entry rank={r.entry_rank} vsLow={r.entry_vs_low} /> },
+    { key: "exitq", label: "Exit quality", align: "right", sort: (r) => r.exit_capture ?? null,
+      hint: "Its average exit as a share of the highest price read.",
+      cell: (r) => (r.exit_capture == null ? <span className="muted">—</span> : `${r.exit_capture.toFixed(0)}% of high`) },
+    { key: "consistency", label: "Consistency", align: "right", sort: (r) => r.consistency ?? null,
+      hint: "Its priced sales on this token that made money.",
+      cell: (r) => (r.consistency == null
+        ? <span className="muted">—</span>
+        : <span title={`${r.profitable_sales ?? 0} of ${r.graded_sales ?? 0} priced sales in profit`}>{r.consistency.toFixed(0)}%</span>) },
     { key: "hold", label: "Held", align: "right", sort: (r) => r.hold_seconds,
       cell: (r) => (r.still_holding
         ? <span className="muted">since {r.first_ts ? `${ago(r.first_ts)} ago` : "—"}</span>
@@ -222,11 +600,12 @@ export default function TopTraders() {
   return (
     <>
       <div className="page-head">
-        <h1>Top Traders</h1>
+        <h1>Top Traders from Plays</h1>
         <span className="sub">
-          A token's best historical traders by realised P&amp;L on it — sold out or still
-          holding. Not its holders, and not a verdict on the wallets: each one's own
-          evidence comes from its ledger.
+          Wallets found because of how they did on a specific token — a /toptraders walk's best
+          historical traders (sold out or still holding, not its holders) and a winner's first
+          buyers. Why a wallet was found is kept apart from whether it is good: that comes from
+          its own record.
         </span>
         <span className="spacer" />
         {runId ? <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} /> : null}
@@ -312,6 +691,11 @@ export default function TopTraders() {
                           hint={`${num(cov.traders ?? null)} wallets · ${num(cov.unpriced_trades ?? null)} unpriced`} />
                     <Stat label="Candidates" value={`${num(run.candidates)} / ${run.candidate_cap}`}
                           hint={`${num(run.measured)} with a realised result · ${num(run.unmeasured)} without a priced sale · ${num(run.excluded_count)} infrastructure left out · ${num(run.queued)} queued for history`} />
+                    <Stat label="Strong plays" value={run.strong == null ? "—" : num(run.strong)}
+                          tone={run.strong ? "ok" : undefined}
+                          hint={run.strong_rule
+                            ? `realised > $0, return ≥ ${run.strong_rule.min_return_pct}%, bought ≥ $${run.strong_rule.min_invested_usd}, ≥ ${Math.round(run.strong_rule.min_priced_share * 100)}% of trades priced`
+                            : "walked before the strong rule existed"} />
                   </div>
                 )}
                 {run.status === "done" && (
@@ -321,7 +705,7 @@ export default function TopTraders() {
                     dense
                     rowKey={(r) => r.wallet}
                     empty="No wallet has a realised result on this token in what was read."
-                    note="Ranked by realised P&L on this token only. A blank quality column means the wallet's own history has not been read yet — it is queued — not that it is poor."
+                    note="Ranked by realised P&L on this token only. A strong play becomes a candidate only when the wallet's own record is measured and not poor. A blank quality column means the wallet's own history has not been read yet — it is queued — not that it is poor."
                   />
                 )}
               </>
@@ -329,6 +713,9 @@ export default function TopTraders() {
           </Body>
         </Panel>
       ) : null}
+
+      <RepeatTraders />
+      <PlayList />
 
       <Panel title="Recent walks" note="Every run is also in Scan History, as TOPTRADERS.">
         <Body live={runs} empty="No top-traders walk has run yet.">

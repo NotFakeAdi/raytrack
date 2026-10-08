@@ -79,13 +79,14 @@ backticks exists.
 | `services/wallet_quality.py` | THE wallet quality engine. `assess()` is pure: evidence state, trader quality, concerns, characteristics, behaviour, signal quality, data confidence, why_notable / why_not. Separate fields, no single score |
 | `services/forward_returns.py` | What happened AFTER each tracked-wallet buy (+5m..+24h, MFE/MAE, time to peak, peak capture, followability), from stored snapshots only; `buy_forward_returns`, `wallet_forward_stats` |
 | `data/wallet_verdicts.py` | Each wallet's stored quality verdict, refreshed by the evaluator; the ONE read the alert path makes for it |
-| `services/top_traders.py` | `/toptraders <CA>`: the best historical traders of one token from a bounded mint-history walk; the 30 candidates enter the discovery pipeline as `TOP_TRADERS` |
+| `services/top_traders.py` | `/toptraders <CA>`: the best historical traders of one token from a bounded mint-history walk; the 30 candidates enter the discovery pipeline as `TOP_TRADERS`, with entry/exit quality, consistency and a STRONG flag; `promote_pass` (wallet-alpha loop) turns strong, measured, not-poor ones into Candidates |
+| `data/plays.py`, `services/plays.py` | Top Traders from Plays: `wallet_plays` (one row per wallet x token x source; the ONE writer is `record` in `data/plays.py`), the per-play page, repeat traders across plays, the export, the one-time backfill |
 | `services/wallet_overview.py` | Server-side counts for the Wallets overview (evidence states, characteristics) |
 | `services/query_service.py` | Read-only questions both front ends ask |
 | `services/top_wallets.py` | Top Wallets: ledger P&L per period, sorted server-side over the whole set; one row per operator group |
 | `services/operators.py` | Wallets that are probably one operator (shared private funder, recurring funding, relationships, repeated coordinated buys): POSSIBLE / LIKELY, `wallet_operators` |
-| `services/wallet_cleanup.py` | The population classification (preview) and the ACTIVE/EXCLUDED ranking flag (apply). Never deletes; never changes a dormant wallet |
-| `services/discovery_effectiveness.py` | Per discovery source and period, how many wallets later proved out, from the stored classification |
+| `services/wallet_cleanup.py` | The population classification (preview; `scheduled_preview` daily from the wallet-alpha loop, never over a person's pending preview) and the ACTIVE/EXCLUDED ranking flag (apply). Never deletes; never changes a dormant wallet |
+| `services/discovery_effectiveness.py` | Per discovery source (incl. PLAYS) and period, how many wallets later proved out, from the stored classification; first-sighting and any-sighting views |
 | `services/wallet_dna.py` | Wallet DNA and behaviour change vs its own baseline (descriptive, no score) |
 | `services/token_intel.py` | Token consensus and early-buyer cohorts, from recorded trades |
 | `services/signal_review.py` | Alert postmortems (evidence only) and leader/follower patterns |

@@ -1169,6 +1169,9 @@ CREATE TABLE IF NOT EXISTS wallet_classes (
   strong_plays    INT_,
   first_source    TEXT_,
   first_seen_at   INT_,
+  -- {source: first time} for EVERY discovery source the wallet came
+  -- through, not only the first (discovery_effectiveness's any-sighting)
+  sources         JSON_,
   proposed_flag   TEXT_,
   ranking_flag    TEXT_,
   flag_changed_at INT_,
@@ -1855,7 +1858,9 @@ CREATE TABLE IF NOT EXISTS wallet_universe (
   name              TEXT_,
   -- SEED | TRACKING | PROBATION | PROMOTED | PAUSED | RETIRED
   status            TEXT_ NOT NULL DEFAULT 'SEED',
-  -- manual | import | discovery | archaeology | legacy
+  -- manual | import | discovery | archaeology | top_traders | legacy
+  -- (a promoted candidate's comes from its found_reason:
+  -- wallet_import.universe_source)
   source            TEXT_ NOT NULL DEFAULT 'manual',
   first_observed    INT_,
   last_observed     INT_,
@@ -2139,6 +2144,61 @@ CREATE TABLE IF NOT EXISTS winner_buyers (
   UNIQUE (chain, token, wallet)
 )"""
 
+# Top Traders from Plays: one row per wallet per play (token) per source.
+#
+# A PLAY is a token a wallet was found on because of how it did there: a
+# /toptraders candidate (role `trader`, its full record ON THAT TOKEN) or an
+# early buyer of a winner (role `early_buyer`, entry only -- its P&L there is
+# NULL, never 0, because nothing priced it). Before this the per-token rows
+# lived only in `discovery_runs.stages` JSON and the sightings' evidence, so
+# "who traded strongly on several plays" had nothing to GROUP BY.
+# Every key column is NOT NULL: a NULL in the unique key would make two rows
+# distinct and turn ON CONFLICT off (ops.md). Upserts COALESCE. It grows per
+# wallet x play, so `retention.prune_wallet_plays` bounds it -- and never
+# takes a dormant wallet's rows, a strong play or a repeat trader's.
+TABLES["wallet_plays"] = """
+CREATE TABLE IF NOT EXISTS wallet_plays (
+  id             PK_,
+  chain          TEXT_ NOT NULL,
+  wallet         TEXT_ NOT NULL,
+  token          TEXT_ NOT NULL,
+  -- TOP_TRADERS | WINNER_EXCAVATION (the registry sources)
+  source         TEXT_ NOT NULL,
+  -- trader | early_buyer
+  role           TEXT_ NOT NULL,
+  symbol         TEXT_,
+  run_id         INT_,
+  -- trader: rank by realised P&L on the token; early_buyer: buy order
+  rank           INT_,
+  -- order of its first buy among the token's buyers; NULL when the read
+  -- did not reach the launch
+  entry_rank     INT_,
+  entry_ts       INT_,
+  exit_ts        INT_,
+  avg_entry_usd  REAL_,
+  avg_exit_usd   REAL_,
+  -- average entry over the lowest price read (1.0 = bought the low)
+  entry_vs_low   REAL_,
+  -- average exit as % of the highest price read
+  exit_capture   REAL_,
+  invested_usd   REAL_,
+  realised_usd   REAL_,
+  return_pct     REAL_,
+  hold_seconds   INT_,
+  still_holding  BOOL_,
+  -- % of its priced sales that realised a profit
+  consistency    REAL_,
+  trades         INT_,
+  confidence     TEXT_,
+  strong         BOOL_ NOT NULL DEFAULT 0,
+  evidence       JSON_,
+  -- when promote_pass turned this play into a candidate: once per play
+  proposed_at    INT_,
+  found_at       INT_ NOT NULL,
+  updated_at     INT_ NOT NULL,
+  UNIQUE (chain, wallet, token, source)
+)"""
+
 # Contracts waiting to be re-scanned, one at a time.
 #
 # Asked for with a screenshot of forty-one previously-scanned tokens: "I
@@ -2185,6 +2245,12 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_twe_watch ON token_watch_events(watch_id, ts)",
     "CREATE INDEX IF NOT EXISTS ix_winbuy_token ON winner_buyers(chain, token, buy_rank)",
     "CREATE INDEX IF NOT EXISTS ix_winbuy_wallet ON winner_buyers(chain, wallet)",
+    # Top Traders from Plays: the page's newest-first list, a token's plays,
+    # and promote_pass's scan. A wallet's plays (repeat traders) are a seek
+    # on the UNIQUE (chain, wallet, token, source) key, so no index of its own.
+    "CREATE INDEX IF NOT EXISTS ix_plays_found ON wallet_plays(source, found_at)",
+    "CREATE INDEX IF NOT EXISTS ix_plays_token ON wallet_plays(chain, token)",
+    "CREATE INDEX IF NOT EXISTS ix_plays_strong ON wallet_plays(strong, updated_at)",
 
     # Operations. Each one serves a query the supervisor, the delivery
     # gate or the dashboard actually makes -- the routing resolver reads

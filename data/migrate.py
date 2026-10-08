@@ -203,6 +203,10 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("buy_forward_returns", "ADD COLUMN persistence REAL_"),
     ("buy_forward_returns", "ADD COLUMN exit_efficiency REAL_"),
     ("wallet_forward_stats", "ADD COLUMN version INT_"),
+
+    # Every discovery source a wallet came through, beside the first one
+    # (discovery effectiveness's any-sighting view); see the schema comment.
+    ("wallet_classes", "ADD COLUMN sources JSON_"),
 ]
 
 

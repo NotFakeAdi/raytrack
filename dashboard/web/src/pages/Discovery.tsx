@@ -27,6 +27,7 @@ import { Who, type LedgerRun } from "./Scans";
 import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
 import { Kpi, dur } from "../components/WalletIntel";
+import { StoredVerdictChips, type StoredVerdict } from "../components/StoredVerdict";
 import {
   Badge, Chain, Copy, DataState, Panel, Skeleton, StaleNote, Table, WalletLink,
   num, stamp, usd,
@@ -128,6 +129,10 @@ interface DWallet {
            timing?: { median_sec?: number | null } } | null;
   evidence: { alpha?: string[]; cautions?: string[]; missing?: string[];
               early?: string[]; trust?: string[] } | null;
+  /** IS IT GOOD (owner section 5): the wallet's stored verdict, from its own
+   *  ledger -- a separate question from why this scan found it. null = not
+   *  assessed yet. */
+  verdict?: StoredVerdict | null;
 }
 
 const LABEL_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted"> = {
@@ -1084,7 +1089,7 @@ export default function Discovery() {
                              run={run} onPeek={(w) => peek("wallet", w.chain, w.wallet)} />
             ) : scope === "qualified" ? (
               <Table
-                head={["Wallet", "Category", "Why it surfaced", "Position", "Worth",
+                head={["Wallet", "Category", "Why it surfaced", "Is it good", "Position", "Worth",
                        "PnL here", "Entry MC", `Record · ${recDays}D`, "RPNL", "UPNL", "History", ""]}
                 onRow={(i) => peek("wallet", rows[i].chain, rows[i].wallet)}
                 empty={legacy
@@ -1106,6 +1111,9 @@ export default function Discovery() {
                     why.length
                       ? <span key="y" className="small">{why.slice(0, 2).join(" · ")}</span>
                       : <span key="y" className="muted small">no reason recorded</span>,
+                    // A separate axis from the reason it surfaced: the
+                    // wallet's own stored verdict, or "not assessed yet".
+                    <StoredVerdictChips key="g" v={w.verdict} />,
                     usd((w.token_metrics?.usd as number) ?? null),
                     w.token_metrics?.scan?.worth_usd != null
                       ? usd(w.token_metrics.scan.worth_usd)

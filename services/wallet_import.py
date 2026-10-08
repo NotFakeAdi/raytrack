@@ -308,6 +308,7 @@ async def excavate_winner(chain: str, token: str) -> dict:
             out["from_history"] = U.record_buyers(ch, tok, [
                 {"wallet": l["wallet"], "ts": l.get("ts"), "rank": i,
                  "source": "helius"} for i, l in enumerate(first, start=1)])
+            _record_plays(ch, tok, first)
             out["state"] = "OK"
     else:
         # EVM: the stored trades are all there is. NOT a Solana fallback: a
@@ -322,6 +323,33 @@ async def excavate_winner(chain: str, token: str) -> dict:
     out["candidates"] = (propose_from_winners(ch, tok) or {}).get(
         "candidates", 0)
     return out
+
+
+def _record_plays(chain: str, token: str, first: list) -> int:
+    """A winner's first buyers as PLAYS (role early_buyer), for Top Traders
+    from Plays and its repeat-trader view. ENTRY ONLY: the launch walk
+    prices nothing, so realised and return are NULL -- never 0, which would
+    read as a buyer that broke even. Only the launch walk's buyers: a
+    stored-trades read (EVM) is the bot's own view, not a token's first
+    buyers, and is not stored as an early entry."""
+    try:
+        from data import plays as P
+        w = U.get_watch(chain, token) or {}
+        ev = {k: v for k, v in {"milestone": w.get("milestone"),
+                                "first_mc": w.get("first_mc"),
+                                "peak_mc": w.get("peak_mc"),
+                                "basis": "the launch read (helius)"}.items()
+              if v is not None}
+        return P.record(chain, token, P.WINNER_EXCAVATION, [
+            {"wallet": l["wallet"], "rank": i, "entry_rank": i,
+             "entry_ts": l.get("ts"), "confidence": "entry_only",
+             "evidence": {**ev, "first_buy_sol": l.get("sol")}
+             if l.get("sol") is not None else ev}
+            for i, l in enumerate(first, start=1)],
+            role=P.EARLY_BUYER, symbol=w.get("symbol"))
+    except Exception as e:                                   # noqa: BLE001
+        print("[excavation] plays failed", type(e).__name__, str(e)[:90])
+        return 0
 
 
 async def excavation_pass(limit: int = EXCAVATE_PER_PASS,
@@ -602,6 +630,33 @@ def candidate_by_address(address: str) -> dict | None:
         return None
 
 
+#: found_reason prefix -> wallet_universe.source. Each producer of
+#: candidates starts its reason with its own source name, so the curated
+#: row keeps which door the wallet came in by; approve() used to stamp every
+#: one "discovery", and a /toptraders wallet lost its provenance on the way
+#: into the universe.
+_SOURCE_BY_REASON = (("TOP_TRADERS", "top_traders"),
+                     (SOURCE, "archaeology"))
+
+
+def universe_source(found_reason: str | None) -> str:
+    """The universe source for a candidate, from its found_reason:
+    top_traders, archaeology (winner excavation) or discovery (a repeat in
+    /scan and Discovery runs, 'seen in N distinct scanned tokens')."""
+    r = (found_reason or "").strip().upper()
+    for prefix, source in _SOURCE_BY_REASON:
+        if r.startswith(prefix):
+            return source
+    return "discovery"
+
+
+#: The personal-list label `track` gives a candidate, by the same source.
+#: A wallet a top-traders play proposed was never an early winner buyer.
+_TRACK_LABELS = {"top_traders": "Top trader from a play",
+                 "archaeology": "Early winner buyer",
+                 "discovery": "Discovery candidate"}
+
+
 def approve(cand: dict, by) -> dict:
     """The candidate is PROMOTED on a person's say-so, onto PROBATION.
 
@@ -611,7 +666,7 @@ def approve(cand: dict, by) -> dict:
     ch, addr = cand["chain"], cand["address"]
     if cand.get("state") == "PROMOTED":
         return {"promoted": False, "why": "already promoted"}
-    U.upsert_wallet(ch, addr, source="discovery",
+    U.upsert_wallet(ch, addr, source=universe_source(cand.get("found_reason")),
                     found_via_token=cand.get("found_via_token"),
                     found_reason=cand.get("found_reason"))
     U.set_wallet_status(ch, addr, U.PROBATION,
@@ -638,8 +693,9 @@ def track(cand: dict, scope, user_id, by) -> dict:
     # renames an existing entry whenever the name differs, so passing it
     # every time overwrote a name the owner had chosen (section 38).
     had = personal.get(scope, user_id, cand["address"])
-    ok, outcome, entry = personal.add(scope, user_id, cand["address"],
-                                      None if had else "Early winner buyer")
+    ok, outcome, entry = personal.add(
+        scope, user_id, cand["address"],
+        None if had else _TRACK_LABELS[universe_source(cand.get("found_reason"))])
     if not ok:
         return {"ok": False, "outcome": outcome}
     addr = personal.norm(cand["address"])
@@ -694,7 +750,8 @@ def promote_ready(limit: int = 25) -> dict:
         sample = int(c.get("sample") or 0)
         if appearances >= MIN_WINNER_APPEARANCES and \
                 sample >= MIN_CANDIDATE_SAMPLE:
-            U.upsert_wallet(c["chain"], c["address"], source="discovery",
+            U.upsert_wallet(c["chain"], c["address"],
+                            source=universe_source(c.get("found_reason")),
                             found_via_token=c.get("found_via_token"),
                             found_reason=c.get("found_reason"))
             U.set_wallet_status(

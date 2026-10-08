@@ -3162,6 +3162,95 @@ def toptraders_export(run_id: int, fmt: str = Query("xlsx"),
         "Content-Disposition": f'attachment; filename="{filename}"'})
 
 
+# ---- plays ----
+# Top Traders from Plays (owner sections 6, 7): every play a wallet was
+# found on, and the wallets that repeat across plays. Stored reads of
+# `wallet_plays` only -- no route here calls a provider.
+
+def _plays_filters(chain, source, role, basis, strong, token, wallet,
+                   min_return, min_realised, min_size, confidence,
+                   since_days, min_plays) -> dict:
+    return {"chain": chain, "source": source, "role": role,
+            "basis": basis or "notable", "strong": strong, "token": token,
+            "wallet": wallet, "min_return": min_return,
+            "min_realised": min_realised, "min_size": min_size,
+            "confidence": confidence, "since_days": since_days,
+            "min_plays": min_plays}
+
+
+@router.get("/plays")
+def plays_list(chain: str | None = None, source: str | None = None,
+               role: str | None = None, basis: str = Query("notable"),
+               strong: str | None = None, token: str | None = None,
+               wallet: str | None = None, min_return: float | None = None,
+               min_realised: float | None = None,
+               min_size: float | None = None, confidence: str | None = None,
+               since_days: float | None = None,
+               min_plays: int | None = Query(None, ge=1, le=50),
+               order: str = Query("recent"),
+               limit: int = Query(50, ge=1, le=500),
+               offset: int = Query(0, ge=0),
+               authorization: str | None = Header(default=None)):
+    """Every play under the filters, paged, with each wallet's stored
+    verdict beside it -- why it was found, kept apart from whether it is
+    good."""
+    _auth(authorization)
+    from services import plays
+    return {"ok": True, **plays.plays_page(
+        _plays_filters(chain, source, role, basis, strong, token, wallet,
+                       min_return, min_realised, min_size, confidence,
+                       since_days, min_plays),
+        order=order, limit=limit, offset=offset)}
+
+
+@router.get("/plays/repeat")
+def plays_repeat(chain: str | None = None,
+                 min_plays: int = Query(2, ge=2, le=50),
+                 basis: str = Query("notable"), source: str | None = None,
+                 order: str = Query("plays"),
+                 limit: int = Query(50, ge=1, le=500),
+                 offset: int = Query(0, ge=0),
+                 authorization: str | None = Header(default=None)):
+    """Wallets with plays on two or more distinct tokens: plays, tokens,
+    realised summed over the priced plays, median return, verdict."""
+    _auth(authorization)
+    from services import plays
+    return {"ok": True, **plays.repeat_traders(
+        chain, min_plays, basis=basis, source=source, order=order,
+        limit=limit, offset=offset)}
+
+
+@router.get("/plays/export")
+def plays_export(view: str = Query("plays"), fmt: str = Query("xlsx"),
+                 chain: str | None = None, source: str | None = None,
+                 role: str | None = None, basis: str = Query("notable"),
+                 strong: str | None = None, token: str | None = None,
+                 wallet: str | None = None, min_return: float | None = None,
+                 min_realised: float | None = None,
+                 min_size: float | None = None,
+                 confidence: str | None = None,
+                 since_days: float | None = None,
+                 min_plays: int | None = Query(None, ge=1, le=50),
+                 order: str | None = None,
+                 authorization: str | None = Header(default=None)):
+    """The page's WHOLE filtered set (plays or repeat traders) as XLSX or
+    CSV, with every filter and the sort the page used; empty cells for
+    unknowns, and an About sheet saying whether it is complete."""
+    _auth(authorization)
+    from services import plays
+    if view not in ("plays", "repeat"):
+        raise HTTPException(400, "view must be plays or repeat")
+    out = plays.export(view, _plays_filters(
+        chain, source, role, basis, strong, token, wallet, min_return,
+        min_realised, min_size, confidence, since_days, min_plays),
+        order=order, fmt=fmt)
+    if out is None:
+        raise HTTPException(400, "fmt must be csv or xlsx")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 # ------------------------------------------------------------- chains --
 
 

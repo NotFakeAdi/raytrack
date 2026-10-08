@@ -183,6 +183,9 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # One excavation per winner; see the schema comment.
     ("token_watches", "ADD COLUMN excavated_at INT_"),
     ("token_watches", "ADD COLUMN excavation TEXT_"),
+    # Every discovery source a wallet came through, beside the first one
+    # (discovery effectiveness's any-sighting view); see the schema comment.
+    ("wallet_classes", "ADD COLUMN sources JSON_"),
 ]
 
 

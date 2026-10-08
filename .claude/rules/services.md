@@ -178,3 +178,20 @@ only raises the history read of 3-winner candidates with no verdict.
 wallets already in the universe. `retention.prune_stale_candidates` deletes
 undecided rows untouched 14 days and REJECTED rows 14 days after rejection;
 `winner_buyers` keeps the evidence, so a wallet can come back.
+
+### Top Traders from Plays
+
+A PLAY is why RayTrack found a wallet, never whether it is good: one
+`wallet_plays` row per (chain, wallet, token, source), written ONLY by
+`data/plays.record` -- `/toptraders` (role `trader`, full record on the
+token, entry/exit quality, consistency, `strong`) and the winner excavation
+(role `early_buyer`, entry only: P&L NULL, never 0). The verdict beside
+it is the stored `wallet_verdicts` row, read at request time. The rank on a
+token is never the verdict: `top_traders.promote_pass` proposes a candidate
+only for a STRONG play whose wallet's own record is >= MEASURED and not
+POOR, and stamps `proposed_at` so the same play never proposes twice (a
+rejected wallet returns only on a NEW strong play). A candidate's
+`found_reason` starts with its source name; `wallet_import.universe_source`
+reads it, so approval keeps `top_traders` / `archaeology` / `discovery`.
+`wallet_cleanup.scheduled_preview` classifies daily but never over a
+person's unapplied preview (apply only takes the NEWEST run).

@@ -123,10 +123,51 @@ def _first_sightings(chain: str, part: list) -> dict:
     return out
 
 
+def _all_sources(chain: str, part: list) -> dict:
+    """{wallet: {source: first time}} -- EVERY discovery source each wallet
+    in the batch came through, not only the first.
+
+    A wallet first scanned and later confirmed by /toptraders used to count
+    for /scan alone; discovery effectiveness's any-sighting view reads this.
+    Discovery sightings need their evidence (TELEGRAM is /scan, DASHBOARD a
+    Discovery run), so those rows are read whole; every other source is one
+    grouped read. A wallet with a NOTABLE play (`wallet_plays`: a strong
+    top-trader play or a winner's early buy) also came through PLAYS.
+    """
+    from services import discovery_effectiveness as de
+    marks = ",".join("?" for _ in part)
+    out: dict = {}
+
+    def add(w, src, t):
+        got = out.setdefault(w, {})
+        if src not in got or (t and (got[src] is None or t < got[src])):
+            got[src] = t
+    for r in engine.query(
+            f"SELECT wallet, source, MIN(observed_at) AS t FROM "
+            f"wallet_observations WHERE chain=? AND wallet IN ({marks}) "
+            f"AND source <> 'WALLET_DISCOVERY' GROUP BY wallet, source",
+            (chain, *part)) or []:
+        add(r["wallet"], de.source_of(r.get("source"), {}), r.get("t"))
+    for r in engine.query(
+            f"SELECT wallet, evidence, observed_at FROM wallet_observations "
+            f"WHERE chain=? AND wallet IN ({marks}) AND "
+            f"source='WALLET_DISCOVERY'", (chain, *part)) or []:
+        add(r["wallet"], de.source_of("WALLET_DISCOVERY",
+                                      engine.decode(r.get("evidence")) or {}),
+            r.get("observed_at"))
+    for r in engine.query(
+            f"SELECT wallet, MIN(found_at) AS t FROM wallet_plays WHERE "
+            f"chain=? AND wallet IN ({marks}) AND (strong=1 OR "
+            f"role='early_buyer') GROUP BY wallet", (chain, *part)) or []:
+        add(r["wallet"], "PLAYS", r.get("t"))
+    return out
+
+
 def _strong_plays(chain: str, part: list) -> dict:
     """{wallet: distinct strong-play tokens}. A strong play is a watched
-    token that reached a milestone (2x+) or closed a WINNER, or a token
-    winner archaeology recorded the wallet as an early buyer of."""
+    token that reached a milestone (2x+) or closed a WINNER, a token
+    winner archaeology recorded the wallet as an early buyer of, or a
+    token it made a STRONG top-trader play on."""
     marks = ",".join("?" for _ in part)
     seen: dict = {}
     for r in engine.query(
@@ -139,6 +180,11 @@ def _strong_plays(chain: str, part: list) -> dict:
     for r in engine.query(
             f"SELECT wallet, token FROM winner_buyers WHERE chain=? AND "
             f"wallet IN ({marks})", (chain, *part)) or []:
+        seen.setdefault(r["wallet"], set()).add(r["token"])
+    # A STRONG top-trader play is a strong play too (`wallet_plays`).
+    for r in engine.query(
+            f"SELECT wallet, token FROM wallet_plays WHERE chain=? AND "
+            f"wallet IN ({marks}) AND strong=1", (chain, *part)) or []:
         seen.setdefault(r["wallet"], set()).add(r["token"])
     return {w: len(t) for w, t in seen.items()}
 
@@ -250,6 +296,7 @@ def _classify_population(run_id: int, now: int) -> dict:
                     quality[a] = got["quality"]
             dormant = registry.known_dormant(chain, part) or {}
             firsts = _first_sightings(chain, part)
+            every = _all_sources(chain, part)
             seen = _first_seen_rows(chain, part)
             plays = _strong_plays(chain, part)
             for a, op in (operators.assignments(chain, part) or {}).items():
@@ -276,6 +323,7 @@ def _classify_population(run_id: int, now: int) -> dict:
                     "strong_plays": plays.get(a, 0),
                     "first_source": de.source_of(src, ev) if src else None,
                     "first_seen_at": first_at or seen.get(a),
+                    "sources": every.get(a) or {},
                 }
             if CHUNK_PAUSE_S:
                 time.sleep(CHUNK_PAUSE_S)
@@ -314,6 +362,7 @@ def _classify_population(run_id: int, now: int) -> dict:
                      wq.SIGNAL_RANK.get(sig) if sig else None,
                      s["expectancy_usd"], s["graded_positions"],
                      s["strong_plays"], s["first_source"], s["first_seen_at"],
+                     engine.encode(s["sources"]) if s["sources"] else None,
                      prop, DERIVATION_VERSION))
     for i in range(0, len(rows), 200):
         # The classification fields are REPLACED, not COALESCEd: each is
@@ -325,8 +374,8 @@ def _classify_population(run_id: int, now: int) -> dict:
             "classified_at,dormant,dormant_why,operator_id,evidence_state,"
             "evidence_rank,trader_quality,signal_quality,signal_rank,"
             "expectancy_usd,graded_positions,strong_plays,first_source,"
-            "first_seen_at,proposed_flag,derivation_version) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "first_seen_at,sources,proposed_flag,derivation_version) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT (chain,wallet) DO UPDATE SET class=excluded.class, "
             "reason=excluded.reason, run_id=excluded.run_id, "
             "classified_at=excluded.classified_at, dormant=excluded.dormant, "
@@ -340,10 +389,17 @@ def _classify_population(run_id: int, now: int) -> dict:
             "expectancy_usd=excluded.expectancy_usd, "
             "graded_positions=excluded.graded_positions, "
             "strong_plays=excluded.strong_plays, "
-            "first_source=COALESCE(wallet_classes.first_source, "
-            "excluded.first_source), "
+            # The first sighting never changes (sightings are append-only)
+            # but its NAME can: WINNER_EXCAVATION was OTHER until PLAYS
+            # existed. So this run's mapping wins, and a run that could not
+            # read the sighting keeps the stored one.
+            "first_source=COALESCE(excluded.first_source, "
+            "wallet_classes.first_source), "
             "first_seen_at=COALESCE(wallet_classes.first_seen_at, "
             "excluded.first_seen_at), "
+            # Sightings are append-only, so this run's set is the whole
+            # set; a run that read none keeps the last one it had.
+            "sources=COALESCE(excluded.sources, wallet_classes.sources), "
             "proposed_flag=excluded.proposed_flag, "
             "derivation_version=excluded.derivation_version",
             rows[i:i + 200])
@@ -432,6 +488,58 @@ def preview(by: str | None = None, *, wait: bool = True) -> dict:
         threading.Thread(target=_execute_preview, args=(run_id,),
                          daemon=True, name="wallet-cleanup").start()
     return {"ok": True, "run": _run_row(run_id)}
+
+
+#: How often the population is classified with nobody pressing anything.
+#: Discovery effectiveness and the Cleanup page read the classification,
+#: and until this ran on a clock both were exactly as old as the last
+#: click of "Cleanup preview" -- wallets were never classified on their own.
+CLASSIFY_EVERY_S = 24 * 3600
+#: A scheduled run that FAILED is tried again after this, not a day later.
+CLASSIFY_RETRY_S = 6 * 3600
+#: A run still 'running' after this belonged to a process that died.
+RUN_STALE_S = 3 * 3600
+#: `created_by` of a scheduled run, so a person's runs can be told apart.
+SCHEDULE_BY = "schedule"
+
+
+def scheduled_preview(now: int | None = None) -> dict:
+    """Classify the population at most once a day, from the wallet-alpha
+    loop (app.py, in a thread). Changes no flag -- it is a preview.
+
+    NEVER SUPERSEDES A PERSON'S PENDING PREVIEW. `apply` only takes the
+    NEWEST run, and a preview rewrites every wallet's `run_id`: a scheduled
+    run landing on top of a preview somebody is reading would make their
+    Apply refuse ("not the newest preview") and leave nothing for it to
+    apply. So while the newest run is a person's finished, unapplied
+    preview still inside PREVIEW_TTL_S, this waits; and it never starts
+    while a run is in progress.
+    """
+    t = int(now or _now())
+    last = engine.one(
+        "SELECT id, state, created_at, created_by, finished_at, applied_at "
+        "FROM wallet_cleanup_runs ORDER BY id DESC LIMIT 1")
+    if last:
+        state = last.get("state")
+        age = t - int(last.get("created_at") or 0)
+        if state == "running" and age < RUN_STALE_S:
+            return {"ran": False, "why": "a cleanup run is in progress",
+                    "run": last["id"]}
+        human = (last.get("created_by") or "") != SCHEDULE_BY
+        if (human and state == "previewed" and not last.get("applied_at")
+                and t - int(last.get("finished_at") or 0) <= PREVIEW_TTL_S):
+            return {"ran": False, "run": last["id"],
+                    "why": f"run #{last['id']} is a person's preview "
+                           f"awaiting Apply; not superseded"}
+        wait = CLASSIFY_RETRY_S if state == "failed" else CLASSIFY_EVERY_S
+        if state != "running" and age < wait:
+            return {"ran": False, "run": last["id"],
+                    "why": f"classified {age // 3600}h ago"}
+    got = preview(by=SCHEDULE_BY, wait=True)
+    run = got.get("run") or {}
+    return {"ran": bool(got.get("ok")), "why": got.get("why"),
+            "run": run.get("id"), "state": run.get("state"),
+            "classified": run.get("classified")}
 
 
 def apply(run_id: int | None = None, by: str | None = None) -> dict:

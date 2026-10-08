@@ -1559,6 +1559,33 @@ def runs(chain: str | None = None, token: str | None = None,
     return rows
 
 
+def _attach_verdicts(rows: list) -> None:
+    """Each row's STORED quality verdict as `verdict`, in one batched read
+    per chain (`data.wallet_verdicts.for_alert`), or None when the wallet
+    has not been assessed -- unknown, never "NEW".
+
+    TWO QUESTIONS, TWO FIELDS (owner section 5). `selected_because` and the
+    category say WHY RAYTRACK FOUND the wallet in this scan; `verdict` says
+    whether the wallet is actually good, from its own ledger. Neither is
+    computed from the other, and the page shows them as separate columns.
+    """
+    by: dict = {}
+    for r in rows or []:
+        if r.get("wallet"):
+            by.setdefault(r.get("chain") or "solana", []).append(r["wallet"])
+    got: dict = {}
+    try:
+        from data import wallet_verdicts as WV
+        for ch, ws in by.items():
+            for w, v in (WV.for_alert(ch, ws) or {}).items():
+                got[(ch, w)] = v
+    except Exception as e:                                   # noqa: BLE001
+        print("[discovery] verdicts", type(e).__name__, str(e)[:120])
+    for r in rows or []:
+        v = got.get((r.get("chain") or "solana", r.get("wallet")))
+        r["verdict"] = dict(v) if v else None
+
+
 @safe({"rows": [], "total": 0})
 def results(run_id: int, *, scope: str = "qualified", limit: int = 100,
             offset: int = 0, order: str = "rank", filters=None) -> dict:
@@ -1640,7 +1667,9 @@ def results(run_id: int, *, scope: str = "qualified", limit: int = 100,
             else:
                 rest.append(r)
         rows = keep if scope == "qualified" else rest
-        return {"rows": rows[offset:offset + limit], "total": len(rows),
+        page = rows[offset:offset + limit]
+        _attach_verdicts(page)
+        return {"rows": page, "total": len(rows),
                 "scope": scope, "order": order, "counts": counts,
                 "orders": list(RESULT_ORDERS),
                 "group_counts": group_counts,
@@ -1659,6 +1688,7 @@ def results(run_id: int, *, scope: str = "qualified", limit: int = 100,
     for r in rows:
         for k in ("token_metrics", "performance", "early", "evidence"):
             r[k] = engine.decode(r.get(k))
+    _attach_verdicts(rows)
     # `group_counts` and `notable` are deliberately ABSENT on this branch,
     # and the page must clear what it holds rather than keep the last
     # scope's numbers -- see the note at its call site.

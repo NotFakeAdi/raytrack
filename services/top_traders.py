@@ -331,6 +331,10 @@ def trader_stats(wallet: str, trades: list, mint: str,
     cost_out = sum((e["cost_before"] - e["cost_after"]) for e in events
                    if e.get("realised_here") is not None)
     realised = sum(realised_here) if realised_here else None
+    # CONSISTENCY: of the sales that realised a priced result, how many made
+    # money. One lucky exit and four losing ones is a different trader from
+    # five winners with the same total; an unpriced sale is not graded.
+    wins = sum(1 for x in realised_here if x > 0)
     total = p.buys + p.sells
     priced = p.priced_buys + p.priced_sells
     open_ = p.is_open
@@ -367,6 +371,10 @@ def trader_stats(wallet: str, trades: list, mint: str,
                            if realised_here else None),
         "worst_trade_usd": (round(min(realised_here), 2)
                             if realised_here else None),
+        "graded_sales": len(realised_here),
+        "profitable_sales": wins,
+        "consistency": (round(100.0 * wins / len(realised_here), 1)
+                        if realised_here else None),
         "priced_trades": priced,
         "priced_share": round(priced / total, 3) if total else None,
         "confidence": confidence,
@@ -403,15 +411,145 @@ def _infrastructure(wallets: list) -> dict:
     return out
 
 
-def rank(trades: list, mint: str, *, limit: int = CANDIDATES) -> dict:
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def strong_min_return() -> float:
+    """Return % on the token a play needs to count as STRONG."""
+    return _env_float("TOPTRADERS_STRONG_MIN_RETURN", 50.0)
+
+
+def strong_min_usd() -> float:
+    """Priced cost a play needs, so a $3 bag that tripled is not 'strong'."""
+    return _env_float("TOPTRADERS_STRONG_MIN_USD", 100.0)
+
+
+#: Share of the wallet's trades on the token that must carry a price: a
+#: result over a tenth of its trades is mostly unknown, not strong.
+STRONG_MIN_PRICED_SHARE = 0.5
+
+
+def strong_of(row: dict) -> tuple[bool, list]:
+    """(strong, why) for one trader ON THIS TOKEN.
+
+    The filter between "top 30 by realised" and "worth proposing": the rank
+    is never the verdict. A strong play made money (realised > 0), by a
+    margin (return >= TOPTRADERS_STRONG_MIN_RETURN), on a size that is not
+    dust (priced cost >= TOPTRADERS_STRONG_MIN_USD), with most of its trades
+    priced. Every failed condition is named -- an unknown is said as
+    unknown, never as a loss. It is about the PLAY: whether the WALLET is
+    good is its own ledger's verdict, which promote_pass asks separately.
+    """
+    why: list = []
+    r, ret, inv = (row.get("realised_usd"), row.get("return_pct"),
+                   row.get("invested_usd"))
+    lo_ret, lo_usd = strong_min_return(), strong_min_usd()
+    if r is None:
+        why.append("no realised result on the token")
+    elif r <= 0:
+        why.append(f"realised {'-' if r < 0 else ''}${abs(r):,.0f} on the token")
+    if ret is None:
+        why.append("return not measurable over a priced cost")
+    elif ret < lo_ret:
+        why.append(f"return {ret:.0f}%, under {lo_ret:.0f}%")
+    if inv is None:
+        why.append("size unknown (no priced buy)")
+    elif inv < lo_usd:
+        why.append(f"bought ${inv:,.0f}, under ${lo_usd:,.0f}")
+    share = row.get("priced_share")
+    if row.get("confidence") == "unpriced":
+        why.append("none of its trades priced")
+    elif share is not None and share < STRONG_MIN_PRICED_SHARE:
+        why.append(f"only {share:.0%} of its trades priced")
+    if why:
+        return False, why
+    return True, [f"+${r:,.0f} realised, {ret:.0f}% on ${inv:,.0f} bought"]
+
+
+def _token_facts(trades: list, infra: dict, coverage: dict | None) -> dict:
+    """What the whole read says about the token, computed ONCE per run:
+    the lowest and highest priced price, each wallet's place among the
+    first buyers, and up to when that place is exact.
+
+    Entry order is exact only over a stretch read from the LAUNCH: the walk
+    reached the first signature and either read everything or read the
+    earliest slice whole (its oldest transaction is the walk's oldest). A
+    wallet whose first buy fell after that stretch has no exact place --
+    the unread middle may hold earlier buyers -- so its rank is None.
+    """
+    px = [float(t["usd"]) / float(t["qty"]) for t in trades
+          if t.get("usd") is not None and float(t.get("usd") or 0) > 0
+          and float(t.get("qty") or 0) > 0]
+    order: dict = {}
+    first: dict = {}
+    for t in sorted((t for t in trades if t.get("side") == "buy"
+                     and t.get("wallet") not in infra),
+                    key=lambda t: (int(t.get("ts") or 0),
+                                   str(t.get("tx_hash") or ""))):
+        w = t["wallet"]
+        if w not in order:
+            order[w] = len(order) + 1
+            first[w] = int(t.get("ts") or 0)
+    cov = coverage or {}
+    exact_to = None
+    if cov.get("complete"):
+        exact_to = float("inf")
+    elif cov.get("reached_start"):
+        ear = next((s for s in cov.get("slices") or []
+                    if s.get("which") == "earliest"), None)
+        if ear and ear.get("from_ts") is not None \
+                and ear.get("from_ts") == cov.get("oldest_ts"):
+            exact_to = ear.get("to_ts")
+    return {"low": min(px) if px else None, "high": max(px) if px else None,
+            "order": order, "first_buy": first, "exact_to": exact_to}
+
+
+def entry_exit(stats: dict, facts: dict) -> dict:
+    """Entry and exit QUALITY on the token, against the whole read.
+
+    entry_rank    its first buy's place among the token's buyers (None when
+                  the read cannot place it exactly, see `_token_facts`)
+    entry_vs_low  its average entry over the lowest price read (1.0 = it
+                  bought the low; 3.0 = paid three times the low)
+    exit_capture  its average exit as % of the highest price read
+    Each is None when its own side was never priced: unknown, not zero.
+    """
+    w = stats.get("wallet")
+    low, high = facts.get("low"), facts.get("high")
+    ent, ex = stats.get("avg_entry_usd"), stats.get("avg_exit_usd")
+    rank_ = (facts.get("order") or {}).get(w)
+    exact_to = facts.get("exact_to")
+    fb = (facts.get("first_buy") or {}).get(w)
+    return {
+        "entry_rank": (rank_ if rank_ is not None and exact_to is not None
+                       and fb is not None and fb <= exact_to else None),
+        "entry_vs_low": (round(ent / low, 2)
+                         if ent is not None and low else None),
+        "exit_capture": (round(100.0 * ex / high, 1)
+                         if ex is not None and high else None),
+    }
+
+
+def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
+         coverage: dict | None = None) -> dict:
     """Group by wallet, rebuild each position, drop infrastructure, and
     keep the top `limit` by realised P&L. A wallet with no realised figure
     (never sold, or every sale unpriced) is counted, not ranked: it has no
-    number to rank by, and a zero would be a claim."""
+    number to rank by, and a zero would be a claim.
+
+    Each ranked row also carries its entry/exit quality (`entry_exit`,
+    against token-wide facts computed once), its consistency, and whether
+    it was a STRONG play (`strong_of`) -- the filter that keeps the rank
+    from being read as the verdict."""
     by: dict = {}
     for t in trades:
         by.setdefault(t["wallet"], []).append(t)
     infra = _infrastructure(list(by))
+    facts = _token_facts(trades, infra, coverage)
     stats = [trader_stats(w, ts, mint) for w, ts in by.items()
              if w not in infra]
     measured = [s for s in stats if s["realised_usd"] is not None]
@@ -419,7 +557,11 @@ def rank(trades: list, mint: str, *, limit: int = CANDIDATES) -> dict:
     top = measured[:max(0, int(limit))]
     for i, s in enumerate(top, 1):
         s["rank"] = i
+        s.update(entry_exit(s, facts))
+        s["strong"], s["strong_why"] = strong_of(s)
     return {"rows": top,
+            "strong": sum(1 for s in top if s.get("strong")),
+            "low_usd": facts["low"], "high_usd": facts["high"],
             "traders": len(by),
             "measured": len(measured),
             "unmeasured": len(stats) - len(measured),
@@ -466,18 +608,60 @@ def open_run(chain: str, token: str, *, source: str = "DASHBOARD",
     return run_id
 
 
+def _play_of(r: dict, coverage: dict | None) -> dict:
+    """One ranked row as a `wallet_plays` row: the play's facts, with what
+    the columns cannot hold kept as evidence."""
+    cov = coverage or {}
+    return {
+        "wallet": r["wallet"], "rank": r.get("rank"),
+        "entry_rank": r.get("entry_rank"), "entry_ts": r.get("first_ts"),
+        "exit_ts": r.get("last_exit_ts"),
+        "avg_entry_usd": r.get("avg_entry_usd"),
+        "avg_exit_usd": r.get("avg_exit_usd"),
+        "entry_vs_low": r.get("entry_vs_low"),
+        "exit_capture": r.get("exit_capture"),
+        "invested_usd": r.get("invested_usd"),
+        "realised_usd": r.get("realised_usd"),
+        "return_pct": r.get("return_pct"),
+        "hold_seconds": r.get("hold_seconds"),
+        "still_holding": r.get("still_holding"),
+        "consistency": r.get("consistency"), "trades": r.get("trades"),
+        "confidence": r.get("confidence"), "strong": bool(r.get("strong")),
+        "evidence": {k: v for k, v in {
+            "buys": r.get("buys"), "sells": r.get("sells"),
+            "proceeds_usd": r.get("proceeds_usd"),
+            "priced_share": r.get("priced_share"),
+            "graded_sales": r.get("graded_sales"),
+            "profitable_sales": r.get("profitable_sales"),
+            "best_trade_usd": r.get("best_trade_usd"),
+            "worst_trade_usd": r.get("worst_trade_usd"),
+            "unbacked_sells": r.get("unbacked_sells") or None,
+            "strong_why": r.get("strong_why"),
+            "walk_complete": cov.get("complete") if cov else None,
+        }.items() if v is not None},
+    }
+
+
 def adopt(run_id: int, chain: str, token: str, rows: list,
-          symbol: str | None = None) -> dict:
+          symbol: str | None = None, coverage: dict | None = None) -> dict:
     """Every candidate through the Discovery pipeline: a sighting with its
-    performance on this token, and a history read at the discovery
-    priority. The queue cap is `wallet_backfill.request`'s own -- a
-    refusal comes back as NOT_QUEUED and is recorded on the row, never
-    reported as queued."""
+    performance on this token, a PLAY row (`data/plays.record`, role
+    trader -- the Top Traders from Plays page and the repeat-trader view
+    read it), and a history read at the discovery priority. The queue cap
+    is `wallet_backfill.request`'s own -- a refusal comes back as
+    NOT_QUEUED and is recorded on the row, never reported as queued."""
     try:
         from services import wallet_backfill as _bf
         from services.wallet_discovery import DISCOVERY_BACKFILL_PRIORITY
     except Exception:                                        # noqa: BLE001
         _bf, DISCOVERY_BACKFILL_PRIORITY = None, 3
+    try:
+        from data import plays as _plays
+        _plays.record(chain, token, _plays.TOP_TRADERS,
+                      [_play_of(r, coverage) for r in rows],
+                      role=_plays.TRADER, symbol=symbol, run_id=run_id)
+    except Exception as e:                                   # noqa: BLE001
+        print("[toptraders] plays", type(e).__name__, str(e)[:120])
     observed = queued = 0
     for r in rows:
         w = r["wallet"]
@@ -492,6 +676,11 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
             "sells": r.get("sells"), "hold_seconds": r.get("hold_seconds"),
             "still_holding": r.get("still_holding"),
             "priced_share": r.get("priced_share"),
+            "entry_rank": r.get("entry_rank"),
+            "entry_vs_low": r.get("entry_vs_low"),
+            "exit_capture": r.get("exit_capture"),
+            "consistency": r.get("consistency"),
+            "strong": r.get("strong"),
         }
         oid = registry.observe(
             chain, w, source=OBSERVE_SOURCE, token=token, symbol=symbol,
@@ -538,15 +727,19 @@ async def execute(run_id: int, chain: str, token: str) -> dict:
             return {"run_id": run_id, **out}
         legs = legs_of(walk["txs"], token)
         trades = await price_legs(legs)
-        ranked = rank(trades, token)
+        ranked = rank(trades, token, coverage=cov)
         cov.update({"trades": len(trades),
                     "unpriced_trades": sum(1 for t in trades
                                            if t["usd"] is None),
-                    "traders": ranked["traders"]})
+                    "traders": ranked["traders"],
+                    "low_usd": ranked.get("low_usd"),
+                    "high_usd": ranked.get("high_usd")})
         symbol = _symbol(chain, token)
-        pipe = adopt(run_id, chain, token, ranked["rows"], symbol=symbol)
+        pipe = adopt(run_id, chain, token, ranked["rows"], symbol=symbol,
+                     coverage=cov)
         out = {"state": OK, "why": None, "coverage": cov,
                "rows": ranked["rows"], "measured": ranked["measured"],
+               "strong": ranked.get("strong"),
                "unmeasured": ranked["unmeasured"],
                "excluded": ranked["excluded"],
                "excluded_count": ranked["excluded_count"],
@@ -733,6 +926,12 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
             "candidates": len(rows),
             "candidate_cap": CANDIDATES,
             "measured": tt.get("measured"),
+            # Runs walked before the strong rule existed carry no flag:
+            # None (not judged), never 0.
+            "strong": tt.get("strong"),
+            "strong_rule": {"min_return_pct": strong_min_return(),
+                            "min_invested_usd": strong_min_usd(),
+                            "min_priced_share": STRONG_MIN_PRICED_SHARE},
             "unmeasured": tt.get("unmeasured"),
             "excluded": tt.get("excluded") or [],
             "excluded_count": tt.get("excluded_count"),
@@ -744,8 +943,11 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
                        "page": PARSE_CHUNK, "signature_block": SIG_BLOCK},
             "note": ("Ranked by realised P&L on this token only. These are "
                      f"{CANDIDATES} candidates for the wallet pipeline, not "
-                     f"{CANDIDATES} good wallets: each wallet's quality comes "
-                     "from its own ledger history.")}
+                     f"{CANDIDATES} good wallets: a STRONG play is one that "
+                     "made money by a margin on a real size, and only a "
+                     "strong play whose wallet's own ledger reaches "
+                     "MEASURED (and is not poor) is proposed as a "
+                     "candidate.")}
 
 
 def runs(limit: int = 20, offset: int = 0) -> dict:
@@ -787,6 +989,11 @@ EXPORT_COLUMNS = [
     ("best_trade_usd", "best_trade_usd"), ("worst_trade_usd", "worst_trade_usd"),
     ("priced_share", "priced_share"), ("confidence", "on_token_confidence"),
     ("unbacked_sells", "sells_beyond_window"),
+    ("entry_rank", "entry_rank_among_buyers"),
+    ("entry_vs_low", "entry_vs_lowest_price_x"),
+    ("exit_capture", "exit_pct_of_highest_price"),
+    ("consistency", "profitable_sales_pct"),
+    ("strong", "strong_play"), ("strong_why", "strong_why"),
     ("evidence_state", "evidence_state"), ("trader_quality", "trader_quality"),
     ("concerns", "concerns"), ("characteristics", "characteristics"),
     ("behaviour", "behaviour"), ("signal_quality", "signal_quality"),
@@ -806,7 +1013,7 @@ def export(run_id: int, fmt: str = "csv") -> tuple | None:
     rows = []
     for r in res.get("rows") or []:
         row = {**r, "chain": res.get("chain")}
-        for k in ("concerns", "characteristics"):
+        for k in ("concerns", "characteristics", "strong_why"):
             if isinstance(row.get(k), list):
                 row[k] = ", ".join(row[k]) or None
         rows.append(row)
@@ -820,3 +1027,134 @@ def export(run_id: int, fmt: str = "csv") -> tuple | None:
     if fmt == "csv":
         return _we._csv(rows, EXPORT_COLUMNS), "text/csv", f"{name}.csv"
     return None
+
+
+# -------------------------------------------------------------- promotion --
+#
+# "Promote strong wallets into the canonical Wallet DB" (section 6). Every
+# one of the 30 is already in the registry (a TOP_TRADERS sighting with its
+# token, time and role) and queued for its history; what was missing was
+# the step from a strong PLAY to a CANDIDATE. Two gates, never the rank:
+#   1. the play was STRONG (`strong_of`): made money by a margin, on a real
+#      size, mostly priced;
+#   2. the wallet's OWN stored verdict (`data.wallet_verdicts`, filled by
+#      the verdict sweep once its history is read) is at least the ranking
+#      gate (MEASURED) and carries no POOR concern -- one lucky token on a
+#      losing record is not proposed.
+# A candidate goes to the dashboard's Candidates inbox; nothing is sent to
+# Telegram (.396), and a person decides. Each play proposes at most once
+# (`wallet_plays.proposed_at`), so a rejected wallet comes back only on a
+# NEW strong play.
+
+#: How far back a strong play may still propose its wallet: its history
+#: read and verdict usually land within days.
+PROMOTE_WINDOW_S = 30 * 86400
+#: Strong plays looked at per pass (an indexed read; no provider call).
+PROMOTE_SCAN = 1000
+
+_LAST_PROMOTE: dict = {}
+
+
+def last_promote_pass() -> dict:
+    return dict(_LAST_PROMOTE)
+
+
+def _reason(play: dict, n_plays: int) -> str:
+    """The candidate's found_reason. Starts with the source name, which is
+    how `wallet_import.universe_source` knows where it came from."""
+    sym = play.get("symbol") or str(play.get("token") or "")[:8]
+    r, ret = play.get("realised_usd"), play.get("return_pct")
+    bits = f"{OBSERVE_SOURCE}: #{play.get('rank') or '?'} on {sym}"
+    if r is not None:
+        bits += f" {'+' if r >= 0 else '-'}${abs(r):,.0f}"
+    if ret is not None:
+        bits += f" ({ret:+.0f}%)"
+    if n_plays > 1:
+        bits += f"; strong on {n_plays} plays"
+    return bits
+
+
+def _known(table: str, col: str, chain: str, wallets: list) -> set:
+    out: set = set()
+    for i in range(0, len(wallets), 200):
+        part = wallets[i:i + 200]
+        marks = ",".join("?" for _ in part)
+        out |= {r[col] for r in engine.query(
+            f"SELECT {col} FROM {table} WHERE chain=? AND {col} IN ({marks})",
+            (chain, *part)) or []}
+    return out
+
+
+def promote_pass(now: int | None = None, *,
+                 window_s: int = PROMOTE_WINDOW_S) -> dict:
+    """Strong, measured, not-poor top traders become Candidates.
+
+    Runs on the wallet-alpha clock after the verdict sweep (app.py), in a
+    thread. Store reads and candidate writes only -- no provider call, no
+    message. A play whose wallet has no verdict yet (its history is still
+    queued) or is below MEASURED stays unstamped and is asked again on the
+    next pass, until the window closes.
+    """
+    from data import plays as P, universe as U, wallet_verdicts as WV
+    from services import wallet_quality as wq
+    t = int(now or _now())
+    out = {"looked": 0, "proposed": 0, "waiting": 0, "below": 0, "poor": 0,
+           "known": 0, "backfilled": 0, "at": t}
+    # The one-time fill of `wallet_plays` from runs walked before it
+    # existed, so their strong plays are not invisible here.
+    try:
+        from services import plays as _plays_svc
+        out["backfilled"] = int(_plays_svc.backfill_once() or 0)
+    except Exception as e:                                   # noqa: BLE001
+        print("[toptraders] plays backfill", type(e).__name__, str(e)[:120])
+    rows = engine.query(
+        "SELECT chain, wallet, token, symbol, rank, realised_usd, return_pct, "
+        "run_id FROM wallet_plays WHERE source=? AND strong=1 AND "
+        "proposed_at IS NULL AND updated_at >= ? "
+        "ORDER BY realised_usd DESC, id ASC LIMIT ?",
+        (P.TOP_TRADERS, t - int(window_s), PROMOTE_SCAN)) or []
+    by: dict = {}
+    for r in rows:
+        by.setdefault((r["chain"], r["wallet"]), []).append(r)
+    out["looked"] = len(by)
+    gate = wq.EVIDENCE_RANK[wq.RANKING_GATE]
+    chains: dict = {}
+    for ch, w in by:
+        chains.setdefault(ch, []).append(w)
+    for ch, wallets in chains.items():
+        known = (_known("wallet_candidates", "address", ch, wallets)
+                 | _known("wallet_universe", "address", ch, wallets))
+        verdicts = WV.for_alert(ch, wallets) or {}
+        for w in wallets:
+            plays = by[(ch, w)]
+            tokens = sorted({p["token"] for p in plays})
+            if w in known:
+                # Already proposed, decided or curated through another door:
+                # this play adds nothing, and is not looked at again.
+                out["known"] += 1
+                P.mark_proposed(ch, w, tokens, now=t)
+                continue
+            v = verdicts.get(w)
+            if not v or not v.get("evidence_state"):
+                out["waiting"] += 1       # history not read or judged yet
+                continue
+            # A poor record is a finding about the wallet whatever its rung:
+            # one lucky token on a losing record is luck, not a trader.
+            if "POOR" in (v.get("concerns") or []) or \
+                    v.get("trader_quality") == "POOR":
+                out["poor"] += 1          # its record may change: unstamped
+                continue
+            if wq.EVIDENCE_RANK.get(v["evidence_state"], 0) < gate:
+                out["below"] += 1         # may still rise: not stamped
+                continue
+            best = plays[0]               # the highest realised comes first
+            U.put_candidate(
+                ch, w, found_via_token=best["token"],
+                found_reason=_reason(best, len(tokens)),
+                early_entries=len(tokens),
+                sample=int(v.get("graded_positions") or 0))
+            P.mark_proposed(ch, w, tokens, now=t)
+            out["proposed"] += 1
+    _LAST_PROMOTE.clear()
+    _LAST_PROMOTE.update(out)
+    return out

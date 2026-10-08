@@ -1,6 +1,8 @@
 // Discovery effectiveness (master spec section 27): which way RayTrack first
-// met a wallet -- a Telegram /scan, a Discovery run, /toptraders, an alert --
-// and how many of those wallets later proved out.
+// met a wallet -- a Telegram /scan, a Discovery run, /toptraders, a play (a
+// winner's early buy or a strong top-trader play), an alert -- and how many
+// of those wallets later proved out. The any-sighting view (section 28)
+// credits a wallet to every source it came through, not only the first.
 //
 // `services/discovery_effectiveness` only groups and counts the cleanup's
 // stored classification (the quality engine's verdicts, copied per wallet),
@@ -36,7 +38,12 @@ interface SourceRow {
 
 interface Report {
   ok: boolean;
+  /** First sighting: each wallet once, for the source that FIRST found it. */
   periods: Record<string, SourceRow[]>;
+  /** Any sighting (owner section 28): each wallet for EVERY source it came
+   *  through, in the period of that source's first sighting of it. */
+  any_periods?: Record<string, SourceRow[]>;
+  views?: Record<string, string>;
   sources: string[];
   as_of: number | null;
   classification_run: number | null;
@@ -59,8 +66,12 @@ const COLS: [string, keyof SourceRow, Key, string][] = [
 export default function DiscoveryEffectiveness() {
   const [period, setPeriod] = useUrlState<string>("period", "30d");
   const [basis, setBasis] = useUrlState<string>("basis", "record");
+  // First sighting (each wallet once) or every source it came through. One
+  // response carries both, so the toggle costs no request.
+  const [credit, setCredit] = useUrlState<string>("credit", "first");
   const live = useLive<Report>("/intel/discovery-effectiveness", { interval: REFRESH.historical });
   const ofRecord = basis !== "all";
+  const anyView = credit === "any";
 
   return (
     <>
@@ -81,12 +92,17 @@ export default function DiscoveryEffectiveness() {
                    onChange={(v) => setBasis(v)}
                    options={[["record", "wallets with a record"], ["all", "everything discovered"]]}
                    title="A wallet RayTrack never saw trade is unknown, not a miss." />
+        <Segmented label="Credit each wallet to" value={anyView ? "any" : "first"}
+                   onChange={(v) => setCredit(v)}
+                   options={[["first", "its first sighting"], ["any", "every source it came through"]]}
+                   title="First sighting counts a wallet once. Every source counts a /scan wallet later confirmed by /toptraders for both." />
       </div>
 
       <Body live={live} rows={8}>
         {(d) => {
-          const rows = (d.periods?.[period] ?? []).filter((r) => r.discovered > 0);
-          const all = d.periods?.[period] ?? [];
+          const view = anyView && d.any_periods ? d.any_periods : d.periods;
+          const rows = (view?.[period] ?? []).filter((r) => r.discovered > 0);
+          const all = view?.[period] ?? [];
           const disc = all.reduce((a, r) => a + r.discovered, 0);
           const rec = all.reduce((a, r) => a + r.with_record, 0);
           const meas = all.reduce((a, r) => a + r.measured_or_better, 0);
@@ -97,14 +113,17 @@ export default function DiscoveryEffectiveness() {
               {!d.classification_run && (
                 <div className="gap-note warn" style={{ marginBottom: 12 }}>
                   <b>No classification run yet.</b> Every count below is 0 because nothing has
-                  been classified, not because the sources found nothing.{" "}
-                  <Link to="/admin/wallet-cleanup">Run a Cleanup preview</Link> first — it
+                  been classified, not because the sources found nothing. The population is
+                  classified once a day on its own;{" "}
+                  <Link to="/admin/wallet-cleanup">run a Cleanup preview</Link> to do it now — it
                   changes no ranking.
                 </div>
               )}
               <div className="stats" style={{ marginBottom: 12 }}>
-                <Stat label="Discovered" value={num(disc)}
-                      hint={period === "all" ? "every classified wallet" : `first seen in the last ${period}`} />
+                <Stat label={anyView ? "Wallet × source credits" : "Discovered"} value={num(disc)}
+                      hint={anyView
+                        ? "a wallet counts once per source it came through, so this is more than the wallets"
+                        : period === "all" ? "every classified wallet" : `first seen in the last ${period}`} />
                 <Stat label="With a trading record" value={num(rec)}
                       hint={`${num(disc - rec)} never seen trade — unknown, not a miss`} />
                 <Stat label="Reached measured+" value={num(meas)} tone="ok" />
@@ -112,7 +131,8 @@ export default function DiscoveryEffectiveness() {
                       hint={d.classification_run ? `classification run #${d.classification_run}, ${stamp(d.as_of)}` : "no Cleanup preview has finished"} />
               </div>
 
-              <Panel title="By source" note={d.basis}>
+              <Panel title={anyView ? "By source — every source a wallet came through" : "By source — first sighting"}
+                     note={(anyView ? d.views?.any : d.views?.first) ?? d.basis}>
                 <Table
                   dense
                   head={["Source", "Discovered", "With record",

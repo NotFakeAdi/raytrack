@@ -871,6 +871,30 @@ async def wallet_alpha_worker() -> None:
             except Exception as e:                           # noqa: BLE001
                 print("[wallet-alpha] verdict sweep failed",
                       type(e).__name__, str(e)[:90])
+            # STRONG TOP TRADERS BECOME CANDIDATES, after the sweep so their
+            # verdicts are fresh: a strong play whose wallet's own record is
+            # measured and not poor goes to the Candidates inbox -- never to
+            # Telegram (.396). Store reads only, in a thread, its own try.
+            try:
+                from services import top_traders as _tt
+                pp = await asyncio.to_thread(_tt.promote_pass)
+                if pp.get("proposed") or pp.get("backfilled"):
+                    print("[wallet-alpha] top-trader candidates", pp)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] top-trader promotion failed",
+                      type(e).__name__, str(e)[:90])
+            # CLASSIFY THE POPULATION ON A CLOCK, at most daily: discovery
+            # effectiveness and the Cleanup page were only as fresh as the
+            # last button press. A preview only -- it never applies, and it
+            # never supersedes a person's pending preview.
+            try:
+                from services import wallet_cleanup as _wc
+                cl = await asyncio.to_thread(_wc.scheduled_preview)
+                if cl.get("ran"):
+                    print("[wallet-alpha] classification", cl)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] classification failed",
+                      type(e).__name__, str(e)[:90])
             p = watch_evaluator.evaluate_probation()
             if p.get("looked"):
                 print("[wallet-alpha] probation", p)

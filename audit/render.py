@@ -4497,8 +4497,22 @@ def _tt_row(r: dict, chain: str) -> str:
                else miss("not measured")))
     if r.get("return_pct") is not None:
         line += f" · {moved(r['return_pct'])}"
+    if r.get("strong"):
+        # The play cleared the strong rule; the WALLET's quality is still
+        # its own ledger's word, below.
+        line += " · <b>strong play</b>"
     bits = [f"{r.get('trades') or 0} trades "
             f"({r.get('buys') or 0}b/{r.get('sells') or 0}s)"]
+    # Entry and exit quality against the whole read; each only when known.
+    if r.get("entry_rank") is not None:
+        bits.append(f"buyer #{r['entry_rank']}")
+    if r.get("entry_vs_low") is not None:
+        bits.append(f"entry {r['entry_vs_low']:.1f}x the low")
+    if r.get("exit_capture") is not None:
+        bits.append(f"exit at {r['exit_capture']:.0f}% of the high")
+    if r.get("graded_sales"):
+        bits.append(f"{r.get('profitable_sales') or 0}/{r['graded_sales']} "
+                    f"sales in profit")
     if r.get("still_holding"):
         bits.append("still holding")
     elif r.get("hold_seconds") is not None:
@@ -4576,6 +4590,9 @@ def top_traders_card(res: dict, page: int = 0) -> str:
         "Realised P&amp;L counts priced trades only: a payment in a token "
         "with no price is unpriced, never $0.",
         "Holding or sold out is within the transactions read.",
+        "A strong play made money by a margin on a real size; it becomes a "
+        "candidate only if the wallet's own record is measured and not poor."
+        " Entry and exit are against the lowest and highest price read.",
     ]
     cv = res.get("coverage") or {}
     if cv and not cv.get("complete"):

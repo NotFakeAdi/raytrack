@@ -39197,6 +39197,508 @@ def test_a_wallet_has_one_nickname_every_surface_reads():
     check("not an address is refused", N.set("abc", "x"), False)
 
 
+# ===========================================================================
+# TOP TRADERS FROM PLAYS, /toptraders QUALITY, DISCOVERY VERDICTS,
+# DISCOVERY EFFECTIVENESS, SCHEDULED CLASSIFICATION (owner sections 3, 5,
+# 6, 7, 28)
+# ===========================================================================
+
+
+def _alpha_loop_src() -> str:
+    """The wallet-alpha loop's own body, from app.py's source."""
+    src = open("app.py", encoding="utf-8").read()
+    start = src.index("async def wallet_alpha_worker")
+    return src[start:src.index("\nasync def ", start + 10)]
+
+
+def test_top_traders_rows_carry_entry_exit_quality_and_consistency():
+    """Section 6: the 30 historical traders are a candidate pool, judged on
+    more than realised $ -- entry quality (its place among the first buyers,
+    its entry against the lowest price read), exit quality (its exit as a
+    share of the highest price read) and consistency (profitable priced
+    sales) -- and each is None when the read cannot know it. A STRONG flag
+    (made money by a margin on a real size) filters lucky and dusty plays,
+    and the card and export carry it all."""
+    os.environ.pop("HELIUS_API_KEY", None)
+    res, who, _ = _tt_run()
+    from services import top_traders as tt
+    from audit import render
+    rows = {r["wallet"]: r for r in res.get("rows") or []}
+    a, b = rows[who["A"]], rows[who["B"]]
+    check("the sold-out 3x trader was the first buyer, at the low",
+          (a["entry_rank"], a["entry_vs_low"]), (1, 1.0))
+    check("its exit is measured against the highest price read ($13.50)",
+          a["exit_capture"], round(100 * 0.3 / 13.5, 1))
+    check("the second buyer paid twice the low",
+          (b["entry_rank"], b["entry_vs_low"]), (2, 2.0))
+    check("consistency counts profitable priced sales",
+          (a["consistency"], a["graded_sales"], a["profitable_sales"]),
+          (100.0, 1, 1))
+    check("both real wins are STRONG plays, and the run counts them",
+          (a["strong"], b["strong"], res.get("strong")), (True, True, 2))
+    small = rows[_tt_wallet(34)]
+    check("a +35% play on a $100 bag is not strong, and says why",
+          (small["strong"], any("under 50%" in w for w in small["strong_why"])),
+          (False, True))
+    check("ranks still come from realised P&L, never from the strong flag",
+          [r["rank"] for r in res["rows"]][:2], [1, 2])
+
+    # A walk that did not reach the launch cannot place anybody's entry.
+    facts = tt._token_facts(
+        [{"wallet": "w1", "side": "buy", "qty": 10, "usd": 10.0, "ts": 5}],
+        {}, {"reached_start": False, "complete": False})
+    check("no exact entry rank without the launch",
+          tt.entry_exit({"wallet": "w1", "avg_entry_usd": 1.0,
+                         "avg_exit_usd": None}, facts),
+          {"entry_rank": None, "entry_vs_low": 1.0, "exit_capture": None})
+    check("an unpriced side is unknown, not zero",
+          tt.entry_exit({"wallet": "w2", "avg_entry_usd": None,
+                         "avg_exit_usd": None}, {"low": None, "high": None}),
+          {"entry_rank": None, "entry_vs_low": None, "exit_capture": None})
+    card = render.top_traders_card(res, 0)
+    check("the card names the strong play and its entry",
+          ("strong play" in card, "buyer #1" in card), (True, True))
+    body, _media, _name = tt.export(res["run_id"], "csv")
+    head = body.splitlines()[0]
+    check("the export carries entry, exit, consistency and strong",
+          all(c in head for c in ("entry_rank_among_buyers",
+                                  "exit_pct_of_highest_price",
+                                  "profitable_sales_pct", "strong_play")),
+          True)
+
+
+def test_a_play_is_one_row_per_wallet_token_source_and_repeats_are_found():
+    """Section 7, Top Traders from Plays: a play is one row per wallet,
+    token and source -- written by /toptraders (role trader, full record) and
+    by the winner excavation (role early_buyer, entry only, P&L NULL never
+    0); walking a token again updates its rows instead of adding a second
+    set; and the wallets with plays on two or more distinct tokens are the
+    repeat traders, with realised summed over the priced plays only, the
+    median return, and the stored verdict kept apart from the plays."""
+    import asyncio
+    import time as _t
+    os.environ.pop("HELIUS_API_KEY", None)
+    res, who, _ = _tt_run()
+    from data import engine, plays as P, wallet_verdicts as WV
+    from services import plays as S, top_traders as tt, wallet_import as WI
+    A, B = who["A"], who["B"]
+    n = lambda: engine.scalar("SELECT COUNT(*) FROM wallet_plays", default=0)
+    check("/toptraders wrote one play per candidate, role trader",
+          (n(), {r["role"] for r in engine.query(
+              "SELECT role FROM wallet_plays")}), (30, {"trader"}))
+    row = engine.one("SELECT * FROM wallet_plays WHERE wallet=?", (A,))
+    check("with the play's entry, exit, P&L, return, hold, size and source",
+          (row["source"], row["entry_rank"], row["realised_usd"],
+           row["return_pct"], row["invested_usd"], row["strong"],
+           row["run_id"]),
+          ("TOP_TRADERS", 1, 200.0, 200.0, 100.0, 1, res["run_id"]))
+    restore = _tt_stub(_tt_history()[0])
+    try:
+        asyncio.run(tt.run("solana", _TT_MINT, source="TELEGRAM", fresh=True))
+    finally:
+        restore()
+    check("walking the token again updates the rows, never doubles them",
+          n(), 30)
+
+    # The winner excavation writes early buys from the REAL caller.
+    now = int(_t.time())
+    win = "PlayWin" + "w" * 33 + "pump"
+    engine.execute(
+        "INSERT INTO token_watches(chain,token,symbol,reason,status,started_at,"
+        "milestone,milestone_at,latest_mc,current_liquidity,created_at,"
+        "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("solana", win, "WINR", "TRACKED_WALLET_BUY", "WATCHING", now - 7200,
+         "10x", now - 60, 900_000.0, 80_000.0, now, now), write=True)
+    early = [A, "EarlyZ" + "z" * 38]
+
+    async def fake_walk(mint, **kw):
+        return {"state": tt.OK, "why": None, "txs": [{"x": 1}],
+                "coverage": {"reached_start": True, "provider_calls": 2,
+                             "signatures_seen": 90}}
+    real = (tt.walk_solana, tt.legs_of)
+    tt.walk_solana = fake_walk
+    tt.legs_of = lambda txs, mint: [
+        {"wallet": w, "side": "buy", "ts": now - 5000 + i, "sol": 2.0}
+        for i, w in enumerate(early)]
+    try:
+        asyncio.run(WI.excavation_pass(now=now))
+    finally:
+        tt.walk_solana, tt.legs_of = real
+    eb = engine.one("SELECT * FROM wallet_plays WHERE token=? AND wallet=?",
+                    (win, A))
+    check("the excavation recorded an early buy: entry only, P&L NULL not 0",
+          (eb["source"], eb["role"], eb["entry_rank"], eb["realised_usd"],
+           eb["return_pct"], eb["symbol"]),
+          ("WINNER_EXCAVATION", "early_buyer", 1, None, None, "WINR"))
+
+    # A strong second top-trader play for A on another token.
+    P.record("solana", "PlayTok2" + "t" * 36, P.TOP_TRADERS,
+             [{"wallet": A, "rank": 3, "realised_usd": 500.0,
+               "return_pct": 100.0, "invested_usd": 500.0, "strong": True}],
+             role=P.TRADER, symbol="TWO")
+    rep = S.repeat_traders("solana")
+    got = {r["wallet"]: r for r in rep["rows"]}
+    check("A repeats across three plays; B (one play) does not",
+          (A in got, B in got, got.get(A, {}).get("plays")), (True, False, 3))
+    ra = got[A]
+    check("realised is summed over the priced plays only, and says so",
+          (ra["realised_usd"], ra["priced_plays"], ra["early_plays"]),
+          (700.0, 2, 1))
+    check("the median return is over the plays that have one",
+          (ra["median_return_pct"], ra["returns_measured"]), (150.0, 2))
+    check("an unassessed wallet has no verdict -- not NEW",
+          ra["verdict"], None)
+    WV.put("solana", A, {"evidence_state": "MEASURED",
+                         "trader_quality": "PROMISING", "concerns": []},
+           evidence_mark="1:1")
+    again = {r["wallet"]: r for r in S.repeat_traders("solana")["rows"]}
+    check("the stored verdict rides beside the plays, unmerged",
+          (again[A]["verdict"]["evidence_state"], again[A]["plays"]),
+          ("MEASURED", 3))
+    page = S.plays_page({"source": "WINNER_EXCAVATION"})
+    check("the per-play view filters by source and names an unpriced P&L",
+          [(r["wallet"], r["pnl_state"], r["realised_usd"])
+           for r in page["rows"] if r["wallet"] == A],
+          [(A, "entry_only", None)])
+    notable = S.plays_page({})["total"]
+    every = S.plays_page({"basis": "all"})["total"]
+    check("the default is notable plays (strong or early); 'all' adds the "
+          "rest of the 30-wallet pools",
+          (notable, every), (3 + 2, 30 + 1 + 2))
+    paged = S.plays_page({"basis": "all"}, order="realised", limit=5,
+                         offset=5)
+    check("sorted and paged in SQL, with the total",
+          (len(paged["rows"]), paged["total"]), (5, 33))
+    mine = S.plays_page({"wallet": A, "min_plays": 2, "basis": "all"})
+    check("a wallet's plays, kept to repeat traders",
+          (mine["total"], {r["wallet_plays"] for r in mine["rows"]}),
+          (3, {3}))
+
+
+def test_only_strong_measured_top_traders_become_candidates():
+    """Section 6: never the source rank as the verdict. A /toptraders wallet
+    becomes a CANDIDATE only when its play was strong AND its own stored
+    record reaches MEASURED without a POOR concern; it goes to the
+    dashboard's inbox (never Telegram), with provenance naming the play, and
+    a promoted one keeps 'top_traders' as its universe source. Each play
+    proposes once. promote_pass runs on the wallet-alpha loop."""
+    import inspect
+    import time as _t
+    os.environ.pop("HELIUS_API_KEY", None)
+    res, who, _ = _tt_run()
+    from data import engine, universe as U
+    from services import top_traders as tt, wallet_evaluator as ev
+    from services import wallet_import as WI
+    A, B = who["A"], who["B"]
+    first = tt.promote_pass()
+    check("with no verdicts yet, the strong plays wait",
+          (first["proposed"], first["waiting"]), (0, 2))
+    now = int(_t.time())
+    _q_consistent(A, now)
+    _q_wallet(B, [(f"PB{i}", 1000.0, 400.0, 35.5 - i * 5, 35 - i * 5)
+                  for i in range(8)], now)
+    small = _tt_wallet(34)
+    _q_consistent(small, now)
+    ev.refresh_verdicts([("solana", w) for w in (A, B, small)])
+    got = tt.promote_pass()
+    cands = engine.query("SELECT address, found_via_token, found_reason, state "
+                         "FROM wallet_candidates") or []
+    check("only the strong, measured, not-poor wallet is proposed",
+          [c["address"] for c in cands], [A])
+    check("the poor record is held back, and the non-strong play never looked",
+          (got["proposed"], got["poor"], got["looked"]), (1, 1, 2))
+    c = cands[0]
+    check("the candidate names the play it came from",
+          (c["found_via_token"], c["found_reason"].startswith(
+              "TOP_TRADERS: #1 on"), "+$200" in c["found_reason"], c["state"]),
+          (_TT_MINT, True, True, "PENDING"))
+    check("asked again, nothing is proposed twice",
+          tt.promote_pass()["proposed"], 0)
+    WI.reject(WI.candidate_by_address(A), "tester")
+    engine.execute("DELETE FROM wallet_candidates", write=True)   # the purge
+    check("a rejected wallet is not brought back by the same play",
+          (tt.promote_pass()["proposed"],
+           engine.scalar("SELECT COUNT(*) FROM wallet_candidates", default=0)),
+          (0, 0))
+    U.put_candidate("solana", A, found_via_token=_TT_MINT,
+                    found_reason=tt._reason({"rank": 1, "symbol": "TT",
+                                             "realised_usd": 200.0,
+                                             "return_pct": 200.0}, 1))
+    WI.approve(WI.candidate_by_address(A), "tester")
+    check("approval keeps where it came from",
+          (U.get_wallet("solana", A) or {}).get("source"), "top_traders")
+    check("excavation and discovery reasons map to their own sources",
+          (WI.universe_source("WINNER_EXCAVATION: early in 2 winners"),
+           WI.universe_source("seen in 3 distinct scanned tokens")),
+          ("archaeology", "discovery"))
+    body = inspect.getsource(tt.promote_pass)
+    check("promotion sends nothing (candidates are triaged on the dashboard)",
+          any(w in body for w in ("tg(", "send_message", "broadcast",
+                                  "deliver(")), False)
+    loop = _alpha_loop_src()
+    check("promote_pass runs on the wallet-alpha loop, in a thread, after "
+          "the verdict sweep",
+          ("asyncio.to_thread(_tt.promote_pass)" in loop
+           and loop.index("sweep_verdicts") < loop.index("_tt.promote_pass")),
+          True)
+
+
+def test_wallets_are_classified_without_a_button_and_never_block_an_apply():
+    """Section 3: the canonical population is classified on a clock, at most
+    daily, from the wallet-alpha loop -- not only when somebody presses
+    Cleanup preview. A scheduled run is a preview (no flag changes), and it
+    never supersedes a person's pending preview: their Apply still works."""
+    import time as _t
+    from data import engine
+    from services import wallet_cleanup as wc
+    _fresh_store()
+    wc.CHUNK_PAUSE_S = 0
+    try:
+        t0 = int(_t.time())
+        w = "SchedW" + "s" * 38
+        _q_consistent(w, t0)
+        first = wc.scheduled_preview(t0)
+        run = engine.one("SELECT * FROM wallet_cleanup_runs ORDER BY id DESC "
+                         "LIMIT 1")
+        check("a scheduled run classifies the population, as 'schedule'",
+              (first["ran"], run["created_by"], run["state"],
+               engine.scalar("SELECT COUNT(*) FROM wallet_classes",
+                             default=0) >= 1),
+              (True, wc.SCHEDULE_BY, "previewed", True))
+        check("and changes no ranking flag", engine.scalar(
+            "SELECT COUNT(*) FROM wallet_classes WHERE ranking_flag IS NOT "
+            "NULL", default=-1), 0)
+        check("at most once a day",
+              wc.scheduled_preview(t0 + 3600)["ran"], False)
+        check("and again the next day",
+              wc.scheduled_preview(t0 + 25 * 3600)["ran"], True)
+        wc.preview(by="alice", wait=True)
+        held = wc.scheduled_preview(t0 + 3600)
+        check("a person's pending preview is never superseded",
+              (held["ran"], "awaiting Apply" in held["why"]), (False, True))
+        check("so their Apply still works", wc.apply(by="bob")["ok"], True)
+        check("once the preview has expired, the clock resumes",
+              wc.scheduled_preview(t0 + wc.PREVIEW_TTL_S + 7200)["ran"], True)
+        engine.execute(
+            "INSERT INTO wallet_cleanup_runs(state,created_at,created_by,"
+            "derivation_version) VALUES('running',?,'dashboard',1)",
+            (int(_t.time()),), write=True)
+        check("never while a run is in progress",
+              wc.scheduled_preview(int(_t.time()) + 60)["ran"], False)
+    finally:
+        wc.CHUNK_PAUSE_S = 0.05
+    loop = _alpha_loop_src()
+    check("scheduled_preview runs on the wallet-alpha loop, in a thread",
+          "asyncio.to_thread(_wc.scheduled_preview)" in loop, True)
+
+
+def test_discovery_keeps_why_found_apart_from_the_verdict():
+    """Section 5: Discovery answers WHY RAYTRACK FOUND THIS WALLET; the
+    quality engine answers IS IT GOOD. Each Discovery row carries its stored
+    verdict (one batched read) beside -- never inside -- its reasons; an
+    unassessed wallet's verdict is None, not NEW; and the page shows the
+    two as separate columns."""
+    from data import wallet_verdicts as WV
+    from services import wallet_discovery as wd
+    _discovery_store("disc_verdict.db")
+    addr = lambda n: "0x" + f"{n:040x}"
+    holders = [{"address": addr(61), "labels": [], "usd": 10.0,
+                "scan": {"worth_usd": 150_000}},
+               {"address": addr(62), "labels": [], "usd": 10.0,
+                "scan": {"worth_usd": 140_000}}]
+    tok = "0x" + "dd" * 20
+    rid = wd.start_run("base", tok, symbol="WHY")
+    wd.analyse("base", tok, holders, run_id=rid, symbol="WHY")
+    before = {r["wallet"]: r for r in wd.results(rid)["rows"]}
+    check("unassessed wallets carry verdict None",
+          {w: r["verdict"] for w, r in before.items()},
+          {addr(61): None, addr(62): None})
+    WV.put("base", addr(61), {"evidence_state": "PROVEN",
+                              "trader_quality": "CONSISTENT",
+                              "signal_quality": "USEFUL",
+                              "data_confidence": "MEASURED",
+                              "concerns": []}, evidence_mark="5:1")
+    after = {r["wallet"]: r for r in wd.results(rid)["rows"]}
+    v = after[addr(61)]["verdict"] or {}
+    check("the stored verdict rides on its row",
+          (v.get("evidence_state"), v.get("trader_quality")),
+          ("PROVEN", "CONSISTENT"))
+    check("and why-found is unchanged by it",
+          after[addr(61)]["token_metrics"].get("selected_because"),
+          before[addr(61)]["token_metrics"].get("selected_because"))
+    check("the other wallet is still unassessed", after[addr(62)]["verdict"],
+          None)
+    check("the other scopes carry the field too",
+          all("verdict" in r for r in
+              wd.results(rid, scope="not_notable")["rows"]
+              + wd.results(rid, scope="excluded")["rows"]), True)
+    page = open("dashboard/web/src/pages/Discovery.tsx",
+                encoding="utf-8").read()
+    check("Discovery shows 'Is it good' right after 'Why it surfaced'",
+          '"Why it surfaced", "Is it good"' in page, True)
+
+
+def test_discovery_effectiveness_credits_plays_and_every_source_a_wallet_came_through():
+    """Section 28: for wallets surfaced by /scan, Discovery, /toptraders and
+    Top Traders From Plays, measure whether they later proved out. A
+    winner's early buyer is PLAYS, not OTHER; and beside the first-sighting
+    view there is an any-sighting view that credits a wallet to EVERY source
+    it came through (a /scan wallet later confirmed by /toptraders counts
+    for both), each in the period of that source's own first sighting."""
+    import time as _t
+    from data import engine, plays as P, registry
+    from services import discovery_effectiveness as de, wallet_cleanup as wc
+    _fresh_store()
+    wc.CHUNK_PAUSE_S = 0
+    try:
+        now = int(_t.time())
+        s1, x1, p1 = ("DeAnyS" + "1" * 38, "DeAnyX" + "1" * 38,
+                      "DeAnyP" + "1" * 38)
+        registry.observe("solana", s1, source=registry.WALLET_DISCOVERY,
+                         token="TokS", evidence={"run_id": 1,
+                                                 "scan_source": "TELEGRAM"},
+                         observed_at=now - 20 * 86400)
+        registry.observe("solana", s1, source="TOP_TRADERS", token="TokT",
+                         observed_at=now - 2 * 86400)
+        registry.observe("solana", x1, source="WINNER_EXCAVATION",
+                         token="TokW", observed_at=now - 5 * 86400)
+        registry.observe("solana", p1, source="WATCH_ALERT", token="TokA",
+                         alert_type="whale", observed_at=now - 40 * 86400)
+        P.record("solana", "TokP" + "p" * 40, P.TOP_TRADERS,
+                 [{"wallet": p1, "realised_usd": 900.0, "return_pct": 90.0,
+                   "invested_usd": 1000.0, "strong": True}],
+                 role=P.TRADER, now=now - 86400)
+        _q_consistent(s1, now)
+        check("an excavation sighting is PLAYS, not OTHER",
+              de.source_of("WINNER_EXCAVATION", {}), "PLAYS")
+        wc.preview(by="tester", wait=True)
+        rep = de.report()
+        first = {r["source"]: r["discovered"] for r in rep["periods"]["all"]}
+        check("first sighting: each wallet once, the excavation under PLAYS",
+              (first["SCAN"], first["TOP_TRADERS"], first["PLAYS"],
+               first["ALERT"], first["OTHER"]), (1, 0, 1, 1, 0))
+        anyv = {r["source"]: r for r in rep["any_periods"]["all"]}
+        check("any sighting: the /scan wallet counts for /toptraders too",
+              (anyv["SCAN"]["discovered"], anyv["TOP_TRADERS"]["discovered"],
+               anyv["TOP_TRADERS"]["measured_or_better"]), (1, 1, 1))
+        check("and the alert wallet's strong play counts for PLAYS",
+              (anyv["PLAYS"]["discovered"], anyv["ALERT"]["discovered"]),
+              (2, 1))
+        week = {r["source"]: r["discovered"] for r in rep["any_periods"]["7d"]}
+        check("each source in the period of ITS first sighting",
+              (week["SCAN"], week["TOP_TRADERS"], week["PLAYS"]), (0, 1, 2))
+        stored = engine.decode(engine.scalar(
+            "SELECT sources FROM wallet_classes WHERE wallet=?", (s1,)))
+        check("the classification stores every source a wallet came through",
+              sorted(stored), ["SCAN", "TOP_TRADERS"])
+    finally:
+        wc.CHUNK_PAUSE_S = 0.05
+    page = open("dashboard/web/src/pages/DiscoveryEffectiveness.tsx",
+                encoding="utf-8").read()
+    check("the page toggles first-sighting and any-sighting",
+          ("any_periods" in page and "first sighting" in page.lower()
+           and "every source" in page.lower()), True)
+
+
+@_restores_admin_env
+def test_the_plays_routes_never_call_a_provider():
+    """The Top Traders from Plays routes -- the plays list, the repeat
+    traders and the export of the whole filtered set -- are stored reads:
+    every provider (and any outbound async HTTP) is rigged to fail the test
+    if a GET reaches one."""
+    import httpx
+    from providers import solana_history as sh, prices as pp
+    from data import plays as P
+    client, H = _admin_client("plays_routes.db")
+    A = "PlayRtA" + "a" * 37
+    for i, tok in enumerate(("RtTok1" + "x" * 38, "RtTok2" + "y" * 38)):
+        P.record("solana", tok, P.TOP_TRADERS,
+                 [{"wallet": A, "rank": 1, "realised_usd": 100.0 * (i + 1),
+                   "return_pct": 80.0, "invested_usd": 200.0,
+                   "strong": True}], role=P.TRADER, symbol=f"RT{i}")
+    calls = {"n": 0}
+
+    async def boom(*a, **k):
+        calls["n"] += 1
+        raise AssertionError("a plays GET reached a provider")
+    saved = (sh.signature_block, sh.parse_page, pp.native_prices,
+             httpx.AsyncClient.send)
+    sh.signature_block = sh.parse_page = pp.native_prices = boom
+    httpx.AsyncClient.send = boom
+    try:
+        plays = client.get("/admin/api/plays?order=realised", headers=H)
+        rep = client.get("/admin/api/plays/repeat", headers=H)
+        xlsx = client.get("/admin/api/plays/export?view=repeat&fmt=xlsx",
+                          headers=H)
+        csv_ = client.get("/admin/api/plays/export?view=plays&fmt=csv"
+                          "&order=realised", headers=H)
+        bad = client.get("/admin/api/plays/export?view=nope", headers=H)
+        anon = client.get("/admin/api/plays")
+    finally:
+        (sh.signature_block, sh.parse_page, pp.native_prices,
+         httpx.AsyncClient.send) = saved
+    p = plays.json()
+    check("the plays list answers from the store, no provider call",
+          (plays.status_code, p.get("total"), calls["n"]), (200, 2, 0))
+    check("sorted as asked", [r["realised_usd"] for r in p["rows"]],
+          [200.0, 100.0])
+    r = rep.json()
+    check("the repeat traders list the wallet with both plays",
+          (rep.status_code, [(x["wallet"], x["plays"], x["realised_usd"])
+                             for x in r["rows"]]), (200, [(A, 2, 300.0)]))
+    check("the XLSX export is a workbook",
+          (xlsx.status_code, xlsx.content[:2], "repeat-traders" in
+           xlsx.headers.get("content-disposition", "")), (200, b"PK", True))
+    check("the CSV export holds every matching play, in the page's order",
+          (csv_.status_code, len(csv_.text.strip().splitlines()),
+           csv_.text.splitlines()[1].count("RT1")), (200, 3, 1))
+    check("an unknown view is refused", bad.status_code, 400)
+    check("and the routes fail closed without the token",
+          anon.status_code in (401, 403), True)
+
+
+def test_wallet_plays_is_bounded_but_keeps_the_evidence_that_matters():
+    """wallet_plays grows per wallet x play, so retention bounds it -- but
+    never by taking a strong play, a winner's early buy, a repeat trader's
+    plays or a dormant wallet's (section 21: dormant wallets are permanent,
+    and so is their evidence)."""
+    import time as _t
+    from data import engine, plays as P, registry, retention
+    _fresh_store()
+    now = int(_t.time())
+    one = lambda i: "BndOne" + f"{i:038d}"
+    for i in range(6):
+        P.record("solana", f"BndTok{i}" + "t" * 38, P.TOP_TRADERS,
+                 [{"wallet": one(i), "realised_usd": 5.0}], role=P.TRADER,
+                 now=now - (100 - i) * 86400)
+    strong = "BndStrong" + "s" * 35
+    P.record("solana", "BndTokS" + "s" * 37, P.TOP_TRADERS,
+             [{"wallet": strong, "realised_usd": 900.0, "strong": True}],
+             role=P.TRADER, now=now - 400 * 86400)
+    early = "BndEarly" + "e" * 36
+    P.record("solana", "BndTokE" + "e" * 37, P.WINNER_EXCAVATION,
+             [{"wallet": early, "entry_rank": 1}], role=P.EARLY_BUYER,
+             now=now - 400 * 86400)
+    rep = "BndRepeat" + "r" * 35
+    for k in range(2):
+        P.record("solana", f"BndTokR{k}" + "r" * 36, P.TOP_TRADERS,
+                 [{"wallet": rep, "realised_usd": 1.0}], role=P.TRADER,
+                 now=now - 400 * 86400)
+    registry.observe("solana", one(0), source="WATCH_ALERT", token="X",
+                     alert_type="dormant_whale", observed_at=now - 200 * 86400)
+    total = engine.scalar("SELECT COUNT(*) FROM wallet_plays", default=0)
+    gone = retention.prune_wallet_plays(max_rows=total - 3)
+    left = {r["wallet"] for r in engine.query(
+        "SELECT wallet FROM wallet_plays") or []}
+    check("the oldest ordinary plays went, down to the ceiling",
+          (gone, one(1) in left, one(2) in left, one(3) in left), (3, False,
+                                                                  False, False))
+    check("the dormant wallet's play, the strong play, the early buy and the "
+          "repeat trader's plays were all kept",
+          all(w in left for w in (one(0), strong, early, rep)), True)
+    check("run_all bounds it", "wallet_plays" in retention.run_all(), True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

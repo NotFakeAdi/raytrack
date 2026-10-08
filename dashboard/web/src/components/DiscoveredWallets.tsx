@@ -1,27 +1,50 @@
-// Every top wallet Discovery has found, once each (.172).
+// Every wallet Discovery has found, once each (.172; traders since .399).
 //
 // The Wallets page's default view. The general inventory lists every wallet
 // RayTrack ever glimpsed and most of its columns were dashes; these are the
 // wallets the top-wallet rule kept, with what the scan read, why each one
 // qualified, and what RayTrack has since learned of its trades.
+//
+// Since .399 a /scan or Discovery run also walks its token's top 30
+// historical TRADERS, and those wallets are listed here too -- ONE row per
+// wallet, with how it was found (holder, trader, or both) as a chip and a
+// server-side filter, so the wallets stay in one place and are told apart
+// rather than split into a second list.
 
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
 import { usePeek } from "./QuickView";
+import { Segmented } from "./Segmented";
 import { ExportMenu, WalletRowActions } from "./WalletActions";
 import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
 import { Badge, Body, Chain, Panel, TokenLink, WalletLink, ago, num, usd } from "../lib/ui";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 
+/** What the walk measured for the wallet ON the token it was found on. */
+interface TraderSide {
+  token: string; symbol: string | null; rank: number | null; run_id: number | null;
+  realised_usd: number | null; return_pct: number | null; invested_usd: number | null;
+  strong: boolean; found_at: number | null; tokens: number | null;
+}
+
 interface Row {
-  chain: string; wallet: string; run_id: number;
+  chain: string; wallet: string; run_id: number | null;
   found_on: { token: string; symbol: string | null };
   found_at: number; runs: number; categories: string[]; because: string | null;
   category?: string | null;
+  /** holder | trader | holder+trader (.399). Absent on an older server. */
+  found_as?: "holder" | "trader" | "holder+trader";
+  holder_rank?: number | null;
+  trader?: TraderSide | null;
   worth_usd: number | null; position_usd: number | null; stable_usd: number | null;
   trades: number; last_trade_ts: number | null; realised_usd: number | null;
   open_positions: number | null; history: string; evidence: string | null;
+}
+
+interface Page {
+  rows: Row[]; total: number;
+  counts?: { holder: number; trader: number; "holder+trader": number };
 }
 
 const PAGE = 50;
@@ -31,6 +54,31 @@ const HISTORY: Record<string, [string, "ok" | "warn" | "muted" | "info" | "bad"]
   FAILED: ["read failed", "bad"], RATE_LIMITED: ["rate-limited", "warn"],
   NOT_STARTED: ["not read", "muted"],
 };
+
+/** The "Found as" chip: holder, trader, or both, with the rank on each side. */
+function FoundAs({ r }: { r: Row }) {
+  const fa = r.found_as ?? "holder";
+  const holder = fa !== "trader";
+  const trader = fa !== "holder";
+  const tSym = r.trader?.symbol ? `$${r.trader.symbol}` : "its token";
+  return (
+    <span className="stack">
+      {holder && (
+        <Badge tone="info" title="Kept as a top holder by a holder scan">
+          holder{r.holder_rank != null ? ` #${r.holder_rank}` : ""}
+        </Badge>
+      )}
+      {trader && (
+        <Badge tone={r.trader?.strong ? "ok" : "muted"}
+               title={`One of the top 30 traders of ${tSym} by realised P&L on that token`
+                      + (r.trader?.strong ? " — a strong play" : "")
+                      + ((r.trader?.tokens ?? 0) > 1 ? ` · trader on ${r.trader?.tokens} walked tokens` : "")}>
+          trader{r.trader?.rank != null ? ` #${r.trader.rank}` : ""}
+        </Badge>
+      )}
+    </span>
+  );
+}
 
 export default function DiscoveredWallets({ chain }: { chain: string }) {
   const [, peek] = usePeek();
@@ -43,31 +91,52 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
   const [order, setOrder] = useUrlState<string>(
     "dorder", "recent", ["recent", "worth", "position", "trades", "realised"],
     ["doff"]);
+  // Found as: filtered on the SERVER, so the pager's total and the export
+  // are the filtered set's. One write clearing `doff`, like the sort above.
+  const [foundAs, setFoundAs] = useUrlState<string>(
+    "dfound", "all", ["all", "holder", "trader"], ["doff"]);
   const [offset, setOffset] = useUrlNumber("doff", 0);
-  const q = new URLSearchParams({ order, limit: String(PAGE), offset: String(offset) });
+  const q = new URLSearchParams({ order, limit: String(PAGE), offset: String(offset), found_as: foundAs });
   if (chain) q.set("chain", chain);
-  const live = useLive<{ rows: Row[]; total: number }>(`/discovery/wallets?${q}`, {
+  const live = useLive<Page>(`/discovery/wallets?${q}`, {
     interval: REFRESH.slow,
-    isEmpty: (d) => !(d as { rows: Row[] }).rows?.length,
+    isEmpty: (d) => !(d as Page).rows?.length,
   });
+  const counts = live.data?.counts;
 
   const columns: Column<Row>[] = [
     { key: "wallet", label: "Wallet", sticky: true,
       cell: (r) => (
         <span className="stack">
-          <WalletLink chain={r.chain} address={r.wallet} from={`discovery:${r.run_id}`} />
+          <WalletLink chain={r.chain} address={r.wallet}
+                      from={r.run_id != null ? `discovery:${r.run_id}` : "Top Traders from Plays"} />
           <Chain chain={r.chain} />
         </span>
       ) },
+    { key: "found_as", label: "Found as",
+      hint: "How Discovery found the wallet: a top HOLDER a scan kept, one of the top 30 TRADERS of a token a /scan or Discovery run walked, or both. Why it was found, never whether it is good.",
+      cell: (r) => <FoundAs r={r} /> },
     { key: "why", label: "Why",
       cell: (r) => r.category
         ? <Badge tone="info" title={r.because ?? ""}>{r.category.replace(/_/g, " ")}</Badge>
-        : <span className="muted small" title="under $20K, and not dormant or fresh, by today's rule">not a top wallet</span> },
+        : r.found_as === "trader"
+          ? <span className="small" title="Found by the token's top-30 walk; a holder scan never read its wallet worth">
+              {r.trader?.realised_usd != null
+                ? <span className={r.trader.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.trader.realised_usd)}</span>
+                : <span className="muted">unpriced</span>}
+              <span className="muted"> realised on the token{r.trader?.return_pct != null ? ` · ${r.trader.return_pct.toFixed(0)}%` : ""}</span>
+            </span>
+          : <span className="muted small" title="under $20K, and not dormant or fresh, by today's rule">not a top wallet</span> },
     { key: "found", label: "Found on",
       cell: (r) => (
         <span>
           <TokenLink chain={r.chain} token={r.found_on.token} symbol={r.found_on.symbol} />
-          <span className="muted small"> · {ago(r.found_at)} ago{r.runs > 1 ? ` · ${r.runs} scans` : ""}</span>
+          <span className="muted small"> · {r.found_at ? `${ago(r.found_at)} ago` : "—"}{r.runs > 1 ? ` · ${r.runs} scans` : ""}</span>
+          {r.found_as === "holder+trader" && r.trader && r.trader.token !== r.found_on.token && (
+            <div className="muted small">
+              trader on <TokenLink chain={r.chain} token={r.trader.token} symbol={r.trader.symbol} />
+            </div>
+          )}
         </span>
       ) },
     { key: "worth", label: "Worth", align: "right", orderKey: "worth",
@@ -88,25 +157,38 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
     { key: "actions", label: "", cell: (r) => <WalletRowActions chain={r.chain} address={r.wallet} /> },
   ];
 
+  const both = counts?.["holder+trader"] ?? 0;
   return (
     <Panel
-      title={`${num(live.data?.total)} top wallets from Discovery`}
-      note="Every wallet a Discovery scan kept as a top wallet — freshie, dormant, whale, or $100K+ in wallet, holding or stables — once each, from its latest scan. Opening one reads its history if it has not been read."
+      title={`${num(live.data?.total)} wallets from Discovery`}
+      note="Every wallet a Discovery scan kept as a top holder — freshie, dormant, whale, or $100K+ in wallet, holding or stables — and the top 30 traders of every token a /scan or Discovery run walked, once each. Opening one reads its history if it has not been read."
       actions={<>
         {/* THE DEFAULT VIEW'S OWN EXPORT. The page opens here, and its
             only menu exported the OTHER view -- a file about different
-            wallets from the screen it was pressed on. Same chain and
-            order as this list, every row rather than this page. */}
+            wallets from the screen it was pressed on. Same chain, order
+            and found-as filter as this list, every row rather than this
+            page. */}
         <ExportMenu label="Export" run={(fmt) => {
-          const p = new URLSearchParams({ fmt, order });
+          const p = new URLSearchParams({ fmt, order, found_as: foundAs });
           if (chain) p.set("chain", chain);
           return download(`/discovery/wallets/export?${p}`);
         }} />
         <Pager offset={offset} limit={PAGE} total={live.data?.total ?? null} onOffset={setOffset} />
       </>}
     >
+      <div className="filters wrap">
+        <Segmented label="Found as" value={foundAs} onChange={setFoundAs}
+                   title="Holder and trader each include the wallets found as both."
+                   options={[
+                     ["all", "all"],
+                     ["holder", counts ? `holders · ${num(counts.holder + both)}` : "holders"],
+                     ["trader", counts ? `traders · ${num(counts.trader + both)}` : "traders"],
+                   ]} />
+      </div>
       <Body live={live}
-            empty="No top wallets yet. Run a Discovery scan on a contract; the wallets it keeps land here.">
+            empty={foundAs === "trader"
+              ? "No trader yet. Every /scan or Discovery run on a Solana token walks its top 30 traders; they land here when the walk finishes."
+              : "No top wallets yet. Run a Discovery scan on a contract; the wallets it keeps land here."}>
         {(d) => (
           <DataTable
             rows={d.rows} columns={columns} dense tableId="discovered-wallets"
@@ -120,7 +202,7 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
                           // the URL or reloading the page.
                           keys: ["recent", "worth", "position", "trades", "realised"],
                           set: setOrder }}
-            note="Sorted over every top wallet, not just this page. Newest first by default."
+            note="Sorted over every wallet in the list, not just this page. Newest first by default. A trader no holder scan kept has no worth or holding read — not read, never $0."
           />
         )}
       </Body>

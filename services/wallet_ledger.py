@@ -451,16 +451,27 @@ def transfers_out(chain: str, wallets: list) -> dict | None:
     addrs = list(dict.fromkeys(norm_address(chain, w) for w in wallets or []
                                if w))
     out: dict = {a: [] for a in addrs}
+    # ONE ROW PER TRANSFER. token_transfers' unique key holds two nullable
+    # columns, so a transfer with no recorded counterparty bypassed ON
+    # CONFLICT and was stored again on redelivery (/health duplicate_keys,
+    # .397: 49 groups, 61 extra rows). Read twice, one send would take the
+    # bag down twice; the natural key here keeps the first copy only.
+    seen: set = set()
     try:
         for i in range(0, len(addrs), TRANSFER_CHUNK):
             part = addrs[i:i + TRANSFER_CHUNK]
             marks = ",".join("?" for _ in part)
             for r in engine.query(
-                    f"SELECT from_address, to_address, tx_hash, token, "
-                    f"amount_ui, ts FROM token_transfers WHERE chain=? "
+                    f"SELECT from_address, to_address, tx_hash, log_index, "
+                    f"token, amount_ui, ts FROM token_transfers WHERE chain=? "
                     f"AND kind='transfer_out' AND from_address IN ({marks}) "
                     f"AND amount_ui IS NOT NULL AND amount_ui > 0 "
                     f"ORDER BY ts ASC, id ASC", (chain, *part)) or []:
+                key = (r["from_address"], r["tx_hash"], r.get("log_index"),
+                       r["token"], r.get("to_address"))
+                if key in seen:
+                    continue
+                seen.add(key)
                 rows = out.get(r["from_address"])
                 if rows is not None:
                     rows.append(dict(r))

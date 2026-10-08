@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.398",
+        "headline": "A token sent away is counted once, even when it was stored twice",
+        "fixed": [
+            "<b>The new storage check found 61 duplicated token transfers</b> — "
+            "ones with no recorded counterparty were saved again each time "
+            "they arrived. A wallet's bag is now taken down once per send, "
+            "never twice, whatever the store holds.",
+        ],
+    },
+    {
         "version": "2026.09.25.397",
         "headline": "Track wallets in one step, name them everywhere, and hear when your wallets move together",
         "added": [

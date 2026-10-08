@@ -43988,6 +43988,38 @@ def test_action_results_reach_one_live_region():
           "toast.ok(" in inbox and "toast.err(" in inbox, True)
 
 
+def test_a_transfer_stored_twice_through_a_null_key_moves_the_bag_once():
+    """/health on .397 (the new storage audit): token_transfers held 49
+    duplicate groups, 61 extra rows. Its unique key names from_address and
+    to_address, both nullable, so a transfer with no recorded counterparty
+    bypassed ON CONFLICT on every redelivery. Since .397 the ledger reads
+    transfer_out rows to take a sent bag down (section 31), so a duplicate
+    would take it down twice. The read keeps one row per natural key."""
+    import time as _t
+    from data import engine
+    from services import wallet_ledger as wl
+    _fresh_store()
+    now = int(_t.time())
+    d = 86400
+    A = "Dup" + "A" * 41
+    T = "DupTok" + "t" * 38
+    _q_trade(A, T, "buy", 100.0, now - 9 * d, 1)
+    for _ in range(2):
+        engine.execute("INSERT INTO token_transfers(chain,tx_hash,log_index,"
+                       "token,from_address,to_address,amount_ui,ts,kind) "
+                       "VALUES(?,?,?,?,?,?,?,?,?)",
+                       ("solana", "dupsend", 0, T, A, None, 40.0,
+                        now - 8 * d, "transfer_out"), write=True)
+    check("the store really holds the copy (the bug the audit found)",
+          engine.scalar("SELECT COUNT(*) FROM token_transfers "
+                        "WHERE tx_hash='dupsend'", default=0), 2)
+    check("the ledger reads it once",
+          len((wl.transfers_out("solana", [A]) or {}).get(A) or []), 1)
+    b = wl.ledger("solana", A)["books"][T]
+    check("and the bag went down by one send, not two",
+          round(b["qty"], 6), 60.0)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

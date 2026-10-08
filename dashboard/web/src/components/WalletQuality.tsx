@@ -23,7 +23,15 @@ type Tone = "ok" | "warn" | "bad" | "info" | "muted";
  *  replacement for it -- every chip still prints the verdict. */
 export const QUALITY_TONES: Record<string, Record<string, Tone>> = {
   evidence: { NEW: "muted", INSUFFICIENT: "muted", EARLY_EVIDENCE: "info",
-              MEASURED: "info", CONSISTENT: "ok", PROVEN: "ok", NOTABLE: "ok" },
+              MEASURED: "info", CONSISTENT: "ok", PROVEN: "ok", NOTABLE: "ok",
+              EXCEPTIONAL: "ok" },
+  // A thin-data DO NOT FOLLOW is "not yet" and is toned by `followTone`,
+  // never "bad": missing history is not a bad record.
+  follow: { FOLLOW: "ok", WATCH: "info", DO_NOT_FOLLOW: "bad", UNPROVEN: "muted" },
+  form: { STRONG: "ok", GOOD: "ok", FLAT: "muted", WEAK: "bad", QUIET: "muted",
+          UNKNOWN: "muted" },
+  activity: { ACTIVE: "ok", RECENT: "info", QUIET: "muted", DORMANT: "warn",
+              UNKNOWN: "muted" },
   quality: { UNPROVEN: "muted", PROMISING: "info", CONSISTENT: "ok",
              PROVEN: "ok", EXCEPTIONAL: "ok" },
   signal: { UNPROVEN: "muted", WEAK: "warn", USEFUL: "info", STRONG: "ok",
@@ -33,6 +41,26 @@ export const QUALITY_TONES: Record<string, Record<string, Tone>> = {
 };
 
 const word = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLowerCase();
+
+/** A follow verdict's words. The thin-data DO NOT FOLLOW (basis
+ *  `insufficient_evidence`) reads "not yet" and is never toned bad: missing
+ *  history is not negative performance. Shared with the list pages, whose
+ *  rows carry `follow_state` / `follow_basis`. */
+export function followWord(f: { state?: string | null; basis?: string | null } | null | undefined): string {
+  if (!f?.state) return "";
+  if (f.state === "DO_NOT_FOLLOW" && f.basis === "insufficient_evidence") return "not yet";
+  return word(f.state);
+}
+
+export function followTone(f: { state?: string | null; basis?: string | null } | null | undefined): Tone {
+  if (!f?.state) return "muted";
+  if (f.state === "DO_NOT_FOLLOW" && f.basis === "insufficient_evidence") return "muted";
+  return QUALITY_TONES.follow[f.state] ?? "muted";
+}
+
+const FORM_WINDOWS: [string, string][] = [
+  ["7d", "7D"], ["30d", "30D"], ["90d", "90D"], ["180d", "180D"], ["1y", "1Y"],
+];
 
 /**
  * Where to draw a chip's reasons so a scrolling table cannot clip them.
@@ -233,12 +261,43 @@ export function QualityPanel({ q, generatedAt }: {
         )}
       </div>
       <div className="q-axes">
+        {/* Section 25: the decision, first. DO NOT FOLLOW is as useful as
+            FOLLOW; the thin-data kind reads "not yet", never bad. */}
+        <Axis label="Follow?" state={q.follow?.state} tone={followTone(q.follow)}
+              why={q.follow?.why}>
+          {q.follow?.state
+            ? <Badge tone={followTone(q.follow)}>{followWord(q.follow)}</Badge>
+            : undefined}
+        </Axis>
         <Axis label="Evidence" state={q.evidence_state}
               tone={QUALITY_TONES.evidence[q.evidence_state]}
               why={q.evidence?.why} missing={q.evidence?.why_not} next={q.evidence?.next} />
         <Axis label="Trader quality" state={q.trader_quality}
               tone={QUALITY_TONES.quality[q.trader_quality ?? ""]}
               why={q.quality?.why} missing={q.quality?.why_not} next={q.quality?.next} />
+        {/* Section 29: the lifetime ladder (no form gates) beside the current
+            form, so "proven, weak quarter" is said rather than averaged. */}
+        <Axis label="Lifetime vs recent form" state={q.lifetime_quality?.state}
+              why={[...(q.lifetime_quality?.why ?? []), ...(q.recent_form?.why ?? []),
+                    ...FORM_WINDOWS.filter(([k]) => q.recent_form?.windows?.[k])
+                      .map(([k, label]) => {
+                        const w = q.recent_form!.windows[k];
+                        return `${label}: ${word(w.state)}${w.why ? ` — ${w.why}` : ""}`;
+                      })]}
+              missing={q.lifetime_quality?.why_not} next={q.lifetime_quality?.next}>
+          {q.lifetime_quality?.state ? (
+            <span className="qchips">
+              <Badge tone={QUALITY_TONES.quality[q.lifetime_quality.state] ?? "muted"}>
+                lifetime {word(q.lifetime_quality.state)}
+              </Badge>
+              {q.recent_form?.state && (
+                <Badge tone={QUALITY_TONES.form[q.recent_form.state] ?? "muted"}>
+                  recent form {word(q.recent_form.state)}
+                </Badge>
+              )}
+            </span>
+          ) : undefined}
+        </Axis>
         <Axis label="Concerns" state={null}
               why={(q.concern_detail ?? []).map((c) => `${word(c.code)}: ${c.why}`)}>
           <ConcernChips codes={q.concerns} detail={q.concern_detail} />
@@ -263,6 +322,10 @@ export function QualityPanel({ q, generatedAt }: {
               tone={q.form_90d?.state === "POSITIVE" ? "ok"
                 : q.form_90d?.state === "NEGATIVE" ? "bad" : "muted"}
               why={q.form_90d?.why ? [q.form_90d.why] : []} />
+        {/* Section 23: when it last traded, never how well. */}
+        <Axis label="Current activity" state={q.activity?.state}
+              tone={QUALITY_TONES.activity[q.activity?.state ?? ""]}
+              why={q.activity?.why ? [q.activity.why] : []} />
       </div>
     </Panel>
   );

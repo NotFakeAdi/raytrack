@@ -3079,18 +3079,67 @@ ALERT_DETAIL_ROOM = 2600
 #     wallet woke -- "GOOD" comes from trader_quality alone, so a dormant
 #     wallet with a poor record is never called good, and a whale is not
 #     good for being a whale.
+#   * DO NOT FOLLOW (section 25) found on the record or the address earns
+#     ONE glance line and vetoes a good name; the thin-data kind is "not
+#     yet" in the fold. Neither ever holds an alert back.
 # ---------------------------------------------------------------------------
 
 _GOOD_QUALITY = ("CONSISTENT", "PROVEN", "EXCEPTIONAL")
+
+#: The DO NOT FOLLOW bases that earn a line in the alert's glance: a finding
+#: about the RECORD (poor, inconsistent, deteriorating, one-hit) or about
+#: the ADDRESS (infrastructure, not a trader). The thin-data kind
+#: (`insufficient_evidence`) stays in the fold and reads "not yet": it is
+#: most alerted wallets, and a caution on every card is a caution nobody
+#: reads -- and missing history is not a bad record.
+_FOLLOW_GLANCE_BASES = ("bad_record", "not_a_trader")
+
+
+def _follow_finding(v: dict | None) -> bool:
+    v = v or {}
+    return (v.get("follow_state") == "DO_NOT_FOLLOW"
+            and v.get("follow_basis") in _FOLLOW_GLANCE_BASES)
 
 
 def _verdict_good(v: dict | None) -> bool:
     v = v or {}
     # POOR vetoes even a good rung: the ladder and the concerns are separate
     # verdicts, and a card naming a wallet good over a POOR flag would be
-    # printing the one that agrees with the headline.
+    # printing the one that agrees with the headline. A DO NOT FOLLOW found
+    # on the record (inconsistent, say) vetoes it for the same reason --
+    # "CONSISTENT WALLET BUY" above "DO NOT FOLLOW" is two verdicts arguing.
     return (v.get("trader_quality") in _GOOD_QUALITY
-            and "POOR" not in (v.get("concerns") or []))
+            and "POOR" not in (v.get("concerns") or [])
+            and not _follow_finding(v))
+
+
+def verdict_form_line(v: dict | None) -> str | None:
+    """'Lifetime PROVEN · recent form WEAK' (section 29): the lifetime ladder
+    and the current form side by side, because either alone misleads -- a
+    proven wallet in a bad quarter, or a promising one in a hot streak.
+    Plain text (escape it where it is placed). None when neither is stored:
+    a row written before they existed says nothing rather than "unknown"."""
+    v = v or {}
+    bits = []
+    if v.get("lifetime_quality"):
+        bits.append(f"Lifetime {v['lifetime_quality']}")
+    if v.get("recent_form"):
+        bits.append(f"recent form {v['recent_form']}")
+    return " · ".join(bits) or None
+
+
+def verdict_follow_line(v: dict | None) -> str | None:
+    """'⛔ DO NOT FOLLOW: <reason>' for a do-not-follow found on the record or
+    the address; the thin-data kind as "Follow — not yet: ...", never as a
+    bad record. None for every other follow state."""
+    v = v or {}
+    if v.get("follow_state") != "DO_NOT_FOLLOW":
+        return None
+    reason = v.get("follow_why")
+    if v.get("follow_basis") not in _FOLLOW_GLANCE_BASES:
+        return (f"Follow — <i>{esc(reason or 'not yet: too little evidence')}"
+                f"</i>")
+    return "⛔ <b>DO NOT FOLLOW</b>" + (f": {esc(reason)}" if reason else "")
 
 
 def verdict_name(v: dict | None, *, dormant: bool, event: str = "BUY") -> str | None:
@@ -3139,9 +3188,13 @@ def verdict_pnl_line(v: dict | None) -> str | None:
     return f"Recorded PnL: <b>{amt}</b> <i>({esc(', '.join(cover))})</i>"
 
 
-def verdict_why(v: dict | None, *, dormant: bool, action: str) -> str | None:
+def verdict_why(v: dict | None, *, dormant: bool, action: str,
+                with_form: bool = True) -> str | None:
     """WHY, in one line: "Proven dormant wallet re-entered a watched token."
-    plus the checkable figures the verdict rests on. None unless good."""
+    plus the checkable figures the verdict rests on, and the lifetime
+    quality beside the recent form ('Lifetime PROVEN · recent form STRONG')
+    unless the caller prints those on a row of their own. None unless
+    good."""
     if not _verdict_good(v):
         return None
     who = f"{v['trader_quality'].capitalize()} {'dormant ' if dormant else ''}wallet"
@@ -3150,16 +3203,26 @@ def verdict_why(v: dict | None, *, dormant: bool, action: str) -> str | None:
     line = f"🏅 {esc(who)} {esc(action)}."
     if v.get("why"):
         line += f" <i>{esc(v['why'])}</i>"
+    if with_form and (form := verdict_form_line(v)):
+        line += f" · {esc(form)}"
     return line
 
 
 def verdict_glance(v: dict | None, *, dormant: bool, action: str) -> list[str]:
-    """The glance rows a GOOD verdict adds (PnL, then WHY); [] otherwise, so
-    an alert without one is exactly as short as it was."""
-    if not _verdict_good(v):
-        return []
-    return [x for x in (verdict_pnl_line(v),
-                        verdict_why(v, dormant=dormant, action=action)) if x]
+    """The glance rows a verdict adds: a GOOD one its PnL and WHY; a DO NOT
+    FOLLOW found on the record or the address ONE line saying so, with the
+    lifetime and recent form beside it (section 25). [] otherwise, so an
+    alert without either is exactly as short as it was. Never a reason to
+    hold an alert back: the caution rides on a card that still goes out."""
+    if _verdict_good(v):
+        return [x for x in (verdict_pnl_line(v),
+                            verdict_why(v, dormant=dormant, action=action))
+                if x]
+    if _follow_finding(v):
+        form = verdict_form_line(v)
+        return [verdict_follow_line(v)
+                + (f" <i>({esc(form)})</i>" if form else "")]
+    return []
 
 
 def verdict_detail(v: dict | None) -> list[str]:
@@ -3174,6 +3237,18 @@ def verdict_detail(v: dict | None) -> list[str]:
             f"<b>{esc(v.get('data_confidence') or '—')}</b>"]
     if v.get("signal_quality"):
         rows.append(f"Signal quality <b>{esc(v['signal_quality'])}</b>")
+    # Lifetime beside recent form, and current activity: separate words,
+    # one row. The follow verdict too, unless the glance already said it.
+    ctx = [x for x in (verdict_form_line(v),
+                       (f"activity {v['activity_state']}"
+                        if v.get("activity_state") else None)) if x]
+    if ctx:
+        rows.append(esc(" · ".join(ctx)))
+    if v.get("follow_state") and not _follow_finding(v):
+        rows.append(verdict_follow_line(v) or
+                    f"Follow? <b>{esc(v['follow_state'].replace('_', ' '))}"
+                    f"</b>" + (f" <i>{esc(v['follow_why'])}</i>"
+                               if v.get("follow_why") else ""))
     if v.get("concerns"):
         rows.append("Concerns: <b>" + esc(", ".join(v["concerns"])) + "</b>")
     if v.get("characteristics"):
@@ -3215,6 +3290,18 @@ def wallet_verdict_section(v: dict | None) -> str:
         rows.append(f"<b>{esc(name)}</b>")
     rows.append(kv("Trader quality", esc(v["trader_quality"]),
                    f"evidence {esc(v.get('evidence_state') or 'not recorded')}"))
+    if v.get("lifetime_quality"):
+        rows.append(kv("Lifetime", esc(v["lifetime_quality"]),
+                       f"recent form {esc(v['recent_form'])}"
+                       if v.get("recent_form") else ""))
+    if v.get("follow_state"):
+        # The thin-data kind is worded "not yet", never as a bad record.
+        word = ("NOT YET" if v["follow_state"] == "DO_NOT_FOLLOW"
+                and not _follow_finding(v)
+                else v["follow_state"].replace("_", " "))
+        rows.append(kv("Follow?", esc(word), esc(v.get("follow_why") or "")))
+    if v.get("activity_state"):
+        rows.append(kv("Activity", esc(v["activity_state"])))
     if v.get("signal_quality"):
         rows.append(kv("Signal quality", esc(v["signal_quality"]),
                        "how its alerts went on"))
@@ -3230,7 +3317,8 @@ def wallet_verdict_section(v: dict | None) -> str:
     # TTL old -- two numbers for one fact on one card is the drift CLAUDE.md
     # warns about.
     why = verdict_why(v, dormant=dormant,
-                      action="— judged on its recorded trades")
+                      action="— judged on its recorded trades",
+                      with_form=False)
     if why:
         rows.append(why)
     elif v.get("why"):

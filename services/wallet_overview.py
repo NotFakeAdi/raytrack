@@ -39,7 +39,7 @@ _lock = threading.Lock()
 #: The overview's own rungs, named by the vocabulary the engine serves. A
 #: rung counts every wallet AT OR ABOVE it ("measured" includes proven).
 ROLLUPS = (("measured", "MEASURED"), ("proven", "PROVEN"),
-           ("notable", "NOTABLE"))
+           ("notable", "NOTABLE"), ("exceptional", "EXCEPTIONAL"))
 
 
 def _registry_total(chain: str | None) -> int:

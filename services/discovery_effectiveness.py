@@ -145,7 +145,8 @@ def report() -> dict:
                     "sources found nothing.")),
         "definitions": {
             "measured_or_better": f"evidence {wq.RANKING_GATE} or above",
-            "proven_or_notable": "evidence PROVEN or NOTABLE",
+            "proven_or_notable": "evidence PROVEN or above (NOTABLE, "
+                                 "EXCEPTIONAL)",
             "positive_expectancy": (f"lifetime expectancy > $0 over "
                                     f"{wq.CONCERN_MIN_POSITIONS}+ graded "
                                     f"positions"),

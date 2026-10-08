@@ -91,6 +91,22 @@ payload carries everything the card needs, `MIN_GRADED` included — that is why
 the threshold travels in `quality["trading"]["min_graded"]` rather than being
 imported for one integer.
 
+### Wallet verdict dimensions (`services/wallet_quality.assess`)
+
+- **`EVIDENCE_STATES` is APPEND ONLY.** `wallet_verdicts`/`wallet_classes`
+  store `evidence_rank` as an index; EXCEPTIONAL went on the end. Readers
+  take "measured or better" as `EVIDENCE_STATES[EVIDENCE_RANK[RANKING_GATE]:]`,
+  never a hand list (three hand lists missed EXCEPTIONAL).
+- **Lifetime is not recent form.** `lifetime_quality` is the trader-quality
+  ladder without the form gates; `recent_form` is the 90D word with 7D..1Y
+  beside it, never substituted. `trader_quality` (alert names) is unchanged.
+- **`follow`: DO_NOT_FOLLOW has a basis.** `bad_record` / `not_a_trader`
+  earn one glance line on the card; `insufficient_evidence` reads "not yet"
+  everywhere -- thin data is not a bad record. It never holds an alert back.
+- **A non-trader is decided only under full coverage** (tracked or
+  backfilled, >=3 transfers, 0 trades: `wallet_cleanup.non_traders`). With
+  alerted-buys-only coverage "no trade" is "no trade SEEN".
+
 ## Dormancy is a comparison, not a threshold
 
 `intel/dormancy.py`. The bug it exists for: a wallet that trades every nine

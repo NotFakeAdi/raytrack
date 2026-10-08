@@ -1932,6 +1932,17 @@ CREATE TABLE IF NOT EXISTS wallet_verdicts (
   evidence_mark     TEXT_,
   quality_version   INT_ NOT NULL,
   assessed_at       INT_ NOT NULL,
+  -- The separate dimensions (sections 23/25/29), each its own column and
+  -- none derived from another: FOLLOW / WATCH / DO_NOT_FOLLOW / UNPROVEN
+  -- with its basis and one-line why; the LIFETIME quality ladder without
+  -- the form gates; the RECENT form (STRONG..WEAK, QUIET, UNKNOWN); and
+  -- CURRENT activity. NULL on a row written before they existed.
+  follow_state      TEXT_,
+  follow_basis      TEXT_,
+  follow_why        TEXT_,
+  lifetime_quality  TEXT_,
+  recent_form       TEXT_,
+  activity_state    TEXT_,
   PRIMARY KEY (chain, wallet)
 )"""
 

@@ -37185,7 +37185,10 @@ def test_verified_pnl_is_said_only_when_coverage_supports_it():
 
 def test_an_alert_with_no_verdict_reads_exactly_as_before():
     """A wallet nobody assessed gets no quality word, and a verdict that is
-    not good never changes the headline or the glance -- only the fold."""
+    not good never changes the headline or the glance -- only the fold.
+    (One deliberate exception since the owner's section 25: a DO NOT FOLLOW
+    found on the record or the address adds ONE glance line --
+    test_do_not_follow_rides_on_the_alert_and_never_holds_it_back.)"""
     from audit import render
     import alerts
     _fresh_store()
@@ -39575,6 +39578,737 @@ def test_a_members_add_name_never_becomes_the_nickname():
         commands.sync_webhook = real_sync
         restore()
         _personal_restore(saved)
+
+# ---- verdicts ---- the owner's separate wallet dimensions (sections 11, 12,
+# 21-26, 29, 66). Built on the quality-engine helpers above (_q_wallet,
+# _q_assess, _q_consistent).
+
+def _v_spread(w, now, n, tokens, days, prefix="V", win=1300.0, loss=850.0):
+    """n completed $1,000 positions over `tokens` tokens, opened from `days`
+    ago to ~3 days ago, one-day holds, every fifth one a loser."""
+    step = (days - 3) / (n - 1) if n > 1 else 0
+    _q_wallet(w, [(f"{prefix}{i % tokens}", 1000.0,
+                   win if i % 5 != 4 else loss, days - i * step,
+                   days - i * step - 1) for i in range(n)], now)
+
+
+def _v_token_share(book, life):
+    """The best token's share of realised PnL, computed the way the ledger's
+    `best_token_share_pct` is defined (max by-token realised / total, both
+    positive). `setdefault`: once the ledger computes it, its own figure is
+    what the verdict reads."""
+    from services import wallet_ledger as wl
+    by: dict = {}
+    for p in wl.closed_positions(book)["rows"]:
+        if p["graded"]:
+            by[p["token"]] = by.get(p["token"], 0.0) + p["realised_usd"]
+    total = sum(by.values())
+    tok, best = max(by.items(), key=lambda kv: kv[1])
+    life.setdefault("best_token_share_pct",
+                    round(100.0 * best / total, 1) if total > 0 < best else None)
+    life.setdefault("best_token", {"token": tok, "usd": best})
+    return life["best_token_share_pct"]
+
+
+def test_every_evidence_rung_is_reachable_and_gated():
+    """Owner §11: evidence stages NEW, INSUFFICIENT, EARLY EVIDENCE,
+    MEASURED, CONSISTENT, PROVEN, NOTABLE, EXCEPTIONAL with minimum evidence
+    gates. EXCEPTIONAL was not a stage at all, and no test landed a wallet on
+    EARLY_EVIDENCE, MEASURED or NOTABLE. Each is reached here by a real
+    ledger, a small sample stays under the ranking gate, and EXCEPTIONAL is
+    APPENDED so every stored evidence_rank keeps its meaning -- and every
+    reader that listed the rungs by hand counts it."""
+    import io
+    import re
+    import time as _t
+    from data import engine, repo
+    from services import (wallet_cleanup as wc, wallet_evaluator as WE,
+                          wallet_import as WI, wallet_overview as WO,
+                          wallet_quality as wq)
+    _fresh_store()
+    now = int(_t.time())
+    check("the eight stages, EXCEPTIONAL last",
+          wq.EVIDENCE_STATES, ("NEW", "INSUFFICIENT", "EARLY_EVIDENCE",
+                               "MEASURED", "CONSISTENT", "PROVEN", "NOTABLE",
+                               "EXCEPTIONAL"))
+    check("appended: every stored rank keeps its meaning",
+          (wq.EVIDENCE_RANK["NOTABLE"], wq.EVIDENCE_RANK["EXCEPTIONAL"]), (6, 7))
+
+    early, measured, notable, top = ("RungE" + "1" * 39, "RungM" + "1" * 39,
+                                     "RungN" + "1" * 39, "RungX" + "1" * 39)
+    _v_spread(early, now, 6, 3, 20, prefix="E")
+    _v_spread(measured, now, 16, 5, 33, prefix="M")
+    _v_spread(notable, now, 70, 21, 128, prefix="N")
+    _v_spread(top, now, 120, 30, 200, prefix="X")
+    _, _, qe = _q_assess(early, observed_days=25)
+    _, _, qm = _q_assess(measured, observed_days=35)
+    _, _, qn = _q_assess(notable, observed_days=135, history_complete=True)
+    _, _, qx = _q_assess(top, observed_days=210, history_complete=True)
+    check("6 positions over 3 tokens is EARLY_EVIDENCE, under the gate",
+          (qe["evidence_state"], qe["ranking_gate_passed"]),
+          ("EARLY_EVIDENCE", False))
+    check("16 over 5 tokens and 35 days is MEASURED, past the gate",
+          (qm["evidence_state"], qm["ranking_gate_passed"]), ("MEASURED", True))
+    check("and says what CONSISTENT still needs",
+          (qm["why_not"]["evidence"]["next"],
+           any("25 graded" in m for m in qm["why_not"]["evidence"]["missing"])),
+          ("CONSISTENT", True))
+    check("70 over 21 tokens and 135 days is NOTABLE",
+          qn["evidence_state"], "NOTABLE")
+    check("and is not EXCEPTIONAL: that needs 100 positions",
+          (qn["why_not"]["evidence"]["next"],
+           any("100 graded" in m for m in qn["why_not"]["evidence"]["missing"])),
+          ("EXCEPTIONAL", True))
+    check("120 over 30 tokens and 210 days is EXCEPTIONAL",
+          (qx["evidence_state"], qx["trader_quality"]),
+          ("EXCEPTIONAL", "EXCEPTIONAL"))
+    check("served in the vocabulary the pages read",
+          "EXCEPTIONAL" in qx["vocabulary"]["evidence_states"], True)
+
+    # Every reader that listed the rungs by hand counts the new one.
+    cls, why = wc.classify(qx, dormant=False, linked_through=None,
+                           first_seen=None, now=now)
+    check("cleanup files EXCEPTIONAL with the top class, naming the rung",
+          (cls, why.startswith("evidence EXCEPTIONAL")), ("notable", True))
+    check("the candidate inbox reads EXCEPTIONAL as measured-or-better",
+          "EXCEPTIONAL" in WI.OFFER_EVIDENCE, True)
+    check("the overview has an exceptional rollup",
+          ("exceptional", "EXCEPTIONAL") in WO.ROLLUPS, True)
+    repo.upsert_wallet("solana", top)
+    from data import wallet_verdicts as V
+    check("the verdict row is written",
+          V.put("solana", top, qx, evidence_mark="240:1"), True)
+    WE._progress["value"] = None
+    got = WE.scoring_progress(now=now)
+    check("the scoring progress counts it as measured-or-better",
+          (got["by_evidence"].get("EXCEPTIONAL"), got["measured_plus"]), (1, 1))
+    WE._progress["value"] = None
+    check("one row in the store", engine.scalar(
+        "SELECT COUNT(*) FROM wallet_verdicts", default=0), 1)
+    tsx = io.open("dashboard/web/src/components/WalletQuality.tsx",
+                  encoding="utf-8").read()
+    check("the wallet page tones EXCEPTIONAL evidence",
+          bool(re.search(r'evidence: \{[^}]*EXCEPTIONAL: "ok"', tsx)), True)
+
+
+def test_one_token_dominance_is_named_and_capped():
+    """Owner §12: cross-token -- distinct, profitable and losing tokens; a
+    wallet winning across many tokens beats one winning repeatedly on one or
+    two. Twenty winning round trips in ONE token pass the per-position
+    outlier test (each trade is small) and are still one bet. With the
+    ledger's best-token share the record is TOKEN_DEPENDENT, held at
+    PROMISING, and ranks below the multi-token winner; with the figure
+    unknown, nothing is claimed."""
+    import itertools
+    import time as _t
+    from services import wallet_quality as wq
+    _fresh_store()
+    now = int(_t.time())
+    W, S = "OneTok" + "1" * 38, "Spread" + "1" * 38
+    main = [("MAIN", 1000.0, 1500.0)] * 20
+    other = ([(f"O{k}", 1000.0, 1100.0) for k in range(9)] * 2
+             + [(f"O{k}", 1000.0, 950.0) for k in range(3)])
+    seq = [x for pair in itertools.zip_longest(main, other) for x in pair if x]
+    _q_wallet(W, [(t, c, p, 100 - i * 2.3, 99 - i * 2.3)
+                  for i, (t, c, p) in enumerate(seq)], now)
+    book, hz, q_unknown = _q_assess(W, observed_days=110, history_complete=True)
+    life = dict(hz["all"])
+    life.pop("best_token_share_pct", None)
+    life.pop("best_token", None)
+    q_unknown = wq.assess(book, {**hz, "all": life},
+                          {"coverage_mode": "tracked", "history_complete": True})
+    check("41 positions over 10 tokens, every token profitable",
+          (life["graded_positions"], life["graded_tokens"],
+           life["profitable_tokens_pct"]), (41, 10, 100.0))
+    check("each trade is small, so the per-position outlier test passes",
+          life["outlier_share_pct"] < 10, True)
+    check("with the token share unknown, no concern is invented",
+          ("TOKEN_DEPENDENT" in q_unknown["concerns"],
+           q_unknown["trader_quality"]), (False, "CONSISTENT"))
+
+    life2 = dict(hz["all"])
+    share = _v_token_share(book, life2)
+    q = wq.assess(book, {**hz, "all": life2},
+                  {"coverage_mode": "tracked", "history_complete": True})
+    check("one token carries most of the realised PnL", share > 80, True)
+    tok = next(c for c in q["concern_detail"] if c["code"] == "TOKEN_DEPENDENT")
+    check("TOKEN_DEPENDENT is named with its number",
+          f"{share:.0f}% of realised PnL" in tok["why"], True)
+    check("and caps trader quality at PROMISING",
+          (q["trader_quality"], any("TOKEN_DEPENDENT" in w
+                                    for w in q["quality"]["why"])),
+          ("PROMISING", True))
+    check("the lifetime ladder is capped the same way",
+          q["lifetime_quality"]["state"], "PROMISING")
+    check("the evidence rungs above MEASURED need a spread too",
+          (q["evidence_state"], any("best token under 50%" in m for m in
+                                    q["why_not"]["evidence"]["missing"])),
+          ("MEASURED", True))
+    check("so it is WATCH with the reason, never FOLLOW",
+          (q["follow"]["state"], any("token dependent" in w
+                                     for w in q["follow"]["why"])),
+          ("WATCH", True))
+
+    _q_consistent(S, now)
+    sbook, shz, _ = _q_assess(S, observed_days=180, history_complete=True)
+    slife = dict(shz["all"])
+    _v_token_share(sbook, slife)
+    qs = wq.assess(sbook, {**shz, "all": slife},
+                   {"coverage_mode": "tracked", "history_complete": True})
+    check("the multi-token winner is PROVEN and outranks it",
+          (qs["trader_quality"], wq.QUALITY_RANK[qs["trader_quality"]]
+           > wq.QUALITY_RANK[q["trader_quality"]]), ("PROVEN", True))
+    check("and carries no token concern", "TOKEN_DEPENDENT" in qs["concerns"],
+          False)
+
+
+def test_many_small_wins_climb_only_on_sample_and_tokens():
+    """Owner §66, many small wins: thirty +2% round trips and no loss. The
+    profit factor is undefined (no losing position -- not infinite), which
+    the gates accept as the strongest case rather than a missing one, so
+    it buys NO rung by itself: on two tokens the record stays under the
+    first rung; spread over ten it climbs on its sample and its tokens."""
+    import time as _t
+    _fresh_store()
+    now = int(_t.time())
+    narrow, wide = "SmallN" + "1" * 38, "SmallW" + "1" * 38
+    _v_spread(narrow, now, 30, 2, 70, prefix="A", win=1020.0, loss=1020.0)
+    _v_spread(wide, now, 30, 10, 70, prefix="B", win=1020.0, loss=1020.0)
+    _, hzn, qn = _q_assess(narrow, observed_days=75, history_complete=True)
+    _, hzw, qw = _q_assess(wide, observed_days=75, history_complete=True)
+    check("thirty wins, no losing position, profit factor undefined",
+          (hzn["all"]["winning_positions"], hzn["all"]["losing_positions"],
+           hzn["all"]["profit_factor"]), (30, 0, None))
+    check("two tokens stay under the first rung, whatever the win count",
+          (qn["evidence_state"], qn["ranking_gate_passed"]),
+          ("INSUFFICIENT", False))
+    check("and the follow verdict says what is missing, not that it is bad",
+          (qn["follow"]["state"], "3 distinct tokens" in qn["follow"]["why"][0]),
+          ("UNPROVEN", True))
+    check("spread over ten tokens it climbs on sample and tokens",
+          (qw["evidence_state"], qw["trader_quality"]),
+          ("CONSISTENT", "CONSISTENT"))
+    check("and no concern is raised against a clean record",
+          qw["concerns"], [])
+
+
+def test_a_proven_lifetime_with_a_losing_quarter_reads_proven_with_weak_form():
+    """Owner §29: separate LIFETIME QUALITY from CURRENT FORM ("PROVEN /
+    Recent Form: WEAK", "PROMISING / Recent Form: STRONG") with 7d/30d/90d/
+    180d/1y/lifetime. Trader quality is form-primary, so a lifetime-proven
+    wallet with a bad quarter used to be pushed to UNPROVEN and the fact it
+    was ever proven was lost. Now the lifetime ladder keeps it, the recent
+    form says WEAK, the alert name still comes from trader quality, and the
+    card prints the pair."""
+    import time as _t
+    from audit import render
+    from data import wallet_verdicts as V
+    _fresh_store()
+    now = int(_t.time())
+    W, P = "Faded" + "1" * 39, "Rising" + "1" * 38
+    rows = [(f"T{i % 15}", 1000.0, 1300.0 if i % 5 != 4 else 850.0,
+             300 - i * 4.4, 298 - i * 4.4) for i in range(45)]
+    rows += [(f"R{i}", 1000.0, 600.0, 60 - i * 10, 58 - i * 10)
+             for i in range(5)]
+    _q_wallet(W, rows, now)
+    _, hz, q = _q_assess(W, observed_days=310, history_complete=True)
+    check("lifetime PROVEN", q["lifetime_quality"]["state"], "PROVEN")
+    check("recent form WEAK, from the 90 days", (q["recent_form"]["state"],
+          q["recent_form"]["basis"]), ("WEAK", "90d"))
+    check("trader quality (what alerts are named from) is unchanged: "
+          "form-primary, so not good", q["trader_quality"] in
+          ("UNPROVEN", "PROMISING"), True)
+    win = q["recent_form"]["windows"]
+    check("every window beside it, none substituted for another",
+          sorted(win), sorted(["7d", "30d", "90d", "180d", "1y"]))
+    check("a window with too few positions is QUIET, never weak",
+          (win["7d"]["state"], win["30d"]["state"]), ("QUIET", "QUIET"))
+    check("the year is positive while the quarter is not",
+          (win["1y"]["state"] in ("GOOD", "STRONG"), win["90d"]["state"]),
+          (True, "WEAK"))
+    check("deteriorating is a DO NOT FOLLOW on the record",
+          (q["follow"]["state"], q["follow"]["basis"],
+           q["follow"]["why"][0].startswith("deteriorating")),
+          ("DO_NOT_FOLLOW", "bad_record", True))
+    check("V.put stores the dimensions", V.put("solana", W, q,
+                                                evidence_mark="m"), True)
+    v = V.for_alert("solana", [W])[W]
+    check("the alert read carries them",
+          (v["lifetime_quality"], v["recent_form"], v["follow_state"],
+           v["follow_basis"], v["activity_state"]),
+          ("PROVEN", "WEAK", "DO_NOT_FOLLOW", "bad_record",
+           q["activity"]["state"]))
+    check("with the deciding reason as one line",
+          v["follow_why"], q["follow"]["why"][0])
+    rows_ = render.verdict_glance(v, dormant=False, action="bought")
+    check("the glance prints DO NOT FOLLOW and the pair, in one line",
+          (len(rows_), "DO NOT FOLLOW" in rows_[0],
+           "Lifetime PROVEN · recent form WEAK" in rows_[0]), (1, True, True))
+
+    _q_wallet(P, [(f"P{i % 4}", 1000.0, 1300.0 if i % 5 != 4 else 850.0,
+                   50 - i * 6, 49 - i * 6) for i in range(8)], now)
+    _, _, qp = _q_assess(P, observed_days=95)
+    check("the other way round: PROMISING with STRONG recent form",
+          (qp["lifetime_quality"]["state"], qp["recent_form"]["state"]),
+          ("PROMISING", "STRONG"))
+    check("and it is WATCH, not FOLLOW", qp["follow"]["state"], "WATCH")
+
+
+def test_current_activity_is_its_own_axis_and_never_changes_trader_quality():
+    """Owner §23: WEALTH, TRADING QUALITY, SIGNAL QUALITY, CURRENT ACTIVITY
+    and DATA CONFIDENCE kept separate, never one opaque score. Activity had
+    no state word and was not an axis. Now ACTIVE / RECENT / QUIET / DORMANT
+    / UNKNOWN, read from when the wallet last traded -- and the same record
+    assessed later changes the activity word and NOTHING about its
+    quality. The wallet page shows it as its own row."""
+    import io
+    import time as _t
+    from services import wallet_ledger as wl, wallet_quality as wq
+    _fresh_store()
+    now = int(_t.time())
+    W = "Active" + "1" * 38
+    _q_consistent(W, now)
+    book, hz, q = _q_assess(W, observed_days=180, history_complete=True)
+    ctx = {"coverage_mode": "tracked", "history_complete": True}
+    much = wq.assess(book, hz, ctx, now=book["now"] + 120 * 86400)
+    check("ACTIVE now, quiet against its own rhythm four months on",
+          (q["activity"]["state"], much["activity"]["state"]),
+          ("ACTIVE", "DORMANT"))
+    same = lambda x: (x["trader_quality"], x["evidence_state"],
+                      x["lifetime_quality"]["state"], x["data_confidence"],
+                      x["signal_quality"], x["follow"]["state"])
+    check("and trader quality never moved with it", same(much), same(q))
+    check("with its why", q["activity"]["why"].startswith("last trade"), True)
+    check("RECENT inside 30 days, QUIET past it when not dormant",
+          (wq.activity_state(now - 20 * 86400, now, False)["state"],
+           wq.activity_state(now - 40 * 86400, now, False)["state"]),
+          ("RECENT", "QUIET"))
+    empty = wl.ledger("solana", "Nobody" + "1" * 38)
+    qe = wq.assess(empty, wl.horizons(empty), ctx)
+    check("no recorded trade is UNKNOWN, not inactive",
+          qe["activity"]["state"], "UNKNOWN")
+    check("a wallet that woke and traded today is ACTIVE, dormant label or no",
+          wq.activity_state(now - 3600, now, True)["state"], "ACTIVE")
+    check("the vocabulary serves the words",
+          q["vocabulary"]["activity_states"],
+          ["ACTIVE", "RECENT", "QUIET", "DORMANT", "UNKNOWN"])
+    tsx = io.open("dashboard/web/src/components/WalletQuality.tsx",
+                  encoding="utf-8").read()
+    check("the wallet page adds the rows inside the existing axes list",
+          all(f'label="{a}"' in tsx for a in (
+              "Current activity", "Follow?", "Lifetime vs recent form")), True)
+    i = tsx.index('<div className="q-axes">')
+    j = tsx.index("</div>", i)
+    check("all three sit inside q-axes, nothing moved out of it",
+          all(f'label="{a}"' in tsx[i:j] for a in (
+              "Current activity", "Follow?", "Lifetime vs recent form",
+              "Evidence", "Trader quality", "Data confidence")), True)
+
+
+def test_a_poor_one_hit_or_deteriorating_wallet_reads_do_not_follow():
+    """Owner §25: identify poor, inconsistent, one-hit, deteriorating,
+    low-confidence, infrastructure and non-trader wallets -- 'DO NOT FOLLOW'
+    is as useful as 'FOLLOW'. Nothing combined them into a follow decision.
+    And thin data is 'not yet', never a bad record: missing history is not
+    negative performance."""
+    import time as _t
+    from services import wallet_ledger as wl, wallet_quality as wq
+    _fresh_store()
+    now = int(_t.time())
+    loser, outlier, lucky, thin, fresh, steady = (
+        "FLoser" + "1" * 38, "FOutly" + "1" * 38, "FLucky" + "1" * 38,
+        "FThin" + "1" * 39, "FFresh" + "1" * 38, "FSteady" + "1" * 37)
+    _q_wallet(loser, [(f"X{i % 6}", 1000.0, 700.0, 150 - i * 7, 148 - i * 7)
+                      for i in range(20)], now)
+    _q_wallet(outlier, [(f"L{i % 8}", 1000.0, 900.0, 170 - i * 8, 168 - i * 8)
+                        for i in range(19)]
+              + [("Moon", 1000.0, 50_000.0, 20, 15)], now)
+    _q_wallet(lucky, [("Moon", 1000.0, 9000.0, 10, 8)], now)
+    _q_wallet(thin, [(f"Q{i}", 1000.0, 1100.0, 18 - i * 2, 17 - i * 2)
+                     for i in range(6)], now)
+    _q_wallet(fresh, [("TokA", 500.0, None, 3, None)], now)
+    _q_consistent(steady, now)
+    f = {}
+    _, _, q = _q_assess(loser, observed_days=160, history_complete=True)
+    f["poor"] = q["follow"]
+    _, _, q = _q_assess(outlier, observed_days=180, history_complete=True)
+    f["one_hit"] = q["follow"]
+    _, _, q = _q_assess(lucky, history_complete=True)
+    f["lucky"] = q["follow"]
+    _, _, q = _q_assess(thin, observed_days=20, mode="alerted_buys_only")
+    f["thin"] = q["follow"]
+    _, _, q = _q_assess(fresh, history_complete=True)
+    f["fresh"] = q["follow"]
+    _, _, q = _q_assess(steady, observed_days=180, history_complete=True)
+    f["steady"] = q["follow"]
+    _, _, q = _q_assess(steady, observed_days=180, history_complete=True,
+                        ctx={"labels": ["exchange"]})
+    f["exchange"] = q["follow"]
+    _, _, q = _q_assess(steady, observed_days=180, history_complete=True,
+                        ctx={"non_trader": "4 transfers and no trade"})
+    f["stale_non_trader"] = q["follow"]
+    check("POOR is DO NOT FOLLOW on the record",
+          (f["poor"]["state"], f["poor"]["basis"],
+           f["poor"]["why"][0].startswith("poor:")),
+          ("DO_NOT_FOLLOW", "bad_record", True))
+    check("one hit over twenty positions is DO NOT FOLLOW on the record",
+          (f["one_hit"]["state"], f["one_hit"]["basis"],
+           any(w.startswith("one hit:") for w in f["one_hit"]["why"])),
+          ("DO_NOT_FOLLOW", "bad_record", True))
+    check("two trades and +800% is 'not yet', not a bad record",
+          (f["lucky"]["state"], f["lucky"]["basis"],
+           f["lucky"]["why"][0].startswith("not yet")),
+          ("DO_NOT_FOLLOW", "insufficient_evidence", True))
+    check("low confidence is 'not yet' too, and says it is not a bad record",
+          (f["thin"]["basis"], "not the same as a bad one" in f["thin"]["why"][0],
+           "poor" in " ".join(f["thin"]["why"]).lower()),
+          ("insufficient_evidence", True, False))
+    check("nothing completed is UNPROVEN, not a do-not-follow",
+          (f["fresh"]["state"], f["fresh"]["basis"]), ("UNPROVEN", "no_record"))
+    check("a proven multi-token record is FOLLOW",
+          (f["steady"]["state"], f["steady"]["basis"]), ("FOLLOW", "record"))
+    check("an exchange is DO NOT FOLLOW: not a trader",
+          (f["exchange"]["state"], f["exchange"]["basis"]),
+          ("DO_NOT_FOLLOW", "not_a_trader"))
+    check("a stale non-trader reason never relabels a wallet that trades",
+          f["stale_non_trader"]["state"], "FOLLOW")
+    empty = wl.ledger("solana", "FMover" + "1" * 38)
+    qn = wq.assess(empty, wl.horizons(empty),
+                   {"coverage_mode": "backfilled",
+                    "non_trader": "4 transfers and no trade while backfilled"})
+    check("a wallet that only moves tokens is DO NOT FOLLOW: not a trader",
+          (qn["follow"]["state"], qn["follow"]["basis"]),
+          ("DO_NOT_FOLLOW", "not_a_trader"))
+    inc = wq.follow_verdict(
+        quality="CONSISTENT", lifetime="CONSISTENT", recent="STRONG",
+        evidence="MEASURED", confidence="MEASURED",
+        flags=[{"code": "INCONSISTENT", "why": "profitable over 90d and losing "
+                                               "over 30d"}],
+        infra={}, graded=20, closed=20)
+    check("INCONSISTENT vetoes even a good rung",
+          (inc["state"], inc["why"][0].startswith("inconsistent:")),
+          ("DO_NOT_FOLLOW", True))
+    check("the follow vocabulary is served",
+          q["vocabulary"]["follow_states"],
+          ["FOLLOW", "WATCH", "DO_NOT_FOLLOW", "UNPROVEN"])
+
+
+def test_do_not_follow_rides_on_the_alert_and_never_holds_it_back():
+    """Owner §25 on the card: 'DO NOT FOLLOW: reason' printed compactly, the
+    alert still sent. A finding on the record or the address is ONE glance
+    line (with lifetime and recent form); the thin-data kind stays in the
+    fold as 'not yet' -- most alerted wallets are thin, and a caution on
+    every card is noise read as a verdict. A good rung under a DO NOT
+    FOLLOW is no longer named good: two verdicts arguing on one card."""
+    from audit import render
+    import alerts
+    _fresh_store()
+    hit = _hit()
+    plain = render.watch_alert(hit)
+    bad = _stored_verdict(
+        wallet="DnfBad" + "b" * 38, trader_quality="UNPROVEN",
+        evidence_state="PROVEN", concerns=["DETERIORATING"],
+        characteristics=[],
+        follow={"state": "DO_NOT_FOLLOW", "basis": "bad_record",
+                "why": ["deteriorating: lifetime expectancy +$149/position, "
+                        "but the last 90 days realised -$2.0K"]},
+        lifetime_quality={"state": "PROVEN"}, recent_form={"state": "WEAK"},
+        activity={"state": "RECENT"})
+    card = render.watch_alert({**hit, "intel": {"verdict": bad}})
+    check("the alert still renders, headline untouched",
+          card.split("\n")[0], plain.split("\n")[0])
+    check("DO NOT FOLLOW with its reason and the pair, above the fold",
+          ("DO NOT FOLLOW</b>: deteriorating" in card.split(
+              "<blockquote expandable>")[0],
+           "Lifetime PROVEN · recent form WEAK" in card), (True, True))
+    check("said once, not again in the fold",
+          card.count("DO NOT FOLLOW"), 1)
+
+    argued = _stored_verdict(
+        wallet="DnfGood" + "g" * 37, trader_quality="CONSISTENT",
+        concerns=["INCONSISTENT"],
+        follow={"state": "DO_NOT_FOLLOW", "basis": "bad_record",
+                "why": ["inconsistent: 8 losing positions in a row"]})
+    named = render.watch_alert({**hit, "intel": {"verdict": argued}})
+    check("a good rung under a DO NOT FOLLOW is not named good",
+          ("WALLET BUY" in named.split("\n")[0], "GOOD DORMANT" in named),
+          (False, False))
+
+    thin = _stored_verdict(
+        wallet="DnfThin" + "t" * 37, trader_quality="UNPROVEN",
+        evidence_state="INSUFFICIENT",
+        follow={"state": "DO_NOT_FOLLOW", "basis": "insufficient_evidence",
+                "why": ["not yet: data confidence PARTIAL — too thin to trust "
+                        "the record, which is not the same as a bad one"]})
+    meh = render.watch_alert({**hit, "intel": {"verdict": thin}})
+    check("thin data leaves everything above the fold as it was",
+          meh.split("<blockquote expandable>")[0],
+          plain.split("<blockquote expandable>")[0])
+    check("and reads 'not yet' in the fold, never DO NOT FOLLOW",
+          ("not yet: data confidence PARTIAL" in meh, "DO NOT FOLLOW" in meh),
+          (True, False))
+    section = render.wallet_verdict_section(thin)
+    check("/wallet words it NOT YET too",
+          ("Follow? — <b>NOT YET</b>" in section, "DO NOT FOLLOW" in section),
+          (True, False))
+
+    good = _stored_verdict(
+        wallet="DnfFollow" + "f" * 35,
+        follow={"state": "FOLLOW", "basis": "record",
+                "why": ["trader quality PROVEN, evidence PROVEN"]},
+        lifetime_quality={"state": "PROVEN"}, recent_form={"state": "STRONG"})
+    gcard = render.watch_alert({**hit, "intel": {"verdict": good}})
+    check("a good verdict's WHY carries the lifetime beside the form",
+          ("GOOD DORMANT BUY" in gcard.split("\n")[0],
+           "Lifetime PROVEN · recent form STRONG" in gcard), (True, True))
+
+    tok = {"mint": "M" * 44, "symbol": "TOK", "price_usd": 1.0}
+    args = ("DnfBad" + "b" * 38, tok, 1.0, 150.0, 150.0, "", {}, 0.0, None,
+            150.0)
+    buy = alerts.buy_card(*args, record=None, verdict=bad)
+    check("a tracked wallet's buy carries the same line, and still goes out",
+          (buy.split("\n")[0].startswith("🟢 <b>BUY $TOK</b>"),
+           "DO NOT FOLLOW" in buy), (True, True))
+
+
+def test_years_old_history_is_judged_on_lifetime_not_on_empty_recent_windows():
+    """Owner §66, dormant years-old history: twenty positions two to three
+    years ago and nothing since. The recent windows are measured and EMPTY,
+    which is QUIET -- not DETERIORATING, not POOR, not a do-not-follow. The
+    lifetime record is judged on its own, and the wallet is DORMANT against
+    its own rhythm (a characteristic, never deleted)."""
+    import time as _t
+    _fresh_store()
+    now = int(_t.time())
+    W = "Ancient" + "1" * 37
+    _q_wallet(W, [(f"A{i % 10}", 1000.0, 1300.0 if i % 5 != 4 else 850.0,
+                   1000 - i * 10, 998 - i * 10) for i in range(20)], now)
+    _, hz, q = _q_assess(W, observed_days=1100, history_complete=True,
+                         mode="backfilled")
+    check("the 1Y and 90D windows hold no recorded trade",
+          (hz["1y"]["state"], hz["1y"]["why"], hz["90d"]["state"]),
+          ("not_measured", "no recorded trade in this period", "not_measured"))
+    check("so recent form is QUIET, in every window -- silence, not unknown",
+          (q["recent_form"]["state"],
+           {w["state"] for w in q["recent_form"]["windows"].values()}),
+          ("QUIET", {"QUIET"}))
+    check("no concern is read into the silence",
+          [c for c in q["concerns"] if c in ("DETERIORATING", "POOR",
+                                              "INCONSISTENT")], [])
+    check("the lifetime record is judged on its own",
+          q["lifetime_quality"]["state"], "CONSISTENT")
+    check("trader quality waits on recent form", q["trader_quality"],
+          "PROMISING")
+    check("WATCH, never DO NOT FOLLOW",
+          (q["follow"]["state"],
+           "lifetime CONSISTENT · recent form QUIET" in q["follow"]["why"]),
+          ("WATCH", True))
+    check("dormant against its own rhythm, as activity and characteristic",
+          (q["activity"]["state"], "DORMANT" in q["characteristics"]),
+          ("DORMANT", True))
+
+
+def test_the_same_trade_from_two_providers_leaves_the_verdict_unchanged():
+    """Owner §66, duplicate provider observations: the webhook and a history
+    backfill (two providers) report the same transactions. The trade key
+    (chain, tx_hash, wallet, token, side) collapses them at ingest, so the
+    verdict -- every dimension of it -- is identical before and after."""
+    import time as _t
+    from data import engine
+    from services import wallet_ledger as wl, wallet_quality as wq
+    ds = _fresh_store()
+    now = int(_t.time())
+    W = "Dupe" + "1" * 40
+
+    def trades(source):
+        out = []
+        for i in range(8):
+            opened = now - (60 - i * 7) * 86400
+            for side, usd, ts in (("buy", 1000.0, opened),
+                                  ("sell", 1300.0 if i % 4 else 900.0,
+                                   opened + 86400)):
+                out.append(ds.Trade(chain="solana", tx_hash=f"dup{i}{side}",
+                                    wallet=W, token=f"D{i % 4}", side=side,
+                                    qty=100.0, usd=usd, price_usd=usd / 100,
+                                    ts=ts, source=source))
+        return out
+
+    def verdict():
+        book = wl.ledger("solana", W)
+        q = wq.assess(book, wl.horizons(book, observed_from=now - 70 * 86400),
+                      {"coverage_mode": "tracked"}, now=now)
+        return (q["evidence_state"], q["trader_quality"], q["concerns"],
+                q["follow"]["state"], q["lifetime_quality"]["state"],
+                q["recent_form"]["state"], q["activity"]["state"],
+                q["recency"]["all"]["graded_positions"])
+    first = [ds.repo.ingest_trade(t) for t in trades("helius")]
+    before = verdict()
+    again = [ds.repo.ingest_trade(t) for t in trades("zerion")]
+    check("every first observation is new", sum(first), 16)
+    check("the second provider's copies are not", sum(again), 0)
+    check("one row per trade", engine.scalar(
+        "SELECT COUNT(*) FROM trades WHERE wallet=?", (W,), default=0), 16)
+    check("the verdict is the same, dimension by dimension", verdict(), before)
+    check("over the eight positions it saw once", before[-1], 8)
+
+
+def test_a_transfer_only_wallet_is_a_non_trader_left_out_never_deleted():
+    """Owner §26: exclude exchanges, bridges, routers, service wallets,
+    treasury, infrastructure, bots, dust/airdrop wallets and
+    self-transfer-only wallets from trader rankings (keep the records). A
+    transfer-only wallet had no ledger book, so it was missing from rankings
+    only by accident and cleanup filed it as 'insufficient'. Now cleanup's
+    preview names it `non_trader` -- only where RayTrack would have SEEN a
+    trade (tracked or backfilled), with 3+ transfers and none -- excludes it
+    on apply, deletes nothing, leaves a dormant one alone, and says
+    'self-transfer only' when every counterparty is its own operator group.
+    The new bridge / treasury / multisig / vault / distributor / airdrop
+    labels are infrastructure."""
+    import time as _t
+    from data import engine, registry, repo
+    from services import (wallet_cleanup as wc, wallet_ledger as wl,
+                          wallet_quality as wq, wallet_terminal as wt)
+    _fresh_store()
+    wc.CHUNK_PAUSE_S = 0
+    now = int(_t.time())
+    mover, unseen, c, d, trader, sleepy = (
+        "NtMover" + "m" * 37, "NtUnseen" + "u" * 36, "NtSelfC" + "c" * 37,
+        "NtSelfD" + "d" * 37, "NtTrader" + "t" * 36, "NtSleepy" + "s" * 36)
+
+    def backfilled(w):
+        engine.execute(
+            "INSERT INTO wallet_backfills(chain,wallet,state,requested_ts,"
+            "finished_ts,pages,oldest_ts,reached_start) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            ("solana", w, "COMPLETE", now - 86400, now - 3600, 2,
+             now - 200 * 86400, 1), write=True)
+
+    def moves(w, n, tag):
+        for k in range(n):
+            repo.record_flow("solana", {
+                "wallet": w, "token": f"Air{k}" + "a" * 36,
+                "sig": f"{tag}{k}", "direction": "in" if k % 2 else "out",
+                "counterparty": f"Peer{tag}{k}" + "p" * 30,
+                "ts": now - (k + 1) * 86400, "kind": "transfer_in"})
+
+    for w in (mover, unseen, c, d, trader, sleepy):
+        repo.upsert_wallet("solana", w)
+    for w in (mover, c, d, trader, sleepy):
+        backfilled(w)
+    moves(mover, 4, "mv")
+    moves(unseen, 4, "un")
+    moves(trader, 4, "tr")
+    moves(sleepy, 4, "sl")
+    for k in range(3):                       # C keeps topping up D: one operator
+        _op_fund(c, d, f"self{k}", now - (k + 2) * 86400)
+    _q_wallet(trader, [(f"NT{i}", 1000.0, 1200.0, 30 - i * 5, 29 - i * 5)
+                       for i in range(3)], now)
+    registry.observe("solana", sleepy, source="WATCH_ALERT", token="TokZ",
+                     alert_type="dormant", observed_at=now - 100 * 86400)
+    transfers = engine.scalar("SELECT COUNT(*) FROM token_transfers", default=0)
+    wallets = engine.scalar("SELECT COUNT(*) FROM wallets", default=0)
+
+    run = wc.preview(by="alice", wait=True)["run"]
+    cls = {r["wallet"]: r for r in engine.query(
+        "SELECT wallet, class, reason, proposed_flag, dormant FROM "
+        "wallet_classes") or []}
+    check("the preview finished", run["state"], "previewed")
+    check("a backfilled wallet with 4 transfers and no trade is a non-trader",
+          (cls[mover]["class"], cls[mover]["proposed_flag"]),
+          ("non_trader", "EXCLUDED"))
+    check("with the evidence in its reason",
+          "4 transfers" in cls[mover]["reason"]
+          and "no trade while backfilled" in cls[mover]["reason"], True)
+    check("the same transfers unseen by full coverage are unknown, not a "
+          "finding", (cls[unseen]["class"] in ("insufficient", "recent"),
+                      cls[unseen]["proposed_flag"]), (True, "ACTIVE"))
+    check("a wallet that trades is never a non-trader",
+          cls[trader]["class"] != "non_trader", True)
+    check("every counterparty in its own operator group: self-transfer only",
+          (cls[c]["class"], cls[d]["class"],
+           cls[c]["reason"].startswith("self-transfer only"),
+           cls[d]["reason"].startswith("self-transfer only")),
+          ("non_trader", "non_trader", True, True))
+    check("a dormant non-trader is classified and left alone",
+          (cls[sleepy]["class"], cls[sleepy]["dormant"],
+           cls[sleepy]["proposed_flag"]), ("non_trader", 1, None))
+    check("counted in the run", run["counts"]["non_trader"], 4)
+    check("and offered by the vocabulary as a class that leaves rankings",
+          ("non_trader" in wc.vocabulary()["classes"],
+           "non_trader" in wc.vocabulary()["exclude_classes"]), (True, True))
+
+    done = wc.apply(by="bob")
+    check("apply excludes the non-traders, never the dormant one",
+          (engine.scalar("SELECT ranking_flag FROM wallet_classes WHERE "
+                         "wallet=?", (mover,)),
+           engine.scalar("SELECT ranking_flag FROM wallet_classes WHERE "
+                         "wallet=?", (sleepy,))), ("EXCLUDED", None))
+    check("apply reports it", done["applied"]["excluded"] >= 3, True)
+    check("nothing was deleted",
+          (engine.scalar("SELECT COUNT(*) FROM token_transfers", default=0),
+           engine.scalar("SELECT COUNT(*) FROM wallets", default=0)),
+          (transfers, wallets))
+
+    # The wallet page asks the same helper, only for a no-trade page.
+    prof = {"coverage_mode": "backfilled",
+            "backfill": {"reached_start": True, "age_bounded": False}}
+    book = wl.ledger("solana", mover)
+    page = wt.quality("solana", mover, book, prof, {})
+    check("its page reads DO NOT FOLLOW: not a trader",
+          (page["follow"]["state"], page["follow"]["basis"]),
+          ("DO_NOT_FOLLOW", "not_a_trader"))
+
+    for label in ("bridge", "treasury", "multisig", "vault", "distributor",
+                  "airdrop"):
+        got = wq.infrastructure({"labels": [label]})
+        check(f"a `{label}` label is infrastructure, left out of rankings",
+              (got["excluded_from_rankings"], got["kind"]),
+              (True, "infrastructure"))
+    wc.CHUNK_PAUSE_S = 0.05
+
+
+def test_top_wallets_rows_carry_every_verdict_dimension():
+    """Owner §23/§25/§29 on the list: every Top Wallets row carries the
+    follow verdict, the lifetime quality, the recent form and the current
+    activity as SEPARATE fields, copied from the assessment the build
+    already made (no extra read), and the export writes them. One lucky
+    trade cannot produce a fake top-wallet result: it ranks below the
+    tested wallet and reads 'not yet', never FOLLOW."""
+    import time as _t
+    from services import top_wallets as tw, wallet_export as WX
+    _fresh_store()
+    tw.clear_cache()
+    now = int(_t.time())
+    proven, lucky = "TwProven" + "1" * 36, "TwLucky" + "1" * 37
+    _q_consistent(proven, now)
+    # A third trade (still open) so it clears the list's 3-trade floor.
+    _q_wallet(lucky, [("Moon", 1000.0, 20_000.0, 10, 8),
+                      ("Moon2", 500.0, None, 2, None)], now)
+    got = tw.top_wallets(period="all", min_sample=1)
+    rows = {r["wallet"]: r for r in got["rows"]}
+    p, l_ = rows[proven], rows[lucky]
+    check("the tested wallet ranks first despite the smaller P&L",
+          (got["rows"][0]["wallet"], l_["total_pnl_usd"] > p["total_pnl_usd"]),
+          (proven, True))
+    # Nobody tracks or backfilled it here, so its data is PARTIAL: a good
+    # record on partial data is WATCH -- confirm before following.
+    check("every dimension on the row, apart",
+          (p["data_confidence"], p["follow_state"], p["follow_basis"],
+           "PARTIAL data" in p["follow_why"], p["lifetime_quality"],
+           p["activity_state"], p["recent_form"] in ("STRONG", "GOOD")),
+          ("PARTIAL", "WATCH", "record", True, "CONSISTENT", "ACTIVE", True))
+    check("the lucky trade reads 'not yet', never FOLLOW",
+          (l_["follow_state"], l_["follow_basis"],
+           l_["follow_why"].startswith("not yet")),
+          ("DO_NOT_FOLLOW", "insufficient_evidence", True))
+    keys = {k for k, _ in WX.TOP_COLUMNS}
+    check("the Top Wallets export writes them",
+          {"follow_state", "follow_why", "lifetime_quality", "recent_form",
+           "activity_state"} <= keys, True)
+    bundle = WX.gather_top(period="all", min_sample=1)
+    check("and every column is a key the row carries",
+          sorted(k for k in keys if k not in bundle["rows"][0]), [])
+    tw.clear_cache()
 
 
 if __name__ == "__main__":

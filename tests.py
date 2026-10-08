@@ -39475,6 +39475,15 @@ def test_each_buy_carries_its_entry_quality_and_unknown_age_stays_unknown():
     check("the aggregate counts the timing mix over decisions",
           {k: st["entry_timing"][k] for k in ("EARLY", "MID", "LATE", "UNKNOWN")},
           {"EARLY": 1, "MID": 0, "LATE": 1, "UNKNOWN": 1})
+    # A recorded reading two hours from the buy (a cached one) is another
+    # market: it is not called the entry cap.
+    far = fr.entry_context("solana", {
+        "token": C, "ts": t0 + 120, "price_usd": 1.0, "mcap_usd": 9e6,
+        "liq_usd": 1e5, "market_basis": "cached_reading",
+        "market_ts": t0 + 120 - 7200})
+    check("a recorded reading far from the buy is not the entry cap",
+          (far["entry_mcap_usd"], bool(far["unknown"].get("entry_mcap"))),
+          (None, True))
 
 
 def test_entry_timing_tells_an_early_entry_from_a_late_one():
@@ -39790,6 +39799,14 @@ def test_a_token_sent_to_a_linked_wallet_is_not_a_sell_and_grades_nothing():
     check("and the trade quality section states the reconstruction",
           (rec["transfers_out"], rec["internal_transfers"],
            rec["transferred_positions"]), (2, 1, 1))
+    # The page READS it: the closed-positions row says "sent away" rather
+    # than printing a realised $0, and the token table does not mark it.
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "dashboard", "web", "src", "components",
+                            "WalletIntel.tsx"), encoding="utf-8").read()
+    check("the positions table renders the transfer state",
+          ('r.closed_by === "transfer"' in src, '"TRANSFERRED"' in src,
+           "transfer_note" in src), (True, True, True))
 
 
 def test_a_trade_seen_by_the_webhook_and_the_backfill_is_one_trade_with_one_book():

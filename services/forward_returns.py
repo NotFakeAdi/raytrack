@@ -483,7 +483,13 @@ def entry_context(chain: str, buy: dict, *, memo: dict | None = None) -> dict:
     out = {"entry_mcap_usd": None, "entry_liq_usd": None,
            "entry_market_basis": None, "token_age_sec": None,
            "age_basis": None, "unknown": {}}
-    if buy.get("mcap_usd") is not None:
+    # A recorded reading taken far from the buy (`cached_reading` is the
+    # last one the bot happened to hold) is a different market: it is
+    # passed over for a snapshot near the buy rather than called the entry.
+    mts = buy.get("market_ts")
+    recorded_near = (mts is None
+                     or abs(int(mts) - buy_ts) <= ENTRY_CONTEXT_TOL)
+    if buy.get("mcap_usd") is not None and recorded_near:
         out["entry_mcap_usd"] = float(buy["mcap_usd"])
         out["entry_liq_usd"] = (float(buy["liq_usd"])
                                 if buy.get("liq_usd") is not None else None)
@@ -1009,7 +1015,7 @@ def forward_pass(limit: int = PER_PASS, *, now: int | None = None) -> dict:
         cid = int((cursors.cursor(JOB) or {}).get("cursor_id") or 0)
         rows = engine.query(
             "SELECT id, chain, tx_hash, wallet, token, ts, qty, usd, price_usd, "
-            "mcap_usd, liq_usd, market_basis "
+            "mcap_usd, liq_usd, market_basis, market_ts "
             "FROM trades WHERE id > ? AND side='buy' AND usd IS NOT NULL "
             "AND price_usd IS NOT NULL AND price_usd > 0 ORDER BY id LIMIT ?",
             (cid, int(limit))) or []

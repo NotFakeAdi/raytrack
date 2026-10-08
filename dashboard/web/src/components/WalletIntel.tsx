@@ -651,8 +651,21 @@ export function Positions({ chain, p, onReplay }: {
           rows={(p.closed ?? []).map((r) => [
             <TokenLink chain={chain} token={r.token} symbol={r.symbol} />,
             <Money value={r.invested_usd} />,
-            <Money value={r.realised_usd} tone state={r.realised_state}
-                   missing="no sell of this position could be priced" />,
+            // Section 31: a bag a TRANSFER emptied was not sold. With no sell
+            // there is no result at all -- "sent away", never $0; with sells
+            // first, what they realised stands and the rest is marked sent.
+            r.closed_by === "transfer" && !r.sells
+              ? <span className="muted" title={r.transfer_note ?? undefined}>
+                  {r.internal_transfers ? "sent to a linked wallet" : "sent away"}
+                </span>
+              : r.closed_by === "transfer"
+                ? <span title={r.transfer_note ?? undefined}>
+                    <Money value={r.realised_usd} tone state={r.realised_state}
+                           missing="no sell of this position could be priced" />
+                    <span className="muted small"> · rest sent away</span>
+                  </span>
+                : <Money value={r.realised_usd} tone state={r.realised_state}
+                         missing="no sell of this position could be priced" />,
             r.roi_pct != null ? pct(r.roi_pct) : "—",
             dur(r.hold_seconds),
             <Cap value={r.entry_mcap} basis={r.entry_mcap_basis ?? "reading recorded at the buy"} />,
@@ -802,8 +815,10 @@ export function TokenPerformance({ chain, t, onReplay, actions }: {
           <Money value={r.capital_usd} />,
           <Money value={r.realised_usd} tone state={r.realised_state}
                  missing="nothing sold, or no sell could be priced" />,
-          r.status === "CLOSED"
-            ? <span className="muted" title="Nothing is held, so there is nothing to mark">—</span>
+          r.status === "CLOSED" || r.status === "TRANSFERRED"
+            ? <span className="muted" title={r.status === "TRANSFERRED"
+                ? "Sent to another wallet, not sold: nothing is held here, so there is nothing to mark"
+                : "Nothing is held, so there is nothing to mark"}>—</span>
             : <Money value={r.unrealised_usd} tone state={r.price_state}
                      missing="no stored price for this token" />,
           <Money value={r.total_pnl_usd} tone />,

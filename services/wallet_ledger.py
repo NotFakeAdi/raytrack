@@ -1475,7 +1475,9 @@ def behaviour(book: dict) -> dict:
         if b["invested_usd"]:
             sizes.append(b["invested_usd"])
         if b["sells"]:
-            if b["open"]:
+            # A bag whose last tokens LEFT by transfer was only partly sold:
+            # the sells are an exit, the transfer is not (section 31).
+            if b["open"] or b.get("closed_by") == "transfer":
                 partial_exits += 1
             else:
                 full_exits += 1

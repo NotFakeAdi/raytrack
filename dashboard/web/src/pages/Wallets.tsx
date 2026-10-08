@@ -322,6 +322,100 @@ function Leaders({ rows, builtAt, methods, chain }: {
   );
 }
 
+interface RosterEvent {
+  id: number;
+  chain: string;
+  wallet: string;
+  nickname?: string | null;
+  change: "ADDED" | "REMOVED";
+  at: number;
+  before: string | null;
+  after: string | null;
+  why: string | null;
+  silent: boolean;
+  announced_at: number | null;
+}
+
+interface Roster {
+  ok?: boolean;
+  reason?: string;
+  good: number | null;
+  baseline: string | null;
+  last_digest_at: number | null;
+  interval_min: number;
+  events: RosterEvent[];
+}
+
+/**
+ * GOOD WALLETS — RECENT CHANGES (.399). The roster the Home group's
+ * "Good wallets update" reports: how many wallets are good now, and the
+ * latest that entered or left the good category, with the quality word
+ * before and after and why. One slow read of a stored table; a change made
+ * during a re-assessment after a rules change is marked as the silent
+ * baseline it was, never as news.
+ */
+function RosterChanges({ chain }: { chain: string }) {
+  const q = chain ? `?chain=${encodeURIComponent(chain)}` : "";
+  const live = useLive<Roster>(`/wallets/roster${q}`, { interval: REFRESH.slow });
+  const columns: Column<RosterEvent>[] = [
+    { key: "at", label: "When", sort: (r) => r.at,
+      cell: (r) => <span className="small">{ago(r.at)} ago</span> },
+    { key: "wallet", label: "Wallet", sticky: true,
+      cell: (r) => (
+        <span className="stack">
+          <WalletLink chain={r.chain} address={r.wallet} from="Good wallets" />
+          <Chain chain={r.chain} />
+        </span>
+      ) },
+    { key: "change", label: "Change",
+      cell: (r) => (
+        <Badge tone={r.change === "ADDED" ? "ok" : "bad"}>
+          {r.change === "ADDED" ? "Added" : "Removed"}
+        </Badge>
+      ) },
+    { key: "moved", label: "Before → after",
+      cell: (r) => (
+        <span className="small">
+          {word(r.before) || (r.change === "ADDED" ? "not good" : "good")}
+          {" → "}
+          <b>{word(r.after) || (r.change === "ADDED" ? "good" : "not good")}</b>
+        </span>
+      ) },
+    { key: "why", label: "Why",
+      cell: (r) => (
+        <span className="small">
+          {r.why ?? <span className="muted">no reason recorded</span>}
+          {r.silent && (
+            <span className="muted"> · baseline, not announced</span>
+          )}
+        </span>
+      ) },
+  ];
+  return (
+    <Panel title="Good wallets — recent changes" live={live}
+           note="added to or removed from the good category, newest first">
+      <Body live={live} rows={3}>
+        {(d) => (
+          <>
+            <p className="muted small">
+              {d.good == null ? "The good-wallet count could not be read."
+                : `${num(d.good)} wallet${d.good === 1 ? "" : "s"} good now.`}
+              {d.baseline && d.baseline !== "LIVE" &&
+                " Verdicts are being re-assessed, so changes are recorded and not announced yet."}
+              {d.last_digest_at
+                ? ` Last Home-group update ${ago(d.last_digest_at)} ago.`
+                : " No Home-group update has gone out yet."}
+            </p>
+            <DataTable rows={d.events} columns={columns} dense
+                       rowKey={(r) => String(r.id)}
+                       empty="No wallet has entered or left the good category yet." />
+          </>
+        )}
+      </Body>
+    </Panel>
+  );
+}
+
 const emptyFilters = {
   chain: "",
   status: "",
@@ -646,6 +740,7 @@ export default function Wallets() {
       {view === "all" && <StaleNote reads={[{ what: "the wallet database", ...live }]} />}
 
       <WalletsOverview chain={String(f.chain || "")} />
+      <RosterChanges chain={String(f.chain || "")} />
 
       <div className="filters wrap">
         <Tabs value={view} onChange={(v) => setView(v)}

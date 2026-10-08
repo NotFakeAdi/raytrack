@@ -221,3 +221,21 @@ dashboard or an admin is the canonical nickname; a member's never is.
 - **Tracked Wallet Performance** (`performance()`, `GET /tracked-wallets`)
   is the ONE ledger batched per chain, cached 45s, no provider call; a
   wallet with no trades has None, never $0.
+
+### Tracked confluence and distribution (`.397`)
+
+`services/confluence.py` is the ONE rule for "several tracked wallets moved
+one token together"; the old CONVICTION cluster (`db.cluster_for`,
+`alerts.cluster`) and its SOL-sized knobs are gone. It reads the durable
+`trades` table (USD, so a USDC-paid buy is never $0) for live webhook trades
+only -- a history backfill must never fabricate a confluence -- inside
+`confluence_window_min`, counts a wallet only past `confluence_min_usd`, and
+counts operator-linked wallets ONCE (`token_intel.crowd`). Buys need 2
+independent wallets, sells (`TRACKED DISTRIBUTION`) 3. The dedup key carries
+the window bucket and the tier (independent count, capped at 5), so a
+member's DCA sends nothing and a card goes again only when the tier rises.
+It runs from the webhook loop AFTER `_record_leg` (the trade must already be
+in `trades`); the home copy goes through ops delivery as
+MULTIPLE_WALLET_BUY / TRACKED_DISTRIBUTION and names only wallets tracked in
+a home room or in the universe -- a DM list's wallet never appears there.
+Solana only: nothing streams EVM tracked wallets.

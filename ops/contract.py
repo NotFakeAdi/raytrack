@@ -233,6 +233,10 @@ SMART_MONEY_LIKE = "SMART_MONEY_LIKE_ACTIVITY"
 # docs/ALERT_OWNERSHIP.md is the table.
 TRACKED_WALLET_BUY = "TRACKED_WALLET_BUY"
 MULTIPLE_WALLET_BUY = "MULTIPLE_WALLET_BUY"
+#: Owner section 45: three or more INDEPENDENT tracked wallets cutting one
+#: token inside a window -- ONE warning card, never one per seller
+#: (`services/confluence`). The sell twin of MULTIPLE_WALLET_BUY.
+TRACKED_DISTRIBUTION = "TRACKED_DISTRIBUTION"
 TOKEN_MILESTONE = "TOKEN_MILESTONE"
 #: §16E. Volume that is genuinely accelerating, which is a different
 #: event from volume that spiked -- `intel/volume_regime.py` owns the
@@ -295,6 +299,7 @@ FAMILY_OF = {
     # and lifecycle ones are INTELLIGENCE, because "we found a wallet" is
     # not the same interruption as "a wallet you track just bought".
     TRACKED_WALLET_BUY: WALLET, MULTIPLE_WALLET_BUY: WALLET,
+    TRACKED_DISTRIBUTION: WALLET,
     TOKEN_MILESTONE: MARKET, WINNER_DISCOVERED: MARKET,
     VOLUME_SURGE: MARKET,
     EARLY_BUYER_DISCOVERED: INTELLIGENCE,
@@ -366,6 +371,9 @@ PRIORITY_MEANING = {
 DEFAULT_PRIORITY = {
     WHALE_BUY: P1, FRESHIE_BUY: P1, DORMANT_REENTRY: P1,
     LARGE_SELL: P2, CONVICTION: P2,
+    # Several independent tracked wallets leaving one token is the
+    # warning the owner asked for by name (section 45).
+    TRACKED_DISTRIBUTION: P1,
     BUNDLE_LIKE: P2, VERIFIED_BUNDLE: P1,
     FUNDING_LINEAGE: P2,
     # P2, not P1. A sustained volume move is worth knowing and is not

@@ -199,15 +199,10 @@ def position(wallet: str, mint: str) -> dict:
     return out
 
 
-def cluster_for(mint: str, window_min: int, min_sol: float):
-    """Distinct buyers of `mint` inside the window, newest first."""
-    cutoff = int(time.time()) - window_min * 60
-    with _lock, conn() as c:
-        rows = c.execute(
-            "SELECT wallet, MAX(ts) AS ts, SUM(sol) AS sol FROM events "
-            "WHERE mint=? AND side='buy' AND ts>=? GROUP BY wallet HAVING sol>=? "
-            "ORDER BY ts DESC", (mint, cutoff, min_sol)).fetchall()
-    return [dict(r) for r in rows]
+# `cluster_for` lived here: the CONVICTION cluster's buyers, summed in SOL
+# from this log. A buy paid in USDC (or in wSOL the wallet already held) is
+# 0 SOL here, so it fell under the floor or read as $0, and linked wallets
+# counted as independent. `services/confluence` reads `trades` in USD now.
 
 
 def last_alert(mint: str):
@@ -583,6 +578,24 @@ def notify_skip(chat_id, event_id: str, kind: str, reason: str, **kw) -> None:
     nid = notify_claim(chat_id, event_id, kind, **kw)
     if nid:
         notify_suppressed(nid, reason)
+
+
+def notified_any(chat_id, event_ids) -> bool:
+    """Did any of these events actually REACH this chat? One indexed read.
+
+    For a tracked confluence: a card at this tier or higher already sent in
+    this window (or the last) means the room has been told, and a window
+    boundary is not a reason to tell it again."""
+    ids = [str(e) for e in event_ids or () if e]
+    if not ids:
+        return False
+    marks = ",".join("?" for _ in ids)
+    with _lock, conn() as c:
+        r = c.execute(
+            f"SELECT 1 FROM notifications WHERE chat_id=? AND event_id IN "
+            f"({marks}) AND sent_at IS NOT NULL LIMIT 1",
+            (int(chat_id), *ids)).fetchone()
+    return bool(r)
 
 
 def notifications(limit: int = 100, chat_id=None) -> list[dict]:

@@ -3348,6 +3348,54 @@ def _reclassify(tiers: list[str], intel: dict) -> list[str]:
     return swapped or [head]
 
 
+# ---------------------------------------------------------------------------
+# WHO on a tracked-wallet alert (owner sections 47/48): the wallet's label
+# and the quality word its STORED verdict earns, on one line. Pure: the
+# caller reads the name (data.nicknames, the room's own list) and the
+# verdict (data.wallet_verdicts.for_alert) and hands both in.
+# ---------------------------------------------------------------------------
+
+#: What a wallet with no stored verdict is called beside its name. Cut from
+#: NOT_ASSESSED so the two cannot drift: never "unproven" -- UNPROVEN is a
+#: verdict, and nobody reached one.
+NOT_ASSESSED_SHORT = NOT_ASSESSED.split(" yet")[0]
+
+
+def quality_word(v: dict | None, *, entry: bool = True) -> str | None:
+    """The word(s) a stored verdict earns beside a wallet's name: "Good
+    Dormant", "Proven", "Promising" -- or None when there is no verdict.
+
+    The same rules as `verdict_name`: only a GOOD rung is called good, POOR
+    vetoes it, and DORMANT (a characteristic) only says when the wallet
+    woke, so it is said of an ENTRY alone -- a sell is never "Good
+    Dormant"."""
+    v = v or {}
+    q = v.get("trader_quality")
+    if not q:
+        return None
+    if _verdict_good(v):
+        dormant = entry and "DORMANT" in (v.get("characteristics") or [])
+        return "Good Dormant" if dormant else str(q).capitalize()
+    word = str(q).replace("_", " ").capitalize()
+    if "POOR" in (v.get("concerns") or []):
+        word += ", poor record"
+    return word
+
+
+def who_tag(name, verdict: dict | None, *, entry: bool = True,
+            href: str | None = None) -> str:
+    """'<b>UncleWhale</b> · Good Dormant', '<b>UncleWhale</b> · Proven',
+    '<b>UncleWhale</b> · <i>not assessed</i>' -- or the quality alone when
+    the wallet has no name. Escaped here; `href` links the name."""
+    label = None
+    if name:
+        label = (f'<a href="{esc(href)}">{esc(name)}</a>' if href
+                 else f"<b>{esc(name)}</b>")
+    q = quality_word(verdict, entry=entry)
+    tag = esc(q) if q else f"<i>{NOT_ASSESSED_SHORT}</i>"
+    return f"{label} · {tag}" if label else tag
+
+
 def _connections_block(intel: dict) -> list[str]:
     """Other wallets this one is connected to, exchanges excluded.
 

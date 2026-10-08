@@ -395,80 +395,12 @@ def _describe(have: frozenset) -> str:
 
 
 # ------------------------------------------------------------- many wallets --
-
-def aggregate(events: list[dict]) -> dict:
-    """One event score over several wallets that bought the same token.
-
-    §11: every contributing wallet is scored, not just the largest, and a
-    wallet nobody could score is COUNTED rather than dropped. "Smart money 84,
-    over 2 of 3 wallets" and "smart money 84" are different claims, and only
-    the first one is true.
-
-    §12: a cluster of wallets that funded each other is not three independent
-    opinions. `related` carries how many of the pairs the store already links,
-    so a card can say so instead of presenting a cluster as consensus.
-    """
-    scored = [e for e in events
-              if (e.get("signal") or {}).get("score") is not None]
-    if not scored:
-        return {"score": None, "wallets": len(events), "scored": 0,
-                "reason": "no wallet in this event could be scored"}
-
-    values = sorted((e["signal"]["score"] for e in scored), reverse=True)
-    strongest = values[0]
-    mean = sum(values) / len(values)
-    # The strongest wallet leads, because one excellent buyer among three is
-    # the news; the mean stops one good wallet carrying a crowd of nothing.
-    value = 0.6 * strongest + 0.4 * mean
-
-    qualities = [(e.get("quality") or {}).get("quality", {}).get("score")
-                 for e in events]
-    qualities = [q for q in qualities if q is not None]
-
-    return {
-        "score": round(value, 1),
-        "band": significance.band(value),
-        "wallets": len(events),
-        "scored": len(scored),
-        # Said explicitly. len(events) - len(scored) wallets contributed to the
-        # alert and to nothing in this number.
-        "unscored": len(events) - len(scored),
-        "strongest": round(strongest, 1),
-        "mean": round(mean, 1),
-        "total_buy_usd": round(sum(e.get("buy_usd") or 0 for e in events), 2) or None,
-        "wallet_quality_mean": round(sum(qualities) / len(qualities), 1)
-                               if qualities else None,
-        "wallet_quality_scored": f"{len(qualities)}/{len(events)}",
-        "evidence": f"{len(scored)}/{len(events)} wallets scored",
-    }
-
-
-def relatedness(chain: str, wallets: list[str]) -> dict:
-    """How many of these wallets the store already links to each other.
-
-    Never a claim of common ownership -- intel/relations.py refuses that and so
-    does this. It answers "are these independent opinions or one", which is the
-    difference between three smart wallets agreeing and one person with three
-    keys.
-    """
-    uniq = sorted({w for w in wallets if w})
-    if len(uniq) < 2 or not _ready():
-        return {"pairs": 0, "linked": 0, "note": None}
-    marks = ",".join("?" for _ in uniq)
-    try:
-        rows = engine.query(
-            f"SELECT wallet_a, wallet_b, kind, confidence FROM "
-            f"wallet_relationships WHERE chain=? AND wallet_a IN ({marks}) "
-            f"AND wallet_b IN ({marks})", (chain, *uniq, *uniq))
-    except Exception:                               # pragma: no cover
-        return {"pairs": 0, "linked": 0, "note": None}
-    pairs = len(uniq) * (len(uniq) - 1) // 2
-    linked = len({(r["wallet_a"], r["wallet_b"]) for r in rows})
-    return {
-        "pairs": pairs, "linked": linked,
-        "kinds": sorted({r["kind"] for r in rows}),
-        "confidence": sorted({r["confidence"] for r in rows}),
-        "note": (f"{linked} of {pairs} wallet pairs here are already linked — "
-                 "treat these as fewer independent opinions than wallets")
-                if linked else None,
-    }
+#
+# `aggregate` and `relatedness` lived here: an event score over a CONVICTION
+# cluster's wallets and a pair count of the ones the store already linked.
+# Their one caller was `app._cluster_intel`, which went with the cluster
+# detector it served. Several tracked wallets on one token is decided by
+# `services/confluence` now, its independence by `token_intel.crowd`
+# (operator groups count once) and each wallet's quality by its stored
+# verdict -- one rule per fact, rather than a second reader of the same
+# independence question that could disagree with the first.

@@ -364,6 +364,44 @@ def still_wants(r: dict, address: str) -> bool:
                 and e.get("activated") == r.get("activated"))
 
 
+def _lists_in(chat_ids):
+    want = {int(c) for c in chat_ids or () if str(c).lstrip("-").isdigit()}
+    for k, own in _db.items():
+        try:
+            chat = int(k.split(":")[0])
+        except (ValueError, IndexError):
+            continue
+        if chat in want:
+            yield own
+
+
+def names_in(chat_ids, addresses) -> dict:
+    """{address: name} from the lists KEPT IN these chats only.
+
+    A card posted in a room may name a wallet the way that room's own lists
+    name it -- never the way somebody's DM list does: a DM nickname printed
+    in a group would tell the group what that person tracks (`.154`).
+    First name found wins; unnamed wallets are absent."""
+    wanted = {norm(a): a for a in addresses or () if a}
+    out: dict = {}
+    for own in _lists_in(chat_ids):
+        for addr, e in own.items():
+            if addr in wanted and e.get("name") and wanted[addr] not in out:
+                out[wanted[addr]] = e["name"]
+    return out
+
+
+def tracking_in(chat_ids, chain: str | None = "solana") -> set[str]:
+    """Every wallet with tracking ON in a list kept in these chats -- the
+    wallets a room can already see it tracks, alerts switched on or not."""
+    out = set()
+    for own in _lists_in(chat_ids):
+        for addr, e in own.items():
+            if e.get("tracking") and (chain is None or e.get("chain") == chain):
+                out.add(addr)
+    return out
+
+
 def counts() -> dict:
     """Aggregate only -- for the admin view and /health. Never per person."""
     lists = [own for own in _db.values() if own]

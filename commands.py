@@ -2019,7 +2019,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                 pass
         lines += ["", day,
                   f"min buy here: {own} · "
-                  f"cluster: {config.CLUSTER_MIN_WALLETS}+ in {config.CLUSTER_WINDOW_MIN}m",
+                  f"confluence: {config.CLUSTER_MIN_WALLETS}+ wallets in "
+                  f"{config.CONFLUENCE_WINDOW_MIN}m",
                   f"routing to {len(CHAT_IDS)} chat(s)"]
         if not ADMIN_IDS:
             lines += ["", "⚠️ TELEGRAM_ADMIN_IDS unset — anyone here can edit the list"]
@@ -2969,7 +2970,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                     + '\n\nSend /help for everything this bot does.', mid)
 
 
-# What each threshold actually decides. A bare "cluster_min_sol = 0.25" tells you
+# What each threshold actually decides. A bare "min_buy_sol = 1.0" tells you
 # the number and nothing about what moves if you change it, and these are the
 # only knobs anyone tunes.
 SETTING_HELP = {
@@ -2997,15 +2998,23 @@ SETTING_HELP = {
     "min_change_usd": ("Large position change",
                        "A trade that moves a position by half or more alerts when it "
                        "is worth at least this."),
-    "cluster_window_min": ("Cluster window",
-                           "Buys this many minutes apart still count as the same move."),
-    "cluster_min_wallets": ("Cluster size",
-                            "How many different wallets must buy one token before it counts "
-                            "as conviction rather than coincidence."),
-    "cluster_min_sol": ("Cluster size floor",
-                        "Total SOL a cluster must be worth before it alerts."),
-    "cluster_escalate_at": ("Escalate at",
-                            "A cluster alerts again, once, if it reaches this many wallets."),
+    # Tracked-wallet confluence (services/confluence): ONE card when
+    # several tracked wallets move one token together, again only when more
+    # independent wallets join.
+    "cluster_min_wallets": ("Confluence size",
+                            "How many INDEPENDENT tracked wallets must buy one token inside "
+                            "the window before it is one confluence card. Wallets linked by "
+                            "funding count once."),
+    "cluster_min_usd": ("Confluence floor",
+                        "Combined USD a confluence must reach before this chat hears it."),
+    "confluence_window_min": ("Confluence window",
+                              "Buys (or sells) this many minutes apart still count as one move."),
+    "confluence_min_usd": ("Per-wallet floor",
+                           "A wallet counts only once it has put in (or taken out) this much "
+                           "USD in the window. An unpriced trade never counts as $0."),
+    "confluence_min_sellers": ("Distribution size",
+                               "Independent tracked wallets that must sell one token inside the "
+                               "window before the one distribution warning goes out."),
     "token_cooldown_min": ("Per-token cooldown",
                            "Minutes of silence after alerting on a token, so one runner "
                            "cannot fill the channel."),
@@ -3020,7 +3029,8 @@ SETTING_GROUPS = [
                                            "min_dca_usd", "min_change_usd",
                                            "min_buy_sol", "min_sell_sol", "alert_a_sells"]),
     ("When several wallets together alert",
-     ["cluster_min_wallets", "cluster_window_min", "cluster_min_sol", "cluster_escalate_at"]),
+     ["cluster_min_wallets", "cluster_min_usd", "confluence_window_min",
+      "confluence_min_usd", "confluence_min_sellers"]),
     ("Noise control", ["token_cooldown_min", "followup_min"]),
 ]
 
@@ -3058,7 +3068,7 @@ def _settings_card(chat_id, advanced: bool = False) -> str:
                            if until and until < 4e9 else "")
         if until else "<b>on</b>"))
     titles = {"When one wallet alerts on its own": ("👛", "WALLET ALERTS"),
-              "When several wallets together alert": ("👥", "CLUSTER ALERTS"),
+              "When several wallets together alert": ("👥", "CONFLUENCE ALERTS"),
               "Noise control": ("🔕", "COOLDOWNS")}
     for heading, keys in SETTING_GROUPS:
         rows = [k for k in keys if k in trackprefs.PER_CHAT_KEYS]
@@ -3104,9 +3114,13 @@ def _setting_words(key: str, value) -> str:
         return f"{value:g} SOL" if isinstance(value, (int, float)) else f"{value} SOL"
     if key.endswith("_usd"):
         return f"${value:,.0f}" if isinstance(value, (int, float)) else f"${value}"
+
+    if key.endswith("_usd"):
+        return (f"${value:,.0f}" if isinstance(value, (int, float))
+                else f"${value}")
     if key.endswith("_min"):
         return f"{value:g} min" if isinstance(value, (int, float)) else f"{value} min"
-    if key in ("cluster_min_wallets", "cluster_escalate_at"):
+    if key in ("cluster_min_wallets", "confluence_min_sellers"):
         return f"{value} wallets"
     return str(value)
 

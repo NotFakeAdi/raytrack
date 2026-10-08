@@ -30,15 +30,154 @@ import time
 from data import universe as U
 from ops import contract as c, delivery as DEL
 
-#: A milestone is announced ONCE (section 80). The watch row carries the
-#: highest one reached, so "has this already been said" is a stored fact
-#: rather than a memory this module has to keep.
-#: A token needs at least this many tracked wallets to be a crowd.
-CROWD = 2
-
-
 def _now() -> int:
     return int(time.time())
+
+
+# ----------------------------------------------------- tracked confluence --
+#
+# Owner sections 44-46. The detector is `services/confluence` -- ONE rule for
+# the per-room cards and for this, the HOME GROUP's copy. It runs on the
+# webhook path the moment the trade is recorded (`app._confluence`), not on
+# this module's ten-minute clock: the old MULTIPLE_WALLET_BUY counted a
+# watch's LIFETIME wallets, sellers included, and re-announced at every new
+# count. Home gets it with no opt-in: the home room is seeded IMMEDIATE for
+# the WALLET family (`routing.ensure_home_defaults`), and a FROM_ENV room is
+# delivered to whatever OPS_ROUTING_ENABLED says (`delivery.dispatch`).
+
+def home_chats() -> list[int]:
+    """The home rooms as chat ids: TELEGRAM_CHAT_IDS, or the fallback group
+    when it is empty -- the one list `ops/destinations` discovers, never a
+    second reading of the environment."""
+    from ops import destinations as D
+    out = []
+    for d in D.discovered():
+        a = str(d.get("address") or "")
+        if d.get("provenance") == c.FROM_ENV and a.lstrip("-").isdigit():
+            out.append(int(a))
+    return out
+
+
+def _chat(address) -> int | None:
+    a = str(address or "")
+    return int(a) if a.lstrip("-").isdigit() else None
+
+
+def _already_said(cat: str, conf: dict, now: int | None) -> list | None:
+    """The home rooms an earlier card at this tier or higher reached, in this
+    window or the last -- [] when one was routed and reached none -- or None
+    when nothing was routed yet. A window boundary is not a reason to say
+    the same confluence twice."""
+    try:
+        from data import engine
+        from services import confluence as CF
+        keys = [DEL.dedup_key(cat, conf["chain"], conf["token"], k)
+                for k in CF.covering_keys(conf, now)]
+        marks = ",".join("?" for _ in keys)
+        rows = engine.query(
+            f"SELECT d.state, n.address FROM ops_deliveries d LEFT JOIN "
+            f"notification_destinations n ON n.id = d.destination_id "
+            f"WHERE d.dedup_key IN ({marks}) AND d.state IN (?,?,?)",
+            (*keys, DEL.SENT, DEL.COALESCED, DEL.DEFERRED)) or []
+    except Exception as e:                                   # noqa: BLE001
+        print("[confluence home]", type(e).__name__, str(e)[:100])
+        return None
+    if not rows:
+        return None
+    return [x for x in (_chat(r.get("address")) for r in rows
+                        if r["state"] in (DEL.SENT, DEL.COALESCED)) if x]
+
+
+def _reached(got: dict) -> list[int]:
+    """The chat ids this dispatch delivered to, or found already holding it."""
+    try:
+        from ops import destinations as D
+        by_id = {int(d["id"]): d.get("address") for d in D.all_rows()}
+    except Exception:                                        # noqa: BLE001
+        return []
+    out = []
+    for r in (got or {}).get("rows") or []:
+        if r.get("state") in (DEL.SENT, DEL.COALESCED, "ALREADY"):
+            chat = _chat(by_id.get(int(r.get("destination_id") or 0)))
+            if chat is not None:
+                out.append(chat)
+    return out
+
+
+def _home_routed() -> None:
+    """Make sure the home room exists and carries its default routes BEFORE
+    a confluence is dispatched to it.
+
+    The confluence fires on the webhook, which can be the first thing to
+    happen after a deploy onto a fresh volume -- before the operations pass
+    has synced destinations and seeded the home room's routing table. A
+    dispatch then finds no room, or a room with no rule (NOT_CONFIGURED),
+    and the ledger claims the fact, so that tier's card is lost for good
+    rather than late (owner section 46: no opt-in, no dashboard step).
+    `ensure_home_defaults` never overrides a rule an operator set, and
+    returns at once when the room is already routed."""
+    try:
+        from ops import destinations as D, routing as R
+        if not c.enabled():
+            return
+        homes = [d for d in D.all_rows(include_unauthorized=False)
+                 if d.get("provenance") == c.FROM_ENV]
+        if not homes:
+            D.sync()
+        R.ensure_home_defaults()
+    except Exception as e:                                   # noqa: BLE001
+        print("[confluence home routes]", type(e).__name__, str(e)[:100])
+
+
+async def _confluence_dispatch(cat: str, conf: dict, text: str,
+                               now: int | None) -> dict:
+    from services import confluence as CF
+    if not conf or not text:
+        return {"state": "SKIPPED", "why": "no confluence", "reached": []}
+    _home_routed()
+    prior = _already_said(cat, conf, now)
+    if prior is not None:
+        return {"state": "ALREADY", "reached": prior,
+                "why": f"a card at tier {conf['tier']} or higher already went "
+                       f"out for {conf['token']} in this window"}
+    # A tier that rises inside the same three-minute burst is COALESCED by
+    # the delivery layer into the card just sent (section 12) -- recorded,
+    # not posted -- and counts as said; a later rise is a new card. Rooms
+    # fed by `alerts.deliver` have no such fold and hear each tier.
+    got = await DEL.dispatch(
+        cat, chain=conf["chain"], subject=conf["token"],
+        # The tier and the window bucket ARE the event: a member's top-up
+        # is the same fact and folds into the card already sent.
+        event=CF.key_for(conf, now), text=text,
+        meta={"wallets": len(conf.get("wallets") or []),
+              "independent": conf.get("independent"),
+              "tier": conf.get("tier"), "side": conf.get("side"),
+              "capital": conf.get("combined_usd")})
+    got = dict(got or {})
+    got["reached"] = _reached(got)
+    return got
+
+
+async def multiple_wallets(conf: dict, *, text: str,
+                           now: int | None = None) -> dict:
+    """Section 76 / owner section 44: the home group's ONE card when several
+    INDEPENDENT tracked wallets buy one token inside the window.
+
+    `conf` is `services/confluence.evaluate` over the wallets the home room
+    can see; `text` is `alerts.confluence_card`, built by the caller with
+    the home room's names. Linked wallets were counted once by the detector
+    (section 26), so a funder-linked pair is never announced as a crowd.
+    Returns the delivery result plus `reached`: the chat ids now holding the
+    card, so the per-room path does not post the same card there again.
+    """
+    return await _confluence_dispatch(c.MULTIPLE_WALLET_BUY, conf, text, now)
+
+
+async def distribution(conf: dict, *, text: str,
+                       now: int | None = None) -> dict:
+    """Owner section 45: the sell twin -- several independent tracked
+    wallets cutting one token inside the window, as ONE warning card."""
+    return await _confluence_dispatch(c.TRACKED_DISTRIBUTION, conf, text, now)
 
 
 def _usd(v) -> str:
@@ -65,68 +204,6 @@ def _name(w: dict) -> str:
     return w.get("symbol") or (w.get("token") or "")[:12]
 
 
-async def multiple_wallets(watch: dict) -> dict:
-    """Section 76: ONE card for a token several tracked wallets are in.
-
-    Not one per wallet. Five buys is five deliveries only if nobody decided
-    what the operator actually wants to know, which is that five wallets
-    they chose are in the same thing and how much they put in.
-
-    The count is in `event`, so the delivery ledger coalesces a sixth wallet
-    into the same group rather than starting a new conversation.
-    """
-    n = watch.get("tracked_wallets") or 0
-    if n < CROWD:
-        return {"state": "SKIPPED", "why": f"{n} wallet(s), not a crowd"}
-    name = _name(watch)
-    base, latest = watch.get("first_mc"), watch.get("latest_mc")
-    mult = f"{latest / base:.1f}x" if (base and latest and base > 0) else None
-    every = U.watch_wallets(watch.get("chain"), watch.get("token")) or []
-    # Section 26: three wallets sharing a funder are not three opinions. The
-    # count stays (it is the watch row's), the independent count rides
-    # beside it, from ONE batched read over every participant -- this runs
-    # on the wallet-alpha clock, never on the watch-alert path.
-    crowd = _crowd(watch.get("chain"), [w.get("wallet") for w in every], n)
-    # THE CROWD IS COUNTED IN OPINIONS, NOT ADDRESSES (section 26). Two
-    # wallets one private funder set up are one operator, and a card
-    # announcing that "multiple wallets" agree would be the exact claim the
-    # brief forbids. The wording already said "1 independent"; the trigger
-    # now agrees with it. Safe against a failed lookup: `_crowd` falls back
-    # to every wallet independent, because no link evidence is not evidence
-    # of a link.
-    if (crowd.get("independent") or 0) < CROWD:
-        return {"state": "SKIPPED",
-                "why": f"{n} wallet(s), but {crowd.get('independent')} "
-                       f"independent -- linked wallets are one operator, "
-                       f"not a crowd"}
-    lines = [f"<b>MULTIPLE TRACKED WALLETS</b> — {name}",
-             "",
-             f"{crowd['words']} · "
-             f"{_usd(watch.get('tracked_capital_usd'))} in total"]
-    if base:
-        lines.append(f"First seen at {_usd(base)}"
-                     + (f", now {_usd(latest)} ({mult})" if mult else ""))
-    wallets = every[:6]
-    names = _nicknames([w.get("wallet") for w in wallets])
-    for w in wallets:
-        nick = names.get(w.get("wallet"))
-        lines.append("· " + (f"<b>{html.escape(nick)}</b> " if nick else "")
-                     + f"<code>{(w.get('wallet') or '')[:10]}…</code> "
-                     f"{_usd(w.get('first_buy_usd'))} at "
-                     f"{_usd(w.get('first_buy_mc'))}")
-    ctx = _context(wallets)
-    if ctx:
-        lines += ["", f"<i>{ctx}</i>"]
-    if crowd.get("note"):
-        lines += ["", f"<i>Linked: {crowd['note']}</i>"]
-    return await DEL.dispatch(
-        c.MULTIPLE_WALLET_BUY, chain=watch.get("chain"),
-        subject=watch.get("token"), event=f"multi:{watch.get('token')}:{n}",
-        text="\n".join(lines),
-        meta={"wallets": n, "independent": crowd["independent"],
-              "capital": watch.get("tracked_capital_usd")})
-
-
 def _crowd(chain, wallets: list, n: int, noun: str = "tracked wallet") -> dict:
     """`token_intel.crowd` with its words, bold for a card. Falls back to the
     bare count -- the card as it read before groups existed -- if the crowd
@@ -149,33 +226,52 @@ def _crowd(chain, wallets: list, n: int, noun: str = "tracked wallet") -> dict:
                 "words": f"<b>{n}</b> {noun}{'' if n == 1 else 's'}"}
 
 
-def _context(wallets: list) -> str:
-    """Section 11's judges, counted. Silent when there is nothing to say."""
-    from data import engine
-    counts: dict = {}
-    for w in wallets or []:
-        for t in engine.decode(w.get("tags")) or []:
-            counts[t] = counts.get(t, 0) + 1
-    if not counts:
-        return ""
-    return "also " + ", ".join(f"{v} {k.replace('_', ' ')}"
-                               for k, v in sorted(counts.items()))
+def who(chain: str, wallet: str) -> str:
+    """WHO for a home-group card (owner section 47): the wallet's canonical
+    nickname -- or the name a HOME room's own list gives it, never a DM
+    list's -- with the quality its stored verdict earns ("not assessed"
+    without one). Two in-process/primary-key reads; never raises."""
+    from audit import render
+    name = verdict = None
+    try:
+        from data import nicknames
+        name = nicknames.get(wallet)
+        if not name:
+            import personal
+            name = personal.names_in(home_chats(), [wallet]).get(wallet)
+    except Exception:                                        # noqa: BLE001
+        name = None
+    try:
+        from data import wallet_verdicts as WV
+        verdict = (WV.for_alert(chain, [wallet]) or {}).get(wallet)
+    except Exception:                                        # noqa: BLE001
+        verdict = None
+    return render.who_tag(name or f"{wallet[:4]}…{wallet[-4:]}", verdict)
 
 
 async def milestone(watch: dict, reached: str) -> dict:
-    """Section 77. Once per milestone -- the watch row is the memory."""
+    """Section 77. Once per milestone -- the watch row is the memory.
+
+    WHO and WHY on the card (owner section 47): the first tracked wallet in,
+    by name and quality rather than a cut address, and one line saying why
+    the move matters."""
     name = _name(watch)
     base, latest = watch.get("first_mc"), watch.get("latest_mc")
-    lines = [f"<b>[{reached.upper()} MILESTONE]</b> — {name}", ""]
+    mult = f"{latest / base:.1f}x" if (base and latest and base > 0) else None
+    lines = [f"🚀 <b>{reached.upper()} MILESTONE</b> · <b>{name}</b>", ""]
     if base:
         lines.append(f"Tracked from {_usd(base)} → {_usd(latest)}")
     lines.append(f"{watch.get('tracked_wallets') or 0} tracked wallet(s) in it")
-    if watch.get("first_tracked_wallet"):
-        lines.append(f"First in: "
-                     f"<code>{watch['first_tracked_wallet'][:10]}…</code>")
+    first = watch.get("first_tracked_wallet")
+    if first:
+        lines.append(f"First tracked buyer: {who(watch.get('chain'), first)}")
     if watch.get("first_tracked_buy_ts"):
         hrs = max(0, (_now() - int(watch["first_tracked_buy_ts"])) // 3600)
         lines.append(f"Watched for {hrs}h")
+    lines += ["", "💡 <b>Why:</b> a token tracked wallets bought has moved "
+              + (f"{mult} since the first tracked buy" if mult
+                 else f"to {reached.upper()}")
+              + " — the outcome that shows which wallets were early."]
     cat = c.WINNER_DISCOVERED if reached in ("10x", "20x") else c.TOKEN_MILESTONE
     return await DEL.dispatch(
         cat, chain=watch.get("chain"), subject=watch.get("token"),
@@ -323,13 +419,11 @@ async def announce_pass(result: dict) -> dict:
     # every ten-minute pass, and once delivery worked (.393) the home group
     # read it as spam. Candidates are reviewed on the dashboard
     # (`wallet_import.inbox`, Track / Reject) and never sent to Telegram.
-    try:
-        for w in U.watches(status="open", limit=200):
-            if (w.get("tracked_wallets") or 0) >= CROWD:
-                r = await multiple_wallets(w)
-                out["multi"] += 1
-                out["sent"] += (r or {}).get("sent", 0)
-    except Exception as e:                                   # noqa: BLE001
-        print("[wallet-alpha alerts]", type(e).__name__, str(e)[:140])
-        out["error"] = type(e).__name__
+    #
+    # NO CROWD CARDS EITHER. This pass used to post MULTIPLE_WALLET_BUY for
+    # every open watch with two or more LIFETIME wallets -- no window,
+    # sellers counted, a new card at every new count. The tracked
+    # confluence is decided on the webhook path the moment the trade is
+    # recorded (`app._confluence` -> `services/confluence`), which is the
+    # one rule for the rooms and the home group alike.
     return out

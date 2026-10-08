@@ -181,6 +181,38 @@ def _observe_routing() -> list:
 
 
 @safe([])
+def _observe_home_config() -> list:
+    """Owner section 46: invalid home configuration fails LOUDLY.
+
+    A malformed TELEGRAM_CHAT_IDS token used to be dropped without a word,
+    and an empty one quietly sent every alert to the fallback group. Both
+    are a person's to fix -- no playbook may edit the environment -- so
+    this is an incident for the admin DM (SYSTEM, which the home room has
+    OFF). Counts only: the ids themselves are never written to a ledger.
+    """
+    import config
+    try:
+        errors = int(config.config_errors())
+    except Exception:                                        # noqa: BLE001
+        errors = 0
+    fallback = any(d.get("fallback") for d in D.discovered()
+                   if d.get("provenance") == c.FROM_ENV)
+    if not errors and not fallback:
+        return []
+    bits = []
+    if errors:
+        bits.append(f"{errors} malformed id(s) in TELEGRAM_CHAT_IDS / "
+                    f"TELEGRAM_ADMIN_IDS were ignored")
+    if fallback:
+        bits.append("TELEGRAM_CHAT_IDS names no room, so home alerts go to "
+                    "the fallback group")
+    return [_find("HOME_CONFIG_INVALID", "notification_delivery",
+                  c.SEV_MEDIUM, "; ".join(bits),
+                  detail={"config_errors": errors, "fallback": fallback},
+                  needs_human=True)]
+
+
+@safe([])
 def _observe_scans() -> list:
     n = PB._stuck_scans()
     if not n:
@@ -217,7 +249,7 @@ def _observe_providers() -> list:
 
 OBSERVERS = (_observe_store, _observe_workers, _observe_leases,
              _observe_scans, _observe_deliveries, _observe_routing,
-             _observe_providers)
+             _observe_home_config, _observe_providers)
 
 
 def observe() -> list:
@@ -289,6 +321,8 @@ _LIKELY = {
     "DELIVERY_FAILURE": "ops/delivery.py :: dispatch, and the destination's "
                         "own state",
     "ROUTING_UNCONFIGURED": "ops/routing.py :: configured",
+    "HOME_CONFIG_INVALID": "the TELEGRAM_CHAT_IDS / TELEGRAM_ADMIN_IDS "
+                           "variables on the host; config.py :: _ids",
     "QUEUE_BACKLOG": "the worker's MAX_PER_PASS against its arrival rate",
 }
 

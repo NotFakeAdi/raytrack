@@ -11,7 +11,8 @@ Formatting rules learned from live use:
 import html, sys, time, httpx
 from config import TELEGRAM_TOKEN, CHAT_IDS
 from audit.render import (fit, money as _r_money, token_price as _r_price,
-                          _ticker, verdict_name, verdict_glance, nickname)
+                          _ticker, verdict_name, verdict_glance, nickname,
+                          who_tag)
 import enrich, store
 import db
 import alertprefs
@@ -124,7 +125,8 @@ TESTING_NOTICE = (
 
 async def send(client: httpx.AsyncClient, text: str, mint: str,
                wallets: list[str] | None = None, leg: dict | None = None,
-               cluster_n: int = 0, cluster_sol: float = 0.0) -> list[tuple[int, int]]:
+               cluster_n: int = 0,
+               cluster_usd: float | None = None) -> list[tuple[int, int]]:
     """Broadcast to every configured chat.
 
     Returns [(chat_id, message_id)] for messages that landed, so follow-ups
@@ -165,7 +167,7 @@ async def send(client: httpx.AsyncClient, text: str, mint: str,
     # ...and each chat's own thresholds. One pipeline run, rooms that disagree
     # about what is worth an interruption.
     targets = [c for c in targets
-               if trackprefs.passes(c, leg, cluster_n, cluster_sol)]
+               if trackprefs.passes(c, leg, cluster_n, cluster_usd)]
     for chat_id in targets:
         try:
             # The tracking row is built per chat, because tracking is a fact
@@ -211,7 +213,7 @@ def with_header(card: str, head: str) -> str:
 async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                   recipients: list[dict], *, event_id: str, kind: str,
                   wallet: str | None = None, leg: dict | None = None,
-                  cluster_n: int = 0, cluster_sol: float = 0.0,
+                  cluster_n: int = 0, cluster_usd: float | None = None,
                   recheck=None, signals: dict | None = None) -> list[tuple[int, int]]:
     """Send a tracked-wallet alert to exactly the people who asked for it.
 
@@ -255,7 +257,7 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
             if not fired:
                 db.notify_skip(to, event_id, kind, why, **common)
                 continue
-        elif not trackprefs.passes(r["chat_id"], leg, cluster_n, cluster_sol):
+        elif not trackprefs.passes(r["chat_id"], leg, cluster_n, cluster_usd):
             db.notify_skip(to, event_id, kind, "below this chat's threshold",
                            **common)
             continue
@@ -270,6 +272,13 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
         # the room reads it. Named for where it was tracked instead.
         what = ("your tracked wallet" if r["chat_id"] == r["user_id"]
                 else "tracked in this group")
+        if kind in CROWD_KINDS:
+            # A confluence names every member on its own rows. The header
+            # used to carry ONE member's nickname, which read as if the
+            # whole card were about that wallet.
+            name = ""
+            what = ("your tracked wallets" if r["chat_id"] == r["user_id"]
+                    else "tracked in this group")
         head = (f"👤 <b>{name}</b> · {what}"
                 if name else f"👤 <i>{what[0].upper() + what[1:]}</i>")
         # Which of the categories THIS recipient ticked made it worth a
@@ -488,8 +497,11 @@ def buy_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
                 + (f" · {html.escape(venue)}" if venue else ""))
     why = (_verdict_rows(v, f"bought {sym}", f"woke and bought {sym}")
            + record_rows(rec))
+    # WHO with its quality on every card (§47): a wallet with no stored
+    # verdict reads "not assessed" -- never "unproven", which is a verdict.
     out = [head,
-           f"👤 <b>Buyer</b>  {_named(wallet)}<code>{wallet}</code>",
+           f"👤 <b>Buyer</b>  {_named(wallet)}<code>{wallet}</code> · "
+           f"{who_tag(None, v)}",
            f"🪙 <b>CA</b>  <code>{tok['mint']}</code>",
            action,
            _quoted(box),
@@ -549,7 +561,8 @@ def sell_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
                 + (f" · {html.escape(venue)}" if venue else ""))
     why = _verdict_rows(v, f"sold {sym}") + record_rows(rec)
     out = [head,
-           f"👤 <b>Seller</b>  {_named(wallet)}<code>{wallet}</code>",
+           f"👤 <b>Seller</b>  {_named(wallet)}<code>{wallet}</code> · "
+           f"{who_tag(None, v, entry=False)}",
            f"🪙 <b>CA</b>  <code>{tok['mint']}</code>",
            action,
            _quoted(box),
@@ -557,42 +570,114 @@ def sell_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
     return fit([x for x in out if x], cap=ALERT_CAP)
 
 
-def cluster(members: list[dict], tok: dict, sol_px: float,
-            escalated: bool = False, seen_ts: int | None = None,
-            intel: dict | None = None) -> str:
-    """Several tracked wallets buying one token, event first (.190): how
-    many, how much, over how long, at what MC; then each buyer as one row.
-    No tier letters -- these are wallets somebody chose to hear about, and
-    "ABB" beside them read as the bot's rating of that choice. Each buyer is
-    a short link; the full addresses fold at the foot, tap to copy."""
-    sym = html.escape(tok["symbol"])
-    n = len(members)
-    total = sum(m["sol"] for m in members)
-    span = max(1, int((time.time() - min(m["ts"] for m in members)) / 60))
-    head = "🔥🔥 <b>CONVICTION ESCALATED" if escalated else "🔥 <b>CONVICTION"
-    # USD first through `_paid`, which says "USD price unavailable" rather
-    # than "$0" when the SOL price could not be read.
-    out = [f"{head} · {n} wallets · ${sym}</b>",
-           f"{_paid(total * sol_px, total)} in <b>{span}m</b>"
-           + (f" at <b>{fmt_usd(tok['mcap'])}</b> MC" if tok.get("mcap") else "")]
+#: The alert kinds that are about SEVERAL tracked wallets at once
+#: (`services/confluence`). `deliver` gives them a plural header.
+CROWD_KINDS = ("confluence", "distribution")
+
+
+def _window_words(span_s) -> str:
+    """'8 minute window', '1h05m window' -- the time the counted trades
+    actually span, never the configured window passed off as it."""
+    m = max(1, -(-int(span_s or 0) // 60))
+    return (f"{m} minute window" if m < 60
+            else f"{_span(m * 60)} window")
+
+
+def _crowd_name(a: str, names: dict | None) -> str:
+    """The caller's names first (canonical plus the delivering room's own
+    list names), then the ONE nickname store's in-process map, then a cut
+    address -- never a query here."""
+    return (names or {}).get(a) or nickname(a) or f"{a[:4]}…{a[-4:]}"
+
+
+def confluence_card(conf: dict, tok: dict, names: dict | None = None,
+                    verdicts: dict | None = None) -> str:
+    """TRACKED CONFLUENCE (buys) or TRACKED DISTRIBUTION (sells): several
+    tracked wallets moving one token inside a window, as ONE card (owner
+    sections 44/45, `services/confluence`).
+
+    WHAT HAPPENED first (the headline: which side, which token), then the
+    count and the MC, then WHO -- one row per counted wallet: its name, the
+    quality its stored verdict earns ("not assessed" when it has none, never
+    "unproven"), its USD, its trade count, and how long ago; a distribution
+    row adds the share of its recorded bag sold, a QUANTITY ratio -- then
+    SIZE (combined USD, trades, the window the trades actually span), the
+    CA, and WHY, naming the independent count. Wallets linked by funding
+    are marked 🔗 and counted once. An unpriced wallet is listed as
+    unpriced, never as $0, and does not count.
+
+    `names` {address: label} are the canonical nicknames plus the
+    delivering room's own list names, chosen by the caller: a DM nickname
+    must never print in a group. `verdicts` is ONE
+    `data.wallet_verdicts.for_alert` read. Ends with `fit()`.
+    """
+    sell = conf.get("side") == "sell"
+    sym = html.escape(_ticker(tok.get("symbol")))
+    members = list(conf.get("wallets") or [])
+    n, ind = len(members), int(conf.get("independent") or 0)
+    tier = int(conf.get("tier") or ind)
+    if sell:
+        icon = "🔻🔻" if tier >= 4 else "🔻"
+        head = f"{icon} <b>TRACKED DISTRIBUTION</b> · <b>{sym}</b>"
+        doing, noun = "reducing", "sell"
+    else:
+        icon = "🔥🔥" if tier >= 4 else "🔥"
+        head = f"{icon} <b>TRACKED CONFLUENCE</b> · <b>{sym}</b>"
+        doing, noun = "accumulating", "buy"
+    count = (f"<b>{n}</b> tracked wallets {doing}"
+             + (f" (<b>{ind}</b> independent)" if ind < n else ""))
+    if tok.get("mcap"):
+        count += f" · MC <b>{fmt_usd(tok['mcap'])}</b>"
     rows = []
     for i, m in enumerate(members[:8], 1):
         a = m["wallet"]
-        rows.append(f"{i}. {_paid(m['sol'] * sol_px, m['sol'])} · "
-                    f"{_ago(m['ts'])} · {_named(a)}"
-                    f'<a href="https://gmgn.ai/sol/address/{a}">{a[:6]}…{a[-4:]}</a>')
+        bits = [who_tag(_crowd_name(a, names), (verdicts or {}).get(a),
+                        entry=not sell,
+                        href=f"https://gmgn.ai/sol/address/{a}"),
+                f"<b>{fmt_usd(m['usd'])}</b>"
+                + (" <i>+ unpriced</i>" if m.get("unpriced") else ""),
+                f"{m['n']} {noun}{'' if m['n'] == 1 else 's'}"]
+        if sell:
+            share = m.get("share")
+            bits.append(f"{100 * share:.0f}% of its bag" if share is not None
+                        else "<i>share of bag unknown</i>")
+        bits.append(_ago(m["last_ts"]))
+        rows.append(f"{i}. {'🔗 ' if m.get('linked') else ''}" + " · ".join(bits))
     if n > 8:
         rows.append(f"<i>…and {n - 8} more</i>")
-    out.append(_quoted(["👥 <b>BUYERS</b>"] + rows))
-    intel_rows = [x for x in _cluster_intel_block(intel) if x]
-    if intel_rows:
-        out.append(_quoted(intel_rows))
-    mkt = _market(tok, seen_ts)
-    out.append(f"🪙 <b>CA</b>  <code>{tok['mint']}</code>")
-    if mkt:
-        out.append(f"<i>{mkt[:1].upper() + mkt[1:]}</i>")
+    for m in (conf.get("unpriced") or [])[:3]:
+        a = m["wallet"]
+        rows.append(f"• {who_tag(_crowd_name(a, names), (verdicts or {}).get(a), entry=not sell)}"
+                    f" · <i>unpriced, not counted</i> · {_ago(m['last_ts'])}")
+    size = (f"{'Sold' if sell else 'Combined'} <b>{fmt_usd(conf.get('combined_usd'))}</b>"
+            + (" combined" if sell else "")
+            + f" · <b>{conf.get('trades')}</b> {noun}s"
+            + f" · <b>{_window_words(conf.get('span_s'))}</b>")
+    floor = fmt_usd(conf.get("min_usd") or 0)
+    if sell:
+        why = (f"💡 <b>Why:</b> {ind} independently tracked wallets cut "
+               f"their {sym} inside one window, each at least {floor} out. "
+               "A warning, not advice.")
+    else:
+        why = (f"💡 <b>Why:</b> {ind} independently tracked wallets are "
+               f"increasing exposure to {sym}, each at least {floor} in.")
+    out = [head, count, _quoted(rows), size,
+           f"🪙 <b>CA</b>  <code>{html.escape(tok.get('mint') or conf.get('token') or '')}</code>",
+           why]
+    groups = conf.get("linked_groups") or []
+    if groups:
+        k = int(conf.get("linked_wallets") or 0)
+        ev = (groups[0].get("evidence") if len(groups) == 1
+              else f"are in {len(groups)} linked groups")
+        # Evidence words only: "share a funder" is a stored fact, "one
+        # person" would be an accusation the evidence cannot carry.
+        out.append(f"🔗 <i>{k} of them {html.escape(ev or 'are linked')}, "
+                   "so each linked group counts once."
+                   + (f" {html.escape(conf['note'])}" if conf.get("note")
+                      else "") + "</i>")
     out.append(_quoted_fold(["📋 <b>Wallets</b> <i>· tap to copy</i>"]
-                            + [f"<code>{m['wallet']}</code>" for m in members[:12]]))
+                            + [f"<code>{m['wallet']}</code>"
+                               for m in members[:12]]))
     return fit([x for x in out if x], cap=ALERT_CAP)
 
 
@@ -601,46 +686,6 @@ NL = chr(10)
 
 def _quoted_fold(rows: list[str]) -> str:
     return "<blockquote expandable>" + NL.join(rows) + "</blockquote>"
-
-
-def _cluster_intel_block(intel: dict | None) -> list[str]:
-    """The aggregate score over the wallets, and how independent they are.
-
-    Renders nothing at all without an `intel` payload, so a cluster card with
-    no intelligence is byte-identical to the one this bot has always sent.
-
-    Two numbers a reader cannot get from the wallet list underneath: how many
-    of the wallets could actually be scored, and how many of them the store
-    already links to each other. Six wallets that funded one another are not
-    six opinions, and a card that presents them as consensus is the most
-    misleading thing this alert could do.
-    """
-    if not intel:
-        return []
-    agg = intel.get("aggregate") or {}
-    out = []
-    if agg.get("score") is not None:
-        out += ["", f"🧠  <b>EVENT {agg['score']:.0f}/100</b> "
-                    f"· <i>{html.escape(agg.get('band') or '')}</i> "
-                    f"· strongest wallet {agg.get('strongest'):.0f}"]
-        # The denominator, always. Wallets that could not be scored contributed
-        # to the alert and to nothing in that number.
-        if agg.get("unscored"):
-            out.append(f"<i>{agg.get('evidence')} — "
-                       f"{agg['unscored']} had too little history to score</i>")
-        if agg.get("wallet_quality_mean") is not None:
-            out.append(f"<i>Wallet quality {agg['wallet_quality_mean']:.0f}/100 "
-                       f"over {agg.get('wallet_quality_scored')} profiled</i>")
-    elif agg.get("reason"):
-        out += ["", f"<i>{html.escape(agg['reason'])}</i>"]
-
-    rel = intel.get("related") or {}
-    if rel.get("note"):
-        # Never a claim of common ownership. It says these are fewer
-        # independent opinions than wallets, which is what the evidence
-        # supports and all it supports.
-        out.append(f"⚠️ <i>{html.escape(rel['note'])}</i>")
-    return out
 
 
 def followup_card(f: dict, tok: dict, sol_px: float) -> str:

@@ -315,7 +315,64 @@ def _routing_state() -> dict:
     elif not got.get("home_rooms_routed"):
         got["why"] = ("the home room has no routing rule, so every signal "
                       "is refused as NOT_CONFIGURED")
+    ha = home_alerts() or {}
+    got["home_alerts"] = ha.get("sentence")
+    got["home_source"] = ha.get("home_source")
+    got["config_errors"] = ha.get("config_errors")
     return got
+
+
+@safe({})
+def home_alerts() -> dict:
+    """Owner section 46 in one sentence: do qualifying wallet signals reach
+    the home group right now, and if not, WHY. /health prints it top-level
+    as `alerts_home`. Counts only -- never a chat id.
+
+    The blocking reasons in the order they would stop a card -- the master
+    switch, the home-room exception, no room, no route -- then the two that
+    do not block but are wrong: the fallback group standing in for
+    TELEGRAM_CHAT_IDS, and ids the configuration refused. Before this,
+    `ops.enabled=false` was the only trace of "nothing reaches home", and a
+    typo in TELEGRAM_CHAT_IDS left no trace at all.
+    """
+    import config
+    from . import routing as R
+    errors = 0
+    try:
+        errors = int(config.config_errors())
+    except Exception:                                        # noqa: BLE001
+        errors = 0
+    found = [d for d in D.discovered() if d.get("provenance") == c.FROM_ENV]
+    fallback = any(d.get("fallback") for d in found)
+    source = "fallback" if fallback else ("env" if found else "none")
+    warn = []
+    if fallback:
+        warn.append("fallback group in use (TELEGRAM_CHAT_IDS is empty or "
+                    "invalid)")
+    if errors:
+        warn.append(f"{errors} malformed chat/admin id(s) ignored")
+    rooms = 0
+    if not c.enabled():
+        state, why = c.OFF, "OPS_ENABLED is not 1"
+    elif not c.home_delivery_enabled():
+        state, why = c.OFF, "OPS_HOME_DELIVERY is 0"
+    else:
+        homes = [d for d in D.all_rows(include_unauthorized=False)
+                 if d.get("provenance") == c.FROM_ENV]
+        rooms = sum(1 for d in homes if R.routes_for(int(d["id"])))
+        if not homes:
+            state, why = c.NOT_CONFIGURED, "no home room discovered yet"
+        elif not rooms:
+            state, why = (c.NOT_CONFIGURED,
+                          "the home room has no routing rule yet (the next "
+                          "operations pass seeds one)")
+        else:
+            state, why = "ON", f"to {rooms} room(s)"
+    sentence = f"ON {why}" if state == "ON" else f"{state}: {why}"
+    if warn:
+        sentence += " — " + "; ".join(warn)
+    return {"state": state, "sentence": sentence, "home_source": source,
+            "config_errors": errors, "rooms": rooms}
 
 
 @safe({})

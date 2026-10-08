@@ -44020,6 +44020,535 @@ def test_a_transfer_stored_twice_through_a_null_key_moves_the_bag_once():
           round(b["qty"], 6), 60.0)
 
 
+# ------------------------------------------------- the good-wallet roster --
+#
+# Owner (.399): "...then our system filters out good wallets accordingly,
+# and sends log in Home group basically an update alert of what wallet was
+# added to good category and what was removed etc."
+
+def _roster_q(tq="PROVEN", *, lifetime=None, form=None, follow=None,
+              concerns=(), why=("44 closed positions", "profit factor 2.1")):
+    """A quality dict in the shape `wallet_quality.assess` returns."""
+    q = {"evidence_state": "PROVEN", "trader_quality": tq,
+         "signal_quality": "USEFUL", "data_confidence": "VERIFIED",
+         "characteristics": [], "concerns": list(concerns),
+         "behaviour": "SWING TRADER", "why_notable": list(why)}
+    if lifetime:
+        q["lifetime_quality"] = {"state": lifetime}
+    if form:
+        q["recent_form"] = {"state": form}
+    if follow:
+        q["follow"] = {"state": follow[0], "basis": follow[1],
+                       "why": [follow[2]]}
+    return q
+
+
+#: A record that turned bad: DO NOT FOLLOW on an inconsistent record.
+_ROSTER_BAD = dict(concerns=["INCONSISTENT"],
+                   follow=("DO_NOT_FOLLOW", "bad_record",
+                           "inconsistent: 9 losses in a row"))
+
+
+def _roster_put(wallet, q, chain="solana", realised=42_600.0, mark="1:1"):
+    """Written by the real verdict writer and read back the way every reader
+    reads it -- the roster judges STORED columns, never a hand-built row."""
+    from data import wallet_verdicts as V
+    check("the verdict writer accepted the row",
+          V.put(chain, wallet, q, evidence_mark=mark, realised_usd=realised,
+                realised_state="measured", graded_positions=44,
+                coverage={"coverage_mode": "backfilled",
+                          "history_complete": True}), True)
+    return V.for_alert(chain, [wallet])[wallet]
+
+
+def _roster_wallet(tag, k):
+    """44 characters, distinct in the last four so short addresses differ."""
+    head = f"Roster{tag}{k:02d}"
+    return head + "r" * (40 - len(head)) + f"Z{k:03d}"
+
+
+def test_a_good_wallet_is_decided_once_from_its_stored_verdict():
+    """ONE definition of good, from STORED verdict columns: trader quality
+    CONSISTENT / PROVEN / EXCEPTIONAL, or a PROVEN / EXCEPTIONAL lifetime (a
+    proven wallet in a weak quarter is still proven). DO NOT FOLLOW, POOR
+    and not-a-trader veto it. No verdict is UNKNOWN: not good -- and not
+    bad either, so it never knocks a wallet off the roster."""
+    from data import engine
+    from services import wallet_roster as R
+    _fresh_store()
+    W = lambda k: _roster_wallet("Rule", k)
+
+    def good(q, k):
+        return R.is_good(_roster_put(W(k), q))[0]
+
+    check("PROVEN is good", good(_roster_q("PROVEN"), 1), True)
+    check("CONSISTENT is good", good(_roster_q("CONSISTENT"), 2), True)
+    check("EXCEPTIONAL is good", good(_roster_q("EXCEPTIONAL"), 3), True)
+    check("PROMISING is not", good(_roster_q("PROMISING"), 4), False)
+    check("a lifetime PROVEN wallet in weak recent form is good",
+          good(_roster_q("PROMISING", lifetime="PROVEN", form="WEAK"), 5),
+          True)
+    check("a lifetime CONSISTENT is not enough on its own",
+          good(_roster_q("PROMISING", lifetime="CONSISTENT"), 6), False)
+    check("DO NOT FOLLOW vetoes a PROVEN record",
+          good(_roster_q("PROVEN", **_ROSTER_BAD), 7), False)
+    check("and vetoes a lifetime PROVEN too",
+          good(_roster_q("PROMISING", lifetime="PROVEN",
+                         follow=("DO_NOT_FOLLOW", "insufficient_evidence",
+                                 "not yet: one hit")), 8), False)
+    infra = R.judge(_roster_put(W(9), _roster_q(
+        "PROVEN", follow=("DO_NOT_FOLLOW", "not_a_trader",
+                          "not a trader: exchange hot wallet"))))
+    check("infrastructure is never good, and is named as what it is",
+          (infra["state"], infra["label"]), (R.NOT_GOOD, "NOT A TRADER"))
+    check("POOR vetoes a good rung",
+          good(_roster_q("CONSISTENT", concerns=["POOR"]), 10), False)
+    thin = R.judge(_roster_put(W(11), _roster_q(
+        "PROMISING", follow=("DO_NOT_FOLLOW", "insufficient_evidence",
+                             "not yet: data confidence PARTIAL"))))
+    check("thin data is 'not yet', never a bad record", thin["label"],
+          "NOT YET")
+    check("no verdict at all is unknown", R.judge(None)["state"], R.UNKNOWN)
+    check("and unknown is not good", R.is_good(None)[0], False)
+    check("the why is the verdict's own figures",
+          R.is_good(_roster_put(W(12), _roster_q("PROVEN")))[1],
+          "44 closed positions; profit factor 2.1")
+    life = R.judge(_roster_put(W(13), _roster_q("PROMISING",
+                                               lifetime="EXCEPTIONAL",
+                                               form="WEAK")))
+    check("a lifetime-good wallet says lifetime and its form",
+          (life["label"], life["why"].startswith(
+              "lifetime EXCEPTIONAL, recent form WEAK")),
+          ("LIFETIME EXCEPTIONAL", True))
+
+    # UNKNOWN NEVER REMOVES.
+    W14 = W(14)
+    check("a good wallet joins the roster",
+          R.observe("solana", W14, _roster_put(W14, _roster_q("PROVEN"))),
+          R.ADDED)
+    check("an unassessed row changes nothing",
+          R.observe("solana", W14, {"trader_quality": None,
+                                    "lifetime_quality": None}), None)
+    check("it is still on the roster",
+          engine.scalar("SELECT COUNT(*) FROM wallet_roster WHERE wallet=?",
+                        (W14,), default=0), 1)
+
+
+def _roster_iter(plan):
+    """`wallet_quality.iter_wallets`, scripted: yields `plan["q"]` for every
+    wallet asked about, in the shape the real one yields."""
+    def scripted(chain, wallets, now=None):
+        for w in wallets:
+            yield w, {"quality": plan["q"],
+                      "horizons": {"all": {"realised_usd": 42_600.0,
+                                           "realised_state": "measured",
+                                           "graded_positions": 44}},
+                      "coverage": {"coverage_mode": "backfilled",
+                                   "history_complete": True}}
+    return scripted
+
+
+def test_refresh_verdicts_moves_a_wallet_into_and_out_of_the_good_roster():
+    """The roster is decided where a verdict is WRITTEN: `refresh_verdicts`
+    calls `wallet_roster.observe` after each write, against the ROSTER
+    TABLE. A wallet whose record turns good is ADDED; one whose record turns
+    bad is REMOVED, with the word it had and the word it has now. Nothing
+    is deleted but the roster row -- the verdict and the trades stay."""
+    import inspect
+    import time as _t
+    from data import engine
+    from services import (wallet_evaluator as WE, wallet_quality as Q,
+                          wallet_roster as R)
+    _fresh_store()
+    now = int(_t.time())
+    W = _roster_wallet("Refresh", 1)
+    _verdict_wallet_trades(W, now)
+    check("the roster is built, empty, before anything is judged",
+          R.build(now=now - 10)["ok"], True)
+    plan = {"q": _roster_q("PROVEN")}
+    real = Q.iter_wallets
+    Q.iter_wallets = _roster_iter(plan)
+    try:
+        first = WE.refresh_verdicts([("solana", W)], now=now)
+        check("the refresh put it on the roster", first["roster"],
+              {R.ADDED: 1})
+        check("as a roster row", R.good_count(), 1)
+        _verdict_wallet_trades(W, now, n=1, start=50)
+        plan["q"] = _roster_q("PROMISING", **_ROSTER_BAD)
+        second = WE.refresh_verdicts([("solana", W)], now=now + 60)
+        check("new evidence that turned the record bad took it off",
+              second["roster"], {R.REMOVED: 1})
+    finally:
+        Q.iter_wallets = real
+    ev = engine.query("SELECT change, before_label, after_label, why, silent "
+                      "FROM wallet_roster_events ORDER BY id") or []
+    check("both changes are recorded to be announced",
+          [(e["change"], e["before_label"], e["after_label"], e["silent"])
+           for e in ev],
+          [("ADDED", None, "PROVEN", 0),
+           ("REMOVED", "PROVEN", "INCONSISTENT", 0)])
+    check("each with its reason",
+          [e["why"] for e in ev],
+          ["44 closed positions; profit factor 2.1",
+           "inconsistent: 9 losses in a row"])
+    check("the roster is empty again", R.good_count(), 0)
+    check("but the verdict and the trades are kept",
+          (engine.scalar("SELECT COUNT(*) FROM wallet_verdicts WHERE "
+                         "wallet=?", (W,), default=0),
+           engine.scalar("SELECT COUNT(*) FROM trades WHERE wallet=?",
+                         (W,), default=0)), (1, 14))
+    src = inspect.getsource(WE.refresh_verdicts)
+    check("the call is made by refresh_verdicts itself, after the write",
+          src.index("V.put(") < src.index("_roster_observe("), True)
+
+
+def test_a_rules_change_reassessment_is_recorded_silently_not_announced():
+    """The first run must not flood the Home group with every wallet that
+    was already good, and neither may the re-assessment wave a rules change
+    starts (VERSION 2 is re-grading ~2,400 wallets on production now). Until
+    the roster's complete build at the current verdict version, and while
+    any verdict the sweep can reach is on an older version, changes are
+    recorded silent=1 and never announced. After that, a change is news."""
+    import asyncio
+    import time as _t
+    from data import engine, repo, wallet_verdicts as V
+    from services import (wallet_evaluator as WE, wallet_quality as Q,
+                          wallet_roster as R)
+    _fresh_store()
+    now = int(_t.time())
+    A, B = _roster_wallet("WaveA", 1), _roster_wallet("WaveB", 2)
+    for w in (A, B):
+        repo.upsert_wallet("solana", w)
+        _verdict_wallet_trades(w, now)
+        _roster_put(w, _roster_q("PROVEN"), mark="old")
+    check("no build yet: BUILDING, and silent", (R.baseline()["state"],
+                                                 R.silent_now()),
+          (R.BUILDING, True))
+    sent = []
+
+    async def send(text, **kw):
+        sent.append(text)
+        return {"accepted": True}
+
+    first = asyncio.run(R.digest_pass(now, send=send))
+    check("the first pass builds the roster from every stored verdict",
+          (first["built"]["added"], R.good_count()), (2, 2))
+    check("and announces none of it", (first["state"], sent),
+          ("NOTHING", []))
+    check("the build is recorded as the silent baseline",
+          engine.scalar("SELECT COUNT(*) FROM wallet_roster_events "
+                        "WHERE silent=1", default=0), 2)
+    check("the roster is LIVE", R.baseline()["state"], R.LIVE)
+
+    old = V.VERSION
+    real = Q.iter_wallets
+    plan = {"q": _roster_q("PROMISING", **_ROSTER_BAD)}
+    V.VERSION = old + 1
+    Q.iter_wallets = _roster_iter(plan)
+    try:
+        check("a rules change starts a wave", R.baseline()["state"], R.WAVE)
+        got = WE.refresh_verdicts([("solana", A)], now=now + 60)
+        check("re-grading under new rules took A off", got["roster"],
+              {R.REMOVED: 1})
+        check("silently", engine.scalar(
+            "SELECT silent FROM wallet_roster_events WHERE change='REMOVED' "
+            "AND wallet=?", (A,), default=None), 1)
+        mid = asyncio.run(R.digest_pass(now + 7200, send=send))
+        check("nothing is announced while the wave runs",
+              (mid["state"], mid["baseline"], sent), ("NOTHING", R.WAVE, []))
+        WE.refresh_verdicts([("solana", B)], now=now + 7260)
+        check("B, re-graded inside the same wave, went silently too",
+              engine.scalar("SELECT silent FROM wallet_roster_events WHERE "
+                            "change='REMOVED' AND wallet=?", (B,),
+                            default=None), 1)
+        after = asyncio.run(R.digest_pass(now + 7300, send=send))
+        check("the wave's end rebuilds the baseline at the new version",
+              (bool(after["built"]["ok"]), after["built"]["version"],
+               R.baseline()["state"]), (True, old + 1, R.LIVE))
+        check("and still announces nothing", (after["state"], sent),
+              ("NOTHING", []))
+
+        # A REAL change after the wave is news.
+        _verdict_wallet_trades(B, now, n=1, start=50)
+        plan["q"] = _roster_q("PROVEN")
+        WE.refresh_verdicts([("solana", B)], now=now + 7400)
+        news = asyncio.run(R.digest_pass(now + 7500, send=send))
+        check("a change after the wave is announced, once",
+              (news["state"], len(sent), news["added"]), ("SENT", 1, 1))
+        check("naming that wallet", "Roster…Z002" in sent[0], True)
+    finally:
+        V.VERSION = old
+        Q.iter_wallets = real
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_home_group_gets_one_good_wallets_update_with_no_route_configured():
+    """Owner (.399): "...sends log in Home group basically an update alert of
+    what wallet was added to good category and what was removed". ONE card a
+    window to the Home group with no route configured, both sections, at
+    most ten rows a section, a wallet that came and went inside the window
+    netted out, every change marked announced once delivery ACCEPTED it --
+    and never before the interval has passed."""
+    import asyncio
+    import time as _t
+    from data import engine, nicknames
+    from ops import contract as c, delivery as DEL, routing as RT
+    from services import wallet_roster as WR
+    ids = _ops_store("roster-home.db", OPS_ROUTING_ENABLED="0")
+    home = ids["TELEGRAM_GROUP:-100111"]
+    check("no route is configured before the first update",
+          RT.routes_for(home), [])
+    now = int(_t.time())
+    W = lambda k: _roster_wallet("Home", k)
+    for k in (20, 21):
+        _roster_put(W(k), _roster_q("CONSISTENT"))
+    WR.build(now=now - 100)
+    check("the two already good went in silently", WR.good_count(), 2)
+    nicknames.set(W(0), "Uncle Joe", by="test")
+    for k in range(12):
+        WR.observe("solana", W(k), _roster_put(W(k), _roster_q("PROVEN"),
+                                               realised=1000.0 * (12 - k)),
+                   now=now - 50)
+    for k in (20, 21):
+        WR.observe("solana", W(k), _roster_put(
+            W(k), _roster_q("PROMISING", **_ROSTER_BAD)), now=now - 40)
+    WR.observe("solana", W(30), _roster_put(W(30), _roster_q("PROVEN")),
+               now=now - 30)
+    WR.observe("solana", W(30), _roster_put(
+        W(30), _roster_q("PROMISING", **_ROSTER_BAD)), now=now - 20)
+    sink = _sink()
+    DEL.SENDER = sink
+    try:
+        got = asyncio.run(WR.digest_pass(now))
+        check("one update went out", (got["state"], len(sink.sent)),
+              ("SENT", 1))
+        check("to the Home group", sink.sent[0]["address"], "-100111")
+        t = sink.sent[0]["text"]
+        check("headed as the good-wallets update",
+              t.startswith("🧭 <b>GOOD WALLETS UPDATE</b>"), True)
+        check("with both sections, counted",
+              ("🟢 <b>ADDED (12)</b>" in t, "🔴 <b>REMOVED (2)</b>" in t),
+              (True, True))
+        check("at most ten rows a section, the rest counted",
+              "<i>+2 more on the dashboard</i>" in t, True)
+        check("a wallet by its nickname, its quality and its realised P&L",
+              "<b>Uncle Joe</b> (<a href=" in t
+              and "· <b>PROVEN</b> · realised <b>+$12.0k</b> · "
+                  "<i>44 closed positions; profit factor 2.1</i>" in t, True)
+        check("a removed wallet as was -> now, with why",
+              "was <b>CONSISTENT</b> → now <b>INCONSISTENT</b> · "
+              "<i>inconsistent: 9 losses in a row</i>" in t, True)
+        check("the wallet that came and went is netted out",
+              "Z030" in t, False)
+        check("and the current count", "Good wallets now — <b>12</b>" in t,
+              True)
+        check("it fits Telegram whole",
+              (len(t) <= 4096, t.count("<blockquote>"),
+               t.count("</blockquote>")), (True, 2, 2))
+        check("delivered as the roster category", [
+            r["category"] for r in engine.query(
+                "SELECT category FROM ops_deliveries WHERE state='SENT'")],
+              [c.WALLET_ROSTER_UPDATE])
+        check("the home room's routes were seeded on the way",
+              any(r.get("family") == c.INTELLIGENCE
+                  for r in RT.routes_for(home)), True)
+        check("every change in the window is marked announced",
+              engine.scalar("SELECT COUNT(*) FROM wallet_roster_events WHERE "
+                            "announced_at IS NULL AND silent=0", default=0), 0)
+
+        WR.observe("solana", W(40), _roster_put(W(40), _roster_q("PROVEN")),
+                   now=now + 10)
+        early = asyncio.run(WR.digest_pass(now + 60))
+        check("a change inside the interval waits for the next update",
+              (early["state"], len(sink.sent)), ("WAITING", 1))
+        late = asyncio.run(WR.digest_pass(now + WR.interval_s() + 1))
+        check("and goes once the interval has passed",
+              (late["state"], len(sink.sent)), ("SENT", 2))
+        check("as its own update", "🟢 <b>ADDED (1)</b>" in
+              sink.sent[1]["text"], True)
+    finally:
+        DEL.SENDER = None
+
+
+def test_the_good_wallets_card_names_each_wallet_its_quality_and_why():
+    """The card is pure (facts in, words out): nickname or short address,
+    the verdict's own quality word, why; realised only when measured
+    (unknown is not $0); escaped; at most ten rows a section and whole
+    rows only, so thirty long reasons still fit -- and it ends with fit()."""
+    import inspect
+    from audit import render
+    added = [{"chain": "solana", "wallet": "CardAdd" + "a" * 37,
+              "name": "Uncle <Joe>", "after": "PROVEN",
+              "realised_usd": 42_600.0, "realised_state": "measured",
+              "why": "44 closed positions; profit factor 2.1"},
+             {"chain": "base", "wallet": "0x" + "b" * 40, "name": None,
+              "after": "LIFETIME PROVEN", "realised_usd": None,
+              "why": "lifetime PROVEN, recent form WEAK"}]
+    removed = [{"chain": "solana", "wallet": "CardRm" + "c" * 38,
+                "name": "Ghost", "before": "CONSISTENT",
+                "after": "INCONSISTENT",
+                "why": "inconsistent: 9 losses in a row"}]
+    t = render.roster_update_card(added, removed, good=57)
+    check("the headline", t.splitlines()[0], "🧭 <b>GOOD WALLETS UPDATE</b>")
+    check("an added wallet: name, quality, realised, why",
+          "<b>Uncle &lt;Joe&gt;</b>" in t and
+          "· <b>PROVEN</b> · realised <b>+$42.6k</b> · <i>44 closed "
+          "positions; profit factor 2.1</i>" in t, True)
+    check("no realised figure where none was measured -- never $0",
+          (t.count("realised <b>"), "$0" in t), (1, False))
+    check("a chain other than Solana is named", "<i>base</i>" in t, True)
+    check("a removed wallet: was -> now, why",
+          "<b>Ghost</b>" in t and "was <b>CONSISTENT</b> → now "
+          "<b>INCONSISTENT</b> · <i>inconsistent: 9 losses in a row</i>" in t,
+          True)
+    check("the count", "Good wallets now — <b>57</b>" in t, True)
+    check("a count that could not be read is said so, not printed as 0",
+          "could not be read" in render.roster_update_card(added, [],
+                                                           good=None), True)
+    long_why = "; ".join(f"bullet {i} " + "x" * 70 for i in range(3))
+    many = [dict(added[0], wallet=f"Many{k:02d}" + "m" * 36 + f"{k:04d}",
+                 why=long_why) for k in range(30)]
+    gone = [dict(removed[0], wallet=f"Gone{k:02d}" + "g" * 36 + f"{k:04d}",
+                 why=long_why) for k in range(30)]
+    big = render.roster_update_card(many, gone, good=900)
+    check("thirty a side still fits whole",
+          (len(big) <= 4096, big.count("<blockquote>"),
+           big.count("</blockquote>"), "REMOVED (30)" in big), (True, 2, 2,
+                                                               True))
+    check("each section counts what it left for the dashboard",
+          big.count("more on the dashboard</i>"), 2)
+    check("never more than ten rows a section",
+          big.count("<b>Uncle &lt;Joe&gt;</b>") <= 10
+          and big.count("<b>Ghost</b>") <= 10, True)
+    check("a reason keeps whole bullets, never a cut one",
+          ("bullet 0 " + "x" * 70 in big, "bullet 2" in big), (True, False))
+    check("the card ends with fit()",
+          "return fit(" in inspect.getsource(render.roster_update_card), True)
+
+
+@_restores_ops_env
+def test_health_reports_the_good_wallet_roster_and_why_an_update_waits():
+    """/health carries the roster as counts -- good, the day's adds and
+    removals, what waits, the last update and the baseline -- and when ops
+    is off the waiting changes stay PENDING (never marked announced unseen)
+    and /health says why. The worker runs the update after the sweep."""
+    import asyncio
+    import io
+    import os
+    import time as _t
+    import app
+    from services import wallet_roster as WR
+    _fresh_store()
+    os.environ.pop("OPS_ENABLED", None)
+    now = int(_t.time())
+    WR.build(now=now - 10)
+    W = _roster_wallet("Health", 1)
+    WR.observe("solana", W, _roster_put(W, _roster_q("PROVEN")), now=now)
+    got = asyncio.run(WR.digest_pass(now))
+    check("with ops off the update is not accepted", got["state"], "PENDING")
+    check("and says why", "OPS_ENABLED" in (got.get("why") or ""), True)
+    h = app._wallet_roster()
+    check("the health block, counts only",
+          {k: h.get(k) for k in ("good", "added_24h", "removed_24h",
+                                 "pending", "last_digest_at", "baseline")},
+          {"good": 1, "added_24h": 1, "removed_24h": 0, "pending": 1,
+           "last_digest_at": None, "baseline": "LIVE"})
+    check("and why the change still waits",
+          "OPS_ENABLED" in (h.get("why_pending") or ""), True)
+    src = io.open("app.py", encoding="utf-8").read()
+    doc = src.split("def _health_doc", 1)[1].split("\ndef ", 1)[0]
+    check("/health builds it", '"wallet_roster": _timed(' in doc, True)
+    loop = src.split("async def wallet_alpha_worker", 1)[1].split(
+        "\nasync def ", 1)[0].split("\ndef ", 1)[0]
+    check("the wallet-alpha loop runs the update after the verdict sweep",
+          "_wr.digest_pass()" in loop
+          and loop.index("sweep_verdicts") < loop.index("digest_pass"),
+          True)
+
+
+@_restores_admin_env
+def test_the_good_wallet_roster_route_reads_the_store_and_calls_no_provider():
+    """Dashboard GETs never call a provider. /wallets/roster feeds the
+    Wallets overview's 'Good wallets — recent changes' panel: the good count
+    and the latest 30 changes, from the roster tables alone."""
+    import inspect
+    import io
+    import socket
+    import time as _t
+    from dashboard import api as dapi
+    from data import nicknames
+    from services import wallet_roster as WR
+    client, h = _admin_client("roster-route.db")
+    now = int(_t.time())
+    WR.build(now=now - 2000)
+    W = lambda k: _roster_wallet("Route", k)
+    nicknames.set(W(34), "Uncle", by="test")
+    for k in range(35):
+        WR.observe("solana", W(k), _roster_put(W(k), _roster_q("PROVEN")),
+                   now=now - 1000 + k)
+    WR.observe("solana", W(1), _roster_put(
+        W(1), _roster_q("PROMISING", **_ROSTER_BAD)), now=now)
+    real = socket.socket
+    socket.socket = _no_socket
+    try:
+        direct = WR.recent()
+    finally:
+        socket.socket = real
+    check("the read needs no network at all", direct.get("ok"), True)
+    check("the route refuses without the token",
+          client.get("/admin/api/wallets/roster").status_code, 401)
+    r = client.get("/admin/api/wallets/roster", headers=h).json()
+    check("the good count", r["good"], 34)
+    ev = r["events"]
+    check("the latest 30 changes, newest first",
+          (len(ev), ev[0]["change"], ev[0]["wallet"]), (30, "REMOVED", W(1)))
+    check("with before -> after and why",
+          (ev[0]["before"], ev[0]["after"], ev[0]["why"]),
+          ("PROVEN", "INCONSISTENT", "inconsistent: 9 losses in a row"))
+    check("named from the one nickname store",
+          [e["nickname"] for e in ev if e["wallet"] == W(34)], ["Uncle"])
+    src = inspect.getsource(dapi.wallets_roster)
+    check("the route only reads the roster",
+          ("_wr.recent(" in src, "provider" in src, "market" in src),
+          (True, False, False))
+    page = io.open("dashboard/web/src/pages/Wallets.tsx",
+                   encoding="utf-8").read()
+    panel = page.split("function RosterChanges", 1)[1].split(
+        "\nconst ", 1)[0]
+    check("the Wallets overview shows the panel, one slow read",
+          ('title="Good wallets — recent changes"' in panel,
+           "/wallets/roster" in panel, "REFRESH.slow" in panel,
+           panel.count("useLive"), "<WalletLink" in panel,
+           "<RosterChanges" in page), (True, True, True, 1, True, True))
+
+
+def test_the_good_wallet_change_log_is_bounded_and_the_wallets_are_not():
+    """The change log grows per change, so retention keeps 180 days of it.
+    The roster rows, the verdicts and the wallets are never touched by
+    that bound -- dormant wallets are never deleted by any of this."""
+    import time as _t
+    from data import engine, retention
+    from services import wallet_roster as WR
+    _fresh_store()
+    now = int(_t.time())
+    WR.build(now=now - 400 * 86400)
+    old, new = _roster_wallet("KeepOld", 1), _roster_wallet("KeepNew", 2)
+    WR.observe("solana", old, _roster_put(old, _roster_q("PROVEN")),
+               now=now - 200 * 86400)
+    WR.observe("solana", new, _roster_put(new, _roster_q("PROVEN")), now=now)
+    check("one change is past 180 days", retention.prune_roster_events(
+        now=now), 1)
+    check("the recent one is kept",
+          [r["wallet"] for r in engine.query(
+              "SELECT wallet FROM wallet_roster_events")], [new])
+    check("both wallets are still good, verdicts kept",
+          (WR.good_count(), engine.scalar(
+              "SELECT COUNT(*) FROM wallet_verdicts", default=0)), (2, 2))
+    check("the worker's retention pass runs it",
+          "roster_events" in retention.run_all(), True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

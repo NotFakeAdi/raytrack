@@ -207,9 +207,15 @@ async def roster_update(text: str, *, event: str,
     if not text or not event:
         return {"state": "SKIPPED", "accepted": False, "why": "nothing to send"}
     _home_routed()
+    # The SUBJECT is this update's own window, not a constant: one shared
+    # subject would let the delivery layer fold a second update sent inside
+    # its three-minute coalescing bucket (or a room cooldown) into the
+    # first card -- recorded as delivered, while its changes were never
+    # shown. The roster's own interval already spaces the updates.
     got = dict(await DEL.dispatch(c.WALLET_ROSTER_UPDATE,
-                                  subject="good-wallets", event=event,
-                                  text=text, meta=dict(meta or {})) or {})
+                                  subject=f"good-wallets {event}",
+                                  event=event, text=text,
+                                  meta=dict(meta or {})) or {})
     rows = got.get("rows") or []
     took = [r for r in rows if r.get("state") in _ROSTER_TAKEN
             or (r.get("state") == DEL.DEFERRED

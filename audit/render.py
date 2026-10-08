@@ -3341,9 +3341,14 @@ def wallet_verdict_section(v: dict | None) -> str:
 #: Rows per section before "+N more on the dashboard".
 ROSTER_CARD_ROWS = 10
 
-#: Characters a section's rows may use, so ten long reasons cannot push the
-#: Removed section off the card: rows past it are counted, never cut.
-ROSTER_SECTION_ROOM = 1600
+#: Characters BOTH sections' rows may use together. Split so neither can
+#: push the other off the card (each keeps at least half when both need
+#: it); rows past a section's share are counted, never cut.
+ROSTER_ROOM = 3400
+
+#: A row's reason keeps whole "; "-separated bullets up to this length --
+#: the first bullet always, whole: a half-sentence is a claim nobody made.
+ROSTER_WHY_ROOM = 140
 
 
 def _roster_who(r: dict) -> str:
@@ -3370,18 +3375,44 @@ def _roster_realised(r: dict) -> str | None:
     return f"recorded <b>{amt}</b> <i>(some sells unpriced)</i>"
 
 
-def _roster_rows(items: list, fmt) -> list[str]:
-    rows, used, cut = [], 0, 0
-    for i, it in enumerate(items or []):
-        line = fmt(it)
-        if cut or i >= ROSTER_CARD_ROWS or used + len(line) > ROSTER_SECTION_ROOM:
-            cut += 1
-            continue
+def _roster_why(why) -> str:
+    """Whole bullets of the stored reason, never a cut one (plain text;
+    escaped where it is placed)."""
+    bits = [b.strip() for b in str(why or "").split("; ") if b.strip()]
+    out = bits[:1]
+    for b in bits[1:]:
+        if len("; ".join(out + [b])) > ROSTER_WHY_ROOM:
+            break
+        out.append(b)
+    return "; ".join(out)
+
+
+def _roster_rows(lines: list[str], total: int, room: int) -> list[str]:
+    """At most ROSTER_CARD_ROWS whole rows inside `room` characters, then
+    how many of `total` were left for the dashboard."""
+    rows, used = [], 0
+    for line in lines[:ROSTER_CARD_ROWS]:
+        if used + len(line) + 1 > room:
+            break
         rows.append(line)
         used += len(line) + 1
-    if cut:
-        rows.append(f"<i>+{cut} more on the dashboard</i>")
+    if total > len(rows):
+        rows.append(f"<i>+{total - len(rows)} more on the dashboard</i>")
     return rows
+
+
+def _roster_rooms(need_a: int, need_r: int) -> tuple[int, int]:
+    """Each section's share of ROSTER_ROOM: what it needs when both fit,
+    otherwise the smaller keeps what it needs (up to half) and the other
+    has the rest."""
+    if need_a + need_r <= ROSTER_ROOM:
+        return need_a, need_r
+    half = ROSTER_ROOM // 2
+    if need_a <= half:
+        return need_a, ROSTER_ROOM - need_a
+    if need_r <= half:
+        return ROSTER_ROOM - need_r, need_r
+    return half, half
 
 
 def roster_update_card(added: list, removed: list, *,
@@ -3399,25 +3430,29 @@ def roster_update_card(added: list, removed: list, *,
             bits.append(f"<b>{_roster_word(r['after'])}</b>")
         if (pnl := _roster_realised(r)):
             bits.append(pnl)
-        if r.get("why"):
-            bits.append(f"<i>{esc(r['why'])}</i>")
+        if (why := _roster_why(r.get("why"))):
+            bits.append(f"<i>{esc(why)}</i>")
         return " · ".join(bits)
 
     def rm_row(r):
         was = _roster_word(r.get("before")) or "good"
         now = _roster_word(r.get("after")) or "not good"
         bits = [_roster_who(r), f"was <b>{was}</b> → now <b>{now}</b>"]
-        if r.get("why"):
-            bits.append(f"<i>{esc(r['why'])}</i>")
+        if (why := _roster_why(r.get("why"))):
+            bits.append(f"<i>{esc(why)}</i>")
         return " · ".join(bits)
 
+    add_lines = [add_row(r) for r in (added or [])[:ROSTER_CARD_ROWS]]
+    rm_lines = [rm_row(r) for r in (removed or [])[:ROSTER_CARD_ROWS]]
+    room_a, room_r = _roster_rooms(sum(len(x) + 1 for x in add_lines),
+                                   sum(len(x) + 1 for x in rm_lines))
     parts = ["🧭 <b>GOOD WALLETS UPDATE</b>"]
     if added:
         parts.append(section("🟢", f"ADDED ({len(added)})",
-                             _roster_rows(added, add_row)))
+                             _roster_rows(add_lines, len(added), room_a)))
     if removed:
         parts.append(section("🔴", f"REMOVED ({len(removed)})",
-                             _roster_rows(removed, rm_row)))
+                             _roster_rows(rm_lines, len(removed), room_r)))
     parts.append(kv("Good wallets now", esc(f"{good:,}")) if good is not None
                  else miss("the current good-wallet count could not be read"))
     parts.append("<i>Judged from each wallet's stored RayTrack verdict. A "

@@ -1158,7 +1158,7 @@ async def _reclaim_store_space() -> None:
     # must not become a second one.
     try:
         from data import store as datastore
-        rows = await asyncio.to_thread(datastore.measure_tables)
+        rows = await asyncio.to_thread(datastore.measure_all)
         print("[boot] biggest tables", dict(list(rows.items())[:8]))
     except Exception as e:
         print("[boot] table measure failed", type(e).__name__, e)
@@ -1755,6 +1755,13 @@ async def followup_worker() -> None:
                     # the query is fast; what was missing was the report.
                     _ds.note_reclaim({"retention_last": done,
                                       "retention_at": int(time.time())})
+                    # THE STORAGE AUDIT, DAILY. It ran only at boot, so on
+                    # a bot that stays up a week the biggest-table ranking
+                    # and the duplicate-key count described the volume as
+                    # it was a week ago. In a thread: it is a COUNT and a
+                    # GROUP BY over the store, never on the event loop.
+                    if _ds.measure_due():
+                        await asyncio.to_thread(_ds.measure_all)
                 except Exception as e:
                     print("[worker] retention failed",
                           type(e).__name__, e)
@@ -3221,10 +3228,6 @@ def _health_doc():
     except Exception as e:
         state["lookups"] = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
 
-    # Deployment intelligence. Reported even when it is off, because "off"
-    # and "on but detecting nothing" look identical from outside and are
-    # completely different problems -- the enrichment budget hid 508 skipped
-    # buyers for exactly that reason before it was instrumented.
     # B7/B18: the market provider's own state, so a 429 flood is visible as a
     # cooldown rather than only as a wall of identical Activity lines.
     try:

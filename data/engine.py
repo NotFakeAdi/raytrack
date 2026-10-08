@@ -564,6 +564,53 @@ def health() -> dict:
 _DISK_TTL = 30.0
 _disk_cache: dict = {"at": 0.0, "value": None}
 
+#: A -wal above BOTH of these is runaway: 512 MB is far beyond what a busy
+#: hour writes, and a quarter of the database is where the journal stops
+#: being a buffer and becomes a storage problem of its own.
+WAL_RUNAWAY_MB = 512.0
+WAL_RUNAWAY_SHARE = 0.25
+
+#: What a database file on the volume looks like, by NAME. Nothing is
+#: opened to check. A bare `.bak` is NOT one: production's volume holds
+#: `access.bak`, a JSON backup; `raytrack-data.db.bak` is caught by the
+#: `.db.` in its name instead.
+_DB_FILE_ENDINGS = (".db", ".sqlite", ".sqlite3", ".db3", "-journal", "-wal",
+                    "-shm")
+
+
+def wal_verdict(db_mb, wal_mb) -> dict:
+    """Is this write-ahead log runaway? Pure, so the rule is testable.
+
+    None when the database itself could not be sized: an unread size is not
+    a healthy one. No -wal file at all (`wal_mb` None with the db sized) is a
+    journal of nothing, which is False, not unknown.
+    """
+    if db_mb is None:
+        return {"wal_runaway": None}
+    limit = max(WAL_RUNAWAY_MB, WAL_RUNAWAY_SHARE * float(db_mb))
+    return {"wal_limit_mb": round(limit, 1),
+            "wal_runaway": float(wal_mb or 0.0) > limit}
+
+
+def _is_stale_db_file(name: str) -> bool:
+    """A database-shaped file that is neither the live store (skipped by the
+    caller) nor the legacy one.
+
+    The legacy file (`db.py`: events, alerts, notifications) is STILL
+    WRITTEN, and listing it as stale would point the owner at the one other
+    database a running bot needs.
+    """
+    low = name.lower()
+    shaped = (low.endswith(_DB_FILE_ENDINGS) or ".db." in low
+              or ".sqlite." in low)
+    if not shaped:
+        return False
+    legacy = os.path.basename(str(getattr(config, "DB_PATH", "") or ""))
+    if legacy and name in (legacy, legacy + "-wal", legacy + "-shm",
+                           legacy + "-journal"):
+        return False
+    return True
+
 
 def disk(force: bool = False) -> dict:
     """How much room the store has left, and what is using it.
@@ -625,21 +672,42 @@ def disk(force: bool = False) -> dict:
     # runtime JSON here holds no keys.
     try:
         d = os.path.dirname(SQLITE_PATH) or "."
-        others = []
+        base = os.path.basename(SQLITE_PATH)
+        live = {base, base + "-wal", base + "-shm"}
+        others, stale = [], []
         for name in os.listdir(d):
-            if name.startswith(os.path.basename(SQLITE_PATH)):
+            # EXACTLY the three live names, not a prefix. A prefix also
+            # hid `raytrack-data.db.bak` -- a whole second copy of the
+            # store, and the first file anyone would delete.
+            if name in live:
                 continue                      # the db, -wal and -shm, above
             try:
                 mb = os.path.getsize(os.path.join(d, name)) / 1048576
             except OSError:
                 continue
             others.append((round(mb, 2), name))
+            if _is_stale_db_file(name):
+                stale.append((round(mb, 2), name))
         others.sort(reverse=True)
         if others:
             out["other_files"] = {n: mb for mb, n in others[:12]}
             out["other_total_mb"] = round(sum(mb for mb, _ in others), 1)
+        # A DATABASE FILE NOTHING OPENS. A copy, a backup, a retired
+        # subsystem's own store: each is pure cost on a volume billed by
+        # the gigabyte, and the only thing that can free space when the
+        # store is too full to commit a DELETE. Named and sized, never
+        # deleted here -- deleting a file is the owner's call.
+        stale.sort(reverse=True)
+        out["stale_db_files"] = {n: mb for mb, n in stale[:12]}
+        out["stale_db_mb"] = round(sum(mb for mb, _ in stale), 1)
     except Exception:
         pass
+    # A RUNAWAY JOURNAL. The -wal only shrinks at a TRUNCATE checkpoint,
+    # which cannot recycle the log while a reader holds a transaction, so
+    # a busy worker grows it without bound -- and a volume filled by the
+    # journal looks like data growth from outside.
+    out.update(wal_verdict(out.get(os.path.basename(SQLITE_PATH) + "_mb"),
+                           out.get("wal_mb")))
     # HOW MUCH OF THE FILE IS EMPTY, which is a different question from how
     # big the file is and was the one nobody could answer. A deleted row
     # does not shrink a SQLite database: the page goes on the freelist and
@@ -650,16 +718,24 @@ def disk(force: bool = False) -> dict:
     # gets answered with a bigger plan, which is the one fix that does not
     # work -- the owner had already bought Pro and the file was unchanged.
     #
-    # Two PRAGMAs, both O(1) header reads, so this is free and sits inside
-    # the same 30s cache as everything else here.
+    # O(1) header reads, inside the same 30s cache as everything else here
+    # -- and ONE round trip, through the pragma table functions: the
+    # Database page now reads this too, and four PRAGMA statements were four
+    # of its round trips (`test_the_database_page_counts_every_table_
+    # without_a_round_trip_each`).
     try:
         if _backend == "sqlite":
-            size = int(scalar("PRAGMA page_size", default=0) or 0)
-            free = int(scalar("PRAGMA freelist_count", default=0) or 0)
-            total = int(scalar("PRAGMA page_count", default=0) or 0)
+            p = one("SELECT (SELECT page_size FROM pragma_page_size()) AS ps, "
+                    "(SELECT freelist_count FROM pragma_freelist_count()) "
+                    "AS fl, (SELECT page_count FROM pragma_page_count()) "
+                    "AS pc, (SELECT auto_vacuum FROM pragma_auto_vacuum()) "
+                    "AS av") or {}
+            size = int(p.get("ps") or 0)
+            free = int(p.get("fl") or 0)
+            total = int(p.get("pc") or 0)
             out["free_pages_mb"] = round(free * size / 1048576, 1)
             out["auto_vacuum"] = {0: "NONE", 1: "FULL", 2: "INCREMENTAL"}.get(
-                int(scalar("PRAGMA auto_vacuum", default=0) or 0), "?")
+                int(p.get("av") or 0), "?")
             # The share, because the absolute number means nothing without
             # it: 200 MB free in a 5 GB file is healthy slack, and the same
             # 200 MB in a 300 MB file is a store that should be vacuumed.

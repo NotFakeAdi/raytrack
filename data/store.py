@@ -83,6 +83,13 @@ def health() -> dict:
             # agent_* four sat there full of rows after their subsystem
             # was deleted, invisible to every count.
             out["unlisted_tables"] = _BIG["orphans"]
+        dups = {t: d for t, d in (_BIG.get("duplicates") or {}).items()
+                if d and d.get("groups")}
+        if dups:
+            # A unique key that held a NULL and so never deduplicated.
+            out["duplicate_keys"] = dups
+        if _BIG.get("ts"):
+            out["measured_at"] = int(_BIG["ts"])
         if _RECLAIM:
             out["reclaim"] = _RECLAIM
         if _setup_result.get("errors"):
@@ -126,9 +133,173 @@ def measure_tables(top: int = 14) -> dict:
         return _BIG["rows"]
     ranked = sorted(((v or 0, k) for k, v in counts.items()), reverse=True)
     _BIG["rows"] = {k: v for v, k in ranked[:top] if v}
+    # EMPTY, which is not the same claim as unused. A table at zero that
+    # has a writer is waiting for its first event; one with no writer at
+    # all is refused by `test_every_table_in_the_schema_has_a_writer`.
+    # Only a COUNTED zero is listed -- a table the count could not read is
+    # absent from `counts`, and unknown is not empty.
+    _BIG["empty"] = sorted(k for k, v in counts.items() if v == 0)
     _BIG["ts"] = time.time()
     _BIG["bytes"] = measure_table_bytes(counts, top=top)
     return _BIG["rows"]
+
+
+#: How often the storage audit re-measures. Daily: the tables it ranks
+#: grow over days, and every pass is a COUNT and a GROUP BY over the store.
+MEASURE_EVERY_S = 86400
+
+#: Duplicate groups counted per key at most, and the whole duplicate pass's
+#: time budget. A key with ten thousand duplicate groups is already the
+#: finding; counting the rest only holds the store's one connection longer.
+_DUP_GROUP_CAP = 10_000
+_DUP_BUDGET_S = 60.0
+
+
+def measure_due(now: float | None = None) -> bool:
+    """Has the storage audit not run for a day? Boot runs it regardless."""
+    return ((now or time.time()) - float(_BIG.get("ts") or 0)
+            >= MEASURE_EVERY_S)
+
+
+def measure_all() -> dict:
+    """The whole storage audit: biggest tables, bytes, and duplicate keys.
+    SLOW -- a thread at boot and once a day from the worker, never inline."""
+    rows = measure_tables()
+    measure_duplicates()
+    return rows
+
+
+def _ddl_columns(ddl: str) -> dict:
+    """{column: NOT NULL?} from one CREATE TABLE. Pure, never raises."""
+    import re
+    out: dict = {}
+    try:
+        body = ddl[ddl.index("(") + 1:ddl.rindex(")")]
+    except ValueError:
+        return out
+    for line in body.split("\n"):
+        text = re.sub(r"--.*", "", line).strip().rstrip(",")
+        m = re.match(r"([a-z_][a-z0-9_]*)\s+([A-Z_]+)(.*)", text)
+        if not m or m.group(1).upper() in ("UNIQUE", "PRIMARY", "FOREIGN",
+                                           "CHECK", "CONSTRAINT"):
+            continue
+        rest = (m.group(2) + m.group(3)).upper()
+        out[m.group(1)] = ("NOT NULL" in rest or "PRIMARY KEY" in rest
+                           or m.group(2) == "PK_")
+    return out
+
+
+def nullable_unique_keys() -> list:
+    """Every unique key in the schema that can hold a NULL.
+
+    NULLS ARE DISTINCT IN A UNIQUE KEY, on both backends, so a key with a
+    nullable column is a dedup that is quietly OFF for every row where that
+    column is NULL: `ON CONFLICT` never fires and each write inserts. It
+    cost `notification_routes` a second row per toggle (ops.md). Parsed
+    from the DDL rather than listed, because the next one will be added by
+    someone who has not read that note.
+
+    A composite PRIMARY KEY counts on SQLite only: SQLite lets a non-integer
+    primary key column hold NULL, Postgres does not.
+    """
+    import re
+    from . import schema
+    pk_too = engine.backend() == "sqlite"
+    keys: list = []
+    for table, ddl in schema.TABLES.items():
+        cols = _ddl_columns(ddl)
+        found = [[c.strip() for c in m.group(1).split(",")]
+                 for m in re.finditer(r"UNIQUE\s*\(([^)]*)\)", ddl)]
+        if pk_too:
+            found += [[c.strip() for c in m.group(1).split(",")]
+                      for m in re.finditer(r"PRIMARY KEY\s*\(([^)]*)\)", ddl)]
+        # Column-level `x TEXT_ UNIQUE` with no NOT NULL.
+        for line in ddl.split("\n"):
+            m = re.match(r"\s*([a-z_][a-z0-9_]*)\s+[A-Z_]+[^-]*\bUNIQUE\b",
+                         line)
+            if m and m.group(1) in cols:
+                found.append([m.group(1)])
+        for stmt in schema.INDEXES:
+            m = re.match(r"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON "
+                         + re.escape(table) + r"\s*\(([^)]*)\)", stmt)
+            if m:
+                found.append([c.strip().split()[0]
+                              for c in m.group(1).split(",")])
+        for key in found:
+            if not key or not all(c.replace("_", "").isalnum() for c in key):
+                continue
+            nullable = [c for c in key if not cols.get(c, False)]
+            if nullable:
+                keys.append({"table": table, "key": key,
+                             "nullable": nullable})
+    return keys
+
+
+def measure_duplicates(budget_s: float = _DUP_BUDGET_S) -> dict:
+    """Rows a nullable unique key failed to deduplicate. SLOW; a thread only.
+
+    Counts groups of rows sharing every key column where a nullable one IS
+    NULL -- the only rows the constraint does not already guarantee unique,
+    so the WHERE keeps the scan to them. Bounded twice: at most
+    `_DUP_GROUP_CAP` groups per key, and the pass stops at `budget_s`. A key
+    the budget never reached, or whose read failed, is None -- not
+    measured, which is a different answer from "no duplicates".
+
+    Reports, never deletes. Which copy of a duplicated row is the right
+    one is a question about that table's meaning, not about storage.
+    """
+    out: dict = {}
+    deadline = time.monotonic() + budget_s
+    for k in nullable_unique_keys():
+        label = f"{k['table']}({', '.join(k['key'])})"
+        if time.monotonic() > deadline:
+            out[label] = None
+            continue
+        where = " OR ".join(f"{c} IS NULL" for c in k["nullable"])
+        try:
+            row = engine.one(
+                f"SELECT COUNT(*) AS g, SUM(n) AS r FROM ("
+                f"SELECT COUNT(*) AS n FROM {k['table']} WHERE {where} "
+                f"GROUP BY {', '.join(k['key'])} HAVING COUNT(*) > 1 "
+                f"LIMIT {int(_DUP_GROUP_CAP)}) d")
+        except Exception:                                    # noqa: BLE001
+            row = None
+        if row is None:
+            out[label] = None
+            continue
+        groups, rows = int(row.get("g") or 0), int(row.get("r") or 0)
+        out[label] = {"table": k["table"], "key": k["key"],
+                      "nullable": k["nullable"], "groups": groups,
+                      # The copies beyond the first: what a dedup would free.
+                      "extra_rows": max(0, rows - groups),
+                      "capped": groups >= _DUP_GROUP_CAP}
+    _BIG["duplicates"] = out
+    _BIG["duplicates_ts"] = time.time()
+    return out
+
+
+def storage_report() -> dict:
+    """The storage audit as last measured, for the Database page.
+
+    READ ONLY, from the same cache /health reads: the page polls, and a
+    COUNT or a GROUP BY per poll over a multi-gigabyte store is the outage
+    the cache exists to prevent. `measured_at` None means the audit has not
+    run in this process yet -- not that the store is clean.
+    """
+    return {
+        "disk": engine.disk(),
+        "biggest_rows": dict(_BIG.get("rows") or {}),
+        "biggest_mb_est": dict(_BIG.get("bytes") or {}),
+        "index_mb_est": dict(_BIG.get("index_bytes") or {}),
+        "unlisted_tables": list(_BIG.get("orphans") or []),
+        "empty_tables": list(_BIG.get("empty") or []),
+        "duplicates": dict(_BIG.get("duplicates") or {}),
+        "reclaim": dict(_RECLAIM),
+        "measured_at": int(_BIG["ts"]) if _BIG.get("ts") else None,
+        "duplicates_at": (int(_BIG["duplicates_ts"])
+                          if _BIG.get("duplicates_ts") else None),
+        "measure_every_s": MEASURE_EVERY_S,
+    }
 
 
 #: Rows to sample per table when estimating how wide its rows are.

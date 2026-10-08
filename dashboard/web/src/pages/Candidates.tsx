@@ -25,6 +25,7 @@ import Lifecycle from "../components/Lifecycle";
 import { useLive } from "../lib/refresh";
 import { TrackWalletModal } from "../components/TrackWalletModal";
 import type { TrackBody, TrackResult } from "../lib/tracked";
+import { toast } from "../lib/toast";
 import {
   Badge, Body, Chain, Freshly, Panel, WalletLink, ago, num, short, usd,
 } from "../lib/ui";
@@ -79,10 +80,15 @@ function InboxActions({ row, onDone }: { row: InboxRow; onDone: () => void }) {
       await api.post(`/candidates/${encodeURIComponent(row.address)}/reject`, {});
       setState("done");
       setMsg("rejected");
+      // The reload below takes this row (and its inline word) away, so the
+      // result is also said where it stays on screen.
+      toast.ok(`Rejected ${short(row.address, 4, 4)}`);
       onDone();
     } catch (e) {
       setState("fail");
-      setMsg(e instanceof ApiError ? e.message : String(e));
+      const why = e instanceof ApiError ? e.message : String(e);
+      setMsg(why);
+      toast.err(`Reject ${short(row.address, 4, 4)}: ${why}`);
     }
   };
   const trackWith = (body: TrackBody) =>

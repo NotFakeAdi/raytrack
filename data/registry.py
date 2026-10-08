@@ -473,9 +473,37 @@ def status_of(chain: str, wallet: str) -> dict:
     # A snooze that has run out is not a snooze. Reporting it as one would have
     # a wallet sitting in a queue nobody looks at because it was hidden for a
     # day three weeks ago.
-    if out.get("status") == "SNOOZED" and (out.get("snoozed_until") or 0) < _now():
+    if _snooze_ran_out(out):
         out["status"] = "OBSERVED"
         out["snooze_expired"] = True
+    return out
+
+
+def _snooze_ran_out(row: dict) -> bool:
+    return (row.get("status") == "SNOOZED"
+            and (row.get("snoozed_until") or 0) < _now())
+
+
+@safe({})
+def statuses_of(chain: str, wallets) -> dict:
+    """`status_of` for many wallets in ONE query: {wallet: status}.
+
+    The Candidates page's Tracked tab asked `status_of` once per tracked
+    address with no `wallets` row -- an N+1 on a list the owner keeps
+    growing. Same rules as the single read: no row is OBSERVED, and a
+    snooze that has run out is not a snooze.
+    """
+    addrs = sorted({norm_address(chain, w) for w in (wallets or []) if w})
+    out = {a: DEFAULT_STATUS for a in addrs}
+    for i in range(0, len(addrs), 500):
+        part = addrs[i:i + 500]
+        marks = ",".join("?" for _ in part)
+        for r in engine.query(
+                "SELECT wallet, status, snoozed_until FROM wallet_status "
+                f"WHERE chain=? AND wallet IN ({marks})",
+                (chain, *part)) or []:
+            out[r["wallet"]] = ("OBSERVED" if _snooze_ran_out(r)
+                                else r.get("status") or DEFAULT_STATUS)
     return out
 
 

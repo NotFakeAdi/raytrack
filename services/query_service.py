@@ -880,9 +880,9 @@ def database_stats() -> dict:
     # Only tables with a timestamp can report growth, and they are named rather
     # than guessed: a column called `ts` on one table and `triggered_at` on
     # another is exactly the sort of thing a loop over table names gets wrong.
-    STAMPED = {"alerts": "triggered_at", "trades": "ts", "scans": "ts",
+    STAMPED = {"alerts": "triggered_at", "trades": "ts",
                "commands": "ts", "watch_events": "ts", "api_usage": "ts",
-               "token_transfers": "ts", "swaps": "ts", "user_activity": "ts",
+               "token_transfers": "ts", "user_activity": "ts",
                "watch_targets": "started_ts", "prices": "ts",
                "position_snapshots": "ts", "funding_edges": "ts",
                "token_performance_snapshots": "ts"}
@@ -926,7 +926,16 @@ def database_stats() -> dict:
     # correctly showed the rest as a dash. The number is right; it just
     # never said what it was counting.
     readable = sum(1 for v in growth.values() if v is not None)
+    # THE VOLUME, from the storage audit's cache: the same reading /health
+    # takes, so the Database page shows the disk without a second clock or
+    # a COUNT/GROUP BY of its own per poll.
+    try:
+        from data import store as _store
+        storage = _store.storage_report()
+    except Exception as e:                                   # noqa: BLE001
+        storage = {"error": type(e).__name__}
     return {"ok": True, "backend": engine.backend(), "tables": counts,
+            "storage": storage,
             "growth_24h": growth, "span": span,
             "growth_tables": readable,
             "growth_tables_total": len(schema.TABLES),

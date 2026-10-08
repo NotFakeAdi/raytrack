@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import threading
 import time
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
@@ -168,18 +169,44 @@ _BOOTED = time.time()
 # rather than five. Short enough that nothing on screen is meaningfully old;
 # the page's own "updated" stamp is when the browser received it.
 _RESPONSE_CACHE: dict = {}
+# SINGLE-FLIGHT, per key. The cache answered a fresh hit and nothing else,
+# so two requests for one cold key both built it: two browser tabs, React's
+# double mount, or the wallet page's 10s backfill poll crossing the 15s TTL
+# each replayed a whole ledger twice at once. The second request now waits
+# for the first build and reads its answer. Sync routes run in FastAPI's
+# thread pool, so a thread lock is the right primitive.
+_CACHE_GUARD = threading.Lock()
+_CACHE_BUILDS: dict = {}
 
 
 def _cached(key, seconds: float, build):
     hit = _RESPONSE_CACHE.get(key)
-    now = time.time()
-    if hit and now - hit[0] < seconds:
+    if hit and time.time() - hit[0] < seconds:
         return hit[1]
-    value = build()
-    _RESPONSE_CACHE[key] = (now, value)
+    with _CACHE_GUARD:
+        lock = _CACHE_BUILDS.setdefault(key, threading.Lock())
+    with lock:
+        # The second look: whoever held the lock may have built it already.
+        hit = _RESPONSE_CACHE.get(key)
+        if hit and time.time() - hit[0] < seconds:
+            return hit[1]
+        try:
+            value = build()
+            _RESPONSE_CACHE[key] = (time.time(), value)
+        finally:
+            # Only in-flight builds hold a lock, so this map stays small. A
+            # waiter still holding the old lock reads the cache on its
+            # second look; a later arrival finds the fresh hit first.
+            with _CACHE_GUARD:
+                if _CACHE_BUILDS.get(key) is lock:
+                    _CACHE_BUILDS.pop(key, None)
     if len(_RESPONSE_CACHE) > 64:
-        for k in sorted(_RESPONSE_CACHE, key=lambda k: _RESPONSE_CACHE[k][0])[:32]:
-            _RESPONSE_CACHE.pop(k, None)
+        # From a snapshot, under the guard: with builds now concurrent, a
+        # sort over the live dict could see it change size mid-iteration.
+        with _CACHE_GUARD:
+            snap = list(_RESPONSE_CACHE.items())
+            for k, _ in sorted(snap, key=lambda kv: kv[1][0])[:32]:
+                _RESPONSE_CACHE.pop(k, None)
     return value
 
 
@@ -720,10 +747,22 @@ def _book(chain: str, address: str):
     is several requests in a row. Short enough that nothing on screen is
     meaningfully old.
     """
+    return _book_pair(chain, address)[0]
+
+
+def _book_pair(chain: str, address: str, max_age: float = 15):
+    """(book, portfolio) for one wallet: THE one ledger replay per page.
+
+    The page route replayed the ledger itself while every paged table read
+    this cache, so opening a wallet and paging its trades replayed it twice.
+    Both read here now, and `intelligence` is handed the pair.
+    """
+    from data.models import norm_address as _norm
+    addr = _norm(chain, address)
     # Through `book_for`, so the paged tables value a bag the wallet no longer
     # holds the same way the page does -- one reconciliation, not two.
-    return _cached(("wallet-ledger", chain, address), 15,
-                   lambda: wallet_terminal.book_for(chain, address)[0])
+    return _cached(("wallet-ledger", chain, addr), max_age,
+                   lambda: wallet_terminal.book_for(chain, addr))
 
 
 @router.get("/wallets/{chain}/{address}/intelligence")
@@ -751,13 +790,25 @@ def wallet_intelligence(chain: str, address: str,
     if bad:
         raise HTTPException(400, f"unknown section(s) {bad}; available "
                                  f"{list(wallet_terminal.SECTIONS)}")
-    return _cached(
-        ("wallet-intel", chain, address, source, tuple(want), replay,
-         trades_limit, activity_limit, outcome_order), 15,
-        lambda: wallet_terminal.intelligence(
+    def build():
+        try:
+            # A replay at most 5s old: the page and its tables open in the
+            # same second and share it, while the document (itself cached
+            # 15s) never stacks a second 15s of age on top -- the backfill
+            # poll watches this page fill in.
+            book, port = _book_pair(chain, address, max_age=5)
+        except Exception:                                    # noqa: BLE001
+            # `intelligence` is @safe: let a failed replay fail inside it,
+            # as a document saying so, rather than as a 500 from here.
+            book = port = None
+        return wallet_terminal.intelligence(
             chain, address, source=source, sections=want or None,
             trades_limit=trades_limit, activity_limit=activity_limit,
-            replay_token=replay, outcome_order=outcome_order))
+            replay_token=replay, outcome_order=outcome_order,
+            book=book, port=port)
+    return _cached(
+        ("wallet-intel", chain, address, source, tuple(want), replay,
+         trades_limit, activity_limit, outcome_order), 15, build)
 
 
 @router.get("/wallets/{chain}/{address}/pnl")

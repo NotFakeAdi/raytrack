@@ -342,17 +342,6 @@ def reconcile_funding_flags(after_id: int = 0, limit: int = 500) -> dict:
     return out
 
 
-@safe(0)
-def record_swap(s) -> int:
-    return engine.affected(
-        "INSERT INTO swaps(chain,tx_hash,log_index,pool,wallet,token_in,"
-        "token_out,amount_in,amount_out,usd,ts,venue) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT (chain,tx_hash,log_index) DO NOTHING",
-        (s.chain, s.tx_hash, s.log_index, s.pool, s.wallet, s.token_in,
-         s.token_out, s.amount_in, s.amount_out, s.usd, s.ts, s.venue))
-
-
 @safe()
 def record_transaction(tx) -> None:
     engine.execute(

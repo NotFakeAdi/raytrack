@@ -48,7 +48,16 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/components/Segmented.tsx` | A labelled segmented filter; `UrlSegmented` binds one to a URL key. Options can be disabled with a reason |
 | `src/components/WatchButton.tsx` | Start a watch from a token page, in a room from `/rooms` (never a typed chat id) |
 | `src/components/WalletQuality.tsx` | The quality engine's verdicts as separate chips, each with its WHY. Never one score |
-| `src/lib/motion.ts` | `useReveal` (one IntersectionObserver, plus the on-screen safety net), `useScrollFade`, and the reduced-motion switch |
+| `src/lib/motion.ts` | `useReveal` (one IntersectionObserver, plus the on-screen safety net), `useScrollFade`, `usePresence` (an overlay stays mounted `EXIT_MS` with `data-closing` so it can leave), and the reduced-motion switch |
+| `src/lib/toast.tsx` | `toast.ok(msg)` / `toast.err(msg)`: ONE aria-live region (`<Toaster />`, mounted once in the shell outside `main`). The shared `Action` reports there too, because `onDone` often reloads away the row its inline "done" sat on |
+
+**Every page but the Command Centre is its own chunk.** `main.tsx` declares
+each as `const X = lazy(() => import("./pages/X"));` -- the SAME identifier
+as the file, because `ops/qa.py` opens `pages/{element}.tsx` -- and `App.tsx`
+holds one `<Suspense>` around the keyed `.route-view`.
+`test_dashboard_pages_are_code_split` fails on an eager page import, so a
+new page is added in that form. A chunk a deploy deleted reloads the tab
+once (`reloadForNewBuild` in `ErrorBoundary.tsx`, plus `vite:preloadError`).
 
 The shell (`App.tsx`): the RayTrack mark is a router `Link` home with
 `aria-label="RayTrack Command Centre"`; the sidebar is four groups (Home,

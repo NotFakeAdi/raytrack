@@ -690,21 +690,30 @@ def _tracked_rows(limit: int, chain: str | None) -> list:
         "SELECT w.chain, w.address, w.discovery_value, w.discovery_detail, "
         "w.discovery_count, w.unique_tokens, w.best_signal, w.avg_signal, "
         "w.worth_usd, w.last_observed_ts, "
-        "COALESCE(s.status,'OBSERVED') AS status "
+        # `registry.status_of`'s rule, in SQL: a snooze that has run out is
+        # not a snooze. The join printed SNOOZED for ever while the batched
+        # read below (and every single read) said OBSERVED.
+        "CASE WHEN s.status='SNOOZED' AND COALESCE(s.snoozed_until,0) < ? "
+        "THEN 'OBSERVED' ELSE COALESCE(s.status,'OBSERVED') END AS status "
         "FROM wallets w "
         "LEFT JOIN wallet_status s ON s.chain=w.chain AND s.wallet=w.address "
         f"WHERE w.chain='solana' AND w.address IN ({marks})",
-        tuple(addrs)) or [])}
+        (int(time.time()), *addrs)) or [])}
+    # ONE status read for every tracked address with no `wallets` row. It
+    # was `registry.status_of` per address -- a query per row on a list the
+    # owner keeps adding to.
+    missing = [a for a in addrs if a not in found]
+    status = registry.statuses_of("solana", missing) if missing else {}
     rows = []
     for a in addrs:
         r = found.get(a)
         if r is None:
-            st = registry.status_of("solana", a)
             r = {"chain": "solana", "address": a, "discovery_value": None,
                  "discovery_detail": None, "discovery_count": None,
                  "unique_tokens": None, "best_signal": None,
                  "avg_signal": None, "worth_usd": None,
-                 "last_observed_ts": None, "status": st.get("status")}
+                 "last_observed_ts": None,
+                 "status": status.get(a, registry.DEFAULT_STATUS)}
         rows.append(r)
     rows.sort(key=lambda r: (r.get("discovery_value") is None,
                              -(r.get("discovery_value") or 0)))

@@ -52,7 +52,15 @@ TRACKED_WALLET_BUY = "TRACKED_WALLET_BUY"
 RADAR_DISCOVERY = "RADAR_DISCOVERY"
 MANUAL_WATCH = "MANUAL_WATCH"
 SCAN = "SCAN"
-WATCH_REASONS = (TRACKED_WALLET_BUY, RADAR_DISCOVERY, MANUAL_WATCH, SCAN)
+#: The reasons a watch may be OPENED with. RADAR_DISCOVERY is not one: the
+#: radar is retired, and a reason still accepted here is a write path a
+#: revived caller could use without anyone noticing -- the owner's rule is
+#: that a retired system cannot silently restart.
+WATCH_REASONS = (TRACKED_WALLET_BUY, MANUAL_WATCH, SCAN)
+#: Reasons only READ. Watches the radar opened are still stored, and a
+#: retired source is not a blank one: the readers (/watchlist, the dashboard
+#: watch list) keep the display word for them.
+LEGACY_WATCH_REASONS = (RADAR_DISCOVERY,)
 
 #: Default watch length. Section 7: 48 hours, configurable.
 DEFAULT_WATCH_SECONDS = 48 * 3600

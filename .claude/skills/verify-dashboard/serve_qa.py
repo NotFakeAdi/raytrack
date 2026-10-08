@@ -67,7 +67,6 @@ async def _nothing():
 
 
 app.followup_worker = _idle
-app.deployintel_worker = _idle
 app.backfill_worker = _idle
 # The operations loop too. It is harmless with OPS_ENABLED unset, but a QA
 # seed switches it ON so the new pages have something to show -- and a

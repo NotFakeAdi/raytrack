@@ -316,10 +316,6 @@ def register(tree: app_commands.CommandTree) -> None:
     async def _dailyreport(i: discord.Interaction):
         await _run(i, "/dailyreport")
 
-    @tree.command(name="dexradar", description="new launches that match your filters")
-    async def _dexradar(i: discord.Interaction):
-        await _run(i, "/dexradar")
-
     @tree.command(name="status", description="what's tracked, and the last 24 hours")
     async def _status(i: discord.Interaction):
         await _run(i, "/status")

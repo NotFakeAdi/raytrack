@@ -25,7 +25,11 @@ interface Health {
   pipelines?: Pipeline[];
   /** Conditions the server judged worth a bell: queues, workers, sends. */
   events?: { id: string; tone: "bad" | "warn"; title: string; why: string; to: string }[];
-  store?: { connected: boolean; backend?: string };
+  store?: {
+    connected: boolean; backend?: string;
+    disk?: { state?: string; free_mb?: number; wal_mb?: number;
+             wal_limit_mb?: number; wal_runaway?: boolean | null };
+  };
   db_error?: string | null;
 }
 
@@ -68,6 +72,21 @@ function derive(h: Health | null): Event[] {
   if (h.store && !h.store.connected) {
     out.push({ id: "store:down", tone: "bad", title: "Database not connected",
                why: h.db_error ?? "The store has no working connection.",
+               to: "/admin/database" });
+  }
+  // THE VOLUME. A full disk fails every write and each failure surfaces as
+  // its caller's own sentence ("Tracking could not be saved."), so the bell
+  // has to name the disk itself -- from the reading /health already carries.
+  const disk = h.store?.disk;
+  if (disk?.state === "FULL" || disk?.state === "LOW") {
+    out.push({ id: `disk:${disk.state}`, tone: disk.state === "FULL" ? "bad" : "warn",
+               title: disk.state === "FULL" ? "Volume full: writes are failing"
+                                            : "Volume running low",
+               why: `${disk.free_mb ?? "?"} MB free.`, to: "/admin/database" });
+  }
+  if (disk?.wal_runaway) {
+    out.push({ id: "disk:wal", tone: "warn", title: "Write-ahead log runaway",
+               why: `${disk.wal_mb ?? "?"} MB, over its ${disk.wal_limit_mb ?? "?"} MB limit.`,
                to: "/admin/database" });
   }
   for (const e of h.events ?? []) out.push(e);

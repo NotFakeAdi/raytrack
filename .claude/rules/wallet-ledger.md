@@ -39,7 +39,9 @@ never known realises an UNKNOWN, never a zero.
 ### What the store actually holds
 
 Read `SOURCE_OF_TRUTH.md` before trusting any wallet metric. The short version:
-`transaction_events`, `swaps` and `wallet_clusters` **have no writer**.
+`transaction_events` and `swaps` never had a writer and are dropped
+(`schema.DROPPED_TABLES`); `wallet_clusters` is filled by the funding-cluster
+pass since `.198`.
 `trades` gets alerted buys plus, since `.138`, every buy and sell a TRACKED
 wallet makes (from the webhook), and `transactions` gets tracked wallets'
 signed transactions -- so positions close for tracked wallets only. Since

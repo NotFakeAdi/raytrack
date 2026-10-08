@@ -53,26 +53,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 FAILED = []
 
-# THE RADAR SOURCE GATE IS OFF FOR THE SUITE AT LARGE, AND ON IN
-# PRODUCTION. Both halves are deliberate.
-#
-# The gate admits only tokens with an established Pump.fun origin AND an
-# established Raydium pool, which is a statement about a token's
-# provenance. Almost every radar test here is about something else --
-# banding, pagination, which bounds a feed can answer, why a row was
-# rejected -- and seeding provenance into all of them would couple
-# twenty tests to a rule none of them is checking, while hiding the
-# thing each one exists to catch.
-#
-# So the gate is tested where it lives:
-#   test_the_radar_universe_is_pumpfun_origin_and_raydium_presence_only
-# turns it ON explicitly, asserts every admit and every refusal, AND
-# asserts that the PRODUCTION default with no variable set is strict --
-# which is the claim that actually matters and the one a blanket
-# opt-out here could otherwise hide.
-import os as _os_gate
-_os_gate.environ.setdefault("RADAR_SOURCE_GATE", "0")
-
 
 def _mentions(text, cmd):
     """Does this text name /cmd, and not merely /cmdsomething?
@@ -7328,7 +7308,7 @@ def test_the_evaluator_is_bounded_and_does_not_extend_forever():
     QUIET = "QuietToken1111111111111111111111111111111"
     ACT = "ActiveToken111111111111111111111111111111"
     MOON = "MoonToken11111111111111111111111111111111"
-    q = U.open_watch("solana", QUIET, reason=U.RADAR_DISCOVERY, seconds=-10)
+    q = U.open_watch("solana", QUIET, reason=U.MANUAL_WATCH, seconds=-10)
     a = U.open_watch("solana", ACT, reason=U.TRACKED_WALLET_BUY, seconds=-10,
                      mc=100_000)
     U.join_watch(a, "solana", ACT, "W1" * 8, usd=500, mc=100_000, ts=now)
@@ -10053,14 +10033,14 @@ def test_a_token_watch_accumulates_instead_of_duplicating():
 
     # Unknown is not zero: no baseline means no multiple, never 1.0.
     wid3 = U.open_watch("solana", "So11111111111111111111111111111111111111112",
-                        reason=U.RADAR_DISCOVERY)
+                        reason=U.MANUAL_WATCH)
     r3 = U.update_market(wid3, mc=None)
     check("no baseline means no multiple", r3.get("multiple"), None)
     check("and no milestone is announced", r3.get("milestone"), None)
 
     U.archive_watch(wid, "WINNER", "48h elapsed")
     # The row survives; only its state changed. Counting every watch would
-    # also count the radar one opened above, which is a different question.
+    # also count the second one opened above, which is a different question.
     check("archiving does not delete", bool(U.get_watch("solana", TOK)), True)
     check("it is archived, not gone",
           U.get_watch("solana", TOK)["status"], U.ARCHIVED)
@@ -20437,11 +20417,14 @@ def test_the_system_coverage_report_names_the_tables_nothing_writes():
 
     sysrep = coverage.system()
     by_table = {r["table"]: r for r in sysrep["tables"]}
-    for empty in ("transactions", "transaction_events", "token_transfers",
-                  "swaps"):
+    for empty in ("transactions", "token_transfers"):
         check(f"{empty} is reported empty", by_table[empty]["state"], "NONE")
         check(f"and {empty} says what it costs",
               bool(by_table[empty]["affects"]), True)
+    # The two that never had a writer were DROPPED (schema.DROPPED_TABLES),
+    # so the report no longer offers an empty row that cannot be filled.
+    check("a dropped table is not reported as an empty one",
+          sorted({"transaction_events", "swaps"} & set(by_table)), [])
     check("the consequence is spelled out, not left to be inferred",
           any("structurally unavailable" in l for l in sysrep["limits"]), True)
 
@@ -36269,7 +36252,10 @@ def test_the_dashboard_moves_once_and_holds_still_for_reduced_motion():
     check("and leaves nothing transformed when it ends",
           bool(rv) and not re.search(r"\b(both|forwards)\b", rv.group(1)), True)
     # GPU-friendly: every new keyframe moves opacity and transform only.
-    for name in ("route-in", "reveal-in", "pop-in", "veil-in", "palette-in"):
+    # The exits and the toast (owner §53) are on the same budget.
+    for name in ("route-in", "reveal-in", "pop-in", "veil-in", "palette-in",
+                 "peek-out", "veil-out", "palette-out", "toast-in",
+                 "toast-out"):
         body = re.search(r"@keyframes " + name + r"\s*\{((?:[^{}]|\{[^{}]*\})*)\}", css)
         props = set(re.findall(r"([a-z-]+)\s*:", body.group(1))) if body else {"missing"}
         check(f"@keyframes {name} moves only opacity/transform ({sorted(props)})",
@@ -36330,6 +36316,30 @@ def test_the_dashboard_moves_once_and_holds_still_for_reduced_motion():
     check("and no page hard-codes a smooth scroll any more", smooth, [])
     check("scrollBehavior is a jump under reduced motion",
           'return reducedMotion() ? "auto" : "smooth";' in motion, True)
+
+    # 4. OWNER §53: exits, feedback, and no layout animation. The sidebar
+    #    collapse transitioned `grid-template-columns`, which re-laid-out
+    #    `main` and the Command Centre packer on every frame of it.
+    layout = [m.group(0) for m in re.finditer(r"transition\s*:[^;}]*", css)
+              if re.search(r"\b(grid-template-columns|width|height|top|left|"
+                           r"right|bottom|margin|padding)\b", m.group(0))]
+    check("no transition animates a layout property", layout, [])
+    check("inline action feedback arrives with a rise",
+          bool(re.search(r"\.action\.done, \.action\.failed \{[^}]*"
+                         r"animation: pop-in", css)), True)
+    for f in ("components/QuickView.tsx", "components/CommandPalette.tsx"):
+        code = _tsx_code(f"dashboard/web/src/{f}")
+        check(f"{f} leaves the way it arrived",
+              "usePresence(" in code
+              and "data-closing={closing || undefined}" in code, True)
+    check("its exit rules exist", (".peek[data-closing]" in css,
+                                   ".palette[data-closing]" in css),
+          (True, True))
+    pres = motion[motion.index("export function usePresence("):]
+    check("and the exit is skipped under reduced motion",
+          "if (reducedMotion()) {" in pres, True)
+    check("the new block sits before the guard, which stays last",
+          css.index(".toast[data-leaving]") < last.start(), True)
 
 
 def test_one_timer_ticks_every_age_label():
@@ -43483,6 +43493,497 @@ def test_every_wallet_figure_says_where_it_came_from():
     check("the overview says how its tiles are counted",
           ("<Prov" in src("pages/Wallets.tsx"), "evidence_${r}" in src("pages/Wallets.tsx")),
           (True, True))
+
+
+def test_the_discord_mirror_registers_no_retired_command():
+    """Owner §2: a retired system has no live route, UI or chat integration,
+    and cannot silently restart. The Discord mirror is a third front end and
+    it still registered `/dexradar` ("new launches that match your
+    filters") after the radar was retired: the retired-system test read
+    only the Telegram menus. Every slash command the mirror registers, every
+    command it forwards and every description it publishes is read here."""
+    import re
+    src = open("dcord/bot.py", encoding="utf-8").read()
+    names = re.findall(r'@tree\.command\(\s*name="([^"]+)"', src)
+    forwards = re.findall(r'_run\(i,\s*"/(\w+)', src)
+    descs = re.findall(r'description="([^"]+)"', src)
+    check("the parse found the mirror's commands", len(names) >= 10, True)
+    retired = re.compile(r"radar|deploy|launch|autonomous|learning|pattern|"
+                         r"caselab", re.I)
+    check("no registered command names a retired system",
+          sorted(n for n in names if retired.search(n)), [])
+    check("none forwards to one",
+          sorted(f for f in forwards if retired.search(f)), [])
+    check("and no description advertises one",
+          [d for d in descs if retired.search(d)], [])
+
+
+def test_a_retired_radar_cannot_open_a_watch_but_its_old_watches_still_read():
+    """Owner §2: no write path for a retired system. RADAR_DISCOVERY was
+    still in `WATCH_REASONS`, the list `open_watch` accepts, so a revived
+    caller could open watches as the radar without anyone noticing. It is a
+    READ-ONLY legacy reason now: refused on write, still worded on the card
+    and the dashboard for the watches the radar opened before it went. The
+    leftovers that named the retired systems are gone too: the suite's
+    radar source-gate switch, the QA server's deployment-worker stub and
+    app.py's "Deployment intelligence" comment."""
+    import io
+    e, U = _universe_sandbox()
+    check("the radar is not a reason a watch may be opened with",
+          U.RADAR_DISCOVERY in U.WATCH_REASONS, False)
+    check("it is kept as a legacy reason, for reading",
+          U.LEGACY_WATCH_REASONS, (U.RADAR_DISCOVERY,))
+    tok = "RadarTok" + "r" * 36
+    check("open_watch refuses it",
+          U.open_watch("solana", tok, reason=U.RADAR_DISCOVERY), None)
+    check("and wrote nothing", U.get_watch("solana", tok), None)
+    check("a live reason still opens one",
+          bool(U.open_watch("solana", tok, reason=U.MANUAL_WATCH)), True)
+    from audit import render
+    check("a stored radar watch still has its words on the card",
+          "RADAR_DISCOVERY" in render._WATCH_REASON_WORDS, True)
+    check("and on the dashboard",
+          "RADAR_DISCOVERY:" in _tsx_code(
+              "dashboard/web/src/pages/WalletAlphaWatches.tsx"), True)
+    me = io.open(__file__, encoding="utf-8").read()
+    check("the suite no longer switches the radar's source gate",
+          ("_os" + "_gate.environ") in me, False)
+    check("the QA server stubs no deployment worker",
+          "deployintel" in io.open(".claude/skills/verify-dashboard/serve_qa.py",
+                                   encoding="utf-8").read(), False)
+    check("and app.py names no deployment intelligence",
+          "Deployment intelligence" in io.open("app.py", encoding="utf-8").read(),
+          False)
+
+
+def test_every_table_in_the_schema_has_a_writer():
+    """Owner §62: unnecessary tables, and retired systems unable to
+    recreate growth. `transaction_events`, `swaps`, `scans` and
+    `watchlists` were created on every boot, counted by every storage pass
+    and listed on the Database page as empty rows -- none had a writer
+    (`repo.record_swap` existed with no caller) and none had a reader. They
+    are DROPPED now (an old store loses them on the next retention pass),
+    and this keeps the next one out: every table the schema builds must
+    have a writer somewhere in live code."""
+    import os
+    import re
+    from data import engine as e, retention, schema
+    code = []
+    for dp, dn, fn in os.walk("."):
+        dn[:] = [d for d in dn if d not in (
+            "node_modules", "dist", "__pycache__", ".git", ".claude")]
+        for f in fn:
+            if (f.endswith(".py") and f not in ("tests.py", "changelog.py",
+                                                "conftest.py")
+                    and not f.startswith("test_")):
+                code.append(open(os.path.join(dp, f), encoding="utf-8",
+                                 errors="ignore").read())
+    code = "\n".join(code)
+    no_writer = [t for t in schema.TABLES if not re.search(
+        r"(INSERT\s+(OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE)\s+" + t + r"\b",
+        code)]
+    check("every table the schema builds has a writer", no_writer, [])
+    gone = ("transaction_events", "swaps", "scans", "watchlists")
+    check("the four writerless tables are named for the drop",
+          set(gone) <= set(schema.DROPPED_TABLES), True)
+    check("a fresh store builds none of them",
+          [t for t in gone if t in schema.TABLES], [])
+    check("nor an index over one",
+          [s for s in schema.INDEXES if any(f" ON {t}(" in s for t in gone)],
+          [])
+    check("the dead swap writer went with its table",
+          "def record_swap" in code, False)
+    # And the other half of "cannot silently restart": no live code creates
+    # or writes ANY dropped table (the retired engines' included), so the
+    # retention pass's DROP is not undone by a revived writer.
+    revived = [t for t in schema.DROPPED_TABLES if re.search(
+        r"(INSERT\s+(OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE|CREATE\s+TABLE"
+        r"(\s+IF\s+NOT\s+EXISTS)?)\s+" + t + r"\b", code)]
+    check("no live code recreates or writes a dropped table", revived, [])
+    _fresh_store()
+    for t in gone:
+        e.execute(f"CREATE TABLE IF NOT EXISTS {t} (id INTEGER PRIMARY KEY, "
+                  f"v TEXT)", write=True)
+        e.execute(f"INSERT INTO {t}(v) VALUES('x')", write=True)
+    retention.drop_retired_tables()
+    present = {r["name"] for r in e.query(
+        "SELECT name FROM sqlite_master WHERE type='table'") or []}
+    check("an old store loses them on the next retention pass",
+          sorted(present & set(gone)), [])
+
+
+def test_health_names_duplicate_keys_stale_db_files_and_a_runaway_journal():
+    """Owner §62/§63: database health -- duplicates, stale SQLite files,
+    runaway logs -- measured and reported, never deleted on a guess.
+
+      * A NULLABLE column in a unique key is a dedup that is quietly off
+        (ops.md): `measure_duplicates` finds every such key from the DDL,
+        counts the copies it let in (bounded), and /health names the key.
+      * A database file nothing opens (a copy, a backup) is listed with its
+        size; the legacy store `db.py` still writes is not.
+      * A -wal over max(512 MB, a quarter of the store) is runaway; an
+        unsized store is unknown (None), never "fine".
+      * The audit runs at boot AND daily from the worker, in a thread."""
+    import inspect
+    import os
+    import config
+    from data import engine, store
+    _fresh_store()
+    keys = {(k["table"], tuple(k["key"])): k["nullable"]
+            for k in store.nullable_unique_keys()}
+    check("funding_edges' key is found nullable on tx_hash",
+          keys.get(("funding_edges", ("chain", "src", "dst", "tx_hash"))),
+          ["tx_hash"])
+    check("the routing key ops.md fixed is not (NOT NULL now)",
+          any(t == "notification_routes" for t, _k in keys), False)
+    for _ in range(3):
+        engine.execute(
+            "INSERT INTO funding_edges(chain,src,dst,tx_hash,ts) "
+            "VALUES(?,?,?,?,?)",
+            ("solana", "DupSrc" + "s" * 38, "DupDst" + "d" * 38, None, 1000),
+            write=True)
+    got = store.measure_duplicates()
+    label = "funding_edges(chain, src, dst, tx_hash)"
+    check("the copies a NULL let in are counted",
+          (got[label]["groups"], got[label]["extra_rows"]), (1, 2))
+    check("and /health names the key",
+          label in (store.health().get("duplicate_keys") or {}), True)
+    clean = [v for k, v in got.items() if k.startswith("token_transfers(")]
+    check("a clean key is measured clean, not left out",
+          [v["groups"] for v in clean], [0])
+    check("a key the time budget never reached is unknown, not clean",
+          set(store.measure_duplicates(budget_s=-1).values()), {None})
+
+    d = os.path.dirname(engine.SQLITE_PATH)
+    live = os.path.basename(engine.SQLITE_PATH)
+    legacy = os.path.basename(str(config.DB_PATH))
+    made = ["old-radar.db", live + ".bak", legacy, "access.bak"]
+    for name in made:
+        with open(os.path.join(d, name), "wb") as fh:
+            fh.write(b"x" * 2048)
+    try:
+        disk = engine.disk(force=True)
+    finally:
+        for name in made:
+            os.remove(os.path.join(d, name))
+        engine.disk(force=True)
+    stale = disk.get("stale_db_files") or {}
+    check("a database copy is named stale", "old-radar.db" in stale, True)
+    check("so is a backup beside the live store (a prefix hid it)",
+          live + ".bak" in stale, True)
+    check("the legacy store db.py still writes is not stale",
+          legacy in stale, False)
+    check("nor is the live store", live in stale, False)
+    check("nor a JSON backup (production keeps access.bak)",
+          "access.bak" in stale, False)
+
+    check("a -wal over its limit is runaway",
+          engine.wal_verdict(1000.0, 600.0)["wal_runaway"], True)
+    check("a quarter of a big store is the limit",
+          engine.wal_verdict(4000.0, 900.0),
+          {"wal_limit_mb": 1000.0, "wal_runaway": False})
+    check("no -wal file is not runaway",
+          engine.wal_verdict(100.0, None)["wal_runaway"], False)
+    check("an unsized store is unknown, never fine",
+          engine.wal_verdict(None, 5.0), {"wal_runaway": None})
+    check("disk() carries the verdict", "wal_runaway" in disk, True)
+    check("decided by that rule",
+          "wal_verdict(" in inspect.getsource(engine.disk), True)
+
+    app_src = open("app.py", encoding="utf-8").read()
+    worker = app_src.split("async def followup_worker")[1].split(
+        "\nasync def ")[0]
+    check("the worker re-measures daily, in a thread",
+          "if _ds.measure_due():" in worker
+          and "asyncio.to_thread(_ds.measure_all)" in worker, True)
+    check("and boot measures everything, in a thread",
+          "asyncio.to_thread(datastore.measure_all)" in app_src, True)
+    store._BIG["ts"] = 0
+    check("an unmeasured store is due", store.measure_due(), True)
+    store.measure_all()
+    check("a just-measured one is not", store.measure_due(), False)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_full_disk_or_a_runaway_journal_raises_an_incident():
+    """Owner §63: a LOW or FULL volume, or a runaway WAL, raises an ops
+    incident. The full volume of 2026-09-27 reached nobody: every write
+    failed, each failure became its caller's default, and the owner read
+    "Tracking could not be saved." for a day while /health had the number.
+    The supervisor raises it now -- escalated to a person (no playbook:
+    freeing space means choosing what to delete) and routed as
+    DATABASE_DEGRADED -- from the reading the store already takes."""
+    import asyncio
+    from ops import contract as c, incidents as I, supervisor as SUP
+    _ops_store("ops-disk.db")
+    full = SUP._observe_disk({"state": "FULL", "free_mb": 12.0})
+    check("a full volume is one P0 finding",
+          [(f["kind"], f["severity"]) for f in full],
+          [("DISK_FULL", c.SEV_CRITICAL)])
+    low = SUP._observe_disk({"state": "LOW", "free_mb": 300.0})
+    check("a low one is P1", [(f["kind"], f["severity"]) for f in low],
+          [("DISK_LOW", c.SEV_HIGH)])
+    wal = SUP._observe_disk({"state": "ok", "wal_mb": 900.0,
+                             "wal_limit_mb": 512.0, "wal_runaway": True})
+    check("a runaway journal is its own finding", [f["kind"] for f in wal],
+          ["WAL_RUNAWAY"])
+    check("a healthy disk is none",
+          SUP._observe_disk({"state": "ok", "wal_runaway": False}), [])
+    check("an unknown journal is no finding either",
+          SUP._observe_disk({"state": "ok", "wal_runaway": None}), [])
+    for k in ("DISK_FULL", "DISK_LOW", "WAL_RUNAWAY"):
+        check(f"{k} routes as DATABASE_DEGRADED", SUP.category_of(k),
+              c.DATABASE_DEGRADED)
+    check("nothing frees space automatically",
+          SUP.classify(full[0])["action"], "ESCALATE")
+
+    from data import engine
+    real = engine.health
+    told = []
+    try:
+        engine.health = lambda: {"backend": "sqlite", "connected": True,
+                                 "disk": {"state": "FULL", "free_mb": 9.0}}
+        m = asyncio.run(SUP.pass_once(
+            notify=lambda cat, text, meta: told.append(cat)))
+    finally:
+        engine.health = real
+    check("the pass raised it from the store's own reading",
+          m["by_kind"].get("DISK_FULL"), 1)
+    check("as an incident a person must act on",
+          any(i["kind"] == "DISK_FULL"
+              for i in I.open_incidents(needs_human=True)), True)
+    check("and told the room that asked for database problems",
+          c.DATABASE_DEGRADED in told, True)
+
+
+@_restores_admin_env
+def test_the_database_page_shows_the_disk():
+    """Owner §62/§63: report the storage where the owner looks. /health had
+    the disk; the Database page showed row counts and growth only. Now
+    /database carries the storage audit read from the SAME cache /health
+    reads (no COUNT or GROUP BY of its own per poll), the page draws a
+    Storage panel from that one read (no second clock), and the bell rings
+    for a low or full volume or a runaway journal."""
+    import inspect
+    client, h = _admin_client("db-storage.db")
+    from data import store
+    from services import query_service
+    store.measure_all()
+    got = client.get("/admin/api/database", headers=h).json()
+    s = got.get("storage") or {}
+    for k in ("disk", "biggest_rows", "duplicates", "empty_tables",
+              "unlisted_tables", "measured_at"):
+        check(f"the storage block carries {k}", k in s, True)
+    check("the disk says its state",
+          s["disk"].get("state") in ("ok", "LOW", "FULL", "unknown"), True)
+    check("and the journal verdict", "wal_runaway" in s["disk"], True)
+    check("an empty table is listed as empty",
+          "wallet_candidates" in s["empty_tables"], True)
+    rep = inspect.getsource(store.storage_report)
+    check("the report reads the cache and queries nothing",
+          [q for q in ("engine.query(", "engine.one(", "engine.scalar(")
+           if q in rep], [])
+    check("database_stats serves it",
+          "storage_report()" in inspect.getsource(query_service.database_stats),
+          True)
+    page = _tsx_code("dashboard/web/src/pages/Database.tsx")
+    check("the page draws a Storage panel from the same read",
+          "<StoragePanel s={d.storage} />" in page, True)
+    check("and opens no clock of its own", page.count("useLive<"), 1)
+    bell = _tsx_code("dashboard/web/src/components/EventCentre.tsx")
+    check("the bell rings for a low or full volume",
+          'disk?.state === "FULL" || disk?.state === "LOW"' in bell, True)
+    check("and for a runaway journal", "if (disk?.wal_runaway)" in bell, True)
+
+
+@_restores_admin_env
+def test_the_wallet_page_replays_its_ledger_once():
+    """Owner §64: request coalescing, no full recalculation per page load.
+    The wallet page route replayed the ledger itself while its paged tables
+    replayed it again through their own cache -- two replays per page open
+    -- and the response cache had no lock, so two tabs, React's double
+    mount or the 10s backfill poll crossing the 15s TTL each built one cold
+    key twice at once. One replay is shared now, and a cold key is built by
+    ONE request while the others wait for its answer."""
+    import threading
+    import time
+    client, h = _admin_client("wallet-once.db")
+    from dashboard import api as dapi
+    from services import wallet_terminal as wt
+    W = "OnceW" + "w" * 39
+    calls = []
+    real = wt.book_for
+
+    def counting(chain, addr):
+        calls.append(addr)
+        return real(chain, addr)
+    wt.book_for = counting
+    try:
+        codes = [client.get(f"/admin/api/wallets/solana/{W}/{p}",
+                            headers=h).status_code
+                 for p in ("intelligence", "intelligence/trades",
+                           "intelligence/tokens")]
+    finally:
+        wt.book_for = real
+    check("the page and its tables answered", codes, [200, 200, 200])
+    check("from ONE ledger replay", len(calls), 1)
+    import inspect
+    check("the page stamps peak caps into copies, not the shared replay",
+          '"books": {t: dict(b) for t, b' in inspect.getsource(wt.intelligence),
+          True)
+
+    dapi._RESPONSE_CACHE.clear()
+    builds, out = [], []
+    gate = threading.Event()
+
+    def slow():
+        builds.append(1)
+        gate.wait(2)
+        return {"ok": True}
+    threads = [threading.Thread(target=lambda: out.append(
+        dapi._cached(("single-flight",), 15, slow))) for _ in range(8)]
+    for t in threads:
+        t.start()
+    time.sleep(0.2)
+    gate.set()
+    for t in threads:
+        t.join(5)
+    check("eight concurrent readers of a cold key built it once",
+          len(builds), 1)
+    check("and every one got the answer", out, [{"ok": True}] * 8)
+    check("no build lock is left behind", dapi._CACHE_BUILDS, {})
+
+    def boom():
+        raise RuntimeError("refused")
+    try:
+        dapi._cached(("single-fail",), 15, boom)
+    except RuntimeError:
+        pass
+    check("a failed build releases its key",
+          ("single-fail",) in dapi._CACHE_BUILDS, False)
+    check("and the next request builds again",
+          dapi._cached(("single-fail",), 15, lambda: 7), 7)
+    dapi._RESPONSE_CACHE.clear()
+
+
+def test_tracked_candidates_read_status_in_one_query():
+    """Owner §64: avoid N+1. The Candidates page's Tracked tab read
+    `registry.status_of` once per tracked address with no `wallets` row --
+    a query per row on a list the owner keeps growing. It is ONE batched
+    read now (`registry.statuses_of`) with the single read's rules: no row
+    is OBSERVED, and a snooze that ran out is not a snooze."""
+    import time
+    from data import registry
+    from services import wallet_intel
+    _fresh_store()
+    personal, saved = _personal_sandbox()
+    addrs = ["So1Bat" + ch * 38 for ch in "abcdef"]
+    per_row = []
+    real = registry.status_of
+    try:
+        for i, a in enumerate(addrs):
+            personal.add(i + 1, i + 1, a, "t")
+            personal.set_state(i + 1, i + 1, a, tracking=True)
+        # These two get a `wallets` row (set_status writes one) and come
+        # through the join; the other four have none and are batched.
+        registry.set_status("solana", addrs[0], "WATCHER", reason="t")
+        registry.set_status("solana", addrs[1], "SNOOZED", reason="t",
+                            snoozed_until=int(time.time()) - 60)
+        registry.status_of = lambda *a, **k: per_row.append(a) or real(*a, **k)
+        rows = wallet_intel.candidates(tab="tracked")
+    finally:
+        registry.status_of = real
+        _personal_restore(saved)
+    by = {r["address"]: r["status"] for r in rows}
+    check("every tracked wallet is a row", sorted(by), sorted(addrs))
+    check("with no per-row status read", per_row, [])
+    check("a stored status is read", by[addrs[0]], "WATCHER")
+    check("a snooze that ran out is not a snooze", by[addrs[1]], "OBSERVED")
+    check("no row is OBSERVED", by[addrs[2]], "OBSERVED")
+    check("the batch agrees with the single read",
+          registry.statuses_of("solana", addrs[:3]),
+          {a: real("solana", a)["status"] for a in addrs[:3]})
+
+
+def test_dashboard_pages_are_code_split():
+    """Owner §55: lazy loading -- more beautiful AND faster-feeling. All
+    forty-one pages shipped as one 729 KB chunk (over Vite's 500 KB
+    warning), so the first paint paid for every page. Every routed page
+    except the Command Centre is React.lazy now, with the SAME identifier
+    as its file (ops/qa.py opens pages/{element}.tsx), under one Suspense
+    boundary around the route outlet; a chunk a deploy deleted reloads
+    once instead of blanking the page. Checked on the source, not dist/."""
+    import os
+    import re
+    main = _tsx_code("dashboard/web/src/main.tsx")
+    index = re.findall(r'\{\s*index:\s*true,\s*element:\s*<(\w+)', main)
+    check("the Command Centre is the index", index, ["Overview"])
+    check("and stays in the first chunk",
+          'import Overview from "./pages/Overview";' in main, True)
+    pages = sorted(set(re.findall(
+        r'\{\s*path:\s*"[^"]+",\s*element:\s*<(\w+)', main))
+        - {"NotFound", "App"})      # the shell at "/admin" is not a page
+    check("the route list was parsed", len(pages) >= 30, True)
+    check("no other page is imported eagerly",
+          [p for p in pages if f'import {p} from "./pages/' in main], [])
+    check("every other routed page is its own chunk, named for its file",
+          [p for p in pages
+           if f'const {p} = lazy(() => import("./pages/{p}"));' not in main],
+          [])
+    check("and each names a real page file",
+          [p for p in pages
+           if not os.path.isfile(f"dashboard/web/src/pages/{p}.tsx")], [])
+    from ops import qa as QA
+    check("QA still maps a lazy route to its page file",
+          QA._component_of().get("database"), "Database")
+    app = _tsx_code("dashboard/web/src/App.tsx")
+    check("one Suspense boundary holds the routed page",
+          bool(re.search(r'<Suspense fallback=\{<Loading rows=\{6\} />\}>\s*'
+                         r'(?:\{\}\s*)*<div className="route-view" '
+                         r'key=\{loc\.pathname\}>\s*<Outlet />\s*</div>\s*'
+                         r'</Suspense>', app)), True)
+    check("inside the error boundary",
+          app.index("<ErrorBoundary resetKey") < app.index("<Suspense"), True)
+    eb = _tsx_code("dashboard/web/src/components/ErrorBoundary.tsx")
+    check("a chunk from the previous deploy reloads once",
+          "if (isStaleChunk(error)) reloadForNewBuild();" in eb, True)
+    check("and never in a loop", "Date.now() - last < 60_000" in eb, True)
+    check("Vite's own preload failure takes the same path",
+          'window.addEventListener("vite:preloadError"' in main
+          and "reloadForNewBuild()" in main, True)
+
+
+def test_action_results_reach_one_live_region():
+    """Owner §53: success/error feedback, quick and consistent. Results were
+    inline words beside the button -- and tracking a candidate reloads the
+    inbox, so the row and its "tracked" left together and the press looked
+    like nothing happened. One aria-live toast region now, mounted once in
+    the shell outside `main`; the shared Action and the inbox say every
+    result there."""
+    t = _tsx_code("dashboard/web/src/lib/toast.tsx")
+    check("one live region", t.count("aria-live="), 1)
+    check("the API other pages call",
+          "export const toast" in t and "ok: (msg: string)" in t
+          and "err: (msg: string)" in t, True)
+    check("bounded on screen", "const MAX = 4;" in t, True)
+    check("the tone is said, not only coloured",
+          '"Error: "' in t and '"Done: "' in t, True)
+    check("its exit is skipped under reduced motion",
+          "if (reducedMotion()) {" in t, True)
+    app = _tsx_code("dashboard/web/src/App.tsx")
+    check("mounted once in the shell", app.count("<Toaster />"), 1)
+    check("outside main (a fixed child of a container is pinned to it)",
+          app.index("<Toaster />") > app.index("</main>"), True)
+    ui = _tsx_code("dashboard/web/src/lib/ui.tsx")
+    act = ui[ui.index("export function Action("):ui.index("export function Tabs<")]
+    check("the shared Action says a success there", "toast.ok(" in act, True)
+    check("and both kinds of failure", act.count("toast.err(") >= 2, True)
+    cand = _tsx_code("dashboard/web/src/pages/Candidates.tsx")
+    inbox = cand[cand.index("function InboxActions("):
+                 cand.index("function CandidateInbox(")]
+    check("the inbox says Track/Reject where it stays on screen",
+          "toast.ok(" in inbox and "toast.err(" in inbox, True)
 
 
 if __name__ == "__main__":

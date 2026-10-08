@@ -93,7 +93,10 @@ is not.
 
 ## 5. Token Watch lifecycle
 
-Sources: `TRACKED_WALLET_BUY`, `RADAR_DISCOVERY`, `MANUAL_WATCH`, `SCAN`.
+Sources: `TRACKED_WALLET_BUY`, `MANUAL_WATCH`, `SCAN`. `RADAR_DISCOVERY`
+is a legacy, read-only reason (`universe.LEGACY_WATCH_REASONS`): the
+retired radar's old watches keep their word, and no new watch can be
+opened with it.
 The UI must always show WHY a token is watched — the reason is part of the
 intelligence, not metadata.
 

@@ -1,52 +1,59 @@
-import React from "react";
+import React, { lazy } from "react";
 import ReactDOM from "react-dom/client";
 import { Link, RouterProvider, createBrowserRouter } from "react-router-dom";
 import App from "./App";
+// §55: CODE SPLITTING. Every page shipped in one 729 KB chunk, so the first
+// paint paid for forty pages to show one. The Command Centre (the index,
+// what nearly every visit opens) stays in the main bundle; every other page
+// is its own chunk, loaded when first visited, under the Suspense boundary
+// around the outlet in App.tsx. The identifiers stay the page file names:
+// ops/qa.py opens pages/{element}.tsx and ops/routes.py parses the route
+// lines below, so a renamed binding would be a page QA cannot find.
 import Overview from "./pages/Overview";
-import Live from "./pages/Live";
-import WalletAlphaWatches from "./pages/WalletAlphaWatches";
-import Activity from "./pages/Activity";
-import Users from "./pages/Users";
-import UserDetail from "./pages/UserDetail";
-import Watches from "./pages/Watches";
-import Alerts from "./pages/Alerts";
-import AlertDetail from "./pages/AlertDetail";
-import Tokens from "./pages/Tokens";
-import TokenDetail from "./pages/TokenDetail";
-import Wallets from "./pages/Wallets";
-import WalletDetail from "./pages/WalletDetail";
-import Discovery from "./pages/Discovery";
-import Scans from "./pages/Scans";
-import ScanDetail from "./pages/ScanDetail";
-import Performance from "./pages/Performance";
-import Intelligence from "./pages/Intelligence";
-import Candidates from "./pages/Candidates";
-import TrackedWallets from "./pages/TrackedWallets";
-import Watchers from "./pages/Watchers";
-import Rankings from "./pages/Rankings";
-import TopWallets from "./pages/TopWallets";
-import TopTraders from "./pages/TopTraders";
-import Operators from "./pages/Operators";
-import WalletCleanup from "./pages/WalletCleanup";
-import DiscoveryEffectiveness from "./pages/DiscoveryEffectiveness";
-import Compare from "./pages/Compare";
-import Alpha from "./pages/Alpha";
-import Dormant from "./pages/Dormant";
-import Freshies from "./pages/Freshies";
-import Whales from "./pages/Whales";
-import Coverage from "./pages/Coverage";
-import ApiUsage from "./pages/ApiUsage";
-import Health from "./pages/Health";
-import Database from "./pages/Database";
-import DataFoundation from "./pages/DataFoundation";
-import Nansen from "./pages/Nansen";
-import Ops from "./pages/Ops";
-import OpsIncidents from "./pages/OpsIncidents";
-import OpsQA from "./pages/OpsQA";
-import Providers from "./pages/Providers";
-import Settings from "./pages/Settings";
-import Notifications from "./pages/Notifications";
-import { RouteError } from "./components/ErrorBoundary";
+const Live = lazy(() => import("./pages/Live"));
+const WalletAlphaWatches = lazy(() => import("./pages/WalletAlphaWatches"));
+const Activity = lazy(() => import("./pages/Activity"));
+const Users = lazy(() => import("./pages/Users"));
+const UserDetail = lazy(() => import("./pages/UserDetail"));
+const Watches = lazy(() => import("./pages/Watches"));
+const Alerts = lazy(() => import("./pages/Alerts"));
+const AlertDetail = lazy(() => import("./pages/AlertDetail"));
+const Tokens = lazy(() => import("./pages/Tokens"));
+const TokenDetail = lazy(() => import("./pages/TokenDetail"));
+const Wallets = lazy(() => import("./pages/Wallets"));
+const WalletDetail = lazy(() => import("./pages/WalletDetail"));
+const Discovery = lazy(() => import("./pages/Discovery"));
+const Scans = lazy(() => import("./pages/Scans"));
+const ScanDetail = lazy(() => import("./pages/ScanDetail"));
+const Performance = lazy(() => import("./pages/Performance"));
+const Intelligence = lazy(() => import("./pages/Intelligence"));
+const Candidates = lazy(() => import("./pages/Candidates"));
+const TrackedWallets = lazy(() => import("./pages/TrackedWallets"));
+const Watchers = lazy(() => import("./pages/Watchers"));
+const Rankings = lazy(() => import("./pages/Rankings"));
+const TopWallets = lazy(() => import("./pages/TopWallets"));
+const TopTraders = lazy(() => import("./pages/TopTraders"));
+const Operators = lazy(() => import("./pages/Operators"));
+const WalletCleanup = lazy(() => import("./pages/WalletCleanup"));
+const DiscoveryEffectiveness = lazy(() => import("./pages/DiscoveryEffectiveness"));
+const Compare = lazy(() => import("./pages/Compare"));
+const Alpha = lazy(() => import("./pages/Alpha"));
+const Dormant = lazy(() => import("./pages/Dormant"));
+const Freshies = lazy(() => import("./pages/Freshies"));
+const Whales = lazy(() => import("./pages/Whales"));
+const Coverage = lazy(() => import("./pages/Coverage"));
+const ApiUsage = lazy(() => import("./pages/ApiUsage"));
+const Health = lazy(() => import("./pages/Health"));
+const Database = lazy(() => import("./pages/Database"));
+const DataFoundation = lazy(() => import("./pages/DataFoundation"));
+const Nansen = lazy(() => import("./pages/Nansen"));
+const Ops = lazy(() => import("./pages/Ops"));
+const OpsIncidents = lazy(() => import("./pages/OpsIncidents"));
+const OpsQA = lazy(() => import("./pages/OpsQA"));
+const Providers = lazy(() => import("./pages/Providers"));
+const Settings = lazy(() => import("./pages/Settings"));
+const Notifications = lazy(() => import("./pages/Notifications"));
+import { RouteError, reloadForNewBuild } from "./components/ErrorBoundary";
 import "./styles.css";
 
 // Real paths, not hashes: the server returns index.html for anything under
@@ -68,6 +75,15 @@ function NotFound() {
     </div>
   );
 }
+
+// A DEPLOY DELETES THE OLD CHUNKS. A tab opened before it still holds the
+// old main chunk, which names page chunks this server no longer has, so
+// the next page visited fails to load. Vite reports it here; one reload
+// picks up the new build (guarded, so a chunk that is truly missing shows
+// its error instead of looping).
+window.addEventListener("vite:preloadError", (e) => {
+  if (reloadForNewBuild()) e.preventDefault();
+});
 
 const router = createBrowserRouter([
   {

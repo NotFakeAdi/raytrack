@@ -126,7 +126,7 @@ provider calls forever.
 only, after the card is sent; failed/timed-out scans recorded as FAILED), a
 dashboard run through the POST route. `source` is TELEGRAM or DASHBOARD;
 `telegram_id` is the identity, the username only a label. The legacy `scans`
-table has no writer -- never read it again. Discovery reads the top 50 holders
+table had no writer and is dropped (`schema.DROPPED_TABLES`). Discovery reads the top 50 holders
 and keeps TOP WALLETS only, by the owner's categories (`.182`,
 `wallet_discovery.category_of`): size from dollars -- whale $100K+, rich
 $20K-$100K, the largest of the wallet, stablecoins or any holding

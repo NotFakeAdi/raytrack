@@ -100,8 +100,7 @@ h1 .sub { font-size: 13px; color: var(--muted); font-weight: 400; margin-left: 1
 
 /* ------------------------------------------------------------------ shell */
 
-.shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh;
-  transition: grid-template-columns 0.18s ease; }
+.shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh; }
 .shell.nav-collapsed { grid-template-columns: 72px minmax(0, 1fr); }
 .frame { display: flex; flex-direction: column; min-width: 0; }
 
@@ -1121,7 +1120,7 @@ table.compare tr.group td { padding-top: 14px; }
   .stat-hint { font-size: 11px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .sidenav, .shell { transition: none; }
+  .sidenav { transition: none; }
 }
 
 kbd { font-family: var(--font-mono); font-size: 10.5px;
@@ -2219,6 +2218,57 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 .set-blurb { margin: 0 0 10px; }
 .compact-selects > select { max-width: 170px; }
 .compact-selects > label { color: var(--muted); font-size: 12px; }
+/* ---- platform ---- */
+/* EXITS, FEEDBACK, AND THE COLLAPSE THAT STOPPED RE-LAYING-OUT THE PAGE.
+
+   The sidebar collapse used to TRANSITION `grid-template-columns`: a layout
+   animation, so `main` and the Command Centre packer re-flowed on every
+   frame of it. It snaps now; everything below moves opacity and transform
+   only, and the global guard after this block zeroes all of it.
+
+   Overlays leave the way they arrived. `usePresence` (lib/motion.ts) keeps
+   the quick view and the palette mounted for EXIT_MS with `data-closing`,
+   these keyframes play, then they unmount. `forwards` is safe here: the
+   element is about to be removed, so nothing is left transformed. */
+.peek[data-closing] { animation: peek-out 0.12s ease-in forwards; pointer-events: none; }
+.peek-veil[data-closing], .palette-veil[data-closing] {
+  animation: veil-out 0.12s ease-in forwards; pointer-events: none; }
+.palette[data-closing] { animation: palette-out 0.12s ease-in forwards; }
+@keyframes peek-out { to { opacity: 0; transform: translateX(24px); } }
+@keyframes veil-out { to { opacity: 0; } }
+@keyframes palette-out { to { opacity: 0; transform: translateY(-6px) scale(0.98); } }
+
+/* Inline action feedback lands with the same short rise as a menu, so a
+   "done" next to a button is seen arriving rather than found later. */
+.action.done, .action.failed { display: inline-block; animation: pop-in 0.14s ease-out;
+  transform-origin: left center; }
+
+/* THE TOAST REGION (lib/toast.tsx), mounted once in the shell, outside
+   `main` -- `main` is a container, and a fixed child of it would be pinned
+   to the page column rather than to the window. Bottom right, above the
+   quick view, and it never takes a click it does not need. */
+.toasts { position: fixed; right: 16px; bottom: 16px; z-index: 90; display: flex;
+  flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none;
+  max-width: min(380px, calc(100vw - 32px)); }
+.toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px;
+  padding: 10px 10px 10px 12px; border-radius: 10px; background: var(--panel-2);
+  border: 1px solid var(--line-strong); border-left: 3px solid var(--muted);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5); font-size: 13px; color: var(--text);
+  animation: toast-in 0.16s ease-out; }
+.toast.ok { border-left-color: var(--ok); }
+.toast.err { border-left-color: var(--bad); }
+.toast-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
+.toast .toast-mark { flex: none; width: 18px; height: 18px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 11px; font-weight: 800; }
+.toast.ok .toast-mark { color: var(--ok); background: rgba(52, 211, 153, 0.14); }
+.toast.err .toast-mark { color: var(--bad); background: rgba(248, 113, 113, 0.15); }
+.toast .toast-sr { position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+.toast .toast-x { flex: none; height: auto; padding: 0 4px; border: 0; background: none;
+  color: var(--muted); font-size: 15px; line-height: 1; }
+.toast[data-leaving] { animation: toast-out 0.12s ease-in forwards; }
+@keyframes toast-in { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
+@keyframes toast-out { to { opacity: 0; transform: translateY(4px); } }
 
 /* §44 REDUCED MOTION: the global guard, LAST so nothing above outranks it.
    The audit found three leaks, each a place that decided for itself: the

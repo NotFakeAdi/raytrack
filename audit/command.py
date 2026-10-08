@@ -736,6 +736,17 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
     except Exception as e:
         print("[scan diff]", type(e).__name__, str(e)[:100])
 
+    # ---- scantraders ---- Whether recording this scan will ask for its
+    # token's top-30 walk (.399), through the hook: the card's one line says
+    # so, and says nothing where no walk will be asked for (EVM, off).
+    if scan_top_traders is not None:
+        try:
+            result["topTraders"] = scan_top_traders(
+                (result.get("token") or {}).get("chain") or _chain_of(result),
+                (result.get("token") or {}).get("mint") or mint)
+        except Exception:                                    # noqa: BLE001
+            result["topTraders"] = None
+
     # A few seconds' grace for the chart, never more: the card does not wait
     # on a picture, and one that is not ready goes out without it.
     try:
@@ -1408,6 +1419,11 @@ investigate = None
 # commands.py like the two hooks above. None in tests and without a store: a
 # scan then works exactly as it always has and simply is not recorded.
 record_scan = None
+
+# ---- scantraders ---- `services.wallet_discovery.scan_top_traders`, set by
+# commands.py: (chain, token) -> {"recent": bool} when recording this scan
+# asks for its token's top-30 walk, else None. Unset: no line on the card.
+scan_top_traders = None
 
 
 async def _attach(report: dict) -> dict:

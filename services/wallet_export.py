@@ -2264,8 +2264,18 @@ def operators_xlsx(bundle: dict) -> bytes:
 #: downloaded from the screen they opened described different wallets.
 DISCOVERED_COLUMNS = [
     ("chain", "chain"), ("wallet", "wallet"),
+    # .399: how the wallet was found -- a top holder a scan kept, one of the
+    # top 30 traders of a token Discovery walked, or both -- with the token
+    # and rank of each side.
+    ("found_as", "found as"),
     ("category", "discovery category"), ("because", "kept because"), ("found_on_token", "found on token"),
     ("found_on_symbol", "found on symbol"), ("found_ts", "found"),
+    ("holder_rank", "holder rank"),
+    ("trader_token", "trader on token"), ("trader_symbol", "trader on symbol"),
+    ("trader_rank", "trader rank"),
+    ("trader_realised_usd", "realised $ on that token"),
+    ("trader_return_pct", "return % on that token"),
+    ("trader_strong", "strong play"),
     ("runs", "scans seen in"), ("worth_usd", "worth $ at scan"),
     ("position_usd", "holding $ at scan"), ("stable_usd", "stables $ at scan"),
     ("trades", "recorded trades"), ("last_trade_ts", "last trade"),
@@ -2276,14 +2286,16 @@ DISCOVERED_COLUMNS = [
 
 @safe({"rows": [], "meta": {}})
 def gather_discovered(*, chain=None, order: str = "recent",
-                      limit: int = MAX_ROWS, **_ignored) -> dict:
-    """Every top wallet Discovery kept, through the page's own reader
-    (`wallet_discovery.discovered_wallets`) in the page's own order, with
-    the quality engine's verdicts as columns."""
+                      limit: int = MAX_ROWS, found_as: str | None = "all",
+                      **_ignored) -> dict:
+    """Every wallet Discovery found, through the page's own reader
+    (`wallet_discovery.discovered_wallets`) in the page's own order and
+    found-as filter, with the quality engine's verdicts as columns."""
     from services import wallet_discovery as _wd
     cap = max(1, min(int(limit), MAX_ROWS))
     got = _wd.discovered_wallets(chain=chain or None, order=order or "recent",
-                                 limit=cap, offset=0) or {}
+                                 limit=cap, offset=0,
+                                 found_as=found_as or "all") or {}
     rows = []
     for r in got.get("rows") or []:
         x = dict(r)
@@ -2292,11 +2304,19 @@ def gather_discovered(*, chain=None, order: str = "recent",
         x.pop("found_on", None)
         x["found_ts"] = r.get("found_at")
         x["categories"] = _joined(r.get("categories"))
+        tr = x.pop("trader", None) or {}
+        x["trader_token"] = tr.get("token")
+        x["trader_symbol"] = tr.get("symbol")
+        x["trader_rank"] = tr.get("rank")
+        x["trader_realised_usd"] = tr.get("realised_usd")
+        x["trader_return_pct"] = tr.get("return_pct")
+        x["trader_strong"] = tr.get("strong") if tr else None
         rows.append(x)
     rows = _attach_verdicts(rows)
     total = got.get("total")
     return {"rows": rows, "meta": {
         "kind": "discovered", "chain": chain, "order": order,
+        "found_as": got.get("found_as") or found_as,
         "wallets": len(rows), "total_matching": total,
         "complete": total is not None and len(rows) >= total,
         "capped_at": cap if total is not None and total > len(rows) else None,

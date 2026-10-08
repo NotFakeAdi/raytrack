@@ -925,6 +925,18 @@ async def wallet_alpha_worker() -> None:
             except Exception as e:                           # noqa: BLE001
                 print("[wallet-alpha] excavation failed",
                       type(e).__name__, str(e)[:90])
+            # ---- scantraders ---- A /scan's or a Discovery run's top-30
+            # walk that met another walk (or was recorded in a thread) waits
+            # in top_traders_requests: start the next ONE in the background,
+            # after the excavation's own walk has finished.
+            try:
+                from services import top_traders_queue as _ttq
+                dq = await _ttq.drain()
+                if dq.get("started") or dq.get("settled") or dq.get("failed"):
+                    print("[wallet-alpha] top-trader queue", dq)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] top-trader queue failed",
+                      type(e).__name__, str(e)[:90])
             # AND GET THE THREE-WINNER CANDIDATES READ, so the dashboard's
             # inbox can show their record. Sends nothing: candidates are
             # triaged on the Candidates page, never in Telegram (.396).
@@ -3173,6 +3185,10 @@ def _health_doc():
         # candidates proposed, Helius calls spent, and how each one ended.
         "winner_excavation": _timed(_t, "winner_excavation",
                                     _winner_excavation),
+        # ---- scantraders ---- /scan- and Discovery-requested top-30 walks:
+        # waiting, walking, and when the last one finished. Counts only.
+        "top_traders_queue": _timed(_t, "top_traders_queue",
+                                    _top_traders_queue),
         "claude":      _timed(_t, "claude", _claude_health),
         "api":         _timed(_t, "api", _api_health),
         # v35 providers and the backfill queue. Configured-or-not and states
@@ -3318,6 +3334,16 @@ def _winner_excavation() -> dict:
                 # The dashboard inbox, counted: candidates saved, and how
                 # many were tracked or rejected. Nothing goes to Telegram.
                 "inbox": (_wi.inbox("qualified", limit=1) or {}).get("counts")}
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
+
+
+def _top_traders_queue() -> dict:
+    """{queued, running, last_done_at} of the scan-requested walks."""
+    try:
+        from services import top_traders_queue as _ttq
+        return _ttq.health() or {"queued": None, "running": None,
+                                 "last_done_at": None}
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
 

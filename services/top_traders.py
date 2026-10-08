@@ -111,6 +111,10 @@ def earliest_pages() -> int:
 REUSE_SECONDS = 30 * 60
 #: A run still "running" after this belonged to a process that died.
 STALE_RUNNING = 15 * 60
+#: Seconds slept between provider calls on a walk nobody is waiting on (the
+#: ones a /scan or a Discovery run asked for, `top_traders_queue`): <= 2
+#: calls a second on the key the alerts use, like the winner excavation.
+BACKGROUND_PAUSE_S = 0.5
 
 PARSE_CHUNK = 100
 SIG_BLOCK = 1000
@@ -591,16 +595,18 @@ def recent_run(chain: str, token: str, *, max_age: int = REUSE_SECONDS):
 @safe(None)
 def open_run(chain: str, token: str, *, source: str = "DASHBOARD",
              identity: dict | None = None,
-             requested_by=None) -> int | None:
+             requested_by=None, context: dict | None = None) -> int | None:
     """A discovery_runs row, opened before any work so a crash is a FAILED
     run rather than nothing. Through `wallet_discovery.start_run` (one
     INSERT for every kind of run), then stamped TOPTRADERS -- start_run
     only knows TELEGRAM/DASHBOARD, and who asked is still in the identity
-    columns."""
+    columns. `context` (the asking discovery run, for a walk a /scan or a
+    Discovery run requested) rides in the token context beside it."""
     from services import wallet_discovery as _wd
     run_id = _wd.start_run(chain, token, requested_by=requested_by,
                            source=source, identity=identity,
-                           token_context={"kind": "top_traders",
+                           token_context={**(context or {}),
+                                          "kind": "top_traders",
                                           "asked_from": source})
     if run_id:
         engine.execute("UPDATE discovery_runs SET source=? WHERE id=?",
@@ -608,10 +614,36 @@ def open_run(chain: str, token: str, *, source: str = "DASHBOARD",
     return run_id
 
 
-def _play_of(r: dict, coverage: dict | None) -> dict:
+def _origin(ctx: dict | None) -> dict:
+    """Where a walk came from, from its token context: `found_via` (the
+    page's word: /scan, Discovery, /toptraders, Top Traders page) and the
+    discovery run that asked, when one did."""
+    ctx = ctx or {}
+    asked = str(ctx.get("asked_from") or "").upper() or None
+    try:
+        from services.top_traders_queue import origin_label
+        via = origin_label(asked)
+    except Exception:                                        # noqa: BLE001
+        via = None
+    return {"origin": asked, "found_via": via,
+            "discovery_run_id": ctx.get("discovery_run_id")}
+
+
+def _context_of(run_id: int) -> dict:
+    try:
+        return engine.decode((engine.one(
+            "SELECT token_context FROM discovery_runs WHERE id=?",
+            (int(run_id),)) or {}).get("token_context")) or {}
+    except Exception:                                        # noqa: BLE001
+        return {}
+
+
+def _play_of(r: dict, coverage: dict | None,
+             origin: dict | None = None) -> dict:
     """One ranked row as a `wallet_plays` row: the play's facts, with what
     the columns cannot hold kept as evidence."""
     cov = coverage or {}
+    org = origin or {}
     return {
         "wallet": r["wallet"], "rank": r.get("rank"),
         "entry_rank": r.get("entry_rank"), "entry_ts": r.get("first_ts"),
@@ -638,18 +670,28 @@ def _play_of(r: dict, coverage: dict | None) -> dict:
             "unbacked_sells": r.get("unbacked_sells") or None,
             "strong_why": r.get("strong_why"),
             "walk_complete": cov.get("complete") if cov else None,
+            # Which door the walk came through (/scan, Discovery, ...), so
+            # the plays list can say it.
+            "found_via": org.get("found_via"),
+            "discovery_run_id": org.get("discovery_run_id"),
         }.items() if v is not None},
     }
 
 
 def adopt(run_id: int, chain: str, token: str, rows: list,
-          symbol: str | None = None, coverage: dict | None = None) -> dict:
+          symbol: str | None = None, coverage: dict | None = None,
+          origin: dict | None = None) -> dict:
     """Every candidate through the Discovery pipeline: a sighting with its
     performance on this token, a PLAY row (`data/plays.record`, role
     trader -- the Top Traders from Plays page and the repeat-trader view
     read it), and a history read at the discovery priority. The queue cap
     is `wallet_backfill.request`'s own -- a refusal comes back as
-    NOT_QUEUED and is recorded on the row, never reported as queued."""
+    NOT_QUEUED and is recorded on the row, never reported as queued.
+
+    `origin` (`_origin`) is the door the walk came through: a walk a /scan
+    or a Discovery run asked for carries that run's id on every sighting,
+    so the provenance stays in `wallet_observations`, the one store."""
+    org = origin or {}
     try:
         from services import wallet_backfill as _bf
         from services.wallet_discovery import DISCOVERY_BACKFILL_PRIORITY
@@ -658,7 +700,7 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
     try:
         from data import plays as _plays
         _plays.record(chain, token, _plays.TOP_TRADERS,
-                      [_play_of(r, coverage) for r in rows],
+                      [_play_of(r, coverage, org) for r in rows],
                       role=_plays.TRADER, symbol=symbol, run_id=run_id)
     except Exception as e:                                   # noqa: BLE001
         print("[toptraders] plays", type(e).__name__, str(e)[:120])
@@ -681,6 +723,8 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
             "exit_capture": r.get("exit_capture"),
             "consistency": r.get("consistency"),
             "strong": r.get("strong"),
+            "found_via": org.get("found_via"),
+            "discovery_run_id": org.get("discovery_run_id"),
         }
         oid = registry.observe(
             chain, w, source=OBSERVE_SOURCE, token=token, symbol=symbol,
@@ -706,15 +750,20 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
     return {"observed": observed, "queued": queued}
 
 
-async def execute(run_id: int, chain: str, token: str) -> dict:
+async def execute(run_id: int, chain: str, token: str, *,
+                  pause_s: float = 0.0) -> dict:
     """Walk, price, rank, adopt, store. Never raises: a failure is a FAILED
-    run with its reason, which is what Scan History and the page show."""
+    run with its reason, which is what Scan History and the page show.
+    `pause_s` paces a background walk's provider calls (`walk_solana`)."""
     from services import wallet_discovery as _wd
     began = time.time()
     key = (chain, token)
     _ACTIVE.add(key)
+    # Read once: the asking run (a /scan's or a Discovery run's) and the
+    # door, kept on the run's context and carried onto every sighting.
+    ctx = _context_of(run_id)
     try:
-        walk = await walk_solana(token)
+        walk = await walk_solana(token, pause_s=pause_s)
         cov = walk["coverage"]
         if walk["state"] != OK:
             out = {"state": walk["state"], "why": walk.get("why"),
@@ -736,7 +785,7 @@ async def execute(run_id: int, chain: str, token: str) -> dict:
                     "high_usd": ranked.get("high_usd")})
         symbol = _symbol(chain, token)
         pipe = adopt(run_id, chain, token, ranked["rows"], symbol=symbol,
-                     coverage=cov)
+                     coverage=cov, origin=_origin(ctx))
         out = {"state": OK, "why": None, "coverage": cov,
                "rows": ranked["rows"], "measured": ranked["measured"],
                "strong": ranked.get("strong"),
@@ -755,8 +804,10 @@ async def execute(run_id: int, chain: str, token: str) -> dict:
             provider_calls=cov.get("provider_calls") or 0,
             duration_ms=int((time.time() - began) * 1000))
         if symbol:
+            # MERGED, not replaced: `set_token` writes the whole context,
+            # and a bare {"kind"} here erased who asked and from where.
             _wd.set_token(run_id, symbol=symbol,
-                          token_context={"kind": "top_traders"})
+                          token_context={**ctx, "kind": "top_traders"})
         return {"run_id": run_id, **out}
     except Exception as e:                                   # noqa: BLE001
         why = f"{type(e).__name__}: {str(e)[:200]}"
@@ -769,6 +820,13 @@ async def execute(run_id: int, chain: str, token: str) -> dict:
         return {"run_id": run_id, "state": FAILED, "why": why, "rows": []}
     finally:
         _ACTIVE.discard(key)
+        # The slot is free: close the requests this walk answered and let
+        # the next queued one (a /scan's or a Discovery run's) start.
+        try:
+            from services import top_traders_queue as _ttq
+            _ttq.after_walk(run_id)
+        except Exception as e:                               # noqa: BLE001
+            print("[toptraders] queue", type(e).__name__, str(e)[:100])
 
 
 def _symbol(chain: str, token: str) -> str | None:
@@ -791,11 +849,13 @@ def release(chain: str, token: str) -> None:
 
 def start(chain: str | None, token: str, *, source: str = "DASHBOARD",
           identity: dict | None = None, requested_by=None,
-          fresh: bool = False) -> dict:
+          fresh: bool = False, context: dict | None = None) -> dict:
     """Open (or reuse) a run. Returns {"state", "run_id", "reused", "why"}.
 
     The caller decides how to run it: the dashboard spawns `execute` and
     returns at once; Telegram awaits it behind a progress message.
+    `context` goes onto a NEW run's token context (the asking discovery
+    run); a reused run keeps its own.
     """
     token = (token or "").strip()
     chain = chain_of(token, chain)
@@ -820,7 +880,7 @@ def start(chain: str | None, token: str, *, source: str = "DASHBOARD",
                 "why": "another top-traders walk is running; one at a time "
                        "keeps the Helius key the alerts use clear"}
     run_id = open_run(chain, token, source=source, identity=identity,
-                      requested_by=requested_by)
+                      requested_by=requested_by, context=context)
     if not run_id:
         return {"state": FAILED, "why": "the store would not open a run"}
     _ACTIVE.add((chain, token))       # claimed now, released by execute
@@ -828,9 +888,10 @@ def start(chain: str | None, token: str, *, source: str = "DASHBOARD",
             "token": token}
 
 
-def spawn(run_id: int, chain: str, token: str):
-    """Run `execute` in the background (the dashboard's POST)."""
-    coro = execute(run_id, chain, token)
+def spawn(run_id: int, chain: str, token: str, *, pause_s: float = 0.0):
+    """Run `execute` in the background (the dashboard's POST, and a walk a
+    /scan or Discovery run asked for -- paced by `pause_s`)."""
+    coro = execute(run_id, chain, token, pause_s=pause_s)
     if SPAWN is not None:
         return SPAWN(coro)
     task = asyncio.ensure_future(coro)
@@ -914,8 +975,13 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
             job = bf.get(x["wallet"])
             if job:
                 x["backfill_state"] = job.get("state")
+    org = _origin(engine.decode(r.get("token_context")))
     return {"run_id": r["id"], "chain": chain, "token": r.get("token"),
             "symbol": symbol, "status": status,
+            # Which door the walk came through, and the Discovery run that
+            # asked for it (a /scan's or a Discovery page's) when one did.
+            "origin": org["origin"], "found_via": org["found_via"],
+            "discovery_run_id": org["discovery_run_id"],
             "state": tt.get("state") or ("RUNNING" if status == "running"
                                          else None),
             "why": tt.get("why") or r.get("error"),
@@ -955,7 +1021,23 @@ def runs(limit: int = 20, offset: int = 0) -> dict:
     from services import wallet_discovery as _wd
     page = _wd.runs_page(source=RUN_SOURCE, limit=limit, offset=offset,
                          order="desc")
-    return {"runs": page.get("rows") or [], "total": page.get("total") or 0}
+    rows = page.get("rows") or []
+    # WHERE EACH WALK CAME FROM, in one batched read of the contexts: a
+    # /scan or a Discovery run asks for walks now, and a list that could
+    # not tell those from a typed /toptraders read as walks nobody asked for.
+    ctx: dict = {}
+    ids = [int(r["id"]) for r in rows if r.get("id") is not None]
+    if ids:
+        try:
+            for c in engine.query(
+                    f"SELECT id, token_context FROM discovery_runs WHERE id IN "
+                    f"({','.join('?' for _ in ids)})", tuple(ids)) or []:
+                ctx[c["id"]] = engine.decode(c.get("token_context")) or {}
+        except Exception:                                    # noqa: BLE001
+            ctx = {}
+    for r in rows:
+        r.update(_origin(ctx.get(r.get("id"))))
+    return {"runs": rows, "total": page.get("total") or 0}
 
 
 async def run(chain: str | None, token: str, *, source: str = "TELEGRAM",

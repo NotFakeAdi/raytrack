@@ -3323,27 +3323,33 @@ def discovery_run_records(run_id: int, days: int = Query(30, ge=1, le=400),
 def discovery_wallets(chain: str | None = None, order: str = "recent",
                       limit: int = Query(50, ge=1, le=200),
                       offset: int = Query(0, ge=0),
+                      found_as: str = Query("all"),
                       authorization: str | None = Header(default=None)):
-    """Every top wallet Discovery found, once each -- the Wallets page's
-    default view."""
+    """Every wallet Discovery found, once each -- the Wallets page's
+    default view: top holders and (.399) the top 30 traders of every token
+    a /scan or Discovery run walked, `found_as` all / holder / trader."""
     _auth(authorization)
     return wallet_discovery.discovered_wallets(chain=chain or None, order=order,
-                                               limit=limit, offset=offset)
+                                               limit=limit, offset=offset,
+                                               found_as=found_as)
 
 
 @router.get("/discovery/wallets/export")
 def discovery_wallets_export(fmt: str = Query("xlsx"),
                              chain: str | None = None, order: str = "recent",
                              limit: int = Query(5000, ge=1, le=5000),
+                             found_as: str = Query("all"),
                              authorization: str | None = Header(default=None)):
     """The Wallets page's DEFAULT view as a file. It had no export: the menu
     on that page exported the other view, so the download described
     different wallets from the screen it was pressed on. Same reader, same
-    chain and order, every row (not the page), with the quality verdicts."""
+    chain, order and found-as filter, every row (not the page), with the
+    quality verdicts."""
     _auth(authorization)
     out = wallet_export.render("discovered", fmt,
                                wallet_export.gather_discovered(
-                                   chain=chain, order=order, limit=limit))
+                                   chain=chain, order=order, limit=limit,
+                                   found_as=found_as))
     if out is None:
         raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
     body, media, filename = out
@@ -3366,10 +3372,27 @@ def discovery_contracts(limit: int = Query(10, ge=1, le=100),
 def discovery_run(run_id: int,
                   authorization: str | None = Header(default=None)):
     _auth(authorization)
-    row = wallet_discovery.run(run_id)
+    # With its linked top-30 walk (.399), from the store only.
+    row = wallet_discovery.run(run_id, with_top_traders=True)
     if not row:
         raise HTTPException(404, "no such discovery run")
     return row
+
+
+# ---- scantraders ----
+# The Discovery run page's 'Top traders' panel polls this while the walk a
+# /scan or Discovery run asked for is queued or running: the same block the
+# run payload carries, without the rest of the run. Stored reads only -- the
+# walk itself runs in the background; no GET here reaches a provider.
+@router.get("/discovery/runs/{run_id}/top-traders")
+def discovery_run_top_traders(run_id: int,
+                              authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    got = wallet_discovery.top_traders_of(run_id)
+    if got is None:
+        raise HTTPException(404, "no such discovery run (a top-traders walk "
+                                 "has no walk of its own)")
+    return got
 
 
 @router.get("/discovery/runs/{run_id}/wallets")

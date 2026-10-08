@@ -128,9 +128,10 @@ DROPPED_TABLES = (
     #                       listed it as "no writer exists" for a month.
     #   swaps               `repo.record_swap` existed and nothing called
     #                       it; trades come from the ledger, not from here.
-    #   scans               dead since .165 -- `discovery_runs` is THE scan
-    #                       ledger, and four surfaces once reported zero
-    #                       scans by reading this one.
+    #   scans               DEAD SINCE .165, and now dropped. Reaching for
+    #                       a scan? you want `discovery_runs`, THE scan
+    #                       ledger. Four surfaces once reported zero scans
+    #                       by reading this one.
     #   watchlists          never written, never read: watches live in
     #                       `watch_targets` and `token_watches`.
     #

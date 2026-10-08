@@ -718,16 +718,24 @@ def disk(force: bool = False) -> dict:
     # gets answered with a bigger plan, which is the one fix that does not
     # work -- the owner had already bought Pro and the file was unchanged.
     #
-    # Two PRAGMAs, both O(1) header reads, so this is free and sits inside
-    # the same 30s cache as everything else here.
+    # O(1) header reads, inside the same 30s cache as everything else here
+    # -- and ONE round trip, through the pragma table functions: the
+    # Database page now reads this too, and four PRAGMA statements were four
+    # of its round trips (`test_the_database_page_counts_every_table_
+    # without_a_round_trip_each`).
     try:
         if _backend == "sqlite":
-            size = int(scalar("PRAGMA page_size", default=0) or 0)
-            free = int(scalar("PRAGMA freelist_count", default=0) or 0)
-            total = int(scalar("PRAGMA page_count", default=0) or 0)
+            p = one("SELECT (SELECT page_size FROM pragma_page_size()) AS ps, "
+                    "(SELECT freelist_count FROM pragma_freelist_count()) "
+                    "AS fl, (SELECT page_count FROM pragma_page_count()) "
+                    "AS pc, (SELECT auto_vacuum FROM pragma_auto_vacuum()) "
+                    "AS av") or {}
+            size = int(p.get("ps") or 0)
+            free = int(p.get("fl") or 0)
+            total = int(p.get("pc") or 0)
             out["free_pages_mb"] = round(free * size / 1048576, 1)
             out["auto_vacuum"] = {0: "NONE", 1: "FULL", 2: "INCREMENTAL"}.get(
-                int(scalar("PRAGMA auto_vacuum", default=0) or 0), "?")
+                int(p.get("av") or 0), "?")
             # The share, because the absolute number means nothing without
             # it: 200 MB free in a 5 GB file is healthy slack, and the same
             # 200 MB in a 300 MB file is a store that should be vacuumed.

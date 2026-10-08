@@ -19289,11 +19289,14 @@ def test_a_ranking_downloads_as_the_rows_on_the_screen():
     body, media, name = csv_out
     lines = [ln for ln in body.splitlines() if ln.strip()]
     check("csv has a header and both rows", len(lines), 3)
-    check("the header names the metric", lines[0].startswith("rank,chain,wallet,discovery"), True)
+    # Section 38: the wallet's nickname sits beside it in every export, so
+    # the metric is the FIFTH column now (index 4), not the fourth.
+    check("the header names the metric",
+          lines[0].startswith("rank,chain,wallet,nickname,discovery"), True)
     # The whole reason this is a separate renderer.
     check("an unjudged wallet is an EMPTY cell, never a zero",
-          lines[2].split(",")[3], "")
-    check("and a judged one carries its number", lines[1].split(",")[3], "42.5")
+          lines[2].split(",")[4], "")
+    check("and a judged one carries its number", lines[1].split(",")[4], "42.5")
 
     # THE FILE CARRIES THE SCREEN'S COLUMNS. It carried five, of which the
     # metric was always blank; the XLSX carried the WALLETS page's list,
@@ -40077,6 +40080,383 @@ def test_help_names_every_command_and_explains_the_confluence():
                                    "automatically")), True)
     check("with the window /set actually uses",
           f"within {int(config.CONFLUENCE_WINDOW_MIN)} min" in track, True)
+
+
+def test_a_nickname_shows_on_every_alert_card_through_the_installed_hook():
+    """Section 38: "Nickname must appear consistently in ... Telegram
+    alerts". `audit/` may not import `data/`, so commands.py installs the
+    ONE store's `get` as `render.NICKNAME`; the watch alert's Buyer line and
+    a tracked wallet's buy card then print the name beside the short
+    address (the address stays the identity), an unnamed wallet prints
+    exactly what it always did, and the card adds NO query: the map is in
+    process, loaded when the store opens."""
+    import commands
+    import alerts
+    from audit import render
+    from data import engine, nicknames as N
+    _fresh_store()
+    check("importing commands (as app.py does) installed it",
+          render.NICKNAME is N.get, True)
+    check("the real installer points the hook at the one store",
+          (commands.install_nickname_hook(), render.NICKNAME), (True, N.get))
+
+    hit = _hit()
+    plain = render.watch_alert(hit)
+    check("unnamed, the buyer line is the bare short link it always was",
+          render._addr_link("base", hit["owner"]) in plain
+          and "<b>None</b>" not in plain, True)
+    N.set(hit["owner"], "UncleWhale", by="test")
+
+    seen = []
+    real_q = engine.query
+
+    def counting(sql, *a, **kw):
+        seen.append(str(sql))
+        return real_q(sql, *a, **kw)
+    engine.query = counting
+    try:
+        card = render.watch_alert(hit)
+        tracked = alerts.buy_card(
+            hit["owner"], {"mint": "M" * 44, "symbol": "TOK", "price_usd": 1.0},
+            1.0, 150.0, 150.0, "", {}, 0.0, None, 150.0,
+            record=None, verdict=None)
+    finally:
+        engine.query = real_q
+    check("the buy card names the buyer, short address kept",
+          "👤 <b>Buyer</b> <b>UncleWhale</b> (<a href=" in card
+          and render._short_addr(hit["owner"]) in card, True)
+    check("a tracked wallet's card names it too",
+          "<b>UncleWhale</b> · <code>" + hit["owner"] in tracked, True)
+    check("and reading the name cost no query", seen, [])
+    check("the card still ends through fit (tags balance)",
+          all(card.count(f"<{t}>") == card.count(f"</{t}>")
+              for t in ("b", "i", "code")), True)
+
+    saved = render.NICKNAME
+    try:
+        render.NICKNAME = None
+        bare = render._addr_link("solana", "y" * 44)
+        render.NICKNAME = lambda a: "A<b>&"
+        check("a name is escaped at render as well as cleaned at write",
+              "A&lt;b&gt;&amp;" in render._addr_link("solana", "x" * 44), True)
+        render.NICKNAME = lambda a: 1 / 0
+        check("a hook that fails never costs the card: the bare link",
+              render._addr_link("solana", "y" * 44), bare)
+    finally:
+        render.NICKNAME = saved
+
+
+def test_scan_and_top_traders_cards_name_the_wallets_they_list():
+    """Section 38: the nickname appears "in /scan ... /toptraders". The
+    /scan holder card puts it on its own line above the tap-to-copy
+    address; the /toptraders and /topwallets rows lead with it; the
+    /walletcheck head carries it; and an unnamed wallet is unchanged."""
+    import commands
+    from audit import render
+    from data import nicknames as N
+    _fresh_store()
+    commands.install_nickname_hook()
+    W = "Nick" + "S" * 40
+    N.set(W, "Scanned Whale", by="test")
+    holder = render.wallet({"owner": W, "rank": 3, "labels": ["whale"],
+                            "positionUsd": 1000.0, "pct": 1.2}, 0, 1)
+    check("/scan's holder card names it on its own line",
+          "🏷 <b>Scanned Whale</b>" in holder
+          and f"<code>{W}</code>" in holder, True)
+    tt = render.top_traders_card({
+        "chain": "solana", "token": "T" * 44, "symbol": "TOK",
+        "state": "COMPLETE", "status": "done",
+        "rows": [{"rank": 1, "wallet": W, "realised_usd": 5000.0,
+                  "trades": 3, "buys": 2, "sells": 1},
+                 {"rank": 2, "wallet": "Other" + "o" * 39,
+                  "realised_usd": 10.0, "trades": 1, "buys": 1, "sells": 0}]})
+    check("/toptraders leads the row with the name",
+          "1. <b>Scanned Whale</b> (<a href=" in tt, True)
+    check("and an unnamed trader is the bare link",
+          "2. <a href=" in tt, True)
+    tw = render.top_wallets_card({"period": "30d", "rows": [
+        {"chain": "solana", "wallet": W, "total_pnl_usd": 1.0}]})
+    check("/topwallets names it", "<b>Scanned Whale</b>" in tw, True)
+    head = render._check_head({"address": W, "labels": []})
+    check("/walletcheck's head names it",
+          head[:3], ["🪪 <b>WALLET</b>", "🏷 <b>Scanned Whale</b>",
+                     f"<code>{W}</code>"])
+    N.clear(W)
+    check("cleared, /scan is back to the bare address",
+          "🏷" in render.wallet({"owner": W, "rank": 3, "labels": []}, 0, 1),
+          False)
+
+
+@_restores_admin_env
+def test_the_nickname_api_is_one_map_and_writes_through_the_one_store():
+    """Section 38: ADD / EDIT NICKNAME from the dashboard. GET
+    /admin/api/nicknames is the whole map (one read per session, never a
+    provider); PUT names or renames through `data/nicknames.set` with
+    by='dashboard' and answers with what was STORED; DELETE clears; a
+    typo of an address is refused; and every route is admin-only."""
+    from data import engine, nicknames as N
+    client, H = _admin_client("nick-api.db")
+    W = "Api" + "W" * 41
+    E = "0x" + "Ab" * 20
+    check("an empty map to start",
+          client.get("/admin/api/nicknames", headers=H).json(),
+          {"nicknames": {}, "count": 0})
+    r = client.put(f"/admin/api/nicknames/{W}", headers=H,
+                   json={"nickname": "  Uncle   Whale  "})
+    check("PUT stores the cleaned name and says so",
+          (r.status_code, r.json()), (200, {"address": W, "nickname": "Uncle Whale"}))
+    check("written by the dashboard",
+          engine.one("SELECT set_by FROM wallet_nicknames WHERE address=?",
+                     (W,))["set_by"], "dashboard")
+    client.put(f"/admin/api/nicknames/{E}", headers=H, json={"nickname": "Base Fund"})
+    got = client.get("/admin/api/nicknames", headers=H).json()
+    check("the map carries both, EVM keyed lower-case",
+          got["nicknames"], {W: "Uncle Whale", E.lower(): "Base Fund"})
+    check("and it is the same map the cards read, in any EVM casing",
+          N.get("0x" + E[2:].upper()), "Base Fund")
+    r = client.put(f"/admin/api/nicknames/{W}", headers=H, json={"nickname": "Renamed"})
+    check("PUT again renames", r.json()["nickname"], "Renamed")
+    r = client.delete(f"/admin/api/nicknames/{W}", headers=H)
+    check("DELETE clears it", (r.status_code, r.json()["nickname"], N.get(W)),
+          (200, None, None))
+    check("a typo of an address is refused",
+          client.put("/admin/api/nicknames/not-a-wallet", headers=H,
+                     json={"nickname": "x"}).status_code, 400)
+    for method, path in (("get", "/admin/api/nicknames"),
+                         ("put", f"/admin/api/nicknames/{W}"),
+                         ("delete", f"/admin/api/nicknames/{W}")):
+        kw = {"json": {"nickname": "x"}} if method == "put" else {}
+        check(f"{method.upper()} without the token is refused",
+              getattr(client, method)(path, **kw).status_code, 401)
+    check("and nothing was written by the refused calls", N.get(W), None)
+
+
+def test_every_wallet_export_carries_the_nickname_column():
+    """Section 38: the nickname appears consistently -- and a file is where
+    a wallet is read longest. Every CSV/XLSX writer goes through `_named`,
+    which puts a `nickname` column straight after the address from ONE
+    `nicknames.many` per file; JSON and TXT rows carry it; the ranking
+    file (its own writer) has it; the Top Traders export (which borrows
+    `_csv`) gets it for free. An unnamed wallet is an EMPTY cell."""
+    import csv as _csv
+    import io as _io
+    import json as _json
+    from data import nicknames as N
+    from services import wallet_export as WX
+    _fresh_store()
+    A, B = "ExpA" + "a" * 40, "ExpB" + "b" * 40
+    N.set(A, "Alpha One", by="test")
+    calls = []
+    real_many = N.many
+    N.many = lambda addrs: (calls.append(list(addrs)) or real_many(addrs))
+    try:
+        body, _media, _name = WX.render("top", "csv", {
+            "rows": [{"chain": "solana", "wallet": A}, {"chain": "solana", "wallet": B}],
+            "meta": {"period": "30d"}})
+    finally:
+        N.many = real_many
+    rows = list(_csv.reader(_io.StringIO(body)))
+    head = rows[0]
+    check("the column sits straight after the wallet's address",
+          head[head.index("address") + 1], "nickname")
+    check("a named wallet carries its name, an unnamed one an empty cell",
+          (rows[1][head.index("nickname")], rows[2][head.index("nickname")]),
+          ("Alpha One", ""))
+    check("one lookup for the whole file", len(calls), 1)
+    js = _json.loads(WX.render("candidates", "json", {
+        "rows": [{"chain": "solana", "wallet": A}], "meta": {}})[0])
+    check("JSON rows carry it", js["rows"][0]["nickname"], "Alpha One")
+    rk = WX.render("ranking", "csv", {"rows": [
+        {"chain": "solana", "wallet": A, "metric": 1.5, "sample": 4}],
+        "meta": {"kind": "discovery"}})[0].splitlines()
+    check("the ranking file names it beside the wallet",
+          (rk[0].startswith("rank,chain,wallet,nickname,discovery"),
+           rk[1].split(",")[3]), (True, "Alpha One"))
+    txt = WX.render("wallets", "txt", {"rows": [{"chain": "solana", "address": A}],
+                                       "meta": {}})[0]
+    check("TXT names it under the address",
+          "Nickname:         Alpha One" in txt, True)
+    from services import top_traders as TT
+    src = __import__("inspect").getsource(TT.export)
+    check("Top Traders' export goes through the shared writers",
+          "_we._csv(rows, EXPORT_COLUMNS)" in src
+          and "_we._xlsx(rows, EXPORT_COLUMNS" in src, True)
+    check("which add the column",
+          "nickname" in WX._csv([{"rank": 1, "wallet": A}],
+                                [("rank", "rank"), ("wallet", "wallet")]), True)
+    if WX._xlsx_ready():
+        from openpyxl import load_workbook
+        wb = load_workbook(_io.BytesIO(WX._xlsx(
+            [{"wallet": A}], [("wallet", "wallet")], "T")))
+        check("and the XLSX too",
+              [c.value for c in wb.active[1]] + [c.value for c in wb.active[2]],
+              ["wallet", "nickname", A, "Alpha One"])
+
+
+def test_the_wallet_profile_names_the_wallet_and_says_when_it_was_seen():
+    """Section 37's identity: wallet, chain, NICKNAME, where found, first
+    seen, last seen. `wallet_terminal.profile` carries the one nickname and
+    the names people gave it in their own lists (as 'tracked as' labels,
+    never canonical); the page header fills its existing slots with the
+    name, an edit control and 'first seen X ago · last seen Y ago'."""
+    import io
+    from data import nicknames as N
+    from services import wallet_terminal as wt
+    _fresh_store()
+    personal, saved = _personal_sandbox()
+    W = "Prof" + "p" * 40
+    try:
+        personal.add(-1001, 7, W, "Chonk")
+        personal.add(-1002, 8, W, "Chonk")
+        personal.add(-1003, 9, W, "Big Fish")
+        N.set(W, "Uncle Whale", by="test")
+        p = wt.profile("solana", W, {}, {})
+        check("the profile carries the one nickname", p.get("nickname"),
+              "Uncle Whale")
+        check("and the names people track it under, once each, never who",
+              [(l["label"], l["source"]) for l in p["labels"]][:2],
+              [("Chonk", "tracked as"), ("Big Fish", "tracked as")])
+        check("first and last seen are in the payload",
+              ("first_observed" in p, "last_observed" in p), (True, True))
+    finally:
+        _personal_restore(saved)
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    check("the header names the wallet and can edit the name",
+          "const nick = useNickname(address);" in page
+          and '<NicknameEditor address={w.address} showLabel />' in page
+          and "{nick ?? short(w.address, 10, 8)}" in page, True)
+    check("and says when RayTrack first and last saw it",
+          "seenWords(p.first_observed, p.last_observed)" in page
+          and "first seen" in page and "last seen" in page, True)
+    check("the full address stays on the line under the name",
+          "<code>{w.address}</code>" in page, True)
+
+
+def test_every_wallet_link_shows_and_edits_the_one_nickname():
+    """Section 38: "Anywhere a wallet is shown, provide ADD NICKNAME / EDIT
+    NICKNAME." `WalletLink` (every list's wallet cell) reads the map from
+    `lib/nicknames` -- fetched ONCE per session and again only after an
+    edit, never a `useLive` clock -- shows the name with the short address
+    kept, and mounts the ONE shared editor; the pages that printed bare
+    addresses outside it now go through it."""
+    import io
+    import re
+    ui = io.open("dashboard/web/src/lib/ui.tsx", encoding="utf-8").read()
+    link = ui[ui.index("export function WalletLink("):]
+    link = link[:link.index("\n}\n")]
+    check("WalletLink reads the nickname", "useNickname(address)" in link, True)
+    check("keeps the address visible beside the name",
+          'className="wl-addr mono"' in link and "title={name ?" in link, True)
+    check("and offers the one editor, with an opt-out for dense cells",
+          "{edit && <NicknameEditor address={address} />}" in link
+          and "edit = true" in link, True)
+    nk = io.open("dashboard/web/src/lib/nicknames.ts", encoding="utf-8").read()
+    code = "\n".join(ln for ln in nk.splitlines()
+                     if not ln.strip().startswith("//"))
+    check("the map is one fetch, not a clock",
+          ("useLive" in code, "setInterval" in code,
+           '.get<{ nicknames: NickMap }>("/nicknames")' in code),
+          (False, False, True))
+    check("refetched only after an edit", "void loadNicknames(true);" in code, True)
+    check("Solana is never case-folded", "EVM.test(a) ? a.toLowerCase() : a" in code,
+          True)
+    ed = io.open("dashboard/web/src/components/NicknameEditor.tsx",
+                 encoding="utf-8").read()
+    check("the editor is keyboard-reachable and closes on Escape",
+          ('aria-haspopup="dialog"' in ed, 'e.key === "Escape"' in ed,
+           "btn.current?.focus()" in ed), (True, True, True))
+    check("removing a name asks first and names it", "Remove “{name}”?" in ed, True)
+    check("and a press inside never reaches the row underneath",
+          "onClick={(e) => e.stopPropagation()}" in ed, True)
+    for page in ("ScanDetail", "Operators"):
+        src = io.open(f"dashboard/web/src/pages/{page}.tsx", encoding="utf-8").read()
+        check(f"{page} lists wallets through WalletLink, not a bare short()",
+              ("<WalletLink" in src,
+               bool(re.search(r"short\((?:c|h|l)\.(?:owner|wallet)", src))),
+              (True, False))
+    qv = io.open("dashboard/web/src/components/QuickView.tsx", encoding="utf-8").read()
+    check("the wallet quick view names it and can edit it",
+          "const nick = useNickname(address);" in qv
+          and "<NicknameEditor address={address} showLabel />" in qv, True)
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    check("its styles sit in one block before the reduced-motion guard",
+          0 < css.index("/* ---- nicknames ---- */")
+          < css.rindex("@media (prefers-reduced-motion: reduce)"), True)
+
+
+def test_nick_is_admin_only_and_writes_the_one_store():
+    """Section 38 in Telegram: /nick <wallet> <name> sets the ONE nickname
+    and /nick <wallet> clears it. Admin only, published to admins' menu and
+    the admin help page, and refused to everybody else before it runs."""
+    import commands
+    import helpmenu
+    import setup_telegram as st
+    from data import nicknames as N
+    _fresh_store()
+    W = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    check("admin only", "nick" in commands.ADMIN_ONLY, True)
+    check("published to admins", "nick" in [c for c, _ in st.ADMIN_COMMANDS], True)
+    check("and on the admin help page",
+          "/nick" in helpmenu.panel("admin", is_admin=True), True)
+    say, _press, _sent, restore = _tg_room(admins=(42,))
+    G = {"id": -100777031, "type": "supergroup", "title": "Room"}
+    try:
+        out = say(G, {"id": 5}, f"/nick {W} Stranger")
+        check("a member is refused", "not for you" in out[0]["text"], True)
+        check("and nothing is written", N.get(W), None)
+        out = say(G, {"id": 42}, f"/nick {W} Uncle Whale")
+        check("an admin sets it", (N.get(W), "Uncle Whale" in out[0]["text"]),
+              ("Uncle Whale", True))
+        say(G, {"id": 42}, f"/nick {W}")
+        check("and clears it with no name", N.get(W), None)
+        out = say(G, {"id": 42}, "/nick nonsense")
+        check("a bad address gets the usage", "/nick &lt;wallet&gt;" in out[0]["text"],
+              True)
+    finally:
+        restore()
+
+
+def test_a_members_add_name_never_becomes_the_nickname():
+    """Section 38: a name a member gives with /add stays theirs -- in their
+    own list and their own alerts' header -- and never becomes what every
+    room reads. An admin's /add name IS the nickname. And the dashboard's
+    Track no longer renames an entry the owner already named."""
+    import commands
+    from data import nicknames as N
+    from services import wallet_import as WI
+    _fresh_store()
+    personal, saved = _personal_sandbox()
+    say, _press, _sent, restore = _tg_room(admins=(42,))
+    G = {"id": -100777032, "type": "supergroup", "title": "Room"}
+    W = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    V = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM"
+    real_sync = commands.sync_webhook
+
+    async def _no_sync(*a, **k):
+        return {}
+    commands.sync_webhook = _no_sync
+    try:
+        say(G, {"id": 5}, f"/add {W} MyPersonalName")
+        check("a member's name is saved in their list",
+              personal.get(G["id"], 5, W)["name"], "MyPersonalName")
+        check("and is NOT the wallet's nickname", N.get(W), None)
+        out = say(G, {"id": 42}, f"/add {V} OwnersName")
+        check("an admin's name is the nickname",
+              (N.get(V), "Also its nickname" in out[0]["text"]),
+              ("OwnersName", True))
+        personal.add(G["id"], 42, W, "Chosen")
+        WI.track({"chain": "solana", "address": W}, G["id"], 42, "test")
+        check("the dashboard's Track keeps a name the owner chose",
+              personal.get(G["id"], 42, W)["name"], "Chosen")
+        X = "Fresh" + "x" * 39
+        WI.track({"chain": "solana", "address": X}, G["id"], 42, "test")
+        check("and labels a wallet new to the list",
+              personal.get(G["id"], 42, X)["name"], "Early winner buyer")
+        check("a default label never becomes the nickname", N.get(X), None)
+    finally:
+        commands.sync_webhook = real_sync
+        restore()
+        _personal_restore(saved)
 
 
 if __name__ == "__main__":

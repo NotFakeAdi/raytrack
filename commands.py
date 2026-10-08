@@ -74,6 +74,23 @@ try:
     audit_cmd.record_scan = _wallet_discovery.record_scan
 except Exception:                                            # noqa: BLE001
     pass
+
+
+def install_nickname_hook() -> bool:
+    """Section 38: every card names a wallet from the ONE store. `audit/`
+    may not import `data/`, so the store's in-process `get` (no query on
+    read, so the alert path stays query-free) is handed to the renderer
+    here, like the hooks above. Without a store the cards print bare
+    addresses, exactly as before names existed."""
+    try:
+        from data import nicknames as _nicknames
+        audit_render.NICKNAME = _nicknames.get
+        return True
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
+install_nickname_hook()
 from services import tracking_service
 import helpmenu
 import access
@@ -981,6 +998,60 @@ def _known_commands() -> tuple:
 KNOWN = _known_commands()
 
 
+def _set_nickname(address: str, name, *, by: str) -> bool:
+    """The one store's writer (`data/nicknames.set`); True when the name
+    CHANGED. False without a store: the bot runs with `data/` absent, and a
+    name is never worth a crash."""
+    try:
+        from data import nicknames as _nicknames
+        before = _nicknames.get(address)
+        return (bool(_nicknames.set(address, name, by=by))
+                and _nicknames.get(address) != before)
+    except Exception as e:                                   # noqa: BLE001
+        print("[nick]", type(e).__name__, str(e)[:100])
+        return False
+
+
+def _nick_usage() -> str:
+    return ("🏷 <b>Nickname a wallet</b>" + NL2
+            + "<code>/nick &lt;wallet&gt; &lt;name&gt;</code> sets it, "
+            + "<code>/nick &lt;wallet&gt;</code> clears it." + NL2
+            + "<i>One name per wallet, shown on every card, the dashboard "
+            + "and exports. The address stays its identity.</i>")
+
+
+def _nick_command(args: list, uid) -> str:
+    """/nick <wallet> <name> sets the wallet's ONE nickname; /nick <wallet>
+    clears it (section 38). Same store as the dashboard's pencil, so a name
+    set here is on the next card and the next page load."""
+    if not args or not personal.chain_of(args[0]):
+        return _nick_usage()
+    addr = personal.norm(args[0])
+    name = " ".join(args[1:]).strip()
+    try:
+        from data import nicknames as _nicknames
+        before = _nicknames.get(addr)
+    except Exception:                                        # noqa: BLE001
+        return "⚠️ <i>Nicknames are not available: the store is not open.</i>"
+    who = f"telegram:{uid}" if uid else "telegram"
+    if not name:
+        if not before:
+            return (f"<code>{html.escape(addr)}</code> has no nickname." + NL2
+                    + "<i>Nothing was changed.</i>")
+        _nicknames.clear(addr)
+        return (f"🏷 Nickname <b>{html.escape(before)}</b> cleared from "
+                f"<code>{html.escape(addr)}</code>." + NL2
+                + "<i>Cards and the dashboard show the address again.</i>")
+    if not _nicknames.set(addr, name, by=who):
+        return "⚠️ <i>The nickname could not be saved.</i>"
+    now = _nicknames.get(addr) or name
+    return (f"🏷 <code>{html.escape(addr)}</code> is now "
+            f"<b>{html.escape(now)}</b>"
+            + (f" <i>(was {html.escape(before)})</i>"
+               if before and before != now else "")
+            + NL2 + "<i>On every card, the dashboard and exports.</i>")
+
+
 # Commands that work in a locked chat, because they are how it stops being one.
 def _flag_usage() -> str:
     """What /flag accepts, built from the kinds themselves.
@@ -1224,7 +1295,10 @@ ADMIN_ONLY = {"lockdown", "newcode", "chats", "lock", "terminatebot", "selftest"
               # Operations. Routing decides what every room hears, so a
               # non-admin changing it would change other people's rooms.
               "notifications", "notify", "routing", "ops", "opsstatus",
-              "qa", "dashboardqa"}
+              "qa", "dashboardqa",
+              # The ONE nickname every card, list and file shows (section
+              # 38). A member's own name stays in their own list (/add).
+              "nick"}
 
 NOT_ADMIN_DAILY = (
     "🔒 <b>Not that part.</b>" + '\n\n'
@@ -2603,11 +2677,17 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
 
     elif cmd in ("topwallets", "topwallet"):
         # The best measured wallets, from the same ledger the dashboard's
-        # Top Wallets page reads. Addresses only: a wallet somebody saved
-        # under a name in their own list is never shown with that name here.
+        # Top Wallets page reads. A wallet somebody saved under a name in
+        # their own list is never shown with THAT name here; only the one
+        # nickname an admin set (/nick, section 38) is.
         period = (args[0].lower() if args else "30d")
         text_, kb_ = _topwallets_card(period)
         await reply(client, chat_id, text_, mid, markup=kb_)
+        return
+
+    elif cmd == "nick":
+        # Admin only (ADMIN_ONLY refuses everybody else above).
+        await reply(client, chat_id, _nick_command(args, uid), mid)
         return
 
     elif cmd == "toptraders":
@@ -2789,6 +2869,13 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                 return
             addr = personal.norm(args[0])
             text, kb = tracked.added_card(entry, addr, outcome, chat_id, me)
+            # An ADMIN's name is the wallet's nickname everywhere (section
+            # 38). A member's stays theirs, shown only in their own list
+            # and their own alerts -- it never becomes what a room reads.
+            if (name and access.is_admin(uid)
+                    and _set_nickname(addr, name, by=f"telegram:{uid}")):
+                text += (NL2 + "<i>🏷 Also its nickname on every card, the "
+                         "dashboard and exports.</i>")
             if legacy_tier:
                 text += (NL2 + "<i>Tiers are not set by /add any more — a name "
                          "is not a rating. Rename with</i> "

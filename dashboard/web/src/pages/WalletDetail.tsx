@@ -35,6 +35,7 @@ import { WalletTrackPanel } from "../components/WalletTrackPanel";
 import { QualityPanel, WalletCharts, WalletMetrics } from "../components/WalletQuality";
 import { ForwardReturns } from "../components/ForwardReturns";
 import { LinkedWallets } from "../components/LinkedWallets";
+import { NicknameEditor } from "../components/NicknameEditor";
 import type { OperatorGroup } from "../lib/operators";
 import { PinButton } from "../components/Workspace";
 import { Meter } from "../lib/charts";
@@ -48,6 +49,7 @@ import {
 } from "../components/WalletIntel";
 import { api } from "../lib/api";
 import { useLive } from "../lib/refresh";
+import { useNickname } from "../lib/nicknames";
 import { scrollBehavior } from "../lib/motion";
 import { useUrlState } from "../lib/urlstate";
 import { useVisit } from "../lib/workspace";
@@ -56,6 +58,16 @@ import {
   Action, Badge, Body, Chain, Copy, Panel, StaleNote, Stat, Table, ago, explorer,
   num, short, stamp,
 } from "../lib/ui";
+
+/** "first seen 3d ago · last seen 2h ago" -- section 37's identity: when
+ *  RayTrack first and last saw this wallet, from the profile's
+ *  `first_observed` / `last_observed`. A side never seen says so rather
+ *  than printing a dash that reads like "just now". */
+function seenWords(first: number | null | undefined,
+                   last: number | null | undefined): string {
+  return `first seen ${first ? `${ago(first)} ago` : "not recorded"} · `
+    + `last seen ${last ? `${ago(last)} ago` : "not recorded"}`;
+}
 
 const SECTIONS: [string, string][] = [
   ["found", "Found because"],
@@ -113,6 +125,10 @@ function useFrom(): string | undefined {
 export default function WalletDetail() {
   const { chain = "", address = "" } = useParams();
   const from = useFrom();
+  // Section 38: the wallet's one nickname, from the session's map (one
+  // fetch for the whole app, never a clock). Read here, not inside the
+  // Body callback, so the hook runs on every render.
+  const nick = useNickname(address);
 
   const [horizon, setHorizon] = useUrlState<string>("h", "30d");
   // One lower section at a time (.172): signal evidence, inflows, behaviour,
@@ -185,9 +201,9 @@ export default function WalletDetail() {
 
 
   useVisit("wallet", chain && address ? `/admin/wallets/${chain}/${address}` : null,
-           address ? short(address, 6, 4) : null, undefined, chain);
+           address ? (nick ?? short(address, 6, 4)) : null, undefined, chain);
   useCrumbName(`/admin/wallets/${chain}/${address}`,
-               address ? short(address, 6, 4) : null);
+               address ? (nick ?? short(address, 6, 4)) : null);
 
 
   return (
@@ -222,7 +238,13 @@ export default function WalletDetail() {
           <>
             <div className="detail-head">
               <div>
-                <h1 className="mono">{short(w.address, 10, 8)}</h1>
+                {/* The title slot names the wallet when it has a name;
+                    the full address stays on the line below, so the
+                    identity is never hidden behind a label. */}
+                <h1 className={nick ? "wallet-title" : "mono"}>
+                  {nick ?? short(w.address, 10, 8)}
+                  <NicknameEditor address={w.address} showLabel />
+                </h1>
                 <div className="addr">
                   <Chain chain={w.chain} />
                   <code>{w.address}</code>
@@ -238,7 +260,11 @@ export default function WalletDetail() {
                   {watcher.status === "active" && <Badge tone="ok">watcher</Badge>}
                   {(p.labels ?? []).slice(0, 4).map((l) => (
                     <Badge key={`${l.label}:${l.source}`} tone="muted"
-                           title={`per ${l.source}`}>{l.label}</Badge>
+                           title={l.source === "tracked as"
+                             ? "The name somebody saved this wallet under in their own list"
+                             : `per ${l.source}`}>
+                      {l.source === "tracked as" ? `tracked as ${l.label}` : l.label}
+                    </Badge>
                   ))}
                   {p.age_seconds != null && (
                     <span className="muted small" title={p.age_basis ?? undefined}>
@@ -248,6 +274,10 @@ export default function WalletDetail() {
                         : ""}
                     </span>
                   )}
+                  <span className="muted small"
+                        title={`RayTrack first saw it ${stamp(p.first_observed)}; last ${stamp(p.last_observed)}`}>
+                    {seenWords(p.first_observed, p.last_observed)}
+                  </span>
                 </div>
               </div>
               <div className="detail-actions">
@@ -273,7 +303,7 @@ export default function WalletDetail() {
                 <PinButton entity={{
                   kind: "wallet",
                   href: `/admin/wallets/${w.chain}/${w.address}`,
-                  label: short(w.address, 6, 4), chain: w.chain,
+                  label: nick ?? short(w.address, 6, 4), chain: w.chain,
                 }} />
               </div>
             </div>

@@ -24,6 +24,7 @@ useful work; an exception here would cost the pass to save a message.
 """
 from __future__ import annotations
 
+import html
 import time
 
 from data import universe as U
@@ -187,6 +188,16 @@ def _usd(v) -> str:
         if abs(v) >= cut:
             return f"${v / cut:,.1f}{suf}"
     return f"${v:,.0f}"
+
+
+def _nicknames(addrs) -> dict:
+    """{address: nickname} from the ONE store (section 38), one lookup per
+    card; {} when the store is not there, so a card is never lost to it."""
+    try:
+        from data import nicknames
+        return nicknames.many([a for a in addrs if a])
+    except Exception:                                        # noqa: BLE001
+        return {}
 
 
 def _name(w: dict) -> str:
@@ -364,7 +375,11 @@ async def lifecycle(chain: str, address: str, to_status: str,
     if cat is None:
         return {"state": "SKIPPED", "why": f"{to_status} is not announced"}
     verb = "PROMOTED" if cat == c.WALLET_PROMOTED else "RETIRED"
-    lines = [f"<b>WALLET {verb}</b>", "", f"<code>{address}</code>",
+    nick = _nicknames([address]).get(address)
+    lines = [f"<b>WALLET {verb}</b>", ""]
+    if nick:
+        lines.append(f"🏷 <b>{html.escape(nick)}</b>")
+    lines += [f"<code>{address}</code>",
              f"Why: {why or 'criteria met'}"]
     for k in ("sample", "winners", "hits_2x"):
         if (evidence or {}).get(k) is not None:

@@ -2058,6 +2058,48 @@ tbody tr:focus-within { background: var(--hover); }
   .histo-label { font-size: 8.5px; }
 }
 
+/* ---- nicknames ---- */
+/* Section 38: a wallet's one nickname wherever a wallet is shown. The name
+   leads, the short address stays beside it (the address is the identity),
+   and the pencil shows on hover or keyboard focus, so a 200-row table does
+   not grow 200 buttons of noise; on a touch screen it is always there. The
+   popover is portalled to <body> and fixed (NicknameEditor.tsx), above the
+   quick view (71) and the palette (80). */
+.wallet-link { display: inline-flex; align-items: baseline; gap: 3px; min-width: 0;
+  max-width: 100%; }
+.wallet-link + .badge, .badge + .wallet-link, .wallet-link + .chip { margin-left: 4px; }
+a.entity.named { font-family: var(--font); }
+.wl-name { font-weight: 600; max-width: 20ch; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; display: inline-block; vertical-align: bottom; }
+.wl-addr { font-size: 0.85em; font-weight: 400; color: var(--muted); }
+button.nick-edit { background: none; border: 0; padding: 0 2px; height: auto;
+  min-height: 0; line-height: 1; font-size: 12px; font-weight: 500; color: var(--muted);
+  opacity: 0; transition: opacity 0.12s, color 0.12s; }
+.wallet-link:hover button.nick-edit, .wallet-link:focus-within button.nick-edit,
+button.nick-edit:focus-visible, button.nick-edit[aria-expanded="true"],
+button.nick-edit.labelled { opacity: 1; }
+button.nick-edit:hover { color: var(--accent); background: none; }
+button.nick-edit:focus-visible { color: var(--accent); outline: 2px solid var(--accent);
+  outline-offset: 1px; border-radius: 4px; }
+@media (hover: none) { button.nick-edit { opacity: 0.65; } }
+button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-family: var(--font);
+  letter-spacing: 0; }
+.nick-edit-word { margin-left: 2px; }
+.detail-head h1.wallet-title { font-family: var(--font); }
+.nick-pop { position: fixed; z-index: 90; background: var(--panel-2);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 10px 12px;
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.8); font-size: 12.5px; }
+.nick-pop form { display: flex; flex-direction: column; gap: 8px; }
+.nick-pop-head { display: flex; justify-content: space-between; align-items: baseline;
+  gap: 8px; font-weight: 600; color: var(--text); }
+.nick-pop input:not([type="checkbox"]) { width: 100%; height: 30px; padding: 0 8px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  color: var(--fg); font: inherit; }
+.nick-pop input:not([type="checkbox"]):focus-visible { outline: none;
+  border-color: var(--accent); }
+.nick-pop-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.nick-pop-note, .nick-pop .bad { margin: 0; }
+
 /* §44 REDUCED MOTION: the global guard, LAST so nothing above outranks it.
    The audit found three leaks, each a place that decided for itself: the
    loading pulse (gone; `.skel-row` already stopped), the linked stat's

@@ -11,7 +11,6 @@
 // Every read is a stored one. The one write is Recompute, a bounded pass over
 // stored rows (no provider), which skips itself when no evidence moved.
 
-import { Link } from "react-router-dom";
 import ChainTabs from "../components/ChainTabs";
 import Pager from "../components/Pager";
 import { Segmented } from "../components/Segmented";
@@ -169,9 +168,8 @@ function GroupDetail({ g }: { g: OperatorGroup }) {
             <WalletLink chain={g.chain} address={w} from="Operators" />,
             mine.length
               ? <span className="stack">{mine.map((l) => (
-                  <Link key={l.wallet} className="mono" to={`/admin/wallets/${g.chain}/${l.wallet}`}>
-                    {short(l.wallet, 6, 4)}
-                  </Link>))}</span>
+                  <WalletLink key={l.wallet} chain={g.chain} address={l.wallet}
+                              from="Operators" edit={false} />))}</span>
               : <span className="muted">no direct link stored</span>,
             mine.length
               ? <span className="stack">{mine.map((l) => (

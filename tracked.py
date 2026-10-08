@@ -20,7 +20,7 @@ import html
 import time
 
 import personal
-from audit.render import fit
+from audit.render import fit, nickname
 
 CAP = 4096
 PER_PAGE = 6
@@ -57,6 +57,13 @@ def _state_line(e: dict) -> str:
             f"Alerts <b>{'ON' if e.get('alerts') else 'OFF'}</b>")
 
 
+def _name(e: dict, addr: str) -> str:
+    """The name this list shows: the person's own name for the wallet, or
+    -- when they gave none -- its ONE nickname (section 38), so a wallet
+    the owner named is not "Unnamed" in somebody's list."""
+    return (e or {}).get("name") or nickname(addr) or ""
+
+
 def panel(scope, user_id, page: int = 0, note: str | None = None,
           where: str | None = None) -> tuple[str, dict]:
     """The owner's list, one page of it. `where` names a group list's chat."""
@@ -86,11 +93,11 @@ def panel(scope, user_id, page: int = 0, note: str | None = None,
     alerting = sum(1 for _, e in rows if e.get("alerts"))
     L.append(f"{len(rows)} saved · {alerting} with alerts on")
     for i, (addr, e) in enumerate(chunk, start=start):
-        L += ["", f"<b>{i + 1}. {esc(e.get('name') or 'Unnamed')}</b>",
+        L += ["", f"<b>{i + 1}. {esc(_name(e, addr) or 'Unnamed')}</b>",
               f"<code>{esc(addr)}</code>", _state_line(e)]
     L += ["", "<i>Tap a wallet to change its tracking or alerts.</i>"]
 
-    btns = [{"text": _label(i + 1, e.get("name") or "", addr),
+    btns = [{"text": _label(i + 1, _name(e, addr), addr),
              "callback_data": _cb(scope, user_id, "o", i, addr[:6])}
             for i, (addr, e) in enumerate(chunk, start=start)]
     kb += [[b] for b in btns]
@@ -121,7 +128,7 @@ def detail(scope, user_id, idx, check) -> tuple[str, dict] | None:
     addr, e = hit
     page = int(idx) // PER_PAGE
     sol = e.get("chain") == "solana"
-    L = [f"👤 <b>{esc(e.get('name') or 'Unnamed wallet')}</b>",
+    L = [f"👤 <b>{esc(_name(e, addr) or 'Unnamed wallet')}</b>",
          f"<code>{esc(addr)}</code>", "",
          f"Chain: <b>{'Solana' if sol else 'EVM (Ethereum · Base · BNB · Robinhood)'}</b>",
          f"Saved: {_date(e.get('added'))}"]
@@ -180,7 +187,7 @@ def remove_all_confirm(scope, user_id) -> tuple[str, dict]:
 def added_card(entry: dict, address: str, outcome: str, scope,
                user_id) -> tuple[str, dict]:
     """What /add answers, where it was asked. Offers tracking; starts nothing."""
-    name = esc(entry.get("name") or "Unnamed")
+    name = esc(_name(entry, address) or "Unnamed")
     head = {"added": "✅ <b>Saved</b>", "renamed": "✏️ <b>Renamed</b>",
             "unchanged": "ℹ️ <b>Already saved</b>"}.get(outcome, "✅ <b>Saved</b>")
     L = [f"{head} · {name}", f"<code>{esc(address)}</code>", "",

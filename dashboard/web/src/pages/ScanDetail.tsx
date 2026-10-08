@@ -7,7 +7,7 @@
 import { Link, useSearchParams } from "react-router-dom";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, Panel, Stat, Table, num, short, stamp, usd,
+  Badge, Body, Chain, Freshly, Panel, Stat, Table, WalletLink, num, stamp, usd,
 } from "../lib/ui";
 
 interface Change {
@@ -135,10 +135,7 @@ export default function ScanDetail() {
                     const [word, tone] = KINDS[c.kind] ?? [c.kind, "muted"];
                     return [
                       <Badge tone={tone}>{word}</Badge>,
-                      <Link className="entity mono"
-                            to={`/admin/wallets/${chain}/${c.owner}`}>
-                        {short(c.owner, 6, 4)}
-                      </Link>,
+                      <WalletLink chain={chain} address={c.owner} />,
                       describe(c),
                     ];
                   })}
@@ -155,10 +152,7 @@ export default function ScanDetail() {
                     .filter((h) => h.notable)
                     .slice(0, 25)
                     .map((h) => [
-                      <Link className="entity mono"
-                            to={`/admin/wallets/${chain}/${h.owner}`}>
-                        {short(h.owner, 6, 4)}
-                      </Link>,
+                      <WalletLink chain={chain} address={h.owner} />,
                       usd(h.usd),
                       (h.labels ?? []).map((l) => (
                         <Badge key={l} tone="info">{l}</Badge>

@@ -248,6 +248,8 @@ def _admin() -> list[str]:
         "(intelligence records, not anybody's tracking)",
         f"<b>/topwallets</b> [{html.escape(_topwallet_periods())}] — the best "
         "measured wallets: P&amp;L, win rate, trades",
+        "<b>/nick</b> &lt;wallet&gt; &lt;name&gt; — its one nickname on every "
+        "card, page and export; no name clears it",
         "<b>/lock</b> &lt;chat id&gt; — revoke a chat",
         "<b>/lockdown</b> — stop the bot everywhere but here; "
         "<code>/lockdown off</code> resumes",

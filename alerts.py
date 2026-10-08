@@ -11,7 +11,8 @@ Formatting rules learned from live use:
 import html, sys, time, httpx
 from config import TELEGRAM_TOKEN, CHAT_IDS
 from audit.render import (fit, money as _r_money, token_price as _r_price,
-                          _ticker, verdict_name, verdict_glance, who_tag)
+                          _ticker, verdict_name, verdict_glance, nickname,
+                          who_tag)
 import enrich, store
 import db
 import alertprefs
@@ -292,6 +293,16 @@ def _mc_at(price: float, tok: dict) -> float | None:
         return None
 
 
+def _named(wallet: str) -> str:
+    """'Name · ' before a wallet's address when it has the ONE nickname
+    (section 38, `audit.render.nickname`: an in-process map, so the card
+    adds no query), else nothing. The recipient's own /add name is the
+    per-recipient header `deliver` adds; this is the name every room
+    reads."""
+    n = nickname(wallet)
+    return f"<b>{html.escape(n)}</b> · " if n else ""
+
+
 def _quoted(rows: list[str]) -> str:
     rows = [r for r in rows if r]
     return ("<blockquote>" + "\n".join(rows) + "</blockquote>") if rows else ""
@@ -466,7 +477,8 @@ def buy_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
     # WHO with its quality on every card (§47): a wallet with no stored
     # verdict reads "not assessed" -- never "unproven", which is a verdict.
     out = [head,
-           f"👤 <b>Buyer</b>  <code>{wallet}</code> · {who_tag(None, v)}",
+           f"👤 <b>Buyer</b>  {_named(wallet)}<code>{wallet}</code> · "
+           f"{who_tag(None, v)}",
            f"🪙 <b>CA</b>  <code>{tok['mint']}</code>",
            action,
            _quoted(box),
@@ -526,7 +538,7 @@ def sell_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
                 + (f" · {html.escape(venue)}" if venue else ""))
     why = _verdict_rows(v, f"sold {sym}") + record_rows(rec)
     out = [head,
-           f"👤 <b>Seller</b>  <code>{wallet}</code> · "
+           f"👤 <b>Seller</b>  {_named(wallet)}<code>{wallet}</code> · "
            f"{who_tag(None, v, entry=False)}",
            f"🪙 <b>CA</b>  <code>{tok['mint']}</code>",
            action,
@@ -549,7 +561,10 @@ def _window_words(span_s) -> str:
 
 
 def _crowd_name(a: str, names: dict | None) -> str:
-    return (names or {}).get(a) or f"{a[:4]}…{a[-4:]}"
+    """The caller's names first (canonical plus the delivering room's own
+    list names), then the ONE nickname store's in-process map, then a cut
+    address -- never a query here."""
+    return (names or {}).get(a) or nickname(a) or f"{a[:4]}…{a[-4:]}"
 
 
 def confluence_card(conf: dict, tok: dict, names: dict | None = None,

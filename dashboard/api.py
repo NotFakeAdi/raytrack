@@ -1943,6 +1943,65 @@ async def intel_label(chain: str, address: str, request: Request,
     return {"id": out}
 
 
+# ---- nicknames ----
+#
+# Section 38: "Anywhere a wallet is shown, provide ADD NICKNAME / EDIT
+# NICKNAME." ONE store (`data/nicknames`, held in process), read by every
+# card, list and export; the address stays the identity. The SPA fetches
+# the whole map once per session (`lib/nicknames.ts`, not a polling clock)
+# and again only after an edit, so a page of 200 wallets costs no request
+# per row.
+
+def _nick_address(address: str) -> str:
+    """A Solana or EVM wallet address, or a 400: a name keyed by a typo
+    would be a name nothing ever reads."""
+    import re
+    a = (address or "").strip()
+    if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}|0x[0-9a-fA-F]{40}", a):
+        raise HTTPException(400, "not a Solana or EVM wallet address")
+    return a
+
+
+@router.get("/nicknames")
+def nicknames_map(authorization: str | None = Header(default=None)):
+    """Every wallet's nickname, {address: name}: one read of an in-process
+    map, never a provider."""
+    _auth(authorization)
+    from data import nicknames
+    names = nicknames.all_names()
+    return {"nicknames": names, "count": len(names)}
+
+
+@router.put("/nicknames/{address}")
+async def nickname_set(address: str, request: Request,
+                       authorization: str | None = Header(default=None)):
+    """Name (or rename) a wallet; an empty name clears it. Answers with
+    what was STORED -- trimmed and capped -- so the page shows the truth."""
+    _auth(authorization)
+    a = _nick_address(address)
+    try:
+        body = await request.json()
+    except Exception:                                        # noqa: BLE001
+        body = {}
+    raw = (body or {}).get("nickname") if isinstance(body, dict) else None
+    from data import nicknames
+    if not nicknames.set(a, raw if raw is not None else "", by="dashboard"):
+        raise HTTPException(503, "the nickname could not be saved")
+    return {"address": nicknames.norm(a), "nickname": nicknames.get(a)}
+
+
+@router.delete("/nicknames/{address}")
+def nickname_clear(address: str,
+                   authorization: str | None = Header(default=None)):
+    """Remove a wallet's nickname. The wallet and its record are untouched."""
+    _auth(authorization)
+    a = _nick_address(address)
+    from data import nicknames
+    if not nicknames.clear(a):
+        raise HTTPException(503, "the nickname could not be cleared")
+    return {"address": nicknames.norm(a), "nickname": None}
+
+
 @router.post("/intel/bulk/status")
 async def intel_bulk_status(request: Request,
                             authorization: str | None = Header(default=None)):

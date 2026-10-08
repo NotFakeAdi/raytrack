@@ -631,8 +631,12 @@ def track(cand: dict, scope, user_id, by) -> dict:
     webhook, because only the caller holds an HTTP client.
     """
     import personal
+    # The default label only for a wallet NEW to this list: `personal.add`
+    # renames an existing entry whenever the name differs, so passing it
+    # every time overwrote a name the owner had chosen (section 38).
+    had = personal.get(scope, user_id, cand["address"])
     ok, outcome, entry = personal.add(scope, user_id, cand["address"],
-                                      "Early winner buyer")
+                                      None if had else "Early winner buyer")
     if not ok:
         return {"ok": False, "outcome": outcome}
     addr = personal.norm(cand["address"])

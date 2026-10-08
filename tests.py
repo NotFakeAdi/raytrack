@@ -39400,6 +39400,20 @@ def test_only_strong_measured_top_traders_become_candidates():
     small = _tt_wallet(34)
     _q_consistent(small, now)
     ev.refresh_verdicts([("solana", w) for w in (A, B, small)])
+    # Low confidence is filtered too: a record read over too little priced
+    # data is held back (and not stamped, so a fuller read can lift it).
+    conf = engine.scalar("SELECT data_confidence FROM wallet_verdicts WHERE "
+                         "chain='solana' AND wallet=?", (A,))
+    engine.execute("UPDATE wallet_verdicts SET data_confidence='INSUFFICIENT' "
+                   "WHERE chain='solana' AND wallet=?", (A,), write=True)
+    low = tt.promote_pass()
+    check("a low-confidence record is held back, unstamped",
+          (low["proposed"], low["low_confidence"],
+           engine.scalar("SELECT COUNT(*) FROM wallet_plays WHERE wallet=? "
+                         "AND proposed_at IS NOT NULL", (A,), default=0)),
+          (0, 1, 0))
+    engine.execute("UPDATE wallet_verdicts SET data_confidence=? WHERE "
+                   "chain='solana' AND wallet=?", (conf, A), write=True)
     got = tt.promote_pass()
     cands = engine.query("SELECT address, found_via_token, found_reason, state "
                          "FROM wallet_candidates") or []
@@ -39697,6 +39711,75 @@ def test_wallet_plays_is_bounded_but_keeps_the_evidence_that_matters():
           "repeat trader's plays were all kept",
           all(w in left for w in (one(0), strong, early, rep)), True)
     check("run_all bounds it", "wallet_plays" in retention.run_all(), True)
+
+
+def test_plays_recorded_before_the_table_existed_are_backfilled_once():
+    """Section 7: Top Traders from Plays must see the plays RayTrack already
+    found, not only the ones after it shipped. The one-time backfill reads
+    the /toptraders sightings, the finished runs' own rows and the winners'
+    launch-read early buyers -- an early buy stays entry only (P&L NULL,
+    never 0), a stored-trades buyer is not a token's first buyer -- and is
+    idempotent. It is called from promote_pass, which the wallet-alpha
+    loop runs."""
+    import inspect
+    import time as _t
+    for k in ("TOPTRADERS_STRONG_MIN_RETURN", "TOPTRADERS_STRONG_MIN_USD"):
+        os.environ.pop(k, None)
+    _fresh_store().setup()
+    from data import engine
+    from services import plays as S, top_traders as tt
+    now = int(_t.time())
+    w = "BackfillW" + "w" * 35
+    t1, t2, t3 = ("BfTokOne" + "1" * 36, "BfTokTwo" + "2" * 36,
+                  "BfTokWin" + "3" * 36)
+    engine.execute(
+        "INSERT INTO wallet_observations(chain,wallet,token,symbol,"
+        "observed_at,source,confidence,evidence) VALUES(?,?,?,?,?,?,?,?)",
+        ("solana", w, t1, "ONE", now - 9000, "TOP_TRADERS", "priced",
+         engine.encode({"rank": 1, "realised_usd": 300.0, "return_pct": 150.0,
+                        "invested_usd": 200.0, "priced_share": 1.0,
+                        "trades": 4, "run_id": None})), write=True)
+    engine.execute(
+        "INSERT INTO discovery_runs(chain,token,symbol,started_at,finished_at,"
+        "status,source,stages) VALUES(?,?,?,?,?,?,?,?)",
+        ("solana", t2, "TWO", now - 8000, now - 7900, "done", tt.RUN_SOURCE,
+         engine.encode({"top_traders": {
+             "coverage": {"complete": True},
+             "rows": [{"wallet": w, "rank": 2, "realised_usd": 50.0,
+                       "return_pct": 20.0, "invested_usd": 250.0,
+                       "avg_entry_usd": 0.001, "avg_exit_usd": 0.0012,
+                       "confidence": "priced", "priced_share": 1.0,
+                       "trades": 3}]}})), write=True)
+    other = "StoredBuyer" + "s" * 33
+    engine.executemany(
+        "INSERT INTO winner_buyers(chain,token,buy_rank,wallet,buy_ts,source,"
+        "found_at) VALUES(?,?,?,?,?,?,?)",
+        [("solana", t3, 1, w, now - 7000, "helius", now - 6000),
+         ("solana", t3, 2, other, now - 6900, "trades", now - 6000)])
+    n = S.backfill_once()
+    rows = {r["token"]: r for r in engine.query(
+        "SELECT * FROM wallet_plays WHERE wallet=?", (w,)) or []}
+    check("every older play came in, through the one writer",
+          (n, sorted(rows) == sorted([t1, t2, t3])), (3, True))
+    check("the sighting's strong play is strong; the run's +20% is not",
+          (rows[t1]["strong"], rows[t1]["realised_usd"], rows[t2]["strong"],
+           rows[t2]["avg_entry_usd"]), (1, 300.0, 0, 0.001))
+    check("a winner's early buy is entry only: P&L NULL, never 0",
+          (rows[t3]["role"], rows[t3]["entry_rank"], rows[t3]["realised_usd"],
+           rows[t3]["return_pct"]), ("early_buyer", 1, None, None))
+    check("a stored-trades buyer is not taken for a first buyer",
+          engine.scalar("SELECT COUNT(*) FROM wallet_plays WHERE wallet=?",
+                        (other,), default=0), 0)
+    check("it runs once: the second call writes nothing and doubles nothing",
+          (S.backfill_once(),
+           engine.scalar("SELECT COUNT(*) FROM wallet_plays", default=0)),
+          (0, 3))
+    rep = S.repeat_traders("solana", basis="all")["rows"]
+    check("so the older plays already make a repeat trader",
+          [(r["wallet"], r["plays"]) for r in rep], [(w, 3)])
+    check("promote_pass (on the wallet-alpha loop) runs the backfill",
+          "backfill_once()" in inspect.getsource(tt.promote_pass)
+          and "_tt.promote_pass" in _alpha_loop_src(), True)
 
 
 if __name__ == "__main__":

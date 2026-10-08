@@ -1099,7 +1099,8 @@ def promote_pass(now: int | None = None, *,
     from services import wallet_quality as wq
     t = int(now or _now())
     out = {"looked": 0, "proposed": 0, "waiting": 0, "below": 0, "poor": 0,
-           "known": 0, "backfilled": 0, "at": t}
+           "low_confidence": 0, "do_not_follow": 0, "known": 0,
+           "backfilled": 0, "at": t}
     # The one-time fill of `wallet_plays` from runs walked before it
     # existed, so their strong plays are not invisible here.
     try:
@@ -1146,6 +1147,17 @@ def promote_pass(now: int | None = None, *,
                 continue
             if wq.EVIDENCE_RANK.get(v["evidence_state"], 0) < gate:
                 out["below"] += 1         # may still rise: not stamped
+                continue
+            # LOW CONFIDENCE is filtered too (section 6): a record read over
+            # too little priced data is not a measured one, whatever its
+            # rung. Unstamped -- a fuller read may lift it.
+            if v.get("data_confidence") == "INSUFFICIENT":
+                out["low_confidence"] += 1
+                continue
+            # The quality engine's own follow verdict, once the verdict row
+            # carries it (absent until then, and absence is not a refusal).
+            if v.get("follow_state") == "DO_NOT_FOLLOW":
+                out["do_not_follow"] += 1
                 continue
             best = plays[0]               # the highest realised comes first
             U.put_candidate(

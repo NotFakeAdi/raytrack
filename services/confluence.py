@@ -30,6 +30,8 @@ WHAT IS NOT COUNTED, and each was a way to spam or to lie:
   conviction, and five of them are not five opinions.
 * An UNPRICED wallet: listed as "unpriced" on the card, never as $0, and
   never as evidence either -- its size is unknown, not small.
+* A wallet that moved it all back inside the window (bought, then sold at
+  least as much): its exposure did not increase, so it is not accumulating.
 * A backfilled trade: only `source='helius_webhook'` rows count. A history
   backfill writes months-old trades into the same table, and a confluence
   built from them would announce wallets "accumulating" in a window they
@@ -91,43 +93,72 @@ def floor_wallets(side: str) -> int:
 def window_rows(chain: str, token: str, side: str, *,
                 now: int | None = None) -> list[dict]:
     """Per-wallet totals of LIVE trades on one token and side inside the
-    window ending `now`. ONE indexed query (`ix_trades_token`).
+    window ending `now`. ONE indexed query (`ix_trades_token`), both sides
+    at once.
 
     `usd` is the sum of the PRICED legs and None when none was priced:
     SQL's SUM over only NULLs is NULL, which is exactly "unknown", never 0.
     `unpriced` counts the legs that had no USD, so a partly priced wallet
-    reads "at least $X".
+    reads "at least $X". `against_qty` is what the wallet moved the OTHER
+    way in the same window: a wallet that bought and sold it all back
+    inside the window did not increase its position (`counts`).
     """
     if side not in SIDES or not token:
         return []
     now = int(now or time.time())
     rows = engine.query(
-        "SELECT wallet, COUNT(*) AS n, SUM(usd) AS usd, "
+        "SELECT wallet, side, COUNT(*) AS n, SUM(usd) AS usd, "
         "SUM(CASE WHEN usd IS NULL THEN 1 ELSE 0 END) AS unpriced, "
         "SUM(qty) AS qty, MIN(ts) AS first_ts, MAX(ts) AS last_ts "
-        "FROM trades WHERE chain=? AND token=? AND side=? AND ts>=? "
-        "AND ts<=? AND source=? GROUP BY wallet",
-        ((chain or "").lower(), norm_address(chain, token), side,
+        "FROM trades WHERE chain=? AND token=? AND ts>=? "
+        "AND ts<=? AND source=? GROUP BY wallet, side",
+        ((chain or "").lower(), norm_address(chain, token),
          now - window_s(), now, LIVE_SOURCE)) or []
+    other = {r["wallet"]: r.get("qty") for r in rows if r["side"] != side}
     out = []
     for r in rows:
+        if r["side"] != side:
+            continue
+        against = other.get(r["wallet"])
         out.append({"wallet": r["wallet"], "n": int(r["n"] or 0),
                     "usd": (float(r["usd"]) if r.get("usd") is not None
                             else None),
                     "unpriced": int(r["unpriced"] or 0),
                     "qty": (float(r["qty"]) if r.get("qty") is not None
                             else None),
+                    "against_qty": (float(against) if against is not None
+                                    else 0.0),
                     "first_ts": int(r["first_ts"] or 0),
                     "last_ts": int(r["last_ts"] or 0)})
     return out
 
 
-def qualifying(rows: list[dict], floor: float | None = None) -> list[str]:
-    """The wallets whose PRICED total clears the floor -- the only ones a
-    crowd read is worth spending on."""
+def counts(r: dict, floor: float | None = None) -> str:
+    """Why a wallet's window does or does not count, in one word:
+
+    * ``ok``       -- priced, over the floor, and its position MOVED: the
+      owner's "position increase" (or, for a sell, decrease).
+    * ``unpriced`` -- no USD at all: listed, never $0, never evidence.
+    * ``below``    -- under the per-wallet floor: a nibble is not conviction.
+    * ``netted``   -- it moved at least as much back the other way inside
+      the same window (bought and sold it all again), so its exposure did
+      not change and it is not "accumulating" -- or "reducing".
+    """
     f = min_usd() if floor is None else float(floor)
-    return [r["wallet"] for r in rows or []
-            if r.get("usd") is not None and r["usd"] >= f]
+    if r.get("usd") is None:
+        return "unpriced"
+    if r["usd"] < f:
+        return "below"
+    qty, against = r.get("qty"), r.get("against_qty") or 0.0
+    if qty and against >= qty:
+        return "netted"
+    return "ok"
+
+
+def qualifying(rows: list[dict], floor: float | None = None) -> list[str]:
+    """The wallets that count (`counts` == ok) -- the only ones a crowd read
+    is worth spending on."""
+    return [r["wallet"] for r in rows or [] if counts(r, floor) == "ok"]
 
 
 def crowd(chain: str, wallets: list) -> dict:
@@ -192,20 +223,29 @@ def evaluate(rows: list[dict], *, side: str, chain: str = "solana",
     `need` is how many INDEPENDENT wallets this audience requires -- never
     below `floor_wallets(side)`, so a room can ask for more than the
     product floor and never for less. `min_combined` is the audience's
-    combined-USD bar when the caller applies it here (the home copy); a
-    room's own bar is applied at its send (`trackprefs.passes`).
+    combined-USD bar: the room's own `cluster_min_usd`, or the global one
+    for the home copy.
+
+    The bar is applied HERE, before anything is claimed, and not only at
+    the send. Applied at the send alone, a confluence under a room's bar
+    was recorded as skipped under its event key -- so when a member's
+    meaningful top-up later lifted it over the bar, the same key was
+    already claimed and the card could never be sent in that window.
     """
     floor = min_usd() if floor is None else float(floor)
     need = max(floor_wallets(side), int(need or 0))
     keep = None if wallets is None else set(wallets)
-    counted, unpriced, below = [], [], 0
+    counted, unpriced, below, netted = [], [], 0, 0
     for r in rows or []:
         if keep is not None and r["wallet"] not in keep:
             continue
-        if r.get("usd") is None:
+        why = counts(r, floor)
+        if why == "unpriced":
             unpriced.append(dict(r))
-        elif r["usd"] >= floor:
+        elif why == "ok":
             counted.append(dict(r))
+        elif why == "netted":
+            netted += 1
         else:
             below += 1
     if len(counted) < need:
@@ -242,6 +282,7 @@ def evaluate(rows: list[dict], *, side: str, chain: str = "solana",
     return {
         "side": side, "chain": (chain or "").lower(), "token": token,
         "wallets": counted, "unpriced": unpriced, "below": below,
+        "netted": netted,
         "independent": independent, "need": need,
         "tier": min(independent, MAX_TIER),
         "linked_groups": groups,

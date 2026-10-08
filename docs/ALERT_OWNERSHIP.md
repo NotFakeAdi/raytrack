@@ -36,7 +36,7 @@ saying "no producer yet" rather than offering a switch that cannot fire.
 | Category | Computed by | Dispatches? | Duplication risk |
 |---|---|---|---|
 | `TRACKED_WALLET_BUY` | `wallet_alpha.observe_trade` | **no** | **Overlaps `WHALE_BUY` et al. on the same trade** — see below |
-| `MULTIPLE_WALLET_BUY` | `token_watches` aggregate | **no** | none — no legacy equivalent |
+| `MULTIPLE_WALLET_BUY` | `services/confluence` (tracked confluence) | **yes**, home copy | none — it replaced the legacy CONVICTION cluster card |
 | `TOKEN_MILESTONE` | `watch_evaluator` | **no** | none |
 | `WINNER_DISCOVERED` | watch reaching 10x | **no** | none |
 | `EARLY_BUYER_DISCOVERED` | `wallet_import.excavate` | **no** | none |
@@ -87,6 +87,23 @@ traffic before the legacy path is switched off.
 Until one is chosen and tested, nothing dispatches. A silent category is a
 recoverable state; two cards per buy trains the operator to mute the
 channel, and a muted channel loses the alerts that mattered.
+
+## Tracked confluence (owner sections 44-46)
+
+Several tracked wallets buying -- or selling -- one token inside a window is
+ONE fact with ONE decider, `services/confluence.py`, run on the webhook path
+after the trade is recorded (`app._confluence`). It has two delivery owners
+that never overlap:
+
+| Audience | Path | Kind / category |
+|---|---|---|
+| each room whose lists track the wallets (alerts on) | `alerts.deliver` | `confluence` / `distribution` |
+| the home group (no opt-in; routes seeded on first use) | `ops/delivery.dispatch` | `MULTIPLE_WALLET_BUY` / `TRACKED_DISTRIBUTION` |
+
+A room the home copy already reached gets no second card, and a member's
+own single buy/sell card is not sent in a room the confluence card covers.
+The legacy CONVICTION cluster (`db.cluster_for`, `alerts.cluster`) and the
+lifetime-count MULTIPLE_WALLET_BUY pass are retired.
 
 ## Destinations (§30)
 

@@ -107,7 +107,8 @@ def _track() -> list[str]:
         "get ONE confluence card (each wallet, its size, quality); a top-up "
         f"adds nothing. {max(2, int(config.CONFLUENCE_MIN_SELLERS))}+ selling: "
         "one distribution warning. Linked wallets count once.",
-        "<i>The home group gets these automatically.</i>",
+        "<i>The home group gets these for the wallets it tracks "
+        "automatically — nothing to switch on.</i>",
     ]
 
 

@@ -592,15 +592,19 @@ async def _confluence(leg: dict) -> set:
                 slot["wallets"].add(r["wallet"])
         confs: dict = {}
         for to, slot in rooms.items():
-            need = trackprefs.setting(slot["r"]["chat_id"],
-                                      "cluster_min_wallets")
-            got = CF.evaluate(rows, side=side, chain=chain, token=mint,
-                              wallets=slot["wallets"], crowd_read=crowd,
-                              need=need)
+            # The room's own bars, applied in the detector before anything
+            # is claimed: a confluence under the bar now must still be
+            # sendable once a member's top-up lifts it over (`evaluate`).
+            chat = slot["r"]["chat_id"]
+            got = CF.evaluate(
+                rows, side=side, chain=chain, token=mint,
+                wallets=slot["wallets"], crowd_read=crowd,
+                need=trackprefs.setting(chat, "cluster_min_wallets"),
+                min_combined=trackprefs.setting(chat, "cluster_min_usd"))
             if got:
                 confs[to] = got
         # ...and the home group's copy, over the wallets home can see, at
-        # the global combined bar (a room's own bar is applied at its send).
+        # the global combined bar.
         hchats = WAA.home_chats()
         home = CF.evaluate(rows, side=side, chain=chain, token=mint,
                            wallets=CF.home_wallets(hchats, chain),

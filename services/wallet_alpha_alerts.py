@@ -103,16 +103,46 @@ def _reached(got: dict) -> list[int]:
     return out
 
 
+def _home_routed() -> None:
+    """Make sure the home room exists and carries its default routes BEFORE
+    a confluence is dispatched to it.
+
+    The confluence fires on the webhook, which can be the first thing to
+    happen after a deploy onto a fresh volume -- before the operations pass
+    has synced destinations and seeded the home room's routing table. A
+    dispatch then finds no room, or a room with no rule (NOT_CONFIGURED),
+    and the ledger claims the fact, so that tier's card is lost for good
+    rather than late (owner section 46: no opt-in, no dashboard step).
+    `ensure_home_defaults` never overrides a rule an operator set, and
+    returns at once when the room is already routed."""
+    try:
+        from ops import destinations as D, routing as R
+        if not c.enabled():
+            return
+        homes = [d for d in D.all_rows(include_unauthorized=False)
+                 if d.get("provenance") == c.FROM_ENV]
+        if not homes:
+            D.sync()
+        R.ensure_home_defaults()
+    except Exception as e:                                   # noqa: BLE001
+        print("[confluence home routes]", type(e).__name__, str(e)[:100])
+
+
 async def _confluence_dispatch(cat: str, conf: dict, text: str,
                                now: int | None) -> dict:
     from services import confluence as CF
     if not conf or not text:
         return {"state": "SKIPPED", "why": "no confluence", "reached": []}
+    _home_routed()
     prior = _already_said(cat, conf, now)
     if prior is not None:
         return {"state": "ALREADY", "reached": prior,
                 "why": f"a card at tier {conf['tier']} or higher already went "
                        f"out for {conf['token']} in this window"}
+    # A tier that rises inside the same three-minute burst is COALESCED by
+    # the delivery layer into the card just sent (section 12) -- recorded,
+    # not posted -- and counts as said; a later rise is a new card. Rooms
+    # fed by `alerts.deliver` have no such fold and hear each tier.
     got = await DEL.dispatch(
         cat, chain=conf["chain"], subject=conf["token"],
         # The tier and the window bucket ARE the event: a member's top-up

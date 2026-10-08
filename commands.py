@@ -2810,6 +2810,11 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             addr = got["address"]
             text, kb = tracked.added_card(got["entry"], addr, got["outcome"],
                                           chat_id, me)
+            # An ADMIN's name is the wallet's nickname everywhere (section
+            # 38), written by the service above; a member's stays theirs.
+            if got.get("named"):
+                text += (NL2 + "<i>🏷 Also its nickname on every card, the "
+                         "dashboard and exports.</i>")
             if legacy_tier:
                 text += (NL2 + "<i>Tiers are not set by /add any more — a name "
                          "is not a rating. Rename with</i> "

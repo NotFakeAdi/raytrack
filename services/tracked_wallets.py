@@ -219,10 +219,10 @@ def save(address: str, *, scope, user_id, nickname=None,
     ok, outcome, entry = personal.add(scope, user_id, addr, name or None)
     if not ok:
         return {"ok": False, "outcome": outcome}
-    if canonical_name and name:
-        _name_canonically(addr, name, by)
+    named = bool(canonical_name and name and _name_canonically(addr, name, by))
     return {"ok": True, "outcome": outcome, "address": addr, "chain": fam,
-            "scope": scope, "entry": entry, "webhook_changed": False}
+            "scope": scope, "entry": entry, "named": named,
+            "webhook_changed": False}
 
 
 def track(address: str, *, scope, user_id, nickname=None, alerts_on=None,
@@ -238,8 +238,9 @@ def track(address: str, *, scope, user_id, nickname=None, alerts_on=None,
     - `alerts`: None = on exactly when a category is ticked; KEEP = leave
       the switch; True/False = as given (True still needs a category).
     - Solana is streamed (tracking on); EVM is saved only, with no alerts.
-    Returns {ok, outcome, address, chain, scope, entry, webhook_changed};
-    the caller resyncs the webhook when it changed (it holds the client).
+    Returns {ok, outcome, address, chain, scope, entry, named,
+    webhook_changed}: `named` when the canonical nickname was written; the
+    caller resyncs the webhook when it changed (it holds the client).
     """
     fam = personal.chain_of(address)
     if not fam:
@@ -274,10 +275,9 @@ def track(address: str, *, scope, user_id, nickname=None, alerts_on=None,
         # A switch that cannot fire must not exist: nothing streams an EVM
         # wallet, so it is saved with tracking and alerts both off.
         entry = personal.get(scope, user_id, addr)
-    if canonical_name and name:
-        _name_canonically(addr, name, by)
+    named = bool(canonical_name and name and _name_canonically(addr, name, by))
     return {"ok": True, "outcome": outcome, "address": addr, "chain": fam,
-            "scope": scope, "entry": entry,
+            "scope": scope, "entry": entry, "named": named,
             "webhook_changed": personal.tracked_addresses("solana") != before}
 
 

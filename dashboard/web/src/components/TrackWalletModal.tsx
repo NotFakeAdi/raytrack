@@ -78,16 +78,18 @@ export function TrackWalletModal({
   );
 
   // Seed once, when everything it seeds from has arrived: the room that
-  // already tracks it (else the first), the name (the room entry's, else the
-  // canonical nickname), and that entry's categories and bars (else the
-  // service's defaults). Never re-seeded under somebody's typing.
+  // already tracks it (else the first), the CANONICAL nickname, and that
+  // entry's categories and bars (else the service's defaults). Never
+  // re-seeded under somebody's typing. The list's own name is only a
+  // placeholder: pre-filling it would make whatever a list once held -- an
+  // old default label included -- the canonical nickname on the next press.
   useEffect(() => {
     if (seeded || !v || !rooms.data || !state.data) return;
     const tracked = state.data.entries.find((e) => e.tracking) ?? state.data.entries[0];
     const r = tracked?.room ?? roomList[0]?.id ?? "";
     const mine = state.data.entries.find((e) => e.room === r) ?? null;
     setRoom(r);
-    setNickname(mine?.name ?? state.data.nickname ?? "");
+    setNickname(state.data.nickname ?? "");
     setAlertsOn(mine?.alerts_on ?? v.defaults.alerts_on);
     setBars(Object.fromEntries(Object.entries(mine?.thresholds ?? {})
       .map(([k, n]) => [k, String(n)])));
@@ -215,7 +217,8 @@ export function TrackWalletModal({
           <form className="tw-form" onSubmit={(e) => { e.preventDefault(); void go(); }}>
             <label className="tw-field">
               <span>Nickname</span>
-              <input value={nickname} maxLength={32} placeholder="e.g. UncleWhale"
+              <input value={nickname} maxLength={32}
+                     placeholder={existing?.name ? `in your list as ${existing.name}` : "e.g. UncleWhale"}
                      onChange={(e) => setNickname(e.target.value)} />
             </label>
 

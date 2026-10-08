@@ -39280,6 +39280,8 @@ def test_add_and_dashboard_track_land_in_the_same_personal_entry():
         check("the webhook was resynced for the new wallet", bool(synced), True)
         check("an admin's name is the canonical nickname, from both",
               (nicknames.get(W1), nicknames.get(W2)), ("UncleWhale", "UncleWhale"))
+        check("and the /add card says so",
+              "Also its nickname" in (out[0]["text"] if out else ""), True)
 
         # Tracking again from the dashboard with no name never renames it.
         cl.post(f"/admin/api/wallets/solana/{W1}/track", headers=H,
@@ -39291,14 +39293,16 @@ def test_add_and_dashboard_track_land_in_the_same_personal_entry():
               len(personal.listing(HOME, ADMIN)), 2)
 
         # Anybody else, anywhere else: exactly as before.
-        say({"id": OTHER, "type": "supergroup", "title": "Elsewhere"},
-            {"id": MEMBER}, f"/add {W3} MyPrivateName")
+        theirs = say({"id": OTHER, "type": "supergroup", "title": "Elsewhere"},
+                     {"id": MEMBER}, f"/add {W3} MyPrivateName")
         e = personal.get(OTHER, MEMBER, W3) or {}
         check("another member's /add saves to their own list",
               (e.get("name"), e.get("tracking"), e.get("alerts")),
               ("MyPrivateName", False, False))
         check("their name stays private, never the canonical nickname",
-              nicknames.get(W3), None)
+              (nicknames.get(W3),
+               "Also its nickname" in (theirs[0]["text"] if theirs else "")),
+              (None, False))
         check("and the owner's list in Home does not see it",
               personal.get(HOME, ADMIN, W3), None)
     finally:

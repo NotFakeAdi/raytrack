@@ -61,9 +61,17 @@ function WalletCard({ r, onChanged }: { r: TrackedRow; onChanged: () => void }) 
     <details className="tw-card">
       <summary>
         <span className="tw-card-who">
-          <b>{r.nickname ?? short(r.address, 6, 4)}</b>
-          {" "}<WalletLink chain={r.chain === "evm" ? "ethereum" : r.chain}
-                          address={r.address} from="tracked" />
+          {/* The canonical nickname rides on WalletLink (section 38), with
+              its pencil; printing it here as well showed every name twice.
+              A name that is only in the owner's own list -- never made the
+              nickname -- is shown beside it as what it is. */}
+          <WalletLink chain={r.chain === "evm" ? "ethereum" : r.chain}
+                      address={r.address} from="tracked" />
+          {r.nickname_source === "your list" && r.nickname && (
+            <em className="muted small" title="the name in your own list">
+              tracked as {r.nickname}
+            </em>
+          )}
           {" "}<Chain chain={r.chain === "evm" ? null : r.chain} />
           {r.family !== "solana" && <Badge tone="muted" title={r.coverage.note}>saved · not streamed</Badge>}
           {r.family === "solana" && (r.tracking

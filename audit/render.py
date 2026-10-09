@@ -5036,8 +5036,10 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
         if m.get("liquidityUsd"):
             now.append(f"{money(m['liquidityUsd'])} liq")
     if now:
+        # No esc(): money() escapes itself ('&lt;$1'), so escaping again
+        # showed a drained pool as the literal text "&lt;$1 liq" (reviewed).
         market_line += ((" · " if market_line else "")
-                        + f"<i>now {esc(' · '.join(now))}</i>")
+                        + f"<i>now {' · '.join(now)}</i>")
     if market_line:
         L.append(market_line)
 

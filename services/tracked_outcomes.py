@@ -69,6 +69,28 @@ DAY = 86400
 #: nothing. A row that already exists is always kept up to date.
 ENTRY_WINDOW = 30 * DAY
 
+#: Where the cursors start the FIRST time the job runs (no stored row).
+#: Reviewed: they started at id 0 with no age filter in the read, so the
+#: first pass after the deploy walked ~350k rows of mostly backfilled
+#: history 2000 a minute, and a tracked buy made an hour after the deploy
+#: had no entry row -- nothing sampled its token, its 3x was never seen --
+#: for hours. A buy older than this at the first run gets no row then; a
+#: rung reply needs a `tracked_alerts` card, which nothing before this
+#: release has, so none of those could have been announced anyway, and its
+#: entry is rebuilt (from its whole history) the next time the wallet
+#: trades or moves that token.
+SEED_WINDOW = DAY
+
+#: A wallet whose rebuild failed holds both cursors below its first row
+#: for at most this many passes, then lets them go and says so on /health:
+#: a failure that repeats every time must not stall every other wallet.
+HOLD_PASSES = 10
+
+#: How long after a closed entry's exit a card can still be one of its own
+#: (the webhook and the card build lag the chain by seconds). See
+#: `_cycle_end`.
+CARD_LAG = 120
+
 #: Entries are sampled and announced for this long after the buy...
 SAMPLE_MAX_AGE = 14 * DAY
 
@@ -110,6 +132,10 @@ _STATE: dict = {"last_pass_ts": None, "followed": None, "open_entries": None,
 #: restart costs one tracked_alerts read per candidate, never a resend
 #: (the claim is the lock).
 _announced: dict = {}
+
+#: {wallet: consecutive passes its failed rebuild held the cursors}. See
+#: HOLD_PASSES. In-process: a restart gives a stuck wallet a fresh count.
+_held: dict = {}
 
 
 def _now() -> int:
@@ -314,8 +340,10 @@ def _entry_row(token: str, symbol, cyc: dict, known: list, now: int,
 
 
 def _rebuild(wallet: str, tokens: list, now: int, memo: dict,
-             out: dict) -> None:
-    """Every entry of `wallet` in `tokens`, from the ledger.
+             out: dict) -> bool:
+    """Every entry of `wallet` in `tokens`, from the ledger. False when a
+    read or a write failed, so the caller keeps this wallet's rows ahead
+    of its cursors (see HOLD_PASSES).
 
     The ledger is handed only these tokens' trades (`prefetch`, the same
     three reads `wallet_ledger.ledgers` makes for a batch): its arithmetic
@@ -324,7 +352,7 @@ def _rebuild(wallet: str, tokens: list, now: int, memo: dict,
     from services import wallet_ledger as WL
     toks = sorted(set(t for t in tokens if t))
     if not toks:
-        return
+        return True
     marks = ",".join("?" for _ in toks)
     trades = engine.query(
         f"SELECT {WL._TRADE_COLS} FROM trades WHERE chain=? AND wallet=? "
@@ -333,9 +361,9 @@ def _rebuild(wallet: str, tokens: list, now: int, memo: dict,
     sent = WL.transfers_out(CHAIN, [wallet])
     if sent is None:
         # A failed transfer read is not "no transfers": a bag sent away
-        # would read as still held. This wallet waits for its next trade.
+        # would read as still held.
         out["failed"] += 1
-        return
+        return False
     syms = WL.symbols(CHAIN, toks) or {}
     book = WL.ledger(CHAIN, wallet, prefetch={
         "trades": {wallet: trades}, "truncated": {wallet: False},
@@ -343,9 +371,15 @@ def _rebuild(wallet: str, tokens: list, now: int, memo: dict,
         "symbols": syms, "transfers": sent})
     if not book or book.get("books") is None:
         out["failed"] += 1
-        return
-    known_all = (EO.for_wallets(CHAIN, [wallet], limit_each=1000) or {}).get(
-        wallet) or []
+        return False
+    got = EO.for_wallets(CHAIN, [wallet], limit_each=1000)
+    if got is None:
+        # Not "no entries yet": read as that, a backfilled older buy would
+        # re-key the row the rooms were told about into a second row.
+        out["failed"] += 1
+        return False
+    known_all = got.get(wallet) or []
+    ok = True
     for token in toks:
         b = (book.get("books") or {}).get(token)
         if not b or _cash_like(token, b.get("symbol")):
@@ -360,6 +394,54 @@ def _rebuild(wallet: str, tokens: list, now: int, memo: dict,
             exists = any(k.get("entry_tx") == row["entry_tx"] for k in known)
             if EO.upsert(row, now=now) is not None:
                 out["updated" if exists else "opened"] += 1
+            else:
+                ok = False
+    if not ok:
+        out["failed"] += 1
+    return ok
+
+
+def _start(job: str, table: str, t: int) -> int:
+    """Where a cursor resumes: its stored id, or -- the first time the job
+    runs -- just before the first row of the last SEED_WINDOW (see there),
+    stored at once so the next pass resumes rather than re-seeds."""
+    got = cursors.cursor(job) or {}
+    if got.get("job"):
+        return int(got.get("cursor_id") or 0)
+    row = engine.one(f"SELECT MIN(id) AS lo FROM {table} WHERE chain=? "
+                     "AND ts >= ?", (CHAIN, t - SEED_WINDOW)) or {}
+    if row.get("lo") is not None:
+        seed = int(row["lo"]) - 1
+    else:
+        # Nothing that recent: start at the head, so the first new row is
+        # the first one read.
+        seed = int((engine.one(f"SELECT MAX(id) AS hi FROM {table}")
+                    or {}).get("hi") or 0)
+    if seed > 0:
+        cursors.advance(job, ts=seed, row_id=seed)
+    return seed
+
+
+def _read(table: str, cols: str, where: str, lo: int, cutoff: int,
+          limit: int) -> tuple[list, int]:
+    """(rows past `lo` young enough to open an entry, the highest id this
+    read covers). The age filter is in the SQL so a stretch of backfilled
+    history cannot fill the LIMIT with rows `take()` would drop (reviewed:
+    the first pass after the deploy read 2000 rows of old history a
+    minute). A short read covered everything up to the head as it stood
+    when the read began, so the cursor may jump there; a full one covers
+    only up to its last row."""
+    hi = int((engine.one(f"SELECT MAX(id) AS hi FROM {table}") or {}).get("hi")
+             or 0)
+    if hi <= lo:
+        return [], lo
+    rows = engine.query(
+        f"SELECT {cols} FROM {table} WHERE id > ? AND id <= ? AND chain=? "
+        f"AND {where} ORDER BY id LIMIT ?",
+        (lo, hi, CHAIN, cutoff, int(limit))) or []
+    if len(rows) >= int(limit):
+        hi = int(rows[-1]["id"])
+    return rows, hi
 
 
 def entries_pass(*, now: int | None = None, limit: int = TRADES_PER_PASS,
@@ -371,19 +453,23 @@ def entries_pass(*, now: int | None = None, limit: int = TRADES_PER_PASS,
     each pair's entries from its whole history through the ledger -- so a
     redelivered webhook, an out-of-order trade or a backfilled older buy
     lands on the same rows with the same numbers. Cursors advance only past
-    what was read; a failure leaves them where they were."""
+    what was read AND rebuilt: a wallet whose rebuild failed keeps both
+    cursors below its first row read (for up to HOLD_PASSES passes), and an
+    exception leaves them where they were."""
     t = int(now or _now())
     out = {"trades": 0, "transfers": 0, "pairs": 0, "opened": 0,
-           "updated": 0, "skipped_old": 0, "failed": 0, "error": None}
+           "updated": 0, "skipped_old": 0, "failed": 0, "held": 0,
+           "error": None}
     try:
         tracked = set(personal.tracked_addresses(CHAIN) or ())
         cutoff = t - ENTRY_WINDOW
         pairs: dict = {}
         count = [0]
+        first: dict = {"t": {}, "x": {}}
 
-        def take(wallet, token, ts) -> bool:
+        def take(wallet, token, rid, src) -> bool:
             """False when this row would exceed the pair cap."""
-            if wallet not in tracked or not token or int(ts or t) < cutoff:
+            if wallet not in tracked or not token:
                 return True
             got = pairs.setdefault(wallet, set())
             if token not in got:
@@ -391,35 +477,58 @@ def entries_pass(*, now: int | None = None, limit: int = TRADES_PER_PASS,
                     return False
                 got.add(token)
                 count[0] += 1
+            # Rows come in id order: the first one kept is the wallet's
+            # lowest, which is where a failed rebuild holds the cursor.
+            first[src].setdefault(wallet, int(rid))
             return True
 
-        tc = int((cursors.cursor(JOB_TRADES) or {}).get("cursor_id") or 0)
-        last_t = tc
-        for r in engine.query(
-                "SELECT id, wallet, token, ts FROM trades WHERE id > ? AND "
-                "chain=? ORDER BY id LIMIT ?", (tc, CHAIN, int(limit))) or []:
-            if not take(r["wallet"], r["token"], r.get("ts")):
+        tc = _start(JOB_TRADES, "trades", t)
+        rows, end_t = _read("trades", "id, wallet, token, ts", "ts >= ?",
+                            tc, cutoff, limit)
+        for r in rows:
+            if not take(r["wallet"], r["token"], r["id"], "t"):
+                end_t = int(r["id"]) - 1
                 break
-            last_t = int(r["id"])
             out["trades"] += 1
-        xc = int((cursors.cursor(JOB_TRANSFERS) or {}).get("cursor_id") or 0)
-        last_x = xc
-        for r in engine.query(
-                "SELECT id, from_address, token, ts FROM token_transfers "
-                "WHERE id > ? AND chain=? AND kind='transfer_out' "
-                "ORDER BY id LIMIT ?", (xc, CHAIN, int(limit))) or []:
-            if not take(r["from_address"], r["token"], r.get("ts")):
+        xc = _start(JOB_TRANSFERS, "token_transfers", t)
+        rows, end_x = _read(
+            "token_transfers", "id, from_address, token, ts",
+            "kind='transfer_out' AND (ts IS NULL OR ts >= ?)", xc, cutoff,
+            limit)
+        for r in rows:
+            if not take(r["from_address"], r["token"], r["id"], "x"):
+                end_x = int(r["id"]) - 1
                 break
-            last_x = int(r["id"])
             out["transfers"] += 1
         out["pairs"] = count[0]
         memo: dict = {}
         for wallet, toks in pairs.items():
-            _rebuild(wallet, list(toks), t, memo, out)
-        if last_t > tc:
-            cursors.advance(JOB_TRADES, ts=last_t, row_id=last_t)
-        if last_x > xc:
-            cursors.advance(JOB_TRANSFERS, ts=last_x, row_id=last_x)
+            if _rebuild(wallet, list(toks), t, memo, out):
+                _held.pop(wallet, None)
+                continue
+            # Reviewed: the cursors moved past a wallet whose rebuild had
+            # failed, so its buy got no entry row until it traded that
+            # token AGAIN -- a bag held to 10x was never followed. Holding
+            # re-reads the rows next pass; the rebuild is idempotent.
+            _held[wallet] = _held.get(wallet, 0) + 1
+            if _held[wallet] > HOLD_PASSES:
+                _held.pop(wallet, None)
+                _STATE["last_error"] = (
+                    f"entries: gave up on {wallet[:8]}... after {HOLD_PASSES} "
+                    "failed rebuilds; its entries wait for its next trade")
+                _STATE["last_error_at"] = _now()
+                continue
+            out["held"] += 1
+            if wallet in first["t"]:
+                end_t = min(end_t, first["t"][wallet] - 1)
+            if wallet in first["x"]:
+                end_x = min(end_x, first["x"][wallet] - 1)
+        if len(_held) > 5000:
+            _held.clear()
+        if end_t > tc:
+            cursors.advance(JOB_TRADES, ts=end_t, row_id=end_t)
+        if end_x > xc:
+            cursors.advance(JOB_TRANSFERS, ts=end_x, row_id=end_x)
     except Exception as e:                                   # noqa: BLE001
         out["error"] = _fail("entries", e)
     return out
@@ -600,19 +709,65 @@ def _dashboard_url(wallet: str, token: str) -> str | None:
             f"&token={token}") if base else None
 
 
+def _cycle_end(r: dict) -> tuple[bool, int | None]:
+    """(read ok, the last moment a card can belong to this entry).
+
+    None while the entry is open: every entry card since its first buy is
+    this cycle's (a buy after an exit is a NEW entry, so an open one is
+    always the newest). A closed one ends at its exit plus CARD_LAG, and
+    never reaches the wallet's next entry in this token -- that one's
+    cards are its own (reviewed: a closed entry's 10x was threaded under
+    the next entry's buy card). (False, None) when the next entry could
+    not be read: a failed read must not decide which card a reply is
+    threaded under."""
+    if r.get("state") not in (EO.EXITED, EO.TRANSFERRED) or not r.get(
+            "exited_at"):
+        return True, None
+    end = int(r["exited_at"]) + CARD_LAG
+    nxt = EO.next_entry_ts(r.get("chain") or CHAIN, r["wallet"], r["token"],
+                           int(r.get("entry_ts") or 0))
+    if nxt is None:
+        return False, None
+    if nxt:
+        end = min(end, int(nxt) - 1)
+    return True, end
+
+
+def _room_rung(milestones: dict, first_at) -> int:
+    """The highest rung a room can be told about: one first SAMPLED at or
+    after the room's first card for this entry.
+
+    Reviewed: the rungs are the entry's whole history -- folded from its
+    first fill, including snapshots stored before this release -- while a
+    room qualifies by ANY entry card since the entry (a later add, a DCA, a
+    confluence). A room whose first card came at 6x was told "5x since W's
+    buy" under it, about a move made before it had heard of the position."""
+    first = int(first_at or 0)
+    best = 0
+    for k, ts in (milestones or {}).items():
+        rung = _rung_of(k)
+        if rung and int(ts or 0) >= first:
+            best = max(best, rung)
+    return best
+
+
 async def multiples_pass(send, rows: list | None = None, *,
                          now: int | None = None) -> dict:
     """Reply to the buy card when an entry crosses a higher rung.
 
     For each followed entry whose sampled top rung is above what a room was
     already told, and for each room that was SENT an entry card for this
-    wallet on this token since the entry (`tracked_alerts.rooms_for` -- a
-    follow-up nobody asked for is not sent), claim a `multiple` row (the
-    INSERT is the lock) and, if that room's list still has the wallet with
-    "multiples" ticked (`trackprefs.kinds_on`, `personal.still_wants`),
-    send ONE reply carrying the highest rung newly crossed: a jump from
-    1.5x to 12x says 10x once, never 2x, 3x, 5x and 10x in a burst.
-    Telegram refusing is FAILED, never SENT."""
+    wallet on this token during this entry (`tracked_alerts.rooms_for`
+    between the entry and `_cycle_end` -- a follow-up nobody asked for is
+    not sent), claim a `multiple` row (the INSERT is the lock) and, if the
+    bot is not muted, the room not paused, its list still has the wallet
+    with "multiples" ticked (`trackprefs.kinds_on`, `personal.still_wants`)
+    and the card's thread has not already been told this rung, send ONE
+    reply carrying the highest rung newly crossed since that room's first
+    card (`_room_rung`): a jump from 1.5x to 12x says 10x once, never 2x,
+    3x, 5x and 10x in a burst. Telegram refusing is FAILED, never SENT."""
+    import alertprefs
+    import store as bot_store
     import trackprefs
     from audit import render
     t = int(now or _now())
@@ -620,6 +775,12 @@ async def multiples_pass(send, rows: list | None = None, *,
            "deferred": False, "error": None}
     try:
         rows = followed(t) if rows is None else rows
+        # Reviewed: these replies went out through a bare sendMessage, past
+        # the two gates `alerts.deliver` puts on every other tracked card,
+        # so a paused group still got "3x since W's buy". Same gates, same
+        # order, same SUPPRESSED reasons -- and, like deliver, the rung is
+        # spent: a stale "3x" does not arrive hours after the pause ends.
+        left = bot_store.muted()
         for r in rows:
             top = int(_num(r.get("milestone_top")) or 0)
             if top < RUNGS[0] or not _num(r.get("entry_price_usd")):
@@ -629,25 +790,39 @@ async def multiples_pass(send, rows: list | None = None, *,
                 continue
             out["candidates"] += 1
             chain = r.get("chain") or CHAIN
+            ok, until = _cycle_end(r)
+            if not ok:
+                continue
             rooms = TA.rooms_for(chain, r["wallet"], r["token"],
-                                 since=int(r.get("entry_ts") or 0)) or []
+                                 since=int(r.get("entry_ts") or 0),
+                                 until=until) or []
             todo = []
             if rooms:
                 claimed = _claimed(r)
-                todo = [x for x in rooms
-                        if claimed.get(int(x["chat_id"]), 0) < top]
+                for x in rooms:
+                    rung = _room_rung(r.get("milestones"), x.get("first_at"))
+                    if rung >= RUNGS[0] and claimed.get(
+                            int(x["chat_id"]), 0) < rung:
+                        todo.append((x, rung))
             if todo:
                 recips = {int(x["deliver_to"]): x
                           for x in personal.recipients(r["wallet"]) or []}
             finished = True
-            for room in todo:
+            for room, rung in todo:
                 if out["sent"] + out["failed"] >= SENDS_PER_PASS:
                     out["deferred"], finished = True, False
                     break
                 chat = int(room["chat_id"])
                 rcp = recips.get(chat)
+                thread = TA.thread_rung(chain, chat, r["token"],
+                                        room["message_id"])
+                if thread is None:
+                    # Unknown, not "nothing replied yet": a second reply
+                    # under a confluence card is the thing being avoided.
+                    finished = False
+                    continue
                 event = (f"multiple:{r['token']}:{r['wallet']}:"
-                         f"{r['entry_tx']}:{top}")
+                         f"{r['entry_tx']}:{rung}")
                 rid = TA.claim(
                     chain, r["token"], r["wallet"], "multiple", event, chat,
                     symbol=r.get("symbol"),
@@ -656,26 +831,34 @@ async def multiples_pass(send, rows: list | None = None, *,
                     price_usd=_num(r.get("last_price_usd")),
                     mcap_usd=_num(r.get("last_mcap_usd")),
                     multiple=_num(r.get("multiple_now")),
-                    detail={"rung": top, "state": r.get("state"),
+                    detail={"rung": rung, "state": r.get("state"),
                             "peak_multiple": _num(r.get("peak_multiple")),
                             "entry_mcap_usd": _num(r.get("entry_mcap_usd"))},
                     created_at=t)
                 if not rid:
                     continue
                 why = None
-                if rcp is None:
+                if left:
+                    why = f"the bot is muted ({left} min left)"
+                elif not alertprefs.awake({chat: None}):
+                    why = "paused"
+                elif rcp is None:
                     why = "tracking or alerts are off for this wallet here"
                 elif "multiples" not in trackprefs.kinds_on(
                         chat, rcp.get("alerts_on"), rcp.get("alerts_offered")):
                     why = "price multiples are not ticked for this wallet"
                 elif not personal.still_wants(rcp, r["wallet"]):
                     why = "tracking or alerts changed before send"
+                elif thread >= rung:
+                    why = (f"this card's thread already has a {thread}x "
+                           "reply, sent or tried (one per rung per card, "
+                           "however many wallets it names)")
                 if why:
                     TA.settle(rid, TA.SUPPRESSED, why=why)
                     out["suppressed"] += 1
                     continue
                 text = render.tracked_multiple(payload(
-                    r, top, _who(r["wallet"], rcp),
+                    r, rung, _who(r["wallet"], rcp),
                     _dashboard_url(r["wallet"], r["token"])))
                 kb = {"inline_keyboard": render.fit_rows(
                     render.copy_row(r["wallet"], r["token"]))}

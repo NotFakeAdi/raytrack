@@ -159,10 +159,27 @@ def followed(limit: int = 2000, *, since: int | None = None,
     return [_row(r) for r in rows]
 
 
-@safe(dict)
-def for_wallets(chain: str, wallets: list, limit_each: int = 50) -> dict:
+@safe(None)
+def next_entry_ts(chain: str, wallet: str, token: str,
+                  after: int) -> int | None:
+    """When this wallet next entered this token after `after`: the
+    entry_ts, 0 when it has not, None when the read failed. Bounds which
+    cards belong to a closed entry (`tracked_outcomes.multiples_pass`)."""
+    chain = (chain or "solana").lower()
+    r = engine.one(
+        "SELECT MIN(entry_ts) AS n FROM tracked_entry_outcomes WHERE chain=? "
+        "AND wallet=? AND token=? AND entry_ts > ?",
+        (chain, norm_address(chain, wallet), norm_address(chain, token),
+         int(after or 0)))
+    return int((r or {}).get("n") or 0)
+
+
+@safe(None)
+def for_wallets(chain: str, wallets: list, limit_each: int = 50) -> dict | None:
     """{wallet: [row, ...]} newest entry first, in one read per 200
-    wallets. A wallet with no entries gets no key."""
+    wallets. A wallet with no entries gets no key. None when the read
+    failed: {} is "no entries", and the rebuild treating a failure as that
+    would re-key a row the rooms were told about (reviewed)."""
     chain = (chain or "solana").lower()
     addrs = [norm_address(chain, w) for w in dict.fromkeys(wallets or []) if w]
     out: dict = {}

@@ -33,6 +33,9 @@ PAGE_MAX = 500
 #: Wallets card summarises (newest first; a summary of a capped list says so).
 ENTRIES_SHOWN = 50
 SUMMARY_ENTRIES = 200
+#: One wallet's history page summarises every entry it has, up to this
+#: (retention keeps ~500 closed per wallet plus the open ones).
+HISTORY_SUMMARY = 5000
 #: Follow-ups name the card they replied to. Resolving one is a read per
 #: (room, wallet, token); a page of a hundred rows is bounded by this.
 REPLY_LOOKUPS = 30
@@ -381,6 +384,11 @@ def feed(*, kind: str | None = None, state: str | None = None,
         rows = TA.feed(chain=chain, wallet=wallet, token=token, kinds=kinds,
                        states=states, since=since, limit=limit, offset=offset)
         total = _total(raw, kinds, states)
+    if raw is None or rows is None:
+        # Reviewed: a failed read came back as total 0 and no rows, and the
+        # page said "No tracked-wallet card recorded yet." A failed lookup
+        # is not a finding.
+        return {"ok": False, "reason": "the tracked cards could not be read"}
     return {
         "ok": True, "rows": shape(rows, now=now), "total": total,
         "offset": offset, "limit": limit,
@@ -393,12 +401,22 @@ def feed(*, kind: str | None = None, state: str | None = None,
     }
 
 
-def for_wallet(chain: str, wallet: str, limit: int = 50) -> dict:
-    """One wallet's newest cards, for the wallet page's Alerts sub-tab."""
+def for_wallet(chain: str, wallet: str, limit: int = 50) -> dict | None:
+    """One wallet's newest cards, for the wallet page's Alerts sub-tab.
+
+    None when the cards could not be read (no durable store, or a read that
+    failed): `wallet_terminal.alerts` passes it on as `tracked: null` and
+    the page says "could not be read". Reviewed: this answered total 0 and
+    "No tracked-wallet card recorded for it" about a wallet whose BUY card
+    the owner was holding -- a failed lookup printed as a finding."""
     chain = (chain or "solana").lower()
+    if not _ready():
+        return None
     w = norm_address(chain, wallet)
     raw = TA.counts(chain=chain, wallet=w)
     rows = TA.feed(chain=chain, wallet=w, limit=max(1, min(int(limit), 200)))
+    if raw is None or rows is None:
+        return None
     return {"rows": shape(rows), "total": _total(raw, None, None),
             "chips": [c for c in chips(raw) if c["n"]],
             "link": f"/admin/tracked-alerts?chain={chain}&wallet={w}",
@@ -519,18 +537,25 @@ def attach_history(rows: list[dict], *, now: int | None = None,
             by_chain.setdefault(ch, []).append(r["address"])
     series: dict = {}
     entries: dict = {}
+    unread: set = set()
     for ch, addrs in by_chain.items():
         for a, s in (PH.series(ch, addrs, days=days, now=now) or {}).items():
             series[(ch, a)] = s
-        for a, e in (EO.for_wallets(ch, addrs, limit_each=SUMMARY_ENTRIES)
-                     or {}).items():
+        got = EO.for_wallets(ch, addrs, limit_each=SUMMARY_ENTRIES)
+        if got is None:
+            # Unknown, not "No entry recorded yet": the card says the
+            # entries could not be read (the same rule as `for_wallet`).
+            unread.add(ch)
+            continue
+        for a, e in got.items():
             entries[(ch, a)] = e
     for r in rows:
         key = (r.get("chain"), norm_address(r.get("chain") or "solana",
                                             r.get("address") or ""))
         r["series_30d"] = _series_rows(series.get(key) or [])
-        r["entries"] = entry_summary(entries.get(key) or [],
-                                     capped_at=SUMMARY_ENTRIES)
+        r["entries"] = (None if r.get("chain") in unread else
+                        entry_summary(entries.get(key) or [],
+                                      capped_at=SUMMARY_ENTRIES))
 
 
 def history(chain: str, wallet: str, *, days: int = 90,
@@ -543,7 +568,18 @@ def history(chain: str, wallet: str, *, days: int = 90,
     w = norm_address(chain, wallet)
     days = max(1, min(int(days or 90), 730))
     s = (PH.series(chain, [w], days=days, now=now) or {}).get(w) or []
-    ents = (EO.for_wallets(chain, [w], limit_each=ENTRIES_SHOWN) or {}).get(w) or []
+    # The summary counts EVERY stored entry (HISTORY_SUMMARY, marked capped
+    # past it) and the list shows the newest ENTRIES_SHOWN. Reviewed: the
+    # summary was built from the 50 listed, uncapped, so a wallet with 300
+    # entries showed "Entries 50" -- a floor printed as the total, and a
+    # best peak that left out its older winners -- beside a Tracked Wallets
+    # card saying "200+ entries". Still one read: `for_wallets` fetches
+    # every row of the wallet and only trims in Python.
+    got = EO.for_wallets(chain, [w], limit_each=HISTORY_SUMMARY)
+    if got is None:
+        return {"ok": False, "reason": "its entries could not be read"}
+    all_ents = got.get(w) or []
+    ents = all_ents[:ENTRIES_SHOWN]
     syms = _symbols({(chain, e["token"]) for e in ents
                      if not e.get("symbol") and e.get("token")})
     raw = TA.counts(chain=chain, wallet=w)
@@ -573,9 +609,12 @@ def history(chain: str, wallet: str, *, days: int = 90,
         "first_day": s[0]["day"] if s else None,
         "entries": [entry_row(e, syms.get((chain, e.get("token"))))
                     for e in ents],
-        "entries_capped": len(ents) >= ENTRIES_SHOWN,
-        "summary": entry_summary(ents),
-        "chips": chips(raw), "total_cards": _total(raw, None, None),
+        # More than are listed -- exactly ENTRIES_SHOWN is the whole list.
+        "entries_capped": len(all_ents) > ENTRIES_SHOWN,
+        "summary": entry_summary(all_ents, capped_at=HISTORY_SUMMARY),
+        # A card count that could not be read is unknown, never 0.
+        "chips": chips(raw) if raw is not None else None,
+        "total_cards": _total(raw, None, None) if raw is not None else None,
         "rooms": rooms, "tracked_by_others": others,
         "links": {
             "wallet": f"/admin/wallets/{chain}/{w}",

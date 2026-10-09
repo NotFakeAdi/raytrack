@@ -162,7 +162,7 @@ retries after 6h. Every buyer is evidence (`winner_buyers`); only wallets
 early in ANOTHER winner become candidates (`propose_from_winners`).
 
 **Candidates are triaged on the DASHBOARD, never in Telegram (`.396`).**
-`wallet_alpha_alerts.announce_pass` used to post a card for every PENDING
+`wallet_alpha_alerts.announce_pass` (deleted on the 2026-10-09 brief) used to post a card for every PENDING
 candidate each pass; once delivery worked the home group read it as spam.
 NEW_WALLET_CANDIDATE is in `producers.NOT_WIRED`, the card function is gone,
 and `/walletalpha` shows a count pointing at the page. The inbox is
@@ -176,8 +176,8 @@ PROBATION; the route resyncs the webhook. With no modal body it leaves
 alerts as they were and writes NO name (a default label shadowed the
 nickname). `candidate_pass`
 only raises the history read of 3-winner candidates with no verdict.
-`promote_ready` is NOT used: it read `wallet_metrics`, which exists only for
-wallets already in the universe. `retention.prune_stale_candidates` deletes
+`promote_ready` was deleted (the 2026-10-09 brief): it read `wallet_metrics`,
+which exists only for wallets already in the universe, so it never ran. `retention.prune_stale_candidates` deletes
 undecided rows untouched 14 days and REJECTED rows 14 days after rejection;
 `winner_buyers` keeps the evidence, so a wallet can come back.
 

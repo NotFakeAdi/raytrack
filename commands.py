@@ -320,7 +320,13 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
     base = f"https://api.helius.xyz/v0/webhooks?api-key={config.HELIUS_KEY}"
     cur = None
     try:
-        cur = (await client.get(base, timeout=40)).json()
+        r0 = await client.get(base, timeout=40)
+        cur = r0.json()
+        if r0.status_code != 200 or not isinstance(cur, list):
+            # An error body is not "no webhooks": creating one here would
+            # be a duplicate (release review, the transfers webhook).
+            cur = None
+            raise RuntimeError(f"webhook list {r0.status_code}")
         mine = next((w for w in cur if w.get("webhookURL") == url), None)
         body = {"webhookURL": url, "transactionTypes": ["SWAP"],
                 "accountAddresses": addrs, "webhookType": "enhanced"}
@@ -339,8 +345,7 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
     # The tracked wallets' TRANSFER feed rides every resync of the main one,
     # so a wallet tracked from anywhere streams its transfers too. Reusing
     # the list read above costs no second GET.
-    got = await sync_transfers_webhook(
-        client, cur=cur if isinstance(cur, list) else None)
+    got = await sync_transfers_webhook(client, cur=cur)
     return f"{out}; transfers {got}"
 
 
@@ -362,6 +367,53 @@ def _helius_words(r) -> str:
     if config.HELIUS_KEY:
         why = why.replace(config.HELIUS_KEY, "…")
     return f"{r.status_code}: {redact(why)[:160]}"
+
+
+#: One transfers-webhook sync or removal at a time, per event loop. Two at
+#: once -- the boot sync and the worker's resync on a first deploy, or a
+#: dashboard Track and a Telegram /add -- both read "no webhook" and both
+#: POSTed, and every later PUT and DELETE touched only the first (release
+#: review): the duplicate billed every transfer twice and outlived "removed".
+_transfers_mutex: tuple | None = None
+
+
+def _transfers_lock() -> asyncio.Lock:
+    global _transfers_mutex
+    loop = asyncio.get_running_loop()
+    if _transfers_mutex is None or _transfers_mutex[0] is not loop:
+        _transfers_mutex = (loop, asyncio.Lock())
+    return _transfers_mutex[1]
+
+
+async def _helius_hooks(client, base: str) -> tuple:
+    """(Helius' webhook list, None), or (None, why) when it could not be
+    read. Reported (release review): `cur if isinstance(cur, list) else []`
+    read a 429 / JSON 5xx error body as "there are no webhooks" -- the
+    removal then recorded REMOVED while the webhook kept delivering, and the
+    sync POSTed a duplicate. A list Helius did not return is not empty."""
+    try:
+        r = await client.get(base, timeout=40)
+    except Exception as e:                                   # noqa: BLE001
+        return None, type(e).__name__
+    try:
+        cur = r.json()
+    except Exception:                                        # noqa: BLE001
+        cur = None
+    if r.status_code != 200 or not isinstance(cur, list):
+        return None, _helius_words(r)
+    return cur, None
+
+
+async def _drop_hooks(client, hooks: list) -> str | None:
+    """DELETE each webhook given; None when every one went, else Helius'
+    words for the first refusal."""
+    for h in hooks:
+        r = await client.delete(
+            f"https://api.helius.xyz/v0/webhooks/{h['webhookID']}"
+            f"?api-key={config.HELIUS_KEY}", timeout=40)
+        if r.status_code >= 300:
+            return _helius_words(r)
+    return None
 
 
 async def sync_transfers_webhook(client: httpx.AsyncClient,
@@ -386,6 +438,12 @@ async def sync_transfers_webhook(client: httpx.AsyncClient,
     still delivering, at a credit each, every transfer of the last address
     list it was given, while /health said OFF. Now the webhook is DELETED
     (once: "removed" is remembered, so a resync while off asks nothing).
+
+    `cur` is the webhook list the caller already read successfully (it
+    saves a GET when it shows this webhook). A list that does NOT show it
+    is read again under the lock before anything is created, a list that
+    could not be read is ERROR -- never "none exists" -- and a duplicate
+    found at Helius is deleted, keeping the first.
     """
     import hashlib
     import transfer_feed as TF
@@ -404,71 +462,90 @@ async def sync_transfers_webhook(client: httpx.AsyncClient,
         return f"unchanged ({len(addrs)} addresses)"
     url = f"{config.PUBLIC_URL}/helius?feed={TF.FEED}"
     base = f"https://api.helius.xyz/v0/webhooks?api-key={config.HELIUS_KEY}"
-    try:
-        if cur is None:
-            cur = (await client.get(base, timeout=40)).json()
-        mine = next((w for w in (cur if isinstance(cur, list) else [])
-                     if w.get("webhookURL") == url), None)
-        # After a restart the in-memory fingerprint is gone. The webhook
-        # still listed at Helius plus the DURABLE fingerprint of what it was
-        # last told (the secret is inside it, so a rotated one is pushed) is
-        # enough to skip a 100-credit edit. The list view cannot be compared
-        # itself: it omits the address list.
-        if mine and TF.stored() == fp:
-            TF.note(TF.SYNCED, addresses=len(addrs), fingerprint=fp,
-                    synced=True)
-            return f"synced ({len(addrs)} addresses, no edit needed)"
-        body = {"webhookURL": url, "transactionTypes": ["TRANSFER"],
-                "accountAddresses": addrs, "webhookType": "enhanced"}
-        if secret:
-            body["authHeader"] = secret
-        if mine:
-            r = await client.put(
-                f"https://api.helius.xyz/v0/webhooks/{mine['webhookID']}"
-                f"?api-key={config.HELIUS_KEY}", json=body, timeout=40)
-        else:
-            r = await client.post(base, json=body, timeout=40)
-        if r.status_code < 300:
-            TF.store(fp)
-            TF.note(TF.SYNCED, addresses=len(addrs), fingerprint=fp,
-                    synced=True)
-            return f"synced ({len(addrs)} addresses)"
-        state = TF.UNSUPPORTED if r.status_code in _REFUSALS else TF.ERROR
-        TF.note(state, addresses=len(addrs), why=_helius_words(r))
-        return f"{state.lower()} ({r.status_code})"
-    except Exception as e:                                   # noqa: BLE001
-        TF.note(TF.ERROR, why=type(e).__name__)
-        return f"error ({type(e).__name__})"
+    async with _transfers_lock():
+        # Another sync may have finished while this one waited.
+        if TF.state()["state"] == TF.SYNCED and TF.fingerprint() == fp:
+            return f"unchanged ({len(addrs)} addresses)"
+        try:
+            mine = [w for w in (cur or []) if w.get("webhookURL") == url]
+            if not mine:
+                cur, why = await _helius_hooks(client, base)
+                if cur is None:
+                    TF.note(TF.ERROR, addresses=len(addrs),
+                            why=f"could not read the webhook list: {why}")
+                    return "error (webhook list unreadable)"
+                mine = [w for w in cur if w.get("webhookURL") == url]
+            extra = await _drop_hooks(client, mine[1:])
+            dup = (f"; a duplicate could not be removed: {extra}"
+                   if extra else "")
+            # After a restart the in-memory fingerprint is gone. The webhook
+            # still listed at Helius plus the DURABLE fingerprint of what it
+            # was last told (the secret is inside it, so a rotated one is
+            # pushed) is enough to skip a 100-credit edit. The list view
+            # cannot be compared itself: it omits the address list.
+            if mine and TF.stored() == fp:
+                TF.note(TF.SYNCED, addresses=len(addrs), fingerprint=fp,
+                        synced=True, why=dup or None)
+                return f"synced ({len(addrs)} addresses, no edit needed)"
+            body = {"webhookURL": url, "transactionTypes": ["TRANSFER"],
+                    "accountAddresses": addrs, "webhookType": "enhanced"}
+            if secret:
+                body["authHeader"] = secret
+            if mine:
+                r = await client.put(
+                    f"https://api.helius.xyz/v0/webhooks/{mine[0]['webhookID']}"
+                    f"?api-key={config.HELIUS_KEY}", json=body, timeout=40)
+            else:
+                r = await client.post(base, json=body, timeout=40)
+            if r.status_code < 300:
+                TF.store(fp)
+                TF.note(TF.SYNCED, addresses=len(addrs), fingerprint=fp,
+                        synced=True, why=dup or None)
+                return f"synced ({len(addrs)} addresses)"
+            state = TF.UNSUPPORTED if r.status_code in _REFUSALS else TF.ERROR
+            TF.note(state, addresses=len(addrs), why=_helius_words(r))
+            return f"{state.lower()} ({r.status_code})"
+        except Exception as e:                               # noqa: BLE001
+            TF.note(TF.ERROR, why=type(e).__name__)
+            return f"error ({type(e).__name__})"
 
 
 async def _remove_transfers_webhook(client, cur, why: str) -> str:
-    """Delete the transfers webhook at Helius, once, and say OFF only when
-    nothing is left delivering. A refused delete is ERROR with Helius'
-    words: /health must not claim OFF while transfers are still billed."""
+    """Delete the transfers webhook at Helius -- every copy of it -- once,
+    and say OFF only when nothing is left delivering. A refused delete, or
+    a webhook list that could not be read, is ERROR with Helius' words:
+    /health must not claim OFF while transfers are still billed."""
     import transfer_feed as TF
     if TF.stored() == TF.REMOVED:
         TF.note(TF.OFF, addresses=0, why=why)
         return f"off ({why})"
     url = f"{config.PUBLIC_URL}/helius?feed={TF.FEED}"
     base = f"https://api.helius.xyz/v0/webhooks?api-key={config.HELIUS_KEY}"
-    try:
-        if cur is None:
-            cur = (await client.get(base, timeout=40)).json()
-        mine = next((w for w in (cur if isinstance(cur, list) else [])
-                     if w.get("webhookURL") == url), None)
-        if mine:
-            r = await client.delete(
-                f"https://api.helius.xyz/v0/webhooks/{mine['webhookID']}"
-                f"?api-key={config.HELIUS_KEY}", timeout=40)
-            if r.status_code >= 300:
-                TF.note(TF.ERROR, why=f"could not remove it: {_helius_words(r)}")
-                return f"error (remove {r.status_code})"
-        TF.store(TF.REMOVED)
-        TF.note(TF.OFF, addresses=0, why=f"{why}; webhook removed")
-        return f"off ({why}; removed)"
-    except Exception as e:                                   # noqa: BLE001
-        TF.note(TF.ERROR, why=f"could not remove it: {type(e).__name__}")
-        return f"error ({type(e).__name__})"
+    async with _transfers_lock():
+        if TF.stored() == TF.REMOVED:
+            TF.note(TF.OFF, addresses=0, why=why)
+            return f"off ({why})"
+        try:
+            mine = [w for w in (cur or []) if w.get("webhookURL") == url]
+            if not mine:
+                # "Not there" is decided on a list read under the lock: one
+                # read before it may predate a sync that just created it.
+                cur, err = await _helius_hooks(client, base)
+                if cur is None:
+                    TF.note(TF.ERROR,
+                            why=f"could not read the webhook list: {err}")
+                    return "error (webhook list unreadable)"
+                mine = [w for w in cur if w.get("webhookURL") == url]
+            refused = await _drop_hooks(client, mine)
+            if refused:
+                TF.note(TF.ERROR, why=f"could not remove it: {refused}")
+                return "error (remove refused)"
+            TF.store(TF.REMOVED)
+            TF.note(TF.OFF, addresses=0, why=f"{why}; webhook removed")
+            return f"off ({why}; removed)"
+        except Exception as e:                               # noqa: BLE001
+            TF.note(TF.ERROR, why=f"could not remove it: {type(e).__name__}")
+            return f"error ({type(e).__name__})"
 
 
 def _scope_title(scope, uid) -> str | None:

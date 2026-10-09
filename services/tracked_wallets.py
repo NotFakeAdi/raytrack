@@ -230,17 +230,42 @@ def clean_thresholds(raw) -> dict:
     return out
 
 
-def describe(address: str, e: dict | None) -> dict | None:
-    """One entry in the shape every caller shows."""
+def alerts_effective(chat_id, e: dict | None) -> list[str] | None:
+    """The categories this entry ACTUALLY fires on (`trackprefs.kinds_on`:
+    its ticks plus the follow-ups it was never shown), limited to what a
+    Track offers now -- what the modal pre-fills.
+
+    Reported (release review): the modal pre-filled the raw `alerts_on`, so
+    on a list saved before the follow-ups they showed unticked although
+    they were on, and saving it for any reason (a rename, a bar) stored
+    them as declined: the 10x and take-profit replies stopped with nobody
+    unticking a box. None for an EVM entry (it alerts on nothing) or when
+    the room is unknown."""
+    if not e or chat_id is None or e.get("chain") == "evm":
+        return None
+    try:
+        offered = set(offered_kinds())
+        return [k for k in trackprefs.kinds_on(chat_id, e.get("alerts_on"),
+                                               e.get("alerts_offered"))
+                if k in offered]
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def describe(address: str, e: dict | None, chat_id=None) -> dict | None:
+    """One entry in the shape every caller shows. `chat_id` is the room
+    the entry is in (an entry from `personal.entries()` carries its own)."""
     if not e:
         return None
     fam = e.get("chain")
+    room = chat_id if chat_id is not None else e.get("chat_id")
     return {"address": personal.norm(address), "chain": fam,
             "name": e.get("name") or None,
             "tracking": bool(e.get("tracking")),
             "alerts": bool(e.get("alerts")),
             "alerts_on": (list(e["alerts_on"]) if e.get("alerts_on")
                           is not None else None),
+            "alerts_effective": alerts_effective(room, e),
             "thresholds": dict(e.get("thresholds") or {}),
             "streamed": fam == "solana" and bool(e.get("tracking")),
             "added": e.get("added"), "tracked_since": e.get("tracked_since"),
@@ -352,7 +377,8 @@ def untrack(address: str, *, scope, user_id) -> dict:
 
 
 def get(address: str, *, scope, user_id) -> dict | None:
-    return describe(address, personal.get(scope, user_id, address))
+    return describe(address, personal.get(scope, user_id, address),
+                    chat_id=scope)
 
 
 def owner_entries(address: str | None = None) -> list[dict]:

@@ -296,9 +296,10 @@ ALERT_KINDS: dict[str, dict] = {
     # reply to that buy's card. Reported with a tracked buy at $338k that
     # went ~12x: "the bot didn't alert about it being 2-3x up even, or the
     # wallet position if wallet sold any, or it took profits, or
-    # transferred". A follow-up goes only to a room that got the buy card
+    # transferred". A follow-up switched on by default (`kinds_on`) goes only
+    # to a room that got the CURRENT position's buy card
     # (`data.tracked_alerts.rooms_for`), so it is never a subscription
-    # nobody asked for.
+    # nobody asked for; a room that ticked one gets it as ticked.
     "exit": {"label": "Take profit / exit", "usd_key": "min_exit_usd",
              "sol_key": "min_sell_sol",
              "what": "a sell that takes profit, trims at a loss or closes "
@@ -317,8 +318,8 @@ ALERT_KINDS: dict[str, dict] = {
 }
 
 #: The follow-up categories. An entry saved before they existed was never
-#: SHOWN them, so it has them on (`kinds_on`); one saved since has whatever
-#: its person ticked.
+#: SHOWN them, so it has them on (`kinds_on`) -- the exit only where sells
+#: are on; one saved since has whatever its person ticked.
 FOLLOWUP_KINDS = ("exit", "multiples", "transfer_out")
 
 #: What every list saved before the follow-ups existed was offered.
@@ -339,6 +340,14 @@ EXIT_DUST = 0.001
 #: A transfer out of under this share of the bag is dust, not a card.
 TRANSFER_MIN_SHARE = 0.05
 
+#: Minutes one room waits, after a sell card for a wallet and token, before
+#: the next one about the same pair (`app.evaluate`). Reported (release
+#: review): once sells left the buy cooldown nothing limited them, so a
+#: wallet unwinding in eight swaps sent eight "TOOK PROFIT · sold 12%" replies
+#: to every room in ninety seconds. A FULL EXIT always goes; a buy is never
+#: held back by a sell.
+SELL_COOLDOWN_MIN = 10
+
 
 def _num(v) -> float:
     try:
@@ -355,8 +364,8 @@ def _is_open(p: dict | None) -> bool:
 def position_change(side: str, *, qty, usd, held=None, before: dict | None = None,
                     after: dict | None = None) -> dict:
     """What ONE leg did to the position, read from RayTrack's own ledger:
-    the `positions` row just before the leg was recorded and just after
-    (`app._on_leg` reads both; two primary-key reads, nothing rebuilt).
+    the bag just before the leg and just after it, transfers out included
+    (`app._ledger_bag`, one read, `positions`-shaped).
 
     Reported with a tracked wallet that took profit on a ~12x and was never
     told about: "or the wallet position if wallet sold any, or it took
@@ -370,10 +379,18 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
 
     * a buy is "add" when the ledger already held an open bag, else "buy";
     * a sell is "exit" when the bag was open before and is flat after (and
-      the chain does not say it still holds more -- `held` > 0 means part of
+      the chain was READ and does not hold more -- `held` > 0 means part of
       its bag predates what RayTrack saw), "take_profit" / "trim" when part
       of a bag with a known cost went at a profit / a loss, and plain
       "sell" when the cost is unknown -- realised UNKNOWN, never $0.
+
+    `held` is the chain balance after the leg: None when the read FAILED
+    (`enrich.holdings`), 0.0 only when the chain said none. Reported
+    (release review): a failed read came back 0.0, and a wallet that sold
+    the bag RayTrack saw while still holding tokens from before tracking got
+    "🚪 FULL EXIT ... Bag closed" -- unknown printed as zero. A flat ledger
+    bag with an unread balance is never an exit: it is classified from what
+    it realised, flagged `balance_unread`.
 
     `share` is a QUANTITY ratio of the bag sold (None when no bag is known);
     `realised` is what THIS sell realised (after minus before); `multiple`
@@ -384,11 +401,13 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
     qty = _num(qty)
     b_qty = _num((before or {}).get("qty"))
     a_qty = _num((after or {}).get("qty")) if after else None
+    held_known = held is not None
     held = _num(held)
     out = {"kind": side, "share": None, "realised": None, "multiple": None,
            "cost_known": False,
            "held_before": b_qty if before else None,
            "held_after": a_qty,
+           "balance_unread": not held_known,
            "opened_ts": (before or after or {}).get("opened_ts")}
     if side == "buy":
         out["kind"] = "add" if _is_open(before) else "buy"
@@ -403,9 +422,12 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
     flat = after is not None and (a_qty <= b_qty * EXIT_DUST
                                   or bool((after or {}).get("closed_ts")))
     # The chain holding more than dust after a "flat" ledger bag: the wallet
-    # sold what RayTrack saw it buy plus some, and still has tokens.
-    chain_holds = held > max(qty, b_qty) * EXIT_DUST
-    if flat and not chain_holds:
+    # sold what RayTrack saw it buy plus some, and still has tokens. None
+    # when the balance could not be read: then nobody knows, and a FULL
+    # EXIT is a claim this card cannot make.
+    chain_holds = (held > max(qty, b_qty) * EXIT_DUST) if held_known else None
+    out["ledger_flat"] = flat
+    if flat and chain_holds is False:
         out["share"] = 1.0
     elif held > 0:
         out["share"] = min(1.0, qty / (held + qty))
@@ -424,7 +446,7 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
         if abs(realised) > 1e-9:
             out.update(cost_known=True, realised=round(realised, 2),
                        multiple=round((realised + cost_out) / cost_out, 3))
-    if flat and not chain_holds:
+    if flat and chain_holds is False:
         out["kind"] = "exit"
     elif out["realised"] is not None and out["realised"] > 0:
         out["kind"] = "take_profit"
@@ -548,7 +570,13 @@ def kinds_on(chat_id, alerts_on, offered=None) -> list[str]:
     SHOWN them -- `offered` is what its person saw when they last chose,
     and an entry with none saw `LEGACY_OFFERED` -- and otherwise exactly
     what was ticked. So a box somebody unticked stays off, and a category
-    added after they chose does not read as one they declined."""
+    added after they chose does not read as one they declined.
+
+    Except `exit`, which is a SELL card: it is defaulted on only where sells
+    already are. Reported (release review): every list saved before the
+    follow-ups -- including a room with sells off, and one whose owner
+    unticked "Important sells" -- started getting TOOK PROFIT / FULL EXIT
+    cards at the $100 exit bar. A room that declined sells declined those."""
     on = legacy_alerts(chat_id) if alerts_on is None else list(alerts_on)
     if alerts_on is None:
         seen = set()
@@ -556,8 +584,33 @@ def kinds_on(chat_id, alerts_on, offered=None) -> list[str]:
         seen = set(offered)
     else:
         seen = set(LEGACY_OFFERED)
-    on += [k for k in FOLLOWUP_KINDS if k not in seen and k not in on]
+    on += [k for k in FOLLOWUP_KINDS if k not in seen and k not in on
+           and (k != "exit" or "sell" in on)]
     return [k for k in on if k in ALERT_KINDS]
+
+
+def defaulted(kind: str, alerts_on) -> bool:
+    """Is `kind` on for this entry only because `kinds_on` switched a
+    follow-up on unasked (nobody ticked it)? Such a category answers to the
+    entry's own choices: the exit to its sell bar, and every one of them to
+    the buy card the room actually got."""
+    return kind in FOLLOWUP_KINDS and kind not in (alerts_on or [])
+
+
+def _exit_bar_kind(chat_id, wallet_bars: dict | None) -> str:
+    """The bar a DEFAULTED exit is measured against. Its own when somebody
+    set one (the wallet's or the room's `min_exit_usd`); else an explicit
+    SELL bar this wallet or room chose -- reported (release review): a room
+    with a $5,000 sell bar was paged at $100 for every take profit, because
+    the defaulted exit read only the exit default; else the exit default."""
+    own = overrides(chat_id)
+    mine = wallet_bars or {}
+    if mine.get("min_exit_usd") is not None or "min_exit_usd" in own:
+        return "exit"
+    if (mine.get("min_sell_usd") is not None or "min_sell_usd" in own
+            or "min_sell_sol" in own):
+        return "sell"
+    return "exit"
 
 
 def clears(chat_id, kind: str, sig: dict, wallet_bars: dict | None = None,
@@ -604,7 +657,10 @@ def significant(chat_id, sigs: dict, alerts_on, wallet_bars: dict | None = None,
     if not wanted:
         return [], "not a category this wallet alerts on"
     fired = [k for k in wanted
-             if clears(chat_id, k, sigs[k], wallet_bars, side)]
+             if clears(chat_id,
+                       (_exit_bar_kind(chat_id, wallet_bars)
+                        if k == "exit" and defaulted(k, alerts_on) else k),
+                       sigs[k], wallet_bars, side)]
     if not fired:
         return [], "below this chat's threshold"
     return fired, ""

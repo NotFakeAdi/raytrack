@@ -293,8 +293,11 @@ any, or it took profits, or transferred".
   (which stays: the dedup and the confluence read it). Claim per room, then
   SENT with the Telegram message id and `reply_to`, or SUPPRESSED / FAILED
   with exactly the `notify_skip` reason. Drops before a card is built (the
-  token cooldown, the alert floor, "carried by the confluence card", muted)
-  go through `alerts.suppress` -- these returns used to be silent. Kinds:
+  token cooldown, the sell-card cooldown, "carried by the confluence card",
+  muted) go through `alerts.suppress` -- these returns used to be silent.
+  A leg under the alert floor writes NOTHING: it can never alert, and a
+  row per room per dust swap (into the never-pruned `notifications`) was
+  ~2,000 rows a day for one volume bot. Kinds:
   buy / add / new_position / dca / large_change (per room, from what fired:
   `trackprefs.card_kind`), sell / trim / take_profit / exit (from the ledger),
   confluence (one row per member, ONE message id; distribution rows are
@@ -302,34 +305,65 @@ any, or it took profits, or transferred".
   message id ops delivery returned (`app._record_home_crowd`).
 - **The thread.** A sell / trim / take_profit / exit / transfer_out REPLIES
   to `tracked_alerts.anchor` in that room; an add / dca / large_change buy
-  replies only when the room already has an ENTRY card (`rooms_for`); a
-  first buy starts the thread. `allow_sending_without_reply=True` always.
+  replies only when the room already has an ENTRY card for THIS bag
+  (`rooms_for(since=` the bag's open`)`); a first buy starts the thread.
+  `allow_sending_without_reply=True` always.
+- **A follow-up nobody ticked** (on because `kinds_on` defaulted it for a
+  list never shown it) fires only in a room SENT this bag's entry card
+  (`alerts.deliver`, SUPPRESSED "no buy card in this room for this
+  position"). `exit` is defaulted on only where `sell` is on, and a
+  defaulted exit is measured against an explicit wallet/room SELL bar until
+  somebody sets an exit bar (release review: sells-off rooms got TOOK
+  PROFIT at $100, a $5k sell bar was paged at $100).
 - **A sell is read from the ledger**, never `db.position` (pruned after 7d,
-  SOL-only cost): `app._on_leg` reads `positions` before and after
-  `_record_leg` (two PK reads); `trackprefs.position_change` classifies --
-  FULL EXIT (open before, flat after, and the chain holds no more), TAKE
+  SOL-only cost) and never the stored `positions` row (trades only, and
+  `opened_ts` is the first buy EVER): `app._ledger_bag` is ONE read of the
+  wallet's trades plus transfers out in the token, folded by
+  `intel.positions.replay` into the bag before (every other row) and after
+  the leg, with `opened_ts` = when the CURRENT bag opened and crumbs under
+  `EXIT_DUST` a closed bag. `trackprefs.position_change` classifies --
+  FULL EXIT (open before, flat after, and the chain READ and holds no
+  more: a failed balance read is None from `enrich.holdings`, never 0.0,
+  and then it is TAKE PROFIT / TRIM / SELL "balance unread"), TAKE
   PROFIT / TRIM (realised on this sell > 0 / < 0; multiple = (realised + cost
   out) / cost out), else plain SELL with "realised unknown". A realised delta
   of exactly 0 is the ledger having stored the sale UNPRICED, not a
   break-even: unknown, never $0. A leg the ledger already had (backfill raced
-  the webhook) has no "before". Exit / take profit / trim are the `exit`
-  category.
+  the webhook) is never its own "before". Exit / take profit / trim are the
+  `exit` category. The balance is read at `confirmed`, no older than the
+  transaction's slot (`minContextSlot`): at the default `finalized` it was
+  the balance from BEFORE the trade.
 - **The cooldown is for buy noise.** `cooling(mint)` drops buys only (as
   SUPPRESSED "token cooldown (N min)"); sells and exits are exempt, and only
-  a buy card starts the cooldown.
+  a buy card starts the cooldown. Sells have their own, per room + wallet +
+  token: one sell card per `trackprefs.SELL_COOLDOWN_MIN` (a wallet
+  unwinding in eight swaps paged eight times), SUPPRESSED with why; a FULL
+  EXIT always goes, and a sell never cools a buy.
 - **Transfers out need the second webhook.** The main one is SWAP-only and
   shared with watched pools; `commands.sync_transfers_webhook` keeps a second
   (tracked wallets only, `["TRANSFER"]`, `PUBLIC_URL/helius?feed=transfers`,
   same auth header), run by every `sync_webhook`. Helius bills 100 credits
   per EDIT, so it is PUT only when the address set changed (fingerprint, and
   the live webhook compared after a restart); a refusal is UNSUPPORTED with
-  Helius' redacted words. `TRACK_TRANSFERS=0` is OFF. State lives in
+  Helius' redacted words. A webhook list Helius did not return (429, JSON
+  5xx) is ERROR -- never "none exists": that recorded REMOVED for a live
+  webhook and POSTed duplicates. Syncs and removals run under one lock, a
+  list read before it is re-read before anything is created or "not there"
+  is concluded, and a duplicate at Helius is deleted (keep the first).
+  `TRACK_TRANSFERS=0` is OFF. State lives in
   `transfer_feed` (on /health as `transfers_webhook`, never the key or URL),
   and the Track vocabulary offers "Tokens moved out" ONLY while it is SYNCED.
-  `app._transfer_out` replies only for a token the ledger holds, only in
-  rooms `rooms_for` returns, only where `kinds_on` has transfer_out; the
-  share must be KNOWN (chain balance after, or the whole ledger bag less
-  earlier transfers) and >= 5%; a dollar figure only from a stored snapshot,
+  Transfer alerts run for the TRANSFERS FEED ONLY, and never for a
+  trade-typed row: on the SWAP feed a transfer_out row is a sale too small
+  to be a leg (a rug dumped for 0.002 SOL got "MOVED OUT 100%").
+  `app._transfer_out` replies only for a bag the ledger (with earlier
+  transfers, `_ledger_bag`) held open just before, only in rooms
+  `rooms_for(since=` that bag's open`)` returns, only where `kinds_on` has
+  transfer_out; the share must be KNOWN (chain balance after, or the whole
+  ledger bag) and >= 5%; a dollar figure only from a stored snapshot,
   labelled not proceeds. Event `transfer_out:{sig}:{wallet}:{mint}`.
 - `track()` stores `alerts_offered` (what the vocabulary offered) whenever
-  the person chose categories, so the modal needs no change.
+  the person chose categories; `describe()` sends `alerts_effective`
+  (`kinds_on`, limited to what is offered) and the Track modal pre-fills
+  from it -- pre-filled from the raw `alerts_on`, saving an old list for a
+  rename turned its follow-ups off.

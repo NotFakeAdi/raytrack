@@ -90,7 +90,11 @@ export function TrackWalletModal({
     const mine = state.data.entries.find((e) => e.room === r) ?? null;
     setRoom(r);
     setNickname(state.data.nickname ?? "");
-    setAlertsOn(mine?.alerts_on ?? v.defaults.alerts_on);
+    // What the entry ACTUALLY fires on (its ticks plus the follow-ups it was
+    // never shown), not the raw stored list: pre-filled from the raw list, an
+    // old list showed the follow-ups unticked though they were on, and saving
+    // it for a rename stored them as declined (release review).
+    setAlertsOn(mine?.alerts_effective ?? mine?.alerts_on ?? v.defaults.alerts_on);
     setBars(Object.fromEntries(Object.entries(mine?.thresholds ?? {})
       .map(([k, n]) => [k, String(n)])));
     setSeeded(true);
@@ -234,7 +238,7 @@ export function TrackWalletModal({
                   setRoom(r);
                   const mine = state.data?.entries.find((x) => x.room === r);
                   if (mine) {
-                    setAlertsOn(mine.alerts_on ?? v.defaults.alerts_on);
+                    setAlertsOn(mine.alerts_effective ?? mine.alerts_on ?? v.defaults.alerts_on);
                     setBars(Object.fromEntries(Object.entries(mine.thresholds ?? {})
                       .map(([k, n]) => [k, String(n)])));
                   }

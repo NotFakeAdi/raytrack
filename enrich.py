@@ -144,18 +144,59 @@ async def token(client: httpx.AsyncClient, mint: str, fresh: bool = False) -> di
     return out
 
 
-async def holdings(client: httpx.AsyncClient, wallet: str, mint: str) -> float:
-    """Actual on-chain balance of `mint` held by `wallet`. 0.0 if unknown."""
+async def holdings(client: httpx.AsyncClient, wallet: str, mint: str,
+                   slot: int | None = None) -> float | None:
+    """The on-chain balance of `mint` held by `wallet` AFTER the transaction
+    the caller is about, or None when it could not be read.
+
+    Two findings from the release review, both about a number a card
+    stands behind:
+
+    * A failed read was 0.0 -- a timeout, a non-JSON body, and a JSON-RPC
+      error (a 429 has no `result`, so the loop ran zero times). The sell
+      card read that 0.0 as "the chain holds none" and printed FULL EXIT for
+      a wallet still holding its pre-tracking bag. Unknown is not zero:
+      None, and 0.0 only when the chain answered with no balance.
+    * No commitment was passed, so the RPC answered at `finalized`, ~13s
+      behind the `confirmed` transaction Helius had just delivered: the
+      read right after a transfer returned the balance from BEFORE it, a
+      full move printed "50% of the bag" and a whole-bag sale was never an
+      exit. Read at `confirmed`, and no older than the transaction's own
+      `slot` when it is known (`minContextSlot`) -- a node that has not
+      reached it answers with an error (asked once more, a second later),
+      which is None, never a stale number.
+    """
+    import asyncio
+    cfg: dict = {"encoding": "jsonParsed", "commitment": "confirmed"}
+    if slot:
+        try:
+            cfg["minContextSlot"] = int(slot)
+        except (TypeError, ValueError):
+            pass
     try:
-        j = await _rpc(client, "getTokenAccountsByOwner",
-                       [wallet, {"mint": mint}, {"encoding": "jsonParsed"}])
+        for attempt in (0, 1):
+            j = await _rpc(client, "getTokenAccountsByOwner",
+                           [wallet, {"mint": mint}, cfg])
+            err = j.get("error") if isinstance(j, dict) else None
+            if (attempt == 0 and isinstance(err, dict)
+                    and err.get("code") == MIN_CONTEXT_SLOT_NOT_REACHED):
+                await asyncio.sleep(1.0)
+                continue
+            break
+        if (not isinstance(j, dict) or j.get("error") is not None
+                or not isinstance(j.get("result"), dict)):
+            return None
         total = 0.0
-        for acc in (j.get("result") or {}).get("value") or []:
+        for acc in j["result"].get("value") or []:
             amt = acc["account"]["data"]["parsed"]["info"]["tokenAmount"]
             total += float(amt.get("uiAmount") or 0)
         return total
-    except Exception:
-        return 0.0
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+#: Solana JSON-RPC: the node has not reached the `minContextSlot` asked for.
+MIN_CONTEXT_SLOT_NOT_REACHED = -32016
 
 
 def links(mint: str) -> list[list[dict]]:

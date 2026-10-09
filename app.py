@@ -732,18 +732,83 @@ def _ledger_position(leg: dict) -> dict | None:
         return None
 
 
-def _leg_positions(leg: dict, before: dict | None,
-                   after: dict | None) -> tuple:
-    """(before, after) as the card may read them. When recording the leg
-    changed nothing -- the trade was already in the ledger (a history
-    backfill can land the same swap seconds earlier) -- `before` already
-    includes it, and reading it as the bag BEFORE would call a first buy an
-    add and a full exit a sell from nothing. Then before is unknown."""
-    if before and after:
-        n = "buys" if leg.get("side") == "buy" else "sells"
-        if int(after.get(n) or 0) <= int(before.get(n) or 0):
-            return None, after
-    return before, after
+def _fold_bag(rows: list, wallet: str, mint: str) -> dict | None:
+    """Trades and transfers out, folded by the ledger's own arithmetic
+    (`intel.positions.replay`), as a `positions`-shaped dict -- or None
+    when there is nothing to fold.
+
+    `opened_ts` is when the CURRENT bag opened: the first buy after the
+    last time it went flat, where flat is the exit classifier's own dust
+    rule (`trackprefs.EXIT_DUST` of the bag before a sell or transfer) --
+    so the crumbs a FULL EXIT leaves behind are a closed bag (`closed_ts`
+    set), never an open one a later sweep of them could "move 100% of"."""
+    from intel import positions as _positions
+    events = _positions.replay(rows, chain="solana", wallet=wallet,
+                               token=mint)
+    if not events:
+        return None
+    start = closed = None
+    for e in events:
+        if e["side"] == "buy":
+            if start is None:
+                start, closed = int(e["ts"] or 0), None
+        elif start is not None and e["qty_after"] <= max(
+                e["qty_before"] * trackprefs.EXIT_DUST, 1e-9):
+            start, closed = None, int(e["ts"] or time.time())
+    p = events[-1]["position"]
+    return {"qty": p.qty, "cost_usd": p.cost_basis_usd,
+            "realised_usd": p.realised_usd, "buys": p.buys, "sells": p.sells,
+            "transfers_out": p.transfers_out, "opened_ts": start,
+            "closed_ts": closed if start is None else None}
+
+
+def _ledger_bag(wallet: str, mint: str, sig: str | None) -> dict | None:
+    """The ledger's bag of this token just BEFORE and just AFTER one
+    transaction (`sig`), transfers out included: {"before", "after"}, each
+    a `positions`-shaped dict (`_fold_bag`) or None. None when the store or
+    the fold could not answer -- the caller then says less, never more.
+
+    ONE indexed read (the wallet's trades in the token and its transfers
+    out of it), in place of the two `positions` reads it replaces. Reported
+    (release review): the stored `positions` row folds TRADES ONLY. A wallet
+    that moved its bag out and bought again printed "ADD · held 1,000
+    before" when it held nothing; selling its real bag read "TOOK PROFIT ·
+    sold 50% · +$300 (2.0x)" for a full exit at 1.2x, while the dashboard
+    ledger -- which replays the transfers -- disagreed; and `opened_ts`
+    there is the first buy EVER, so a re-entry an hour old printed "held
+    2mo" and a MOVED OUT reply went to a room whose only buy card was for a
+    position closed months before.
+
+    "Before" is every other row, so a trade a history backfill stored
+    seconds earlier is never read as its own "before" (that called a first
+    buy an add). Transfers are de-duplicated by the ledger's own rule
+    (`wallet_ledger._transfer_rows`): one per transaction and token, none
+    for a transaction that is also a recorded trade."""
+    try:
+        from data import engine as _engine
+        from data.models import norm_address
+        from services.wallet_ledger import _transfer_rows
+        w, t = norm_address("solana", wallet), norm_address("solana", mint)
+        rows = _engine.query(
+            "SELECT 'trade' AS src, tx_hash, token, side, qty, usd, price_usd,"
+            " ts, NULL AS amount_ui, NULL AS to_address FROM trades"
+            " WHERE chain=? AND wallet=? AND token=?"
+            " UNION ALL SELECT 'transfer' AS src, tx_hash, token, NULL, NULL,"
+            " NULL, NULL, ts, amount_ui, to_address FROM token_transfers"
+            " WHERE chain=? AND from_address=? AND token=?"
+            " AND kind='transfer_out' AND amount_ui > 0",
+            ("solana", w, t, "solana", w, t)) or []
+        trades = [dict(r) for r in rows if r["src"] == "trade"]
+        moves = _transfer_rows("solana", w, [dict(r) for r in rows
+                                             if r["src"] == "transfer"], trades)
+        every = trades + moves
+        others = [r for r in every if r.get("tx_hash") != sig]
+        return {"before": _fold_bag(others, w, t),
+                "after": (_fold_bag(every, w, t)
+                          if len(others) < len(every) else None)}
+    except Exception as e:                                   # noqa: BLE001
+        print("[ledger bag]", type(e).__name__, str(e)[:120])
+        return None
 
 
 async def evaluate(leg: dict, covered: set | None = None) -> None:
@@ -755,7 +820,9 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
 
     Every room a leg is dropped for gets the reason in both ledgers
     (`alerts.suppress` / `alerts.deliver` -> `db.notifications` and
-    `tracked_alerts`): these early returns used to leave no trace at all."""
+    `tracked_alerts`): these early returns used to leave no trace at all --
+    except a leg under the alert floor, which is dust no room ever hears
+    about, and writes nothing."""
     mint, wallet, side = leg["mint"], leg["wallet"], leg["side"]
     sol, qty = leg["sol"], leg.get("qty") or 0.0
 
@@ -785,9 +852,11 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # A leg paid in USDC moves no SOL, and the SOL floor alone dropped a
     # $14,000 stablecoin buy here before anything sized it.
     if sol < floor and float(leg.get("usd_quote") or 0.0) < trackprefs.MIN_LEG_USD:
-        alerts.suppress(recips, why=f"under the alert floor ({floor:g} SOL "
-                                    f"and ${trackprefs.MIN_LEG_USD:.0f})",
-                        **drop)
+        # Silent, deliberately: nothing under the floor can ever alert, and
+        # recording it wrote a never-pruned `db.notifications` row plus a
+        # `tracked_alerts` row per room for EVERY dust swap -- a volume bot
+        # tracked in two rooms was ~2,000 rows a day on the volume that
+        # filled once (release review). The trade itself is in `trades`.
         return
     # The per-token cooldown exists to stop BUY noise. A sell, a take profit
     # or an exit continues a card a room already has, so it is exempt:
@@ -802,7 +871,12 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
 
     tok = await enrich.token(client, mint)
     px = await enrich.sol_price(client)
-    held = await enrich.holdings(client, wallet, mint)
+    # The balance AFTER this transaction (its slot), or None when it could
+    # not be read -- unknown, which only `position_change` tells apart from
+    # none; every reader below takes 0.0 as "unread".
+    balance = await enrich.holdings(client, wallet, mint,
+                                    slot=leg.get("slot"))
+    held = balance or 0.0
     pos = db.position(wallet, mint)
     vname = enrich.venue(leg.get("venue"))
     # One valuation rule for the card, the gate and the ledger
@@ -814,8 +888,12 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # sell of unknown cost, an add. Replaces the legacy `db.position` view,
     # which forgot buys after a week and costed in SOL only.
     change = trackprefs.position_change(
-        side, qty=qty, usd=usd, held=held, before=leg.get("pos_before"),
+        side, qty=qty, usd=usd, held=balance, before=leg.get("pos_before"),
         after=leg.get("pos_after"))
+    if side == "sell" and change.get("kind") != "exit":
+        recips = _sell_cooldown(recips, wallet, mint, change, drop)
+        if not recips:
+            return
     # Which categories this trade is (owner sections 39-40): an important
     # buy or sell, a new position, heavy DCA, a large position change, an
     # exit. All from what was just read for the card; each recipient's own
@@ -840,12 +918,46 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         kind=side, wallet=wallet, leg=leg,
         recheck=lambda r: personal.still_wants(r, wallet), signals=sigs,
         card_kind=lambda fired: trackprefs.card_kind(side, change, fired),
-        record=record)
+        record=record, since=change.get("opened_ts"))
     # Only a BUY starts the token's cooldown: a sell card is a follow-up,
     # not buy noise, and must not silence the next buy either.
     if landed and side == "buy":
         db.log_alert(mint, side, 1)
         _schedule(landed, mint, "buy", tok, wallet, sol)
+
+
+def _sell_cooldown(recips: list, wallet: str, mint: str, change: dict,
+                   drop: dict) -> list:
+    """The rooms still owed a sell card: those NOT sent one for this wallet
+    and token in the last `trackprefs.SELL_COOLDOWN_MIN` minutes. The rest
+    are recorded SUPPRESSED with why.
+
+    Reported (release review): sells left the buy cooldown -- rightly, it
+    dropped the take profit the owner asked about -- and nothing limited
+    them after that, so a wallet unwinding in eight swaps sent eight
+    "TOOK PROFIT · sold 12%" replies to every room inside ninety seconds.
+    The caller lets a FULL EXIT through always; a sell never cools a buy.
+    One indexed read (`tracked_alerts`, this wallet, since the window); a
+    store that will not answer cools nobody."""
+    mins = trackprefs.SELL_COOLDOWN_MIN
+    if mins <= 0 or not recips:
+        return recips
+    try:
+        from data import tracked_alerts as _ta
+        recent = {int(r["chat_id"]) for r in _ta.feed(
+            chain="solana", wallet=wallet, token=mint,
+            kinds=["sell", "trim", "take_profit", "exit"], states=["SENT"],
+            since=int(time.time()) - mins * 60, limit=500)}
+    except Exception:                                        # noqa: BLE001
+        return recips
+    cooled = [r for r in recips if int(r["deliver_to"]) in recent]
+    if cooled:
+        alerts.suppress(cooled, why=f"sell card cooldown ({mins} min): this "
+                                    "room just got one for this wallet and "
+                                    "token",
+                        **{**drop, "card_kind": trackprefs.card_kind(
+                            "sell", change, ())})
+    return [r for r in recips if int(r["deliver_to"]) not in recent]
 
 
 async def _transfer_alerts(read: dict) -> None:
@@ -855,54 +967,58 @@ async def _transfer_alerts(read: dict) -> None:
     Reported with a tracked buy that went ~12x: "...or it took profits, or
     transferred or anything like that". Transfers arrive on the second
     Helius webhook (`commands.sync_transfers_webhook`, TRANSFER only, tracked
-    wallets only). Never raises into the webhook."""
+    wallets only) -- and only those: `hook` calls this for that feed alone,
+    and a row from a trade-typed transaction is skipped here too. Reported
+    (release review): a SWAP-feed dump of a rugged bag for under the trade
+    floor (0.002 SOL) became a transfer_out row and got "MOVED OUT 100% of
+    the bag ... not proceeds" -- it was a sale. `read["slot"]` is the
+    transaction's slot, so the balance is read no older than it. Never
+    raises into the webhook."""
     import transfer_feed
     if not transfer_feed.enabled():
         return
     for row in read.get("transfers") or []:
         if row.get("kind") != "transfer_out" or row.get("direction") != "out":
             continue
+        if (row.get("tx_type") or "").upper() not in flows.NON_TRADE_TYPES:
+            continue
         try:
-            await _transfer_out(row)
+            await _transfer_out(row, slot=read.get("slot"))
         except Exception as e:                               # noqa: BLE001
             print("[transfer alert]", type(e).__name__, str(e)[:120])
 
 
-def _moved_out_since(wallet: str, mint: str, since, sig: str) -> float:
-    """Tokens this wallet already moved out of this bag since it opened --
-    the `positions` row counts trades only, so a second transfer would
-    otherwise be measured against a bag the first one already shrank."""
-    try:
-        from data import engine as _engine
-        row = _engine.one(
-            "SELECT COALESCE(SUM(amount_ui), 0) AS q FROM token_transfers "
-            "WHERE chain=? AND token=? AND from_address=? AND kind=? "
-            "AND tx_hash<>? AND ts>=?",
-            ("solana", mint, wallet, "transfer_out", sig, int(since or 0)))
-        return float((row or {}).get("q") or 0.0)
-    except Exception:                                        # noqa: BLE001
-        return 0.0
-
-
-async def _transfer_out(row: dict) -> None:
+async def _transfer_out(row: dict, slot: int | None = None) -> None:
     """One transfer_out row -> a 📤 MOVED OUT reply, or nothing.
 
-    Nothing unless: the ledger holds an open bag of the token; some room
-    got an entry card for this wallet and token (`tracked_alerts.rooms_for`
-    -- a follow-up nobody asked for is not sent); that room's entry still
-    alerts and has "Tokens moved out" on; the share of the bag can be KNOWN
-    (the chain's balance after it, or a move of the whole ledger bag) and
-    is at least 5% -- dust is not a card."""
+    Nothing unless: the ledger -- trades AND earlier transfers out
+    (`_ledger_bag`) -- held an open bag of the token just before it; some
+    room got an entry card for THIS bag (`tracked_alerts.rooms_for` since
+    the bag opened -- a follow-up nobody asked for is not sent); that
+    room's entry still alerts and has "Tokens moved out" on; the share of
+    the bag can be KNOWN (the chain's balance after it, or a move of the
+    whole ledger bag) and is at least 5% -- dust is not a card.
+
+    Three findings from the release review. `rooms_for` had no `since`, so
+    a room whose only buy card was for a position closed months ago got
+    the reply about a re-entry it was never told of. The crumbs a FULL EXIT
+    leaves (under `EXIT_DUST` of the bag) still read as an open bag, so
+    sweeping them out posted "MOVED OUT · 100% of the bag" under the exit
+    card. And the balance was read at `finalized`, before the transfer
+    landed, so a full move printed "50% of the bag"."""
     from data import repo as _repo, tracked_alerts as _ta
     chain = "solana"
     wallet, mint, sig = row.get("wallet"), row.get("token"), row.get("sig")
     qty = float(row.get("qty") or 0.0)
     if not (wallet and mint and sig) or qty <= 0:
         return
-    pos = _repo.get_position(chain, wallet, mint)
-    if not trackprefs._is_open(pos):
+    before = (_ledger_bag(wallet, mint, sig) or {}).get("before")
+    if not trackprefs._is_open(before):
         return
-    rooms = {int(r["chat_id"]) for r in _ta.rooms_for(chain, wallet, mint)}
+    since = before.get("opened_ts")
+    cut = int(since) - alerts.SINCE_SLACK_S if since else None
+    rooms = {int(r["chat_id"])
+             for r in _ta.rooms_for(chain, wallet, mint, since=cut)}
     if not rooms:
         return
     ts = int(row.get("ts") or time.time())
@@ -912,16 +1028,17 @@ async def _transfer_out(row: dict) -> None:
                   r["chat_id"], r.get("alerts_on"), r.get("alerts_offered"))]
     if not recips:
         return
-    held = await enrich.holdings(client, wallet, mint)
-    if held > 0:
+    held = await enrich.holdings(client, wallet, mint, slot=slot)
+    if held is not None:
+        # Read at `confirmed`, no older than this transaction: what it
+        # holds AFTER the move, so qty / (held + qty) is the share it moved.
         share = qty / (held + qty)
     else:
-        # The balance read said nothing (0.0 is also its failure). Known
-        # only when this moved the WHOLE bag the ledger holds.
-        bag = (float(pos.get("qty") or 0.0)
-               - _moved_out_since(wallet, mint, pos.get("opened_ts"), sig))
-        share = 1.0 if bag > 0 and qty >= bag * (1 - trackprefs.EXIT_DUST) \
-            else None
+        # The balance could not be read. Known only when this moved the
+        # WHOLE bag the ledger held (earlier transfers already out of it).
+        bag = float(before.get("qty") or 0.0)
+        share = (1.0 if bag > 0 and qty >= bag * (1 - trackprefs.EXIT_DUST)
+                 else None)
     if share is None or share < trackprefs.TRANSFER_MIN_SHARE:
         return
     tok = await enrich.token(client, mint)
@@ -938,11 +1055,11 @@ async def _transfer_out(row: dict) -> None:
         wallet=wallet, recheck=lambda r: personal.still_wants(r, wallet),
         signals={"transfer_out": {"usd": None, "sol": 0.0, "note": None,
                                   "share": share}},
-        card_kind="transfer_out",
+        card_kind="transfer_out", since=since,
         record={"symbol": tok.get("symbol"), "tx_hash": sig, "qty": qty,
                 "detail": {"share": round(share, 4),
                            "counterparty": row.get("counterparty"),
-                           "held_after": held or None}})
+                           "held_after": held}})
 
 
 async def _announce_release() -> None:
@@ -2434,14 +2551,16 @@ async def _on_leg(leg: dict) -> None:
               leg["sol"], leg["ts"], leg.get("qty") or 0.0,
               leg.get("venue"))
     await _warm_sol_price()
-    # The ledger's bag just before and just after this leg -- what the card
-    # classifies a sell from (full exit / took profit / trimmed) and an add
-    # from. Two primary-key reads; the position itself is rebuilt by
-    # `ingest_trade`, never here ("the alert path reads, never builds").
-    before = _ledger_position(leg)
     _record_leg(leg)
-    after = _ledger_position(leg)
-    leg["pos_before"], leg["pos_after"] = _leg_positions(leg, before, after)
+    # The ledger's bag just before and just after this leg, transfers out
+    # included -- what the card classifies a sell from (full exit / took
+    # profit / trimmed) and an add from. ONE read (`_ledger_bag`); a store
+    # that cannot answer leaves the stored row after the leg and no
+    # "before", so nothing is claimed about what it held.
+    bag = _ledger_bag(leg["wallet"], leg["mint"], leg.get("sig"))
+    if bag is None:
+        bag = {"before": None, "after": _ledger_position(leg)}
+    leg["pos_before"], leg["pos_after"] = bag["before"], bag["after"]
     covered = await _confluence(leg)
     try:
         await evaluate(leg, covered)
@@ -2494,14 +2613,17 @@ async def hook(req: Request):
         for leg in read["legs"]:
             await _on_leg(leg)
         _record_flows(tx, read)
-        # A held token moved out: recorded above, and now a reply to the buy
-        # card in the rooms that got one. AFTER the record, like a trade: the
-        # fact is durable before any card is tried.
-        await _transfer_alerts(read)
-
         # The tracked wallets' TRANSFER feed (`?feed=transfers`) carries no
         # swaps, and the watched pools are not on it.
         if feed == "transfers":
+            # A held token moved out: recorded above, and now a reply to the
+            # buy card in the rooms that got one. AFTER the record, like a
+            # trade: the fact is durable before any card is tried. ONLY from
+            # this feed: on the SWAP feed a "transfer_out" row is a sale too
+            # small to be a trade leg (release review: a rug dumped for
+            # 0.002 SOL got "MOVED OUT 100% ... not proceeds").
+            read["slot"] = tx.get("slot")
+            await _transfer_alerts(read)
             continue
         # Watched tokens ride the same stream. Separate pass because the two ask
         # opposite questions: the tracker looks for wallets it already follows,

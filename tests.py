@@ -40981,7 +40981,7 @@ def _conf_rig(*, fresh: bool = True, ops: bool = False):
     async def sol_price(client):
         return 150.0
 
-    async def holdings(client, wallet, mint):
+    async def holdings(client, wallet, mint, slot=None):
         return 0.0
 
     enrich.token, enrich.sol_price, enrich.holdings = token, sol_price, holdings
@@ -41154,6 +41154,59 @@ def test_a_take_profit_replies_to_the_buy_card_and_says_what_it_realised():
         rig.restore()
 
 
+def test_a_room_that_declined_sells_gets_no_take_profit_and_an_unticked_exit_needs_the_buy_card():
+    """Reported (release review): `kinds_on` switched the new "exit"
+    category on for every list saved before it -- a room with sells off,
+    and one whose owner unticked "Important sells" -- so TOOK PROFIT / FULL
+    EXIT cards reached them at the $100 exit bar; a room with a $5,000 sell
+    bar was paged at $100; and the defaulted exit reached rooms that never
+    got the buy card. Now exit is defaulted on only where sells are on, an
+    explicit sell bar is its bar until somebody sets an exit bar, and a
+    follow-up nobody ticked goes only to a room that got this position's
+    buy card."""
+    import trackprefs
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    try:
+        a = _conf_wallet(1)
+        legacy, unticked, high, nobuy, sells = (-100710001, -100710002,
+                                                -100710003, -100710004,
+                                                -100710005)
+        for i, room in enumerate((legacy, unticked, high, nobuy, sells)):
+            rig.track(a, chat=room, user=7100 + i)
+        trackprefs.set_setting(legacy, "alert_a_sells", "false")
+        rig.personal.set_prefs(unticked, 7101, a,
+                               alerts_on=["buy", "new_position"])
+        rig.personal.set_prefs(high, 7102, a, alerts_on=["buy", "sell"])
+        trackprefs.set_setting(high, "min_sell_usd", "5000")
+        rig.personal.set_prefs(nobuy, 7103, a, alerts_on=["sell"])
+        rig.personal.set_prefs(sells, 7104, a, alerts_on=["buy", "sell"])
+        got = {p["chat_id"]: p for p in rig.trade(a, 1000.0, qty=1000.0)}
+        check("the buy reached every room that takes buys", sorted(got),
+              sorted([legacy, unticked, high, sells]))
+        mid = rig.posts.index(got[sells]) + 1 if sells in got else None
+        tp = {p["chat_id"]: p
+              for p in rig.trade(a, 150.0, side="sell", qty=50.0)}
+        check("a $150 take profit reaches only the room with sells on that "
+              "got the buy", sorted(tp), [sells])
+        t = (tp.get(sells) or {}).get("text", "")
+        check("as TOOK PROFIT, a reply to that room's buy card",
+              (t.split("\n")[0].startswith("💰 <b>TOOK PROFIT</b>"),
+               (tp.get(sells) or {}).get("reply_to_message_id")), (True, mid))
+        why = {r["chat_id"]: (r["state"], r["why"])
+               for r in TA.feed(wallet=a, kinds=["take_profit"])}
+        check("sells off, or unticked: not a category it alerts on",
+              (why.get(legacy), why.get(unticked)),
+              (("SUPPRESSED", "not a category this wallet alerts on"),) * 2)
+        check("a $5,000 sell bar is the unticked exit's bar too",
+              why.get(high), ("SUPPRESSED", "below this chat's threshold"))
+        check("no buy card for this position: no follow-up nobody ticked",
+              why.get(nobuy),
+              ("SUPPRESSED", "no buy card in this room for this position"))
+    finally:
+        rig.restore()
+
+
 def test_a_sell_inside_the_token_cooldown_is_sent_and_a_cooled_buy_is_on_record():
     """Reported, the investigation of the ~12x: `cooling(mint)` dropped EVERY
     tracked sell of a token for 45 minutes after its buy card -- a take
@@ -41188,6 +41241,42 @@ def test_a_sell_inside_the_token_cooldown_is_sent_and_a_cooled_buy_is_on_record(
         late = rig.trade(a, 900.0, qty=500.0)
         check("and a sell card starts no cooldown of its own -- the buy one "
               "still runs", late, [])
+    finally:
+        rig.restore()
+
+
+def test_a_wallet_selling_in_chunks_pages_a_room_once_and_the_full_exit_still_goes():
+    """Reported (release review): once sells left the token cooldown --
+    rightly, it dropped the take profit the owner asked about -- nothing
+    limited them, so a wallet unwinding in eight swaps sent eight "TOOK
+    PROFIT · sold 12%" replies to every room inside ninety seconds. A room
+    gets one sell card per wallet and token per SELL_COOLDOWN_MIN; a chunk
+    inside it is SUPPRESSED with why, a FULL EXIT always goes, and a buy is
+    never held back by a sell."""
+    import trackprefs
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    try:
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy", "exit"])
+        rig.trade(a, 1000.0, qty=1000.0)
+        first = rig.trade(a, 300.0, side="sell", qty=100.0)
+        second = rig.trade(a, 300.0, side="sell", qty=100.0)
+        check("the first chunk is a card, the next inside the window is not",
+              (len(first), second), (1, []))
+        check("and says why, on the record",
+              [(r["kind"], r["why"]) for r in TA.feed(
+                  wallet=a, states=["SUPPRESSED"])],
+              [("take_profit", f"sell card cooldown "
+                f"({trackprefs.SELL_COOLDOWN_MIN} min): this room just got "
+                f"one for this wallet and token")])
+        ex = rig.trade(a, 2400.0, side="sell", qty=800.0)
+        check("the full exit still goes",
+              [p["text"].split("\n")[0].startswith("🚪 <b>FULL EXIT</b>")
+               for p in ex], [True])
+        check("and a buy after the sells is not held back by them",
+              len(rig.trade(a, 900.0, qty=500.0)), 1)
     finally:
         rig.restore()
 
@@ -41291,15 +41380,127 @@ def test_a_sell_is_classified_from_the_ledger_and_unknown_cost_is_never_zero():
            T.card_kind("buy", T.position_change("buy", qty=1, usd=1), ["buy"]),
            T.card_kind("sell", trim, ["exit", "sell"])),
           ("add", "add", "dca", "buy", "trim"))
-    leg = {"side": "buy"}
-    check("a leg the ledger already had: its 'before' is unknown",
-          app._leg_positions(leg, {"qty": 5.0, "buys": 2},
-                             {"qty": 5.0, "buys": 2}),
-          (None, {"qty": 5.0, "buys": 2}))
-    check("a newly recorded leg keeps both",
-          app._leg_positions(leg, {"qty": 5.0, "buys": 1},
-                             {"qty": 9.0, "buys": 2})[0], {"qty": 5.0,
-                                                          "buys": 1})
+    # A leg the ledger already had (a history backfill can store the same
+    # swap seconds before the webhook): "before" is every OTHER row
+    # (`app._ledger_bag`), so it is never read as its own before -- which
+    # called a first buy an add and a full exit a sell from nothing.
+    from data import repo as _repo
+    from data.models import Trade
+    _fresh_store()
+    W, M = "Lbag" + "w" * 40, "Lbag" + "m" * 40
+    for sig, q in (("lb1", 5.0), ("lb2", 4.0)):
+        _repo.ingest_trade(Trade(chain="solana", tx_hash=sig, wallet=W,
+                                 token=M, side="buy", qty=q, usd=q, ts=now))
+    first, second = app._ledger_bag(W, M, "lb1"), app._ledger_bag(W, M, "lb2")
+    check("a leg the ledger already had is not its own 'before'",
+          ((first["before"] or {}).get("qty"), first["after"]["qty"]),
+          (4.0, 9.0))
+    check("and a newly recorded leg keeps both",
+          (second["before"]["qty"], second["after"]["qty"]), (5.0, 9.0))
+
+
+def test_a_failed_balance_read_is_never_a_full_exit():
+    """Reported (release review): `enrich.holdings` answered 0.0 when the
+    read FAILED -- a timeout, or a JSON-RPC error such as a 429, which has
+    no `result` -- and the sell card read that 0.0 as "the chain holds
+    none": a wallet that sold the bag RayTrack saw while still holding
+    tokens from before tracking got "🚪 FULL EXIT ... Bag closed", recorded
+    as an exit. A failed read is None, and a flat ledger bag with an unread
+    balance is what it realised (TOOK PROFIT here), says the balance is
+    unread, and is never an exit."""
+    import asyncio
+    import enrich
+    from data import tracked_alerts as TA
+
+    class R:
+        def __init__(self, body):
+            self.body = body
+
+        def json(self):
+            if isinstance(self.body, Exception):
+                raise self.body
+            return self.body
+
+    class C:
+        def __init__(self, body):
+            self.body = body
+
+        async def post(self, url, **kw):
+            return R(self.body)
+
+    def read(body):
+        return asyncio.run(enrich.holdings(C(body), "W" * 44, "M" * 44))
+    check("a JSON-RPC error, a body that is not JSON: unread, not zero",
+          (read({"jsonrpc": "2.0", "id": "1",
+                 "error": {"code": 429, "message": "rate limited"}}),
+           read(ValueError("not json"))), (None, None))
+    check("the chain answering with no balance is zero",
+          read({"jsonrpc": "2.0", "id": "1",
+                "result": {"context": {"slot": 1}, "value": []}}), 0.0)
+
+    rig = _conf_rig()
+    try:
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy", "exit"])
+        rig.trade(a, 1000.0, qty=1000.0)
+
+        async def unread(c, w, m, slot=None):
+            return None
+        enrich.holdings = unread
+        out = rig.trade(a, 3000.0, side="sell", qty=1000.0)
+        t = out[0]["text"] if out else ""
+        check("the bag RayTrack saw, sold with the balance unread: no FULL "
+              "EXIT, no Bag closed, and it says the balance is unread",
+              (len(out), "FULL EXIT" in t, "Bag closed" in t,
+               "balance unread" in t), (1, False, False, True))
+        check("recorded as what it realised, never an exit",
+              [r["kind"] for r in TA.feed(wallet=a,
+                                          kinds=["exit", "take_profit"])],
+              ["take_profit"])
+    finally:
+        rig.restore()
+
+
+def test_a_bag_moved_out_and_bought_again_is_a_buy_and_selling_it_is_a_full_exit():
+    """Reported (release review): the sell and add classification read the
+    stored `positions` row, which folds TRADES ONLY. A wallet that moved its
+    whole bag out and bought again got "🟢 ADD · held 1.0K before" when it
+    held nothing, and selling that real bag read "TOOK PROFIT · sold 50% ·
+    +$300 (2.0x)" with "Still holds 50%" -- a full exit at +$100 (1.2x), as
+    the dashboard ledger (which replays the transfers) said; and "held"
+    counted from the first buy EVER, two months before. The card reads the
+    ledger WITH its transfers out, in one read (`app._ledger_bag`), and
+    "held" from when this bag opened."""
+    from data import repo as _repo
+    rig = _conf_rig()
+    try:
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy", "exit"],
+                               thresholds={"min_buy_usd": 50})
+        rig.trade(a, 100.0, qty=1000.0, ago=60 * 86400)
+        _repo.record_flow("solana", {
+            "sig": "moved1", "ts": int(time.time()) - 30 * 86400,
+            "wallet": a, "token": _CONF_T, "direction": "out",
+            "counterparty": "Dest" + "d" * 40, "qty": 1000.0,
+            "kind": "transfer_out", "tx_type": "TRANSFER"})
+        buy = rig.trade(a, 500.0, qty=1000.0, ago=3600)
+        b = buy[0]["text"] if buy else ""
+        check("bought again after moving it all out: a BUY, not an ADD",
+              (b.startswith("🟢 <b>BUY</b> "), "held 1.0K before" in b),
+              (True, False))
+        out = rig.trade(a, 600.0, side="sell", qty=1000.0)
+        t = out[0]["text"] if out else ""
+        check("selling that bag is a FULL EXIT at +$100 (1.2x), not a 50% "
+              "take profit",
+              (t.split("\n")[0].startswith("🚪 <b>FULL EXIT</b>"),
+               "realised <b>+$100</b> (1.2x)" in t, "Still holds" in t),
+              (True, True, False))
+        check("held from when this bag opened, not the first buy ever",
+              "held 1h" in t, True)
+    finally:
+        rig.restore()
 
 
 def test_an_add_replies_to_the_rooms_entry_card_and_a_first_buy_starts_the_thread():
@@ -41335,6 +41536,33 @@ def test_an_add_replies_to_the_rooms_entry_card_and_a_first_buy_starts_the_threa
               sorted((r["chat_id"], r["kind"], r["reply_to"])
                      for r in TA.feed(wallet=a, kinds=["add"])),
               sorted([(_CONF_G, "add", mid), (g2, "add", None)]))
+    finally:
+        rig.restore()
+
+
+def test_a_leg_under_the_alert_floor_writes_no_row_in_either_ledger():
+    """Reported (release review): legs under the alert floor (0.1 SOL and
+    $10) began writing a `db.notifications` row -- a table nothing prunes --
+    and a `tracked_alerts` row for every room, on EVERY dust swap: a volume
+    bot tracked in two rooms was ~2,000 rows a day on the volume that
+    already filled once. Nothing under the floor can alert, so nothing is
+    written; the trade itself is still recorded."""
+    import db
+    from data import engine, tracked_alerts as TA
+    rig = _conf_rig()
+    try:
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.track(a, chat=-100720001, user=7201)
+        out = rig.trade(a, 1.5, qty=10.0)            # 0.01 SOL, no stables
+        check("a dust leg is no card", out, [])
+        check("and no row in either ledger, in any room",
+              (len(db.notifications(chat_id=_CONF_G)),
+               len(db.notifications(chat_id=-100720001)), TA.feed(wallet=a)),
+              (0, 0, []))
+        check("the trade itself is recorded",
+              (engine.one("SELECT COUNT(*) AS n FROM trades WHERE wallet=?",
+                          (a,)) or {}).get("n"), 1)
     finally:
         rig.restore()
 
@@ -41473,7 +41701,7 @@ def test_a_held_token_moved_out_replies_to_the_buy_card_with_its_share():
         mid = len(rig.posts)
         held = {"v": 600.0}
 
-        async def holdings(c, w, m):
+        async def holdings(c, w, m, slot=None):
             return held["v"]
         enrich.holdings = holdings
 
@@ -41514,7 +41742,7 @@ def test_a_held_token_moved_out_replies_to_the_buy_card_with_its_share():
         check("the same transfer twice is one card", rig.posts[before:], [])
         held["v"] = 10_000.0
         check("dust under 5% of the bag is not a card", push("t2", 20.0)[1], [])
-        held["v"] = 0.0
+        held["v"] = None                  # the balance read failed
         check("a share that cannot be known is not a card",
               push("t3", 100.0)[1], [])
         held["v"] = 600.0
@@ -41527,8 +41755,10 @@ def test_a_held_token_moved_out_replies_to_the_buy_card_with_its_share():
               push("t5", 50.0)[1], [])
         rig.personal.set_prefs(_CONF_G, _CONF_U, a,
                                alerts_on=["buy", "transfer_out"])
-        held["v"] = 0.0
-        code, whole = push("t6", 380.0)
+        # The ledger bag left: 1,000 less every transfer it RECORDED -- 400,
+        # 20, 100 and 50 (t4 was dropped unread while switched off).
+        held["v"] = None
+        code, whole = push("t6", 430.0)
         check("moving the whole bag the ledger holds is known: 100%",
               ["<b>100%</b> of the bag" in p["text"] for p in whole], [True])
         card = __import__("alerts").transfer_card(
@@ -41544,6 +41774,222 @@ def test_a_held_token_moved_out_replies_to_the_buy_card_with_its_share():
             os.environ.pop("TRACK_TRANSFERS", None)
         else:
             os.environ["TRACK_TRANSFERS"] = env
+        rig.restore()
+
+
+def test_a_moved_out_reply_goes_only_to_rooms_told_of_this_position():
+    """Reported (release review): `_transfer_out` asked `rooms_for` with no
+    `since`, so a room whose only buy card was for a position closed months
+    ago got "MOVED OUT 100% of the bag" about a re-entry it was never told
+    of, threaded under the old card. It asks since the CURRENT bag opened
+    (`app._ledger_bag` -- not `opened_ts`, the first buy ever): the room
+    that got this bag's buy card gets the reply, under that card; the room
+    that did not gets nothing."""
+    import asyncio
+    import app
+    from data import engine
+    rig = _conf_rig()
+    try:
+        a, other = _conf_wallet(1), -100730001
+        rig.track(a)
+        rig.track(a, chat=other, user=7301)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
+                               alerts_on=["buy", "transfer_out"],
+                               thresholds={"min_buy_usd": 500})
+        rig.personal.set_prefs(other, 7301, a,
+                               alerts_on=["buy", "transfer_out"],
+                               thresholds={"min_buy_usd": 50})
+        old = rig.trade(a, 1000.0, qty=1000.0, ago=90 * 86400)
+        check("both rooms got the first position's buy card", len(old), 2)
+        # Sent when that buy happened, three months ago.
+        engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
+                       "tx_hash=?", (int(time.time()) - 90 * 86400,
+                                     "confsig1"), write=True)
+        rig.trade(a, 3000.0, side="sell", qty=1000.0, ago=80 * 86400)
+        new = {p["chat_id"]: p
+               for p in rig.trade(a, 100.0, qty=1000.0, ago=600)}
+        check("the re-entry's buy card reached only the room with the lower "
+              "bar", sorted(new), [other])
+        mid = rig.posts.index(new[other]) + 1 if other in new else None
+        before = len(rig.posts)
+        asyncio.run(app._transfer_out({
+            "sig": "mv-new", "wallet": a, "token": _CONF_T, "qty": 1000.0,
+            "kind": "transfer_out", "direction": "out",
+            "counterparty": "Dest" + "d" * 40, "ts": int(time.time())}))
+        got = rig.posts[before:]
+        check("moving the new bag out replies only in the room told of it, "
+              "under that buy card",
+              [(p["chat_id"], p.get("reply_to_message_id")) for p in got],
+              [(other, mid)])
+    finally:
+        rig.restore()
+
+
+def test_sweeping_the_crumbs_of_a_full_exit_is_not_a_moved_out_card():
+    """Reported (release review): after "🚪 FULL EXIT" (the exit classifier
+    calls a bag flat at 0.1% of it) the crumbs still read as an OPEN bag,
+    so moving the 500 left of 1,000,000 out posted "MOVED OUT 500 · 100% of
+    the bag" under the exit card. One dust rule: the bag `_transfer_out`
+    reads (`app._fold_bag`) is closed where the exit classifier said so."""
+    import asyncio
+    import app
+    import enrich
+    rig = _conf_rig()
+    try:
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
+                               alerts_on=["buy", "exit", "transfer_out"])
+        rig.trade(a, 1000.0, qty=1_000_000.0)
+
+        async def crumbs(c, w, m, slot=None):
+            return 500.0
+        enrich.holdings = crumbs
+        ex = rig.trade(a, 3000.0, side="sell", qty=999_500.0)
+        check("selling all but 0.05% is a FULL EXIT",
+              [p["text"].split("\n")[0].startswith("🚪 <b>FULL EXIT</b>")
+               for p in ex], [True])
+
+        async def gone(c, w, m, slot=None):
+            return 0.0
+        enrich.holdings = gone
+        before = len(rig.posts)
+        asyncio.run(app._transfer_out({
+            "sig": "sweep1", "wallet": a, "token": _CONF_T, "qty": 500.0,
+            "kind": "transfer_out", "direction": "out",
+            "counterparty": "Dest" + "d" * 40, "ts": int(time.time())}))
+        check("sweeping the crumbs out after it is no card",
+              rig.posts[before:], [])
+    finally:
+        rig.restore()
+
+
+def test_the_balance_is_read_at_confirmed_and_no_older_than_its_transaction():
+    """Reported (release review): `enrich.holdings` passed no commitment, so
+    the RPC answered at `finalized`, ~13s behind the `confirmed` transaction
+    Helius had just delivered. The read right after a transfer returned the
+    balance from BEFORE it -- a full move printed "50% of the bag", a 5%
+    move fell under the dust bar -- and a whole-bag sale was never an exit.
+    The read is at `confirmed` and no older than the transaction's slot
+    (`minContextSlot`), and both alert paths hand it that slot."""
+    import asyncio
+    import os
+    from fastapi.testclient import TestClient
+    import app
+    import enrich
+    sent = []
+
+    class R:
+        def json(self):
+            return {"jsonrpc": "2.0", "id": "1", "result": {
+                "context": {"slot": 77}, "value": [{"account": {"data": {
+                    "parsed": {"info": {"tokenAmount": {"uiAmount": 5.0}}}}}}]}}
+
+    class C:
+        async def post(self, url, json=None, **kw):
+            sent.append(json)
+            return R()
+    got = asyncio.run(enrich.holdings(C(), "W" * 44, "M" * 44, slot=77))
+    cfg = sent[0]["params"][2] if sent else {}
+    check("read at confirmed, no older than the transaction's slot",
+          (got, cfg.get("commitment"), cfg.get("minContextSlot")),
+          (5.0, "confirmed", 77))
+
+    slots = []
+    rig = _conf_rig()
+    real_secret = app.WEBHOOK_SECRET
+    env = os.environ.get("TRACK_TRANSFERS")
+    try:
+        os.environ.pop("TRACK_TRANSFERS", None)
+        app.WEBHOOK_SECRET = ""
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
+                               alerts_on=["buy", "transfer_out"])
+
+        async def seen(c, w, m, slot=None):
+            slots.append(slot)
+            return 600.0
+        enrich.holdings = seen
+        asyncio.run(app._on_leg({
+            "sig": "slotsig1", "wallet": a, "mint": _CONF_T, "side": "buy",
+            "qty": 1000.0, "venue": "pumpswap", "ts": int(time.time()),
+            "sol": 1000.0 / 150, "slot": 4242}))
+        TestClient(app.app).post("/helius?feed=transfers", json=[{
+            "signature": "slotmv1", "timestamp": int(time.time()), "slot": 9,
+            "feePayer": a, "fee": 5000, "type": "TRANSFER",
+            "source": "SYSTEM_PROGRAM",
+            "tokenTransfers": [{"mint": _CONF_T, "fromUserAccount": a,
+                                "toUserAccount": "Dest" + "d" * 40,
+                                "tokenAmount": 400.0}],
+            "nativeTransfers": [], "accountData": []}])
+        check("the sell/buy path and the transfer path both pass their "
+              "transaction's slot", slots, [4242, 9])
+    finally:
+        app.WEBHOOK_SECRET = real_secret
+        if env is None:
+            os.environ.pop("TRACK_TRANSFERS", None)
+        else:
+            os.environ["TRACK_TRANSFERS"] = env
+        rig.restore()
+
+
+def test_a_sale_too_small_to_be_a_trade_is_never_a_moved_out_card():
+    """Reported (release review): `_transfer_alerts` ran for the main SWAP
+    feed too. A tracked wallet dumping a rugged bag for 0.002 SOL -- under
+    the trade floor, so no sell leg -- became a transfer_out row, and the
+    room got "📤 MOVED OUT ... 100% of the bag ... not proceeds" for what
+    was a sale. Transfer alerts come from the transfers feed only, and a
+    trade-typed row is never one, whichever feed carries it."""
+    import asyncio
+    from fastapi.testclient import TestClient
+    import app
+    from data import engine
+    rig = _conf_rig()
+    real_secret = app.WEBHOOK_SECRET
+    POOL = "Pool" + "p" * 40
+    try:
+        app.WEBHOOK_SECRET = ""
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
+                               alerts_on=["buy", "transfer_out"])
+        rig.trade(a, 1000.0, qty=1000.0)
+        before = len(rig.posts)
+        asyncio.run(app._transfer_alerts({"transfers": [{
+            "sig": "dust0", "wallet": a, "token": _CONF_T, "qty": 1000.0,
+            "kind": "transfer_out", "direction": "out", "tx_type": "SWAP",
+            "counterparty": POOL, "ts": int(time.time())}]}))
+        check("a trade-typed transfer_out row is never a moved-out card",
+              rig.posts[before:], [])
+        cl = TestClient(app.app)
+        cl.post("/helius", json=[{
+            "signature": "mainmv1", "timestamp": int(time.time()), "slot": 4,
+            "feePayer": a, "fee": 5000, "type": "TRANSFER",
+            "source": "SYSTEM_PROGRAM",
+            "tokenTransfers": [{"mint": _CONF_T, "fromUserAccount": a,
+                                "toUserAccount": "Dest" + "d" * 40,
+                                "tokenAmount": 400.0}],
+            "nativeTransfers": [], "accountData": []}])
+        check("the main (SWAP) feed raises no moved-out card at all -- only "
+              "the transfers feed does", rig.posts[before:], [])
+        r = cl.post("/helius", json=[{
+            "signature": "dust1", "timestamp": int(time.time()), "slot": 5,
+            "feePayer": a, "fee": 5000, "type": "SWAP", "source": "PUMP_AMM",
+            "tokenTransfers": [{"mint": _CONF_T, "fromUserAccount": a,
+                                "toUserAccount": POOL, "tokenAmount": 600.0}],
+            "nativeTransfers": [{"fromUserAccount": POOL, "toUserAccount": a,
+                                 "amount": 2_000_000}],
+            "accountData": [{"account": a,
+                             "nativeBalanceChange": 2_000_000 - 5000}]}])
+        stored = engine.one("SELECT kind FROM token_transfers WHERE "
+                            "tx_hash=?", ("dust1",)) or {}
+        check("a 0.002 SOL dump on the SWAP feed is stored as a transfer out "
+              "-- and is no moved-out card",
+              (r.status_code, stored.get("kind"), rig.posts[before:]),
+              (200, "transfer_out", []))
+    finally:
+        app.WEBHOOK_SECRET = real_secret
         rig.restore()
 
 
@@ -41716,6 +42162,119 @@ def test_the_transfers_webhook_is_edited_only_when_the_tracked_set_changes():
         _personal_restore(saved)
 
 
+def test_a_webhook_list_helius_did_not_return_is_never_read_as_none():
+    """Reported (release review): both transfers-webhook paths read a failed
+    GET -- a 429 or JSON 5xx error body -- as "no webhook exists": the
+    removal recorded REMOVED for good while the webhook kept delivering, at
+    a credit a transfer, with /health saying OFF; the sync POSTed a
+    duplicate; and two syncs at once both POSTed, after which every PUT and
+    DELETE touched only the first. A list Helius did not return is ERROR
+    (no POST, no DELETE, nothing remembered), syncs run one at a time, and
+    a duplicate found at Helius is deleted, keeping the first."""
+    import asyncio
+    import os
+    import commands
+    import config
+    import transfer_feed as TF
+    personal, saved = _personal_sandbox()
+    _fresh_store().setup()
+    keep = (config.HELIUS_KEY, config.PUBLIC_URL, config.WEBHOOK_SECRET,
+            os.environ.get("TRACK_TRANSFERS"))
+    hooks: list = []
+    calls: list = []
+
+    class R:
+        text = ""
+
+        def __init__(self, code=200, body=None):
+            self.status_code, self._b = code, body
+
+        def json(self):
+            return self._b
+
+    class Client:
+        fail = False
+
+        async def get(self, url, **kw):
+            calls.append("GET")
+            await asyncio.sleep(0)               # let a second sync in
+            if Client.fail:
+                return R(429, {"error": "rate limited"})
+            return R(200, [dict(h) for h in hooks])
+
+        async def delete(self, url, **kw):
+            calls.append("DELETE")
+            hooks[:] = [h for h in hooks if f"/{h['webhookID']}?" not in url]
+            return R(200, {})
+
+        async def post(self, url, json=None, **kw):
+            calls.append("POST")
+            await asyncio.sleep(0)
+            hooks.append({**json, "webhookID": f"wh{len(hooks)}"})
+            return R(200, {})
+
+        async def put(self, url, json=None, **kw):
+            calls.append("PUT")
+            return R(200, {})
+
+    def run():
+        return asyncio.run(commands.sync_transfers_webhook(Client()))
+    try:
+        config.HELIUS_KEY, config.PUBLIC_URL = "hk-test-7", "https://rt.example"
+        config.WEBHOOK_SECRET = ""
+        os.environ.pop("TRACK_TRANSFERS", None)
+        TF.reset_for_tests()
+        W = "Tfx" + "w" * 41
+        personal.add(-1001, 1, W)
+        personal.set_state(-1001, 1, W, tracking=True)
+        Client.fail = True
+        run()
+        check("a list Helius did not return: no POST, and ERROR",
+              (calls, hooks, TF.state()["state"]), (["GET"], [], "ERROR"))
+        Client.fail = False
+        calls.clear()
+
+        async def two():
+            return await asyncio.gather(
+                commands.sync_transfers_webhook(Client()),
+                commands.sync_transfers_webhook(Client()))
+        asyncio.run(two())
+        check("two syncs at once make ONE webhook",
+              (calls.count("POST"), len(hooks)), (1, 1))
+        hooks.append({**hooks[0], "webhookID": "dup"})
+        TF.reset_for_tests()                     # a restart
+        calls.clear()
+        run()
+        check("a duplicate found at Helius is deleted, keeping the first",
+              (calls, [h["webhookID"] for h in hooks], TF.state()["state"]),
+              (["GET", "DELETE"], ["wh0"], "SYNCED"))
+        os.environ["TRACK_TRANSFERS"] = "0"
+        Client.fail = True
+        calls.clear()
+        run()
+        check("switched off with the list unreadable: nothing deleted, "
+              "REMOVED not remembered, and ERROR -- never OFF",
+              (calls, len(hooks), TF.stored() == TF.REMOVED,
+               TF.state()["why"] or ""),
+              (["GET"], 1, False, "could not read the webhook list: 429: "
+                                  "rate limited"))
+        Client.fail = False
+        calls.clear()
+        run()
+        check("and the next sync removes it for real",
+              (calls, hooks, TF.stored() == TF.REMOVED), (["GET", "DELETE"],
+                                                          [], True))
+    finally:
+        (config.HELIUS_KEY, config.PUBLIC_URL, config.WEBHOOK_SECRET,
+         env) = keep
+        if env is None:
+            os.environ.pop("TRACK_TRANSFERS", None)
+        else:
+            os.environ["TRACK_TRANSFERS"] = env
+        TF.reset_for_tests()
+        _personal_restore(saved)
+
+
 def test_moved_out_is_offered_only_while_transfers_stream_and_a_track_keeps_what_it_offered():
     """services.md: "A checkbox that cannot fire must not exist." The Track
     vocabulary offers "Tokens moved out" only while the transfers webhook
@@ -41759,6 +42318,49 @@ def test_moved_out_is_offered_only_while_transfers_stream_and_a_track_keeps_what
               ["exit", "multiples", "transfer_out"])
     finally:
         TF.reset_for_tests()
+        _personal_restore(saved)
+        restore_env()
+
+
+@_restores_admin_env
+def test_the_track_modal_prefills_what_an_old_list_actually_fires_on():
+    """Reported (release review): the Track modal pre-filled its boxes from
+    the raw stored `alerts_on`, not from what fires. A list saved before the
+    follow-ups has them ON (it was never shown them), but the modal showed
+    them unticked, and saving it for any reason -- a rename, a bar -- stored
+    them as declined: the 10x and take-profit replies stopped with nobody
+    unticking a box. The route the modal reads sends `alerts_effective`
+    (`trackprefs.kinds_on`), the modal seeds from it, and saving it back
+    unchanged keeps the follow-ups on."""
+    import trackprefs
+    from services import tracked_wallets as tw
+    HOME, ADMIN = -100747474, 7474
+    W = "Pref" + "w" * 40
+    cl, H = _admin_client("track-prefill.db")
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    try:
+        personal.add(HOME, ADMIN, W, "Old")
+        personal.set_state(HOME, ADMIN, W, tracking=True, alerts=True)
+        personal.set_prefs(HOME, ADMIN, W,
+                           alerts_on=list(trackprefs.LEGACY_OFFERED))
+        r = cl.get(f"/admin/api/wallets/solana/{W}/track", headers=H)
+        e = (r.json().get("entries") or [{}])[0]
+        eff = e.get("alerts_effective") or []
+        check("the route the modal reads sends what the old list fires on",
+              ("exit" in eff, "multiples" in eff, e.get("alerts_on")),
+              (True, True, list(trackprefs.LEGACY_OFFERED)))
+        tw.track(W, scope=HOME, user_id=ADMIN, alerts_on=eff)
+        now = personal.get(HOME, ADMIN, W) or {}
+        on = trackprefs.kinds_on(HOME, now.get("alerts_on"),
+                                 now.get("alerts_offered"))
+        check("saving those boxes back unchanged keeps the follow-ups on",
+              ("exit" in on, "multiples" in on), (True, True))
+        src = open("dashboard/web/src/components/TrackWalletModal.tsx",
+                   encoding="utf-8").read()
+        check("and the modal seeds from it, wherever it seeds",
+              src.count("alerts_effective ?? "), 2)
+    finally:
         _personal_restore(saved)
         restore_env()
 
@@ -45023,7 +45625,7 @@ def test_a_tracked_wallet_alerts_only_on_the_categories_it_ticked():
     async def sol_px(c):
         return 150.0
 
-    async def holding(c, w, m):
+    async def holding(c, w, m, slot=None):
         return held["v"]
     enrich.token, enrich.sol_price, enrich.holdings = tok, sol_px, holding
     posts = []

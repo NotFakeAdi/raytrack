@@ -67,6 +67,9 @@ export interface TrackEntry {
   tracking: boolean;
   alerts: boolean;
   alerts_on: string[] | null;
+  /** What the entry actually fires on (`trackprefs.kinds_on`, limited to
+   * what a Track offers now) -- what the modal pre-fills. */
+  alerts_effective?: string[] | null;
   thresholds: Record<string, number>;
   streamed: boolean;
   added: number | null;

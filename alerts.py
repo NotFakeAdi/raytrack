@@ -215,6 +215,14 @@ REPLY_ALWAYS = ("sell", "trim", "take_profit", "exit", "transfer_out")
 #: ENTRY card for it -- a first buy starts the thread.
 REPLY_IF_ENTRY = ("add", "dca", "large_change")
 
+#: Why a defaulted follow-up did not reach a room (`deliver`).
+NO_ENTRY_CARD = "no buy card in this room for this position"
+
+#: Seconds an entry card may predate the chain timestamp of the buy that
+#: opened its position and still count as that position's card: the card's
+#: clock is the server's, the position's is the block's.
+SINCE_SLACK_S = 60
+
 
 def _ta():
     """`data.tracked_alerts`, or None: the store is additive, and a card
@@ -336,7 +344,8 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                   recheck=None, signals: dict | None = None,
                   card_kind=None, members: list[str] | None = None,
                   record: dict | None = None,
-                  chain: str = "solana") -> list[tuple[int, int]]:
+                  chain: str = "solana",
+                  since: int | None = None) -> list[tuple[int, int]]:
     """Send a tracked-wallet alert to exactly the people who asked for it.
 
     Every recipient goes through the same gate, in this order, and every
@@ -365,6 +374,14 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
     member's follow-ups can reply to it. `record` is the measured fields
     each row stores (symbol, tx_hash, usd -- None when unpriced, never 0 --
     qty, price_usd, mcap_usd, detail).
+
+    `since` is when the wallet's CURRENT bag of this token opened (the
+    ledger's, `app._ledger_bag`): an entry card older than that is about a
+    position that closed, so it neither threads an add nor opens the gate
+    below. A follow-up category no one ticked -- on only because
+    `trackprefs.kinds_on` defaulted it -- fires only in a room that got
+    this position's entry card. Reported (release review): a defaulted
+    "exit" sent TOOK PROFIT cards to rooms that never saw the buy.
 
     `recipients` come from personal.recipients(), which has already dropped
     anybody whose alerts were switched on after the event happened.
@@ -396,6 +413,24 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
         return []
     T = _ta()
     entry_cards: dict | None = None
+
+    def entries() -> dict:
+        """{room: its newest entry card's message id} for THIS position:
+        one indexed read per call of `deliver`, made only when needed. A
+        store that will not answer is no entry card anywhere."""
+        nonlocal entry_cards
+        if entry_cards is None:
+            entry_cards = {}
+            if T is not None and wallet and not members:
+                try:
+                    cut = int(since) - SINCE_SLACK_S if since else None
+                    entry_cards = {
+                        int(x["chat_id"]): x["message_id"]
+                        for x in T.rooms_for(chain, wallet, mint, since=cut)}
+                except Exception:                            # noqa: BLE001
+                    entry_cards = {}
+        return entry_cards
+
     landed = []
     for r in recipients:
         to = r["deliver_to"]
@@ -412,6 +447,14 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                 r["chat_id"], signals, r.get("alerts_on"),
                 r.get("thresholds"), side=(leg or {}).get("side") or kind,
                 offered=r.get("alerts_offered"))
+            unasked = [k for k in fired
+                       if trackprefs.defaulted(k, r.get("alerts_on"))]
+            if unasked and int(to) not in entries():
+                # A follow-up nobody ticked continues a card this room has;
+                # with no such card it is a subscription nobody asked for.
+                fired = [k for k in fired if k not in unasked]
+                if not fired:
+                    why = NO_ENTRY_CARD
             if not fired:
                 db.notify_skip(to, event_id, kind, why, **common)
                 rows(to, r["user_id"], "SUPPRESSED", [], why=why)
@@ -465,10 +508,7 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                 if ck in REPLY_ALWAYS:
                     reply_to = T.anchor(chain, to, wallet, mint)
                 elif ck in REPLY_IF_ENTRY:
-                    if entry_cards is None:
-                        entry_cards = {x["chat_id"]: x["message_id"]
-                                       for x in T.rooms_for(chain, wallet, mint)}
-                    reply_to = entry_cards.get(int(to))
+                    reply_to = entries().get(int(to))
             except Exception:                                # noqa: BLE001
                 reply_to = None
         payload = {"chat_id": to,
@@ -790,7 +830,9 @@ def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
     seven days (a sell a week later printed "opened before tracking") and
     costs in SOL only (a USDC-paid buy had no cost, so the whole sale read
     as profit at +0.0%). With no ledger bag before the sell, it says it was
-    opened before tracking, and claims no P&L."""
+    opened before tracking, and claims no P&L. `held` is the balance read
+    after the sell, 0.0 when unread (`change["balance_unread"]` says
+    which)."""
     sym = _ticker(tok.get("symbol"))
     esym = html.escape(sym)
     ch = change or {}
@@ -829,6 +871,12 @@ def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
         if ch.get("opened_ts"):
             held_for = _span_words(time.time() - int(ch["opened_ts"]))
         bag = "Bag closed" + (f" · held {held_for}" if held_for else "")
+    elif ch.get("ledger_flat") and ch.get("balance_unread"):
+        # The bag RayTrack saw is gone, but the chain was not read: the
+        # wallet may still hold tokens from before tracking. Never "Bag
+        # closed" or "Still holds 0%" (release review: a failed read was a
+        # FULL EXIT).
+        bag = "Sold all RayTrack saw it buy · <i>balance unread</i>"
     elif ch.get("held_before") and share is not None:
         left = max(0.0, 1.0 - share)
         bag = (f"Still holds <b>{100 * left:.0f}%</b>"

@@ -2146,9 +2146,12 @@ async def followup_worker() -> None:
                     # the live path cannot disagree about the same note.
                     text = _watch_card(note, chat_id, extra)
                     try:
+                        # The same buttons and thread as the live path: a
+                        # top-up from the quiet window is the same event.
                         sent = await commands.tg(
                             client, "sendMessage", chat_id=chat_id, text=text,
-                            parse_mode="HTML", disable_web_page_preview=True)
+                            parse_mode="HTML", disable_web_page_preview=True,
+                            **_alert_send_kw(note, chat_id))
                         # Recorded like every other alert, and only when
                         # Telegram accepted it -- a top-up is a position event
                         # and belongs in the history the dashboard reads.
@@ -2257,8 +2260,7 @@ def _watch_card(hit: dict, chat_id: int, intel: dict | None = None) -> str:
                # a reader looks and the wrong place for the number the card is
                # arranged around. Absent -> the card renders exactly as before.
                "intel": intel or {}}
-    text = (audit_render.watch_dca(payload) if hit.get("kind") == "dca"
-            else audit_render.watch_alert(payload))
+    text = audit_render.alert_card(payload)
     # The tracking footer. An OFFER, not a subscription (SS17): saying whether
     # tracking is on for this room and this token is the whole of it, and
     # nothing here creates anything. It is appended rather than woven into the
@@ -2279,6 +2281,35 @@ def _track_state(hit: dict, chat_id: int) -> dict:
                                     hit.get("mint") or "")
     except Exception:
         return {"tracking": False}
+
+
+def _alert_send_kw(hit: dict, chat_id: int) -> dict:
+    """The buttons and the thread for one wallet alert in one room.
+
+    Buttons: the copy row ("if a wallet buys, at least let me copy it")
+    above this room's tracking controls.
+
+    Thread: a top-up REPLIES to the card this room already got for the same
+    wallet on the same token. Reported with a repeat-buy card: "should be a
+    reply message ... context isn't clear" -- an add arrived as a new card
+    with nothing tying it to the first buy it adds to. A first buy is a new
+    event and starts no thread. One indexed read, wrapped: a store that will
+    not answer sends the card unthreaded rather than not at all.
+    """
+    kw = {"reply_markup": audit_render.alert_keyboard(
+        hit.get("chain") or "solana", hit.get("mint") or "",
+        hit.get("owner"), _track_state(hit, chat_id))}
+    if hit.get("kind") == "dca" and hit.get("owner"):
+        try:
+            mid = datastore.repo.alert_message_for(
+                hit.get("chain") or "solana", hit.get("mint") or "",
+                chat_id, hit["owner"])
+        except Exception:                                    # noqa: BLE001
+            mid = None
+        if mid:
+            kw.update(reply_to_message_id=int(mid),
+                      allow_sending_without_reply=True)
+    return kw
 
 
 def _enrich(hit: dict) -> dict:
@@ -2383,9 +2414,7 @@ async def base_sweep() -> None:
                 sent = await commands.tg(
                     client, "sendMessage", chat_id=chat_id, text=text,
                     parse_mode="HTML", disable_web_page_preview=True,
-                    reply_markup=audit_render.track_keyboard(
-                        hit.get("chain") or "solana", hit["mint"],
-                        _track_state(hit, chat_id)))
+                    **_alert_send_kw(hit, chat_id))
                 if (sent or {}).get("ok"):
                     datarecord.watch_alert(
                         hit, chat_id=chat_id,
@@ -2423,9 +2452,7 @@ async def watch_buys(tx: dict) -> None:
                 sent = await commands.tg(
                     client, "sendMessage", chat_id=chat_id, text=text,
                     parse_mode="HTML", disable_web_page_preview=True,
-                    reply_markup=audit_render.track_keyboard(
-                        hit.get("chain") or "solana", hit["mint"],
-                        _track_state(hit, chat_id)))
+                    **_alert_send_kw(hit, chat_id))
                 # Recorded after the send and only when Telegram ACCEPTED it,
                 # so the alerts table is what a room was actually told rather
                 # than what was composed. tg() returns {"ok": False} instead of
@@ -2780,6 +2807,15 @@ async def _ops_send(kind: str, address: str, text: str, meta: dict):
     # on from the room it reached.
     extra = ({"reply_markup": meta["reply_markup"]}
              if (meta or {}).get("reply_markup") else {})
+    # A card in a conversation already under way answers the one before it
+    # (`delivery.reply_target`). Never at the cost of the card: a deleted
+    # original sends it unthreaded rather than refused.
+    if (meta or {}).get("reply_to"):
+        try:
+            extra.update(reply_to_message_id=int(meta["reply_to"]),
+                         allow_sending_without_reply=True)
+        except (TypeError, ValueError):
+            pass
     got = await commands.tg(client, "sendMessage", chat_id=int(address),
                             text=text, parse_mode="HTML",
                             disable_web_page_preview=True, **extra)
@@ -2955,9 +2991,21 @@ def _install_producers() -> None:
             print(f"[ops] {what} producer unavailable:",
                   type(e).__name__, str(e)[:120])
 
+    def _carded(hit: dict) -> dict:
+        # The rooms watching this token, which get the full card from their
+        # own watch -- read here because app.py owns the watch loop and the
+        # producer reads no watch state. Taken as the WHOLE set, not the
+        # rooms sent so far: the hook fires after the first room's send,
+        # before the rest of the loop has run.
+        try:
+            rooms = watch.chats_for(hit.get("mint") or "")
+        except Exception:                                    # noqa: BLE001
+            rooms = []
+        return {**hit, "carded_rooms": rooms}
+
     def _wallet():
         datarecord.ON_ALERT = lambda hit, alert_id=None: _spawn(
-            _prod.on_wallet_alert(hit, alert_id))
+            _prod.on_wallet_alert(_carded(hit), alert_id))
 
     for what, fn in (("wallet", _wallet),):
         _try(what, fn)

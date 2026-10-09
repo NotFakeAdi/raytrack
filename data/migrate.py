@@ -207,6 +207,10 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # Every discovery source a wallet came through, beside the first one
     # (discovery effectiveness's any-sighting view); see the schema comment.
     ("wallet_classes", "ADD COLUMN sources JSON_"),
+
+    # The reply thread of a routed card (schema comment on ops_deliveries).
+    ("ops_deliveries", "ADD COLUMN thread TEXT_"),
+    ("ops_deliveries", "ADD COLUMN actor TEXT_"),
 ]
 
 

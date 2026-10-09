@@ -267,7 +267,10 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
     # routing layer decides who, if anybody, hears about it.
     if ON_ALERT is not None and alert_id:
         try:
-            ON_ALERT(hit, alert_id)
+            # With the room card's enrichment (the home copy is that card),
+            # as a copy: `hit` stays read-only.
+            ON_ALERT({**hit, "intel": intel or hit.get("intel") or {}},
+                     alert_id)
         except Exception as e:                               # noqa: BLE001
             # Redacted like every other error string this package
             # prints: a key in an exception message must not reach a log.

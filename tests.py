@@ -2407,8 +2407,11 @@ def test_since_you_started_watching_means_this_chat():
           "_watch_card(note, chat_id, extra)" in worker, True)
     check("and records the top-up as an alert",
           "datarecord.watch_alert(" in worker, True)
+    from audit import render as _rnd
+    chooser = inspect.getsource(_rnd.alert_card)
     check("so the two paths cannot disagree about one note",
-          "watch_dca(" in card and "watch_alert(" in card, True)
+          "audit_render.alert_card(" in card
+          and "watch_dca(" in chooser and "watch_alert(" in chooser, True)
 
     # Extending must not quietly re-mark the room at today's price.
     add = inspect.getsource(watch.add)
@@ -16459,10 +16462,13 @@ def test_the_top_up_sweep_does_not_bypass_the_intelligence():
           worker.index('sent or {}).get("ok")') <
           worker.index("datarecord.watch_alert("), True)
 
-    # One card builder, both paths.
+    # One card builder, both paths -- and the home room's copy (ops/cards).
     card = inspect.getsource(app._watch_card)
+    from audit import render as _r
+    chooser = inspect.getsource(_r.alert_card)
     check("one place decides which card a hit gets",
-          "watch_dca(" in card and "watch_alert(" in card, True)
+          "audit_render.alert_card(" in card
+          and "watch_dca(" in chooser and "watch_alert(" in chooser, True)
     check("and both receive the enrichment", '"intel": intel or {}' in card, True)
 
 
@@ -31963,6 +31969,164 @@ def test_a_producer_cannot_bypass_the_policy_or_an_unauthorised_room():
           DEL.health()["failed"], 1)
     check("and the destination's run of failures grew",
           D.by_id(group)["consecutive_failures"], 1)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_repeat_buy_in_the_home_room_replies_to_the_first_card_and_copies():
+    """Reported with a "[REPEAT BUYING]" card in the home group: "should be a
+    reply message, better formatting, context isn't clear. if a wallet buys,
+    at least let me copy it and overall formatting looks so bland".
+
+    The routed copy was ops/cards' generic skeleton -- "size $11,032", a bare
+    "whale, arb", an UNKNOWN paragraph about pricing, the buyer as plain
+    text -- and every routed card stood alone. Now: the home copy is the
+    watching room's own card (`render.alert_card`), it carries Copy wallet /
+    Copy CA buttons, a card about a coin replies to the last card about it
+    (the same wallet's first), a room that watches the token is not sent the
+    copy on top of its own card, and a watching room's top-up replies to
+    that wallet's first card there too."""
+    import asyncio
+    import inspect as _inspect
+    import app
+    from audit import render as _r, watch as _w
+    from data import record as _rec, repo as _repo
+    from ops import cards, contract as c, delivery as DEL
+    from ops import producers as P, routing as R
+    ids = _ops_store("prod-thread.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    R.set_route(group, c.WALLET, c.IMMEDIATE, "t")
+    send = _sink()
+    DEL.SENDER = send
+
+    TOK = "TOK" + "a" * 40
+    W1, W2 = "W1" + "b" * 40, "W2" + "c" * 40
+    base = _producer_fixture()
+
+    # The card itself: the watching room's, not the skeleton.
+    dca = {**base, "kind": "dca", "nth": 3, "mcap": 1_240_000,
+           "usdKnown": False, "labels": ["whale", "arb"], "sig": "s2"}
+    sig = P.wallet_alert(dca)
+    check("a top-up is filed as CONVICTION still", sig["category"],
+          c.CONVICTION)
+    check("and its card is the watching room's card, drawn by one function",
+          sig["text"], _r.alert_card({**dca, "intel": {}}))
+    check("which says what happened, not a bracketed category",
+          ("Topped up" in sig["text"], "[REPEAT BUYING]" in sig["text"],
+           "size $" in sig["text"]), (True, False, False))
+    check("and keeps the buyer's full address tap-to-copy",
+          f"<code>{base['owner']}</code>" in sig["text"], True)
+    row = sig["reply_markup"]["inline_keyboard"][0]
+    check("with one-tap Copy wallet and Copy CA buttons",
+          [(b["text"], b["copy_text"]["text"]) for b in row],
+          [("📋 Copy wallet", base["owner"]), ("📋 Copy CA", base["mint"])])
+    check("the ledger fields stay (the generic card's fallback)",
+          (any("floor" in u for u in sig["unknown"]), sig["coverage"]),
+          (True, "partially priced"))
+    check("a room-relative figure never reaches another room",
+          cards.wallet_alert({**dca, "mcapAtWatch": 100_000})
+          == cards.wallet_alert(dca), True)
+    check("a sell has no such card and falls back to the generic one",
+          cards.wallet_alert({**base, "kind": "sell"}), None)
+    generic = cards.card(c.LARGE_SELL, subject="X", context={"wallet": W1})
+    check("where the wallet is tap-to-copy as well",
+          f"<code>{W1}</code>" in generic, True)
+
+    # The thread: one coin, one conversation.
+    asyncio.run(P.on_wallet_alert({**base, "owner": W1, "sig": "s1"}, 1))
+    asyncio.run(P.on_wallet_alert({**dca, "owner": W1}, 2))
+    asyncio.run(P.on_wallet_alert(
+        {**base, "owner": W2, "labels": ["fresh"], "sig": "s3"}, 3))
+    asyncio.run(P.on_wallet_alert(
+        {**base, "owner": W2, "mint": "OTHER" + "z" * 38, "symbol": "OTH",
+         "sig": "s4"}, 4))
+    got = [(s["meta"].get("reply_to"), bool(s["meta"].get("reply_markup")))
+           for s in send.sent]
+    check("the first card on a coin starts the thread",
+          got[0], (None, True))
+    check("the same wallet's top-up replies to its first buy's card",
+          got[1], ("mid-1", True))
+    check("another wallet on the coin replies to the newest card about it",
+          got[2], ("mid-2", True))
+    check("and a different coin starts its own", got[3], (None, True))
+    check("the sender never sees the thread bookkeeping",
+          any(k in s["meta"] for s in send.sent
+              for k in ("thread", "actor", "carded_rooms")), False)
+
+    # A room watching the token already has the card; no copy on top.
+    asyncio.run(P.on_wallet_alert(
+        {**base, "owner": W1, "mint": "THIRD" + "y" * 38, "symbol": "THR",
+         "sig": "s5", "carded_rooms": [-100111]}, 5))
+    check("a watching room is not sent the routed copy", len(send.sent), 4)
+    check("and the ledger says why",
+          any("already got the full alert card" in (r.get("why") or "")
+              for r in DEL.recent(20)), True)
+
+    # The real sender threads it, and a deleted original cannot refuse it.
+    calls = []
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True, "result": {"message_id": 88}}
+
+    class Client:
+        async def post(self, url, json=None, timeout=None):
+            calls.append(json)
+            return Resp()
+
+    keep = app.client
+    try:
+        app.client = Client()
+        asyncio.run(app._ops_send("TELEGRAM_GROUP", "-100111", "x",
+                                  {"reply_to": "77"}))
+    finally:
+        app.client = keep
+    check("the real sender replies, allowing a missing original",
+          (calls[-1].get("reply_to_message_id"),
+           calls[-1].get("allow_sending_without_reply")), (77, True))
+
+    # The hook hands over the rooms watching the token (the WHOLE set) and
+    # the enrichment the room's card was drawn from.
+    seen = []
+    kept = (app._spawn, P.on_wallet_alert, _w.chats_for, _rec.ON_ALERT)
+    try:
+        app._spawn = lambda coro: seen.append(coro)
+        P.on_wallet_alert = lambda hit, alert_id=None: hit
+        _w.chats_for = lambda mint: [-100333]
+        app._install_producers()
+        hit = {**base, "owner": W1, "mint": TOK, "sig": "s6"}
+        _rec.watch_alert(hit, chat_id=-100222, message_id=501,
+                         intel={"verdict": None, "marker": 1})
+        check("the hook gets the watching rooms and the enrichment",
+              (seen[-1].get("carded_rooms"), seen[-1]["intel"].get("marker")),
+              ([-100333], 1))
+        check("and the caller's hit is left as it was", "intel" in hit, False)
+    finally:
+        app._spawn, P.on_wallet_alert, _w.chats_for, _rec.ON_ALERT = kept
+
+    # A watching room: its top-up replies to the wallet's first card THERE.
+    check("the store finds that card",
+          _repo.alert_message_for("solana", TOK, -100222, W1), 501)
+    check("but not another room's, or another wallet's",
+          (_repo.alert_message_for("solana", TOK, -100999, W1),
+           _repo.alert_message_for("solana", TOK, -100222, W2)), (None, None))
+    kw = app._alert_send_kw({**dca, "owner": W1, "mint": TOK}, -100222)
+    check("a watching room's top-up replies to it",
+          (kw.get("reply_to_message_id"),
+           kw.get("allow_sending_without_reply")), (501, True))
+    check("with the copy row above the tracking controls",
+          kw["reply_markup"]["inline_keyboard"][0][0]["copy_text"]["text"], W1)
+    first = app._alert_send_kw({**base, "owner": W1, "mint": TOK}, -100222)
+    check("a first buy starts no thread", "reply_to_message_id" in first,
+          False)
+    check("every watch send goes through it",
+          _inspect.getsource(app.watch_buys).count(
+              "_alert_send_kw(hit, chat_id)"), 1)
+    check("the quiet-window sweep too",
+          "_alert_send_kw(note, chat_id)"
+          in _inspect.getsource(app.followup_worker), True)
 
 
 @_restores_ops_env

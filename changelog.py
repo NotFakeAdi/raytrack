@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.403",
+        "headline": "Wallet alerts in the home group: full cards, reply threads, copy buttons",
+        "fixed": [
+            "<b>The home group's copy of a wallet alert is now the full card.</b> "
+            "\"[REPEAT BUYING]\" with a size, \"whale, arb\" and a plain "
+            "address is gone. You get the same card the watching room gets: "
+            "what happened (\"Topped up $11.0k at $1.2M entry MC — buy 3\"), "
+            "the badges, the market, and the details one tap away.",
+            "<b>A repeat buy replies to the card about that wallet's first "
+            "buy.</b> Any other card about a coin replies to the last one "
+            "about it, so one coin reads as one thread. Watching rooms get "
+            "the same reply on a top-up.",
+            "<b>Every wallet alert has 📋 Copy wallet and 📋 Copy CA "
+            "buttons.</b>",
+            "A room that watches the coin no longer gets the home copy on "
+            "top of its own card for the same buy.",
+        ],
+    },
+    {
         "version": "2026.09.25.402",
         "headline": "Your tracked wallets and inbox candidates get their history read first",
         "changed": [

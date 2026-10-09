@@ -637,6 +637,26 @@ def perf_horizons() -> tuple[tuple[str, int], ...]:
     return picked or PASSIVE_HORIZONS
 
 
+@safe(None)
+def alert_message_for(chain, token, chat_id, wallet) -> int | None:
+    """The message id of the newest alert card this room got for this wallet
+    on this token, or None. A top-up card replies to it, so an add reads as
+    the next line of the conversation its first buy started rather than as a
+    new card with no context (reported: "should be a reply message").
+
+    `ix_alerts_token` answers it; only cards Telegram accepted have a row,
+    so the id names a message that was actually delivered."""
+    row = engine.one(
+        "SELECT a.message_id AS message_id FROM alerts a "
+        "JOIN alert_wallets w ON w.alert_id = a.id AND w.chain = a.chain "
+        "WHERE a.chain=? AND a.token=? AND a.chat_id=? AND w.wallet=? "
+        "AND a.message_id IS NOT NULL "
+        "ORDER BY a.triggered_at DESC, a.id DESC LIMIT 1",
+        (chain, norm_address(chain, token), int(chat_id),
+         norm_address(chain, wallet)))
+    return int(row["message_id"]) if row and row.get("message_id") else None
+
+
 @safe()
 def record_alert(chain, token, alert_type, *, symbol=None, watch_event_id=None,
                  trigger_price=None, trigger_mcap=None, trigger_liquidity=None,

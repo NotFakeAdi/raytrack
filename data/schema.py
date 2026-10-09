@@ -1672,6 +1672,12 @@ CREATE TABLE IF NOT EXISTS ops_deliveries (
   created_at    INT_ NOT NULL,
   sent_at       INT_,
   message_id    TEXT_,
+  -- The conversation a card belongs to, so the next card about it can
+  -- REPLY (reported with a repeat-buy card: "should be a reply message").
+  -- `thread` is chain:token, `actor` the wallet. Plain columns, in no
+  -- unique key, so a NULL here turns no dedup off.
+  thread        TEXT_,
+  actor         TEXT_,
   UNIQUE (dedup_key, destination_id)
 )"""
 
@@ -2296,6 +2302,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_opsdel_state ON ops_deliveries(state, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_opsdel_group ON ops_deliveries(coalesce_group, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_opsdel_cat ON ops_deliveries(category, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_opsdel_thread ON ops_deliveries(destination_id, thread, id)",
     "CREATE INDEX IF NOT EXISTS ix_opsinc_state ON ops_incidents(state, severity, last_seen_at)",
     "CREATE INDEX IF NOT EXISTS ix_opsinc_sub ON ops_incidents(subsystem, last_seen_at)",
     "CREATE INDEX IF NOT EXISTS ix_opsrep_created ON ops_repairs(created_at)",

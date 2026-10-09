@@ -62,7 +62,9 @@ def signal(category: str, *, subject=None, chain=None, event=None,
            token=None, wallet=None, deployer=None, cluster=None,
            metrics: dict | None = None, assessment=None,
            why=None, counter=None, unknown=None, context=None,
-           coverage=None, sample=None, priority=None) -> dict:
+           coverage=None, sample=None, priority=None, text=None,
+           reply_markup=None, thread=None, actor=None,
+           carded_rooms=None) -> dict:
     """§12's normalised event. Small on purpose.
 
     The whole internal object never crosses this line. Putting a
@@ -92,6 +94,14 @@ def signal(category: str, *, subject=None, chain=None, event=None,
                     if v is not None and str(v) != ""},
         "coverage": _trim(coverage, 160),
         "sample": sample,
+        # A card the producer already drew (the home copy of a wallet
+        # alert is the watching room's own card), its buttons, and the
+        # conversation it belongs to. Absent -> the generic card, unthreaded.
+        "text": text or None,
+        "reply_markup": reply_markup or None,
+        "thread": _trim(thread, 200),
+        "actor": _trim(actor, 120),
+        "carded_rooms": [str(r) for r in (carded_rooms or []) if r],
     }
 
 
@@ -105,7 +115,7 @@ async def emit(sig: dict) -> dict:
     """
     from . import cards
     try:
-        text = cards.card(
+        text = sig.get("text") or cards.card(
             sig["category"], subject=sig.get("subject"),
             address=sig.get("token") or sig.get("wallet"),
             chain=sig.get("chain"), at=sig.get("reference_ts"),
@@ -113,13 +123,17 @@ async def emit(sig: dict) -> dict:
             why=sig.get("why"), counter=sig.get("counter"),
             unknown=sig.get("unknown"), context=sig.get("context"),
             coverage=sig.get("coverage"))
+        meta = {"source": sig.get("source"),
+                "reference_ts": sig.get("reference_ts"),
+                "sample": sig.get("sample"),
+                "thread": sig.get("thread"), "actor": sig.get("actor"),
+                "carded_rooms": sig.get("carded_rooms")}
+        if sig.get("reply_markup"):
+            meta["reply_markup"] = sig["reply_markup"]
         return await DEL.dispatch(
             sig["category"], chain=sig.get("chain"),
             subject=sig.get("subject"), event=sig.get("event"),
-            text=text, priority=sig.get("priority"),
-            meta={"source": sig.get("source"),
-                  "reference_ts": sig.get("reference_ts"),
-                  "sample": sig.get("sample")})
+            text=text, priority=sig.get("priority"), meta=meta)
     except Exception as e:                                   # noqa: BLE001
         _STATE["errors"] += 1
         _STATE["last_error"] = f"{sig.get('category')}: {type(e).__name__}"
@@ -192,6 +206,9 @@ def wallet_alert(hit: dict, alert_id: int | None = None) -> dict | None:
     snap = hit.get("token") or {}
     usd = hit.get("buyUsd")
     known = bool(hit.get("usdKnown"))
+    chain = (hit.get("chain") or "solana").lower()
+    from audit import render
+    from . import cards
     return signal(
         category,
         subject=hit.get("symbol") or token,
@@ -222,6 +239,19 @@ def wallet_alert(hit: dict, alert_id: int | None = None) -> dict | None:
                   "here is a floor rather than a total"]),
         context={"wallet": wallet},
         coverage=("priced" if known else "partially priced"),
+        # The watching room's own card and the copy buttons beside it
+        # (`cards.wallet_alert`, `render.alert_keyboard`); the fields above
+        # stay, for the ledger and for the generic card when this one
+        # cannot be drawn.
+        text=cards.wallet_alert(hit),
+        reply_markup=render.alert_keyboard(chain, token, wallet),
+        # One coin, one conversation: the next card about it replies here,
+        # and this wallet's next card replies to this one first.
+        thread=f"{chain}:{token}", actor=wallet or None,
+        # The rooms watching this token already got this card from their
+        # own watch, so the routed copy skips them (handed in by app.py's
+        # hook, which knows the watches; the producer reads none).
+        carded_rooms=hit.get("carded_rooms"),
     )
 
 

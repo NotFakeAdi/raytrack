@@ -70,6 +70,10 @@ FORBIDDEN_WORDS = ("GOOD COIN", "SAFE", "GUARANTEED", "SURE THING",
                    "CANNOT LOSE", "APE", "BUY NOW")
 
 
+#: Context keys whose value is an address, printed tap-to-copy.
+_ADDRESS_KEYS = ("wallet", "deployer", "funder", "token")
+
+
 def _esc(s) -> str:
     return render.esc(s)
 
@@ -149,7 +153,11 @@ def card(category: str, *, subject: str | None = None,
             L.extend(got)
 
     if context:
-        got = [f"{_esc(k)}: {_esc(v)}" for k, v in context.items()
+        # An address in context is for copying, so it is `<code>` -- tap to
+        # copy in Telegram. Reported on a wallet card: "if a wallet buys, at
+        # least let me copy it", over a plain-text address.
+        got = [f"{_esc(k)}: <code>{_esc(v)}</code>" if k in _ADDRESS_KEYS
+               else f"{_esc(k)}: {_esc(v)}" for k, v in context.items()
                if v is not None and str(v) != ""]
         if got:
             L.append("")
@@ -167,6 +175,40 @@ def card(category: str, *, subject: str | None = None,
             L.append(" · ".join(got))
 
     return render.fit(L, note=note)
+
+
+# ---------------------------------------------------------- wallet alerts --
+
+def wallet_alert(hit: dict) -> str | None:
+    """The home room's copy of a wallet alert: the card the watching room
+    got, drawn by the same function (`render.alert_card`).
+
+    Reported with a "[REPEAT BUYING]" card in the home group: "should be a
+    reply message, better formatting, context isn't clear. if a wallet buys,
+    at least let me copy it and overall formatting looks so bland". That
+    card was this module's generic skeleton -- a title, "size $11,032", a
+    bare "whale, arb", an UNKNOWN paragraph about pricing and the buyer as
+    plain text -- while the watching room got the event line ("Topped up
+    $11,032 at $X entry MC — buy 3"), the badges, the market and the
+    wallet's worth and verdict at a glance, and the details one tap away.
+    Now both rooms read the same card; the copy buttons ride beside it
+    (`render.alert_keyboard`) and the reply thread is the delivery layer's.
+
+    `mcapAtWatch` is a fact about the watching ROOM ("since you started
+    watching"), so it never reaches a room that is not watching. A sell has
+    no such card and gets None: the caller falls back to the generic card.
+    Never raises -- a card that cannot be drawn is the generic one, not a
+    lost alert.
+    """
+    if (hit.get("kind") or "").lower() == "sell":
+        return None
+    payload = {k: v for k, v in hit.items()
+               if k not in ("mcapAtWatch", "carded_rooms")}
+    payload["intel"] = hit.get("intel") or {}
+    try:
+        return render.alert_card(payload)
+    except Exception:                                        # noqa: BLE001
+        return None
 
 
 # ------------------------------------------------------------- self-heal --

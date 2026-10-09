@@ -2971,6 +2971,19 @@ def watch_dca(hit: dict) -> str:
     return blocks(L)
 
 
+def alert_card(hit: dict) -> str:
+    """The card for what judge() returned: a top-up (`kind` "dca") gets
+    `watch_dca`, anything else the first-buy card.
+
+    ONE place decides, because two rooms render the same hit: the room
+    watching the token (`app._watch_card`) and the home room's copy
+    (`ops.cards.wallet_alert`). The home copy used to be a skeleton of its
+    own -- "[REPEAT BUYING]", a size, "whale, arb", a bare address -- and
+    was reported as "context isn't clear ... looks so bland" beside the
+    card this function draws."""
+    return watch_dca(hit) if hit.get("kind") == "dca" else watch_alert(hit)
+
+
 def _token_line(hit: dict) -> str | None:
     """The token itself, in one line.
 
@@ -5211,6 +5224,35 @@ def track_keyboard(chain: str, token: str, state: dict | None = None) -> dict:
     return {"inline_keyboard": [
         row(("🔔 Track this token", "a", "tk", "on", chain, token)),
         row(("⚙️ Choose alerts first", "a", "tk", "ed", chain, token))]}
+
+
+def copy_row(wallet: str | None, token: str | None) -> list[dict]:
+    """'📋 Copy wallet' and '📋 Copy CA', as Telegram `copy_text` buttons.
+
+    Reported with a repeat-buy card: "if a wallet buys, at least let me copy
+    it". The buyer was a short link and its full address sat at the end of
+    the folded details, so copying a buyer meant expanding a quote and
+    long-pressing -- on the one card whose point is the buyer. A `copy_text`
+    button costs no callback and copies in one tap (.184)."""
+    out = []
+    if wallet:
+        out.append({"text": "📋 Copy wallet", "copy_text": {"text": str(wallet)}})
+    if token:
+        out.append({"text": "📋 Copy CA", "copy_text": {"text": str(token)}})
+    return out
+
+
+def alert_keyboard(chain: str, token: str, wallet: str | None,
+                   state: dict | None = None) -> dict:
+    """A wallet alert's buttons: the copy row first, then this room's
+    tracking controls when there is a room state to show (`track_keyboard`).
+    With no state -- the home room's copy of an alert raised in another
+    room -- the copy row alone: tracking is a fact about a room, and a card
+    routed from elsewhere does not know this room's."""
+    rows = [r for r in [copy_row(wallet, token)] if r]
+    if state is not None:
+        rows += track_keyboard(chain, token, state).get("inline_keyboard") or []
+    return {"inline_keyboard": rows}
 
 
 def tracking_panel(state: dict, token: str, symbol=None,

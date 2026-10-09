@@ -104,7 +104,8 @@ def coalesce_group(category: str, chain: str | None, subject: str | None,
 @safe(None)
 def _claim(dest_id: int, key: str, category: str, family: str,
            priority: str, chain: str | None, subject: str | None,
-           mode: str | None, group: str, now: int) -> int | None:
+           mode: str | None, group: str, now: int, thread: str | None = None,
+           actor: str | None = None) -> int | None:
     """Claim the right to send this fact to this destination.
 
     None means somebody already claimed it -- a redelivered webhook, a
@@ -115,10 +116,10 @@ def _claim(dest_id: int, key: str, category: str, family: str,
     engine.execute(
         "INSERT INTO ops_deliveries(dedup_key,category,family,priority,"
         "chain,subject,destination_id,mode,state,coalesce_group,attempts,"
-        "created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+        "created_at,thread,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT (dedup_key, destination_id) DO NOTHING",
         (key, category, family, priority, chain, subject, dest_id, mode,
-         PENDING, group, 0, now), write=True)
+         PENDING, group, 0, now, thread, actor), write=True)
     row = engine.one(
         "SELECT id, state FROM ops_deliveries WHERE dedup_key=? "
         "AND destination_id=?", (key, int(dest_id)))
@@ -162,6 +163,35 @@ def _cooled(dest_id: int, chain: str | None, subject: str | None,
         "AND subject=? AND state=? AND sent_at IS NOT NULL AND sent_at > ? "
         "ORDER BY sent_at DESC LIMIT 1",
         (int(dest_id), str(subject), SENT, int(now) - int(cooldown_s)))
+
+
+@safe(None)
+def reply_target(dest_id: int, thread: str | None,
+                 actor: str | None = None) -> str | None:
+    """The message a new card in this conversation should reply to.
+
+    Reported with a repeat-buy card: "should be a reply message ... context
+    isn't clear". Every routed card stood alone, so a wallet adding to a
+    coin arrived with nothing tying it to the card about its first buy. The
+    same actor's newest card in the thread wins -- an add answers the buy it
+    adds to -- else the newest card in the thread at all, so the home room
+    reads one coin's activity as one conversation. Only SENT rows with a
+    message id: a card that never arrived is nothing to reply to.
+    """
+    if not thread:
+        return None
+    if actor:
+        row = engine.one(
+            "SELECT message_id FROM ops_deliveries WHERE destination_id=? "
+            "AND thread=? AND actor=? AND state=? AND message_id IS NOT NULL "
+            "ORDER BY id DESC LIMIT 1", (int(dest_id), thread, actor, SENT))
+        if row:
+            return str(row["message_id"])
+    row = engine.one(
+        "SELECT message_id FROM ops_deliveries WHERE destination_id=? "
+        "AND thread=? AND state=? AND message_id IS NOT NULL "
+        "ORDER BY id DESC LIMIT 1", (int(dest_id), thread, SENT))
+    return str(row["message_id"]) if row else None
 
 
 # ------------------------------------------------------------ the sender --
@@ -220,6 +250,12 @@ async def dispatch(category: str, *, chain: str | None = None,
     key = dedup_key(category, chain, subject, event)
     group = coalesce_group(category, chain, subject, now)
     meta = dict(meta or {})
+    # The conversation this card belongs to (`reply_target`), and the rooms
+    # that already hold the full card for this very fact. Popped: neither is
+    # something the sender should see.
+    thread = meta.pop("thread", None) or None
+    actor = meta.pop("actor", None) or None
+    carded = {str(a) for a in (meta.pop("carded_rooms", None) or [])}
 
     # Unauthorised destinations are included when a rule STILL POINTS AT
     # THEM, and only then. Filtering them out entirely made `decide`'s
@@ -236,12 +272,24 @@ async def dispatch(category: str, *, chain: str | None = None,
         out["considered"] += 1
         verdict = R.decide(category, pr, dest, routes)
         row_id = _claim(dest_id, key, category, fam, pr, chain, subject,
-                        verdict.get("mode"), group, now)
+                        verdict.get("mode"), group, now, thread, actor)
         if row_id is None:
             out["suppressed"] += 1
             out["rows"].append({"destination_id": dest_id,
                                 "state": "ALREADY",
                                 "why": "this fact already reached here"})
+            continue
+
+        # One alert, one card per room (section 31). A room watching this
+        # token got the full alert card from its own watch, with its own
+        # buttons; the routed copy on top of it is the same buy said twice.
+        if str(dest.get("address")) in carded:
+            why = (f"this room watches {subject} and already got the full "
+                   "alert card for this buy")
+            _settle(row_id, SUPPRESSED, why, now=now)
+            out["suppressed"] += 1
+            out["rows"].append({"destination_id": dest_id,
+                                "state": SUPPRESSED, "why": why})
             continue
 
         if not verdict.get("deliver"):
@@ -312,9 +360,14 @@ async def dispatch(category: str, *, chain: str | None = None,
                 body = render(1, [])
             except Exception:                                # noqa: BLE001
                 body = text
+        extra = {}
+        reply = reply_target(dest_id, thread, actor)
+        if reply:
+            extra["reply_to"] = reply
         try:
             mid = await _send(dest["kind"], dest["address"], body,
-                              {**meta, "category": category, "priority": pr})
+                              {**meta, **extra, "category": category,
+                               "priority": pr})
         except Exception as e:                               # noqa: BLE001
             # REDACTED before it is stored: these reasons are published on
             # /health, and an HTTP error's text can carry the request URL,

@@ -10,15 +10,23 @@
 // wallet, with how it was found (holder, trader, or both) as a chip and a
 // server-side filter, so the wallets stay in one place and are told apart
 // rather than split into a second list.
+//
+// The 2026-10-09 brief: this is "All wallets", and every row says whether
+// the wallet is GOOD (on the good-wallet roster, the Good wallets tab's
+// rule), NOT GOOD (judged, and not on it) or NOT JUDGED YET -- always with
+// why it is waiting, because "history not read yet" is not a bad record.
+// Verdict and Type (the holder's scan-time group) filter on the SERVER, so
+// the pager's total and the export are the filtered set's.
 
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
 import { usePeek } from "./QuickView";
 import { Segmented } from "./Segmented";
 import { ExportMenu, WalletRowActions } from "./WalletActions";
+import { VerdictChip } from "./WalletQuality";
 import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Chain, Panel, TokenLink, WalletLink, ago, num, usd } from "../lib/ui";
+import { Badge, Body, Chain, DataState, Panel, TokenLink, WalletLink, ago, num, usd } from "../lib/ui";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 
 /** What the walk measured for the wallet ON the token it was found on. */
@@ -40,11 +48,24 @@ interface Row {
   worth_usd: number | null; position_usd: number | null; stable_usd: number | null;
   trades: number; last_trade_ts: number | null; realised_usd: number | null;
   open_positions: number | null; history: string; evidence: string | null;
+  /** The roster's one rule on this wallet (the 2026-10-09 brief). Absent on
+   *  a server that does not judge this list yet -- unknown, not "not good". */
+  verdict_state?: "GOOD" | "NOT_GOOD" | "NOT_JUDGED" | null;
+  /** Why a NOT_JUDGED wallet is waiting ("history not read yet", ...). */
+  verdict_why?: string | null;
+  /** The holder's scan-time group (whales / rich / dormants / freshies);
+   *  traders have no size category, so none. */
+  group?: string | null;
 }
+
+type VerdictCounts = { good?: number; not_good?: number; not_judged?: number };
 
 interface Page {
   rows: Row[]; total: number;
   counts?: { holder: number; trader: number; "holder+trader": number };
+  /** Per verdict over the list before the verdict filter; absent on a
+   *  server that does not judge this list yet. */
+  verdict_counts?: VerdictCounts;
 }
 
 const PAGE = 50;
@@ -54,6 +75,37 @@ const HISTORY: Record<string, [string, "ok" | "warn" | "muted" | "info" | "bad"]
   FAILED: ["read failed", "bad"], RATE_LIMITED: ["rate-limited", "warn"],
   NOT_STARTED: ["not read", "muted"],
 };
+
+const VERDICTS: [string, string][] = [
+  ["all", "All"], ["good", "Good"], ["not_good", "Not good"], ["not_judged", "Not judged yet"],
+];
+const GROUPS: [string, string][] = [
+  ["all", "Any"], ["whales", "Whale"], ["rich", "Rich"], ["dormants", "Dormant"],
+  ["freshies", "Freshie"],
+];
+const VERDICT_WORD: Record<string, [string, "ok" | "bad" | "muted"]> = {
+  GOOD: ["good", "ok"], NOT_GOOD: ["not good", "bad"], NOT_JUDGED: ["not judged yet", "muted"],
+};
+
+/** The Verdict cell: good / not good / not judged yet, and WHY it is not
+ *  judged. A row with no verdict field at all is unknown, never "not good". */
+function Verdict({ r }: { r: Row }) {
+  if (!r.verdict_state) {
+    return <DataState state="unknown" note="This server does not report a verdict on this list yet." />;
+  }
+  const [w, tone] = VERDICT_WORD[r.verdict_state] ?? [r.verdict_state.toLowerCase(), "muted"];
+  const why = r.verdict_state === "NOT_JUDGED"
+    ? [r.verdict_why || "no reason recorded"]
+    : r.verdict_state === "GOOD" ? ["on the good-wallet roster"] : undefined;
+  return (
+    <span className="stack">
+      <VerdictChip label="Verdict" state={w} tone={tone} why={why} />
+      {r.verdict_state === "NOT_JUDGED" && (
+        <span className="muted small">{r.verdict_why || "no reason recorded"}</span>
+      )}
+    </span>
+  );
+}
 
 /** The "Found as" chip: holder, trader, or both, with the rank on each side. */
 function FoundAs({ r }: { r: Row }) {
@@ -95,14 +147,27 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
   // are the filtered set's. One write clearing `doff`, like the sort above.
   const [foundAs, setFoundAs] = useUrlState<string>(
     "dfound", "all", ["all", "holder", "trader"], ["doff"]);
+  // Verdict and Type: server-side too, one write each clearing `doff`.
+  const [verdict, setVerdict] = useUrlState<string>(
+    "verdict", "all", VERDICTS.map(([k]) => k), ["doff"]);
+  const [group, setGroup] = useUrlState<string>(
+    "group", "all", GROUPS.map(([k]) => k), ["doff"]);
   const [offset, setOffset] = useUrlNumber("doff", 0);
   const q = new URLSearchParams({ order, limit: String(PAGE), offset: String(offset), found_as: foundAs });
   if (chain) q.set("chain", chain);
+  // Only a SET filter is sent, so the default view is the call every
+  // version of the server answers.
+  if (verdict !== "all") q.set("verdict", verdict);
+  if (group !== "all") q.set("group", group);
   const live = useLive<Page>(`/discovery/wallets?${q}`, {
     interval: REFRESH.slow,
     isEmpty: (d) => !(d as Page).rows?.length,
   });
   const counts = live.data?.counts;
+  const vc = live.data?.verdict_counts;
+  // A server that answered without verdicts cannot filter by them: the
+  // options say so rather than returning an unfiltered list under a label.
+  const noVerdicts = !!live.data && !vc;
 
   const columns: Column<Row>[] = [
     { key: "wallet", label: "Wallet", sticky: true,
@@ -116,6 +181,9 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
     { key: "found_as", label: "Found as",
       hint: "How Discovery found the wallet: a top HOLDER a scan kept, one of the top 30 TRADERS of a token a /scan or Discovery run walked, or both. Why it was found, never whether it is good.",
       cell: (r) => <FoundAs r={r} /> },
+    { key: "verdict", label: "Verdict",
+      hint: "Good: on the good-wallet roster (a consistent or proven trader, not marked poor, do-not-follow or not a trader). Not judged yet always says why; waiting is never not good.",
+      cell: (r) => <Verdict r={r} /> },
     { key: "why", label: "Why",
       cell: (r) => r.category
         ? <Badge tone="info" title={r.because ?? ""}>{r.category.replace(/_/g, " ")}</Badge>
@@ -171,6 +239,8 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
         <ExportMenu label="Export" run={(fmt) => {
           const p = new URLSearchParams({ fmt, order, found_as: foundAs });
           if (chain) p.set("chain", chain);
+          if (verdict !== "all") p.set("verdict", verdict);
+          if (group !== "all") p.set("group", group);
           return download(`/discovery/wallets/export?${p}`);
         }} />
         <Pager offset={offset} limit={PAGE} total={live.data?.total ?? null} onOffset={setOffset} />
@@ -184,9 +254,22 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
                      ["holder", counts ? `holders · ${num(counts.holder + both)}` : "holders"],
                      ["trader", counts ? `traders · ${num(counts.trader + both)}` : "traders"],
                    ]} />
+        <Segmented label="Verdict" value={verdict} onChange={setVerdict}
+                   title="Good is the Good wallets tab's rule. Not judged yet: its history is not read, or it has no trades recorded; never a bad record."
+                   options={VERDICTS.map(([k, l]) => {
+                     const n = k === "all" ? null : vc?.[k as keyof VerdictCounts];
+                     return [k, n != null ? `${l} · ${num(n)}` : l,
+                             k !== "all" && noVerdicts ? "This server does not judge this list yet." : undefined];
+                   })} />
+        <Segmented label="Type" value={group} onChange={setGroup}
+                   title="The size or behaviour a holder was kept for at scan time. Traders have no size type."
+                   options={GROUPS.map(([k, l]) => [k, l,
+                     k !== "all" && noVerdicts ? "This server does not filter by type yet." : undefined])} />
       </div>
       <Body live={live}
-            empty={foundAs === "trader"
+            empty={verdict !== "all" || group !== "all"
+              ? "No wallet matches these filters."
+              : foundAs === "trader"
               ? "No trader yet. Every /scan or Discovery run on a Solana token walks its top 30 traders; they land here when the walk finishes."
               : "No top wallets yet. Run a Discovery scan on a contract; the wallets it keeps land here."}>
         {(d) => (

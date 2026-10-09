@@ -2298,10 +2298,11 @@ def intelligence(limit: int = 15) -> dict:
     # lookup and a fallback lookup each, on a page already doing sixty.
     # Both sides come back once and are partitioned here.
     #
-    # FIVE OF THESE LISTS COULD NEVER FILL. `wallet_scores` has exactly
-    # one writer, `wallet_intel.refresh_trust`, and it writes kind
-    # 'trust'; `repo.put_score` -- which would write the others -- has
-    # no callers at all. So "top smart money", "whales", "bots",
+    # FIVE OF THESE LISTS COULD NEVER FILL. Nothing in production writes
+    # `wallet_scores` (`wallet_intel.refresh_trust`, kind 'trust' only,
+    # had no caller and was deleted on the 2026-10-09 brief), and
+    # `repo.put_score` -- which would write the others -- has no callers
+    # at all. So "top smart money", "whales", "bots",
     # "kol-like" and "traders" each queried for a kind nothing has ever
     # produced, and five permanently empty panels said "no wallet has
     # enough graded history", a claim about history nobody read.

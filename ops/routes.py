@@ -49,6 +49,9 @@ _WORKSPACE = re.compile(r'workspace:\s*"([^"]+)"')
 _PRIMARY = re.compile(r'primary:\s*true')
 # Section 35: a workspace page kept behind its strip's "More" menu.
 _SECONDARY = re.compile(r'secondary:\s*true')
+# The 2026-10-09 brief: a page off the strip AND the More menu, still routed
+# and in the palette (the Wallets workspace's internals).
+_HIDDEN = re.compile(r'hidden:\s*true')
 
 # `{ path: "tokens/:chain/:token", element: <TokenDetail /> },`
 _ROUTE = re.compile(r'\{\s*path:\s*"([^"]+)",\s*element:\s*<(\w+)')
@@ -110,6 +113,7 @@ def pages() -> list[dict]:
             "workspace": ws.group(1) if ws else None,
             "primary": bool(_PRIMARY.search(chunk)),
             "secondary": bool(_SECONDARY.search(chunk)),
+            "hidden": bool(_HIDDEN.search(chunk)),
             "url": "/admin/" + m.group(1) if m.group(1) else "/admin/",
         })
     return out

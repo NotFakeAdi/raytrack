@@ -98,9 +98,10 @@ export default function WorkspaceTabs() {
 /**
  * Section 35: the pages a workspace keeps one click further in.
  *
- * The Wallets strip is the owner's eight categories; candidates, rankings,
- * behaviour, operators, cleanup and sources are real pages a person still
- * needs, just not the first thing to read. A native `<details>`, so it
+ * The Wallets strip is three tabs (the 2026-10-09 brief); the P&L
+ * leaderboard and Candidates are real pages a person still needs, just
+ * not the first thing to read. (A `hidden` page is in neither the strip
+ * nor this menu -- only its route and the palette.) A native `<details>`, so it
  * opens from the keyboard with no focus trap to get wrong. It closes when
  * a page is chosen and whenever the route changes, and while one of its
  * pages is open it says which ("More · Operators") and is lit like a tab.

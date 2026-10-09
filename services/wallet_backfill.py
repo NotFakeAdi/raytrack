@@ -89,14 +89,19 @@ BACKGROUND_QUEUE_CAP = 60
 # Discovery's top wallets are read in full over time (.186, asked with a
 # screenshot of a run's table: "I need all entries filled dig deep. fix it
 # for all ca's in future and past scanned"). Every top wallet of every run is
-# queued, past runs by `wallet_discovery.history_sweep`, and a Discovery read
-# RESUMES (it used to get one pass) until it covers the longest record window
-# or hits its own page ceiling. What keeps that affordable is the allowance
-# below: background Solana reads spend the Helius key the webhook runs on, so
-# they get a fixed number of pages an hour and wait for the next hour past it.
-# An investigation (priority 1) and a tracked wallet (2) are never held back.
-DISCOVERY_SWEEP_EVERY = 10 * 60   # how often idle workers queue past runs
-DISCOVERY_SWEEP_BATCH = 12        # top wallets queued per discovery sweep
+# queued BY THE RUN ITSELF (`request(scan=True)`, past the background cap and
+# inside SCAN_LINE_MAX), and a Discovery read RESUMES (it used to get one
+# pass) until it covers the longest record window or hits its own page
+# ceiling. What keeps that affordable is the allowance below: background
+# Solana reads spend the Helius key the webhook runs on, so they get a fixed
+# number of pages an hour and wait for the next hour past it. An
+# investigation (priority 1) and a tracked wallet (2) are never held back.
+#
+# `wallet_discovery.history_sweep` is GONE (the 2026-10-09 brief). It only
+# re-queued wallets the cap had refused, and a scan's own wallets are no
+# longer refused; under newest-first its fresh timestamps would also have
+# pushed old runs ahead of the scan just run. Old runs' never-read Solana
+# wallets are still reached by `registry_sweep`, at priority 4.
 DISCOVERY_PASS_PAGES = 3          # pages per pass for a Discovery wallet
 FIRST_READ_RESERVE = 12           # pages an hour kept for never-read wallets
 HELD_BACK_RETRY = 180             # how soon a held-back job asks again
@@ -208,17 +213,73 @@ def queued_background() -> int:
         "AND COALESCE(priority, 5) >= 3", (QUEUED,), default=0) or 0)
 
 
-def _queued_discovery() -> int:
-    return engine.scalar(
-        "SELECT COUNT(*) FROM wallet_backfills WHERE state=? AND "
-        "requested_by='discovery'", (QUEUED,), default=0) or 0
+# THE SCAN LINE: what a scan just found, read ahead of the backlog and never
+# refused by BACKGROUND_QUEUE_CAP (the 2026-10-09 brief: "when scan is done
+# in either telegram or website, find the best wallets based on that
+# play"). The cap turned a fresh scan's own wallets away while the line was
+# full of older runs' wallets, so the scan somebody had just run was the one
+# that never got read.
+#
+# BOUNDED, because an unbounded exemption is the 589 -> 840 blow-up the cap
+# was built to stop. SCAN_LINE_MAX is about a day of reads at 40 pages an
+# hour. A scan request that would add to a full line first DROPS the
+# line's oldest never-run row (`_make_scan_room`): never a started one
+# (deleting it would erase the coverage it read) and never a tracked
+# wallet's. A dropped wallet was never read, so it reads "not read", which
+# is true. /health counts the drops (providers.backfill.scan_line).
+SCAN_LINE_MAX = 300
+SCAN_LINE_WHERE = ("state='QUEUED' AND priority=3 "
+                   "AND requested_by='discovery'")
+_scan_line = {"dropped": 0}
+
+
+@safe(0)
+def scan_line_waiting() -> int:
+    """Scan wallets waiting for their read (`SCAN_LINE_WHERE`)."""
+    return int(engine.scalar(
+        f"SELECT COUNT(*) AS n FROM wallet_backfills WHERE {SCAN_LINE_WHERE}",
+        default=0) or 0)
+
+
+def _make_scan_room() -> bool:
+    """True when the scan line can take one more wallet -- at once when it
+    is under SCAN_LINE_MAX, otherwise after dropping its OLDEST row that has
+    never run and is not a tracked wallet's. False when nothing could go
+    (every waiting row has run before, or is tracked): the request is then
+    refused out loud rather than growing the line past its ceiling.
+
+    SELECT, then DELETE by key: Postgres has no DELETE ... LIMIT. The DELETE
+    repeats the never-run guard, so a row the worker claimed in between is
+    left alone and the next candidate is tried.
+    """
+    if scan_line_waiting() < SCAN_LINE_MAX:
+        return True
+    try:
+        import personal
+        tracked = sorted(personal.tracked_addresses(None))
+    except Exception:                                        # noqa: BLE001
+        tracked = []
+    skip = (f" AND wallet NOT IN ({','.join('?' * len(tracked))})"
+            if tracked else "")
+    oldest = engine.query(
+        f"SELECT chain, wallet FROM wallet_backfills WHERE {SCAN_LINE_WHERE} "
+        f"AND started_ts IS NULL AND finished_ts IS NULL{skip} "
+        f"ORDER BY requested_ts ASC, wallet ASC LIMIT 5", tuple(tracked)) or []
+    for r in oldest:
+        if engine.affected(
+                f"DELETE FROM wallet_backfills WHERE chain=? AND wallet=? AND "
+                f"{SCAN_LINE_WHERE} AND started_ts IS NULL "
+                f"AND finished_ts IS NULL", (r["chain"], r["wallet"])):
+            _scan_line["dropped"] += 1
+            return True
+    return False
 
 
 # EVERY KNOWN SOLANA WALLET IS READ ONCE. Asked as "have you scored all sol
 # wallets? If not do it": the quality engine can only judge a wallet whose
-# trades it holds, and until now history was read for Discovery's top wallets
-# (`history_sweep`), investigations and tracked wallets -- so most of the
-# registry had never been read and could never be assessed.
+# trades it holds, and until now history was read for Discovery's top wallets,
+# investigations and tracked wallets -- so most of the registry had never
+# been read and could never be assessed.
 #
 # BELOW DISCOVERY, ON PURPOSE. Priority 4, so what a scan just found is read
 # before the backlog, and queued only while the background line is under
@@ -436,7 +497,8 @@ def coverage_start(row: dict | None) -> int | None:
 @safe({"state": FAILED, "why": "the store would not take the request"})
 def request(chain: str, wallet: str, *, priority: int = 5,
             reason: str | None = None, requested_by: str | None = None,
-            force: bool = False, dormant: bool | None = None) -> dict:
+            force: bool = False, dormant: bool | None = None,
+            scan: bool = False) -> dict:
     """Queue (or re-prioritise) a backfill. Returns the job's status.
 
     Asking again never creates a second job. A queued job is raised to the
@@ -447,6 +509,12 @@ def request(chain: str, wallet: str, *, priority: int = 5,
     `dormant` marks a dormant wallet's read (see DORMANT_REASON). None asks
     the registry, for background requests only -- a caller that already
     knows (a Discovery run, before its sightings are written) says so.
+
+    `scan` is a wallet a scan just found (a /scan or Discovery run's kept
+    holders, a top-30 walk's traders). It is NOT refused by the background
+    cap; the scan line's own ceiling bounds it instead (SCAN_LINE_MAX).
+    Nothing else changes: the priority, REFRESH_AFTER and the hourly
+    allowance are the same as any background read's.
     """
     chain = (chain or "").lower()
     if chain not in CHAINS:
@@ -486,11 +554,23 @@ def request(chain: str, wallet: str, *, priority: int = 5,
     # REFUSED OUT LOUD, with a state of its own. A request that silently
     # evaporated would leave the page saying "queued" about a job that
     # does not exist, which is the failure this whole change is about.
-    if (not row and int(priority) >= 3 and not force
+    #
+    # A SCAN'S OWN WALLET IS NOT REFUSED (the 2026-10-09 brief): the scan
+    # line has its own ceiling, checked where the row would join it. The
+    # exemption holds only for a row the line COUNTS (`SCAN_LINE_WHERE`:
+    # priority 3, requested by Discovery), so that ceiling always bounds it.
+    scan = (bool(scan) and not force and int(priority) == 3
+            and requested_by == "discovery")
+    if (not row and int(priority) >= 3 and not force and not scan
             and queued_background() >= cap):
         return {"state": NOT_QUEUED, "chain": chain, "wallet": addr,
                 "why": (f"{queued_background()} background reads are "
                         f"already waiting; this one is not queued yet")}
+    if not row and scan and not _make_scan_room():
+        return {"state": NOT_QUEUED, "chain": chain, "wallet": addr,
+                "why": (f"the scan line is full ({SCAN_LINE_MAX} waiting) and "
+                        f"every one of them has been read before or is "
+                        f"tracked; this one is not queued yet")}
     if not row:
         engine.execute(
             "INSERT INTO wallet_backfills(chain,wallet,state,priority,reason,"
@@ -519,12 +599,21 @@ def request(chain: str, wallet: str, *, priority: int = 5,
     #
     # A PROMOTION IS NOT A RE-QUEUE. Priority 1 and 2 pass, which is what
     # opening a wallet does, and is the whole point of keeping room.
-    if (int(priority) >= 3 and not force
+    if (int(priority) >= 3 and not force and not scan
             and state in (COMPLETE, PARTIAL, FAILED)
             and queued_background() >= cap):
         return {**status(chain, addr), "requeued": False,
                 "why": (f"{queued_background()} background reads are "
                         f"already waiting; this one keeps what it has")}
+    # A scan re-queueing a wallet it has read before JOINS the scan line, so
+    # it obeys the line's ceiling too. A row already in the line is only
+    # re-stamped, and a tracked or opened one (priority 1-2) never joins it.
+    in_line = (state == QUEUED and int(row.get("priority") or 5) == 3
+               and row.get("requested_by") == "discovery")
+    if scan and best == 3 and not in_line and not _make_scan_room():
+        return {**status(chain, addr), "requeued": False,
+                "why": (f"the scan line is full ({SCAN_LINE_MAX} waiting); "
+                        f"this one keeps what it has")}
     engine.execute(
         "UPDATE wallet_backfills SET state=?, priority=?, reason=COALESCE(?, "
         "reason), requested_by=COALESCE(?, requested_by), requested_ts=?, "
@@ -601,7 +690,17 @@ def next_job(now: int | None = None) -> dict | None:
         # get the deepest history the hour allows). `reason` is TEXT on
         # both backends, so a prefix LIKE is portable; `detail` is JSONB
         # on Postgres and could not carry the mark.
+        #
+        # NEWEST SCAN FIRST (the 2026-10-09 brief), right after the stored
+        # priority: priority-3 requests inside one 10-minute bucket are one
+        # scan, and the newest bucket goes first, so the scan somebody just
+        # ran no longer waits behind every older run's wallets. Inside a
+        # bucket the order below still holds. Tiers 0-2 (investigation,
+        # tracked, candidate) still come before every scan. Integer
+        # division on both backends: `requested_ts` is an integer column.
         f"ORDER BY {tier} ASC, priority ASC, "
+        "CASE WHEN priority = 3 THEN -(COALESCE(requested_ts, 0) / 600) "
+        "ELSE 0 END ASC, "
         "CASE WHEN state=? THEN 1 ELSE 0 END ASC, "
         "CASE WHEN reason LIKE ? THEN 0 ELSE 1 END ASC, "
         "requested_ts ASC LIMIT 1",
@@ -1752,7 +1851,6 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     last_sweep = 0.0
     last_describe = 0.0
     last_profile = 0.0
-    last_discovery = 0.0
     last_registry = 0.0
     try:
         if n := await supply_catchup():
@@ -1780,23 +1878,10 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     except Exception as e:                                   # noqa: BLE001
         print("[backfill] could not resume discovery partials:", type(e).__name__)
     while not (stop and stop.is_set()):
-        # Past runs' never-read top wallets, queued on their own clock rather
-        # than only when idle: resumes that were due kept the worker busy, so
-        # the sweep never ran and a run just scanned was never queued (.187).
-        # Queued while the queue is short -- faster than the allowance reads
-        # would only grow a list nobody is served from -- and not gated on the
-        # hour's room: a queued wallet says "queued" and waits its turn.
-        if (time.time() - last_discovery >= DISCOVERY_SWEEP_EVERY
-                and _queued_discovery() < 2 * DISCOVERY_SWEEP_BATCH):
-            last_discovery = time.time()
-            try:
-                from services import wallet_discovery as _wd
-                if queued := _wd.history_sweep(DISCOVERY_SWEEP_BATCH):
-                    print(f"[backfill] discovery sweep queued {queued}")
-            except Exception as e:                           # noqa: BLE001
-                print("[backfill discovery sweep]", type(e).__name__, str(e)[:100])
-        # Then the rest of the registry, below Discovery and under half the
-        # cap (see registry_sweep), so every known Solana wallet is read once.
+        # The registry, below a scan's wallets and under half the cap (see
+        # registry_sweep), so every known Solana wallet is read once. A
+        # scan queues its own wallets (`request(scan=True)`); there is no
+        # past-runs sweep any more (the 2026-10-09 brief).
         if time.time() - last_registry >= REGISTRY_SWEEP_EVERY:
             last_registry = time.time()
             try:
@@ -1832,9 +1917,9 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                               f"refreshed {got['refreshed']}")
                 except Exception as e:                       # noqa: BLE001
                     print("[backfill profiles]", type(e).__name__, str(e)[:100])
-            # GATED ON DEPTH, like the discovery sweep twenty lines up and
-            # for the identical reason. Without it this was the half that
-            # grew the queue past anything the allowance could reach.
+            # GATED ON DEPTH, like the cap in `request` and for the
+            # identical reason. Without it this was the half that grew the
+            # queue past anything the allowance could reach.
             if (time.time() - last_sweep >= SWEEP_EVERY
                     and queued_background() < BACKGROUND_QUEUE_CAP):
                 last_sweep = time.time()
@@ -1862,6 +1947,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                 _park(job, _now() + HELD_BACK_RETRY)
                 await asyncio.sleep(poll)
                 continue
+        done = None
         try:
             pages = None
             if (job.get("chain") == "solana" and not skip
@@ -1872,7 +1958,8 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                 # Not Helius pages, so not the Helius allowance. Zerion's own
                 # daily budget and its reserve are what bound this.
                 pages = DISCOVERY_PASS_PAGES
-            await run(job["chain"], job["wallet"], pages=pages, skip=skip)
+            done = await run(job["chain"], job["wallet"], pages=pages,
+                             skip=skip)
         except asyncio.CancelledError:
             raise
         except Exception as e:                               # noqa: BLE001
@@ -1885,7 +1972,27 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                      _now() + 600, job["chain"], job["wallet"]), write=True)
             except Exception:                                # noqa: BLE001
                 pass
+        # JUDGED AS SOON AS ITS HISTORY LANDS (the 2026-10-09 brief). A
+        # scan's wallet used to wait for the 10-minute verdict sweep, whose
+        # 600-wallet window it might not even be in, before it could be
+        # called good. Here, not inside `run()`: the inline /walletcheck
+        # read must not pay for a verdict on top of its read.
+        if (done or {}).get("state") in (PARTIAL, COMPLETE):
+            await _verdict_after(job["chain"], job["wallet"])
         await asyncio.sleep(0.5)
+
+
+async def _verdict_after(chain: str, wallet: str) -> None:
+    """Refresh one wallet's stored verdict -- and so its good-wallet roster
+    membership, which `refresh_verdicts` updates in the same step -- right
+    after a read finished. Cheap when nothing new arrived (`stale()` finds
+    no new evidence). Never raises: the sweep is still the catch-up."""
+    try:
+        from services import wallet_evaluator as WE
+        await asyncio.to_thread(WE.refresh_verdicts, [(chain, wallet)],
+                                limit=1)
+    except Exception as e:                                   # noqa: BLE001
+        print("[backfill] verdict", type(e).__name__, str(e)[:120])
 
 
 def sweep(limit: int = SWEEP_BATCH, now: int | None = None) -> int:
@@ -1980,6 +2087,10 @@ def metrics(window: int = 86400) -> dict:
         "queued_by_priority": {PRIORITIES.get(k, str(k)): v
                                for k, v in sorted(by_priority.items())},
         "waiting_by_tier": by_tier,
+        # The scan line and its ceiling. `dropped_since_start` counts
+        # never-read scan rows taken off a full line by this process.
+        "scan_line": {"waiting": scan_line_waiting(), "max": SCAN_LINE_MAX,
+                      "dropped_since_start": _scan_line["dropped"]},
         "oldest_queued_s": (now - oldest["t"]) if oldest.get("t") else None,
         "by_state": by_state,
         "finished_24h": len(done),

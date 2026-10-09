@@ -1,4 +1,14 @@
-// The wallet database: filtered, ranked, selectable, exportable.
+// ALL WALLETS: every wallet a scan found, then everything ever observed.
+//
+// The 2026-10-09 brief made this the first of three Wallets tabs (All
+// wallets | Good wallets | Tracked). It opens on the wallets a /scan or a
+// Discovery run kept -- top holders worth keeping and the top 30 traders --
+// each with its verdict (Good / Not good / Not judged yet, and why), filtered
+// on the server (`DiscoveredWallets`). The tiles, "Who is good" (a second,
+// MEASURED-based meaning of good), the Highlights rankings and the Behaviour
+// links went: good has one meaning now, the roster on Good wallets, and
+// those reads cost a 200-wallet ledger replay per load. "All observed" stays
+// one toggle away. The rest of this note is about that inventory.
 //
 // Three things this page has to get right, and they are all the same thing.
 //
@@ -31,13 +41,11 @@ import {
   filterParams,
 } from "../lib/intel";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
-import { REFRESH, type Live, useLive } from "../lib/refresh";
-import { Link } from "react-router-dom";
+import { useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, DataState, Freshly, Panel, Prov, StaleNote, Stat, Table, Tabs,
-  WalletLink, Worth, ago, num, pct, usd,
+  Badge, Body, Chain, Freshly, Panel, StaleNote, Tabs,
+  WalletLink, Worth, ago, num, usd,
 } from "../lib/ui";
-import { QUALITY_TONES, VerdictChip } from "../components/WalletQuality";
 import ChainTabs from "../components/ChainTabs";
 import ClearFilters from "../components/ClearFilters";
 import Pager from "../components/Pager";
@@ -45,13 +53,6 @@ import { usePeek } from "../components/QuickView";
 import { useUrlFilters, useUrlNumber, useUrlState } from "../lib/urlstate";
 import { Segmented } from "../components/Segmented";
 
-// Part 16's behaviours. Each is a RANKING -- a server-side ordering with its
-// own sample floor -- so a behaviour opens that ranking rather than pretending
-// to be a column filter on this table, which the store does not hold.
-const BEHAVIOURS: [string, string][] = [
-  ["dormant", "DORMANT"], ["early", "EARLY"], ["dca", "DCA"],
-  ["profit_takers", "PROFIT TAKER"], ["smart_money", "SMART MONEY"], ["fresh", "FRESH"],
-];
 const STATUS_TABS: [string, string][] = [
   ["", "All"], ["OBSERVED", "Observed"], ["INTERESTING", "Interesting"],
   ["CANDIDATE", "Candidate"], ["REVIEWED", "Approved"], ["WATCHER", "Watcher"],
@@ -78,342 +79,6 @@ function loadDensity(): Density {
     /* private mode; the default is fine */
   }
   return "normal";
-}
-
-interface RankRow {
-  chain: string; wallet: string; metric: number | null; sample: number | null;
-}
-interface RankBatch {
-  rankings: Record<string, { rows: RankRow[]; meta?: { error?: string } }>;
-}
-
-/** The four strips above the table, in ONE request. §3 and the dashboard
- *  rule "a new poll on a page is a new clock": each strip used to own a
- *  `useLive` on the per-kind ranking route, so this page opened with four
- *  reads of one table under four cache keys the store cannot fold. The
- *  batch route below runs the same four queries server-side.
- *
- *  Written without a quoted path on purpose: the test that checks every
- *  route the app calls exists scans these files for one, and it cannot
- *  tell a sentence about a path from a call to it. */
-//  "Top discovery" was the fourth strip and went in section 36: worth to US
-//  is not trading skill, and it read as "the best wallets" at the top of
-//  the page.
-const STRIP_KINDS = ["early", "dormant", "profit_takers"];
-
-/** The ranking strips above the table (§3). Each links to its full page. */
-function RankStrip({
-  title,
-  kind,
-  note,
-  format,
-  live,
-}: {
-  title: string;
-  kind: string;
-  note: string;
-  format: (v: number | null) => React.ReactNode;
-  live: Live<RankBatch>;
-}) {
-  // The batch answers for every kind at once, so the empty state is this
-  // strip's own: a sibling having rows does not mean this one does.
-  const slot = live.data?.rankings?.[kind];
-  const rows = slot?.rows ?? [];
-  const strip: Live<RankBatch> = {
-    ...live,
-    state: live.state === "live" && !rows.length ? "empty" : live.state,
-  };
-  return (
-    <Panel title={title} note={note}
-           actions={<Link to="/admin/rankings">all →</Link>}>
-      <Body live={strip} empty={slot?.meta?.error
-        ?? "Nothing clears this ranking's floor yet."}>
-        {() => (
-          <Table
-            dense
-            head={["Wallet", "", "n"]}
-            rows={rows.map((r) => [
-              <WalletLink chain={r.chain} address={r.wallet} />,
-              format(r.metric),
-              <span className="sample">{num(r.sample)}</span>,
-            ])}
-          />
-        )}
-      </Body>
-    </Panel>
-  );
-}
-
-interface Leader {
-  chain: string;
-  wallet: string;
-  nickname?: string | null;
-  evidence_state: string | null;
-  evidence_next?: string | null;
-  trader_quality: string | null;
-  follow_state?: string | null;
-  recent_form?: string | null;
-  form_90d?: string | null;
-  why: string[];
-  graded_positions: number | null;
-  closed_positions?: number | null;
-  graded_tokens: number | null;
-  days_covered: number | null;
-  data_confidence: string | null;
-  total_pnl_usd: number | null;
-}
-
-interface Overview {
-  ok?: boolean;
-  observed: number;
-  evidence: { by_state: Record<string, number>; measured: number;
-              consistent?: number; proven: number; notable: number;
-              examined: number; qualified: number; leaders?: Leader[];
-              built_at?: number | null; complete: boolean; note: string };
-  characteristics: { dormant: number; freshie: number; whale: number; rich: number;
-                     examined: number; of: number; complete: boolean; note: string };
-  source?: string | null;
-  methods?: Record<string, string>;
-  built_at: number;
-}
-
-/** Where each tile goes: the list that holds exactly the wallets it counts.
- *  The evidence rungs open Top Traders with the page's own defaults and
- *  only the rung added -- the server counts them with those same
- *  arguments (`wallet_overview.LIST_ARGS`). */
-const RUNG_LINK = (rung: string) => `/admin/top-wallets?period=all&min_evidence=${rung}`;
-
-/** A tile's link on the chain the overview is counting: the ALL-chains
- *  list under a Solana-only count would be a different set again. */
-const onChain = (to: string, chain: string) =>
-  chain ? `${to}${to.includes("?") ? "&" : "?"}chain=${encodeURIComponent(chain)}` : to;
-
-const word = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLowerCase();
-
-/**
- * WHO IS GOOD, WHY, AND ON HOW MUCH EVIDENCE (section 36).
- *
- * Seven tiles, the owner's -- Proven, Notable, Consistent, Dormant,
- * Freshies, Whales, Rich -- each counted by the SERVER
- * (`/intel/top-wallets/overview`) with the same reader as the list it
- * opens, so a tile never says 12 over a list of 9. Then the wallets
- * themselves: the measured-or-better leaders with their evidence, verdict
- * and the reasons that earned it. The engine's internal counters
- * (assessed, machines, candidates awaiting a call) are not here; scoring
- * progress is on /health. A count over a partial universe is a floor
- * ("≥"), with the universe in its hint.
- */
-function WalletsOverview({ chain }: { chain: string }) {
-  const q = chain ? `?chain=${encodeURIComponent(chain)}` : "";
-  const ov = useLive<Overview>(`/intel/top-wallets/overview${q}`,
-                               { interval: REFRESH.slow });
-  const floor = (complete: boolean | undefined, n: number | undefined) =>
-    n == null ? "—" : `${complete ? "" : "≥ "}${num(n)}`;
-  return (
-    <>
-      <StaleNote reads={[{ what: "the wallet overview", ...ov }]} />
-      <Body live={ov} rows={2}>
-        {(d) => {
-          const e = d.evidence;
-          const c = d.characteristics;
-          const m = d.methods ?? {};
-          return (
-            <>
-              <div className="stats overview-tiles">
-                <Stat label="Proven" value={floor(e.complete, e.proven)} tone="ok"
-                      hint="evidence PROVEN or above" to={onChain(RUNG_LINK("PROVEN"), chain)} />
-                <Stat label="Notable" value={floor(e.complete, e.notable)} tone="ok"
-                      hint="evidence NOTABLE or above" to={onChain(RUNG_LINK("NOTABLE"), chain)} />
-                <Stat label="Consistent" value={floor(e.complete, e.consistent)} tone="ok"
-                      hint="evidence CONSISTENT or above"
-                      to={onChain(RUNG_LINK("CONSISTENT"), chain)} />
-                <Stat label="Dormant" value={floor(c.complete, c.dormant)}
-                      hint="quiet against their own rhythm"
-                      to={onChain("/admin/dormant?view=classified", chain)} />
-                <Stat label="Freshies" value={floor(c.complete, c.freshie)}
-                      hint="bought early in their own life" to={onChain("/admin/freshies", chain)} />
-                <Stat label="Whales" value={floor(c.complete, c.whale)}
-                      hint="$100K+, largest known figure" to={onChain("/admin/whales", chain)} />
-                <Stat label="Rich" value={floor(c.complete, c.rich)}
-                      hint="$20K–$100K, largest known figure"
-                      to={onChain("/admin/whales?tab=rich", chain)} />
-              </div>
-              {/* What each half examined and how a rung is earned, said once
-                  -- one hover on the line, not a paragraph on every tile. */}
-              <p className="muted small overview-note">
-                <Prov source={d.source ?? "RayTrack ledger"} at={d.built_at}
-                      method={["proven", "notable", "consistent"]
-                        .map((r) => m[`evidence_${r}`]).filter(Boolean).join(" ") || m.evidence_state}
-                      basis={`${num(d.observed)} wallets observed; ${num(e.measured)} measured or better`}>
-                  How these are counted
-                </Prov>
-                {" · "}Evidence: {e.note} Characteristics: {c.note}
-              </p>
-              <Leaders rows={e.leaders ?? []} builtAt={e.built_at ?? d.built_at}
-                       methods={m} chain={chain} />
-            </>
-          );
-        }}
-      </Body>
-    </>
-  );
-}
-
-/** The wallets the overview is about: measured or better, best evidence
- *  first, each with WHY and the size of the record behind the verdict. */
-function Leaders({ rows, builtAt, methods, chain }: {
-  rows: Leader[]; builtAt?: number | null; methods: Record<string, string>; chain: string;
-}) {
-  const columns: Column<Leader>[] = [
-    { key: "wallet", label: "Wallet", sticky: true,
-      cell: (r) => (
-        <span className="stack">
-          <WalletLink chain={r.chain} address={r.wallet} from="Wallets overview" />
-          <Chain chain={r.chain} />
-        </span>
-      ) },
-    { key: "evidence", label: "Evidence", hint: methods.evidence_state,
-      cell: (r) => (
-        <VerdictChip label="Evidence" state={r.evidence_state}
-                     tone={QUALITY_TONES.evidence[r.evidence_state ?? ""]}
-                     why={r.why} next={r.evidence_next} />
-      ) },
-    { key: "quality", label: "Trader", hint: methods.trader_quality,
-      cell: (r) => (
-        <VerdictChip label="Trader quality" state={r.trader_quality}
-                     tone={QUALITY_TONES.quality[r.trader_quality ?? ""]} />
-      ) },
-    { key: "form", label: "Recent form", abbr: "Form", hint: methods.form_90d,
-      cell: (r) => {
-        const f = r.recent_form ?? r.form_90d;
-        return f ? <Badge tone={/STRONG|GOOD|POSITIVE/.test(f) ? "ok"
-                                : /WEAK|NEGATIVE/.test(f) ? "bad" : "muted"}>{word(f)}</Badge>
-                 : <DataState state="unknown" />;
-      } },
-    { key: "why", label: "Why",
-      cell: (r) => (r.why.length
-        ? <ul className="why-list">{r.why.map((w) => <li key={w}>{w}</li>)}</ul>
-        : <span className="muted small">no positive evidence recorded</span>) },
-    { key: "evidence_size", label: "On how much", abbr: "Sample",
-      hint: "Graded positions (a fully known result), the tokens they span, the days RayTrack has seen the wallet, and how much of its record could be read.",
-      cell: (r) => (
-        <span className="small">
-          {num(r.graded_positions)} graded · {num(r.graded_tokens)} tokens
-          {" · "}{r.days_covered != null ? `${Math.round(r.days_covered)}d` : "—"}
-          {" · "}<VerdictChip label="Data confidence" state={r.data_confidence}
-                              tone={QUALITY_TONES.confidence[r.data_confidence ?? ""]} />
-        </span>
-      ) },
-    { key: "pnl", label: "P&L (all time)", abbr: "P&L", align: "right",
-      hint: methods.total_pnl_usd,
-      cell: (r) => (r.total_pnl_usd == null ? <DataState state="not_measured" /> : (
-        <Prov source="RayTrack ledger" at={builtAt} chain={r.chain} subject={r.wallet}
-              method={methods.total_pnl_usd} basis="lifetime, every recorded trade">
-          <span className={r.total_pnl_usd >= 0 ? "ok" : "bad"}>{usd(r.total_pnl_usd)}</span>
-        </Prov>)) },
-  ];
-  return (
-    <Panel title="Who is good" note="measured or better, best evidence first"
-           actions={<Link to={onChain(`${RUNG_LINK("MEASURED")}&order_by=consistency`, chain)}>all →</Link>}>
-      <DataTable rows={rows} columns={columns} dense
-                 rowKey={(r) => `${r.chain}:${r.wallet}`}
-                 empty={`No wallet has reached MEASURED yet. ${methods.evidence_measured ?? ""} The ledger fills as tracked wallets trade and histories are read.`} />
-    </Panel>
-  );
-}
-
-interface RosterEvent {
-  id: number;
-  chain: string;
-  wallet: string;
-  nickname?: string | null;
-  change: "ADDED" | "REMOVED";
-  at: number;
-  before: string | null;
-  after: string | null;
-  why: string | null;
-  silent: boolean;
-  announced_at: number | null;
-}
-
-interface Roster {
-  ok?: boolean;
-  reason?: string;
-  good: number | null;
-  baseline: string | null;
-  last_digest_at: number | null;
-  interval_min: number;
-  events: RosterEvent[];
-}
-
-/**
- * GOOD WALLETS — RECENT CHANGES (.399). The roster the Home group's
- * "Good wallets update" reports: how many wallets are good now, and the
- * latest that entered or left the good category, with the quality word
- * before and after and why. One slow read of a stored table; a change made
- * during a re-assessment after a rules change is marked as the silent
- * baseline it was, never as news.
- */
-function RosterChanges({ chain }: { chain: string }) {
-  const q = chain ? `?chain=${encodeURIComponent(chain)}` : "";
-  const live = useLive<Roster>(`/wallets/roster${q}`, { interval: REFRESH.slow });
-  const columns: Column<RosterEvent>[] = [
-    { key: "at", label: "When", sort: (r) => r.at,
-      cell: (r) => <span className="small">{ago(r.at)} ago</span> },
-    { key: "wallet", label: "Wallet", sticky: true,
-      cell: (r) => (
-        <span className="stack">
-          <WalletLink chain={r.chain} address={r.wallet} from="Good wallets" />
-          <Chain chain={r.chain} />
-        </span>
-      ) },
-    { key: "change", label: "Change",
-      cell: (r) => (
-        <Badge tone={r.change === "ADDED" ? "ok" : "bad"}>
-          {r.change === "ADDED" ? "Added" : "Removed"}
-        </Badge>
-      ) },
-    { key: "moved", label: "Before → after",
-      cell: (r) => (
-        <span className="small">
-          {word(r.before) || (r.change === "ADDED" ? "not good" : "good")}
-          {" → "}
-          <b>{word(r.after) || (r.change === "ADDED" ? "good" : "not good")}</b>
-        </span>
-      ) },
-    { key: "why", label: "Why",
-      cell: (r) => (
-        <span className="small">
-          {r.why ?? <span className="muted">no reason recorded</span>}
-          {r.silent && (
-            <span className="muted"> · baseline, not announced</span>
-          )}
-        </span>
-      ) },
-  ];
-  return (
-    <Panel title="Good wallets — recent changes" live={live}
-           note="added to or removed from the good category, newest first">
-      <Body live={live} rows={3}>
-        {(d) => (
-          <>
-            <p className="muted small">
-              {d.good == null ? "The good-wallet count could not be read."
-                : `${num(d.good)} wallet${d.good === 1 ? "" : "s"} good now.`}
-              {d.baseline && d.baseline !== "LIVE" &&
-                " Verdicts are being re-assessed, so changes are recorded and not announced yet."}
-              {d.last_digest_at
-                ? ` Last Home-group update ${ago(d.last_digest_at)} ago.`
-                : " No Home-group update has gone out yet."}
-            </p>
-            <DataTable rows={d.events} columns={columns} dense
-                       rowKey={(r) => String(r.id)}
-                       empty="No wallet has entered or left the good category yet." />
-          </>
-        )}
-      </Body>
-    </Panel>
-  );
 }
 
 const emptyFilters = {
@@ -454,24 +119,12 @@ export default function Wallets() {
   // of every suggestion list -- both easy to do to forty wallets by accident.
   const [arming, setArming] = useState<string | null>(null);
   const [density, setDensity] = useState<Density>(loadDensity);
-  // .172: the default view is the top wallets Discovery kept; the full
-  // inventory -- every wallet ever glimpsed, mostly one sighting and
-  // dashes -- is one click away and stops polling while it is not shown.
+  // .172: the default view is the wallets scans found; the full inventory
+  // -- every wallet ever glimpsed, mostly one sighting and dashes -- is one
+  // click away and stops polling while it is not shown. The page itself
+  // polls nothing else: no tiles, no rankings (the 2026-10-09 brief), and
+  // scoring progress is on /health (`wallet_scoring`).
   const [view, setView] = useUrlState<string>("view", "discovered", ["discovered", "all"]);
-
-  // The tile row that counted Observed, Candidates, Watchers, Interesting,
-  // Assessed and Machines read `/intel/counts` here. Section 36 took it off
-  // the page -- internal engine states, not an answer to who is good -- and
-  // its clock with it. Scoring progress is on /health (`wallet_scoring`).
-
-  // ONE read for the Highlights strips, on the one view that renders
-  // them. Four `useLive` calls inside `RankStrip` meant four requests,
-  // four authentications and four cache entries for four queries over the
-  // same table -- and the shared store folds readers of one PATH, so
-  // there was nothing for it to fold.
-  const strips = useLive<RankBatch>(
-    `/intel/rankings/top?kinds=${STRIP_KINDS.join(",")}&limit=5`,
-    { interval: REFRESH.slow, skip: view !== "all" });
 
   // The search box's own state, written to the URL after a pause. See the
   // input below; `Tokens.tsx` does the same thing for the same reason.
@@ -728,23 +381,21 @@ export default function Wallets() {
   return (
     <>
       <div className="page-head">
-        <h1>Wallets</h1>
+        <h1>All wallets</h1>
         <span className="sub">
-          Who is good, why, and on how much evidence — then every wallet RayTrack has observed,
-          kept forever. Being listed is not a qualification: judge a wallet by its measured
-          record (Top Traders ranks by P&amp;L; Discovery shows why a scan surfaced one).
+          Every wallet a scan found — its top holders worth keeping and its top 30 traders —
+          with whether each is good, not good, or not judged yet and why. Being listed is not a
+          qualification: Good wallets lists the ones that pass; All observed is everything
+          RayTrack has ever seen.
         </span>
         <span className="spacer" />
         {view === "all" && <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />}
       </div>
       {view === "all" && <StaleNote reads={[{ what: "the wallet database", ...live }]} />}
 
-      <WalletsOverview chain={String(f.chain || "")} />
-      <RosterChanges chain={String(f.chain || "")} />
-
       <div className="filters wrap">
         <Tabs value={view} onChange={(v) => setView(v)}
-              options={[["discovered", "Top wallets from Discovery"], ["all", "All observed"]]} />
+              options={[["discovered", "Found by scans"], ["all", "All observed"]]} />
         {/* THE CHAIN CONTROL BELONGS TO BOTH VIEWS. `DiscoveredWallets`
             takes a `chain` and forwards it to its own query, and the
             only ChainTabs on this page sat inside the `all` branch -- so
@@ -757,26 +408,6 @@ export default function Wallets() {
       </div>
       {view === "discovered" ? <DiscoveredWallets chain={String(f.chain || "")} /> : (
       <>
-
-      {/* Part 19's grouped sections: three questions, three short lists.
-          Each is its own ranking with its own floor, and links to the full
-          one. */}
-      <div className="section-head"><h2>Highlights</h2><span className="spacer" />
-        <Link to="/admin/rankings">all rankings →</Link></div>
-      <div className="grid three">
-        <RankStrip title="Best early buyers" kind="early" live={strips}
-                   note="Average peak AFTER we saw them enter. The wallet's own page carries a median."
-                   format={(v) => (v == null ? <span className="muted">—</span>
-                     : <b className="ok">{pct(v)}</b>)} />
-        <RankStrip title="Dormant re-entry" kind="dormant" live={strips}
-                   note="The bot's own confidence at the time."
-                   format={(v) => <ScoreChip value={v} />} />
-        <RankStrip title="Profit takers" kind="profit_takers" live={strips}
-                   note="Realised only, over positions that closed."
-                   format={(v) => (
-                     <b className={(v ?? 0) >= 0 ? "ok" : "bad"}>{usd(v)}</b>
-                   )} />
-      </div>
 
       <div className="section-head" style={{ marginTop: 18 }}><h2>Wallet database</h2></div>
       <div className="filters">
@@ -809,15 +440,8 @@ export default function Wallets() {
         </div>
         <div className="filter-row">
           <span className="filter-group">
-            <label>Behaviour</label>
+            <label>Show</label>
             <span className="tabs">
-              {BEHAVIOURS.map(([k, l]) => (
-                <Link key={k} to={`/admin/rankings?ranking=${k}${f.chain ? `&chain=${f.chain}` : ""}`}
-                      className="button-link" style={{ height: 28, border: 0, background: "none" }}
-                      title="Opens the ranking for this behaviour, with its sample floor enforced">
-                  {l}
-                </Link>
-              ))}
               <button className={f.min_worth === WHALE_USD ? "active" : ""}
                       title="Wallets with a stored worth of $100k or more — the whale floor the alert judge uses"
                       onClick={() => set("min_worth", f.min_worth === WHALE_USD ? "" : WHALE_USD)}>

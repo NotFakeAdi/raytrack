@@ -44,8 +44,10 @@ EVM
 THE 30 ARE A CANDIDATE POOL, NOT 30 GOOD WALLETS
     The top 30 by realised P&L ON THIS TOKEN go through the same pipeline as
     /scan and Discovery: a sighting (`registry.observe`, source TOP_TRADERS),
-    a `discovery_runs` row (source TOPTRADERS, so Scan History lists it) and
-    a bounded history read at the discovery priority. A wallet's QUALITY is
+    a `discovery_runs` row (source TOPTRADERS: Scan History's TOPTRADERS
+    filter lists it; a walk a scan asked for is otherwise shown once, as
+    its scan) and a bounded history read at the discovery priority, in the
+    backfill's scan line. A wallet's QUALITY is
     `services.wallet_quality` over whatever the ledger holds; the ranking
     here is only ever shown as "on this token".
 
@@ -684,8 +686,11 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
     """Every candidate through the Discovery pipeline: a sighting with its
     performance on this token, a PLAY row (`data/plays.record`, role
     trader -- the Top Traders from Plays page and the repeat-trader view
-    read it), and a history read at the discovery priority. The queue cap
-    is `wallet_backfill.request`'s own -- a refusal comes back as
+    read it), and a history read at the discovery priority, in the
+    backfill's SCAN line (`scan=True`, the 2026-10-09 brief): a walk only
+    happens because a person or a scan asked for one, so its traders are
+    read ahead of the backlog and past the background cap. The line's own
+    ceiling is `wallet_backfill.request`'s -- a refusal comes back as
     NOT_QUEUED and is recorded on the row, never reported as queued.
 
     `origin` (`_origin`) is the door the walk came through: a walk a /scan
@@ -740,7 +745,7 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
                 got = _bf.request(chain, w,
                                   priority=DISCOVERY_BACKFILL_PRIORITY,
                                   reason=f"top traders run #{run_id}",
-                                  requested_by="discovery")
+                                  requested_by="discovery", scan=True)
                 state = got.get("state")
                 if state in (_bf.QUEUED, _bf.RUNNING):
                     queued += 1

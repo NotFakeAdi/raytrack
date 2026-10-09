@@ -107,8 +107,17 @@ CONTRACTS: dict = {
                      "No card matches these filters"]},
     "tokens": {"purpose": "tokens the bot has seen, with market state",
                "primary": ["main table, main .empty"]},
-    "wallets": {"purpose": "every wallet in the record",
+    # The 2026-10-09 brief: All wallets opens on the wallets scans found,
+    # each with its verdict; the inventory is its "All observed" toggle.
+    "wallets": {"purpose": "every wallet a scan found, each good, not good "
+                           "or not judged yet and why",
                 "primary": ["main table, main .empty"]},
+    # Empty is legitimate until the roster's first wallet passes.
+    "good-wallets": {"purpose": "the good-wallet roster, with Track on "
+                                "every wallet nobody tracks yet",
+                     "primary": ["main table, main .empty"],
+                     "empty_ok": ["No wallet is on the good-wallet roster yet",
+                                  "Every good wallet is already tracked"]},
     # The page, not the dead table behind the old name: Scan History
     # reads `discovery_runs`, which is the only ledger with a writer.
     "scans": {"purpose": "every scan that has been run, and by whom "

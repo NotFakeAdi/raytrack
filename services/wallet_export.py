@@ -2166,14 +2166,16 @@ CHARACTERISTIC_COLUMNS = [
 
 @safe({"rows": [], "meta": {}})
 def gather_characteristic(*, label: str, chain=None, order: str = "evidence",
-                          limit: int = MAX_ROWS, **_ignored) -> dict:
-    """One characteristic list (FRESHIE, WHALE, RICH, DORMANT), through
-    `wallet_overview.members` -- the rows the overview tile counts and the
-    page lists -- in the page's order, with the verdicts beside each."""
+                          limit: int = MAX_ROWS, tracked: str = "all",
+                          **_ignored) -> dict:
+    """One characteristic list (FRESHIE, WHALE, RICH, DORMANT, or GOOD --
+    the good-wallet roster), through `wallet_overview.members` -- the rows
+    the page lists -- in the page's order and Tracked filter, with the
+    verdicts beside each."""
     from services import wallet_overview as _wo
     cap = max(1, min(int(limit), MAX_ROWS))
     got = _wo.members(label, chain or None, limit=cap, offset=0,
-                      order=order) or {}
+                      order=order, tracked=tracked or "all") or {}
     rows = []
     for r in got.get("rows") or []:
         x = dict(r)
@@ -2187,6 +2189,7 @@ def gather_characteristic(*, label: str, chain=None, order: str = "evidence",
     return {"rows": rows, "meta": {
         "kind": "characteristic", "label": got.get("label") or label,
         "chain": chain, "order": got.get("order") or order,
+        "tracked": got.get("tracked") or tracked,
         **_capped(rows, got.get("total"), cap), "error": got.get("error"),
         "source": got.get("source"), "generated_at": int(time.time())}}
 
@@ -2282,21 +2285,35 @@ DISCOVERED_COLUMNS = [
     ("trades", "recorded trades"), ("last_trade_ts", "last trade"),
     ("realised_usd", "realised PnL $"), ("open_positions", "open positions"),
     ("history", "history read"),
+    # The 2026-10-09 brief: the roster's one rule on every row, and WHY a
+    # wallet is not judged yet -- a blank, never "not good", when the
+    # reader did not say.
+    ("verdict_state", "good wallet verdict"), ("verdict_why", "not judged because"),
+    ("group", "type"),
 ]
 
 
 @safe({"rows": [], "meta": {}})
 def gather_discovered(*, chain=None, order: str = "recent",
                       limit: int = MAX_ROWS, found_as: str | None = "all",
+                      verdict: str | None = "all", group: str | None = "all",
                       **_ignored) -> dict:
     """Every wallet Discovery found, through the page's own reader
     (`wallet_discovery.discovered_wallets`) in the page's own order and
-    found-as filter, with the quality engine's verdicts as columns."""
+    found-as, verdict and type filters, with the quality engine's verdicts
+    as columns. `verdict` and `group` are named here, not left to
+    `**_ignored`: an export that swallowed them would download a different
+    set from the page it was pressed on (the 2026-10-09 brief)."""
     from services import wallet_discovery as _wd
     cap = max(1, min(int(limit), MAX_ROWS))
+    # Only a SET filter is passed, as the page's route does: the reader's
+    # defaults are "all", so the unfiltered file is the call every version
+    # of it answers.
+    extra = {k: v for k, v in (("verdict", verdict), ("group", group))
+             if v and v != "all"}
     got = _wd.discovered_wallets(chain=chain or None, order=order or "recent",
                                  limit=cap, offset=0,
-                                 found_as=found_as or "all") or {}
+                                 found_as=found_as or "all", **extra) or {}
     rows = []
     for r in got.get("rows") or []:
         x = dict(r)
@@ -2305,6 +2322,9 @@ def gather_discovered(*, chain=None, order: str = "recent",
         x.pop("found_on", None)
         x["found_ts"] = r.get("found_at")
         x["categories"] = _joined(r.get("categories"))
+        # A holder in two groups (a dormant whale) is one cell, not a
+        # Python list printed into the file.
+        x["group"] = _joined(r.get("group"))
         tr = x.pop("trader", None) or {}
         x["trader_token"] = tr.get("token")
         x["trader_symbol"] = tr.get("symbol")
@@ -2318,6 +2338,8 @@ def gather_discovered(*, chain=None, order: str = "recent",
     return {"rows": rows, "meta": {
         "kind": "discovered", "chain": chain, "order": order,
         "found_as": got.get("found_as") or found_as,
+        "verdict": got.get("verdict") or extra.get("verdict", "all"),
+        "group": got.get("group") or extra.get("group", "all"),
         "wallets": len(rows), "total_matching": total,
         "complete": total is not None and len(rows) >= total,
         "capped_at": cap if total is not None and total > len(rows) else None,

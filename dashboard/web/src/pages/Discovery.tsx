@@ -81,6 +81,31 @@ interface Run {
   what_changed?: LedgerRun["what_changed"];
   /** .399: the run's linked top-30 walk (`wallet_discovery.top_traders_of`). */
   top_traders?: TTBlock | null;
+  /** The 2026-10-09 brief: the wallet check of this scan's own wallets
+   *  (`wallet_discovery.run_check`). Absent on a server that does not
+   *  compute it -- the panel is then not drawn, never drawn as zeros. */
+  wallet_check?: WalletCheck | null;
+}
+
+/** A good wallet the check names: an address, or a row with its chain. */
+type GoodRef = string | { chain?: string | null; wallet: string; nickname?: string | null;
+                          label?: string | null; why?: string | null };
+
+/** How far the second wallet check has got for one scan. Each count is
+ *  nullable: a count the server could not read is said so, never 0. */
+interface WalletCheck {
+  found?: number | null;
+  holders?: number | null;
+  traders?: number | null;
+  /** Wallets whose history has been read. */
+  read?: number | null;
+  /** In the history-reading line, not read yet. */
+  waiting?: number | null;
+  /** Never asked for: not in the line at all. */
+  not_queued?: number | null;
+  judged?: number | null;
+  good?: number | null;
+  good_wallets?: GoodRef[] | null;
 }
 
 /** One of the walk's top 30, with the wallet's STORED verdict beside it. */
@@ -368,6 +393,67 @@ function PnlHere({ w }: { w: DWallet }) {
  *  Falling back to the code rather than to "unknown": a code the
  *  vocabulary has not got is still a fact about the row, and hiding it
  *  behind a word is how a renamed code becomes invisible. */
+/**
+ * WALLET CHECK (the 2026-10-09 brief): "41 found (28 holders, 13 traders) ·
+ * 12 read · 29 waiting · 3 good", then the good ones linked. The scan found
+ * the wallets; this says how far the second check -- read each history,
+ * judge it -- has got. Waiting is never written as "not good", and a wallet
+ * that was never put in the line is said to be not queued.
+ */
+function WalletCheckPanel({ check, chain, runId }: {
+  check: WalletCheck; chain: string; runId: number;
+}) {
+  const n = (v: number | null | undefined) => (v == null ? "?" : num(v));
+  const good = check.good_wallets ?? [];
+  const more = (check.good ?? 0) - good.length;
+  return (
+    <Panel title="Wallet check"
+           note="this scan's wallets: history read, then judged by the Good wallets rule">
+      <p>
+        <b>{n(check.found)} found</b>
+        {(check.holders != null || check.traders != null) && (
+          <span className="muted"> ({n(check.holders)} holders, {n(check.traders)} traders)</span>
+        )}
+        {" · "}{n(check.read)} read
+        {" · "}<span title="In the history-reading line, not read yet. Not judged, never not good.">
+          {n(check.waiting)} waiting</span>
+        {!!check.not_queued && (
+          <span title="Never put in the history-reading line, so nothing has been read for these.">
+            {" · "}{num(check.not_queued)} not queued</span>
+        )}
+        {check.judged != null && <>{" · "}{num(check.judged)} judged</>}
+        {" · "}<b className={check.good ? "ok" : undefined}>{n(check.good)} good</b>
+      </p>
+      {good.length > 0 ? (
+        <p className="small">
+          {good.map((g, i) => {
+            const w = typeof g === "string" ? g : g.wallet;
+            const c = (typeof g === "string" ? null : g.chain) || chain;
+            const why = typeof g === "string" ? null : (g.label || g.why);
+            return (
+              <span key={`${c}:${w}`}>
+                {i > 0 && " · "}
+                <WalletLink chain={c} address={w} from={`discovery:${runId}`} />
+                {why && <span className="muted"> {String(why).replace(/_/g, " ").toLowerCase()}</span>}
+              </span>
+            );
+          })}
+          {more > 0 && <span className="muted"> · and {num(more)} more on Good wallets</span>}
+        </p>
+      ) : (
+        <p className="muted small">
+          {check.good == null ? "Which wallets are good could not be read."
+            : check.waiting || check.not_queued
+              ? "None good yet. The rest are waiting for their history to be read, not judged not good."
+              : check.judged === 0
+                ? "No wallet from this scan has been judged yet."
+                : "None of this scan's judged wallets passes the Good wallets rule."}
+        </p>
+      )}
+    </Panel>
+  );
+}
+
 function exclusionLabel(vocab: Vocab | null, code: string | null): string {
   if (!code) return "unknown";
   const hit = (vocab?.exclusions ?? []).find((e) => e.code === code);
@@ -946,6 +1032,10 @@ export default function Discovery() {
             <Kpi label="Discarded" value={run.not_notable != null ? num(run.not_notable) : "not recorded"}
                  hint="under $100K in wallet, holding and stables, and not a freshie, dormant wallet or whale — never enriched" />
           </div>
+
+          {run.wallet_check && (
+            <WalletCheckPanel check={run.wallet_check} chain={run.chain} runId={run.id} />
+          )}
 
           {/* Part 42: who the run found, and how much of the holder list it
               did NOT examine closely -- so "40 analysed" is never read as the

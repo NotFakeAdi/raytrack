@@ -71,8 +71,8 @@ NOT_ALERTED_WHY = (
     "stream carries swap transactions, and an inbound token has no price, "
     "so an alert could neither fire reliably nor say how big it was.")
 
-#: While the transfers webhook streams tracked wallets' TRANSFER
-#: transactions, a held token moved OUT is alerted ("Tokens moved out").
+#: While the tracked wallets' own webhook streams their transactions (every
+#: type), a held token moved OUT is alerted ("Tokens moved out").
 NOT_ALERTED_WHY_STREAMED = (
     "Token mints and airdrops are recorded, not alerted: an inbound token "
     "has no price and no decision behind it. A held token moved OUT is "
@@ -90,8 +90,9 @@ MAX_BAR_USD = 1_000_000_000.0
 # ------------------------------------------------------------ vocabulary --
 
 def _streams_transfers() -> bool:
-    """Is the tracked wallets' TRANSFER webhook live right now? Wrapped:
-    unknown is "no", so the box is not offered on a guess."""
+    """Is the tracked wallets' own webhook (every transaction type) live
+    right now? Wrapped: unknown is "no", so the box is not offered on a
+    guess."""
     try:
         import transfer_feed
         return transfer_feed.streaming()
@@ -144,7 +145,7 @@ def vocabulary() -> dict:
             row["alert"] = "transfer_out"
             row["how"] = ("token transfers of streamed wallets, in "
                           "token_transfers, from a second webhook that "
-                          "carries their TRANSFER transactions")
+                          "carries every transaction of theirs")
         record.append(row)
     return {
         "record": record,

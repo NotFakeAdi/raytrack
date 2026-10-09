@@ -247,8 +247,8 @@ def passes(chat_id, leg: dict | None, cluster_n: int = 0,
 # Mints and airdrops are deliberately absent: an inbound token carries no
 # price and no decision. A transfer OUT is a follow-up (`transfer_out`),
 # offered only while the second Helius webhook streams tracked wallets'
-# TRANSFER transactions (`commands.sync_transfers_webhook`); the main one is
-# SWAP-only, so without it the box could not fire.
+# transactions -- every type (`commands.sync_transfers_webhook`); the main
+# one is SWAP-only, so without it the box could not fire.
 
 #: Buys of one token inside the window that make it "heavy DCA".
 DCA_MIN_BUYS = 3
@@ -371,7 +371,7 @@ def _is_open(p: dict | None) -> bool:
 
 
 def position_change(side: str, *, qty, usd, held=None, before: dict | None = None,
-                    after: dict | None = None) -> dict:
+                    after: dict | None = None, at: int | None = None) -> dict:
     """What ONE leg did to the position, read from RayTrack's own ledger:
     the bag just before the leg and just after it, transfers out included
     (`app._ledger_bag`, one read, `positions`-shaped).
@@ -384,7 +384,7 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
     the whole sale read as profit at +0.0%). The ledger has neither hole.
 
     Returns {"kind", "share", "realised", "multiple", "cost_known",
-    "held_before", "held_after", "opened_ts"}:
+    "held_before", "held_after", "after_unread", "opened_ts", "at"}:
 
     * a buy is "add" when the ledger already held an open bag, else "buy";
     * a sell is "exit" when the bag was open before and is flat after (and
@@ -401,6 +401,13 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
     bag with an unread balance is never an exit: it is classified from what
     it realised, flagged `balance_unread`.
 
+    `at` is when the leg happened (chain time): the card measures "held"
+    to it, never to when the card is built -- reported (review of the
+    position catch-up): a 3-minute flip caught up two hours later read
+    "Bag closed · held 2h". `after_unread` is a bag before with no bag after
+    (the ledger did not answer for this leg): realised is then unknown
+    because of the read, not because no cost is on record.
+
     `share` is a QUANTITY ratio of the bag sold (None when no bag is known);
     `realised` is what THIS sell realised (after minus before); `multiple`
     is the exit against the average cost of what left the bag:
@@ -416,8 +423,10 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
            "cost_known": False, "cost_out": None, "avg_entry_usd": None,
            "held_before": b_qty if before else None,
            "held_after": a_qty,
+           "after_unread": before is not None and after is None,
            "balance_unread": not held_known,
-           "opened_ts": (before or after or {}).get("opened_ts")}
+           "opened_ts": (before or after or {}).get("opened_ts"),
+           "at": int(at) if at else None}
     if side == "buy":
         out["kind"] = "add" if _is_open(before) else "buy"
         return out
@@ -492,9 +501,15 @@ def under_floor(sol, usd_quote, floor_sol: float,
     unless it is a sell taking at least MIN_LEG_USD of COST out of a bag
     the ledger saw open (`change["cost_out"]`). Owner, 2026-10-10: an exit
     at 0.1x on $168 of cost fetched $22, which is under 0.1 SOL once SOL
-    is over $220, and the room told of the buy never heard it close. The
-    position catch-up passes the proceeds as `usd_quote` (it stores no SOL
-    figure): one rule, both triggers."""
+    is over $220, and the room told of the buy never heard it close.
+
+    ONE rule, both triggers, with the SAME inputs: the live leg's SOL and
+    its stablecoin part. The position catch-up stores no SOL figure, so it
+    rebuilds them from the stored trade (`tracked_outcomes._floor_inputs`):
+    a stable-paid sale's proceeds as `usd_quote`, a SOL-paid one's as SOL
+    at the SOL price. Reported (review): it passed the whole proceeds as
+    `usd_quote`, so a SOL-paid $15 trim the live path calls dust got a card
+    from the catch-up."""
     if float(sol or 0.0) >= floor_sol:
         return False
     if float(usd_quote or 0.0) >= MIN_LEG_USD:

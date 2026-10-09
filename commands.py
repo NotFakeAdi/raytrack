@@ -298,35 +298,61 @@ def _markup_refused(got: dict | None) -> bool:
     return "entit" in d or "can't parse" in d or "tag" in d
 
 
+def main_webhook_addresses() -> list[str]:
+    """What the MAIN (SWAP-typed) webhook carries: the watched pools and
+    mints, plus the tracked wallets UNLESS their own webhook -- every
+    transaction type -- is SYNCED (`transfer_feed.streaming`).
+
+    Owner, 2026-10-10: a tracked wallet's exits showed on the dashboard and
+    no card went to the room. A sell Helius does not type as SWAP never
+    reached the SWAP webhook, so the tracked wallets' own webhook now asks
+    for every type. With both carrying a tracked wallet, each of its swaps
+    would be delivered -- and billed -- twice, so the main one drops them
+    while theirs is live. Not live (TRACK_TRANSFERS=0, UNSUPPORTED, ERROR,
+    UNKNOWN before the boot sync answers): back on the main webhook exactly
+    as before, so a tracked wallet's swaps never stop streaming. Helius is
+    never sent an empty list: with no pool watched the tracked wallets stay
+    here too (their swaps then arrive on both feeds, deduplicated by
+    signature in `app.hook`). One function, so the sync and the ops
+    verification (`app._ops_webhook_state`) cannot disagree."""
+    import transfer_feed as TF
+    pools = set(watch.pools())
+    if pools and TF.streaming():
+        return sorted(pools)
+    return sorted(personal.tracked_addresses("solana") | pools)
+
+
 async def sync_webhook(client: httpx.AsyncClient) -> str:
-    """Push the current address list to Helius so new wallets actually stream.
-    The tracked wallets' TRANSFER webhook is synced with it, every time."""
+    """Push the current address lists to Helius so new wallets actually
+    stream: the tracked wallets' own webhook (every type) FIRST, then the
+    main SWAP one, whose set depends on whether the first is live
+    (`main_webhook_addresses`). One webhook-list read serves both."""
     if not (config.HELIUS_KEY and config.PUBLIC_URL):
         # No network either way: the transfer feed only records that it is
         # OFF, so /health says so rather than UNKNOWN.
-        return ("webhook not synced (PUBLIC_URL unset); transfers "
+        return ("webhook not synced (PUBLIC_URL unset); tracked feed "
                 + await sync_transfers_webhook(client))
     url = f"{config.PUBLIC_URL}/helius"
-    # Tracked wallets and watched pools share one webhook. Helius takes a flat
-    # address list and does not care what each address is, so a watch costs a
-    # slot rather than a second integration.
     # The registry of eighty-nine wallets is NOT here any more: nobody chose
     # them, and every one of their swaps was a Helius delivery that no alert
     # used. What streams is what somebody is tracking, plus watched pools.
-    addrs = sorted(personal.tracked_addresses("solana") | set(watch.pools()))
-    if not addrs:
-        return ("webhook not synced (nothing tracked or watched); transfers "
+    if not (personal.tracked_addresses("solana") or watch.pools()):
+        return ("webhook not synced (nothing tracked or watched); tracked feed "
                 + await sync_transfers_webhook(client))
     base = f"https://api.helius.xyz/v0/webhooks?api-key={config.HELIUS_KEY}"
-    cur = None
+    cur, why = await _helius_hooks(client, base)
+    # The tracked wallets' own webhook FIRST: whether it is live decides
+    # what the main one carries. Reusing the list read above costs no
+    # second GET (a list that could not be read, it reads again itself).
+    got = await sync_transfers_webhook(client, cur=cur)
+    addrs = main_webhook_addresses()
+    tracked = personal.tracked_addresses("solana")
+    with_tracked = bool(tracked) and bool(set(tracked) & set(addrs))
     try:
-        r0 = await client.get(base, timeout=40)
-        cur = r0.json()
-        if r0.status_code != 200 or not isinstance(cur, list):
+        if cur is None:
             # An error body is not "no webhooks": creating one here would
             # be a duplicate (release review, the transfers webhook).
-            cur = None
-            raise RuntimeError(f"webhook list {r0.status_code}")
+            raise RuntimeError(f"webhook list {why}")
         mine = next((w for w in cur if w.get("webhookURL") == url), None)
         body = {"webhookURL": url, "transactionTypes": ["SWAP"],
                 "accountAddresses": addrs, "webhookType": "enhanced"}
@@ -338,15 +364,19 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
                 f"?api-key={config.HELIUS_KEY}", json=body, timeout=40)
         else:
             r = await client.post(base, json=body, timeout=40)
-        out = (f"webhook synced ({len(addrs)} addresses)" if r.status_code < 300
-               else f"webhook sync failed: {r.status_code}")
+        ok = r.status_code < 300
+        out = (f"webhook synced ({len(addrs)} addresses"
+               + ("" if with_tracked else ", tracked wallets on their own feed")
+               + ")" if ok else f"webhook sync failed: {r.status_code}")
     except Exception as e:
+        ok = False
         out = f"webhook sync error: {type(e).__name__}"
-    # The tracked wallets' TRANSFER feed rides every resync of the main one,
-    # so a wallet tracked from anywhere streams its transfers too. Reusing
-    # the list read above costs no second GET.
-    got = await sync_transfers_webhook(client, cur=cur)
-    return f"{out}; transfers {got}"
+    try:
+        import transfer_feed as TF
+        TF.note_main(len(addrs), with_tracked=with_tracked, ok=ok)
+    except Exception:                                        # noqa: BLE001
+        pass
+    return f"{out}; tracked feed {got}"
 
 
 #: Helius' answers that mean "your plan / this request will not do that" --
@@ -418,13 +448,22 @@ async def _drop_hooks(client, hooks: list) -> str | None:
 
 async def sync_transfers_webhook(client: httpx.AsyncClient,
                                  cur: list | None = None) -> str:
-    """The SECOND Helius webhook: tracked wallets only, TRANSFER only.
+    """The SECOND Helius webhook: tracked wallets only, EVERY type.
 
     Reported: "the bot didn't alert ... if wallet sold any, or it took
     profits, or transferred". The main webhook is SWAP-only and shared with
     watched pools, so a plain wallet-to-wallet transfer never arrived, and
-    adding TRANSFER there would bill a credit for every transfer of every
-    watched pool. This one carries exactly `personal.tracked_addresses`.
+    adding a type there would bill a credit for it on every watched pool.
+    This one carries exactly `personal.tracked_addresses`.
+
+    `transfer_feed.TYPES` = ["ANY"], not ["TRANSFER"] (owner, 2026-10-10:
+    a tracked wallet's exits at 2.5x and 0.1x reached the dashboard and no
+    room). A sell Helius does not type as SWAP reached neither webhook and
+    entered `trades` only through a history backfill, which never alerts.
+    `app.hook` reads legs from every delivery, so such a sell now reaches
+    `app.evaluate` live. While this webhook is SYNCED the main one drops
+    the tracked wallets (`main_webhook_addresses`), so a swap is delivered
+    once; `sync_webhook` syncs this one first for exactly that reason.
 
     Helius' free plan allows a handful of webhooks (legacy plans one); each
     EDIT costs 100 credits and each delivery one. So it is PUT only when the
@@ -456,8 +495,13 @@ async def sync_transfers_webhook(client: httpx.AsyncClient,
                else "nothing is tracked")
         return await _remove_transfers_webhook(client, cur, why)
     secret = config.WEBHOOK_SECRET or ""
+    types = list(TF.TYPES)
+    # The types are inside the fingerprint, so the switch from TRANSFER to
+    # ANY is pushed once -- one 100-credit edit after the deploy -- and an
+    # unchanged boot after that edits nothing (the durable copy matches).
     fp = hashlib.sha256(("\n".join(addrs) + "|" + hashlib.sha256(
-        secret.encode()).hexdigest()).encode()).hexdigest()[:24]
+        secret.encode()).hexdigest() + "|" + ",".join(types)
+    ).encode()).hexdigest()[:24]
     if TF.state()["state"] == TF.SYNCED and TF.fingerprint() == fp:
         return f"unchanged ({len(addrs)} addresses)"
     url = f"{config.PUBLIC_URL}/helius?feed={TF.FEED}"
@@ -487,7 +531,7 @@ async def sync_transfers_webhook(client: httpx.AsyncClient,
                 TF.note(TF.SYNCED, addresses=len(addrs), fingerprint=fp,
                         synced=True, why=dup or None)
                 return f"synced ({len(addrs)} addresses, no edit needed)"
-            body = {"webhookURL": url, "transactionTypes": ["TRANSFER"],
+            body = {"webhookURL": url, "transactionTypes": types,
                     "accountAddresses": addrs, "webhookType": "enhanced"}
             if secret:
                 body["authHeader"] = secret

@@ -864,6 +864,11 @@ def _money_line(ch: dict, usd, sol) -> str:
         return s
     if not usd:
         why = "the sale could not be priced"
+    elif ch.get("after_unread"):
+        # Reported (review): a bag BEFORE with $168 of cost and no bag after
+        # (the sell row not written, the read still worked) printed "no cost
+        # on record" -- a failed read stated as a fact about the bag.
+        why = "the ledger's bag after this sale could not be read"
     elif not cost:
         why = "no cost on record for this bag"
     else:
@@ -872,13 +877,36 @@ def _money_line(ch: dict, usd, sol) -> str:
     return f"{sold}realised unknown — <i>{why}</i>"
 
 
+#: A position update this much older than its sale says how old it is, so
+#: a caught-up card is never read as live.
+LATE_AFTER_S = 10 * 60
+
+
+def _late_words(at, verb: str) -> str | None:
+    """"sold 2h ago" for a card built LATE_AFTER_S or more after the event
+    (`at`, chain time); None for a live one."""
+    if not at:
+        return None
+    age = time.time() - int(at)
+    words = _span_words(age) if age >= LATE_AFTER_S else None
+    return f"<i>{verb} {words} ago</i>" if words else None
+
+
 def _story_line(ch: dict, tok: dict, price) -> str:
     """Line 3 of a position update: the bag after it (closed / the share
     still held), how long it was held (from when THIS bag opened, the
-    ledger's `opened_ts`), and the average entry MC -> the MC at the sale
-    (and now, when the card is late enough for it to differ). An MC is
-    printed only from a price x supply -- never the current cap passed off
-    as the entry."""
+    ledger's `opened_ts`, TO THE SALE -- `ch["at"]`), and the average entry
+    MC -> the MC at the sale (and now, when the card is late enough for it
+    to differ). An MC is printed only from a price x supply -- never the
+    current cap passed off as the entry.
+
+    Reported (review of the position catch-up): "held" was measured to the
+    moment the card was built, so a 3-minute flip caught up two hours later
+    read "Bag closed · held 2h"; and a caught-up partial printed "Still
+    holds 70%" while the ledger already had a LATER row of the pair (the
+    wallet had sold the rest since). With `ch["traded_since"]` the share is
+    history -- "kept 70% after this sale · traded again since" -- and a
+    late card says how late it is."""
     kind, share = ch.get("kind"), ch.get("share")
     bits: list[str] = []
     if kind == "exit":
@@ -889,12 +917,19 @@ def _story_line(ch: dict, tok: dict, price) -> str:
         # closed" or "Still holds 0%" (release review: a failed read was a
         # FULL EXIT).
         bits.append("Sold all RayTrack saw it buy · <i>balance unread</i>")
+    elif share is not None and ch.get("traded_since"):
+        bits.append(f"kept <b>{100 * max(0.0, 1.0 - share):.0f}%</b> after "
+                    "this sale · <i>traded again since</i>")
     elif share is not None:
         bits.append(f"Still holds <b>{100 * max(0.0, 1.0 - share):.0f}%</b>")
     if ch.get("opened_ts"):
-        held_for = _span_words(time.time() - int(ch["opened_ts"]))
+        end = int(ch.get("at") or time.time())
+        held_for = _span_words(end - int(ch["opened_ts"]))
         if held_for:
             bits.append(f"held {held_for}")
+    late = _late_words(ch.get("at"), "sold")
+    if late:
+        bits.append(late)
     entry = _mc_at(ch["avg_entry_usd"], tok) if ch.get("avg_entry_usd") else None
     sale = _mc_at(price, tok) if price else None
     now = tok.get("mcap") or None
@@ -1000,7 +1035,8 @@ def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
 def transfer_card(wallet: str, tok: dict, qty: float, share: float,
                   counterparty: str | None, *, price: dict | None = None,
                   sig: str | None = None, opened_ts: int | None = None,
-                  cost_out: float | None = None) -> str:
+                  cost_out: float | None = None,
+                  at: int | None = None) -> str:
     """📤 MOVED OUT: a tracked wallet sent a token it holds to another
     address -- a position update, as a reply to the room's entry card when
     it has one (`alerts.deliver`). The ONE renderer for the live transfer
@@ -1013,7 +1049,9 @@ def transfer_card(wallet: str, tok: dict, qty: float, share: float,
     cash-out), its ONE nickname, else a short address linked to its page.
     `cost_out` is what the moved part COST in the ledger's bag; a dollar
     value only from a STORED price (`price` = the latest snapshot row),
-    with its age, said to be not proceeds."""
+    with its age, said to be not proceeds. `at` is when the transfer
+    happened: "held" is measured to it (a caught-up card is built hours
+    later), and a late card says how late."""
     mint = tok.get("mint") or ""
     esym = html.escape(_ticker(tok.get("symbol")))
     nick = nickname(wallet)
@@ -1038,9 +1076,12 @@ def transfer_card(wallet: str, tok: dict, qty: float, share: float,
     what = f"<b>{fmt_qty(qty)}</b> {esym} " + (dest or "moved — <i>not a sale</i>")
     bits: list[str] = []
     if opened_ts:
-        held_for = _span_words(time.time() - int(opened_ts))
+        held_for = _span_words(int(at or time.time()) - int(opened_ts))
         if held_for:
             bits.append(f"held {held_for}")
+    late = _late_words(at, "moved")
+    if late:
+        bits.append(late)
     if cost_out:
         bits.append(f"cost {fmt_usd(cost_out)}")
     p = (price or {}).get("price_usd")
@@ -1096,12 +1137,20 @@ def sell_cooldown(recips: list, wallet: str, mint: str, change: dict,
     mins = trackprefs.SELL_COOLDOWN_MIN
     if mins <= 0 or not recips:
         return recips
+    # THIS event's own card never cools it. Reported (review): the
+    # catch-up sent a take profit, the webhook then delivered the same sale
+    # late, its own SENT card was "a card in the last 10 minutes", and the
+    # suppress flipped that row to SUPPRESSED -- the dashboard said "not
+    # sent" for a card in the chat. A room holding this event's row falls
+    # through to `deliver`, whose claim finds it and sends nothing.
+    own = str((drop or {}).get("event_id") or "")
     try:
         from data import tracked_alerts as _t
         recent = {int(r["chat_id"]) for r in _t.feed(
             chain="solana", wallet=wallet, token=mint,
             kinds=["sell", "trim", "take_profit", "exit"], states=["SENT"],
-            since=int(time.time()) - mins * 60, limit=500)}
+            since=int(time.time()) - mins * 60, limit=500)
+            if str(r.get("event_id") or "") != own}
     except Exception:                                        # noqa: BLE001
         return recips
     cooled = [r for r in recips if int(r["deliver_to"]) in recent]
@@ -1126,7 +1175,8 @@ async def deliver_transfer(client, *, wallet: str, mint: str, sig: str,
                            after: dict | None, held, counterparty,
                            recips: list, recheck=None,
                            via: str | None = None,
-                           until: int | None = None) -> list:
+                           until: int | None = None,
+                           at: int | None = None) -> list:
     """ONE delivery of a MOVED OUT position update: the live transfer feed
     (`app._transfer_out`) and the position catch-up both end here, under
     one event id -- `transfer_out:{sig}:{wallet}:{mint}` -- so the two can
@@ -1153,7 +1203,7 @@ async def deliver_transfer(client, *, wallet: str, mint: str, sig: str,
     value = float(p) * float(qty) if p else None
     since = (before or {}).get("opened_ts")
     text = transfer_card(wallet, tok, qty, share, counterparty, price=price,
-                         sig=sig, opened_ts=since, cost_out=cost_out)
+                         sig=sig, opened_ts=since, cost_out=cost_out, at=at)
     detail = {"share": round(share, 4), "counterparty": counterparty,
               "held_after": held, "cost_out": cost_out,
               "value_usd": round(value, 2) if value is not None else None}

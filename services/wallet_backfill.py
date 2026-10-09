@@ -344,6 +344,128 @@ def registry_sweep(limit: int = REGISTRY_SWEEP_BATCH) -> int:
     return n
 
 
+# A TRACKED WALLET'S NEWEST HISTORY IS RE-READ ON A CLOCK (owner, 2026-10-10:
+# a tracked wallet's exits at 2.5x and 0.1x were on the dashboard and no card
+# went to the room). The position catch-up (`services/tracked_outcomes.
+# position_pass`) announces a sell the webhook missed only if it reaches
+# `trades` within POSITION_CATCHUP_WINDOW (6h) of the sale -- and a finished
+# backfill was never read again (`next_job` never re-picks COMPLETE; `sweep`
+# queues only wallets with no row), so in the steady state nothing brought a
+# missed sell into that window. Every TRACKED_REFRESH_EVERY each tracked
+# Solana wallet whose last read finished longer ago than that is re-queued
+# for its NEWEST page only.
+#
+# WHAT IT COSTS: one page per wallet per refresh, no holdings read: the
+# signatures call (1 credit), and the parse call (100 credits) ONLY when
+# something is newer than what the last read stored (`_solana_pages` cuts
+# the chunk at that mark before parsing) -- at most
+# `tracked_refresh_per_hour()` wallets an hour. Tracked tier (priority 2): never held
+# back and never counted against the background allowance, so it cannot
+# starve a scan's reads of their pages -- and bounded here instead, so a long
+# tracked list cannot crowd the queue: TRACKED_REFRESH_BATCH per pass, the
+# least recently read first. On /health (`tracked_refresh_health`) beside
+# the allowance it is measured against.
+#
+# NEWEST PAGE ONLY, and honestly so: a pass that did not reach the newest
+# transaction an earlier read stored does not move that mark (`run(refresh=
+# True)`), so the gap stays for the next full read instead of being claimed
+# as read; a wallet with more than a page of transactions in the interval is
+# refreshed only as far back as that page (LIMITATION, on /health).
+TRACKED_REFRESH_EVERY = 3 * 3600
+TRACKED_REFRESH_PAGES = 1
+TRACKED_REFRESH_BATCH = 4         # wallets re-queued per pass, at most
+TRACKED_REFRESH_CHECK = 10 * 60   # how often the worker looks
+TRACKED_REFRESH_BY = "tracked_refresh"
+TRACKED_REFRESH_REASON = "tracked: newest-page refresh"
+_refresh_log: list = []           # (ts, wallets re-queued) in the last hour
+_refresh_state: dict = {"last_at": None, "last_queued": 0, "overdue": None}
+
+
+def tracked_refresh_per_hour() -> int:
+    """Wallets the tracked refresh may re-queue an hour (one page each).
+    TRACKED_REFRESH_PER_HOUR overrides; 0 switches the refresh off
+    (`_int_env` reads 0 as unset, so it is parsed here)."""
+    try:
+        v = int(os.environ.get("TRACKED_REFRESH_PER_HOUR") or 20)
+    except ValueError:
+        return 20
+    return max(0, v)
+
+
+def _refresh_room(now: float) -> int:
+    _refresh_log[:] = [(t, n) for t, n in _refresh_log if now - t < 3600]
+    return max(0, tracked_refresh_per_hour()
+               - sum(n for _, n in _refresh_log))
+
+
+def tracked_refresh(now: int | None = None,
+                    limit: int = TRACKED_REFRESH_BATCH) -> int:
+    """Re-queue tracked Solana wallets whose last history read FINISHED
+    more than TRACKED_REFRESH_EVERY ago, for their newest page only
+    (`TRACKED_REFRESH_BY`, read by `worker`). Only a read that has stopped
+    -- COMPLETE, or PARTIAL with no resume scheduled -- is re-queued: a
+    queued, running, retrying or resuming one already reads what is new.
+    The least recently read go first, at most `limit` a pass and
+    `tracked_refresh_per_hour()` an hour. Returns how many were queued."""
+    t = int(now or _now())
+    room = min(int(limit), _refresh_room(t))
+    try:
+        import personal
+        tracked = sorted(personal.tracked_addresses("solana") or ())
+    except Exception:                                        # noqa: BLE001
+        tracked = []
+    due: list = []
+    for i in range(0, len(tracked), 400):
+        part = tracked[i:i + 400]
+        marks = ",".join("?" for _ in part)
+        due += engine.query(
+            "SELECT wallet, finished_ts FROM wallet_backfills WHERE "
+            f"chain='solana' AND wallet IN ({marks}) AND (state=? OR "
+            "(state=? AND next_run_ts IS NULL)) AND finished_ts IS NOT NULL "
+            "AND finished_ts < ?", (*part, COMPLETE, PARTIAL,
+                                    t - TRACKED_REFRESH_EVERY)) or []
+    due.sort(key=lambda r: (int(r.get("finished_ts") or 0), r["wallet"]))
+    _refresh_state.update(last_at=t, overdue=len(due))
+    n = 0
+    for r in due[:max(0, room)]:
+        # `force`: REFRESH_AFTER (6h) equals the catch-up window, so an
+        # unforced re-read could never land inside it.
+        got = request("solana", r["wallet"], priority=2,
+                      reason=TRACKED_REFRESH_REASON,
+                      requested_by=TRACKED_REFRESH_BY, force=True)
+        if got.get("requeued") or got.get("state") == QUEUED:
+            n += 1
+    if n:
+        _refresh_log.append((t, n))
+    _refresh_state["last_queued"] = n
+    return n
+
+
+def tracked_refresh_health() -> dict:
+    """The tracked refresh on /health: its clock, its page cost against
+    the hourly background allowance it is NOT counted in, and how many
+    tracked wallets were overdue at the last look."""
+    now = time.time()
+    try:
+        allowance = solana_background_pages_per_hour()
+    except Exception:                                        # noqa: BLE001
+        allowance = None
+    return {"every_s": TRACKED_REFRESH_EVERY,
+            "pages_per_wallet": TRACKED_REFRESH_PAGES,
+            "helius_credits_per_refresh": {"nothing_new": 1,
+                                           "new_transactions": 101},
+            "max_wallets_per_hour": tracked_refresh_per_hour(),
+            "queued_last_hour": sum(n for t, n in _refresh_log
+                                    if now - t < 3600),
+            "background_pages_per_hour": allowance,
+            "counted_in_background_allowance": False,
+            "overdue_at_last_look": _refresh_state.get("overdue"),
+            "last_at": _refresh_state.get("last_at"),
+            "limitation": ("newest page only (100 transactions): a wallet "
+                           "with more in the interval is refreshed only "
+                           "that far back")}
+
+
 def _held_back(job: dict) -> bool:
     """A Solana read nobody is waiting on, in a spent hour.
 
@@ -1210,14 +1332,30 @@ async def _solana_pages(row: dict, budget: int, prices_for,
         chunk, buf = (buf[:solana_history.PARSE_CHUNK],
                       buf[solana_history.PARSE_CHUNK:])
         live = [x["signature"] for x in chunk if not x.get("err")]
-        pr = await solana_history.parse_page(live)
+        # Phase A: the newest transaction an earlier read stored, and every
+        # one after it in the chunk, is already in the ledger -- and was
+        # parsed anyway (100 credits a parse) only to be dropped at the
+        # mark below. Cut there BEFORE parsing: a tracked wallet's 3-hourly
+        # refresh (TRACKED_REFRESH_EVERY) with nothing new then costs the
+        # signatures call alone. `seen` still counts the chunk, as before.
+        known_at = None
+        if phase == "new" and newest_ref:
+            sigs = [x.get("signature") for x in chunk]
+            if newest_ref in sigs:
+                known_at = sigs.index(newest_ref)
+                fresh = set(sigs[:known_at])
+                live = [s for s in live if s in fresh]
         pages += 1
-        if not pr.ok:
-            yield {"error": pr}
-            return
-        txs = (pr.data or {}).get("txs") or []
+        if live:
+            pr = await solana_history.parse_page(live)
+            if not pr.ok:
+                yield {"error": pr}
+                return
+            txs = (pr.data or {}).get("txs") or []
+        else:
+            txs = []
         read = {"legs": [], "transfers": [], "funding": []}
-        seen_ref = False
+        seen_ref = known_at is not None
         for tx in txs:
             if newest_ref and tx.get("signature") == newest_ref:
                 seen_ref = True
@@ -1232,7 +1370,10 @@ async def _solana_pages(row: dict, budget: int, prices_for,
         yield {"read": read, "oldest": min(ts) if ts else None,
                "newest": max(ts) if ts else None,
                "newest_sig": txs[0].get("signature") if txs else None,
-               "cursor": nxt, "phase": phase, "seen": len(chunk)}
+               "cursor": nxt, "phase": phase, "seen": len(chunk),
+               # Phase A met what an earlier read stored (or history ended):
+               # nothing between this page and that mark is unread.
+               "caught_up": phase == "new" and bool(seen_ref or not nxt)}
         if phase == "new" and (seen_ref or not nxt):
             # Caught up with what was already read: continue OLDER from the
             # stored cursor, unless the start was already reached.
@@ -1626,7 +1767,7 @@ async def investigate(chain: str, wallet: str, *, wait: float = 20.0,
 
 
 async def run(chain: str, wallet: str, *, pages: int | None = None,
-              skip: set | tuple = ()) -> dict:
+              skip: set | tuple = (), refresh: bool = False) -> dict:
     """One bounded pass over one wallet. Safe to call again at any time.
 
     `pages` narrows the page budget below `BACKFILL_MAX_PAGES` for an inline
@@ -1636,6 +1777,13 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
     passes {"helius"} when the hour's background Solana allowance is spent, so
     the read goes to a provider whose own budget is idle instead of the job
     waiting another hour. See `_fallback_ok`.
+
+    `refresh` is the tracked refresh's newest-page pass (TRACKED_REFRESH_
+    EVERY): no holdings read, no resume scheduled, its pages kept out of the
+    wallet's depth ceiling (`detail.refresh`), and the newest-read mark
+    moved only when the pass met it -- a page that stopped short of what an
+    earlier read stored leaves a gap, and a mark past a gap would claim it
+    read.
     """
     budget = min(pages, max_pages()) if pages else max_pages()
     from providers import prices as _prices, registry
@@ -1647,11 +1795,14 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
         return status(chain, addr)
     row = get(chain, addr) or {}
     detail = engine.decode(row.get("detail")) or {}
+    prior_provider = detail.get("provider")
     priority = int(row.get("priority") or 5)
     t0 = time.time()
 
-    holdings = await snapshot_holdings(chain, addr, priority=priority,
-                                       skip=skip)
+    holdings = ({"state": "skipped", "why": "tracked refresh: newest page "
+                 "only"} if refresh else
+                await snapshot_holdings(chain, addr, priority=priority,
+                                        skip=skip))
     counts = {"trades": 0, "transfers": 0, "funding": 0}
     touched: set = set()
     tried = []
@@ -1667,6 +1818,7 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
     seen = 0
     error = None
     limited = False
+    caught_up = False
     bound = now - max_days() * 86400
 
     for p in registry.plan(chain, "history"):
@@ -1698,6 +1850,7 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
             got_any = True
             pages += 1
             seen += page.get("seen") or 0
+            caught_up = caught_up or bool(page.get("caught_up"))
             read = page["read"]
             # Keep only what is inside the age bound. Older history exists
             # and is deliberately not read: the bound is the contract.
@@ -1739,6 +1892,25 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
             limited = failed.state == "rate_limited"
         break
 
+    refresh_error = None
+    if refresh:
+        # A newest-page pass never moves the older-history checkpoint.
+        cursor = row.get("cursor")
+        if not caught_up:
+            # Stopped short of the newest transaction an earlier read
+            # stored: the mark (and whose mark it is) stays where it was,
+            # so the next full read covers the gap.
+            newest, newest_ref = row.get("newest_ts"), row.get("newest_ref")
+            newest_block = (engine.decode(row.get("detail")) or {}).get(
+                "newest_block")
+            if prior_provider:
+                detail["provider"] = prior_provider
+        if provider_used is None:
+            # A refresh that could not read leaves the finished read as it
+            # was -- never FAILED over a complete history, never a retry
+            # loop: the next refresh is TRACKED_REFRESH_EVERY away.
+            refresh_error = error or "no provider could read this wallet's history"
+            error, limited = row.get("error"), False
     # Only Helius pages spend the Helius allowance (.192). Charging Zerion's
     # to it would close the hour on the very fallback that exists to survive
     # the hour being closed.
@@ -1747,7 +1919,7 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
     rebuild_positions(chain, addr, touched)
     await _name_tokens(chain, touched)
     elapsed = round(time.time() - t0, 2)
-    if provider_used is None:
+    if provider_used is None and not refresh:
         state = RATE_LIMITED if limited else FAILED
         error = error or "no provider could read this wallet's history"
     elif stopped in ("age_bound", "history_start") or reached_start:
@@ -1768,7 +1940,13 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
     # or the total page ceiling -- and each of those is a different sentence.
     resume_at = None
     total_pages = int(row.get("pages") or 0) + int(pages or 0)
-    if state == PARTIAL:
+    if refresh:
+        # The newest page only: what the stopped read said about older
+        # history (and whether it resumes) still holds.
+        detail["refresh"] = {"at": now, "pages": pages, "seen": seen,
+                             "caught_up": caught_up, "error": refresh_error,
+                             **counts}
+    elif state == PARTIAL:
         if not seen:
             detail["more_history"] = "unavailable"
             detail["resume"] = "stopped: the last pass read nothing new"
@@ -1815,10 +1993,12 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
         detail["more_history"] = ("beyond the age bound" if
                                   detail.get("age_bounded") else "none")
         detail.pop("resume", None)
-    detail.update({"stopped": stopped or ("page_budget" if state == PARTIAL
-                                          else None),
-                   "tried": tried, "holdings": holdings,
-                   "elapsed_s": elapsed, "newest_block": newest_block,
+    if not refresh:
+        detail.update({"stopped": stopped or ("page_budget"
+                                              if state == PARTIAL else None),
+                       "holdings": holdings})
+    detail.update({"tried": tried, "elapsed_s": elapsed,
+                   "newest_block": newest_block,
                    "last_run": {"pages": pages, "seen": seen, **counts}})
     engine.execute(
         "UPDATE wallet_backfills SET state=?, finished_ts=?, next_run_ts=?, "
@@ -1831,7 +2011,8 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
         "attempts=CASE WHEN ? IN ('PARTIAL','COMPLETE') THEN 0 ELSE attempts END "
         "WHERE chain=? AND wallet=?",
         (state, _now(), retry if state in (FAILED, RATE_LIMITED) else resume_at,
-         provider_used or row.get("provider"), cursor, newest_ref, pages, seen,
+         provider_used or row.get("provider"), cursor, newest_ref,
+         0 if refresh else pages, seen,
          counts["trades"], counts["transfers"], counts["funding"], oldest,
          newest, 1 if reached_start else 0,
          holdings.get("at") if holdings.get("state") == "ok" else None,
@@ -1852,6 +2033,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     last_describe = 0.0
     last_profile = 0.0
     last_registry = 0.0
+    last_refresh = 0.0
     try:
         if n := await supply_catchup():
             print(f"[backfill] recorded supply for {n} tokens")
@@ -1889,6 +2071,17 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                     print(f"[backfill] registry sweep queued {queued}")
             except Exception as e:                           # noqa: BLE001
                 print("[backfill registry sweep]", type(e).__name__, str(e)[:100])
+        # Tracked wallets' newest page, on its own clock and at the top, not
+        # in the idle branch: a queue that is never empty (a scan backlog)
+        # would otherwise never refresh anybody (TRACKED_REFRESH_EVERY).
+        if time.time() - last_refresh >= TRACKED_REFRESH_CHECK:
+            last_refresh = time.time()
+            try:
+                if queued := tracked_refresh():
+                    print(f"[backfill] tracked refresh queued {queued}")
+            except Exception as e:                           # noqa: BLE001
+                print("[backfill tracked refresh]", type(e).__name__,
+                      str(e)[:100])
         job = None
         try:
             job = next_job()
@@ -1950,7 +2143,11 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
         done = None
         try:
             pages = None
-            if (job.get("chain") == "solana" and not skip
+            refresh = job.get("requested_by") == TRACKED_REFRESH_BY
+            if refresh:
+                # The newest page and nothing else (TRACKED_REFRESH_EVERY).
+                pages = TRACKED_REFRESH_PAGES
+            elif (job.get("chain") == "solana" and not skip
                     and int(job.get("priority") or 5) >= 3):
                 pages = max(1, min(background_room(), max_pages(),
                                    pass_pages(job)))
@@ -1959,7 +2156,8 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                 # daily budget and its reserve are what bound this.
                 pages = DISCOVERY_PASS_PAGES
             done = await run(job["chain"], job["wallet"], pages=pages,
-                             skip=skip)
+                             skip=skip, **({"refresh": True} if refresh
+                                           else {}))
         except asyncio.CancelledError:
             raise
         except Exception as e:                               # noqa: BLE001

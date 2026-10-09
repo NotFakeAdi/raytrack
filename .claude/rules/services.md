@@ -364,14 +364,27 @@ any, or it took profits, or transferred".
   any room (`tracked_alerts.handled`; a failed read sends nothing), never a
   trade the webhook stored (`LIVE_SOURCE`: decided live, dust included),
   never one stored in the last 5 min; 10 sent / 100 examined a pass;
-  threads bounded by `until` = the sale + `CARD_LAG`; the bag from
+  threads bounded by `until` = the sale + `CARD_LAG`, capped just before
+  the pair's NEXT ledger row (`bag_around(...)["next_ts"]`: a re-buy carded
+  within 2 min of the sale won the range); the bag from
   `wallet_ledger.bag_around(in_order=True)`; the balance read NOW only when
-  the sale is the pair's newest row. The live transfer path records an
-  unknown / under-5% share SUPPRESSED, so the catch-up never re-decides it
-  with a later balance. Rows carry `detail.via`; /health
+  the sale is the pair's newest row. The dust floor gets the LIVE inputs
+  (`_floor_inputs`: stable-paid proceeds as `usd_quote`, SOL-paid as SOL at
+  the SOL price; an unread price falls back to dollars). "held" runs to the
+  sale (`position_change(at=)`, `transfer_card(at=)`), a card 10+ min late
+  says "sold Xh ago", and a partial with later rows of the pair reads
+  "kept N% after this sale · traded again since", never "Still holds". The
+  live transfer path records an unknown / under-5% share SUPPRESSED, so the
+  catch-up never re-decides it with a later balance. A SENT row is never
+  downgraded (`tracked_alerts.record` guards the upsert) and an event's own
+  card never cools it (`sell_cooldown`): a late webhook copy of a caught-up
+  sale flipped its row to SUPPRESSED. Rows carry `detail.via`; /health
   `tracked_outcomes.positions_*`. Why: an exit the SWAP-only webhook never
   delivered reached the ledger only by the history backfill, which never
-  alerts -- the dashboard showed it, the room never heard.
+  alerts -- the dashboard showed it, the room never heard. The ROOT fix is
+  the tracked feed carrying every type (below); the backfill's TRACKED
+  REFRESH (`wallet_backfill.tracked_refresh`, every 3h, newest page only)
+  is the safety net that brings a still-missed sell into the 6h window.
 - **A sell is read from the ledger**, never `db.position` (pruned after 7d,
   SOL-only cost) and never the stored `positions` row (trades only, and
   `opened_ts` is the first buy EVER): `app._ledger_bag` is ONE read of the
@@ -396,13 +409,28 @@ any, or it took profits, or transferred".
   token: one sell card per `trackprefs.SELL_COOLDOWN_MIN` (a wallet
   unwinding in eight swaps paged eight times), SUPPRESSED with why; a FULL
   EXIT always goes, and a sell never cools a buy.
-- **Transfers out need the second webhook.** The main one is SWAP-only and
-  shared with watched pools; `commands.sync_transfers_webhook` keeps a second
-  (tracked wallets only, `["TRANSFER"]`, `PUBLIC_URL/helius?feed=transfers`,
-  same auth header), run by every `sync_webhook`. Helius bills 100 credits
-  per EDIT, so it is PUT only when the address set changed (fingerprint, and
-  the live webhook compared after a restart); a refusal is UNSUPPORTED with
-  Helius' redacted words. A webhook list Helius did not return (429, JSON
+- **The tracked wallets have their own webhook, EVERY type.** The main one
+  is SWAP-only and shared with watched pools; `commands.
+  sync_transfers_webhook` keeps a second (tracked wallets only,
+  `transfer_feed.TYPES` = `["ANY"]` -- it was `["TRANSFER"]`, and a sell
+  Helius does not type as SWAP reached neither webhook: owner, 2026-10-10 --
+  `PUBLIC_URL/helius?feed=transfers`, URL KEPT so no second webhook is born,
+  same auth header). `sync_webhook` syncs it FIRST, then the main one from
+  `commands.main_webhook_addresses()`: the watched pools only while the
+  tracked one is SYNCED (a swap is delivered and billed once), the pools
+  PLUS the tracked wallets when it is not (OFF, UNSUPPORTED, ERROR, UNKNOWN)
+  or when no pool is watched (Helius never gets an empty list) -- one list
+  GET serves both. `app.hook` reads legs from EVERY delivery; one
+  signature is recorded and alerted once whichever feed lands first
+  (`db.mark_seen(sig)`), and the watched-token pass runs for the MAIN feed
+  only, under its own mark (`watch:{sig}`) -- keyed on the signature alone,
+  a tracked feed that won the race silenced the pool's watch card. Helius
+  bills 100 credits per EDIT, so it is PUT only when the fingerprint
+  (addresses, secret AND types) changed -- the switch to ANY is one edit --
+  and the live webhook is compared after a restart; a refusal is
+  UNSUPPORTED with Helius' redacted words. /health `transfers_webhook`
+  (name kept) adds `types`, `main_webhook` and `tracked_wallets_on`. A
+  webhook list Helius did not return (429, JSON
   5xx) is ERROR -- never "none exists": that recorded REMOVED for a live
   webhook and POSTed duplicates. Syncs and removals run under one lock, a
   list read before it is re-read before anything is created or "not there"
@@ -411,8 +439,9 @@ any, or it took profits, or transferred".
   `transfer_feed` (on /health as `transfers_webhook`, never the key or URL),
   and the Track vocabulary offers "Tokens moved out" ONLY while it is SYNCED.
   Transfer alerts run for the TRANSFERS FEED ONLY, and never for a
-  trade-typed row: on the SWAP feed a transfer_out row is a sale too small
-  to be a leg (a rug dumped for 0.002 SOL got "MOVED OUT 100%").
+  trade-typed row (that feed carries swaps too now): a transfer_out row of
+  a swap is a sale too small to be a leg (a rug dumped for 0.002 SOL got
+  "MOVED OUT 100%").
   `app._transfer_out` sends only for a bag the ledger (with earlier
   transfers, `_ledger_bag`) held open just before, through
   `alerts.deliver_transfer` (the position rule above: a reply where the

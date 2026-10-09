@@ -63,7 +63,15 @@ def record(chain: str, token: str, wallet: str, kind: str, event_id: str,
     Upserts on (chain, event_id, chat_id): a row claimed PENDING and then
     SENT is one row, and a later write that knows less (no message id)
     cannot blank what an earlier one recorded. `usd` None is an unpriced
-    card, never $0."""
+    card, never $0.
+
+    A SENT row is never downgraded: a later decision about the same event
+    (a late webhook copy of a sale the position catch-up already sent,
+    judged by the cooldown, a pause or the confluence) writes nothing over
+    it. Reported (review): the room's row flipped to SUPPRESSED "sell card
+    cooldown" for a card that was in the chat, so the dashboard counted it
+    "not sent" and the cooldown and the reply anchor stopped seeing it.
+    `settle` (PENDING -> SENT / FAILED) is a separate UPDATE and unaffected."""
     chain = (chain or "solana").lower()
     vals = {"chain": chain, "token": norm_address(chain, token or ""),
             "wallet": norm_address(chain, wallet or ""),
@@ -79,7 +87,9 @@ def record(chain: str, token: str, wallet: str, kind: str, event_id: str,
         "ON CONFLICT (chain, event_id, chat_id) DO UPDATE SET "
         "state=excluded.state, "
         + ", ".join(f"{c}=COALESCE(excluded.{c}, tracked_alerts.{c})"
-                    for c in _FIELDS),
+                    for c in _FIELDS)
+        + f" WHERE tracked_alerts.state != '{SENT}' "
+          f"OR excluded.state = '{SENT}'",
         tuple(vals[c] for c in _COLS), write=True)
     row = engine.one(
         "SELECT id FROM tracked_alerts WHERE chain=? AND event_id=? "

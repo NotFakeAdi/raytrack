@@ -3926,8 +3926,14 @@ def test_a_whole_watchlist_can_be_cleared_in_two_presses():
 
     import commands
     import helpmenu
+    real_sync = commands.sync_webhook
     commands.sync_webhook = lambda c: asyncio.sleep(0)
-    asyncio.run(press("a:W:all"))
+    try:
+        asyncio.run(press("a:W:all"))
+    finally:
+        # Put the real one back: left stubbed, every later test that syncs
+        # the webhooks tested this lambda instead.
+        commands.sync_webhook = real_sync
     check("confirming clears this chat", watch.watching(CHAT), [])
     check("another room keeps its own watch",
           [r["symbol"] for r in watch.watching(OTHER)], ["POGGERS"])
@@ -28544,9 +28550,18 @@ def test_one_webhook_set_and_no_script_that_overwrites_it():
           sorted(writers), ["commands.py", "selftest.py"])
     # Read from the file, not inspect.getsource: earlier tests swap
     # commands.sync_webhook for a double and the source would be the double's.
-    check("and the set it registers is the tracked wallets plus the watched pools",
-          'personal.tracked_addresses("solana") | set(watch.pools())'
-          in io.open("commands.py", encoding="utf-8").read(), True)
+    # CHANGED on purpose (owner, 2026-10-10): the tracked wallets' own
+    # webhook carries every type now, so the main set is the watched pools,
+    # plus the tracked wallets only while that webhook is not live -- one
+    # function (`main_webhook_addresses`), still never the registry.
+    cmd_src = io.open("commands.py", encoding="utf-8").read()
+    i = cmd_src.index("def main_webhook_addresses(")
+    fn = cmd_src[i:cmd_src.index(chr(10) + "async def ", i)]
+    check("and the set it registers is the watched pools plus the tracked "
+          "wallets (unless their own webhook carries them)",
+          ('personal.tracked_addresses("solana") | pools' in fn
+           and "store.all()" not in fn
+           and "addrs = main_webhook_addresses()" in cmd_src), True)
     runner = io.open("run_tests.py", encoding="utf-8").read()
     suites = runner.split("SUITES = [")[1].split("]")[0]
     check("the runner runs the suite CLAUDE.md asks for, not the tier-era scripts",
@@ -43102,10 +43117,697 @@ def test_a_sale_too_small_to_be_a_trade_is_never_a_moved_out_card():
         rig.restore()
 
 
+def test_a_sell_helius_does_not_type_as_swap_reaches_the_room_from_the_tracked_feed():
+    """Owner, 2026-10-10: a tracked wallet's exits (Vent at 2.5x, 9MUM at
+    0.1x) showed on the dashboard and no card went to the room tracking it.
+    ROOT CAUSE: the main webhook is SWAP-typed and the tracked wallets' own
+    one was TRANSFER-only, so a sell Helius types otherwise (UNKNOWN, as
+    pump.fun sells often are) reached neither, and entered `trades` only
+    through a history backfill, which never alerts. That webhook now
+    carries every type: the sell, delivered on `?feed=transfers`, goes
+    `app.hook` -> `flows.read` -> `_on_leg` -> `alerts.deliver`, and the
+    room gets the FULL EXIT reply under its buy card. The same transaction
+    on the main feed too (a tracked wallet's swap in a watched pool is on
+    both) is still ONE card, and the watched-token pass runs for the main
+    feed only -- once, whichever feed landed first."""
+    import alerts
+    from fastapi.testclient import TestClient
+    import app
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    keep = (app.WEBHOOK_SECRET, app.watch_buys, alerts.deliver)
+    POOL = "Pool" + "p" * 40
+    watched, delivered = [], []
+
+    async def watch_buys(tx):
+        watched.append(tx.get("signature"))
+
+    async def deliver(*a, **kw):
+        delivered.append(kw.get("event_id"))
+        return await keep[2](*a, **kw)
+    try:
+        app.WEBHOOK_SECRET = ""
+        app.watch_buys, alerts.deliver = watch_buys, deliver
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"],
+                               thresholds={"min_buy_usd": 50})
+        rig.trade(a, 64.9, qty=1_000_000.0, ago=7200)
+        mid = len(rig.posts)
+        delivered.clear()
+        lam = int(164.9 / 150.0 * 1e9)
+        sell = {"signature": "anysell1", "timestamp": int(time.time()),
+                "slot": 7, "feePayer": a, "fee": 5000, "type": "UNKNOWN",
+                "source": "PUMP_AMM",
+                "tokenTransfers": [{"mint": _CONF_T, "fromUserAccount": a,
+                                    "toUserAccount": POOL,
+                                    "tokenAmount": 1_000_000.0}],
+                "nativeTransfers": [{"fromUserAccount": POOL,
+                                     "toUserAccount": a, "amount": lam}],
+                "accountData": [{"account": a, "nativeBalanceChange": lam}]}
+        cl = TestClient(app.app)
+
+        def push(feed):
+            before = len(rig.posts)
+            r = cl.post("/helius" + feed, json=[sell])
+            return r.status_code, rig.posts[before:]
+        code, got = push("?feed=transfers")
+        t = got[0]["text"] if got else ""
+        check("a sell typed UNKNOWN on the tracked feed: ONE full-exit reply "
+              "to the buy card",
+              (code, len(got), t.startswith("🚪 <b>FULL EXIT</b>"),
+               "<b>2.5x</b> on cost" in t,
+               got[0].get("reply_to_message_id") if got else None),
+              (200, 1, True, True, mid))
+        check("through alerts.deliver, under the live event id",
+              delivered, [f"sell:anysell1:{a}"])
+        check("the watched-token pass is not the tracked feed's", watched, [])
+        code, got = push("")
+        check("the same transaction on the main feed: no second card, and "
+              "the watched-token pass runs for it once",
+              (code, got, watched), (200, [], ["anysell1"]))
+        _, again_main = push("")
+        _, again_tracked = push("?feed=transfers")
+        check("re-deliveries on either feed: nothing more",
+              (again_main, again_tracked, watched, len(delivered)),
+              ([], [], ["anysell1"], 1))
+        check("one SENT row, threaded",
+              [(r["state"], r["reply_to"])
+               for r in TA.feed(wallet=a, kinds=["exit"])], [("SENT", mid)])
+    finally:
+        app.WEBHOOK_SECRET, app.watch_buys, alerts.deliver = keep
+        rig.restore()
+
+
+def test_the_main_webhook_leaves_tracked_wallets_to_their_own_feed_only_while_it_is_synced():
+    """Owner, 2026-10-10 (the root cause above): the tracked wallets' own
+    webhook asks Helius for EVERY type, so while it is SYNCED the main SWAP
+    webhook carries only the watched pools -- a tracked wallet's swap is
+    not delivered, and billed, twice. When it is not SYNCED (refused,
+    TRACK_TRANSFERS=0) the tracked wallets go back on the main webhook
+    exactly as before, so their swaps never stop streaming. The tracked
+    webhook is synced FIRST and both share ONE list read; /health says
+    which webhook carries the tracked wallets, and the ops verification
+    counts the same set the sync pushed."""
+    import asyncio
+    import os
+    import app
+    import commands
+    import config
+    import transfer_feed as TF
+    personal, saved = _personal_sandbox()
+    _fresh_store().setup()
+    keep = (config.HELIUS_KEY, config.PUBLIC_URL, config.WEBHOOK_SECRET,
+            os.environ.get("TRACK_TRANSFERS"), commands.watch.pools)
+    KEY = "hk-test-654321"
+    POOL = "MainPool" + "p" * 36
+    hooks: list = []
+    calls: list = []
+
+    class R:
+        text = ""
+
+        def __init__(self, code=200, body=None):
+            self.status_code, self._b = code, body
+
+        def json(self):
+            return self._b
+
+    def which(url_or_body):
+        return ("tracked" if "feed=transfers" in str(url_or_body)
+                else "main")
+
+    class Client:
+        refuse_tracked = False
+
+        async def get(self, url, **kw):
+            calls.append("GET")
+            return R(200, [{k: v for k, v in h.items()
+                            if k not in ("accountAddresses", "authHeader")}
+                           for h in hooks])
+
+        async def delete(self, url, **kw):
+            calls.append("DELETE")
+            hooks[:] = [h for h in hooks if f"/{h['webhookID']}?" not in url]
+            return R(200, {})
+
+        async def post(self, url, json=None, **kw):
+            calls.append("POST " + which(json.get("webhookURL")))
+            if Client.refuse_tracked and which(json.get("webhookURL")) == \
+                    "tracked":
+                return R(403, {"error": "webhook limit reached"})
+            hooks.append({**json, "webhookID": f"wh{len(hooks)}"})
+            return R(200, {})
+
+        async def put(self, url, json=None, **kw):
+            calls.append("PUT " + which(json.get("webhookURL")))
+            for h in hooks:
+                if f"/{h['webhookID']}?" in url:
+                    h.update(json)
+            return R(200, {})
+
+    def hook(kind):
+        return next((h for h in hooks if which(h["webhookURL"]) == kind), {})
+    run = lambda: asyncio.run(commands.sync_webhook(Client()))
+    try:
+        config.HELIUS_KEY, config.PUBLIC_URL = KEY, "https://rt.example"
+        config.WEBHOOK_SECRET = "hook-secret"
+        os.environ.pop("TRACK_TRANSFERS", None)
+        commands.watch.pools = lambda: [POOL]
+        TF.reset_for_tests()
+        W1 = "MainW1" + "w" * 38
+        personal.add(-1002, 2, W1)
+        personal.set_state(-1002, 2, W1, tracking=True)
+        run()
+        check("the tracked webhook first, then the main one",
+              [c for c in calls if c != "GET"], ["POST tracked", "POST main"])
+        check("tracked SYNCED: the tracked wallets on their own webhook "
+              "(every type), the main one carries the pools only",
+              (hook("tracked").get("transactionTypes"),
+               hook("tracked").get("accountAddresses"),
+               hook("main").get("transactionTypes"),
+               hook("main").get("accountAddresses")),
+              (["ANY"], [W1], ["SWAP"], [POOL]))
+        st = app._transfers_health()
+        check("/health says which webhook carries them, and the types",
+              (st["tracked_wallets_on"], st["types"],
+               st["main_webhook"]["with_tracked"]),
+              (["tracked webhook (every transaction type)"], ["ANY"], False))
+        check("the ops verification counts what the main webhook was sent",
+              app._ops_webhook_state()["addresses"], 1)
+        calls.clear()
+        TF.reset_for_tests()                  # as after a restart
+        run()
+        check("both webhooks from ONE list read: the tracked one needs no "
+              "edit, the main one is told the pools",
+              (calls, hook("main").get("accountAddresses")),
+              (["GET", "PUT main"], [POOL]))
+        # Refused at Helius: UNSUPPORTED, and the tracked wallets ride the
+        # main webhook again so their swaps never stop.
+        hooks.clear()
+        calls.clear()
+        TF.reset_for_tests()
+        Client.refuse_tracked = True
+        run()
+        check("tracked webhook refused: the main one carries the tracked "
+              "wallets again",
+              (TF.state()["state"], hook("main").get("accountAddresses")),
+              ("UNSUPPORTED", sorted([POOL, W1])))
+        check("and /health says the main webhook carries them",
+              app._transfers_health()["tracked_wallets_on"],
+              ["main webhook (SWAP only)"])
+        Client.refuse_tracked = False
+        TF.reset_for_tests()
+        run()
+        check("synced again: off the main webhook",
+              hook("main").get("accountAddresses"), [POOL])
+        os.environ["TRACK_TRANSFERS"] = "0"
+        run()
+        check("TRACK_TRANSFERS=0: the tracked webhook is deleted and the "
+              "main one carries them",
+              (hook("tracked"), hook("main").get("accountAddresses")),
+              ({}, sorted([POOL, W1])))
+        os.environ.pop("TRACK_TRANSFERS", None)
+        commands.watch.pools = lambda: []
+        TF.reset_for_tests()
+        run()
+        check("no pool watched: Helius is never sent an empty list -- the "
+              "tracked wallets stay on the main webhook too",
+              hook("main").get("accountAddresses"), [W1])
+    finally:
+        (config.HELIUS_KEY, config.PUBLIC_URL, config.WEBHOOK_SECRET,
+         env, commands.watch.pools) = keep
+        if env is None:
+            os.environ.pop("TRACK_TRANSFERS", None)
+        else:
+            os.environ["TRACK_TRANSFERS"] = env
+        TF.reset_for_tests()
+        _personal_restore(saved)
+
+
+def test_a_tracked_wallets_finished_history_is_reread_for_its_newest_page_so_a_missed_sell_is_caught_up():
+    """Review of the owner's 2026-10-10 report (finding 0): the position
+    catch-up announces a sell the webhook missed only if it reaches
+    `trades` within POSITION_CATCHUP_WINDOW (6h) of the sale, and a
+    tracked wallet's finished backfill was never read again -- so in the
+    steady state nothing brought the missed sell into the window. Every
+    TRACKED_REFRESH_EVERY (3h) a tracked Solana wallet whose last read
+    finished longer ago is re-queued by `tracked_refresh` for its NEWEST
+    page only (tracked tier, bounded, not counted in the background
+    allowance); the worker reads that one page, the sell is stored, and
+    `position_pass` sends the reply. A page that stops short of what an
+    earlier read stored does not move that mark (a gap is never claimed
+    read), and refresh pages stay out of the wallet's depth ceiling."""
+    import asyncio
+    from data import engine
+    import app
+    from services import tracked_outcomes as TO, wallet_backfill as WB
+    import providers.solana_history as sh
+    rig = _conf_rig()
+    TO._positions_seen.clear()
+    WB._refresh_log.clear()
+    calls, restore = None, None
+    real_run = WB.run
+    try:
+        a, b = _conf_wallet(1), _conf_wallet(2)
+        for w in (a, b):
+            rig.track(w)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, w, alerts_on=["buy"],
+                                   thresholds={"min_buy_usd": 50})
+        buy = rig.trade(a, 64.9, qty=1_000_000.0, ago=7200)
+        mid = len(rig.posts)
+        now = int(time.time())
+        # That card went out when the buy happened (the rig stamps the real
+        # clock), so it predates the sale it threads.
+        engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
+                       "tx_hash=?", (now - 7200, "confsig1"), write=True)
+        for w, done in ((a, now - 4 * 3600), (b, now - 3600)):
+            engine.execute(
+                "INSERT INTO wallet_backfills(chain, wallet, state, priority,"
+                " reason, requested_by, requested_ts, finished_ts,"
+                " reached_start, newest_ref, newest_ts, provider, pages,"
+                " detail) VALUES('solana',?,?,2,'tracked by somebody',"
+                "'sweep',?,?,1,'confsig1',?,'helius',5,?)",
+                (w, WB.COMPLETE, done - 60, done, now - 7200,
+                 engine.encode({"provider": "helius"})), write=True)
+        check("the buy went live", len(buy), 1)
+        with _with_env(TRACKED_REFRESH_PER_HOUR="0"):
+            check("an hourly cap of 0 re-queues nobody",
+                  WB.tracked_refresh(now=now), 0)
+        check("re-queued: only the wallet whose read finished over 3h ago",
+              WB.tracked_refresh(now=now), 1)
+        row = WB.get("solana", a)
+        check("for its newest page, at the tracked tier",
+              (row["state"], row["priority"], row["requested_by"],
+               WB.get("solana", b)["state"]),
+              ("QUEUED", 2, WB.TRACKED_REFRESH_BY, "COMPLETE"))
+        check("asked again at once: nothing more",
+              WB.tracked_refresh(now=now), 0)
+        # The chain: a sell the webhook never delivered, 30 minutes ago,
+        # newer than the buy the last read stored.
+        sell = _sol_swap("bfsell1", now - 1800, a, _CONF_T, "sell",
+                         164.9 / 100.0, 1_000_000.0)
+        sell["type"] = "UNKNOWN"
+        bought = _sol_swap("confsig1", now - 7200, a, _CONF_T, "buy",
+                           0.649, 1_000_000.0)
+        calls, restore = _patch_backfill({None: ([sell, bought], None)})
+        sh.PARSE_CHUNK = 2
+        room = WB.background_room()
+        stop = asyncio.Event()
+        ran = []
+
+        async def run_once(chain, wallet, **kw):
+            ran.append((wallet, kw.get("pages"), kw.get("refresh")))
+            try:
+                return await real_run(chain, wallet, **kw)
+            finally:
+                stop.set()
+        WB.run = run_once
+        with _with_env(HELIUS_API_KEY="h", ZERION_API_KEY=None,
+                       SOLSCAN_API_KEY=None):
+            asyncio.run(asyncio.wait_for(WB.worker(poll=0.01, stop=stop), 60))
+        check("the worker read it: ONE page, as a refresh", ran,
+              [(a, WB.TRACKED_REFRESH_PAGES, True)])
+        st = WB.get("solana", a)
+        detail = engine.decode(st.get("detail")) or {}
+        check("the missed sell is stored, the mark moved to it (the page met "
+              "the old one), the depth ceiling untouched, no resume",
+              (bool(engine.one("SELECT 1 AS x FROM trades WHERE tx_hash=?",
+                               ("bfsell1",))), st["newest_ref"], st["pages"],
+               st["state"], st.get("next_run_ts"),
+               (detail.get("refresh") or {}).get("caught_up")),
+              (True, "bfsell1", 5, "COMPLETE", None, True))
+        check("its pages are not counted in the background allowance",
+              WB.background_room(), room)
+        before = len(rig.posts)
+        out = asyncio.run(TO.position_pass(app.client, now=now + 600))
+        got = rig.posts[before:]
+        check("the catch-up announces it: ONE full-exit reply to the buy card",
+              ([(p["chat_id"], p.get("reply_to_message_id"),
+                 p["text"].startswith("🚪 <b>FULL EXIT</b>")) for p in got],
+               out["sent"]), ([(_CONF_G, mid, True)], 1))
+        # A page that stops short of the newest transaction already read:
+        # the mark stays, so the next full read covers the gap.
+        restore()
+        newer = [_sol_swap(f"gap{i}", now - 60 * i, a, _CONF_T, "buy", 0.2,
+                           10.0) for i in (1, 2)]
+        calls, restore = _patch_backfill(
+            {None: (newer + [sell, bought], None)})
+        engine.execute("UPDATE wallet_backfills SET finished_ts=? WHERE "
+                       "wallet=?", (now - 4 * 3600, a), write=True)
+        WB._refresh_log.clear()
+        WB.tracked_refresh(now=now)
+        WB.run = real_run
+        with _with_env(HELIUS_API_KEY="h", ZERION_API_KEY=None,
+                       SOLSCAN_API_KEY=None):
+            asyncio.run(WB.run("solana", a, pages=WB.TRACKED_REFRESH_PAGES,
+                               refresh=True))
+        st = WB.get("solana", a)
+        check("a refresh that stopped short of the old mark does not move it",
+              (st["newest_ref"], (engine.decode(st.get("detail")) or {})
+               .get("refresh", {}).get("caught_up")), ("bfsell1", False))
+        # Nothing newer than the mark: the signatures call alone -- the
+        # parse (100 credits) was spent on transactions already stored.
+        restore()
+        calls, restore = _patch_backfill({None: ([sell, bought], None)})
+        parsed = []
+        stub_parse = sh.parse_page
+
+        async def counting(sigs):
+            parsed.append(list(sigs))
+            return await stub_parse(sigs)
+        sh.parse_page = counting
+        engine.execute("UPDATE wallet_backfills SET state=?, finished_ts=? "
+                       "WHERE wallet=?", (WB.COMPLETE, now - 4 * 3600, a),
+                       write=True)
+        WB._refresh_log.clear()
+        WB.tracked_refresh(now=now)
+        with _with_env(HELIUS_API_KEY="h", ZERION_API_KEY=None,
+                       SOLSCAN_API_KEY=None):
+            asyncio.run(WB.run("solana", a, pages=WB.TRACKED_REFRESH_PAGES,
+                               refresh=True))
+        st = WB.get("solana", a)
+        check("a refresh with nothing new parses nothing, and is caught up",
+              (parsed, len(calls), st["newest_ref"],
+               (engine.decode(st.get("detail")) or {}).get(
+                   "refresh", {}).get("caught_up")),
+              ([], 1, "bfsell1", True))
+        # A refresh no provider can serve: the finished read stays as it
+        # was -- never FAILED over a complete history, no retry loop.
+        restore()
+        calls, restore = _patch_backfill({}, fail="rate_limited")
+        engine.execute("UPDATE wallet_backfills SET finished_ts=? WHERE "
+                       "wallet=?", (now - 4 * 3600, a), write=True)
+        WB._refresh_log.clear()
+        WB.tracked_refresh(now=now)
+        with _with_env(HELIUS_API_KEY="h", ZERION_API_KEY=None,
+                       SOLSCAN_API_KEY=None):
+            asyncio.run(WB.run("solana", a, pages=WB.TRACKED_REFRESH_PAGES,
+                               refresh=True))
+        st = WB.get("solana", a)
+        check("a refresh that could not read leaves the read COMPLETE, says "
+              "why, and schedules no retry",
+              (st["state"], st.get("next_run_ts"), bool(
+                  (engine.decode(st.get("detail")) or {}).get(
+                      "refresh", {}).get("error")), st["newest_ref"]),
+              ("COMPLETE", None, True, "bfsell1"))
+        h = app._provider_health()["backfill"]["tracked_refresh"]
+        check("/health: its clock and cost beside the allowance it is not "
+              "counted in",
+              (h["every_s"], h["pages_per_wallet"],
+               h["counted_in_background_allowance"],
+               h["background_pages_per_hour"] is not None,
+               h["queued_last_hour"]),
+              (3 * 3600, 1, False, True, 1))
+        import inspect
+        src = inspect.getsource(WB.worker)
+        check("the worker looks at its own clock, outside the idle branch",
+              src.index("tracked_refresh()") < src.index("if not job:"), True)
+    finally:
+        WB.run = real_run
+        if restore:
+            restore()
+        WB._refresh_log.clear()
+        TO._positions_seen.clear()
+        rig.restore()
+
+
+def test_a_caught_up_card_measures_the_hold_to_the_sale_and_never_says_still_holds_after_a_later_row():
+    """Review of the position catch-up (findings 1 and 3). "held" was
+    measured to the moment the card was built: a bag bought and fully sold
+    3 minutes later, caught up two hours on, read "Bag closed · held 2h" --
+    and MOVED OUT the same. And a caught-up partial printed "Still holds
+    70%" while the ledger already had a LATER sell of the pair. Now the
+    hold runs to the sale (`position_change(at=)`, `transfer_card(at=)`), a
+    late card says how late, and a share with later rows after it is
+    history: "kept 70% after this sale · traded again since"."""
+    import asyncio
+    import inspect
+    import alerts
+    import app
+    from data import engine
+    from services import tracked_outcomes as TO
+    rig = _conf_rig()
+    TO._positions_seen.clear()
+    try:
+        a, b = _conf_wallet(1), _conf_wallet(2)
+        for w in (a, b):
+            rig.track(w)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, w, alerts_on=["buy"],
+                                   thresholds={"min_buy_usd": 50})
+        now = int(time.time())
+        rig.trade(a, 64.9, qty=1_000_000.0, ago=7200)
+        first = len(rig.posts)
+        engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
+                       "tx_hash=?", (now - 7200, "confsig1"), write=True)
+        _pu_backfill_sell(a, 164.9, 1_000_000.0, sig="pu-held1",
+                          ago=7200 - 180)
+        before = len(rig.posts)
+        asyncio.run(TO.position_pass(app.client, now=now + 600))
+        got = rig.posts[before:]
+        t = got[0]["text"] if got else ""
+        check("a 3-minute flip caught up 2h later: held 3m, not 2h, and the "
+              "card says how late it is",
+              (t.startswith("🚪 <b>FULL EXIT</b>"), "held 3m" in t,
+               "held 2h" in t, "sold 1h5" in t,
+               got[0].get("reply_to_message_id") if got else None),
+              (True, True, False, True, first))
+        # A partial with a later row: buy 1000, a live sale of 700 at
+        # T-1.5h, then the backfill stores a trim of 300 at T-2h.
+        rig.trade(b, 100.0, qty=1000.0, ago=3 * 3600, mint=_PU_T2)
+        mid = len(rig.posts)
+        rig.trade(b, 350.0, side="sell", qty=700.0, ago=5400, mint=_PU_T2)
+        engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
+                       "tx_hash=?", (now - 3 * 3600, "confsig2"), write=True)
+        engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
+                       "tx_hash=?", (now - 5400, "confsig3"), write=True)
+        from data import repo
+        from data.models import Trade
+        repo.record_trade(Trade(
+            chain="solana", tx_hash="pu-trim1", wallet=b, token=_PU_T2,
+            side="sell", qty=300.0, usd=20.0, price_usd=20.0 / 300.0,
+            quote_symbol="SOL", ts=now - 7200, venue="PUMP_AMM",
+            source="helius_backfill"))
+        before = len(rig.posts)
+        asyncio.run(TO.position_pass(app.client, now=now + 600))
+        got = rig.posts[before:]
+        t = got[0]["text"] if got else ""
+        check("the caught-up trim, with the ledger already holding a later "
+              "sale: its share is history, never 'Still holds'",
+              (t.startswith("✂️ <b>TRIMMED</b>"),
+               "kept <b>70%</b> after this sale" in t,
+               "traded again since" in t, "Still holds" in t,
+               got[0].get("reply_to_message_id") if got else None),
+              (True, True, True, False, mid))
+        card = alerts.transfer_card(
+            a, {"mint": _CONF_T, "symbol": "ABC"}, 400.0, 0.4, None,
+            opened_ts=now - 7200, at=now - 7020)
+        check("MOVED OUT: held to the transfer, and how late",
+              ("held 3m" in card, "moved 1h5" in card), (True, True))
+        check("the catch-up hands the transfer's own time to the card",
+              'at=int(c.get("ts") or t)' in inspect.getsource(
+                  TO._catch_up_transfer), True)
+    finally:
+        TO._positions_seen.clear()
+        rig.restore()
+
+
+def test_the_catch_up_judges_dust_by_the_live_floor_with_the_live_inputs():
+    """Review of the position catch-up (findings 2 and 4): it called the
+    dust floor with the whole proceeds as `usd_quote`, while the live leg
+    passes its SOL and only the stablecoin part. With SOL at $210 a SOL-paid
+    trim fetching $14.70 (0.07 SOL) with $6 of cost out is dust live -- and
+    the catch-up sent it. One rule, the same inputs: the catch-up rebuilds
+    the SOL figure from the stored trade at the SOL price."""
+    import asyncio
+    import app
+    import enrich
+    from data import engine
+    from data import tracked_alerts as TA
+    from services import tracked_outcomes as TO
+    rig = _conf_rig()
+    TO._positions_seen.clear()
+    keep = enrich.sol_price
+
+    async def px210(client):
+        return 210.0
+    try:
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"],
+                               thresholds={"min_buy_usd": 20})
+        now = int(time.time())
+        rig.trade(a, 50.0, qty=1000.0, ago=3 * 3600)
+        engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
+                       "tx_hash=?", (now - 3 * 3600, "confsig1"), write=True)
+        enrich.sol_price = px210
+        _pu_backfill_sell(a, 14.7, 120.0, sig="pu-dust1", ago=3600)
+        before = len(rig.posts)
+        asyncio.run(TO.position_pass(app.client, now=now + 600))
+        check("0.07 SOL and $6 of cost out: dust live, and no catch-up card "
+              "or row either",
+              (rig.posts[before:], TA.feed(wallet=a, kinds=[
+                  "sell", "trim", "take_profit", "exit"])), ([], []))
+        _pu_backfill_sell(a, 14.7, 240.0, sig="pu-dust2", ago=1800)
+        asyncio.run(TO.position_pass(app.client, now=now + 660))
+        check("the same proceeds with $12 of cost out: one reply",
+              len(rig.posts[before:]), 1)
+    finally:
+        enrich.sol_price = keep
+        TO._positions_seen.clear()
+        rig.restore()
+
+
+def test_a_late_webhook_for_a_caught_up_take_profit_leaves_its_row_sent():
+    """Review of the position catch-up (finding 5): the catch-up sent a
+    TOOK PROFIT; the webhook then delivered the same sale late, the sell
+    cooldown found the catch-up's own SENT card ("a card in the last 10
+    minutes") and `suppress` upserted the row to SUPPRESSED "sell card
+    cooldown" -- the dashboard said "not sent" for a card in the chat, and
+    the cooldown and the reply anchor stopped seeing it. An event's own
+    card never cools it, and a SENT row is never downgraded."""
+    import asyncio
+    import alerts
+    import app
+    from data import engine
+    from data import tracked_alerts as TA
+    from services import tracked_outcomes as TO
+    rig = _conf_rig()
+    TO._positions_seen.clear()
+    try:
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"],
+                               thresholds={"min_buy_usd": 50})
+        now = int(time.time())
+        rig.trade(a, 100.0, qty=1000.0, ago=3 * 3600)
+        engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
+                       "tx_hash=?", (now - 3 * 3600, "confsig1"), write=True)
+        _pu_backfill_sell(a, 200.0, 400.0, sig="pu-tp1", ago=60)
+        before = len(rig.posts)
+        asyncio.run(TO.position_pass(app.client, now=now + 600))
+        got = rig.posts[before:]
+        check("the catch-up sent the take profit",
+              [p["text"].startswith("💰 <b>TOOK PROFIT</b>") for p in got],
+              [True])
+        event = f"sell:pu-tp1:{a}"
+        recips = rig.personal.recipients(a, ts=now)
+        kept = alerts.sell_cooldown(
+            recips, a, _CONF_T, {"kind": "take_profit"},
+            {"event_id": event, "kind": "sell", "mint": _CONF_T,
+             "wallet": a})
+        check("its own card does not cool the same event",
+              [r["deliver_to"] for r in kept], [_CONF_G])
+        asyncio.run(app._on_leg({
+            "sig": "pu-tp1", "wallet": a, "mint": _CONF_T, "side": "sell",
+            "qty": 400.0, "venue": "pumpswap", "ts": now - 60,
+            "sol": 200.0 / 150.0}))
+        rows = [r for r in TA.feed(wallet=a, states=None) or []
+                if r["event_id"] == event]
+        check("the webhook delivering it late: nothing posted, the row "
+              "still SENT, no cooldown reason",
+              (rig.posts[before + len(got):],
+               [(r["state"], "cooldown" in str(r.get("why") or ""))
+                for r in rows]), ([], [("SENT", False)]))
+        TA.record("solana", _CONF_T, a, "take_profit", event, _CONF_G,
+                  "SUPPRESSED", why="a later decision")
+        check("and no later write downgrades a SENT row",
+              [r["state"] for r in TA.feed(wallet=a, states=None) or []
+               if r["event_id"] == event], ["SENT"])
+    finally:
+        TO._positions_seen.clear()
+        rig.restore()
+
+
+def test_a_caught_up_sale_never_threads_under_a_rebuy_carded_right_after_it():
+    """Review of the position catch-up (finding 6): its thread bound was
+    the sale + CARD_LAG (2 min), so a re-buy carded within those two
+    minutes was the newest card in range -- the old bag's FULL EXIT replied
+    under the NEW bag's buy card, and a room whose only card was that
+    re-buy counted as told (no dollar bar). The bound is capped just before
+    the pair's next ledger row (`bag_around(...)["next_ts"]`), as
+    `_cycle_end` caps the multiples."""
+    import asyncio
+    import app
+    from data import engine
+    from data import tracked_alerts as TA
+    from services import tracked_outcomes as TO
+    rig = _conf_rig()
+    TO._positions_seen.clear()
+    try:
+        a, g2 = _conf_wallet(1), -100727272
+        rig.track(a)
+        rig.track(a, chat=g2, user=72)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"],
+                               thresholds={"min_buy_usd": 50})
+        rig.personal.set_prefs(g2, 72, a, alerts_on=["sell"],
+                               thresholds={"min_buy_usd": 50})
+        now = int(time.time())
+        rig.trade(a, 100.0, qty=1000.0, ago=3 * 3600)
+        first = len(rig.posts)
+        engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
+                       "tx_hash=?", (now - 3 * 3600, "confsig1"), write=True)
+        _pu_backfill_sell(a, 300.0, 1000.0, sig="pu-rb1", ago=7200)
+        rig.personal.set_prefs(g2, 72, a, alerts_on=["buy"],
+                               thresholds={"min_buy_usd": 50})
+        rig.trade(a, 100.0, qty=500.0, ago=7200 - 60)     # 60s after the sale
+        engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
+                       "tx_hash=?", (now - 7200 + 62, "confsig2"), write=True)
+        check("the re-buy went to both rooms",
+              sorted(r["chat_id"] for r in TA.feed(wallet=a, states=["SENT"])
+                     if r["tx_hash"] == "confsig2"), sorted([_CONF_G, g2]))
+        before = len(rig.posts)
+        asyncio.run(TO.position_pass(app.client, now=now + 600))
+        got = {p["chat_id"]: p for p in rig.posts[before:]}
+        check("the old bag's exit replies to the old bag's buy card",
+              (got.get(_CONF_G) or {}).get("reply_to_message_id"), first)
+        check("a room whose only card is the re-buy is never threaded under "
+              "it", (got.get(g2) or {}).get("reply_to_message_id"), None)
+    finally:
+        TO._positions_seen.clear()
+        rig.restore()
+
+
+def test_a_failed_after_bag_read_is_not_no_cost_on_record():
+    """Review of the position cards (finding 7): `_money_line` explained a
+    missing realised figure as "no cost on record for this bag" whenever
+    the cost out was unknown -- including when the bag AFTER the sale was
+    simply not read (the sell row not written, the read still worked) and
+    the bag before carried $168 of cost. A failed read is not a finding."""
+    import alerts
+    import trackprefs
+    ch = trackprefs.position_change(
+        "sell", qty=350_000.0, usd=40.0, held=650_000.0,
+        before={"qty": 1_000_000.0, "cost_usd": 168.0,
+                "priced_qty": 1_000_000.0, "realised_usd": 0.0,
+                "opened_ts": int(time.time()) - 3600}, after=None)
+    t = alerts.sell_card(_conf_wallet(1), {"mint": _CONF_T, "symbol": "ABC"},
+                         40.0 / 150.0, 40.0, 350_000.0, "pumpswap", {},
+                         650_000.0, None, 150.0, record=None, verdict=None,
+                         change=ch, sig="pu-unread1")
+    check("the after-bag was not read: said so, never 'no cost on record'",
+          ("no cost on record" in t,
+           "the ledger's bag after this sale could not be read" in t),
+          (False, True))
+    ch2 = trackprefs.position_change(
+        "sell", qty=350_000.0, usd=40.0, held=650_000.0,
+        before={"qty": 1_000_000.0, "cost_usd": 0.0, "priced_qty": 0.0,
+                "realised_usd": 0.0, "opened_ts": int(time.time()) - 3600},
+        after={"qty": 650_000.0, "cost_usd": 0.0, "priced_qty": 0.0,
+               "realised_usd": 0.0})
+    t2 = alerts.sell_card(_conf_wallet(1), {"mint": _CONF_T, "symbol": "ABC"},
+                          40.0 / 150.0, 40.0, 350_000.0, "pumpswap", {},
+                          650_000.0, None, 150.0, record=None, verdict=None,
+                          change=ch2, sig="pu-unread2")
+    check("a bag that truly has no cost still says so",
+          "no cost on record for this bag" in t2, True)
+
+
 def test_the_transfers_webhook_is_edited_only_when_the_tracked_set_changes():
-    """The second Helius webhook (tracked wallets only, TRANSFER only):
-    each EDIT costs 100 credits, so it is PUT only when the tracked set
-    actually changed -- not on an unchanged resync, not after a restart
+    """The second Helius webhook (tracked wallets only, every transaction
+    type since 2026-10-10): each EDIT costs 100 credits, so it is PUT only
+    when the tracked set or its types changed -- not on an unchanged
+    resync, not after a restart
     when Helius already carries the set -- and a refusal is recorded
     UNSUPPORTED in Helius' words, never the key. /health shows the state
     with no key and no URL; TRACK_TRANSFERS=0 is OFF.
@@ -43182,11 +43884,16 @@ def test_the_transfers_webhook_is_edited_only_when_the_tracked_set_changes():
         personal.set_state(-1001, 1, W1, tracking=True)
         run()
         body = hooks[0] if hooks else {}
-        check("a second webhook: TRANSFER only, the tracked wallets, the "
-              "transfers feed, the auth header",
+        # CHANGED on purpose for the owner's 2026-10-10 report (a tracked
+        # wallet's exits at 2.5x and 0.1x reached the dashboard, never the
+        # room): TRANSFER only let a sell Helius does not type as SWAP reach
+        # neither webhook. Every type now; the URL is kept (a new one would
+        # be a second live webhook).
+        check("a second webhook: EVERY type, the tracked wallets, the "
+              "transfers feed (URL kept), the auth header",
               (body.get("transactionTypes"), body.get("accountAddresses"),
                body.get("webhookURL"), body.get("authHeader")),
-              (["TRANSFER"], [W1], "https://rt.example/helius?feed=transfers",
+              (["ANY"], [W1], "https://rt.example/helius?feed=transfers",
                "hook-secret"))
         st = TF.state()
         check("SYNCED, with its address count and when",
@@ -43207,6 +43914,25 @@ def test_the_transfers_webhook_is_edited_only_when_the_tracked_set_changes():
         check("after a restart, a webhook already carrying the set is not "
               "edited -- though the list view shows no addresses",
               (calls, TF.state()["state"]), (["GET"], "SYNCED"))
+        # The release before this one stored a fingerprint WITHOUT the
+        # types (and told Helius TRANSFER). The first boot after the deploy
+        # pushes ANY once -- one 100-credit edit -- and never again.
+        import hashlib
+        old_fp = hashlib.sha256((chr(10).join(sorted([W1, W2])) + "|"
+                                 + hashlib.sha256(b"hook-secret").hexdigest()
+                                 ).encode()).hexdigest()[:24]
+        TF.store(old_fp)
+        hooks[0]["transactionTypes"] = ["TRANSFER"]
+        TF.reset_for_tests()
+        calls.clear()
+        run()
+        check("a fingerprint from the TRANSFER-only release is ONE edit, "
+              "to every type", (calls, hooks[0]["transactionTypes"]),
+              (["GET", "PUT"], ["ANY"]))
+        TF.reset_for_tests()
+        calls.clear()
+        run()
+        check("and the boot after that edits nothing", calls, ["GET"])
         config.WEBHOOK_SECRET = "rotated-secret"
         TF.reset_for_tests()
         calls.clear()

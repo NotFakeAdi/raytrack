@@ -1,18 +1,30 @@
-"""Is RayTrack streaming tracked wallets' plain TRANSFERS? One answer.
+"""Is RayTrack streaming tracked wallets' OWN webhook? One answer.
 
 Reported with a tracked buy that went ~12x: "the bot didn't alert ... if
 wallet sold any, or it took profits, or transferred". The main Helius
 webhook is registered for SWAP transactions only, and it is shared with the
-watched pools and mints -- adding TRANSFER there would deliver every
-transfer of every watched pool, at a credit each. So tracked wallets get a
-SECOND webhook (`commands.sync_transfers_webhook`), TRANSFER only, carrying
-exactly `personal.tracked_addresses("solana")`.
+watched pools and mints -- adding a type there would deliver it for every
+watched pool, at a credit each. So tracked wallets get a SECOND webhook
+(`commands.sync_transfers_webhook`) carrying exactly
+`personal.tracked_addresses("solana")`.
 
-This module only holds what that sync last learned, so three readers agree
+EVERY TRANSACTION TYPE (`TYPES`, owner's report of 2026-10-10: a tracked
+wallet's exits at 2.5x and 0.1x showed on the dashboard and no card went
+to the room). It was TRANSFER only, so a sell Helius did not type as SWAP
+(pump.fun and aggregator sells arrive as UNKNOWN about as often) reached
+neither webhook: it entered `trades` only through a history backfill, which
+never alerts. While this webhook is SYNCED it carries the tracked wallets'
+swaps too, so the MAIN webhook drops them (`commands.main_webhook_addresses`)
+-- one delivery, one credit, per transaction. When it is not SYNCED the
+tracked wallets go back on the main SWAP webhook, so swaps never stop.
+
+This module only holds what the syncs last learned, so the readers agree
 without importing the Telegram router: the Track vocabulary offers the
 "Tokens moved out" box ONLY while the state is SYNCED (a checkbox that
 cannot fire must not exist), `app` alerts a transfer only while the switch
-is on, and /health shows the state -- never the key, never the URL.
+is on, the main webhook's address set reads `streaming()`, and /health
+shows the state and which webhook carries the tracked wallets -- never the
+key, never the URL.
 
 In memory: after a restart the state is UNKNOWN until the boot sync answers,
 and the box is simply not offered for that minute.
@@ -26,18 +38,31 @@ import time
 SYNCED, UNSUPPORTED, OFF, ERROR, UNKNOWN = (
     "SYNCED", "UNSUPPORTED", "OFF", "ERROR", "UNKNOWN")
 
-#: The query the second webhook's URL carries, so `app.hook` can tell a
-#: transfer delivery from a swap one without a second route.
+#: The query the second webhook's URL carries, so `app.hook` can tell its
+#: deliveries from the main webhook's without a second route. KEPT as
+#: "transfers" although the webhook now carries every type: a new URL is a
+#: new webhook at Helius, and the old one would go on delivering beside it.
 FEED = "transfers"
+
+#: What the tracked wallets' webhook asks Helius for. Part of the durable
+#: fingerprint (`commands.sync_transfers_webhook`), so changing it is pushed
+#: ONCE -- one 100-credit edit -- and never again on an unchanged boot.
+TYPES = ("ANY",)
 
 _lock = threading.Lock()
 _state: dict = {"state": UNKNOWN, "addresses": 0, "last_sync": None,
                 "why": None, "fingerprint": None}
 
+#: What the last MAIN webhook push carried, for /health: how many addresses
+#: and whether the tracked wallets were among them. None until one is made.
+_main: dict = {"addresses": None, "with_tracked": None, "at": None,
+               "ok": None}
+
 
 def enabled() -> bool:
     """TRACK_TRANSFERS, default on. Off: no second webhook, no transfer
-    alerts, no box -- and no credits spent on transfer deliveries."""
+    alerts, no box -- and no credits spent on its deliveries; the tracked
+    wallets' swaps ride the main SWAP webhook again."""
     return os.getenv("TRACK_TRANSFERS", "1").strip().lower() not in (
         "0", "false", "no", "off")
 
@@ -97,24 +122,58 @@ def store(value: str) -> None:
         pass
 
 
+def note_main(addresses: int, *, with_tracked: bool, ok: bool) -> None:
+    """Record what the MAIN webhook was last told (`commands.sync_webhook`):
+    its address count and whether the tracked wallets rode it."""
+    with _lock:
+        _main.update(addresses=int(addresses), with_tracked=bool(with_tracked),
+                     at=int(time.time()), ok=bool(ok))
+
+
+def carriers() -> list[str]:
+    """Which webhooks carry the tracked wallets right now, in words: their
+    own (every type) while it is SYNCED, the main one (SWAP only) when its
+    last push included them. Empty when neither is known to -- after a
+    restart, before the boot sync answers."""
+    out = []
+    if streaming():
+        out.append("tracked webhook (every transaction type)")
+    with _lock:
+        main = dict(_main)
+    if main.get("ok") and main.get("with_tracked"):
+        out.append("main webhook (SWAP only)")
+    return out
+
+
 def state() -> dict:
-    """{state, addresses, last_sync, why, enabled} for /health and the
-    vocabulary. No fingerprint, no key, no URL."""
+    """{state, addresses, last_sync, why, enabled, types, tracked_wallets_on,
+    main_webhook} for /health and the vocabulary. No fingerprint, no key,
+    no URL."""
     with _lock:
         out = {k: v for k, v in _state.items() if k != "fingerprint"}
+        main = dict(_main)
     out["enabled"] = enabled()
     if not out["enabled"]:
         out["state"] = OFF
+    out["types"] = list(TYPES)
+    out["main_webhook"] = main
+    out["tracked_wallets_on"] = carriers()
     return out
 
 
 def streaming() -> bool:
-    """Is the transfers webhook live right now? What decides whether the
-    "Tokens moved out" box is offered."""
-    return enabled() and state()["state"] == SYNCED
+    """Is the tracked wallets' own webhook live right now? What decides
+    whether the "Tokens moved out" box is offered, and whether the main
+    webhook may leave the tracked wallets off (`commands.
+    main_webhook_addresses`). Reads the state directly: `state()` reads
+    this."""
+    with _lock:
+        st = _state.get("state")
+    return enabled() and st == SYNCED
 
 
 def reset_for_tests(st: str = UNKNOWN) -> None:
     with _lock:
         _state.update(state=st, addresses=0, last_sync=None, why=None,
                       fingerprint=None)
+        _main.update(addresses=None, with_tracked=None, at=None, ok=None)

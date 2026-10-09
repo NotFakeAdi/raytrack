@@ -979,7 +979,8 @@ def _position_rows(t: int) -> tuple[list, int] | None:
         part = tracked[i:i + 400]
         marks = ",".join("?" for _ in part)
         for r in engine.query(
-                "SELECT tx_hash, wallet, token, qty, usd, ts, venue FROM "
+                "SELECT tx_hash, wallet, token, qty, usd, ts, venue, "
+                "quote_symbol FROM "
                 f"trades WHERE chain=? AND wallet IN ({marks}) AND "
                 "side='sell' AND ts >= ? AND COALESCE(observed_ts, ts) <= ? "
                 "AND COALESCE(source, '') != ? ORDER BY ts DESC LIMIT ?",
@@ -1009,6 +1010,42 @@ def _position_rows(t: int) -> tuple[list, int] | None:
     return todo, len(rows) - len(todo)
 
 
+def _until(c: dict, bag: dict, t: int) -> int:
+    """The catch-up's thread bound: the sale + CARD_LAG, capped just before
+    the pair's NEXT ledger row (`bag_around(...)["next_ts"]`). A card the
+    room got after that row is about a later bag -- reported (review): a
+    re-buy carded within CARD_LAG of the sale won the range, and the old
+    bag's update replied under the new bag's card. `_cycle_end` applies the
+    same cap to the multiples."""
+    until = int(c.get("ts") or t) + CARD_LAG
+    if bag.get("next_ts"):
+        until = min(until, int(bag["next_ts"]) - 1)
+    return until
+
+
+async def _floor_inputs(client, c: dict, usd) -> tuple[float, float]:
+    """(sol, usd_quote) for `trackprefs.under_floor`, rebuilt from a stored
+    trade the way the live leg carries them: a stable-paid sale's proceeds
+    as `usd_quote` (`quote_symbol` "USD"), a SOL-paid sale's as SOL at the
+    SOL price. Reported (review): the catch-up passed the whole proceeds as
+    `usd_quote`, so with SOL at $210 a $15 SOL-paid trim (0.07 SOL, $6 of
+    cost out) -- dust live -- got a card. An unread SOL price falls back to
+    the dollar figure: a failed read never drops a real exit."""
+    import enrich
+    usd = float(usd or 0.0)
+    if not usd:
+        return 0.0, 0.0
+    if str(c.get("quote_symbol") or "").upper() == "USD":
+        return 0.0, usd
+    try:
+        px = await enrich.sol_price(client)
+    except Exception:                                        # noqa: BLE001
+        px = None
+    if not px:
+        return 0.0, usd
+    return usd / float(px), 0.0
+
+
 async def _catch_up_sell(client, c: dict, t: int) -> dict | None:
     """One sell the live path never handled -> the position update the
     live path would have sent, through the same functions. None when it is
@@ -1028,11 +1065,13 @@ async def _catch_up_sell(client, c: dict, t: int) -> dict | None:
     if not trackprefs._is_open(before) or after is None:
         return None
     qty, usd = float(c.get("qty") or 0.0), _num(c.get("usd"))
+    at = int(c.get("ts") or t)
     early = trackprefs.position_change("sell", qty=qty, usd=usd, held=None,
-                                       before=before, after=after)
-    # The live floor, with the proceeds standing in for the quote (no SOL
-    # figure is stored): dust no room ever hears about.
-    if trackprefs.under_floor(0.0, usd, trackprefs.alert_floor(), early):
+                                       before=before, after=after, at=at)
+    # The live floor with the live inputs (`_floor_inputs`): dust no room
+    # ever hears about, whichever trigger saw the sale.
+    sol, quote = await _floor_inputs(client, c, usd)
+    if trackprefs.under_floor(sol, quote, trackprefs.alert_floor(), early):
         return None
     # The balance NOW stands in for the balance after the sale only when
     # nothing RayTrack knows of came after it; otherwise it is unread, and
@@ -1040,9 +1079,12 @@ async def _catch_up_sell(client, c: dict, t: int) -> dict | None:
     held = (await enrich.holdings(client, wallet, mint)
             if bag.get("last") else None)
     change = trackprefs.position_change("sell", qty=qty, usd=usd, held=held,
-                                        before=before, after=after)
+                                        before=before, after=after, at=at)
     if change.get("kind") not in trackprefs.EXIT_CHANGES:
         return None
+    # The ledger already holds a later row of this pair: the share left
+    # after this sale is history, never "Still holds" (`_story_line`).
+    change["traded_since"] = not bag.get("last")
     event = sell_event(sig, wallet)
     if change.get("kind") != "exit":
         drop = dict(event_id=event, kind="sell", mint=mint, wallet=wallet,
@@ -1068,7 +1110,7 @@ async def _catch_up_sell(client, c: dict, t: int) -> dict | None:
             record=alerts.trade_record(tok, sig, usd, qty, venue, None, held,
                                        change, via=POSITION_VIA),
             since=change.get("opened_ts"),
-            until=int(c.get("ts") or t) + CARD_LAG)
+            until=_until(c, bag, t))
     return TA.states_for(CHAIN, event) or {}
 
 
@@ -1109,7 +1151,7 @@ async def _catch_up_transfer(client, c: dict, t: int) -> dict | None:
         before=bag.get("before"), after=bag.get("after"), held=held,
         counterparty=c.get("to_address"), recips=recips,
         recheck=lambda r: personal.still_wants(r, wallet), via=POSITION_VIA,
-        until=int(c.get("ts") or t) + CARD_LAG)
+        until=_until(c, bag, t), at=int(c.get("ts") or t))
     return TA.states_for(CHAIN, transfer_event(sig, wallet, mint)) or {}
 
 

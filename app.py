@@ -844,9 +844,11 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # after it (`_on_leg`): a full exit, a take profit, a trim at a loss, a
     # sell of unknown cost, an add. Replaces the legacy `db.position` view,
     # which forgot buys after a week and costed in SOL only.
+    # `at`: "held" is measured to the trade, never to when the card is
+    # built (the catch-up passes the sale's own time the same way).
     change = trackprefs.position_change(
         side, qty=qty, usd=usd, held=balance, before=leg.get("pos_before"),
-        after=leg.get("pos_after"))
+        after=leg.get("pos_after"), at=ts)
     if side == "sell" and change.get("kind") != "exit":
         recips = alerts.sell_cooldown(recips, wallet, mint, change, drop)
         if not recips:
@@ -881,9 +883,10 @@ async def _transfer_alerts(read: dict) -> None:
 
     Reported with a tracked buy that went ~12x: "...or it took profits, or
     transferred or anything like that". Transfers arrive on the second
-    Helius webhook (`commands.sync_transfers_webhook`, TRANSFER only, tracked
-    wallets only) -- and only those: `hook` calls this for that feed alone,
-    and a row from a trade-typed transaction is skipped here too. Reported
+    Helius webhook (`commands.sync_transfers_webhook`, tracked wallets only,
+    every transaction type since 2026-10-10) -- and only there: `hook`
+    calls this for that feed alone, and a row from a trade-typed
+    transaction (which that feed now carries too) is skipped here. Reported
     (release review): a SWAP-feed dump of a rugged bag for under the trade
     floor (0.002 SOL) became a transfer_out row and got "MOVED OUT 100% of
     the bag ... not proceeds" -- it was a sale. `read["slot"]` is the
@@ -959,7 +962,7 @@ async def _transfer_out(row: dict, slot: int | None = None) -> None:
         client, wallet=wallet, mint=mint, sig=sig, qty=qty, share=share,
         before=before, after=bag.get("after"), held=held,
         counterparty=row.get("counterparty"), recips=recips,
-        recheck=lambda r: personal.still_wants(r, wallet))
+        recheck=lambda r: personal.still_wants(r, wallet), at=ts)
 
 
 async def _announce_release() -> None:
@@ -2484,8 +2487,10 @@ async def hook(req: Request):
     except Exception:
         return Response(status_code=400)
     txs = body if isinstance(body, list) else [body]
-    # Which Helius webhook this came from: the main SWAP one, or the tracked
-    # wallets' TRANSFER one (same route, same auth header).
+    # Which Helius webhook this came from: the main SWAP one (watched pools,
+    # and the tracked wallets only while their own is not live), or the
+    # tracked wallets' own one -- every transaction type since the owner's
+    # 2026-10-10 report -- at `?feed=transfers` (same route, same auth).
     feed = str(req.query_params.get("feed") or "")
     if feed == "transfers":
         import transfer_feed
@@ -2502,7 +2507,23 @@ async def hook(req: Request):
 
     for tx in txs:
         sig = tx.get("signature")
-        if not sig or not db.mark_seen(sig):
+        if not sig:
+            continue
+        # TWO webhooks can now deliver one transaction: a tracked wallet's
+        # swap in a watched pool is on the tracked feed (the wallet) AND the
+        # main one (the pool). The trade is read, recorded and alerted ONCE
+        # per signature, whichever feed lands first (`seen`). The watched-
+        # token pass belongs to the MAIN feed and has its own mark: keyed on
+        # the signature alone, a tracked feed that won the race silenced the
+        # watch card of that pool's buy.
+        new = db.mark_seen(sig)
+        watch_new = feed != "transfers" and db.mark_seen(f"watch:{sig}")
+        if not new:
+            if watch_new:
+                try:
+                    await watch_buys(tx)
+                except Exception as e:
+                    print("[watch]", type(e).__name__, e)
             continue
         _record_tx(tx)
         # One read of the payload, three kinds of fact out of it. The legs are
@@ -2515,25 +2536,29 @@ async def hook(req: Request):
         for leg in read["legs"]:
             await _on_leg(leg)
         _record_flows(tx, read)
-        # The tracked wallets' TRANSFER feed (`?feed=transfers`) carries no
-        # swaps, and the watched pools are not on it.
+        # The tracked wallets' own feed (`?feed=transfers`): their legs were
+        # read above like any feed's (a sell Helius does not type as SWAP
+        # reaches `evaluate` from here); the watched pools are not on it.
         if feed == "transfers":
             # A held token moved out: recorded above, and now a reply to the
             # buy card in the rooms that got one. AFTER the record, like a
             # trade: the fact is durable before any card is tried. ONLY from
-            # this feed: on the SWAP feed a "transfer_out" row is a sale too
-            # small to be a trade leg (release review: a rug dumped for
-            # 0.002 SOL got "MOVED OUT 100% ... not proceeds").
+            # this feed, and never for a trade-typed row (`_transfer_alerts`
+            # checks the type): this feed carries swaps too now, and a
+            # "transfer_out" row of a swap is a sale too small to be a trade
+            # leg (release review: a rug dumped for 0.002 SOL got "MOVED OUT
+            # 100% ... not proceeds").
             read["slot"] = tx.get("slot")
             await _transfer_alerts(read)
             continue
         # Watched tokens ride the same stream. Separate pass because the two ask
         # opposite questions: the tracker looks for wallets it already follows,
         # a watch looks for the buyer nobody knows yet.
-        try:
-            await watch_buys(tx)
-        except Exception as e:
-            print("[watch]", type(e).__name__, e)
+        if watch_new:
+            try:
+                await watch_buys(tx)
+            except Exception as e:
+                print("[watch]", type(e).__name__, e)
     return {"ok": True, "n": len(txs)}
 
 
@@ -3149,15 +3174,15 @@ async def _ops_read_commands():
 def _ops_webhook_state():
     """How many addresses the webhook SHOULD carry, for verification.
 
-    The same expression `commands.sync_webhook` pushes -- tracked wallets
-    plus watched pools -- rather than a second idea of what belongs on the
-    webhook. Two places deciding one fact will drift, and the drift here
-    would be a resync that verified against the wrong list and reported a
-    repair.
+    The same function `commands.sync_webhook` pushes from
+    (`commands.main_webhook_addresses`: watched pools, plus the tracked
+    wallets while their own webhook is not live) rather than a second idea
+    of what belongs on the webhook. Two places deciding one fact will
+    drift, and the drift here would be a resync that verified against the
+    wrong list and reported a repair.
     """
     try:
-        return {"addresses": len(personal.tracked_addresses("solana")
-                                 | set(watch.pools()))}
+        return {"addresses": len(commands.main_webhook_addresses())}
     except Exception as e:                                   # noqa: BLE001
         return {"addresses": 0, "why": type(e).__name__}
 
@@ -3388,12 +3413,14 @@ def _provider_health() -> dict:
                                 if p.get(k) not in (None, [])}
                 for p in registry.status()["providers"]}
         q = wallet_backfill.metrics()
-        return {"sources": rows,
-                "backfill": {k: q.get(k) for k in
-                             ("queue_depth", "waiting_by_tier", "scan_line",
-                              "oldest_queued_s", "by_state",
-                              "run_p50_s", "run_p95_s", "failure_rate_24h",
-                              "stale_running")}}
+        back = {k: q.get(k) for k in
+                ("queue_depth", "waiting_by_tier", "scan_line",
+                 "oldest_queued_s", "by_state", "run_p50_s", "run_p95_s",
+                 "failure_rate_24h", "stale_running")}
+        # The tracked wallets' newest-page refresh: its clock and its page
+        # cost beside the hourly background allowance it is not counted in.
+        back["tracked_refresh"] = wallet_backfill.tracked_refresh_health()
+        return {"sources": rows, "backfill": back}
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
 
@@ -3523,9 +3550,12 @@ def _health_doc():
         # /cmd@thebot in groups -- privacy mode, fixed by making the bot an
         # admin of the group rather than by anything in here.
         "reads_groups": bool(getattr(config, "BOT_READS_ALL", False)),
-        # The tracked wallets' TRANSFER webhook: SYNCED / UNSUPPORTED (with
-        # Helius' redacted words) / OFF / ERROR, its address count and last
-        # sync. Never the key, never the URL (`transfer_feed.state`).
+        # The tracked wallets' own webhook (every transaction type; the key
+        # keeps its old name): SYNCED / UNSUPPORTED (with Helius' redacted
+        # words) / OFF / ERROR, its address count and last sync, its types,
+        # what the main webhook was last told, and `tracked_wallets_on` --
+        # which webhook carries them now. Never the key, never the URL
+        # (`transfer_feed.state`).
         "transfers_webhook": _timed(_t, "transfers_webhook", _transfers_health),
         "chats":       len(_timed(_t, "chats", access.chats) or []),
         # Lookups that failed and what was recovered afterwards. Silent

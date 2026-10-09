@@ -578,8 +578,9 @@ def bag_around(wallet: str, token: str, sig: str | None, *,
                chain: str = "solana", in_order: bool = False) -> dict | None:
     """The ledger's bag of this token just BEFORE and just AFTER one
     transaction (`sig`), transfers out included: {"before", "after",
-    "last", "traded"}, each bag a `fold_bag` dict or None; `last` is True
-    when no other row of the pair comes after this transaction, and
+    "last", "next_ts", "traded"}, each bag a `fold_bag` dict or None; `last`
+    is True when no other row of the pair comes after this transaction
+    (`next_ts`, in order only: when the first one that does happened), and
     `traded` when `sig` is a recorded TRADE of the pair (so a transfer row
     in it is that trade, never a second movement). Raises on a store that
     will not answer: the caller says less, never more.
@@ -615,16 +616,25 @@ def bag_around(wallet: str, token: str, sig: str | None, *,
     mine = [r for r in every if r.get("tx_hash") == sig]
     others = [r for r in every if r.get("tx_hash") != sig]
     later = False
+    next_ts = None
     if in_order and mine:
         at = (int(mine[0].get("ts") or 0), str(sig or ""))
 
         def key(r):
             return (int(r.get("ts") or 0), str(r.get("tx_hash") or ""))
-        later = any(key(r) > at for r in others)
+        after_rows = [key(r) for r in others if key(r) > at]
+        later = bool(after_rows)
+        # When the pair's NEXT row happened: the catch-up's thread bound.
+        # Reported (review): a re-buy carded within CARD_LAG of a sale only
+        # the backfill stored won the "newest card before the sale + 2 min"
+        # range, so the old bag's FULL EXIT replied under the NEW bag's buy
+        # card -- the cap `_cycle_end` already applies.
+        next_ts = min(after_rows)[0] if after_rows else None
         others = [r for r in others if key(r) < at]
     return {"before": fold_bag(others, w, t, chain),
             "after": fold_bag(others + mine, w, t, chain) if mine else None,
             "last": bool(mine) and not later,
+            "next_ts": next_ts,
             "traded": any(r.get("tx_hash") == sig for r in trades)}
 
 

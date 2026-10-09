@@ -72,6 +72,33 @@ spends the Helius key the webhook runs on. A whole-plan refusal
 (`mark_unsupported("plan")`) is the provider's `state` and is cached on disk,
 so a restart does not print Solscan as "ok" again.
 
+**Tracked refresh** (2026-10-10, `tracked_refresh`): a COMPLETE (or stopped
+PARTIAL) row is otherwise never read again, so a sell the webhook missed
+never reached the position catch-up's 6h window. Every
+`TRACKED_REFRESH_EVERY` (3h) a tracked Solana wallet whose read finished
+longer ago is re-queued (`requested_by="tracked_refresh"`, priority 2,
+`force`) for its NEWEST page only: no holdings read, no resume, pages kept
+out of the depth ceiling, `newest_ref` moved only when the page met it.
+Cost per wallet per refresh: the signatures call (1 credit), plus one
+parse (100) ONLY when something is newer than the stored mark
+(`_solana_pages` cuts the chunk there before parsing), at most
+`TRACKED_REFRESH_PER_HOUR` (20; 0 = off) wallets an hour, 4 per 10-min look,
+on the history key (the webhook's own unless `HELIUS_BACKFILL_API_KEY` is
+set) and NOT counted in the background allowance (so it never starves a
+scan); /health `providers.backfill.tracked_refresh`.
+
+### Helius webhook credits
+
+Each webhook EDIT (create / PUT / delete) costs 100 credits, each delivery
+1; the free plan allows up to 5 webhooks. RayTrack keeps two: the main
+SWAP one (`PUBLIC_URL/helius`, watched pools -- PUT on every
+`sync_webhook`, as always) and the tracked wallets' own, every type
+(`?feed=transfers`, PUT only when its fingerprint -- addresses, secret,
+TYPES -- changes; the switch to ANY is one edit). While the tracked one is
+SYNCED the main one omits tracked wallets, so their swaps bill once; ANY
+adds their non-swap deliveries (transfers, UNKNOWN-typed trades, mints and
+spam airdrops to them) at a credit each.
+
 ### Discovery history reads (`.169`, widened `.186`)
 
 The owner asked for every cell of a run's table filled, for past and future

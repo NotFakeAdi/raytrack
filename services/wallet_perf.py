@@ -456,9 +456,10 @@ RANKINGS: dict[str, dict] = {
     "fresh": {"title": "Best fresh wallets",
               "note": "Wallets first seen as freshies that kept appearing.",
               "min": 2, "unit": "fresh signals"},
-    # NOTHING WRITES THIS SCORE. `wallet_scores` has one writer
-    # (`refresh_trust`, kind 'trust') and `repo.put_score`, which would
-    # write the rest, has no callers -- so this list has been empty in
+    # NOTHING WRITES THIS SCORE. `wallet_scores` had one writer
+    # (`refresh_trust`, kind 'trust', uncalled and deleted on the 2026-10-09
+    # brief) and `repo.put_score`, which would write the rest, has no
+    # callers -- so this list has been empty in
     # every deployment since it shipped, under an empty state reading "no
     # wallet has enough graded history", which is a claim about the
     # wallets and was really a fact about the store. `ranking()` fills
@@ -1018,9 +1019,10 @@ def compare(wallets: list, windows_wanted=("30d", "90d", "1y", "all")) -> dict:
         # showed anyway for a wallet with no smart-money score.
         # THE PROFILE DOCUMENT FIRST, `wallet_scores` as the fallback.
         #
-        # `wallet_scores` has exactly one writer -- `refresh_trust`, kind
-        # 'trust' -- and `repo.put_score`, which would write the rest, has
-        # no callers. So every `kind='smart_money'` read in this file asks
+        # `wallet_scores` had exactly one writer -- `refresh_trust`, kind
+        # 'trust', uncalled and deleted on the 2026-10-09 brief -- and
+        # `repo.put_score`, which would write the rest, has no callers. So
+        # every `kind='smart_money'` read in this file asks
         # a table that is empty in every row, in every deployment, always.
         # The numbers DO exist: the profiler writes them into
         # `wallet_profiles`, which is what the Telegram card has been

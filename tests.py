@@ -7755,6 +7755,10 @@ def test_no_alert_category_has_two_delivery_owners():
     nothing outside `ops/` called `delivery.dispatch` -- so all nineteen
     were routeable and permanently silent. `registry()` derives the state
     now, and this test holds the new ones to it.
+
+    Changed on purpose (the 2026-10-09 brief): the early-buyer and
+    promotion/retirement categories lost their uncalled senders and are
+    DECLARED now.
     """
     import io
     from ops import contract as c, producers
@@ -7773,8 +7777,20 @@ def test_no_alert_category_has_two_delivery_owners():
     # The ones that have NO legacy equivalent are wired. They are disjoint
     # BY CONSTRUCTION -- nothing legacy produces any of them -- so they
     # cannot duplicate a card the old path already sends.
-    WIRED_NOW = (c.MULTIPLE_WALLET_BUY, c.EARLY_BUYER_DISCOVERED,
-                 c.WALLET_PROMOTED, c.WALLET_RETIRED)
+    WIRED_NOW = (c.MULTIPLE_WALLET_BUY,)
+    # Changed on purpose (the 2026-10-09 brief): EARLY_BUYER_DISCOVERED,
+    # WALLET_PROMOTED and WALLET_RETIRED were WIRED to
+    # `wallet_alpha_alerts.early_buyers` / `lifecycle`, which nothing in
+    # production ever called. Both were deleted, so the categories are
+    # DECLARED and say where the fact is kept instead -- the same false
+    # LIVE as the milestone pair below.
+    for cat in (c.EARLY_BUYER_DISCOVERED, c.WALLET_PROMOTED,
+                c.WALLET_RETIRED):
+        check(f"{cat} is DECLARED now its sender is gone",
+              reg[cat]["state"], c.DECLARED)
+        check(f"and {cat} says nothing announces it",
+              "deleted" in reg[cat]["why"] or "nothing announces"
+              in reg[cat]["why"], True)
     # TOKEN_MILESTONE / WINNER_DISCOVERED were listed WIRED to a function
     # with no production caller -- a false LIVE claim, found when a tracked
     # buy went ~12x unremarked. The rungs reach the rooms that got the buy
@@ -10009,66 +10025,8 @@ def test_a_winner_is_excavated_once_and_repeat_early_buyers_become_candidates():
         importlib.reload(e2)
 
 
-def test_import_says_exactly_what_it_refused():
-    """Section 5. An import of four hundred wallets is fed from a paste
-    box, so malformed lines are the NORMAL case, not the exception.
-
-    A silent drop is the failure that matters: the operator believes a
-    wallet is tracked, it is not, and nothing ever says so. Every refused
-    line therefore comes back with the reason it was refused.
-
-    And the reason has to be the RIGHT one. A header row is the commonest
-    line in a pasted CSV and must not be reported as an error at all; an
-    unsupported chain must say that, not "no chain given", because the
-    operator DID give one and the list of five is the answer they need.
-    """
-    e, U = _universe_sandbox()
-    import importlib
-    import io
-    from services import wallet_import as WI
-    importlib.reload(WI)
-
-    csv = chr(10).join([
-        "chain,address,name",
-        "solana,GgaB6wR2wnQ1pLcVe8kXsT4hMzD7yNfB3JqWxA5Ub,alpha1",
-        "ethereum,0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb7,evm1",
-        "solana,NOT-A-VALID-ADDRESS,bad",
-        "polkadot,abc,nope",
-        "solana,GgaB6wR2wnQ1pLcVe8kXsT4hMzD7yNfB3JqWxA5Ub,dupe",
-    ])
-    r = WI.import_wallets(csv)
-    check("the good rows land", r["added"], 2)
-    whys = [x["why"] for x in r["rejected"]]
-    check("the header row is not an error",
-          any("chain,address,name" in x["text"] for x in r["rejected"]), False)
-    check("a bad address says so",
-          any("not a valid solana address" in w for w in whys), True)
-    check("an unsupported chain names itself",
-          any("polkadot" in w for w in whys), True)
-    check("and lists the supported five",
-          any("robinhood" in w for w in whys), True)
-    check("a duplicate inside one import is caught",
-          any("duplicate" in w for w in whys), True)
-
-    again = WI.import_wallets(csv)
-    check("re-importing adds nothing", again["added"], 0)
-    check("and says they were already there", again["already_present"], 2)
-
-    bare = WI.import_wallets("FvLguc7xK2mNpQr8sT4vW1yZ3aB5cD6eF7gH8jK9mNpQ",
-                             default_chain="solana")
-    check("a bare address works when a chain is chosen", bare["added"], 1)
-    check("but not without one",
-          WI.import_wallets("FvLguc7xK2mNpQr8sT4vW1yZ3aB5cD6eF7gH8jK9mNpQx"
-                            )["added"], 0)
-
-    # Section 4: the old registry is never inherited silently.
-    src = io.open("services/wallet_import.py", encoding="utf-8").read()
-    check("nothing auto-imports the legacy population",
-          "import_legacy_registry()" in src, False)
-
-
 def test_archaeology_says_how_much_it_actually_found():
-    """Sections 21, 22 and 23. From STORED trades only.
+    """Sections 21 and 22. From STORED trades only.
 
     "Prefer existing historical data" is the instruction and also the only
     affordable version: a provider sweep for the first fifty buyers of
@@ -10082,6 +10040,10 @@ def test_archaeology_says_how_much_it_actually_found():
     track every buyer" is the difference between a curated universe and a
     list of everyone who was in the room. And one appearance is not enough
     -- somebody was always going to be first.
+
+    Trimmed on purpose (the 2026-10-09 brief): its section-23 half drove
+    `wallet_import.promote_ready`, which had no production caller and was
+    deleted. A candidate becomes a wallet only when a person presses Track.
     """
     import time as _t
     from types import SimpleNamespace as NS
@@ -10130,18 +10092,6 @@ def test_archaeology_says_how_much_it_actually_found():
           "early in 2 winners" in (cand["found_reason"] or ""), True)
     check("a candidate is NOT yet a tracked wallet",
           U.get_wallet("solana", REPEAT), None)
-
-    # Promotion needs a sample too, not just appearances.
-    held = WI.promote_ready()
-    check("without a sample it is held", held["promoted"], 0)
-    U.put_candidate("solana", REPEAT, sample=9, early_entries=2)
-    done = WI.promote_ready()
-    check("with one it is promoted", done["promoted"], 1)
-    check("into PROBATION, not straight to tracked",
-          U.get_wallet("solana", REPEAT)["status"], U.PROBATION)
-    ev = U.lifecycle("solana", REPEAT)
-    check("and the reason is recorded",
-          "winners" in (ev[0]["why"] or ""), True)
 
 
 def test_probation_refuses_to_decide_on_a_coin_flip():
@@ -12766,197 +12716,6 @@ def test_placeholders_survive_the_postgres_translation():
 # ---------------------------------------------------------------------------
 
 
-def _log(topic, addr, data, idx=0, tx="0xtx", extra=None):
-    return {"address": addr, "topics": [topic] + (extra or []), "data": data,
-            "logIndex": idx, "transactionHash": tx}
-
-
-def _w(n, signed=False):
-    """One 32-byte word of log data."""
-    v = n if n >= 0 else (1 << 256) + n
-    return f"{v:064x}"
-
-
-def test_a_transfer_is_not_a_trade():
-    """The reason intel/decoders.py exists.
-
-    One ordinary purchase produces five transfers -- wallet to router, router
-    to pool, pool to router, router to wallet, and a fee -- two of them of the
-    same token in the same direction. Counted as trades that is five trades,
-    three imaginary, and the wallet appears to have bought twice what it did.
-
-    So a trade is read from the POOL's own event, and the wallet is attributed
-    from the transaction rather than from the transfer list.
-    """
-    from intel import decoders, trades
-
-    POOL = "0x" + "p" * 38 + "01"
-    TOK = "0x" + "1" * 40
-    WETH = "0x4200000000000000000000000000000000000006"
-    ROUTER = "0x" + "r" * 38 + "99"
-    BUYER = "0x" + "b" * 38 + "11"
-
-    def topic_addr(a):
-        return "0x" + "0" * 24 + a[2:]
-
-    # A V2 swap: 1 WETH in, 1000 TOK out, output sent to the ROUTER.
-    swap_log = _log(decoders.V2_SWAP, POOL,
-                    "0x" + _w(10**18) + _w(0) + _w(0) + _w(1000 * 10**18),
-                    idx=3, extra=[topic_addr(ROUTER), topic_addr(ROUTER)])
-    # token0 = WETH, token1 = TOK
-    raw = decoders.decode_v2(swap_log, "base", WETH, TOK)
-    check("the pool event decodes", bool(raw), True)
-    check("into one swap, not five", raw.token_in, WETH)
-    check("with the token bought", raw.token_out, TOK)
-    check("and the amount the pool paid out", raw.amount_out_raw, 1000 * 10**18)
-
-    # The five transfers of a routed purchase.
-    transfers = [
-        {"chain": "base", "tx_hash": "0xtx", "log_index": 0, "token": WETH,
-         "from": BUYER, "to": ROUTER, "amount_raw": 10**18},
-        {"chain": "base", "tx_hash": "0xtx", "log_index": 1, "token": WETH,
-         "from": ROUTER, "to": POOL, "amount_raw": 10**18},
-        {"chain": "base", "tx_hash": "0xtx", "log_index": 2, "token": TOK,
-         "from": POOL, "to": ROUTER, "amount_raw": 1000 * 10**18},
-        {"chain": "base", "tx_hash": "0xtx", "log_index": 4, "token": TOK,
-         "from": ROUTER, "to": BUYER, "amount_raw": 1000 * 10**18},
-    ]
-    got = decoders.attribute(raw, transfers, signer=BUYER,
-                             known_routers={ROUTER})
-    check("the buyer is found behind the router", got.wallet, BUYER)
-    check("with high confidence, because the output was followed",
-          got.confidence, "high")
-    check("and the reason is recorded",
-          "final recipient" in got.evidence.get("attributed", ""), True)
-
-    # And it becomes exactly ONE trade.
-    out = trades.from_evm_transaction(
-        "base", "0xtx", [swap_log],
-        pool_tokens={POOL: (WETH, TOK)},
-        decimals={TOK: 18, WETH: 18},
-        quote_usd={WETH: 3000.0},
-        signer=BUYER, ts=1700, routers={ROUTER})
-    check("one purchase is one trade", len(out), 1)
-    check("on the right side", out[0].side, "buy")
-    check("of the right token", out[0].token, TOK)
-    check("for the right quantity", out[0].qty, 1000.0)
-    check("valued off the quote side", out[0].usd, 3000.0)
-    check("at the implied price", round(out[0].price_usd, 4), 3.0)
-
-
-def test_a_split_route_is_one_decision_not_three():
-    """An aggregator splitting an order across three pools emits three Swap
-    events. Counted naively that is a wallet buying three times in one block --
-    which is a pattern this bot CLASSIFIES on, so the error does not stay
-    arithmetic. It becomes a claim that the wallet is a bot.
-    """
-    from intel import decoders, trades
-    TOK, WETH = "0x" + "1" * 40, "0x4200000000000000000000000000000000000006"
-    BUYER = "0x" + "b" * 38 + "11"
-
-    def topic_addr(a):
-        return "0x" + "0" * 24 + a[2:]
-
-    pools, logs, pool_tokens = [], [], {}
-    for i in range(3):
-        pool = "0x" + f"{i:040x}"[-40:]
-        pools.append(pool)
-        pool_tokens[pool] = (WETH, TOK)
-        logs.append(_log(decoders.V2_SWAP, pool,
-                         "0x" + _w(10**18) + _w(0) + _w(0) + _w(500 * 10**18),
-                         idx=i, extra=[topic_addr(BUYER), topic_addr(BUYER)]))
-
-    out = trades.from_evm_transaction(
-        "base", "0xtx", logs, pool_tokens=pool_tokens,
-        decimals={TOK: 18, WETH: 18}, quote_usd={WETH: 3000.0},
-        signer=BUYER, ts=1700)
-    check("three legs become one trade", len(out), 1)
-    check("with the quantities summed", out[0].qty, 1500.0)
-    check("and the cost summed", out[0].usd, 9000.0)
-    check("recorded as merged, so it can be traced",
-          "merged3" in out[0].source, True)
-
-
-def test_signed_amounts_are_read_as_signed():
-    """Uniswap V3 and V4 report both legs on one axis and use the SIGN to say
-    which way each went.
-
-    Read unsigned, a -1000 output becomes 1.15e77. That is not a number anyone
-    notices being wrong -- it is a number that makes a position meaningless and
-    a P&L astronomical, and it would sail through every test that only checks a
-    trade was produced.
-    """
-    from intel import decoders
-    A, B = "0x" + "a" * 40, "0x" + "b" * 40
-
-    # V3: token0 in (+), token1 out (-)
-    v3 = _log(decoders.V3_SWAP, "0xpool",
-              "0x" + _w(10**18) + _w(-2000 * 10**18) + _w(0) + _w(0) + _w(0),
-              extra=["0xsender", "0xrecipient"])
-    got = decoders.decode_v3(v3, "base", A, B)
-    check("v3 decodes", bool(got), True)
-    check("input is the positive side", got.token_in, A)
-    check("output is the negative side", got.token_out, B)
-    check("and the output is its magnitude", got.amount_out_raw, 2000 * 10**18)
-    check("not an astronomical unsigned value",
-          got.amount_out_raw < 10**30, True)
-
-    # V4 uses the opposite convention: negative is what the swapper paid IN.
-    v4 = _log(decoders.V4_SWAP, "0xmanager",
-              "0x" + _w(-(10**18)) + _w(2000 * 10**18) + _w(0) + _w(0) + _w(0),
-              extra=["0xpoolid", "0xsender"])
-    got4 = decoders.decode_v4(v4, "robinhood", A, B)
-    check("v4 decodes", bool(got4), True)
-    check("its input is the NEGATIVE side", got4.token_in, A)
-    check("and its amount is the magnitude", got4.amount_in_raw, 10**18)
-    check("the pool is the id, not the singleton manager",
-          got4.pool, "0xpoolid")
-
-    # A log with both sides the same sign is not a plain swap and is refused.
-    bad = _log(decoders.V3_SWAP, "0xpool",
-               "0x" + _w(10**18) + _w(10**18) + _w(0) + _w(0) + _w(0),
-               extra=["0xs", "0xr"])
-    check("a malformed pair is refused rather than halved",
-          decoders.decode_v3(bad, "base", A, B), None)
-
-
-def test_a_trade_is_refused_when_the_evidence_is_thin():
-    """Better no trade than a guessed one.
-
-    A wrong trade does not stay wrong in one place: it poisons a position, then
-    an average entry, then a win rate, then a smart-money score -- and by then
-    it looks like an opinion about a wallet rather than a parsing bug.
-    """
-    from intel import decoders, trades
-    check("medium is the floor", trades.MIN_CONFIDENCE, "medium")
-    check("low is not good enough", trades.good_enough("low"), False)
-    check("medium is", trades.good_enough("medium"), True)
-
-    raw = decoders.RawSwap(chain="base", tx_hash="0x1", log_index=0,
-                           pool="0xp", token_in="0xa", token_out="0xb",
-                           amount_in_raw=10**18, amount_out_raw=10**18,
-                           wallet=None, confidence="low")
-    check("an unattributed swap makes no trade",
-          trades.from_swap(raw, decimals={"0xb": 18}), None)
-
-    raw.wallet, raw.confidence = "0xw", "medium"
-    check("an attributed one does",
-          bool(trades.from_swap(raw, decimals={"0xa": 18, "0xb": 18})), True)
-
-    # Unknown decimals means an unknown quantity, and an unknown quantity is
-    # not a trade. Guessing 18 for a 9-decimal token is a factor of a billion --
-    # the CUBE "0 tokens" bug exactly.
-    check("unknown decimals refuse rather than assume eighteen",
-          trades.from_swap(raw, decimals={}), None)
-
-    # A stable-for-stable move is a currency change, not a purchase. Counting
-    # it would put rebalancing into every trader's win rate.
-    q = {"0xa": 1.0, "0xb": 1.0}
-    check("a quote-to-quote swap is not a purchase of anything",
-          trades.from_swap(raw, decimals={"0xa": 18, "0xb": 18}, quote_usd=q),
-          None)
-
-
 def test_partial_sells_and_pnl():
     """Average-cost accounting, partial exits, and the arithmetic stated."""
     from intel import positions
@@ -14731,28 +14490,11 @@ def test_every_provider_can_fail_without_taking_the_bot_down():
 
 
 def test_malformed_provider_responses_are_not_believed():
-    """A provider answering nonsense is not a provider answering."""
-    from intel import decoders, trades
+    """A provider answering nonsense is not a provider answering.
 
-    # Truncated log data: the words are short, so the amounts read as zero and
-    # the swap is refused rather than recorded as a trade of nothing.
-    bad = {"address": "0xpool", "topics": [decoders.V2_SWAP, "0xa", "0xb"],
-           "data": "0x1234", "logIndex": 0, "transactionHash": "0xtx"}
-    check("a truncated swap log is refused",
-          decoders.decode_v2(bad, "base", "0xa", "0xb"), None)
-
-    # Missing topics entirely.
-    check("a log with no topics is refused",
-          decoders.decode({"address": "0xp", "topics": [], "data": "0x"},
-                          "base", "0xa", "0xb"), None)
-
-    # A swap with both sides positive is not a swap.
-    both = {"address": "0xpool", "topics": [decoders.V2_SWAP, "0xa", "0xb"],
-            "data": "0x" + ("1" * 64) * 4, "logIndex": 0,
-            "transactionHash": "0xtx"}
-    check("a log claiming both sides in is refused",
-          decoders.decode_v2(both, "base", "0xa", "0xb"), None)
-
+    Trimmed on purpose (the 2026-10-09 brief): its swap-log half tested
+    `intel/decoders.py`, which had no production caller and was deleted.
+    The price half stays, because `intel/prices.py` stays."""
     # Prices: a nonsense market row produces no price, not a zero.
     from intel import prices
     check("a market row with no price yields nothing",
@@ -30511,6 +30253,10 @@ def test_candidates_are_triaged_on_the_dashboard_and_never_sent_to_telegram():
     group read it as spam. Candidates are now triaged on the dashboard's
     Candidates page -- Track or Reject -- and nothing about a candidate is
     ever dispatched. Trade alerts are untouched.
+
+    Changed on purpose (the 2026-10-09 brief): `announce_pass` itself had
+    sent nothing since then and was deleted with its worker call, so only
+    the candidate pass is driven here.
     """
     import asyncio
     import os
@@ -30519,7 +30265,7 @@ def test_candidates_are_triaged_on_the_dashboard_and_never_sent_to_telegram():
     from data import engine as e, universe as U, wallet_verdicts as WV
     from data import retention
     from ops import contract as c, delivery as DEL, producers, routing as R
-    from services import wallet_alpha_alerts as A, wallet_import as WI
+    from services import wallet_import as WI
 
     ids = _ops_store("ops-inbox.db")
     group = ids["TELEGRAM_GROUP:-100111"]
@@ -30550,8 +30296,7 @@ def test_candidates_are_triaged_on_the_dashboard_and_never_sent_to_telegram():
            evidence_mark="m", realised_usd=12_500.0, graded_positions=14)
 
     asyncio.run(WI.candidate_pass(now=now))
-    asyncio.run(A.announce_pass({}))
-    check("no candidate card goes to Telegram from either pass",
+    check("no candidate card goes to Telegram from the candidate pass",
           len(send.sent), 0)
     check("the candidate category has no producer any more",
           producers.registry()[c.NEW_WALLET_CANDIDATE]["state"], c.DECLARED)
@@ -36000,9 +35745,11 @@ def test_rescanning_one_token_is_one_piece_of_discovery_evidence():
     the count is distinct evidence (a token once, an alert once), the
     sightings stay append-only, and a wallet seen in N distinct scanned
     tokens becomes a CANDIDATE -- one that cannot promote itself, because a
-    scan proves neither early-in-winners nor a measured sample."""
+    scan proves neither early-in-winners nor a measured sample.
+
+    Trimmed on purpose (the 2026-10-09 brief): `promote_ready` is gone."""
     from data import registry, universe as U
-    from services import wallet_discovery as wd, wallet_import as WI
+    from services import wallet_discovery as wd
     ds = _discovery_store("disc_distinct.db")
     w = "0x" + "b7" * 20
     holders = [{"address": w, "labels": [], "usd": 150_000, "rank": 1,
@@ -36041,7 +35788,9 @@ def test_rescanning_one_token_is_one_piece_of_discovery_evidence():
               "seen in 3 distinct scanned tokens (5 runs"), True)
     check("and claims no winners and no sample",
           (cand[0]["early_entries"], cand[0]["sample"]), (None, 0))
-    check("so it does not promote itself", WI.promote_ready()["promoted"], 0)
+    # Its "so it does not promote itself" check drove `promote_ready`, which
+    # was deleted on the 2026-10-09 brief: nothing promotes a candidate now
+    # but a person pressing Track.
 
     # A second producer that knows less must not blank what another measured.
     U.put_candidate("base", w, winner_appearances=[{"token": "x", "rank": 1}],
@@ -36143,14 +35892,17 @@ def test_a_dormant_wallet_is_never_retired():
     wallet's own entry, samples become non-zero for the first time. So a
     dormant wallet is held (with the reason written down), retirement of
     anyone else needs MIN_RETIRE_SAMPLE, the store itself refuses an
-    automated retirement of a dormant wallet, and nothing deletes one."""
+    automated retirement of a dormant wallet, and nothing deletes one.
+
+    Changed on purpose (the 2026-10-09 brief): no longer bound to the
+    deleted `wallet_alpha_alerts.lifecycle` announcer."""
     import glob
     import importlib
     import inspect
     import time as _t
     e, U = _universe_sandbox()
     from data import registry
-    from services import watch_evaluator as W, wallet_alpha_alerts as A
+    from services import watch_evaluator as W
     importlib.reload(W)
     now = int(_t.time())
 
@@ -36187,13 +35939,13 @@ def test_a_dormant_wallet_is_never_retired():
     check("but not on a sample under MIN_RETIRE_SAMPLE",
           U.get_wallet("solana", THINBAD)["status"], U.PROBATION)
 
-    # The decision is handed back for the caller to announce through the
-    # delivery gate (`wallet_alpha_alerts.lifecycle` -> ops dispatch); the
-    # judge sends nothing itself.
+    # The decision is handed back to the caller; the judge sends nothing
+    # itself. Changed on purpose (the 2026-10-09 brief): this also bound the
+    # decision to `wallet_alpha_alerts.lifecycle`, an announcer nothing in
+    # production ever called, and that was deleted. Nothing announces a
+    # retirement; it is written to the wallet's lifecycle, as checked above.
     check("the retirement is handed back as a decision",
           [d["address"] for d in r["decisions"]], [BAD])
-    inspect.signature(A.lifecycle).bind(**r["decisions"][0])
-    check("in exactly the shape the gated announcer takes", True, True)
     src = inspect.getsource(W)
     check("the judge itself never sends",
           any(s in src for s in ("dispatch(", "send_message", "broadcast")),
@@ -42252,39 +42004,6 @@ def test_who_tag_says_not_assessed_without_a_verdict():
           True)
     check("the words come from NOT_ASSESSED, so they cannot drift",
           render.NOT_ASSESSED.startswith(render.NOT_ASSESSED_SHORT), True)
-
-
-def test_a_milestone_card_names_its_first_buyer_and_says_why():
-    """Owner section 47: the milestone card said 'First in: <cut address>'.
-    It names the first tracked buyer by its nickname and quality now, and
-    says why the move matters."""
-    import asyncio
-    from data import nicknames
-    from services import wallet_alpha_alerts as A
-    _fresh_store()
-    w = _conf_wallet(1)
-    nicknames.set(w, "EarlyBird", by="test")
-    _stored_verdict(wallet=w)
-    sent = []
-
-    async def fake(cat, **kw):
-        sent.append(kw)
-        return {"state": "SENT"}
-
-    real = A.DEL.dispatch
-    A.DEL.dispatch = fake
-    try:
-        asyncio.run(A.milestone({"chain": "solana", "token": _CONF_T,
-                                 "symbol": "ABC", "first_mc": 100_000.0,
-                                 "latest_mc": 500_000.0, "tracked_wallets": 3,
-                                 "first_tracked_wallet": w}, "5x"))
-    finally:
-        A.DEL.dispatch = real
-    t = sent[0]["text"]
-    check("WHO: the first buyer by name and quality",
-          "First tracked buyer: <b>EarlyBird</b> · Good Dormant" in t, True)
-    check("and WHY", "<b>Why:</b>" in t and "5.0x since the first tracked buy"
-          in t, True)
 
 
 def test_each_room_hears_a_confluence_of_its_own_wallets_by_its_own_names():

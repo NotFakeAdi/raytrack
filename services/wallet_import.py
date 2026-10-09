@@ -1,159 +1,31 @@
-"""Bringing wallets in, and finding new ones.
+"""Finding new wallets: winner archaeology, the candidate inbox, adoption.
 
-Specification sections 5 (import), 21 (winner archaeology), 22 (discovery)
-and 23 (promotion). One module because they are one pipeline seen from two
-ends: an operator hands the product wallets, and the product hands itself
-more.
-
-SECTION 4'S WARNING IS OBEYED HERE. "Do NOT automatically inherit the old
-useless 84/89-style default population if those records are not explicit
-user-approved wallets." `import_legacy_registry` exists and takes an
-explicit decision with an explicit status; nothing calls it at boot.
+Specification sections 21 (winner archaeology) and 22 (discovery). The
+paste-box import (section 5: `import_wallets` and its parser) and the
+promotion rule (section 23: `promote_ready`) had no production caller and
+were deleted on the 2026-10-09 brief. A candidate becomes a tracked wallet
+only when a person presses Track (`track` below).
 """
 from __future__ import annotations
 
-import re
 import time
 
 from data import engine, universe as U
 from data.models import norm_address
 from services import wallet_quality as _wq
 
-#: The five chains, and no others.
-CHAINS = ("solana", "ethereum", "base", "bnb", "robinhood")
-
 #: Section 21: how deep archaeology digs. "First 20-50 buyers where data
 #: allows" -- the cap is the point, because an unbounded dig on a token with
 #: forty thousand holders is a provider bill, not a finding.
 FIRST_N = 50
 
-#: Section 22: what makes an early buyer worth proposing. Deliberately
-#: several conditions rather than one score -- a wallet is a candidate
-#: because of things that can each be pointed at.
+#: Section 22: an early buyer is worth proposing once it was early in this
+#: many winners -- somebody was always going to be first once.
 MIN_WINNER_APPEARANCES = 2
-MIN_CANDIDATE_SAMPLE = 5
-
-def _looks_like_chain(word: str) -> bool:
-    """Is this token trying to be a chain name rather than an address?
-
-    Short, alphabetic and not address-shaped. Used only to choose a better
-    REJECTION MESSAGE, never to accept anything -- so a wrong guess costs a
-    less helpful sentence and nothing else.
-    """
-    w = (word or "").strip()
-    return bool(w) and w.isalpha() and len(w) <= 16
-
-
-_SOLANA = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
-_EVM = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
 
 def _now() -> int:
     return int(time.time())
-
-
-def valid_address(chain: str, address: str) -> bool:
-    """Is this a plausible address on this chain?
-
-    Shape only. It cannot know whether an address exists, and pretending
-    otherwise would be a claim the data does not support -- but it can stop
-    a pasted column header or a truncated address becoming a row that
-    silently never matches anything.
-    """
-    a = (address or "").strip()
-    if (chain or "").lower() == "solana":
-        return bool(_SOLANA.match(a))
-    return bool(_EVM.match(a))
-
-
-def parse(text: str, default_chain: str | None = None) -> dict:
-    """Read `chain,address[,name]` or bare addresses into rows and reasons.
-
-    Returns `{"rows": [...], "rejected": [...]}` and never raises on input:
-    this is fed by a paste box, so malformed lines are the normal case and
-    each one comes back with the reason it was refused rather than being
-    dropped silently. A silent drop on an import of four hundred wallets is
-    a wallet the operator believes is tracked and is not.
-    """
-    rows, rejected, seen = [], [], set()
-    for lineno, raw in enumerate((text or "").splitlines(), start=1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = [p.strip() for p in re.split(r"[,\t;]", line) if p.strip()]
-        if not parts:
-            continue
-        # A HEADER ROW IS THE COMMONEST LINE IN A PASTED CSV, and it must
-        # not come back as an error -- an import of four hundred wallets
-        # that reports one failure sends the operator looking for a problem
-        # that is not there.
-        if parts[0].lower() in ("chain", "address", "wallet", "account"):
-            continue
-        chain, address, name = None, None, None
-        if len(parts) == 1:
-            chain, address = default_chain, parts[0]
-        elif parts[0].lower() in CHAINS:
-            chain, address = parts[0].lower(), parts[1]
-            name = parts[2] if len(parts) > 2 else None
-        elif _looks_like_chain(parts[0]):
-            # Named a chain, just not one of the five. Say THAT, rather
-            # than "no chain given": the operator gave one and it is the
-            # answer they need.
-            rejected.append({"line": lineno, "text": line[:80],
-                             "why": f"unsupported chain '{parts[0].lower()}'"
-                                    f" -- supported: {', '.join(CHAINS)}"})
-            continue
-        else:
-            chain, address = default_chain, parts[0]
-            name = parts[1] if len(parts) > 1 else None
-        if not chain:
-            rejected.append({"line": lineno, "text": line[:80],
-                             "why": "no chain in the line and none selected"})
-            continue
-        if chain not in CHAINS:
-            rejected.append({"line": lineno, "text": line[:80],
-                             "why": f"unsupported chain '{chain}'"})
-            continue
-        if not valid_address(chain, address):
-            rejected.append({"line": lineno, "text": line[:80],
-                             "why": f"not a valid {chain} address"})
-            continue
-        key = (chain, norm_address(chain, address))
-        if key in seen:
-            rejected.append({"line": lineno, "text": line[:80],
-                             "why": "duplicate in this import"})
-            continue
-        seen.add(key)
-        rows.append({"chain": chain, "address": address, "name": name})
-    return {"rows": rows, "rejected": rejected}
-
-
-def import_wallets(text: str, default_chain: str | None = None, *,
-                   status: str | None = None, source: str = "import",
-                   added_by: int | None = None) -> dict:
-    """Import a list. Idempotent, and honest about what it did.
-
-    `added` and `already_present` are counted separately because they are
-    different answers to "did my import work", and an operator who pastes
-    the same file twice should be told it changed nothing rather than shown
-    a success that implies four hundred new wallets.
-    """
-    parsed = parse(text, default_chain)
-    added = already = failed = 0
-    for row in parsed["rows"]:
-        existing = U.get_wallet(row["chain"], row["address"])
-        ok = U.upsert_wallet(row["chain"], row["address"], name=row["name"],
-                             source=source, status=status or U.SEED,
-                             added_by=added_by)
-        if not ok:
-            failed += 1
-        elif existing:
-            already += 1
-        else:
-            added += 1
-    return {"added": added, "already_present": already, "failed": failed,
-            "rejected": parsed["rejected"],
-            "parsed": len(parsed["rows"])}
 
 
 # ------------------------------------------------------------ archaeology --
@@ -191,10 +63,10 @@ def excavate(chain: str, token: str, limit: int = FIRST_N) -> dict:
 
 # ---------------------------------------------------- winner excavation --
 #
-# THE LOOP'S GROWTH STEP, which existed and was never called. `excavate`,
-# `propose_from_winners` and `promote_ready` had no caller outside the
-# tests, so a token that went 10x produced no candidate wallet -- the step
-# the objective names as how the wallet universe "grows by itself".
+# THE LOOP'S GROWTH STEP, which existed and was never called. `excavate`
+# and `propose_from_winners` had no caller outside the tests, so a token
+# that went 10x produced no candidate wallet -- the step the objective names
+# as how the wallet universe "grows by itself".
 
 #: The source a wallet found this way carries, everywhere it is recorded.
 SOURCE = "WINNER_EXCAVATION"
@@ -434,10 +306,11 @@ def propose_from_winners(chain: str, token: str) -> dict:
 # read it as spam. A person triages them on the Candidates page: Track or
 # Reject. Nothing here sends a message.
 #
-# NOT `promote_ready`, which never ran and could not have: it read the
-# candidate's sample from `wallet_metrics`, written only for wallets already
-# in the universe. A candidate's record is the quality engine's stored
-# verdict (`data.wallet_verdicts`), filled once its history has been read.
+# NOT a sample from `wallet_metrics`, which is written only for wallets
+# already in the universe: `promote_ready` read it, so it never ran and could
+# not have (deleted on the 2026-10-09 brief). A candidate's record is the
+# quality engine's stored verdict (`data.wallet_verdicts`), filled once its
+# history has been read.
 
 #: Three distinct winners in the window is what earns a candidate's history
 #: read a place near the front of the queue: two can still be luck or a
@@ -734,34 +607,3 @@ def _adopt(chain: str, wallet: str, token: str, appearances: int) -> None:
     except Exception as e:                                   # noqa: BLE001
         print("[excavation] history request failed", type(e).__name__,
               str(e)[:90])
-
-
-def promote_ready(limit: int = 25) -> dict:
-    """Section 23: promote candidates that have earned it.
-
-    The criteria are ALL required, and each is pointed at in the recorded
-    reason. A candidate that meets three of four stays a candidate -- there
-    is no aggregate score here to paper over the missing one, deliberately.
-    """
-    out = {"looked": 0, "promoted": 0, "held": 0}
-    for c in U.candidates("PENDING", limit=limit):
-        out["looked"] += 1
-        appearances = int(c.get("early_entries") or 0)
-        sample = int(c.get("sample") or 0)
-        if appearances >= MIN_WINNER_APPEARANCES and \
-                sample >= MIN_CANDIDATE_SAMPLE:
-            U.upsert_wallet(c["chain"], c["address"],
-                            source=universe_source(c.get("found_reason")),
-                            found_via_token=c.get("found_via_token"),
-                            found_reason=c.get("found_reason"))
-            U.set_wallet_status(
-                c["chain"], c["address"], U.PROBATION,
-                why=f"early in {appearances} winners over {sample} trades",
-                evidence={"appearances": appearances, "sample": sample},
-                actor="discovery")
-            U.decide_candidate(c["chain"], c["address"], "PROMOTED",
-                               "criteria met; entering probation")
-            out["promoted"] += 1
-        else:
-            out["held"] += 1
-    return out

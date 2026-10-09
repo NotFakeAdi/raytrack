@@ -1,14 +1,19 @@
 """What the wallet-first engine says out loud.
 
-Specification sections 29, 31, 75, 76, 77, 78 and 80. The producers for the
+Specification sections 29, 31, 75, 76 and 78. The producers for the
 categories declared in `ops/contract.py`.
 
 WHICH CATEGORIES, AND WHY NOT ALL OF THEM. `docs/ALERT_OWNERSHIP.md` names
 one real overlap: `TRACKED_WALLET_BUY` and `WHALE_BUY` can describe the same
 trade, and section 31 forbids two routes delivering one alert. That question
 is not settled by a producer, it is settled by a parity test on real
-traffic -- so `TRACKED_WALLET_BUY` stays DECLARED and silent, and the six
+traffic -- so `TRACKED_WALLET_BUY` stays DECLARED and silent, and the
 categories with NO legacy equivalent are wired here.
+
+The milestone (section 77), promotion/retirement (section 80) and
+early-buyer cards and the end-of-pass `announce_pass` had no production
+caller and were deleted on the 2026-10-09 brief; `ops/producers.NOT_WIRED`
+says where each of those facts goes instead.
 
 That is the safest of the three resolutions the ownership document offers:
 disjoint by construction. Nothing here can duplicate a legacy card because
@@ -27,13 +32,8 @@ useful work; an exception here would cost the pass to save a message.
 from __future__ import annotations
 
 import html
-import time
 
-from data import universe as U
 from ops import contract as c, delivery as DEL
-
-def _now() -> int:
-    return int(time.time())
 
 
 # ----------------------------------------------------- tracked confluence --
@@ -242,16 +242,6 @@ def _usd(v) -> str:
     return f"${v:,.0f}"
 
 
-def _nicknames(addrs) -> dict:
-    """{address: nickname} from the ONE store (section 38), one lookup per
-    card; {} when the store is not there, so a card is never lost to it."""
-    try:
-        from data import nicknames
-        return nicknames.many([a for a in addrs if a])
-    except Exception:                                        # noqa: BLE001
-        return {}
-
-
 def _name(w: dict) -> str:
     return w.get("symbol") or (w.get("token") or "")[:12]
 
@@ -276,67 +266,6 @@ def _crowd(chain, wallets: list, n: int, noun: str = "tracked wallet") -> dict:
         return {"wallets": n, "independent": n, "linked_groups": [],
                 "note": None,
                 "words": f"<b>{n}</b> {noun}{'' if n == 1 else 's'}"}
-
-
-def who(chain: str, wallet: str) -> str:
-    """WHO for a home-group card (owner section 47): the wallet's canonical
-    nickname -- or the name a HOME room's own list gives it, never a DM
-    list's -- with the quality its stored verdict earns ("not assessed"
-    without one). Two in-process/primary-key reads; never raises."""
-    from audit import render
-    name = verdict = None
-    try:
-        from data import nicknames
-        name = nicknames.get(wallet)
-        if not name:
-            import personal
-            name = personal.names_in(home_chats(), [wallet]).get(wallet)
-    except Exception:                                        # noqa: BLE001
-        name = None
-    try:
-        from data import wallet_verdicts as WV
-        verdict = (WV.for_alert(chain, [wallet]) or {}).get(wallet)
-    except Exception:                                        # noqa: BLE001
-        verdict = None
-    return render.who_tag(name or f"{wallet[:4]}…{wallet[-4:]}", verdict)
-
-
-async def milestone(watch: dict, reached: str) -> dict:
-    """Section 77. Once per milestone -- the watch row is the memory.
-
-    WHO and WHY on the card (owner section 47): the first tracked wallet in,
-    by name and quality rather than a cut address, and one line saying why
-    the move matters."""
-    name = _name(watch)
-    base, latest = watch.get("first_mc"), watch.get("latest_mc")
-    mult = f"{latest / base:.1f}x" if (base and latest and base > 0) else None
-    head = f"🚀 <b>{reached.upper()} MILESTONE</b> · <b>{html.escape(name)}</b>"
-    if base:
-        head += f" · {_usd(base)} → {_usd(latest)}"
-    lines = [head]
-    seen = [f"{watch.get('tracked_wallets') or 0} tracked wallet(s) in it"]
-    if watch.get("first_tracked_buy_ts"):
-        hrs = max(0, (_now() - int(watch["first_tracked_buy_ts"])) // 3600)
-        seen.append(f"watched for {hrs}h")
-    lines.append(" · ".join(seen))
-    first = watch.get("first_tracked_wallet")
-    if first:
-        lines.append(f"First tracked buyer: {who(watch.get('chain'), first)}")
-    lines.append("💡 <b>Why:</b> "
-                 + (f"{mult} since the first tracked buy" if mult
-                    else f"reached {reached.upper()}")
-                 + " — shows which wallets were early")
-    if first:
-        lines.append(f"👤 <code>{html.escape(first)}</code>")
-    if watch.get("token"):
-        lines.append(f"🪙 <b>CA</b> <code>{html.escape(watch['token'])}</code>")
-    cat = c.WINNER_DISCOVERED if reached in ("10x", "20x") else c.TOKEN_MILESTONE
-    return await DEL.dispatch(
-        cat, chain=watch.get("chain"), subject=watch.get("token"),
-        # The milestone is IN the event key, so 5x and 10x are different
-        # conversations and neither can coalesce the other away.
-        event=f"milestone:{watch.get('token')}:{reached}",
-        text="\n".join(lines), meta={"milestone": reached})
 
 
 async def volume_surge(watch: dict, verdict: dict) -> dict:
@@ -432,67 +361,3 @@ async def coordinated_buy(watch: dict, group: dict) -> dict:
         meta={"wallets": group.get("wallets"),
               "independent": crowd["independent"], "usd": group.get("usd"),
               "verified": 0})
-
-
-async def lifecycle(chain: str, address: str, to_status: str,
-                    why: str, evidence: dict | None = None) -> dict:
-    """Promotion and retirement, once each (section 80)."""
-    cat = (c.WALLET_PROMOTED if to_status == U.PROMOTED
-           else c.WALLET_RETIRED if to_status == U.RETIRED else None)
-    if cat is None:
-        return {"state": "SKIPPED", "why": f"{to_status} is not announced"}
-    verb = "PROMOTED" if cat == c.WALLET_PROMOTED else "RETIRED"
-    nick = _nicknames([address]).get(address)
-    lines = [f"<b>WALLET {verb}</b>"
-             + (f" · 🏷 <b>{html.escape(nick)}</b>" if nick else ""),
-             f"👤 <code>{address}</code>",
-             f"Why: {why or 'criteria met'}"]
-    facts = [f"{k.replace('_', ' ')}: {evidence[k]}"
-             for k in ("sample", "winners", "hits_2x")
-             if (evidence or {}).get(k) is not None]
-    if facts:
-        lines.append(" · ".join(facts))
-    if cat == c.WALLET_RETIRED:
-        lines.append("<i>Kept and searchable. It can be restored.</i>")
-    return await DEL.dispatch(
-        cat, chain=chain, subject=address,
-        event=f"lifecycle:{address}:{to_status}", text="\n".join(lines),
-        meta=evidence or {})
-
-
-async def early_buyers(chain: str, token: str, found: int,
-                       complete: bool) -> dict:
-    """Section 21's result, with its own limits attached."""
-    lines = [f"<b>EARLY BUYERS FOUND</b> · {found} buyer(s) recovered "
-             f"from stored trades",
-             f"🪙 <b>CA</b> <code>{html.escape(token)}</code>"]
-    if not complete:
-        # The honest half. "The first fifty" from our own table is a
-        # different claim from the same phrase after a full chain read.
-        lines.append("<i>From what RayTrack already had — not a full "
-                     "chain read, so this is a floor, not the whole list.</i>")
-    return await DEL.dispatch(
-        c.EARLY_BUYER_DISCOVERED, chain=chain, subject=token,
-        event=f"buyers:{token}", text="\n".join(lines),
-        meta={"found": found, "complete": complete})
-
-
-async def announce_pass(result: dict) -> dict:
-    """Everything one worker pass earned, in the order it happened.
-
-    Called by the worker. Returns counts so a pass that sent nothing and a
-    pass that did not run stay distinguishable.
-    """
-    out = {"multi": 0, "milestones": 0, "sent": 0}
-    # NO CANDIDATE CARDS. This posted one for every PENDING candidate on
-    # every ten-minute pass, and once delivery worked (.393) the home group
-    # read it as spam. Candidates are reviewed on the dashboard
-    # (`wallet_import.inbox`, Track / Reject) and never sent to Telegram.
-    #
-    # NO CROWD CARDS EITHER. This pass used to post MULTIPLE_WALLET_BUY for
-    # every open watch with two or more LIFETIME wallets -- no window,
-    # sellers counted, a new card at every new count. The tracked
-    # confluence is decided on the webhook path the moment the trade is
-    # recorded (`app._confluence` -> `services/confluence`), which is the
-    # one rule for the rooms and the home group alike.
-    return out

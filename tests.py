@@ -27922,6 +27922,20 @@ def test_tracking_updates_are_self_contained_events():
                                            if l.strip()]) <= 8, True)
 
 
+def test_a_tracking_update_shows_a_drained_pools_liquidity_as_under_a_dollar_not_an_entity():
+    """Reviewed: the tracking update's market line ran esc() over money()
+    output, and money() already escapes itself ('&lt;$1' for an amount that
+    rounds to nothing), so a drained pool showed the literal text
+    "now $1.0M mc · &lt;$1 liq" in Telegram."""
+    from audit import render
+    t = render.tracking_update(
+        {"token": "So1" + "a" * 40, "symbol": "X", "chain": "solana"},
+        [{"event": "price_move", "pct": 50, "label": "price"}],
+        {"marketCap": 1e6, "liquidityUsd": 0.4})
+    check("the entity is escaped once, so Telegram shows <$1",
+          ("&lt;$1 liq" in t, "&amp;lt;" in t), (True, False))
+
+
 def test_discovery_keeps_what_its_category_tabs_show():
     """Hardening brief, Part 15: Discovery's Dormants tab needs how long each
     wallet slept, when it woke and how fast it bought; Freshies need its age
@@ -32122,6 +32136,98 @@ def test_a_tracked_wallets_performance_over_time_is_on_its_card_and_its_page():
         tw.forget_cache()
         _personal_restore(saved)
         restore_env()
+
+
+def test_a_wallets_tracked_cards_that_could_not_be_read_are_unknown_never_zero_cards():
+    """Reviewed: `for_wallet` never checked the store, and `TA.counts` /
+    `TA.feed` turned any failed read into {} / [], so the wallet page said
+    "As a tracked wallet · 0 cards" and "No tracked-wallet card recorded
+    for it" about a wallet whose BUY card the owner was holding. A failed
+    read is None (the page says it could not be read), the feed refuses
+    with a reason, and the history's card count is unknown, never 0."""
+    _fresh_store()
+    from data import engine, tracked_alerts as TA
+    from services import tracked_feed as tf, wallet_terminal as wt
+    W, T = "Lckd" + "w" * 40, "Lckd" + "t" * 40
+    rid = TA.claim("solana", T, W, "buy", "buy:k1:" + W, -100771)
+    TA.settle(rid, TA.SENT, message_id=1)
+    check("read back, it has its one card",
+          (tf.for_wallet("solana", W) or {}).get("total"), 1)
+    real_query, real_ready = engine.query, tf._ready
+
+    def locked(sql, *a, **k):
+        if "tracked_alerts" in sql:
+            raise RuntimeError("database is locked")
+        return real_query(sql, *a, **k)
+
+    engine.query = locked
+    try:
+        check("a failed read is unknown, never 0 cards",
+              (tf.for_wallet("solana", W), wt.alerts("solana", W)["tracked"]),
+              (None, None))
+        f = tf.feed()
+        check("the feed refuses with a reason, never an empty list",
+              (f["ok"], "could not be read" in f.get("reason", "")), (False, True))
+        h = tf.history("solana", W)
+        check("the history's card count is unknown, not 0",
+              (h["ok"], h["total_cards"], h["chips"]), (True, None, None))
+    finally:
+        engine.query = real_query
+    tf._ready = lambda: False
+    try:
+        check("no durable store is unknown too", tf.for_wallet("solana", W), None)
+    finally:
+        tf._ready = real_ready
+
+
+def test_a_wallets_history_summary_counts_every_entry_not_the_fifty_it_lists():
+    """Reviewed: Tracked Alerts?wallet=X built its summary from the 50
+    entries it lists, uncapped, so a wallet with more showed "Entries 50"
+    and a best peak that left out its older 12x -- a floor printed as the
+    total, beside a Tracked Wallets card counting more. The summary counts
+    every stored entry; the list is the newest 50; exactly 50 is the whole
+    list, not "capped"."""
+    _fresh_store()
+    from data import entry_outcomes as EO
+    from services import tracked_feed as tf
+    now = int(time.time())
+    W, W50 = "Many" + "w" * 40, "Fift" + "w" * 40
+    for i in range(60):
+        EO.upsert({"chain": "solana", "wallet": W, "token": f"T{i:02d}" + "t" * 40,
+                   "entry_tx": f"m{i}", "entry_ts": now - (60 - i) * 3600,
+                   "state": EO.HOLDING,
+                   "peak_multiple": 12.0 if i == 0 else 1.5})
+    for i in range(50):
+        EO.upsert({"chain": "solana", "wallet": W50, "token": f"F{i:02d}" + "t" * 40,
+                   "entry_tx": f"f{i}", "entry_ts": now - (50 - i) * 3600,
+                   "state": EO.HOLDING})
+    h = tf.history("solana", W)
+    s = h["summary"]
+    check("the summary counts all 60, its oldest 12x included",
+          (s["total"], s["capped"], s["best_peak"], s["hit_10x"]),
+          (60, False, 12.0, 1))
+    check("the list is the newest 50, and says it is cut",
+          (len(h["entries"]), h["entries_capped"]), (50, True))
+    h50 = tf.history("solana", W50)
+    check("exactly 50 is the whole list",
+          (len(h50["entries"]), h50["entries_capped"], h50["summary"]["total"]),
+          (50, False, 50))
+    from data import engine
+    real_query = engine.query
+
+    def locked(sql, *a, **k):
+        if "tracked_entry_outcomes" in sql:
+            raise RuntimeError("database is locked")
+        return real_query(sql, *a, **k)
+
+    engine.query = locked
+    try:
+        rows = [{"chain": "solana", "address": W}]
+        tf.attach_history(rows)
+        check("entries that could not be read are unknown -- never 'none yet'",
+              (tf.history("solana", W)["ok"], rows[0]["entries"]), (False, None))
+    finally:
+        engine.query = real_query
 
 
 @_restores_ops_env
@@ -37646,8 +37752,10 @@ def test_a_tracked_buy_at_338k_that_reaches_12x_is_told_10x_once_as_a_reply_to_i
         _otrade(W, TOK, "buy", 1_000_000.0, 1500.0, T0, "sigBuy1",
                 mcap_usd=338_000.0, liq_usd=40_000.0, market_ts=T0,
                 market_basis="cached_reading")
+        # The card goes out seconds after the buy, before any rung: a room
+        # is told only rungs sampled after its first card (`_room_rung`).
         rid = TA.claim("solana", TOK, W, "buy", f"buy:sigBuy1:{W}", ROOM,
-                       symbol="HeeHaw", tx_hash="sigBuy1")
+                       symbol="HeeHaw", tx_hash="sigBuy1", created_at=T0 + 5)
         TA.settle(rid, TA.SENT, message_id=901)
 
         e = TO.entries_pass(now=now)
@@ -37753,7 +37861,8 @@ def test_a_rung_reply_telegram_refused_is_failed_and_a_room_that_unticked_multip
         T0 = now - 3600
         _otrade(W, TOK, "buy", 1000.0, 100.0, T0, "sigR1")
         for chat, mid in ((A, 501), (B, 601)):
-            rid = TA.claim("solana", TOK, W, "buy", f"buy:sigR1:{W}", chat)
+            rid = TA.claim("solana", TOK, W, "buy", f"buy:sigR1:{W}", chat,
+                           created_at=T0 + 5)
             TA.settle(rid, TA.SENT, message_id=mid)
         TO.entries_pass(now=now)
         _osnap(TOK, T0 + 300, 0.31)
@@ -37780,7 +37889,8 @@ def test_a_rung_reply_telegram_refused_is_failed_and_a_room_that_unticked_multip
 
         _track_for_outcomes(personal, U2, A, user=7003, name="no price")
         _otrade(U2, TOK2, "buy", 1000.0, None, T0, "sigU1")
-        rid = TA.claim("solana", TOK2, U2, "buy", f"buy:sigU1:{U2}", A)
+        rid = TA.claim("solana", TOK2, U2, "buy", f"buy:sigU1:{U2}", A,
+                       created_at=T0 + 5)
         TA.settle(rid, TA.SENT, message_id=701)
         TO.entries_pass(now=now)
         _osnap(TOK2, T0 + 300, 50.0)
@@ -37792,6 +37902,228 @@ def test_a_rung_reply_telegram_refused_is_failed_and_a_room_that_unticked_multip
               (None, None, None, True))
         asyncio.run(TO.multiples_pass(refuse, now=now + 120))
         check("so nothing is ever announced for it", len(sent), 1)
+    finally:
+        _personal_restore(saved)
+
+
+def test_a_rung_reply_is_held_by_a_rooms_pause_and_the_bots_mute_like_every_tracked_card():
+    """Reviewed: `multiples_pass` sent "3x since W's buy" through a bare
+    sendMessage, past the two gates `alerts.deliver` puts on every other
+    tracked card -- the room's pause (`alertprefs`) and the bot-wide mute
+    (`store.muted`) -- so a group that had paused tracked alerts still got
+    the reply, and a muted bot still talked. Both hold it now, recorded
+    SUPPRESSED with deliver's own reasons; like deliver, the rung is spent,
+    so a stale "3x" does not arrive after the pause ends."""
+    import asyncio
+    import alertprefs
+    import store as bot_store
+    from data import tracked_alerts as TA
+    from services import tracked_outcomes as TO
+    personal, saved = _outcomes_world()
+    keep_db, keep_save = dict(alertprefs._db), alertprefs._save
+    alertprefs._save = lambda: None
+    try:
+        W, TOK = "Paus" + "w" * 40, "Paus" + "t" * 40
+        PAUSED, LIVE = -100711, -100712
+        _track_for_outcomes(personal, W, PAUSED)
+        _track_for_outcomes(personal, W, LIVE, user=7002, name="live")
+        now = int(time.time())
+        T0 = now - 3600
+        _otrade(W, TOK, "buy", 1000.0, 100.0, T0, "sigP1")
+        for chat, mid in ((PAUSED, 801), (LIVE, 802)):
+            rid = TA.claim("solana", TOK, W, "buy", f"buy:sigP1:{W}", chat,
+                           created_at=T0 + 5)
+            TA.settle(rid, TA.SENT, message_id=mid)
+        TO.entries_pass(now=now)
+        _osnap(TOK, T0 + 300, 0.31)
+        TO.sample_pass(now=now)
+        alertprefs.pause(PAUSED, 3600)
+        sent = []
+
+        async def send(**kw):
+            sent.append(kw)
+            return {"ok": True, "result": {"message_id": 900 + len(sent)}}
+
+        asyncio.run(TO.multiples_pass(send, now=now))
+        rows = {r["chat_id"]: r for r in TA.feed(kinds=["multiple"])}
+        check("a paused room is not sent the rung; a room still listening is",
+              [x["chat_id"] for x in sent], [LIVE])
+        check("the paused room's row is SUPPRESSED with deliver's reason",
+              (rows[PAUSED]["state"], rows[PAUSED]["why"]),
+              ("SUPPRESSED", "paused"))
+        alertprefs.resume(PAUSED)
+        TO._announced.clear()
+        asyncio.run(TO.multiples_pass(send, now=now + 60))
+        check("the rung is spent: nothing stale once the pause ends",
+              len(sent), 1)
+
+        _osnap(TOK, T0 + 600, 0.55)
+        TO.sample_pass(now=now + 120)
+        bot_store.mute(30)
+        TO._announced.clear()
+        m = asyncio.run(TO.multiples_pass(send, now=now + 120))
+        five = [r for r in TA.feed(kinds=["multiple"])
+                if r["event_id"].endswith(":5")]
+        check("a muted bot sends no rung reply to any room",
+              (len(sent), m["sent"], m["suppressed"]), (1, 0, 2))
+        check("and each row says so, as deliver's does",
+              sorted((r["state"], "the bot is muted" in (r["why"] or ""))
+                     for r in five),
+              [("SUPPRESSED", True), ("SUPPRESSED", True)])
+    finally:
+        bot_store.unmute()
+        alertprefs._db.clear()
+        alertprefs._db.update(keep_db)
+        alertprefs._save = keep_save
+        _personal_restore(saved)
+
+
+def test_a_closed_entrys_rung_replies_under_its_own_buy_card_never_the_next_entrys():
+    """Reviewed: `rooms_for(since=entry)` had no upper bound and handed back
+    each room's NEWEST entry card, so a closed entry -- still followed for
+    48h after the exit -- had its "10x since W's buy · exited at 1.5x"
+    threaded under the buy card of the wallet's NEXT entry in the same
+    token (a buy that was only 2x), and reached a room that only ever got
+    that later card. A closed entry's rooms are its own cycle's cards."""
+    import asyncio
+    from data import entry_outcomes as EO, tracked_alerts as TA
+    from services import tracked_outcomes as TO
+    personal, saved = _outcomes_world()
+    try:
+        W, TOK = "Rntr" + "w" * 40, "Rntr" + "t" * 40
+        ROOM, LATE = -100721, -100722
+        _track_for_outcomes(personal, W, ROOM)
+        _track_for_outcomes(personal, W, LATE, user=7002, name="late")
+        now = int(time.time())
+        T0 = now - 7200
+        _otrade(W, TOK, "buy", 1000.0, 100.0, T0, "sigA")
+        rid = TA.claim("solana", TOK, W, "buy", f"buy:sigA:{W}", ROOM,
+                       created_at=T0 + 5)
+        TA.settle(rid, TA.SENT, message_id=701)
+        _otrade(W, TOK, "sell", 1000.0, 150.0, T0 + 600, "sigAx")
+        _otrade(W, TOK, "buy", 100.0, 60.0, T0 + 900, "sigB")
+        for chat, mid in ((ROOM, 702), (LATE, 703)):
+            rid = TA.claim("solana", TOK, W, "buy", f"buy:sigB:{W}", chat,
+                           created_at=T0 + 905)
+            TA.settle(rid, TA.SENT, message_id=mid)
+        TO.entries_pass(now=now)
+        check("two entries: the first closed, the second open",
+              (EO.get("solana", W, TOK, "sigA")["state"],
+               EO.get("solana", W, TOK, "sigB")["state"]),
+              ("EXITED", "HOLDING"))
+        _osnap(TOK, T0 + 1200, 1.2)
+        TO.sample_pass(now=now)
+        sent = []
+
+        async def send(**kw):
+            sent.append(kw)
+            return {"ok": True, "result": {"message_id": 990 + len(sent)}}
+
+        asyncio.run(TO.multiples_pass(send, now=now))
+        got = sorted((r["chat_id"], r["reply_to"], r["event_id"].split(":")[3],
+                      r["event_id"].rsplit(":", 1)[1])
+                     for r in TA.feed(kinds=["multiple"]) if r["state"] == "SENT")
+        check("each entry's rung under its OWN card; the room that only got "
+              "the second buy hears nothing of the first",
+              got, sorted([(ROOM, 701, "sigA", "10"), (ROOM, 702, "sigB", "2"),
+                           (LATE, 703, "sigB", "2")]))
+    finally:
+        _personal_restore(saved)
+
+
+def test_a_room_whose_first_card_came_after_a_rung_is_told_only_the_rungs_after_it():
+    """Reviewed: the rungs are folded from the entry's FIRST fill --
+    snapshots stored before this release included -- while any entry card
+    since the entry (a later add, a DCA, a confluence) qualifies a room. A
+    room whose first card was an add posted at 6x (its buy card was under
+    the bar) was at once told "5x since W's buy" under it, about a move
+    made before it had heard of the position. A room is told only rungs
+    first sampled after its first card for the entry."""
+    import asyncio
+    from data import tracked_alerts as TA
+    from services import tracked_outcomes as TO
+    personal, saved = _outcomes_world()
+    try:
+        W, TOK = "Ltrm" + "w" * 40, "Ltrm" + "t" * 40
+        ROOM = -100731
+        _track_for_outcomes(personal, W, ROOM)
+        now = int(time.time())
+        T0 = now - 7200
+        _otrade(W, TOK, "buy", 1000.0, 100.0, T0, "sigE1")
+        TA.record("solana", TOK, W, "buy", f"buy:sigE1:{W}", ROOM,
+                  TA.SUPPRESSED, why="below this chat's threshold",
+                  created_at=T0 + 5)
+        _osnap(TOK, T0 + 600, 0.6)
+        TO.entries_pass(now=now)
+        TO.sample_pass(now=now)
+        _otrade(W, TOK, "buy", 100.0, 60.0, T0 + 900, "sigE2")
+        rid = TA.claim("solana", TOK, W, "add", f"buy:sigE2:{W}", ROOM,
+                       created_at=T0 + 905)
+        TA.settle(rid, TA.SENT, message_id=811)
+        TO.entries_pass(now=now)
+        sent = []
+
+        async def send(**kw):
+            sent.append(kw)
+            return {"ok": True, "result": {"message_id": 990 + len(sent)}}
+
+        asyncio.run(TO.multiples_pass(send, now=now))
+        check("rungs crossed before the room's first card are not announced "
+              "under it", sent, [])
+        _osnap(TOK, T0 + 1500, 1.05)
+        TO.sample_pass(now=now)
+        TO._announced.clear()
+        asyncio.run(TO.multiples_pass(send, now=now + 60))
+        check("a rung crossed after it is: once, under that card",
+              [(x["chat_id"], x["reply_to_message_id"], "<b>10x</b>" in x["text"])
+               for x in sent], [(ROOM, 811, True)])
+    finally:
+        _personal_restore(saved)
+
+
+def test_a_confluence_card_gets_one_rung_reply_however_many_of_its_wallets_cross_it():
+    """Reviewed: a confluence card is ONE message with one tracked_alerts
+    row per member, so every member's entry found the same card and a
+    single price move sent N "2x since X's buy" replies under it, then N
+    more at 3x. One reply per rung per card; the members held back are
+    recorded SUPPRESSED saying the thread already has it."""
+    import asyncio
+    from data import tracked_alerts as TA
+    from services import tracked_outcomes as TO
+    personal, saved = _outcomes_world()
+    try:
+        TOK, ROOM = "Cnfl" + "t" * 40, -100741
+        ws = ["Cnf" + str(i + 1) + "w" * 40 for i in range(3)]
+        now = int(time.time())
+        T0 = now - 3600
+        for i, (w, usd) in enumerate(zip(ws, (100.0, 100.0, 120.0))):
+            _track_for_outcomes(personal, w, ROOM, user=7001 + i, name=f"m{i}")
+            _otrade(w, TOK, "buy", 1000.0, usd, T0 + i, f"sigC{i}")
+            TA.record("solana", TOK, w, "confluence",
+                      f"confluence:{TOK}:b1:{w}", ROOM, TA.SENT,
+                      message_id=921, created_at=T0 + 30)
+        TO.entries_pass(now=now)
+        _osnap(TOK, T0 + 600, 0.25)
+        TO.sample_pass(now=now)
+        sent = []
+
+        async def send(**kw):
+            sent.append(kw)
+            return {"ok": True, "result": {"message_id": 990 + len(sent)}}
+
+        m = asyncio.run(TO.multiples_pass(send, now=now))
+        check("three wallets crossing 2x under one card: ONE reply",
+              ([x["reply_to_message_id"] for x in sent], m["suppressed"]),
+              ([921], 2))
+        held = [r for r in TA.feed(kinds=["multiple"]) if r["state"] == "SUPPRESSED"]
+        check("the others say the thread already has it",
+              all("thread already has" in (r["why"] or "") for r in held), True)
+        _osnap(TOK, T0 + 1200, 0.35)
+        TO.sample_pass(now=now)
+        TO._announced.clear()
+        asyncio.run(TO.multiples_pass(send, now=now + 60))
+        check("and one more at the next rung, not one per wallet",
+              ["<b>3x</b>" in x["text"] for x in sent], [False, True])
     finally:
         _personal_restore(saved)
 
@@ -37883,6 +38215,108 @@ def test_a_tracked_wallets_sells_and_transfers_update_its_entry_by_quantity_and_
         out = TO.entries_pass(now=now)
         check("nothing new past the cursors reads nothing",
               (out["trades"], out["transfers"], out["pairs"]), (0, 0, 0))
+    finally:
+        _personal_restore(saved)
+
+
+def test_a_failed_entry_rebuild_holds_the_cursor_so_the_buy_still_gets_its_entry():
+    """Reviewed: when a wallet's rebuild failed (its transfers read came
+    back None on a store error), `entries_pass` counted it failed and still
+    moved both cursors past its trades, so the buy got no entry row until
+    the wallet traded that token AGAIN -- a bag held to 10x was never
+    sampled or announced. The cursors hold below the failed wallet's rows
+    and the next pass rebuilds it; a wallet that fails every time is let go
+    after HOLD_PASSES, and /health says so."""
+    from data import cursors, entry_outcomes as EO
+    from services import tracked_outcomes as TO, wallet_ledger as WL
+    personal, saved = _outcomes_world()
+    real, hold = WL.transfers_out, TO.HOLD_PASSES
+    TO._held.clear()
+    try:
+        W, OK, TOK = "Hxdd" + "w" * 40, "Fine" + "w" * 40, "Hxdd" + "t" * 40
+        _track_for_outcomes(personal, W, -100751)
+        _track_for_outcomes(personal, OK, -100751, user=7002, name="ok")
+        now = int(time.time())
+        _otrade(W, TOK, "buy", 1000.0, 100.0, now - 600, "sigH1")
+        _otrade(OK, TOK, "buy", 1000.0, 100.0, now - 500, "sigH2")
+        WL.transfers_out = lambda chain, wallets: (
+            None if W in wallets else real(chain, wallets))
+        out = TO.entries_pass(now=now)
+        check("the failed wallet has no entry yet; the other one does",
+              (EO.open_for("solana", W, TOK), bool(EO.open_for("solana", OK, TOK)),
+               out["failed"], out["held"]), (None, True, 1, 1))
+        WL.transfers_out = real
+        TO.entries_pass(now=now)
+        check("the next pass re-reads its rows and the buy gets its entry",
+              (EO.open_for("solana", W, TOK) or {}).get("entry_tx"), "sigH1")
+
+        W2, TOK2 = "Stck" + "w" * 40, "Stck" + "t" * 40
+        _track_for_outcomes(personal, W2, -100751, user=7003, name="stuck")
+        _otrade(W2, TOK2, "buy", 1000.0, 100.0, now - 400, "sigH3")
+        WL.transfers_out = lambda chain, wallets: (
+            None if W2 in wallets else real(chain, wallets))
+        TO.HOLD_PASSES = 1
+        TO.entries_pass(now=now)
+        held_at = int(cursors.cursor(TO.JOB_TRADES)["cursor_id"])
+        TO.entries_pass(now=now)
+        check("a wallet that fails every time is let go, and /health says so",
+              (int(cursors.cursor(TO.JOB_TRADES)["cursor_id"]) > held_at,
+               "gave up" in (TO.health()["last_error"] or "")), (True, True))
+    finally:
+        WL.transfers_out, TO.HOLD_PASSES = real, hold
+        TO._held.clear()
+        _personal_restore(saved)
+
+
+def test_the_first_outcomes_pass_after_a_deploy_reaches_a_new_tracked_buy_not_old_history():
+    """Reviewed: the `outcomes:trades` cursor started at id 0 and its read
+    had no age filter, so the first pass after the deploy walked ~350k rows
+    of mostly backfilled history 2000 a minute, and a tracked buy made
+    after the deploy waited hours for its entry row -- with no row nothing
+    sampled its token, so a 3x that came and went was never seen. The first
+    run starts at the last SEED_WINDOW, and rows too old to open an entry
+    never fill a pass's LIMIT (a history backfill after the deploy cannot
+    hold a new buy behind it either)."""
+    from data import cursors, engine, entry_outcomes as EO
+    from services import tracked_outcomes as TO
+    personal, saved = _outcomes_world()
+    try:
+        W, TOK, TOK2 = "Frst" + "w" * 40, "Frst" + "t" * 40, "Scnd" + "t" * 40
+        _track_for_outcomes(personal, W, -100761)
+        now = int(time.time())
+        old = now - 90 * 86400
+
+        def history(n, tag, at=old):
+            for i in range(n):
+                engine.execute(
+                    "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,"
+                    "usd,price_usd,ts,source) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    ("solana", f"{tag}{i}", W if i % 3 == 0 else f"Unt{i}" + "u" * 40,
+                     f"Old{i % 7}" + "o" * 40, "buy", 10.0, 1.0, 0.1, at + i,
+                     "backfill"), write=True)
+
+        history(120, "h")
+        # Ten days old: inside the 30-day entry window, outside SEED_WINDOW.
+        # Read from id 0 they would fill the first pass's pair cap.
+        for i in range(10):
+            _otrade(W, f"Pre{i + 1}" + "p" * 40, "buy", 10.0, 1.0,
+                    now - 10 * 86400 + i, f"sigPre{i}")
+        _otrade(W, TOK, "buy", 1000.0, 100.0, now - 60, "sigNew")
+        out = TO.entries_pass(now=now, limit=50, pairs_cap=5)
+        check("the first pass after the deploy reaches the new buy",
+              ((EO.open_for("solana", W, TOK) or {}).get("entry_tx"),
+               out["trades"]), ("sigNew", 1))
+        check("and no row for history too old to announce",
+              [e["token"] for e in (EO.for_wallets("solana", [W]) or {}).get(W, [])],
+              [TOK])
+        history(120, "b")
+        _otrade(W, TOK2, "buy", 1000.0, 100.0, now - 30, "sigNew2")
+        TO.entries_pass(now=now, limit=50)
+        check("a backfill of old rows after it cannot hold a new buy behind it",
+              (EO.open_for("solana", W, TOK2) or {}).get("entry_tx"), "sigNew2")
+        head = engine.one("SELECT MAX(id) AS m FROM trades")["m"]
+        check("and the cursor stands at the head, not inside the old rows",
+              int(cursors.cursor(TO.JOB_TRADES)["cursor_id"]), int(head))
     finally:
         _personal_restore(saved)
 
@@ -38050,6 +38484,63 @@ def test_a_webhook_trade_hands_its_market_to_the_watch_so_a_milestone_has_a_base
         check("a webhook-opened watch has its baseline",
               (w.get("first_mc"), ww.get("first_buy_mc")),
               (338_000.0, 338_000.0))
+    finally:
+        repo.on_trade = was
+
+
+def test_a_first_buy_with_no_fresh_market_keeps_an_unknown_baseline_a_later_buys_cap_never_fills_it():
+    """Reviewed: the hook hands a market on only when a trade's reading is
+    fresh, and `open_watch` / `join_watch` kept whichever cap arrived FIRST
+    (COALESCE) -- so a tracked first buy at $3M with a cold cache stored no
+    baseline, and a DCA at $300k with a warm one then wrote $300k into the
+    first buy's baseline while `first_buy_ts` kept the $3M buy: an invented
+    10x for the evaluator and a wrong "first MC" on the page. The baseline
+    travels with the first buy; unknown stays unknown. And a reading is the
+    trade's only within 15 minutes OF THE TRADE: a webhook delivered an
+    hour late carried a fresh cap past a check against the clock alone."""
+    _fresh_store()
+    from data import engine, repo, universe as U
+    from data.models import Trade
+    from services import wallet_alpha
+    was = repo.on_trade
+    now = int(time.time())
+
+    def buy(wallet, token, sig, ts, usd=5.0, **kw):
+        return repo.ingest_trade(Trade(
+            chain="solana", tx_hash=sig, wallet=wallet, token=token,
+            side="buy", qty=10.0, usd=usd,
+            price_usd=(usd / 10.0 if usd else None), ts=ts), **kw)
+
+    def baseline(token, wallet):
+        w = U.get_watch("solana", token) or {}
+        ww = engine.one("SELECT first_buy_ts, first_buy_usd, first_buy_mc FROM "
+                        "token_watch_wallets WHERE chain=? AND token=? AND "
+                        "wallet=?", ("solana", token, wallet)) or {}
+        return (w.get("first_mc"), ww.get("first_buy_mc"),
+                ww.get("first_buy_usd"), ww.get("first_buy_ts"), w.get("latest_mc"))
+
+    try:
+        repo.on_trade = wallet_alpha.observe_trade
+        W, T = "Cozy" + "w" * 40, "Cozy" + "t" * 40
+        U.upsert_wallet("solana", W, status=U.TRACKING)
+        buy(W, T, "c1", now - 600, usd=None)
+        buy(W, T, "c2", now, usd=50.0, mcap_usd=300_000.0, market_ts=now)
+        check("a later buy's cap never becomes the first buy's baseline, nor "
+              "its size the first buy's size (the market now still lands)",
+              baseline(T, W), (None, None, None, now - 600, 300_000.0))
+
+        L, T2 = "Late" + "w" * 40, "Late" + "t" * 40
+        U.upsert_wallet("solana", L, status=U.TRACKING)
+        buy(L, T2, "l1", now - 3600, mcap_usd=9_000_000.0, market_ts=now)
+        check("a webhook an hour late does not stamp the cap an hour after "
+              "the buy as its entry", baseline(T2, L)[:2], (None, None))
+
+        M, T3 = "Manw" + "w" * 40, "Manw" + "t" * 40
+        U.upsert_wallet("solana", M, status=U.TRACKING)
+        wallet_alpha.watch_manually("solana", T3)
+        buy(M, T3, "w1", now, mcap_usd=338_000.0, market_ts=now)
+        check("a /watch with no cap still takes its baseline from the first "
+              "tracked buy", baseline(T3, M)[:2], (338_000.0, 338_000.0))
     finally:
         repo.on_trade = was
 

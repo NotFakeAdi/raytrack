@@ -359,7 +359,7 @@ def record_transaction(tx) -> None:
 HOOK_MARKET_MAX_AGE = 900
 
 
-def _hook_market(extra: dict) -> dict | None:
+def _hook_market(extra: dict, trade=None) -> dict | None:
     """The market `on_trade` reads, from what the caller passed.
 
     THE HAND-OFF THAT NEVER HAPPENED. Every writer passes the reading as
@@ -369,7 +369,15 @@ def _hook_market(extra: dict) -> dict | None:
     first_buy_mc` were NULL for every webhook-opened watch, and no 2x / 5x /
     10x milestone could ever be computed against a baseline that was never
     stored. An explicit `market=` still wins; a reading without a
-    timestamp, or older than HOOK_MARKET_MAX_AGE, is not handed on."""
+    timestamp, or more than HOOK_MARKET_MAX_AGE from now OR from the trade,
+    is not handed on.
+
+    From the trade too (reviewed): the hook stores this reading as the
+    buy's baseline (`first_buy_mc`, `first_mc`) as well as the market now,
+    and a webhook delivered or replayed half an hour late carried a fresh
+    reading -- the cap half an hour AFTER the buy -- past an age check
+    against the clock alone. The same 15 minutes the entry context
+    (`forward_returns.entry_context`) allows between a fill and its cap."""
     if extra.get("market") is not None:
         return extra["market"]
     mc, liq, ts = extra.get("mcap_usd"), extra.get("liq_usd"), \
@@ -377,6 +385,9 @@ def _hook_market(extra: dict) -> dict | None:
     if (mc is None and liq is None) or ts is None:
         return None
     if abs(_now() - int(ts)) > HOOK_MARKET_MAX_AGE:
+        return None
+    at = getattr(trade, "ts", None)
+    if at and abs(int(at) - int(ts)) > HOOK_MARKET_MAX_AGE:
         return None
     return {k: v for k, v in (("mcap", mc), ("liquidity", liq))
             if v is not None}
@@ -410,7 +421,7 @@ def ingest_trade(trade, **extra) -> int:
         apply_trade_to_position(trade)
         if on_trade is not None:
             try:
-                on_trade(trade, market=_hook_market(extra),
+                on_trade(trade, market=_hook_market(extra, trade),
                          tags=extra.get("tags"))
             except Exception as e:                           # noqa: BLE001
                 # The trade is already durable. Nothing downstream of it may

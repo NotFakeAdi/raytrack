@@ -175,7 +175,14 @@ the bag -- and "make a database of its performance over time".
   `sold_share` is a QUANTITY ratio. No known sell realises NULL; a partly
   priced set says "priced sells only". A buy after an exit is a new row; a
   backfilled older buy does NOT re-key a row the rooms were told about.
-  Cycles opened >30 days ago get no new row.
+  Cycles opened >30 days ago get no new row. The read filters age IN SQL
+  and a short read jumps the cursor to the head (old backfill must never
+  fill the LIMIT); the FIRST run seeds both cursors at the last
+  `SEED_WINDOW` (1 day) -- from id 0 it walked ~350k rows of history for
+  hours ahead of post-deploy buys. A failed rebuild (transfers read None,
+  ledger {}, entries read None, an upsert None) HOLDS both cursors below
+  that wallet's first row, for `HOLD_PASSES`, then lets go with the reason
+  on /health; `EO.for_wallets` is None on failure, never {}.
 - **Multiples are PRICE ratios** against the wallet's own fill, folded from
   stored snapshots newer than `last_price_ts` (`sample_pass`). A rung counts
   from the first SAMPLE at or past it; the peak is "at least" the sampled
@@ -193,7 +200,15 @@ the bag -- and "make a database of its performance over time".
   (`trackprefs.kinds_on`, `personal.still_wants`), claimed per room per rung
   (`multiple:{token}:{wallet}:{entry_tx}:{rung}`), one reply carrying the
   highest NEW rung (1.5x -> 12x says 10x once). A refusal is FAILED, never
-  SENT, and is not retried at that rung.
+  SENT, and is not retried at that rung. Four traps, each shipped once:
+  a CLOSED entry's rooms end at its exit + `CARD_LAG` and before the
+  wallet's next entry (`rooms_for(until=)`), or its 10x threads under the
+  NEXT buy card; a room is told only rungs first SAMPLED at/after its
+  FIRST card (`_room_rung`, `first_at`) -- a late add card at 6x is not
+  told "5x"; one reply per rung per CARD (`tracked_alerts.thread_rung`) --
+  a confluence card is one message with N member rows; and the bot mute /
+  room pause gate it exactly as `alerts.deliver` does (SUPPRESSED "the bot
+  is muted (N min left)" / "paused", rung spent).
 - **Daily table** (`wallet_perf_daily`, `tracked_wallets.snapshot_daily`):
   once per UTC day from `performance(who="all", fresh=True)` + stored
   verdict + entry counts. Unknown money stays NULL beside the unvalued count.

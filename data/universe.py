@@ -370,8 +370,14 @@ def open_watch(chain: str, token: str, *, reason: str, symbol=None,
         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chain,token) DO UPDATE SET "
         "symbol=COALESCE(excluded.symbol, token_watches.symbol), "
-        # The baseline is written ONCE. COALESCE with the stored value first.
-        "first_mc=COALESCE(token_watches.first_mc, excluded.first_mc), "
+        # The baseline is written ONCE -- and only from the first tracked
+        # buy or before it. Reviewed: a first buy with no fresh reading left
+        # it NULL, and COALESCE then filled it from a LATER buy's cap (a
+        # dump bought at $3M scored as a 10x off a $300k DCA). Once a
+        # tracked buy is on the watch, a NULL baseline stays unknown.
+        "first_mc=CASE WHEN token_watches.first_mc IS NULL AND "
+        "token_watches.first_tracked_buy_ts IS NULL THEN excluded.first_mc "
+        "ELSE token_watches.first_mc END, "
         "latest_mc=COALESCE(excluded.latest_mc, token_watches.latest_mc), "
         "peak_mc=GREATEST(COALESCE(token_watches.peak_mc,0), "
         "COALESCE(excluded.peak_mc,0)), "
@@ -440,10 +446,17 @@ def join_watch(watch_id: int, chain: str, token: str, wallet: str, *,
         "ON CONFLICT (chain,token,wallet) DO UPDATE SET "
         "first_buy_ts=COALESCE(token_watch_wallets.first_buy_ts, "
         "excluded.first_buy_ts), "
-        "first_buy_usd=COALESCE(token_watch_wallets.first_buy_usd, "
-        "excluded.first_buy_usd), "
-        "first_buy_mc=COALESCE(token_watch_wallets.first_buy_mc, "
-        "excluded.first_buy_mc), "
+        # The first buy's size and cap travel WITH its timestamp. Reviewed:
+        # COALESCE let a later buy fill a first buy's NULL cap (no fresh
+        # reading at the time), so first_buy_ts named the $3M buy while
+        # first_buy_mc was the $300k DCA's -- an invented 10x for the
+        # evaluator. Unknown at the first buy stays unknown.
+        "first_buy_usd=CASE WHEN token_watch_wallets.first_buy_ts IS NULL "
+        "THEN excluded.first_buy_usd ELSE token_watch_wallets.first_buy_usd "
+        "END, "
+        "first_buy_mc=CASE WHEN token_watch_wallets.first_buy_ts IS NULL "
+        "THEN excluded.first_buy_mc ELSE token_watch_wallets.first_buy_mc "
+        "END, "
         "last_action_ts=GREATEST(COALESCE(token_watch_wallets.last_action_ts,"
         "0), excluded.last_action_ts), "
         "last_action=excluded.last_action, "

@@ -158,28 +158,65 @@ def anchor(chain: str, chat_id, wallet: str, token: str) -> int | None:
 
 @safe(list)
 def rooms_for(chain: str, wallet: str, token: str,
-              since: int | None = None) -> list[dict]:
+              since: int | None = None,
+              until: int | None = None) -> list[dict]:
     """Every room that was SENT an entry card for this wallet on this
-    token (since `since`), with the newest such card's message id:
-    [{chat_id, user_id, message_id, created_at}]. A follow-up nobody asked
-    for is not sent: these rooms got the buy, so they get what became of
-    it -- and no other room does."""
+    token (since `since`, and up to `until` when given), with the newest
+    such card's message id: [{chat_id, user_id, message_id, created_at,
+    first_at}]. `first_at` is when the room got its FIRST such card. A
+    follow-up nobody asked for is not sent: these rooms got the buy, so
+    they get what became of it -- and no other room does.
+
+    `until` (reviewed): with only a lower bound, a closed entry's rung
+    reply threaded under the buy card of the wallet's NEXT entry in the
+    same token -- "10x since W's buy · exited at 1.5x" under a buy that
+    was 2x -- and reached rooms that only ever got that later card."""
     chain = (chain or "solana").lower()
     w, t = norm_address(chain, wallet or ""), norm_address(chain, token or "")
     marks = ",".join("?" for _ in ENTRY_KINDS)
+    bound, args = "", [chain, w, t, SENT, *ENTRY_KINDS, int(since or 0)]
+    if until is not None:
+        bound = "AND created_at <= ? "
+        args.append(int(until))
     rows = engine.query(
         "SELECT chat_id, user_id, message_id, created_at FROM tracked_alerts "
         "WHERE chain=? AND wallet=? AND token=? AND state=? AND message_id "
-        f"IS NOT NULL AND kind IN ({marks}) AND created_at >= ? "
-        "ORDER BY created_at DESC, id DESC",
-        (chain, w, t, SENT, *ENTRY_KINDS, int(since or 0))) or []
+        f"IS NOT NULL AND kind IN ({marks}) AND created_at >= ? {bound}"
+        "ORDER BY created_at DESC, id DESC", tuple(args)) or []
     out: dict = {}
     for r in rows:
-        out.setdefault(int(r["chat_id"]), {
+        room = out.setdefault(int(r["chat_id"]), {
             "chat_id": int(r["chat_id"]), "user_id": r.get("user_id"),
             "message_id": int(r["message_id"]),
             "created_at": r.get("created_at")})
+        # Newest first, so the last row seen for a room is its first card.
+        room["first_at"] = r.get("created_at")
     return list(out.values())
+
+
+@safe(None)
+def thread_rung(chain: str, chat_id, token: str, reply_to) -> int | None:
+    """The highest price rung already replied -- sent, in flight or refused
+    -- under one card in one room: 0 when none, None when the read failed.
+
+    Reviewed: a confluence card is ONE message with one row per member, so
+    each member's entry found the same card and a single price move sent N
+    "2x since X's buy" replies under it, then N more at 3x. The thread is
+    the unit a room reads; one reply per rung per card."""
+    chain = (chain or "solana").lower()
+    rows = engine.query(
+        "SELECT event_id FROM tracked_alerts WHERE chain=? AND token=? AND "
+        "chat_id=? AND kind='multiple' AND reply_to=? AND state IN (?,?,?)",
+        (chain, norm_address(chain, token or ""), int(chat_id), int(reply_to),
+         SENT, PENDING, FAILED)) or []
+    top = 0
+    for r in rows:
+        # `multiple:{token}:{wallet}:{entry_tx}:{rung}` -- the rung is last.
+        try:
+            top = max(top, int(str(r.get("event_id") or "").rsplit(":", 1)[1]))
+        except (IndexError, ValueError):
+            continue
+    return top
 
 
 def _row(r: dict) -> dict:
@@ -190,12 +227,16 @@ def _row(r: dict) -> dict:
     return out
 
 
-@safe(list)
+@safe(None)
 def feed(*, chain: str | None = None, wallet: str | None = None,
          token: str | None = None, kinds=None, states=None,
          chat_id=None, since: int | None = None, limit: int = 100,
-         offset: int = 0) -> list[dict]:
-    """Rows newest first, filtered. The dashboard's tracked-alerts feed."""
+         offset: int = 0) -> list[dict] | None:
+    """Rows newest first, filtered. The dashboard's tracked-alerts feed.
+
+    None when the read FAILED, never []: an empty list here was rendered
+    as "no tracked-wallet card recorded for it" about a wallet whose BUY
+    card the owner was holding (reviewed)."""
     where, args = [], []
     if chain:
         where.append("chain=?")
@@ -228,12 +269,13 @@ def feed(*, chain: str | None = None, wallet: str | None = None,
     return [_row(r) for r in rows]
 
 
-@safe(dict)
+@safe(None)
 def counts(*, chain: str | None = None, wallet: str | None = None,
-           since: int | None = None, token: str | None = None) -> dict:
+           since: int | None = None, token: str | None = None) -> dict | None:
     """{kind: {state: n}} for the feed's filter chips. `token` narrows them
     the way `feed(token=)` narrows the list: chips counting every token
-    beside a list of one would promise rows the list cannot show."""
+    beside a list of one would promise rows the list cannot show. None when
+    the read failed -- a total of 0 is a finding, and a failure is not."""
     where, args = [], []
     if chain:
         where.append("chain=?")

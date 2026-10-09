@@ -163,6 +163,14 @@ function WalletCard({ r, onChanged, focus }: {
             {r.last_activity_ts ? `${ago(r.last_activity_ts)} ago` : "—"}
           </span>
           <PerfSpark days={r.series_30d} />
+          {/* On the closed card, not only inside it: a link behind an
+              unexpanded card is the "couldn't navigate" this page was
+              reported for. */}
+          <Link to={trackedAlertsHref(r.chain, r.address)} className="small"
+                onClick={(e) => e.stopPropagation()}
+                title="Every card this wallet raised, with its performance over time">
+            alerts →
+          </Link>
         </span>
       </summary>
 

@@ -1402,7 +1402,8 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
 .filter-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .filter-chip { height: 26px; font-size: 11px; letter-spacing: 0.5px; padding: 0 10px;
   border-radius: 999px; border: 1px solid rgba(61, 123, 255, 0.55); color: var(--text);
-  background: rgba(61, 123, 255, 0.12); font-weight: 650; }
+  background: rgba(61, 123, 255, 0.12); font-weight: 650;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filter-chip i { font-style: normal; color: var(--dim); margin-left: 2px; font-size: 13px; }
 .filter-chip:hover { border-color: var(--bad); }
 .filter-chip:hover i { color: var(--bad); }

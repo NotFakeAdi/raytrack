@@ -36,13 +36,17 @@ export default function ClearFilters({
   return (
     <span className="filter-chips" aria-label="Active filters">
       {active.map(([k, v]) => {
-        const word = v === "1" ? "" : v.replace(/_/g, " ");
+        // An address is shortened and keeps its case. A 44-character wallet
+        // printed whole (and upper-cased, which is no longer the address)
+        // pushed the Tracked Alerts page 100px past a phone's width.
+        const long = v.length > 20 && !/\s/.test(v);
+        const word = v === "1" ? "" : long ? `${v.slice(0, 6)}…${v.slice(-4)}` : v.replace(/_/g, " ");
         const name = labels?.[k] ?? k.replace(/_/g, " ");
         const text = SELF_EVIDENT.has(k) && word ? word : `${name}${word ? ` ${word}` : ""}`;
         return (
           <button key={k} className="filter-chip" onClick={() => drop(k)}
-                  title={`Remove ${name} filter`}>
-            {text.toUpperCase()} <i aria-hidden="true">×</i>
+                  title={`Remove ${name} filter${long ? ` (${v})` : ""}`}>
+            {long ? `${name.toUpperCase()} ${word}` : text.toUpperCase()} <i aria-hidden="true">×</i>
           </button>
         );
       })}

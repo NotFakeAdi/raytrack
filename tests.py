@@ -40986,6 +40986,11 @@ def _conf_rig(*, fresh: bool = True, ops: bool = False):
 
     enrich.token, enrich.sol_price, enrich.holdings = token, sol_price, holdings
     seq = [0]
+    # One clock for the rig's trades. Each read time.time() itself, so a
+    # second ticking between two seeded trades made "480s ago" span 481s,
+    # which the card rounds UP to "9 minute window" -- the confluence SIZE
+    # check failed in full runs and passed alone.
+    t0 = int(time.time())
 
     def track(wallet, chat=_CONF_G, user=_CONF_U, name=None, alerts_on=True):
         personal.add(chat, user, wallet, name)
@@ -41001,7 +41006,7 @@ def _conf_rig(*, fresh: bool = True, ops: bool = False):
         seq[0] += 1
         leg = {"sig": f"confsig{seq[0]}", "wallet": wallet, "mint": mint,
                "side": side, "qty": qty, "venue": "pumpswap",
-               "ts": int(time.time()) - int(ago),
+               "ts": t0 - int(ago),
                "sol": 0.0 if (stable or unpriced) else usd / 150.0}
         if stable:
             leg["usd_quote"] = usd

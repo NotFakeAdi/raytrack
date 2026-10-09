@@ -518,7 +518,13 @@ def update_market(watch_id: int, *, mc=None, liquidity=None, holders=None,
     reached = _milestone_for(multiple)
     out = {"multiple": multiple, "milestone": reached,
            "was": w.get("milestone")}
-    if reached and reached != w.get("milestone"):
+    # HIGHER ONLY. This fired on any DIFFERENT rung, so a token that hit
+    # 10x and fell back to 5x rewrote `milestone` to 5x, put the status
+    # back to MILESTONE and emitted "5x" again -- a decline announced as a
+    # milestone. The stored rung is the highest ever reached; a fall leaves
+    # it (and the status) where it was.
+    rank = {label: mult for mult, label in MILESTONES}
+    if reached and rank.get(reached, 0) > rank.get(w.get("milestone"), 0):
         engine.execute(
             "UPDATE token_watches SET milestone=?, milestone_at=?, status=?, "
             "updated_at=? WHERE id=?",

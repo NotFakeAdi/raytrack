@@ -301,12 +301,6 @@ WIRED: dict = {
         "wallet_alpha_alerts.distribution",
         "the sell twin: several independent tracked wallets cutting one "
         "token inside the window, as one warning card"),
-    c.TOKEN_MILESTONE: (
-        "wallet_alpha_alerts.milestone",
-        "2x/5x, announced once per milestone; the watch row is the memory"),
-    c.WINNER_DISCOVERED: (
-        "wallet_alpha_alerts.milestone",
-        "10x/20x, the same producer at a higher threshold"),
     c.EARLY_BUYER_DISCOVERED: (
         "wallet_alpha_alerts.early_buyers",
         "archaeology result, carrying whether it was a full read"),
@@ -395,6 +389,21 @@ NOT_WIRED: dict = {
     c.SMART_MONEY_LIKE:
         "no producer at all, and Nansen is off (NANSEN_ENABLED unset). A "
         "label is not a verdict and this layer will not turn one into one",
+    # Listed WIRED to `wallet_alpha_alerts.milestone` for releases while
+    # nothing in production called it -- a false LIVE claim, found when a
+    # tracked buy went ~12x unremarked. The rung reaches the rooms that got
+    # the buy card instead, as a reply under it, per room and per entry
+    # (`services/tracked_outcomes.multiples_pass`), which this per-TOKEN
+    # home-room category cannot express.
+    c.TOKEN_MILESTONE:
+        "no production caller: wallet_alpha_alerts.milestone is reached only "
+        "from a test. A tracked entry's 2x/3x/5x... goes to the rooms that "
+        "got its buy card as a reply (services/tracked_outcomes), not "
+        "through this category",
+    c.WINNER_DISCOVERED:
+        "as TOKEN_MILESTONE: the 10x/20x rungs reach the rooms that got the "
+        "buy card as replies (services/tracked_outcomes); nothing dispatches "
+        "this category",
     c.NEW_WALLET_CANDIDATE:
         "deliberate (.396). Candidates are reviewed on the dashboard's "
         "Candidates page -- Track or Reject -- and never sent to Telegram: "

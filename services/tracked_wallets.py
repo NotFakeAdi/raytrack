@@ -706,3 +706,86 @@ def export(fmt: str, chain: str | None = None, who: str = "mine"):
              "xlsx": "application/vnd.openxmlformats-officedocument"
                      ".spreadsheetml.sheet"}[fmt]
     return body, media, f"{stem}.{fmt}"
+
+
+# ------------------------------------------------------ daily performance --
+
+#: The ledger totals copied into `wallet_perf_daily`, by the same names.
+DAILY_TOTALS = ("realised_usd", "unrealised_usd", "total_pnl_usd",
+                "value_usd", "cost_basis_usd", "invested_usd",
+                "open_positions", "closed_positions", "graded_closed",
+                "won_closed", "win_rate_pct", "valued_positions",
+                "unvalued_positions", "trades", "buys", "sells",
+                "last_trade_ts")
+
+
+def snapshot_daily(*, now: int | None = None, force: bool = False) -> dict:
+    """One `wallet_perf_daily` row per tracked wallet, once per UTC day.
+
+    Asked for with a tracked buy that went ~12x unremarked: "make a
+    database of its performance over time and all other wallets which get
+    added to tracking". Every per-wallet table here is overwritten in
+    place, so "how has this wallet done since we began tracking it" had
+    only today's answer.
+
+    From `performance(who="all", fresh=True)` -- the ONE batched ledger
+    build the page uses, no provider call -- plus each wallet's stored
+    verdict and its entry outcomes (open, reached 2x/5x/10x, best sampled
+    multiple). UNKNOWN STAYS NULL: unrealised the ledger could not price is
+    NULL beside `unvalued_positions`, a ledger that could not be read
+    writes no money at all, and EVM wallets (save-only, no entries) carry
+    no entry counts rather than zeros. Gated on `perf_history.last_day`, so
+    the wallet-alpha loop may call it every pass."""
+    from data import entry_outcomes as EO, perf_history as PH
+    from data import wallet_verdicts as WV
+    t = int(now or time.time())
+    day = PH.day_of(t)
+    last = PH.last_day()
+    if not force and last is not None and int(last) >= day:
+        return {"ran": False, "day": day, "why": "already written today"}
+    data = performance(None, "all", fresh=True, now=t)
+    if not data.get("ok"):
+        return {"ran": False, "day": day,
+                "error": data.get("reason") or "performance unavailable"}
+    by_chain: dict = {}
+    for r in data.get("rows") or []:
+        ch = r.get("chain")
+        # "evm" is a family, not a chain: an EVM wallet RayTrack holds no
+        # trade for has nothing to record on any chain.
+        if ch and ch != "evm" and r.get("address"):
+            by_chain.setdefault(ch, []).append(r)
+    rows: list = []
+    for ch, items in by_chain.items():
+        addrs = [r["address"] for r in items]
+        verdicts = WV.for_alert(ch, addrs) or {}
+        entries = (EO.for_wallets(ch, addrs, limit_each=1000) or {}
+                   if ch == "solana" else None)
+        for r in items:
+            a = r["address"]
+            tot = r.get("totals") or {}
+            out = {"chain": ch, "wallet": a,
+                   "coverage_mode": (r.get("coverage") or {}).get("mode")}
+            if r.get("read") and not r.get("read_error"):
+                out.update({k: tot.get(k) for k in DAILY_TOTALS})
+            else:
+                out["detail"] = {"read_error": r.get("read_error")
+                                 or "the ledger was not read"}
+            v = verdicts.get(a) or {}
+            for k in ("trader_quality", "lifetime_quality", "follow_state"):
+                out[k] = v.get(k)
+            if entries is not None:
+                mine = entries.get(a) or []
+                tops = [float(e.get("milestone_top") or 0) for e in mine]
+                peaks = [float(e["peak_multiple"]) for e in mine
+                         if e.get("peak_multiple") is not None]
+                out.update({
+                    "entries_open": sum(1 for e in mine
+                                        if e.get("state") in EO.OPEN_STATES),
+                    "entries_2x": sum(1 for x in tops if x >= 2),
+                    "entries_5x": sum(1 for x in tops if x >= 5),
+                    "entries_10x": sum(1 for x in tops if x >= 10),
+                    "best_multiple": max(peaks) if peaks else None})
+            rows.append(out)
+    written = PH.put(rows, now=t)
+    return {"ran": True, "day": day, "wallets": len(rows),
+            "written": written}

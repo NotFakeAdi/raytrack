@@ -282,6 +282,69 @@ def prune_roster_events(now: int | None = None) -> int:
     return n
 
 
+#: Entry outcomes kept per (chain, wallet): the newest by entry time. One
+#: row per position a tracked wallet opened; a busy wallet opens dozens a
+#: day. The dashboard and the daily snapshot read a wallet's recent
+#: entries, never its whole life.
+ENTRY_OUTCOMES_KEEP_PER_WALLET = 500
+
+#: Wallets trimmed per pass; each is one bounded DELETE.
+ENTRY_OUTCOMES_WALLETS_PER_PASS = 200
+
+
+@safe(0)
+def prune_entry_outcomes(keep: int = ENTRY_OUTCOMES_KEEP_PER_WALLET,
+                         wallets: int = ENTRY_OUTCOMES_WALLETS_PER_PASS) -> int:
+    """Keep each wallet's newest `keep` `tracked_entry_outcomes` rows, and
+    NEVER an open one whatever its rank: a position still held is still
+    being sampled and may still cross a rung, and a row with a measurement
+    pending is not aged out (the rule `prune_forward_returns` follows).
+
+    `token_performance_snapshots` is NOT bounded here, deliberately. The
+    entry sampler (`watch_passes.entry_snapshot_pass`) makes it grow faster
+    -- up to ~288 rows per young token per day -- and it was already
+    unbounded; a safe bound must keep what its readers use: forward
+    returns' 27h after each buy and MAX to the close within 30 days, the
+    wallet evaluator's MAX since the first buy, the ledger's newest row and
+    this sampler's range since each entry's last reading. Thinning old rows
+    to a daily max/min/last per token would keep all of them; until that
+    is written, nothing is deleted."""
+    from .entry_outcomes import OPEN_STATES
+    over = engine.query(
+        "SELECT chain, wallet FROM tracked_entry_outcomes "
+        "GROUP BY chain, wallet HAVING COUNT(*) > ? LIMIT ?",
+        (int(keep), int(wallets))) or []
+    marks = ",".join("?" for _ in OPEN_STATES)
+    removed = 0
+    for r in over:
+        removed += engine.affected(
+            "DELETE FROM tracked_entry_outcomes WHERE chain=? AND wallet=? "
+            f"AND state NOT IN ({marks}) "
+            "AND id NOT IN (SELECT id FROM tracked_entry_outcomes "
+            "WHERE chain=? AND wallet=? ORDER BY entry_ts DESC, id DESC "
+            "LIMIT ?)",
+            (r["chain"], r["wallet"], *OPEN_STATES, r["chain"], r["wallet"],
+             int(keep)))
+    return removed
+
+
+#: How long a tracked-wallet card that was NOT delivered is kept.
+TRACKED_ALERTS_UNSENT_KEEP_S = 180 * 86400
+
+
+@safe(0)
+def prune_tracked_alerts(now: int | None = None) -> int:
+    """Delete SUPPRESSED and FAILED `tracked_alerts` rows older than
+    TRACKED_ALERTS_UNSENT_KEEP_S. SENT rows are KEPT: each is the message a
+    later follow-up replies to (`tracked_alerts.anchor` / `rooms_for`) and
+    the room's history on the dashboard. A reason a card was not sent half
+    a year ago explains nothing about today."""
+    cutoff = int(now or time.time()) - TRACKED_ALERTS_UNSENT_KEEP_S
+    return int(engine.affected(
+        "DELETE FROM tracked_alerts WHERE state IN ('SUPPRESSED','FAILED') "
+        "AND created_at < ?", (cutoff,)) or 0)
+
+
 def drop_retired_tables() -> list:
     """Remove the tables a deleted subsystem left behind.
 
@@ -374,6 +437,12 @@ def run_all() -> dict:
             "stale_candidates": prune_stale_candidates(),
             "wallet_plays": prune_wallet_plays(),
             "roster_events": prune_roster_events(),
+            # Tracked follow-ups: entries newest-500 a wallet (never an
+            # open one), undelivered cards after 180 days (SENT kept: they
+            # are thread anchors). `wallet_perf_daily` is kept whole -- it
+            # grows wallets x days, never per event.
+            "entry_outcomes": prune_entry_outcomes(),
+            "tracked_alerts": prune_tracked_alerts(),
             # LAST, AND IT IS THE ONLY STEP THAT RETURNS BYTES TO THE
             # VOLUME. Everything above frees PAGES, which SQLite keeps for
             # its own reuse; the file itself never shrinks by a single

@@ -232,6 +232,31 @@ tokens, costed share, ages in words), never by moving, merging, hiding or
 restyling them. `test_the_wallet_page_keeps_the_layout_the_owner_chose`
 pins it.
 
+**The Wallets workspace is three tabs (the 2026-10-09 brief: "dont make
+the system look too complex").** All wallets (`wallets`) | Good wallets
+(`good-wallets`) | Tracked; More holds the P&L leaderboard (`top-wallets`,
+renamed so "top traders" means only a play's top 30) and Candidates. Every
+other wallet page is `hidden: true` -- off the strip AND the More menu,
+still in `WORKSPACES.wallets.pages` (ops/qa.py reads it), still routed and
+in Ctrl+K, because Compare `?w=`, From Plays `?run=` and the Operators links
+still land there. Hide first; delete only once the owner has not missed one.
+- **Good has ONE meaning: the roster.** Good wallets lists
+  `wallet_overview.members("GOOD")` (roster rows joined to their verdicts),
+  so its total is `wallet_roster.good_count()`; its header and the moved
+  "recent changes" panel share ONE read of `/wallets/roster`. The Wallets
+  page's tiles and "Who is good" (a MEASURED-based second meaning) are gone,
+  and so are its `/intel/top-wallets/overview` and rankings reads.
+- **"Not tracked yet" is a filter, not a list** (`tracked=no`, page and
+  export). An unreadable tracking store is an error there, never "nobody
+  tracks anything" -- that would list tracked wallets under the filter.
+- **All wallets' Verdict and Type filter on the server** and reach the
+  export (`/discovery/wallets(/export)?verdict=&group=`); only a SET filter
+  is sent. A row with no `verdict_state` is unknown, never "not good", and
+  "not judged yet" always says why. The scan page's Wallet check panel is
+  drawn only when `run.wallet_check` is there; waiting is never "not good".
+- **A quoted `/intel/...` path in a comment is read as a call** by
+  `test_the_dashboard_reaches_every_new_feature`. Describe a route in words.
+
 **Tracked Alerts (`pages/TrackedAlerts.tsx`, `services/tracked_feed.py`)
 is where a tracked wallet's cards are.** Reported holding a tracked BUY card:
 "I wanna see this tracking alert on dashboard in the respective category and

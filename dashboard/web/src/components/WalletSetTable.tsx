@@ -1,4 +1,5 @@
-// One characteristic list: Freshies, Whales, Rich, classified Dormant.
+// One characteristic list: Freshies, Whales, Rich, classified Dormant --
+// and (the 2026-10-09 brief) GOOD, the good-wallet roster, on Good wallets.
 //
 // Section 69. The overview's characteristic tiles counted wallets no page
 // could list -- the count was decided live over the registry and the lists
@@ -17,6 +18,7 @@ import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
 import { usePeek } from "./QuickView";
 import { Segmented } from "./Segmented";
+import { TrackButton } from "./TrackWalletModal";
 import { ExportMenu, WalletRowActions } from "./WalletActions";
 import { CharacteristicChips, QUALITY_TONES, VerdictChip } from "./WalletQuality";
 import { download } from "../lib/api";
@@ -58,6 +60,11 @@ export interface SetRow {
   // Verdicts the engine may add; drawn when a row carries them.
   follow_state?: string | null;
   recent_form?: string | null;
+  // GOOD only: on the roster since, the roster's own reason, and whether
+  // somebody already tracks the wallet (null when that could not be read).
+  good_since?: number | null;
+  good_why?: string | null;
+  tracked?: boolean | null;
 }
 
 interface SetPayload {
@@ -78,8 +85,10 @@ const ORDER_WORDS: Record<string, string> = {
 const word = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLowerCase();
 
 export default function WalletSetTable({ label, title, defaultOrder = "evidence",
-                                         blurb, from }: {
-  /** DORMANT, FRESHIE, WHALE or RICH: the stored characteristic. */
+                                         blurb, from, tracked, track, empty,
+                                         tableNote }: {
+  /** DORMANT, FRESHIE, WHALE or RICH: the stored characteristic. GOOD: the
+   *  good-wallet roster (the 2026-10-09 brief). */
   label: string;
   title: string;
   defaultOrder?: string;
@@ -87,12 +96,23 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
   blurb: string;
   /** The `from=` context a wallet page opened from here carries. */
   from: string;
+  /** The Tracked filter, owned by the page (its URL key): "no" lists only
+   *  the wallets nobody tracks yet. Passed to the list AND its export, so
+   *  the file is the screen. Absent or "all" sends nothing. */
+  tracked?: string;
+  /** A Track button on every row nobody tracks yet (Good wallets). */
+  track?: boolean;
+  /** The empty list's reason, when the generic one is wrong for the list. */
+  empty?: string;
+  /** The line under the table, when the generic one is wrong for the list. */
+  tableNote?: string;
 }) {
   const [, peek] = usePeek();
   const [f, setF] = useUrlFilters({ chain: "", order: defaultOrder });
   const [offset, setOffset] = useUrlNumber("offset", 0);
+  const scope = tracked && tracked !== "all" ? { tracked } : {};
   const live = useLive<SetPayload>(
-    `/intel/characteristic/${label}?${filterParams({ ...f, limit: PAGE, offset })}`,
+    `/intel/characteristic/${label}?${filterParams({ ...f, ...scope, limit: PAGE, offset })}`,
     { interval: REFRESH.slow });
   const d = live.data;
   const orders = d?.orders ?? Object.keys(ORDER_WORDS);
@@ -167,7 +187,17 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
     { key: "observations", label: "Observations", abbr: "Obs", align: "right",
       hint: "Times RayTrack saw the wallet: alerts, scans and discovery sightings.",
       cell: (r) => num(r.observations) },
-    { key: "actions", label: "", cell: (r) => <WalletRowActions chain={r.chain} address={r.wallet} /> },
+    { key: "actions", label: "",
+      cell: (r) => (track ? (
+        <span className="row">
+          {/* Tracked already: said, not offered again. Unknown (the
+              tracking store did not answer) still offers Track -- the
+              modal reads the wallet's own state. */}
+          {r.tracked ? <Badge tone="ok">tracked</Badge>
+            : <TrackButton chain={r.chain} address={r.wallet} onTracked={() => live.reload()} />}
+          <WalletRowActions chain={r.chain} address={r.wallet} />
+        </span>
+      ) : <WalletRowActions chain={r.chain} address={r.wallet} />) },
   ];
 
   return (
@@ -188,7 +218,7 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
           {/* The page's filters minus paging: the file is every wallet the
               list counts, not the fifty on screen. */}
           <ExportMenu label="Export" run={(fmt) => {
-            const p = filterParams({ ...f, fmt });
+            const p = filterParams({ ...f, ...scope, fmt });
             return download(`/intel/characteristic/${label}/export?${p}`);
           }} />
           <Pager offset={offset} limit={PAGE} total={d ? d.total : null}
@@ -204,8 +234,8 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
               tableId={`set-${label.toLowerCase()}`}
               rowKey={(r) => `${r.chain}:${r.wallet}`}
               onRow={(r) => peek("wallet", r.chain, r.wallet)}
-              empty={p.error ?? `No wallet's stored verdict is marked ${word(label)} yet. Verdicts are written for wallets with recorded trades as the evaluator reaches them.`}
-              note="From the stored quality verdicts — the rows the overview tile counts. A dash is unknown, never zero."
+              empty={p.error ?? empty ?? `No wallet's stored verdict is marked ${word(label)} yet. Verdicts are written for wallets with recorded trades as the evaluator reaches them.`}
+              note={tableNote ?? "From the stored quality verdicts — the rows the overview tile counts. A dash is unknown, never zero."}
             />
           )}
         </Body>

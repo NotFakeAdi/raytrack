@@ -24,6 +24,11 @@ count here is produced by the same reader as the list behind its link:
   ordered evidence first, then trader quality, then P&L, each with its WHY
   and the size of the evidence behind it.
 
+The 2026-10-09 brief took the tiles and "Who is good" off the Wallets page
+(the route stays): "good" now has ONE meaning, the good-wallet roster, and
+`members("GOOD")` lists exactly its rows for the Good wallets tab, with
+`tracked="no"` as the owner's shortlist of good wallets nobody tracks yet.
+
 No provider is called. Cached per chain for `TTL` seconds: the evidence half
 replays ledgers (through the Top Traders cache) and neither half moves by
 the minute.
@@ -172,17 +177,58 @@ def _like(label: str) -> str:
     return f'%"{label}"%'
 
 
-def _label(label: str | None) -> str | None:
+#: The good-wallet roster as a list (the 2026-10-09 brief): not a
+#: characteristic of the verdict but membership of `wallet_roster`, so the
+#: Good wallets tab, its count and `wallet_roster.good_count()` are one set.
+GOOD = "GOOD"
+
+#: The Tracked filter: every member, or only those nobody tracks yet (the
+#: owner's shortlist of wallets to add).
+TRACKED = ("all", "no")
+
+
+def labels() -> list[str]:
     from services import wallet_quality as wq
+    return [*wq.CHARACTERISTICS, GOOD]
+
+
+def _label(label: str | None) -> str | None:
     lab = (label or "").strip().upper()
-    return lab if lab in wq.CHARACTERISTICS else None
+    return lab if lab in labels() else None
 
 
-def _members_where(label: str, chain: str | None) -> tuple[str, list]:
-    where, args = ["CAST(v.characteristics AS TEXT) LIKE ?"], [_like(label)]
+def _tracked_set() -> set | None:
+    """Every address somebody tracks, every chain -- the webhook's own set
+    (`personal`), which the Tracked tab and every alert read. None when it
+    could not be read: unknown, never "nobody tracks anything"."""
+    try:
+        import personal
+        return set(personal.tracked_addresses(None))
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def _members_where(label: str, chain: str | None,
+                   mine: set | None = None) -> tuple[str, list]:
+    """`mine`: the tracked addresses to leave out (the "not tracked yet"
+    filter), or None for every member."""
+    if label == GOOD:
+        # The roster ROW, never a second reading of the verdict: a wallet
+        # judged good here by a re-derivation and not by `observe` would
+        # make the tab and the roster's count two answers to one question.
+        where: list = ["EXISTS (SELECT 1 FROM wallet_roster r WHERE "
+                       "r.chain = v.chain AND r.wallet = v.wallet)"]
+        args: list = []
+    else:
+        where, args = ["CAST(v.characteristics AS TEXT) LIKE ?"], [_like(label)]
     if chain:
         where.append("v.chain = ?")
         args.append(chain)
+    if mine:
+        # Bound inline like the backfill's tier: a few hundred addresses,
+        # far under SQLite's variable limit.
+        where.append(f"v.wallet NOT IN ({','.join('?' * len(mine))})")
+        args.extend(sorted(mine))
     return " AND ".join(where), args
 
 
@@ -223,18 +269,32 @@ def _characteristics(chain: str | None, total: int) -> dict:
 
 @safe({"rows": [], "total": 0, "error": "the list could not be read"})
 def members(label: str, chain: str | None = None, *, limit: int = 50,
-            offset: int = 0, order: str = "evidence") -> dict:
+            offset: int = 0, order: str = "evidence",
+            tracked: str = "all") -> dict:
     """The wallets whose STORED verdict carries `label` (DORMANT, FRESHIE,
     WHALE, RICH): the list behind the overview's tile, read from the same
-    rows the tile counts. Stored reads only, two queries plus the nickname
-    map, whatever the page size."""
+    rows the tile counts. GOOD is the good-wallet roster (`wallet_roster`),
+    so its total is `wallet_roster.good_count()`. `tracked="no"` leaves out
+    every wallet somebody already tracks. Stored reads only, two queries
+    plus the nickname map, whatever the page size."""
     from services import wallet_quality as wq
     lab = _label(label)
     if not lab:
         return {"rows": [], "total": 0, "label": label,
-                "error": f"label must be one of {list(wq.CHARACTERISTICS)}"}
+                "error": f"label must be one of {labels()}"}
     order = order if order in MEMBER_ORDERS else "evidence"
-    where, args = _members_where(lab, chain)
+    tracked = tracked if tracked in TRACKED else "all"
+    good = lab == GOOD
+    mine = _tracked_set() if (good or tracked == "no") else None
+    if tracked == "no" and mine is None:
+        # Read as "nobody tracks anything" this would list tracked wallets
+        # under a filter promising none -- a failed read shown as a finding.
+        return {"rows": [], "total": None, "label": lab, "chain": chain,
+                "tracked": tracked,
+                "error": ("who is tracked could not be read, so the wallets "
+                          "not tracked yet cannot be listed")}
+    where, args = _members_where(lab, chain,
+                                 mine if tracked == "no" else None)
     total = int(engine.scalar(
         f"SELECT COUNT(*) FROM wallet_verdicts v WHERE {where}",
         tuple(args), default=0) or 0)
@@ -245,13 +305,18 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
           "realised": "v.realised_usd IS NULL, v.realised_usd DESC",
           "recent": "w.last_seen IS NULL, w.last_seen DESC"}[order]
     lim = max(1, min(int(limit or 50), 5000))
+    # A good wallet carries when it entered the roster and the roster's own
+    # reason -- the words the Home-group card printed, not a re-derivation.
+    rcols = ", r.entered_at AS good_since, r.reason AS good_why" if good else ""
+    rjoin = (" LEFT JOIN wallet_roster r ON r.chain = v.chain "
+             "AND r.wallet = v.wallet") if good else ""
     rows = engine.query(
         f"SELECT v.*, w.worth_usd AS worth_usd, w.worth_kind AS worth_kind, "
         f"w.first_seen AS first_seen, w.last_seen AS last_seen, "
         f"w.discovery_count AS observations, w.tx_count AS tx_count, "
-        f"w.first_tx_ts AS first_tx_ts "
+        f"w.first_tx_ts AS first_tx_ts{rcols} "
         f"FROM wallet_verdicts v LEFT JOIN wallets w "
-        f"ON w.chain = v.chain AND w.address = v.wallet "
+        f"ON w.chain = v.chain AND w.address = v.wallet{rjoin} "
         f"WHERE {where} ORDER BY {by}, v.chain, v.wallet LIMIT ? OFFSET ?",
         tuple(args + [lim, max(0, int(offset or 0))])) or []
     try:
@@ -271,16 +336,29 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
         x["history_complete"] = bool(x.get("history_complete"))
         x["nickname"] = names.get(x.get("wallet"))
         x["wallet"] = norm_address(x.get("chain") or "", x.get("wallet") or "")
+        if good:
+            # Whether to offer Track or say "tracked"; None (not False)
+            # when the tracking store did not answer.
+            x["tracked"] = None if mine is None else x["wallet"] in mine
         out.append(x)
+    if good:
+        source = "good-wallet roster (wallet_roster) over the stored verdicts"
+        note = ("Wallets on the good-wallet roster: trader quality CONSISTENT "
+                "or better, or a PROVEN lifetime, and not marked poor, do not "
+                "follow or not a trader. The count is the roster's own. A "
+                "wallet whose history is not read yet has no verdict, so it "
+                "is not here yet: unknown, never not good.")
+    else:
+        source = "stored quality verdicts (wallet_verdicts)"
+        note = ("Wallets whose stored verdict carries "
+                f"{lab}: the same rows the overview tile counts. A "
+                "wallet with no recorded trade has no verdict yet, and "
+                "a characteristic says what a wallet is, never how good "
+                "it is.")
     return {"rows": out, "total": total, "label": lab, "chain": chain,
-            "order": order, "orders": list(MEMBER_ORDERS),
+            "order": order, "orders": list(MEMBER_ORDERS), "tracked": tracked,
             "limit": lim, "offset": max(0, int(offset or 0)),
-            "source": "stored quality verdicts (wallet_verdicts)",
-            "note": ("Wallets whose stored verdict carries "
-                     f"{lab}: the same rows the overview tile counts. A "
-                     "wallet with no recorded trade has no verdict yet, and "
-                     "a characteristic says what a wallet is, never how good "
-                     "it is.")}
+            "source": source, "note": note}
 
 
 @safe({"ok": False, "reason": "the wallet overview could not be read"})

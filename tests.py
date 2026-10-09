@@ -26361,6 +26361,56 @@ def test_discovery_profiles_cohorts_not_just_the_biggest_bags():
     check("each scope lists its own", scopes,
           {"qualified": 10, "excluded": 1, "not_notable": 33})
 
+@_restores_admin_env
+def test_a_scans_wallet_check_says_waiting_and_not_queued_never_not_good():
+    """The 2026-10-09 brief: each scan's page shows its wallet check -- "41
+    found (28 holders, 13 traders) · 12 read · 29 waiting · 3 good", the good
+    ones linked -- from `run()["wallet_check"]`, which the run route already
+    returns. A wallet still in the reading line is WAITING, never "not
+    good"; one never put in the line is said to be NOT QUEUED; a count the
+    server could not give is "?", never 0; and a server without the check
+    draws no panel rather than a row of zeros.
+
+    Builder A's `run_check` is not in this branch: `run()` is stubbed with
+    the contract's keys to prove the route passes it through untouched."""
+    import io
+    from services import wallet_discovery as WD
+    client, h = _admin_client("wallet-check.db")
+    check_ = {"found": 41, "holders": 28, "traders": 13, "read": 12,
+              "waiting": 29, "not_queued": 0, "judged": 12, "good": 3,
+              "good_wallets": [{"chain": "solana", "wallet": "G" * 44}]}
+    real = WD.run
+    WD.run = lambda run_id, **kw: {"id": run_id, "chain": "solana",
+                                   "token": "T" * 44, "wallet_check": check_}
+    try:
+        got = client.get("/admin/api/discovery/runs/7", headers=h).json()
+    finally:
+        WD.run = real
+    check("the run route carries the wallet check as the reader made it",
+          got.get("wallet_check"), check_)
+
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    panel = page.split("function WalletCheckPanel", 1)[1].split("\nfunction ", 1)[0]
+    check("drawn only when the run carries a check",
+          "{run.wallet_check && (" in page, True)
+    check("found, holders and traders, read, waiting and good, in that order",
+          [panel.index(w) for w in ("found</b>", "holders, ", "traders)",
+                                    "} read", "waiting</span>", "good</b>")]
+          == sorted(panel.index(w) for w in ("found</b>", "holders, ", "traders)",
+                                             "} read", "waiting</span>", "good</b>")),
+          True)
+    check("waiting is never not good, and says so",
+          ("Not judged, never not good." in panel,
+           "waiting for their history to be read, not judged not good" in panel),
+          (True, True))
+    check("a wallet never put in the line is said to be not queued",
+          "not queued</span>" in panel, True)
+    check("a count the server could not give is ?, never 0",
+          'v == null ? "?"' in panel, True)
+    check("and the good ones are linked to their wallet pages",
+          ("check.good_wallets" in panel, "<WalletLink" in panel), (True, True))
+
+
 def test_discovery_shows_four_groups_not_eight_combinations():
     """Reported with a screenshot of nine tiles (Whales, Rich, Dormant rich,
     Dormant whales, Dormants, Freshies, Freshie rich, Freshie whales, All):
@@ -33941,7 +33991,9 @@ def test_a_filter_does_not_erase_its_own_options_or_the_page_it_invalidates():
        unclassified rows under that word, and the filter asked
        `dormancy_class = 'unknown'` where the column is NULL.
     4. The "early buyers" ranking said "median peak" on three surfaces and
-       computes an average.
+       computes an average. (Changed deliberately, the 2026-10-09 brief: the
+       Wallets page's Highlights strip, which printed its own copy of the
+       note, went with the tiles; Rankings prints the server's note.)
     5. The "Smart money" ranking reads a score with no writer, and its
        empty state blamed the wallets.
     """
@@ -34030,9 +34082,15 @@ def test_a_filter_does_not_erase_its_own_options_or_the_page_it_invalidates():
     check("because that is what it computes",
           "AVG(a.peak_roi_pct)" in open("services/wallet_perf.py",
                                         encoding="utf-8").read(), True)
-    check("and the page agrees",
-          "Average peak AFTER" in open("dashboard/web/src/pages/Wallets.tsx",
-                                       encoding="utf-8").read(), True)
+    # CHANGED DELIBERATELY (the 2026-10-09 brief): the Wallets page's own
+    # copy of this note left with its Highlights strip. The ranking's page
+    # prints the server's note, so there is no second copy to drift.
+    check("and the page agrees, by printing the server's own note",
+          ("note={meta?.note}" in open("dashboard/web/src/pages/Rankings.tsx",
+                                       encoding="utf-8").read(),
+           "Average peak AFTER" in open("dashboard/web/src/pages/Wallets.tsx",
+                                        encoding="utf-8").read()),
+          (True, False))
 
     # 5. AN EMPTY LIST SAYS WHICH KIND OF EMPTY IT IS.
     meta = wp.ranking("smart_money")["meta"]
@@ -39815,7 +39873,11 @@ def test_the_dormant_split_classifies_every_dormant_wallet_and_says_why():
 def test_the_wallets_overview_is_counted_by_the_server_from_the_engine():
     """Section 34: counts by evidence state and characteristic come from the
     API -- never from a page that fetched every row to count them -- and a
-    count over a partial universe says so."""
+    count over a partial universe says so.
+
+    Changed deliberately (the 2026-10-09 brief): the Wallets page no longer
+    shows the tiles, so it no longer reads this route -- a 200-wallet ledger
+    replay on every load. The route stays and still answers."""
     # CHANGED DELIBERATELY (section 36/69): the characteristic tiles count
     # the STORED verdicts the Freshies / Whales / Dormant lists read, so the
     # evaluator's pass runs first, as it does in production; and the rungs
@@ -39850,9 +39912,8 @@ def test_the_wallets_overview_is_counted_by_the_server_from_the_engine():
     check("the route serves it", r.get("observed"), 2)
     import io
     page = io.open("dashboard/web/src/pages/Wallets.tsx", encoding="utf-8").read()
-    check("the Wallets page reads the counts from the route",
-          "/intel/top-wallets/overview" in page, True)
-    check("and marks a partial universe as a floor", '"≥ "' in page, True)
+    check("the Wallets page no longer reads the overview (no tiles)",
+          "/intel/top-wallets/overview" in page, False)
     _w388_reset()
 
 
@@ -39943,6 +40004,97 @@ def test_every_wallet_export_is_the_whole_filtered_set():
     check("without printing a watcher's own source twice",
           [k for k, _ in WX._plus_verdicts(WX.WATCHER_COLUMNS)].count("source"), 1)
     _w388_reset()
+
+
+@_restores_admin_env
+def test_all_wallets_filters_reach_the_export():
+    """The 2026-10-09 brief: All wallets filters on the SERVER by Verdict
+    (good / not good / not judged yet) and Type (the holder's scan-time
+    group), and "the export must apply the same filters as the page". Both
+    routes pass them to the ONE reader, `discovered_wallets`; an unknown
+    value is refused rather than read as every wallet; and the default view
+    sends neither, so it is the call every version of the reader answers.
+
+    Builder A's reader half is stubbed here (it is not in this branch): the
+    stub records what each route asked for."""
+    import csv
+    import io
+    from services import wallet_discovery as WD
+    client, h = _admin_client("all-wallets-filters.db")
+    asked = []
+    W = "AllW" + "a" * 40
+
+    def stub(**kw):
+        asked.append(kw)
+        return {"rows": [{"chain": "solana", "wallet": W, "run_id": 1,
+                          "found_on": {"token": "T" * 44, "symbol": "TOK"},
+                          "found_at": 1, "runs": 1, "categories": ["whale"],
+                          "category": "whale", "because": "whale",
+                          "found_as": "holder", "trades": 0,
+                          "history": "QUEUED",
+                          "verdict_state": "NOT_JUDGED",
+                          "verdict_why": "history not read yet",
+                          # A dormant whale is in two groups.
+                          "group": ["dormants", "whales"]}],
+                "total": 1, "counts": {"holder": 1, "trader": 0,
+                                       "holder+trader": 0},
+                "verdict_counts": {"good": 0, "not_good": 0,
+                                   "not_judged": 1}}
+    real = WD.discovered_wallets
+    WD.discovered_wallets = stub
+    try:
+        page = client.get("/admin/api/discovery/wallets?verdict=not_judged"
+                          "&group=whales&found_as=holder", headers=h)
+        check("the page's route serves the filtered reader",
+              (page.status_code, page.json()["verdict_counts"]["not_judged"]),
+              (200, 1))
+        check("passing Verdict and Type to it",
+              {k: asked[-1].get(k) for k in ("verdict", "group", "found_as")},
+              {"verdict": "not_judged", "group": "whales", "found_as": "holder"})
+        f = client.get("/admin/api/discovery/wallets/export?fmt=csv"
+                       "&verdict=not_judged&group=whales&found_as=holder",
+                       headers=h)
+        check("the export asks the reader the SAME question",
+              (f.status_code,
+               {k: asked[-1].get(k) for k in ("verdict", "group", "found_as")}),
+              (200, {"verdict": "not_judged", "group": "whales",
+                     "found_as": "holder"}))
+        rows = list(csv.DictReader(io.StringIO(f.text)))
+        check("and the file says the verdict, why it waits and the type",
+              [(r.get("good wallet verdict"), r.get("not judged because"),
+                r.get("type")) for r in rows],
+              [("NOT_JUDGED", "history not read yet", "dormants; whales")])
+        n = len(asked)
+        client.get("/admin/api/discovery/wallets", headers=h)
+        client.get("/admin/api/discovery/wallets/export?fmt=csv", headers=h)
+        check("the default view sends no verdict or type at all",
+              [sorted(k for k in a if k in ("verdict", "group"))
+               for a in asked[n:]], [[], []])
+        for route in ("/admin/api/discovery/wallets?verdict=great",
+                      "/admin/api/discovery/wallets?group=sharks",
+                      "/admin/api/discovery/wallets/export?fmt=csv&verdict=great",
+                      "/admin/api/discovery/wallets/export?fmt=csv&group=sharks"):
+            check(f"an unknown filter is refused, never read as all: {route}",
+                  client.get(route, headers=h).status_code, 400)
+    finally:
+        WD.discovered_wallets = real
+
+    dw = io.open("dashboard/web/src/components/DiscoveredWallets.tsx",
+                 encoding="utf-8").read()
+    check("the page sends both filters to the list AND the export",
+          ('q.set("verdict", verdict)' in dw, 'q.set("group", group)' in dw,
+           'p.set("verdict", verdict)' in dw, 'p.set("group", group)' in dw),
+          (True, True, True, True))
+    check("as URL state that resets this list's own pager",
+          ('"verdict", "all", VERDICTS.map(([k]) => k), ["doff"]' in dw,
+           '"group", "all", GROUPS.map(([k]) => k), ["doff"]' in dw),
+          (True, True))
+    check("with a Verdict column that says why a wallet is not judged",
+          ('key: "verdict", label: "Verdict"' in dw, "<VerdictChip" in dw,
+           "r.verdict_why" in dw), (True, True, True))
+    check("and a row with no verdict field is unknown, never not good",
+          'if (!r.verdict_state) {\n    return <DataState state="unknown"' in dw,
+          True)
 
 
 def test_the_wallet_page_shows_the_engine_without_moving_the_owners_layout():
@@ -40537,7 +40689,11 @@ def test_the_wallet_intelligence_screens_are_registered_and_careful():
     workspace. Cleanup never applies without a confirm that names how many
     wallets leave the rankings, and says it never deletes and never touches
     a dormant wallet; the operator surfaces never print "verified" as a
-    finding; the wallet page shows Linked wallets only for a grouped wallet."""
+    finding; the wallet page shows Linked wallets only for a grouped wallet.
+
+    Changed deliberately (the 2026-10-09 brief): the three are `hidden` --
+    off the strip and the More menu, still routed and in Ctrl+K, and
+    LinkedWallets / Wallet Cleanup still link to Operators."""
     import io
     import re
     from ops import routes as R
@@ -40550,12 +40706,12 @@ def test_the_wallet_intelligence_screens_are_registered_and_careful():
     check("and routed", want <= {r["path"] for r in R.routed()}, True)
     check("the registry and the router still agree", R.consistency()["ok"], True)
     src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
-    # Section 35 (changed deliberately): they stay in the workspace but
-    # behind its More menu, never primary tabs of the wallet strip.
+    # CHANGED DELIBERATELY (the 2026-10-09 brief, after section 35's More
+    # menu): they stay in the workspace, routed, but hidden.
     nav_src = src("lib/nav.ts")
-    check("and secondary: in the More menu, not the strip",
-          all("secondary: true" in nav_src.split(f'path: "{p}"', 1)[1].split("},", 1)[0]
-              for p in want), True)
+    check("and hidden: off the strip and the More menu, still routed",
+          ([p for p in sorted(want) if not nav[p]["hidden"]],
+           [p for p in sorted(want) if nav[p]["secondary"]]), ([], []))
     clean = src("pages/WalletCleanup.tsx")
     check("cleanup previews, polls the run, and applies only after a confirm",
           ('"/intel/cleanup/preview"' in clean and '"/intel/cleanup/last"' in clean
@@ -45502,43 +45658,57 @@ def _wui_seed():
     return W
 
 
-def test_the_wallet_strip_is_the_owners_eight_and_the_internals_sit_behind_more():
-    """Section 35: the Wallet section must not expose internal database
-    architecture. The strip is OVERVIEW, TOP TRADERS, TOP TRADERS FROM PLAYS,
-    DORMANT, FRESHIES, WHALES, WATCHERS, COMPARE; Operators, Sources,
-    Cleanup, Rankings, Behaviour and Candidates stay reachable behind a
-    More menu, never as primary tabs."""
+def test_the_wallet_strip_is_three_tabs_and_the_rest_is_hidden_but_routed():
+    """Rewritten on purpose (the 2026-10-09 brief: "I dont need 100
+    categories to watch 200 wallets" and "dont make the system look too
+    complex"). Was section 35's eight-tab strip. The Wallets strip is ALL
+    WALLETS, GOOD WALLETS, TRACKED; More holds the P&L leaderboard (was
+    "Top Traders" -- "top traders" now means only a play's top 30) and
+    Candidates (the Command Centre links there). Every other wallet page is
+    `hidden`: off the strip and the More menu, still in the workspace
+    (ops/qa.py reads it), still routed and still in Ctrl+K, so Compare
+    `?w=`, From Plays `?run=` and the Operators links keep working."""
     import io
     from ops import qa, routes as R
     R.reset_for_tests()
     nav = {p["path"]: p for p in R.pages()}
     wallets = next(ws for ws in qa._workspaces() if ws and ws[0] == "wallets")
-    strip = [p for p in wallets if not (nav.get(p) or {}).get("secondary")]
-    owners = ["wallets", "top-wallets", "top-traders", "dormant", "freshies",
-              "whales", "watchers", "compare"]
-    check("the strip holds the owner's eight, in the owner's order",
-          [p for p in strip if p in owners], owners)
-    inner = {"candidates", "rankings", "intelligence", "operators",
-             "wallet-cleanup", "discovery-effectiveness"}
-    check("the internals stay in the workspace, behind More",
-          (inner <= set(wallets),
-           sorted(p for p in inner if nav[p]["secondary"])), (True, sorted(inner)))
-    check("and none of them is on the strip", sorted(inner & set(strip)), [])
+    shown = [p for p in wallets if not nav[p]["hidden"]]
+    check("the strip is the three tabs, in order",
+          [p for p in shown if not nav[p]["secondary"]],
+          ["wallets", "good-wallets", "tracked"])
+    check("More is the P&L leaderboard and Candidates",
+          [p for p in shown if nav[p]["secondary"]], ["top-wallets", "candidates"])
+    hidden = ["top-traders", "dormant", "freshies", "whales", "watchers",
+              "compare", "rankings", "intelligence", "operators",
+              "wallet-cleanup", "discovery-effectiveness"]
+    check("everything else is hidden, and still in the workspace",
+          [p for p in wallets if nav[p]["hidden"]], hidden)
+    check("hidden is not secondary: a page is in one place or none",
+          [p for p in wallets if nav[p]["hidden"] and nav[p]["secondary"]], [])
     check("every one is routed and the registry still agrees",
-          ((set(owners) | inner) <= {r["path"] for r in R.routed()},
+          (set(wallets) <= {r["path"] for r in R.routed()},
            R.consistency()["ok"]), (True, True))
-    check("the names are the owner's",
-          (nav["top-wallets"]["title"], nav["top-traders"]["title"]),
-          ("Top Traders", "Top Traders from Plays"))
+    check("the names say what they are",
+          (nav["wallets"]["title"], nav["good-wallets"]["title"],
+           nav["top-wallets"]["title"], nav["top-traders"]["title"]),
+          ("Wallets", "Good Wallets", "P&L Leaderboard", "Top Traders from Plays"))
     src = io.open("dashboard/web/src/lib/nav.ts", encoding="utf-8").read()
-    entry = src.split('path: "top-wallets"', 1)[1].split("},", 1)[0]
-    check("the old name still finds Top Traders", '"top wallets"' in entry, True)
+    entry = lambda p: src.split(f'path: "{p}"', 1)[1].split("},", 1)[0]
+    check("the tabs read All wallets, Good wallets, P&L leaderboard",
+          ('tabLabel: "All wallets"' in entry("wallets"),
+           'tabLabel: "Good wallets"' in entry("good-wallets"),
+           'tabLabel: "P&L leaderboard"' in entry("top-wallets")),
+          (True, True, True))
+    check("the old names still find the leaderboard",
+          ('"top traders"' in entry("top-wallets"), '"top wallets"' in entry("top-wallets")),
+          (True, True))
     check("Whales carries its Rich tab", nav["whales"]["tabs"],
           {"whale": "Whales", "rich": "Rich"})
-    check("From Plays left the sidebar for the strip",
-          nav["top-traders"]["primary"], False)
-    check("the strip drops secondary pages and the More list keeps them",
-          ("!p!.secondary" in src, "!!p!.secondary" in src), (True, True))
+    check("From Plays is in no sidebar", nav["top-traders"]["primary"], False)
+    check("the strip and the More list both drop hidden pages",
+          (src.count("!p!.hidden && !p!.secondary"),
+           src.count("!p!.hidden && !!p!.secondary")), (1, 1))
     tabs = io.open("dashboard/web/src/components/WorkspaceTabs.tsx",
                    encoding="utf-8").read()
     bar = tabs.split('className="ws-bar"', 1)[1].split("</div>", 1)[0]
@@ -45546,7 +45716,7 @@ def test_the_wallet_strip_is_the_owners_eight_and_the_internals_sit_behind_more(
           ("<Strip" in bar, "<More" in bar, "<details" in tabs), (True, True, True))
     for page in ("Freshies", "Whales"):
         body = io.open(f"dashboard/web/src/pages/{page}.tsx", encoding="utf-8").read()
-        check(f"{page} is a real page over the one shared list",
+        check(f"{page} is still a real page over the one shared list",
               "<WalletSetTable" in body, True)
 
 
@@ -45556,7 +45726,12 @@ def test_the_wallets_overview_names_who_is_good_and_each_tile_opens_what_it_coun
     EVIDENCE with the tiles Proven, Notable, Consistent, Dormant, Freshies,
     Whales and Rich -- no Machines, Assessed, Observed or 'candidates
     awaiting your call' -- and (section 69) every tile opens exactly the
-    list it counts."""
+    list it counts.
+
+    Changed deliberately (the 2026-10-09 brief): the server half stays (the
+    route and each count still answer), the page half is replaced. The
+    tiles and "Who is good" -- a second, MEASURED-based meaning of good --
+    left the Wallets page; good is the roster, listed on Good wallets."""
     import io
     import re
     from data import nicknames as N
@@ -45597,24 +45772,17 @@ def test_the_wallets_overview_names_who_is_good_and_each_tile_opens_what_it_coun
           (True, "RayTrack ledger"))
 
     page = io.open("dashboard/web/src/pages/Wallets.tsx", encoding="utf-8").read()
-    ov = page.split("function WalletsOverview", 1)[1].split("\nfunction ", 1)[0]
-    check("the tiles are the owner's seven, in order",
-          re.findall(r'<Stat label="([^"]+)"', ov),
-          ["Proven", "Notable", "Consistent", "Dormant", "Freshies", "Whales", "Rich"])
+    check("no tiles and no Who is good on the Wallets page",
+          ("<Stat label=" in page, 'title="Who is good"' in page,
+           "function WalletsOverview" in page, "function Leaders" in page),
+          (False, False, False, False))
     check("no engine counters anywhere on the page",
           [x for x in ('label="Machines"', 'label="Assessed"', 'label="Observed"',
                        'label="Candidates"', 'label="Interesting"',
                        "awaiting your call", '"/intel/counts"', 'title="Top discovery"')
            if x in page], [])
-    check("each tile links to the list it counts",
-          all(x in ov for x in ('"/admin/freshies"', '"/admin/whales"',
-                                '"/admin/whales?tab=rich"', '"/admin/dormant?view=classified"',
-                                'RUNG_LINK("PROVEN")', 'RUNG_LINK("NOTABLE")',
-                                'RUNG_LINK("CONSISTENT")')), True)
-    lead_src = page.split("function Leaders", 1)[1].split("\nconst ", 1)[0]
-    check("the Who is good table names the wallet with its evidence and why",
-          ('title="Who is good"' in lead_src, "<WalletLink" in lead_src,
-           "<VerdictChip" in lead_src, "why-list" in lead_src), (True, True, True, True))
+    good = io.open("dashboard/web/src/pages/GoodWallets.tsx", encoding="utf-8").read()
+    check("good is the roster, listed on Good wallets", 'label="GOOD"' in good, True)
     dormant = io.open("dashboard/web/src/pages/Dormant.tsx", encoding="utf-8").read()
     check("the Dormant tile's view is the same stored-verdict list",
           '"classified"' in dormant and 'label="DORMANT"' in dormant, True)
@@ -45843,7 +46011,11 @@ def test_every_wallet_figure_says_where_it_came_from():
     dictionary (`services/metric_methods`) says how each figure is computed
     and travels with the Top Traders payload, the wallet page's quality
     section and the overview -- and covers every key Top Traders sorts by,
-    so a new sort cannot ship without saying what it measures."""
+    so a new sort cannot ship without saying what it measures.
+
+    Changed deliberately (the 2026-10-09 brief): the overview's tiles left
+    the Wallets page, and their hover with them; the overview route still
+    carries the methods."""
     import inspect
     import io
     from services import metric_methods as MM, top_wallets as tw
@@ -45882,9 +46054,11 @@ def test_every_wallet_figure_says_where_it_came_from():
     check("the wallet page's figures read the same dictionary",
           ("q?.methods?.[key]" in wq_src, 'prov={from("profit_factor")}' in wq_src),
           (True, True))
-    check("the overview says how its tiles are counted",
-          ("<Prov" in src("pages/Wallets.tsx"), "evidence_${r}" in src("pages/Wallets.tsx")),
-          (True, True))
+    from services import wallet_overview as _wo
+    check("no tile is left on the Wallets page to need that hover, and the "
+          "overview route still says how each rung is counted",
+          ('<Stat label="Proven"' in src("pages/Wallets.tsx"),
+           '"methods"' in inspect.getsource(_wo.overview)), (False, True))
 
 
 def test_the_discord_mirror_registers_no_retired_command():
@@ -47536,8 +47710,12 @@ def test_health_reports_the_good_wallet_roster_and_why_an_update_waits():
 @_restores_admin_env
 def test_the_good_wallet_roster_route_reads_the_store_and_calls_no_provider():
     """Dashboard GETs never call a provider. /wallets/roster feeds the
-    Wallets overview's 'Good wallets — recent changes' panel: the good count
-    and the latest 30 changes, from the roster tables alone."""
+    Good wallets tab's header and its 'Good wallets — recent changes' panel:
+    the good count and the latest 30 changes, from the roster tables alone.
+
+    Changed deliberately (the 2026-10-09 brief): the panel moved from the
+    Wallets overview to the Good wallets tab, which reads the roster once
+    for the header and the panel together."""
     import inspect
     import io
     import socket
@@ -47578,15 +47756,139 @@ def test_the_good_wallet_roster_route_reads_the_store_and_calls_no_provider():
     check("the route only reads the roster",
           ("_wr.recent(" in src, "provider" in src, "market" in src),
           (True, False, False))
-    page = io.open("dashboard/web/src/pages/Wallets.tsx",
+    page = io.open("dashboard/web/src/pages/GoodWallets.tsx",
                    encoding="utf-8").read()
     panel = page.split("function RosterChanges", 1)[1].split(
-        "\nconst ", 1)[0]
-    check("the Wallets overview shows the panel, one slow read",
+        "\nfunction ", 1)[0]
+    check("the Good wallets tab shows the panel, on the page's one slow read",
           ('title="Good wallets — recent changes"' in panel,
-           "/wallets/roster" in panel, "REFRESH.slow" in panel,
-           panel.count("useLive"), "<WalletLink" in panel,
-           "<RosterChanges" in page), (True, True, True, 1, True, True))
+           "<WalletLink" in panel, "useLive" in panel, "<RosterChanges" in page,
+           page.count("useLive<"), "`/wallets/roster${q}`" in page,
+           "REFRESH.slow" in page), (True, True, False, True, 1, True, True))
+    check("and the Wallets page no longer carries it",
+          "RosterChanges" in io.open("dashboard/web/src/pages/Wallets.tsx",
+                                     encoding="utf-8").read(), False)
+
+
+@_restores_admin_env
+def test_the_good_wallet_list_is_the_roster_and_counts_the_same():
+    """The 2026-10-09 brief: "good" has ONE meaning, the good-wallet roster.
+    The Good wallets tab lists `wallet_overview.members("GOOD")` -- the
+    roster's own rows joined to their stored verdicts -- so its total is
+    `wallet_roster.good_count()`, here seeded through `refresh_verdicts`,
+    the writer production uses, never by hand. `tracked="no"` (the owner's
+    shortlist of wallets to add) leaves out every wallet somebody tracks,
+    the page and its export alike; and when who-is-tracked cannot be read,
+    the shortlist says so instead of listing tracked wallets under it."""
+    import personal
+    import time as _t
+    from services import (wallet_evaluator as WE, wallet_overview as WO,
+                          wallet_quality as Q, wallet_roster as R)
+    client, h = _admin_client("good-list.db")
+    now = int(_t.time())
+    A, B, C = (_roster_wallet("Good", k) for k in (1, 2, 3))
+    for w in (A, B, C):
+        _verdict_wallet_trades(w, now)
+    check("the roster is built, empty, before anything is judged",
+          R.build(now=now - 10)["ok"], True)
+    plan = {}
+    real_iter, real_tracked = Q.iter_wallets, personal.tracked_addresses
+    Q.iter_wallets = _roster_iter(plan)
+    try:
+        for w, q in ((A, _roster_q("PROVEN")), (B, _roster_q("CONSISTENT")),
+                     (C, _roster_q("PROMISING"))):
+            plan["q"] = q
+            WE.refresh_verdicts([("solana", w)], now=now)
+        personal.tracked_addresses = lambda chain="solana": {B}
+        got = WO.members("GOOD", limit=50)
+        check("the list is the roster's rows: the not-good wallet is not in it",
+              sorted(r["wallet"] for r in got["rows"]), sorted([A, B]))
+        check("and its total is the roster's own count",
+              (got["total"], R.good_count()), (2, 2))
+        check("on one chain too",
+              WO.members("GOOD", "solana")["total"], R.good_count("solana"))
+        check("each row carries the roster's reason, and whether it is tracked",
+              {r["wallet"]: (r["good_why"], r["tracked"]) for r in got["rows"]},
+              {A: ("44 closed positions; profit factor 2.1", False),
+               B: ("44 closed positions; profit factor 2.1", True)})
+        mine = WO.members("GOOD", tracked="no")
+        check("not tracked yet leaves out the tracked wallet, and counts so",
+              ([r["wallet"] for r in mine["rows"]], mine["total"]), ([A], 1))
+        r = client.get("/admin/api/intel/characteristic/GOOD?tracked=no",
+                       headers=h).json()
+        check("the route serves the shortlist",
+              ([x["wallet"] for x in r["rows"]], r["total"]), ([A], 1))
+        f = client.get("/admin/api/intel/characteristic/GOOD/export?fmt=csv"
+                       "&tracked=no", headers=h)
+        check("and the export is the same shortlist",
+              (f.status_code, f.headers.get("X-RayTrack-Rows"), A in f.text,
+               B in f.text), (200, "1", True, False))
+        check("an unknown Tracked value is refused, never read as all",
+              (client.get("/admin/api/intel/characteristic/GOOD?tracked=maybe",
+                          headers=h).status_code,
+               client.get("/admin/api/intel/characteristic/GOOD/export?fmt=csv"
+                          "&tracked=maybe", headers=h).status_code), (400, 400))
+        roster = client.get("/admin/api/wallets/roster", headers=h).json()
+        check("the tab's header reads the roster's own count, its baseline "
+              "and the shortlist's size",
+              (roster["good"], roster["baseline"], roster["baseline_older"],
+               roster["not_tracked"]), (2, R.LIVE, 0, 1))
+
+        def broken(*a, **k):
+            raise OSError("the tracking store did not answer")
+        personal.tracked_addresses = broken
+        lost = WO.members("GOOD", tracked="no")
+        check("who is tracked unreadable: the shortlist is an error, never "
+              "every wallet", (lost["rows"], lost["total"], bool(lost.get("error"))),
+              ([], None, True))
+        check("and the header says could not be read, never 0",
+              client.get("/admin/api/wallets/roster", headers=h).json()["not_tracked"],
+              None)
+        every = WO.members("GOOD")
+        check("the full list still lists, with tracked unknown rather than no",
+              sorted((x["wallet"], x["tracked"]) for x in every["rows"]),
+              sorted([(A, None), (B, None)]))
+    finally:
+        Q.iter_wallets = real_iter
+        personal.tracked_addresses = real_tracked
+
+
+def test_the_good_wallets_page_reads_the_roster_and_offers_track():
+    """The 2026-10-09 brief: the Good wallets tab is the roster with Track
+    on every row, a Tracked filter (All / Not tracked yet) bound to the URL,
+    the moved "recent changes" panel, and the baseline said when changes
+    are not being announced. It is a lazy route like every page, and the
+    shared list passes the Tracked filter to the list AND its export."""
+    import io
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    page = src("pages/GoodWallets.tsx")
+    check("the list is the roster, through the one shared list",
+          ('<WalletSetTable' in page, 'label="GOOD"' in page,
+           "tracked={tracked}" in page, "\n        track\n" in page),
+          (True, True, True, True))
+    check("with the recent-changes panel moved here", "<RosterChanges" in page, True)
+    check("the Tracked filter is URL state: All / Not tracked yet",
+          ('useUrlState<string>("tracked", "all", ["all", "no"])' in page,
+           '"Not tracked yet' in page), (True, True))
+    check("the header says N good, M not tracked yet, and a rebuild",
+          ("not tracked yet" in page, 'd.baseline !== "LIVE"' in page,
+           "being rebuilt after a rules change" in page,
+           "changes are not announced until it finishes" in page),
+          (True, True, True, True))
+    check("a count that could not be read is said, never 0",
+          ("could not be read" in page, "d.not_tracked == null" in page), (True, True))
+    main = src("main.tsx")
+    check("a lazy route, the same name as the file",
+          ('const GoodWallets = lazy(() => import("./pages/GoodWallets"));' in main,
+           '{ path: "good-wallets", element: <GoodWallets /> }' in main), (True, True))
+    table = src("components/WalletSetTable.tsx")
+    check("the shared list sends Tracked to the list and the export",
+          ("tracked && tracked !== \"all\" ? { tracked } : {}" in table,
+           "filterParams({ ...f, ...scope, limit: PAGE, offset })" in table,
+           "filterParams({ ...f, ...scope, fmt })" in table), (True, True, True))
+    check("and offers Track on a row nobody tracks, says tracked otherwise",
+          ("<TrackButton" in table, '<Badge tone="ok">tracked</Badge>' in table),
+          (True, True))
 
 
 def test_the_good_wallet_change_log_is_bounded_and_the_wallets_are_not():

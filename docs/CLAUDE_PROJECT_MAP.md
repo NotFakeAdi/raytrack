@@ -87,7 +87,7 @@ backticks exists.
 | `services/top_traders.py` | `/toptraders <CA>`: the best historical traders of one token from a bounded mint-history walk; the 30 candidates enter the discovery pipeline as `TOP_TRADERS`, with entry/exit quality, consistency and a STRONG flag; `promote_pass` (wallet-alpha loop) turns strong, measured, not-poor ones into Candidates |
 | `services/top_traders_queue.py` | Every /scan and Discovery run's top-30 walk (`wallet_discovery.request_top_traders`): `top_traders_requests` is the durable queue AND the link run <-> walk; one walk at a time, drained when a walk ends and from the wallet-alpha loop; `/health` `top_traders_queue` |
 | `data/plays.py`, `services/plays.py` | Top Traders from Plays: `wallet_plays` (one row per wallet x token x source; the ONE writer is `record` in `data/plays.py`), the per-play page, repeat traders across plays, the export, the one-time backfill |
-| `services/wallet_overview.py` | Server-side counts for the Wallets overview (evidence states, characteristics) |
+| `services/wallet_overview.py` | Server-side counts (evidence states, characteristics) and `members(label)`: the Freshies/Whales/Dormant lists and, for `GOOD`, the good-wallet roster the Good wallets tab lists (`tracked="no"` = the not-tracked-yet shortlist) |
 | `services/query_service.py` | Read-only questions both front ends ask |
 | `services/top_wallets.py` | Top Wallets: ledger P&L per period, sorted server-side over the whole set; one row per operator group |
 | `services/operators.py` | Wallets that are probably one operator (shared private funder, recurring funding, relationships, repeated coordinated buys): POSSIBLE / LIKELY, `wallet_operators` |
@@ -149,7 +149,7 @@ backticks exists.
 | `dashboard/api.py` | Admin API under `/admin/api`; fails closed without `ADMIN_API_TOKEN`. `/intel/foundation` and `/intel/repair/*` are the Data Foundation reads and forced repairs |
 | `dashboard/web/src/lib/api.ts`, `dashboard/web/src/lib/refresh.tsx` | The only data access; the one live-data store (`useLive`) |
 | `dashboard/web/src/lib/nav.ts`, `dashboard/web/src/lib/urlstate.ts` | Page registry; URL state (`useUrlState`) |
-| `dashboard/web/src/pages/` | One file per page (`WalletDetail.tsx`, `Overview.tsx`, `Tokens.tsx`, ...) |
+| `dashboard/web/src/pages/` | One file per page (`WalletDetail.tsx`, `Overview.tsx`, `Tokens.tsx`, ...). Wallets workspace: `Wallets.tsx` (All wallets, via `DiscoveredWallets.tsx`), `GoodWallets.tsx`, `TrackedWallets.tsx`; the rest are `hidden` in `nav.ts` |
 | `dashboard/web/src/components/` | Shared components (`WalletIntel.tsx`, `QuickView.tsx`, `DataTable.tsx`, ...) |
 | `dashboard/web/src/styles.css` | All styles. Put an override after the rule it overrides |
 | `dashboard/web/dist/` | Committed build output. Rebuild with `npm run build`; never read or grep it |

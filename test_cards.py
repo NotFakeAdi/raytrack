@@ -66,6 +66,40 @@ async def main():
     check("no false pnl claimed", "opened before tracking" in card, card)
 
     print()
+    # CARD STYLE v2 (the owner: "any card we get, I dont want too long info.
+    # Be precise ... at least let me copy the buyer"): the watch alert is a
+    # glance -- no fold, the buyer and the CA whole in <code>.
+    print("watch alert, first buy and top-up")
+    from audit import render
+    hit = {"kind": "major", "chain": "solana", "owner": A, "mint": MINT,
+           "sig": "s1", "symbol": "OSAMA", "labels": ["dormant_10d", "whale"],
+           "reasons": ["silent for 33 days before this"], "buyUsd": 1000.0,
+           "mcap": 4_900_000, "mcapAtWatch": 3_100_000, "priorTxs": 35,
+           "heldBefore": 158.0, "usdKnown": True, "usdTotal": 312_000,
+           "positionCount": 9, "positions": [], "gmgn": None,
+           "token": {"liquidity": 332_000, "change24h": 45.0},
+           "intel": {"dormancy": {"confidence": 98.0, "verdict": "verified",
+                                  "classification": "dormant",
+                                  "gap_sec": 33 * 86400,
+                                  "stats": {"median_gap_sec": 7200}},
+                     "buy": {"score": 54}, "signal": {"score": 59},
+                     "quality": {"available": True}}}
+    for name, card in (("first buy", render.watch_alert(hit)),
+                       ("top-up", render.watch_dca({**hit, "kind": "dca",
+                                                    "nth": 36}))):
+        shown = re.sub(r"<[^>]+>", "", card)
+        print(shown)
+        rows = [l for l in shown.split("\n") if l.strip()]
+        check(f"{name}: a glance ({len(rows)} lines)", len(rows) <= 9, card)
+        check(f"{name}: the buyer whole, tap to copy",
+              f"<code>{A}</code>" in card, card)
+        check(f"{name}: the CA whole", f"<code>{MINT}</code>" in card, card)
+        check(f"{name}: no fold", "<blockquote" not in card, card)
+    check("the dormancy is the why line",
+          "💤 Silent <b>33d</b> (usually 2h) · verified 98/100"
+          in render.watch_alert(hit), render.watch_alert(hit))
+
+    print()
     print("follow-up lifecycle")
     db.schedule_followup(MINT, -100, 42, "buy", "OSAMA", A,
                          0.0000617, 61710, 1.64, 60)

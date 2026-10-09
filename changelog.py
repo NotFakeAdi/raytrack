@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.404",
+        "headline": "The good-wallet list was stuck at one wallet; it updates again",
+        "fixed": [
+            "<b>Good wallets stopped updating.</b> Rechecking wallets went "
+            "through every Solana wallet before any Ethereum or Base one, "
+            "and stopped at 600, so 373 wallets checked under older rules "
+            "were never rechecked. While they waited, the good list stayed "
+            "in its silent rebuild with one wallet on it. They are now "
+            "rechecked first, whatever their chain.",
+        ],
+        "notes": [
+            "The list rebuilds silently within about half an hour. After "
+            "that, wallets joining or leaving it are posted in the home group "
+            "at most once an hour.",
+        ],
+    },
+    {
         "version": "2026.09.25.403",
         "headline": "Wallet alerts in the home group: full cards, reply threads, copy buttons",
         "fixed": [

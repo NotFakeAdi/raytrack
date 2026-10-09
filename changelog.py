@@ -21,7 +21,7 @@ RELEASES = [
         "changed": [
             "<b>Wallets is three tabs: All wallets, Good wallets, Tracked.</b> "
             "Dormant, fresh, whale and rich are filters on All wallets now, "
-            "not separate pages. The P&L leaderboard and Candidates are under "
+            "not separate pages. The P&amp;L leaderboard and Candidates are under "
             "More; the other pages are tucked away, and old links and Ctrl+K "
             "still open them.",
             "<b>After every scan (Telegram or website) its wallets are checked "

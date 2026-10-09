@@ -6639,6 +6639,87 @@ def _fresh_store():
     return ds
 
 
+def test_tracked_cards_follow_ups_and_performance_have_one_store_each():
+    """Reported with a tracked "🟢 BUY $HeeHaw" card: "I want to see this
+    tracking alert on the dashboard in the respective category and it
+    didn't show", and the token's ~12x went unremarked -- no 2x, no sell,
+    no transfer -- with no record of the wallet's performance over time.
+
+    The foundation: `tracked_alerts` (every card a room was or was not
+    sent, with the message id a follow-up replies to), `tracked_entry_
+    outcomes` (what became of each entry) and `wallet_perf_daily` (one row
+    per tracked wallet per day). And the follow-up categories are ON for a
+    list that was never shown them, OFF where somebody unticked them."""
+    import trackprefs as tp
+    from data import entry_outcomes as EO, perf_history as PH
+    from data import tracked_alerts as TA
+    _fresh_store().setup()
+    W, T, ROOM = "Wa" + "1" * 40, "To" + "2" * 40, -100500
+
+    # One row per (event, room); the INSERT is the lock.
+    rid = TA.claim("solana", T, W, "buy", "buy:s1:" + W, ROOM, symbol="HEE",
+                   usd=1500.0, mcap_usd=338_000.0, tx_hash="s1")
+    check("a card is claimed once", (bool(rid), TA.claim(
+        "solana", T, W, "buy", "buy:s1:" + W, ROOM)), (True, None))
+    TA.settle(rid, TA.SENT, message_id=901)
+    check("a follow-up replies to the buy card in that room",
+          TA.anchor("solana", ROOM, W, T), 901)
+    check("and nowhere else", TA.anchor("solana", -100999, W, T), None)
+    check("the rooms that got the buy are the ones a follow-up may reach",
+          [r["chat_id"] for r in TA.rooms_for("solana", W, T)], [ROOM])
+    TA.record("solana", T, W, "sell", "sell:s2:" + W, ROOM, TA.SUPPRESSED,
+              why="below this chat's threshold")
+    check("a card not sent is recorded with why, and never anchors",
+          (TA.anchor("solana", ROOM, W, T),
+           TA.feed(kinds=["sell"])[0]["why"]),
+          (901, "below this chat's threshold"))
+    TA.record("solana", T, W, "buy", "buy:s1:" + W, ROOM, TA.SENT)
+    check("a later write that knows less keeps the message id",
+          TA.feed(kinds=["buy"])[0]["message_id"], 901)
+    check("the feed counts by kind and state",
+          TA.counts(), {"buy": {"SENT": 1}, "sell": {"SUPPRESSED": 1}})
+
+    # One row per entry; a later pass that read less blanks nothing.
+    EO.upsert({"chain": "solana", "wallet": W, "token": T, "entry_tx": "s1",
+               "entry_ts": 1_700_000_000, "entry_price_usd": 0.0001,
+               "state": EO.HOLDING, "milestones": {"2x": 1_700_000_500}})
+    EO.upsert({"chain": "solana", "wallet": W, "token": T, "entry_tx": "s1",
+               "entry_ts": 1_700_000_000, "state": EO.TRIMMED,
+               "peak_multiple": 3.2})
+    got = EO.open_for("solana", W, T)
+    check("an entry keeps what each pass measured",
+          (got["entry_price_usd"], got["peak_multiple"], got["state"],
+           got["milestones"]), (0.0001, 3.2, "TRIMMED", {"2x": 1_700_000_500}))
+    check("and is listed per wallet",
+          len(EO.for_wallets("solana", [W])[W]), 1)
+
+    # One row per wallet per day; unknown stays unknown.
+    day = PH.day_of(1_700_050_000)
+    PH.put([{"chain": "solana", "wallet": W, "realised_usd": -395.0,
+             "unrealised_usd": None, "unvalued_positions": 2}],
+           now=1_700_050_000)
+    PH.put([{"chain": "solana", "wallet": W, "realised_usd": None}],
+           now=1_700_060_000)
+    s = PH.series("solana", [W], days=30, now=1_700_060_000)[W]
+    check("a day keeps its measured money and never reads unknown as 0",
+          (len(s), s[0]["day"], s[0]["realised_usd"],
+           s[0]["unrealised_usd"], s[0]["unvalued_positions"]),
+          (1, day, -395.0, None, 2))
+
+    # The follow-up categories.
+    check("an old list was never shown the follow-ups, so has them on",
+          [k for k in tp.kinds_on(-1, ["buy", "sell"]) if k in
+           tp.FOLLOWUP_KINDS], list(tp.FOLLOWUP_KINDS))
+    check("one saved since keeps what was unticked off",
+          tp.kinds_on(-1, ["buy"], offered=list(tp.ALERT_KINDS)), ["buy"])
+    check("a pre-category list keeps buys and gains the follow-ups",
+          tp.kinds_on(-1, None)[0], "buy")
+    check("a bar-free follow-up is not measured in dollars",
+          tp.clears(-1, "multiples", {"usd": None, "sol": 0}), True)
+    check("and every USD key a wallet may override is a real setting",
+          all(k for k in tp.USD_KEYS), True)
+
+
 def test_the_schema_actually_builds_and_migrations_are_repeatable():
     """A migration that runs on every boot has to be safe to run on every boot.
 

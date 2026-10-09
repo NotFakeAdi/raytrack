@@ -1,0 +1,154 @@
+"""What became of each position a tracked wallet opened: the ONE writer and
+reader of `tracked_entry_outcomes`.
+
+Reported with a tracked buy at $338k that went ~12x and was never mentioned:
+no 2x, no 3x, nothing about whether the wallet sold, took profit or moved
+the tokens. `buy_forward_returns` stops at 24h and is written 27h after the
+buy, so it cannot carry a live rung. This row is updated as stored
+snapshots arrive (`services/tracked_outcomes`), keeps the rungs crossed and
+when, and what the wallet itself did -- which is also the per-entry half of
+"a database of its performance over time".
+
+One row per ENTRY, keyed (chain, wallet, token, entry_tx): the buy that
+opened the position. UNKNOWN IS NOT ZERO: an unpriced entry has no
+multiple, a cost never priced realises NULL, and `COALESCE(excluded.x, x)`
+on every measured column keeps a later pass that read less from blanking
+what an earlier one measured.
+
+States: HOLDING (no sell seen), TRIMMED (sold or moved part), EXITED (the
+ledger's bag is flat after a sell), TRANSFERRED (emptied by transfers, not
+sales), UNKNOWN (nothing RayTrack can stand behind).
+"""
+from __future__ import annotations
+
+import time
+
+from data import engine
+from data.models import norm_address
+from data.repo import safe
+
+HOLDING, TRIMMED, EXITED, TRANSFERRED, UNKNOWN = (
+    "HOLDING", "TRIMMED", "EXITED", "TRANSFERRED", "UNKNOWN")
+STATES = (HOLDING, TRIMMED, EXITED, TRANSFERRED, UNKNOWN)
+#: Rows still worth sampling: the position is open, or partly so.
+OPEN_STATES = (HOLDING, TRIMMED, UNKNOWN)
+
+#: The measured columns, in table order. NULL unless the caller has them.
+FIELDS = ("symbol", "entry_price_usd", "entry_mcap_usd", "entry_market_basis",
+          "cost_usd", "qty_bought", "buys", "last_price_usd", "last_mcap_usd",
+          "last_price_ts", "multiple_now", "peak_price_usd", "peak_mcap_usd",
+          "peak_ts", "peak_multiple", "milestones", "milestone_top",
+          "qty_sold", "qty_transferred_out", "sold_share", "realised_usd",
+          "first_sell_ts", "exited_at", "exit_multiple", "unknown")
+
+_JSON = ("milestones", "unknown")
+
+_COLS = ("chain", "wallet", "token", "entry_tx", "entry_ts", *FIELDS,
+         "state", "samples", "created_at", "updated_at")
+
+_SQL = (f"INSERT INTO tracked_entry_outcomes({','.join(_COLS)}) "
+        f"VALUES({','.join('?' for _ in _COLS)}) "
+        "ON CONFLICT (chain, wallet, token, entry_tx) DO UPDATE SET "
+        + ", ".join(f"{c}=COALESCE(excluded.{c}, tracked_entry_outcomes.{c})"
+                    for c in FIELDS)
+        + ", state=excluded.state, "
+        "samples=GREATEST(excluded.samples, tracked_entry_outcomes.samples), "
+        "updated_at=excluded.updated_at")
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+@safe(None)
+def upsert(row: dict, *, now: int | None = None) -> int | None:
+    """Write one entry's outcome. Returns its id. `row` carries chain,
+    wallet, token, entry_tx, entry_ts, state and any FIELDS it measured."""
+    now = int(now or _now())
+    chain = (row.get("chain") or "solana").lower()
+    vals = {"chain": chain,
+            "wallet": norm_address(chain, row.get("wallet") or ""),
+            "token": norm_address(chain, row.get("token") or ""),
+            "entry_tx": str(row.get("entry_tx") or ""),
+            "entry_ts": int(row.get("entry_ts") or now),
+            "state": str(row.get("state") or HOLDING),
+            "samples": int(row.get("samples") or 0),
+            "created_at": int(row.get("created_at") or now),
+            "updated_at": now}
+    if not (vals["wallet"] and vals["token"] and vals["entry_tx"]):
+        return None
+    for k in FIELDS:
+        v = row.get(k)
+        vals[k] = engine.encode(v) if (k in _JSON and v is not None) else v
+    engine.execute(_SQL, tuple(vals[c] for c in _COLS), write=True)
+    got = engine.one(
+        "SELECT id FROM tracked_entry_outcomes WHERE chain=? AND wallet=? "
+        "AND token=? AND entry_tx=?",
+        (chain, vals["wallet"], vals["token"], vals["entry_tx"]))
+    return int(got["id"]) if got else None
+
+
+def _row(r: dict) -> dict:
+    out = dict(r)
+    for k in _JSON:
+        if out.get(k) is not None:
+            out[k] = engine.decode(out[k])
+    return out
+
+
+@safe(None)
+def get(chain: str, wallet: str, token: str, entry_tx: str) -> dict | None:
+    chain = (chain or "solana").lower()
+    r = engine.one(
+        "SELECT * FROM tracked_entry_outcomes WHERE chain=? AND wallet=? "
+        "AND token=? AND entry_tx=?",
+        (chain, norm_address(chain, wallet), norm_address(chain, token),
+         str(entry_tx)))
+    return _row(r) if r else None
+
+
+@safe(None)
+def open_for(chain: str, wallet: str, token: str) -> dict | None:
+    """The newest still-open entry of this wallet on this token -- the
+    position a new buy adds to, or a sell trims."""
+    chain = (chain or "solana").lower()
+    marks = ",".join("?" for _ in OPEN_STATES)
+    r = engine.one(
+        "SELECT * FROM tracked_entry_outcomes WHERE chain=? AND wallet=? "
+        f"AND token=? AND state IN ({marks}) "
+        "ORDER BY entry_ts DESC, id DESC LIMIT 1",
+        (chain, norm_address(chain, wallet), norm_address(chain, token),
+         *OPEN_STATES))
+    return _row(r) if r else None
+
+
+@safe(list)
+def open_rows(limit: int = 500, *, since: int | None = None) -> list[dict]:
+    """Open entries, least recently updated first -- the sampling pass's
+    work list. `since` bounds it to entries opened after that time."""
+    marks = ",".join("?" for _ in OPEN_STATES)
+    rows = engine.query(
+        f"SELECT * FROM tracked_entry_outcomes WHERE state IN ({marks}) "
+        "AND entry_ts >= ? ORDER BY updated_at ASC, id ASC LIMIT ?",
+        (*OPEN_STATES, int(since or 0), max(1, int(limit)))) or []
+    return [_row(r) for r in rows]
+
+
+@safe(dict)
+def for_wallets(chain: str, wallets: list, limit_each: int = 50) -> dict:
+    """{wallet: [row, ...]} newest entry first, in one read per 200
+    wallets. A wallet with no entries gets no key."""
+    chain = (chain or "solana").lower()
+    addrs = [norm_address(chain, w) for w in dict.fromkeys(wallets or []) if w]
+    out: dict = {}
+    for i in range(0, len(addrs), 200):
+        part = addrs[i:i + 200]
+        rows = engine.query(
+            "SELECT * FROM tracked_entry_outcomes WHERE chain=? AND wallet "
+            f"IN ({','.join('?' for _ in part)}) "
+            "ORDER BY entry_ts DESC, id DESC", (chain, *part)) or []
+        for r in rows:
+            got = out.setdefault(r["wallet"], [])
+            if len(got) < int(limit_each):
+                got.append(_row(r))
+    return out

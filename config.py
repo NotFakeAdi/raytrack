@@ -202,6 +202,7 @@ MIN_SELL_USD         = _f("MIN_SELL_USD", 400.0)    # an important sell
 MIN_NEW_POSITION_USD = _f("MIN_NEW_POSITION_USD", 500.0)  # a new position
 MIN_DCA_USD          = _f("MIN_DCA_USD", 1000.0)    # bought across the DCA adds
 MIN_CHANGE_USD       = _f("MIN_CHANGE_USD", 1000.0)  # a large position change
+MIN_EXIT_USD         = _f("MIN_EXIT_USD", 100.0)    # a take-profit, trim or exit
 
 # --- tracked-wallet confluence (owner sections 44/45, services/confluence) ---
 # Several tracked wallets buying -- or selling -- one token inside a window
@@ -282,6 +283,7 @@ TUNABLE = {
     "min_new_usd":         ("MIN_NEW_POSITION_USD", float),
     "min_dca_usd":         ("MIN_DCA_USD", float),
     "min_change_usd":      ("MIN_CHANGE_USD", float),
+    "min_exit_usd":        ("MIN_EXIT_USD", float),
     "token_cooldown_min":  ("TOKEN_COOLDOWN_MIN", int),
     "followup_min":        ("FOLLOWUP_MIN", int),
     # Tracked-wallet confluence, together.

@@ -195,7 +195,7 @@ def set_state(chat_id, user_id, address: str, *, tracking=None,
 
 
 def set_prefs(chat_id, user_id, address: str, *, alerts_on=None,
-              thresholds=None) -> dict | None:
+              thresholds=None, alerts_offered=None) -> dict | None:
     """Which alert categories this entry wants, and its own USD bars.
 
     `alerts_on` is a list of category keys (`trackprefs.ALERT_KINDS`); an
@@ -209,6 +209,11 @@ def set_prefs(chat_id, user_id, address: str, *, alerts_on=None,
             return None
         if alerts_on is not None:
             cur["alerts_on"] = list(alerts_on)
+        # The categories the person was SHOWN when they chose -- what makes
+        # an unticked box a choice rather than a category added since
+        # (`trackprefs.kinds_on`).
+        if alerts_offered is not None:
+            cur["alerts_offered"] = list(alerts_offered)
         if thresholds is not None:
             cur["thresholds"] = dict(thresholds)
         cur["v"] = int(cur.get("v") or 0) + 1
@@ -335,6 +340,9 @@ def recipients(address: str, ts: int | None = None) -> list[dict]:
                                  "alerts_on": (list(e["alerts_on"])
                                                if e.get("alerts_on") is not None
                                                else None),
+                                 "alerts_offered": (list(e["alerts_offered"])
+                                                    if e.get("alerts_offered")
+                                                    is not None else None),
                                  "thresholds": dict(e.get("thresholds") or {})})
     return list(out.values())
 

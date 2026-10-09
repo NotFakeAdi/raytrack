@@ -3000,6 +3000,10 @@ SETTING_HELP = {
     "min_change_usd": ("Large position change",
                        "A trade that moves a position by half or more alerts when it "
                        "is worth at least this."),
+    "min_exit_usd": ("Take profit / exit",
+                     "A sell that takes profit, trims at a loss or closes the position "
+                     "alerts when it is worth at least this. Read from RayTrack's own "
+                     "ledger of the position."),
     # Tracked-wallet confluence (services/confluence): ONE card when
     # several tracked wallets move one token together, again only when more
     # independent wallets join.
@@ -3028,7 +3032,7 @@ SETTING_HELP = {
 # to be ordered.
 SETTING_GROUPS = [
     ("When one wallet alerts on its own", ["min_buy_usd", "min_sell_usd", "min_new_usd",
-                                           "min_dca_usd", "min_change_usd",
+                                           "min_dca_usd", "min_change_usd", "min_exit_usd",
                                            "min_buy_sol", "min_sell_sol", "alert_a_sells"]),
     ("When several wallets together alert",
      ["cluster_min_wallets", "cluster_min_usd", "confluence_window_min",

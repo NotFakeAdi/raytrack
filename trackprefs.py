@@ -163,7 +163,7 @@ def stamp(chat_id) -> None:
 # running the whole pipeline once per room.
 PER_CHAT_KEYS = ("min_buy_sol", "min_sell_sol", "alert_a_sells",
                  "min_buy_usd", "min_sell_usd", "min_new_usd", "min_dca_usd",
-                 "min_change_usd",
+                 "min_change_usd", "min_exit_usd",
                  "cluster_min_wallets", "cluster_min_usd")
 
 
@@ -291,13 +291,44 @@ ALERT_KINDS: dict[str, dict] = {
                      "what": f"one trade moving a position by "
                              f"{LARGE_CHANGE_PCT:.0f}% or more, at or over "
                              "the change bar"},
+    # The FOLLOW-UPS: what became of a buy this room was told about, as a
+    # reply to that buy's card. Reported with a tracked buy at $338k that
+    # went ~12x: "the bot didn't alert about it being 2-3x up even, or the
+    # wallet position if wallet sold any, or it took profits, or
+    # transferred". A follow-up goes only to a room that got the buy card
+    # (`data.tracked_alerts.rooms_for`), so it is never a subscription
+    # nobody asked for.
+    "exit": {"label": "Take profit / exit", "usd_key": "min_exit_usd",
+             "sol_key": "min_sell_sol",
+             "what": "a sell that takes profit, trims at a loss or closes "
+                     "the position, read from RayTrack's own ledger of the "
+                     "position -- with the share sold and what it realised"},
+    "multiples": {"label": "Price multiples after its buy", "usd_key": None,
+                  "sol_key": None,
+                  "what": "the token reaching 2x, 3x, 5x, 10x and up of its "
+                          "price at this wallet's buy, as a reply to the "
+                          "buy card"},
+    "transfer_out": {"label": "Tokens moved out", "usd_key": None,
+                     "sol_key": None, "streamed": "transfers",
+                     "what": "the wallet moving a held token to another "
+                             "address -- not a sale; offered only while "
+                             "RayTrack streams this wallet's transfers"},
 }
+
+#: The follow-up categories. An entry saved before they existed was never
+#: SHOWN them, so it has them on (`kinds_on`); one saved since has whatever
+#: its person ticked.
+FOLLOWUP_KINDS = ("exit", "multiples", "transfer_out")
+
+#: What every list saved before the follow-ups existed was offered.
+LEGACY_OFFERED = ("buy", "sell", "new_position", "dca", "large_change")
 
 #: What a new Track starts with: every category, each behind its bar.
 DEFAULT_ALERTS = list(ALERT_KINDS)
 
 #: The USD settings a per-wallet override may name.
-USD_KEYS = tuple(dict.fromkeys(k["usd_key"] for k in ALERT_KINDS.values()))
+USD_KEYS = tuple(dict.fromkeys(k["usd_key"] for k in ALERT_KINDS.values()
+                               if k["usd_key"]))
 
 
 def signals(side: str, *, qty, held, pos: dict | None, usd, sol,
@@ -368,6 +399,26 @@ def legacy_alerts(chat_id) -> list[str]:
     return out
 
 
+def kinds_on(chat_id, alerts_on, offered=None) -> list[str]:
+    """The categories this entry alerts on.
+
+    `alerts_on` None is a list from before categories (`legacy_alerts`).
+    The follow-ups (`FOLLOWUP_KINDS`) are ON for any entry that was never
+    SHOWN them -- `offered` is what its person saw when they last chose,
+    and an entry with none saw `LEGACY_OFFERED` -- and otherwise exactly
+    what was ticked. So a box somebody unticked stays off, and a category
+    added after they chose does not read as one they declined."""
+    on = legacy_alerts(chat_id) if alerts_on is None else list(alerts_on)
+    if alerts_on is None:
+        seen = set()
+    elif offered is not None:
+        seen = set(offered)
+    else:
+        seen = set(LEGACY_OFFERED)
+    on += [k for k in FOLLOWUP_KINDS if k not in seen and k not in on]
+    return [k for k in on if k in ALERT_KINDS]
+
+
 def clears(chat_id, kind: str, sig: dict, wallet_bars: dict | None = None,
            side: str = "buy") -> bool:
     """Does this category's size clear its bar for this recipient?
@@ -379,6 +430,10 @@ def clears(chat_id, kind: str, sig: dict, wallet_bars: dict | None = None,
     """
     spec = ALERT_KINDS[kind]
     usd_key = spec["usd_key"]
+    if usd_key is None:
+        # A follow-up with no size bar (a price rung, a transfer): its own
+        # rule decided it matters, and dollars are not that rule.
+        return True
     sol_key = spec["sol_key"] or ("min_sell_sol" if side == "sell"
                                   else "min_buy_sol")
     own = overrides(chat_id)
@@ -397,12 +452,13 @@ def clears(chat_id, kind: str, sig: dict, wallet_bars: dict | None = None,
 
 
 def significant(chat_id, sigs: dict, alerts_on, wallet_bars: dict | None = None,
-                side: str = "buy") -> tuple[list[str], str]:
+                side: str = "buy", offered=None) -> tuple[list[str], str]:
     """(categories that fire for this recipient, why none did).
 
     `alerts_on` None is a list from before categories (`legacy_alerts`). A
-    category nobody ticked never fires, whatever its size."""
-    on = legacy_alerts(chat_id) if alerts_on is None else list(alerts_on)
+    category nobody ticked never fires, whatever its size; a follow-up
+    nobody was shown is on (`kinds_on`)."""
+    on = kinds_on(chat_id, alerts_on, offered)
     wanted = [k for k in sigs if k in on and k in ALERT_KINDS]
     if not wanted:
         return [], "not a category this wallet alerts on"

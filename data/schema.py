@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 53
+SCHEMA_VERSION = 54
 
 # Tables a deleted subsystem left behind.
 #
@@ -844,6 +844,139 @@ CREATE TABLE IF NOT EXISTS wallet_forward_stats (
   PRIMARY KEY (chain, wallet)
 )"""
 
+
+# Every tracked-wallet card a room was sent, and every one it was not sent
+# with the reason. Reported: "I got this alert, now I want to see this
+# tracking alert on the dashboard in the respective category and it didn't
+# show". `alerts.deliver` wrote only the legacy `db.notifications` ledger --
+# no token, no message id, no reader -- so no page could show a tracked buy,
+# and nothing could reply to the card later. One row per (event, room).
+#
+# `message_id` is what a follow-up replies to (a sell, a take-profit, a 2x);
+# `reply_to` is the card THIS one answered. `kind` is the card's own name
+# (buy, add, sell, take_profit, trim, exit, transfer_out, multiple,
+# confluence, ...); `categories` the alert categories that fired for it.
+# Every key column NOT NULL: a NULL in a unique key turns the dedup off.
+TABLES["tracked_alerts"] = """
+CREATE TABLE IF NOT EXISTS tracked_alerts (
+  id          PK_,
+  chain       TEXT_ NOT NULL,
+  token       TEXT_ NOT NULL,
+  symbol      TEXT_,
+  wallet      TEXT_ NOT NULL,
+  kind        TEXT_ NOT NULL,
+  event_id    TEXT_ NOT NULL,
+  chat_id     INT_ NOT NULL,
+  user_id     INT_,
+  message_id  INT_,
+  reply_to    INT_,
+  state       TEXT_ NOT NULL,
+  why         TEXT_,
+  categories  JSON_,
+  tx_hash     TEXT_,
+  usd         REAL_,
+  qty         REAL_,
+  price_usd   REAL_,
+  mcap_usd    REAL_,
+  multiple    REAL_,
+  detail      JSON_,
+  created_at  INT_ NOT NULL,
+  UNIQUE (chain, event_id, chat_id)
+)"""
+
+# What became of each position a TRACKED wallet opened: the entry, the
+# token's path after it (now, peak, the 2x/3x/5x... rungs it crossed, with
+# when), and what the wallet itself did (sold, transferred out, exited, at
+# what multiple). Reported: a tracked buy at $338k went ~12x and nothing
+# was said, and "make a database of its performance over time and all
+# other wallets which get added to tracking". `buy_forward_returns` stops
+# at 24h and is written only 27h after the buy, so it cannot carry a live
+# 2x; this row is updated from stored snapshots as they arrive.
+#
+# One row per ENTRY (the first buy of a position; a laddered entry adds to
+# it), keyed by its transaction. Unknown is NULL, never 0: a position whose
+# cost was never priced realises UNKNOWN.
+TABLES["tracked_entry_outcomes"] = """
+CREATE TABLE IF NOT EXISTS tracked_entry_outcomes (
+  id                  PK_,
+  chain               TEXT_ NOT NULL,
+  wallet              TEXT_ NOT NULL,
+  token               TEXT_ NOT NULL,
+  entry_tx            TEXT_ NOT NULL,
+  symbol              TEXT_,
+  entry_ts            INT_ NOT NULL,
+  entry_price_usd     REAL_,
+  entry_mcap_usd      REAL_,
+  entry_market_basis  TEXT_,
+  cost_usd            REAL_,
+  qty_bought          REAL_,
+  buys                INT_,
+  last_price_usd      REAL_,
+  last_mcap_usd       REAL_,
+  last_price_ts       INT_,
+  multiple_now        REAL_,
+  peak_price_usd      REAL_,
+  peak_mcap_usd       REAL_,
+  peak_ts             INT_,
+  peak_multiple       REAL_,
+  milestones          JSON_,
+  milestone_top       REAL_,
+  qty_sold            REAL_,
+  qty_transferred_out REAL_,
+  sold_share          REAL_,
+  realised_usd        REAL_,
+  state               TEXT_ NOT NULL,
+  first_sell_ts       INT_,
+  exited_at           INT_,
+  exit_multiple       REAL_,
+  samples             INT_ NOT NULL DEFAULT 0,
+  unknown             JSON_,
+  created_at          INT_ NOT NULL,
+  updated_at          INT_ NOT NULL,
+  UNIQUE (chain, wallet, token, entry_tx)
+)"""
+
+# One row per tracked wallet per UTC day: its money, positions and verdict
+# as RayTrack's one ledger read them that day. Every per-wallet performance
+# table was overwritten in place, so "how has this wallet done over time"
+# had no answer. Grows wallets x days, never per event. A failed read never
+# blanks a day already written (COALESCE on the upsert); unvalued positions
+# leave unrealised NULL with the count, never 0.
+TABLES["wallet_perf_daily"] = """
+CREATE TABLE IF NOT EXISTS wallet_perf_daily (
+  chain              TEXT_ NOT NULL,
+  wallet             TEXT_ NOT NULL,
+  day                INT_ NOT NULL,
+  realised_usd       REAL_,
+  unrealised_usd     REAL_,
+  total_pnl_usd      REAL_,
+  value_usd          REAL_,
+  cost_basis_usd     REAL_,
+  invested_usd       REAL_,
+  open_positions     INT_,
+  closed_positions   INT_,
+  graded_closed      INT_,
+  won_closed         INT_,
+  win_rate_pct       REAL_,
+  valued_positions   INT_,
+  unvalued_positions INT_,
+  trades             INT_,
+  buys               INT_,
+  sells              INT_,
+  last_trade_ts      INT_,
+  coverage_mode      TEXT_,
+  trader_quality     TEXT_,
+  lifetime_quality   TEXT_,
+  follow_state       TEXT_,
+  entries_open       INT_,
+  entries_2x         INT_,
+  entries_5x         INT_,
+  entries_10x        INT_,
+  best_multiple      REAL_,
+  detail             JSON_,
+  computed_at        INT_ NOT NULL,
+  PRIMARY KEY (chain, wallet, day)
+)"""
 
 # ---------------------------------------------------- users and analytics --
 
@@ -2342,6 +2475,15 @@ INDEXES = [
     # (newest first per wallet), and the open-capture re-check queue.
     "CREATE INDEX IF NOT EXISTS ix_fwdret_wallet ON buy_forward_returns(chain, wallet, buy_ts)",
     "CREATE INDEX IF NOT EXISTS ix_fwdret_capture ON buy_forward_returns(capture_state, capture_checked_at)",
+    "CREATE INDEX IF NOT EXISTS ix_tralert_wallet ON tracked_alerts(chain, wallet, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_tralert_token ON tracked_alerts(chain, token, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_tralert_thread ON tracked_alerts(chat_id, chain, wallet, token, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_tralert_kind ON tracked_alerts(kind, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_tralert_ts ON tracked_alerts(created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_entryout_wallet ON tracked_entry_outcomes(chain, wallet, entry_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_entryout_token ON tracked_entry_outcomes(chain, token, entry_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_entryout_state ON tracked_entry_outcomes(state, updated_at)",
+    "CREATE INDEX IF NOT EXISTS ix_perfday_day ON wallet_perf_daily(day)",
     "CREATE INDEX IF NOT EXISTS ix_dqueue_state ON discovery_queue(state, requested_at)",
     # ---- scantraders ---- the drain's "oldest waiting", and the Discovery
     # list's "tokens a discovery request walked".

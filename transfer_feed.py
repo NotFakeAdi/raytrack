@@ -62,6 +62,41 @@ def fingerprint() -> str | None:
         return _state.get("fingerprint")
 
 
+#: `schema_meta` key holding the fingerprint of the address set Helius was
+#: last told, or "removed" once the webhook was deleted. Durable because the
+#: in-memory one is gone after every deploy, and the only other check --
+#: comparing against Helius' webhook LIST -- can never match: the list view
+#: omits `accountAddresses` (selftest.py, changelog 2026.09.04.3), so every
+#: boot paid a 100-credit edit for a webhook that had not changed.
+META_KEY = "transfers_webhook_fp"
+REMOVED = "removed"
+
+
+def stored() -> str | None:
+    """The fingerprint last pushed to Helius, "removed", or None (never
+    synced, or the store would not answer)."""
+    try:
+        from data import engine
+        return engine.scalar("SELECT value FROM schema_meta WHERE key=?",
+                             (META_KEY,), default=None)
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def store(value: str) -> None:
+    """Remember what Helius was last told. Best effort: a store that will
+    not write costs one edit at the next boot, never a missed sync."""
+    try:
+        from data import engine
+        engine.execute(
+            "INSERT INTO schema_meta(key, value, updated_at) VALUES(?,?,?) "
+            "ON CONFLICT (key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (META_KEY, str(value), int(time.time())), write=True)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
 def state() -> dict:
     """{state, addresses, last_sync, why, enabled} for /health and the
     vocabulary. No fingerprint, no key, no URL."""

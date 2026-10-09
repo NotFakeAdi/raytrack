@@ -41553,7 +41553,14 @@ def test_the_transfers_webhook_is_edited_only_when_the_tracked_set_changes():
     actually changed -- not on an unchanged resync, not after a restart
     when Helius already carries the set -- and a refusal is recorded
     UNSUPPORTED in Helius' words, never the key. /health shows the state
-    with no key and no URL; TRACK_TRANSFERS=0 is OFF."""
+    with no key and no URL; TRACK_TRANSFERS=0 is OFF.
+
+    Two findings from the release review. Helius' webhook LIST omits the
+    address list, so comparing against it after a restart never matched and
+    every boot paid an edit: the fake list below omits it too, and the skip
+    rests on the durable fingerprint. And OFF must be off AT HELIUS: the
+    switch, or untracking the last wallet, left the webhook delivering (a
+    credit a transfer) while /health said OFF -- it is deleted now, once."""
     import asyncio
     import inspect
     import io
@@ -41564,6 +41571,7 @@ def test_the_transfers_webhook_is_edited_only_when_the_tracked_set_changes():
     import config
     import transfer_feed as TF
     personal, saved = _personal_sandbox()
+    _fresh_store().setup()
     keep = (config.HELIUS_KEY, config.PUBLIC_URL, config.WEBHOOK_SECRET,
             os.environ.get("TRACK_TRANSFERS"))
     KEY = "hk-test-123456"
@@ -41584,7 +41592,15 @@ def test_the_transfers_webhook_is_edited_only_when_the_tracked_set_changes():
 
         async def get(self, url, **kw):
             calls.append("GET")
-            return R(200, [dict(h) for h in hooks])
+            # Helius' LIST view: no address list, no auth header.
+            return R(200, [{k: v for k, v in h.items()
+                            if k not in ("accountAddresses", "authHeader")}
+                           for h in hooks])
+
+        async def delete(self, url, **kw):
+            calls.append("DELETE")
+            hooks[:] = [h for h in hooks if f"/{h['webhookID']}?" not in url]
+            return R(200, {})
 
         async def post(self, url, json=None, **kw):
             calls.append("POST")
@@ -41634,7 +41650,37 @@ def test_the_transfers_webhook_is_edited_only_when_the_tracked_set_changes():
         calls.clear()
         run()
         check("after a restart, a webhook already carrying the set is not "
-              "edited", (calls, TF.state()["state"]), (["GET"], "SYNCED"))
+              "edited -- though the list view shows no addresses",
+              (calls, TF.state()["state"]), (["GET"], "SYNCED"))
+        config.WEBHOOK_SECRET = "rotated-secret"
+        TF.reset_for_tests()
+        calls.clear()
+        run()
+        check("a rotated secret IS pushed after a restart",
+              (calls, hooks[0].get("authHeader")),
+              (["GET", "PUT"], "rotated-secret"))
+        os.environ["TRACK_TRANSFERS"] = "0"
+        calls.clear()
+        run()
+        check("switched off, the webhook is DELETED at Helius",
+              (calls, hooks, TF.state()["state"]), (["GET", "DELETE"], [], "OFF"))
+        calls.clear()
+        run()
+        check("and a resync while off asks Helius nothing", calls, [])
+        os.environ.pop("TRACK_TRANSFERS", None)
+        run()
+        check("switched back on, it is created again", len(hooks), 1)
+        for w in (W1, W2):
+            personal.remove(-1001, 1, w)
+        calls.clear()
+        run()
+        check("untracking the last wallet deletes it too",
+              (calls, hooks), (["GET", "DELETE"], []))
+        check("a transfer delivery while switched off is dropped unread",
+              '"dropped": "TRACK_TRANSFERS off"'
+              in inspect.getsource(app.hook), True)
+        personal.add(-1001, 1, W1)
+        personal.set_state(-1001, 1, W1, tracking=True)
         hooks.clear()
         TF.reset_for_tests()
         Client.refuse = True

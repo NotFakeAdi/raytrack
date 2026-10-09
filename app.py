@@ -2466,6 +2466,12 @@ async def hook(req: Request):
     # Which Helius webhook this came from: the main SWAP one, or the tracked
     # wallets' TRANSFER one (same route, same auth header).
     feed = str(req.query_params.get("feed") or "")
+    if feed == "transfers":
+        import transfer_feed
+        if not transfer_feed.enabled():
+            # Switched off: the sync removes the webhook, and anything Helius
+            # sends before it is gone is not recorded or alerted on.
+            return {"ok": True, "n": 0, "dropped": "TRACK_TRANSFERS off"}
     # Deliveries cost credits like calls do, and on a busy watch they are the
     # larger half of the bill.
     try:

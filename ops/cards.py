@@ -3,13 +3,16 @@
 §13. Compact, maximum useful information, no giant paragraphs -- and the
 same skeleton every time, because an operator reading forty of these a day
 should be able to find the market cap without reading the sentence around
-it.
+it. CARD STYLE v2 (the owner: "any card we get, I dont want too long info.
+Be precise"): no blank lines between sections, at most CARD_BULLETS facts
+a section with the rest counted, the title, chain and age on one line.
 
-    TITLE
-    SUBJECT / CA / CHAIN / TIME
+    TITLE · CHAIN · TIME
+    SUBJECT
+    CA
     KEY METRICS
     SIGNAL / ASSESSMENT
-    WHY IT MATTERS      2-4 concrete facts
+    WHY IT MATTERS      up to CARD_BULLETS concrete facts
     COUNTER-EVIDENCE    only when there is some
     UNKNOWN             what could not be read
     CONTEXT             wallet / deployer / cluster / funding
@@ -73,6 +76,10 @@ FORBIDDEN_WORDS = ("GOOD COIN", "SAFE", "GUARANTEED", "SURE THING",
 #: Context keys whose value is an address, printed tap-to-copy.
 _ADDRESS_KEYS = ("wallet", "deployer", "funder", "token")
 
+#: Facts a section shows before "+N more" (CARD STYLE v2). The rest stays
+#: in the signal the card was drawn from; a card is a glance.
+CARD_BULLETS = 3
+
 
 def _esc(s) -> str:
     return render.esc(s)
@@ -93,11 +100,16 @@ def _ago(ts) -> str:
 
 
 def _bullets(head: str, rows) -> list[str]:
-    """A section, or nothing at all. An empty section is not printed."""
+    """A section, or nothing at all. An empty section is not printed. At most
+    CARD_BULLETS facts, whole, and how many more there were -- never a cut
+    one."""
     got = [r for r in (rows or []) if str(r or "").strip()]
     if not got:
         return []
-    return [f"<b>{head}</b>"] + [f"• {_esc(r)}" for r in got]
+    out = [f"<b>{head}</b>"] + [f"• {_esc(r)}" for r in got[:CARD_BULLETS]]
+    if len(got) > CARD_BULLETS:
+        out.append(f"<i>+{len(got) - CARD_BULLETS} more</i>")
+    return out
 
 
 def card(category: str, *, subject: str | None = None,
@@ -117,17 +129,14 @@ def card(category: str, *, subject: str | None = None,
         # tell "one buy" from "one card covering four buys" -- and so the
         # number is checkable against the ledger afterwards.
         head += f" <i>×{count}</i>"
+    if chain:
+        head += f" · {_esc(str(chain).title())}"
+    if at:
+        head += f" · {_ago(at)}"
     L.append(head)
 
     if subject:
         L.append(f"<b>{_esc(subject)}</b>")
-    line = []
-    if chain:
-        line.append(_esc(str(chain).title()))
-    if at:
-        line.append(_ago(at))
-    if line:
-        L.append(" · ".join(line))
     if address:
         L.append(f"<code>{_esc(address)}</code>")
 
@@ -138,40 +147,35 @@ def card(category: str, *, subject: str | None = None,
         got = [f"{_esc(k)} {_esc(v)}" for k, v in metrics.items()
                if v is not None and str(v) != ""]
         if got:
-            L.append("")
             L.append(" · ".join(got))
 
     if assessment:
-        L.append("")
         L.append(f"<b>{_esc(assessment)}</b>")
 
     for head_, rows in (("WHY", why), ("COUNTER-EVIDENCE", counter),
                         ("UNKNOWN", unknown)):
-        got = _bullets(head_, rows)
-        if got:
-            L.append("")
-            L.extend(got)
+        L.extend(_bullets(head_, rows))
 
     if context:
         # An address in context is for copying, so it is `<code>` -- tap to
         # copy in Telegram. Reported on a wallet card: "if a wallet buys, at
-        # least let me copy it", over a plain-text address.
-        got = [f"{_esc(k)}: <code>{_esc(v)}</code>" if k in _ADDRESS_KEYS
-               else f"{_esc(k)}: {_esc(v)}" for k, v in context.items()
-               if v is not None and str(v) != ""]
-        if got:
-            L.append("")
-            L.append("<b>CONTEXT</b>")
-            L.extend(f"• {g}" for g in got)
+        # least let me copy it", over a plain-text address. Each address on
+        # its own line; the plain facts share one.
+        given = [(k, v) for k, v in context.items()
+                 if v is not None and str(v) != ""]
+        L.extend(f"{_esc(k)}: <code>{_esc(v)}</code>" for k, v in given
+                 if k in _ADDRESS_KEYS)
+        plain = [f"{_esc(k)}: {_esc(v)}" for k, v in given
+                 if k not in _ADDRESS_KEYS]
+        if plain:
+            L.append(" · ".join(plain))
 
     if coverage:
-        L.append("")
         L.append(f"<i>Coverage: {_esc(coverage)}</i>")
 
     if actions:
         got = [str(a) for a in actions if str(a or "").strip()]
         if got:
-            L.append("")
             L.append(" · ".join(got))
 
     return render.fit(L, note=note)
@@ -188,14 +192,14 @@ def wallet_alert(hit: dict) -> str | None:
     at least let me copy it and overall formatting looks so bland". That
     card was this module's generic skeleton -- a title, "size $11,032", a
     bare "whale, arb", an UNKNOWN paragraph about pricing and the buyer as
-    plain text -- while the watching room got the event line ("Topped up
-    $11,032 at $X entry MC — buy 3"), the badges, the market and the
-    wallet's worth and verdict at a glance, and the details one tap away.
-    Now both rooms read the same card; the copy buttons ride beside it
+    plain text -- while the watching room got the event line, the badges,
+    the market and the wallet's worth and verdict at a glance. Now both
+    rooms read the same card (CARD STYLE v2: a glance, the buyer and the CA
+    whole in <code>); the copy buttons ride beside it
     (`render.alert_keyboard`) and the reply thread is the delivery layer's.
 
-    `mcapAtWatch` is a fact about the watching ROOM ("since you started
-    watching"), so it never reaches a room that is not watching. A sell has
+    `mcapAtWatch` is a fact about the watching ROOM ("since you watched"),
+    so it never reaches a room that is not watching. A sell has
     no such card and gets None: the caller falls back to the generic card.
     Never raises -- a card that cannot be drawn is the generic one, not a
     lost alert.
@@ -205,10 +209,25 @@ def wallet_alert(hit: dict) -> str | None:
     payload = {k: v for k, v in hit.items()
                if k not in ("mcapAtWatch", "carded_rooms")}
     payload["intel"] = hit.get("intel") or {}
+    payload["dashboardUrl"] = dashboard_url(hit)
     try:
         return render.alert_card(payload)
     except Exception:                                        # noqa: BLE001
         return None
+
+
+def dashboard_url(hit: dict) -> str | None:
+    """The dashboard wallet page for an alert's buyer, for the card's links
+    line -- where everything that left the short card lives (CARD STYLE v2).
+    None when `PUBLIC_URL` is not set: a link to nowhere is worse than none.
+    Read here because `audit/` does not import config."""
+    try:
+        import config
+        base = config.PUBLIC_URL
+    except Exception:                                        # noqa: BLE001
+        return None
+    return render.dashboard_wallet_url(base, hit.get("chain") or "solana",
+                                       hit.get("owner"))
 
 
 # ------------------------------------------------------------- self-heal --
@@ -310,16 +329,10 @@ def qa_card(run: dict, findings: list) -> str:
 def setup_needed() -> str:
     """§55. Sent once to a safe admin DM when nothing is routed yet."""
     return render.fit([
-        "<b>[SETUP NEEDED]</b>",
-        "<b>Alert destinations are not configured.</b>",
-        "",
-        "RayTrack has signals to send and nowhere it has been told to "
-        "send them. Nothing is being broadcast in the meantime: an "
-        "unconfigured route is not a default route.",
-        "",
-        "Open <b>/notifications</b> here, or Settings → Notifications on "
-        "the dashboard, and choose a destination and a preset.",
-        "",
-        "<i>Existing wallet alerts are unaffected — they use the gate "
-        "they have always used.</i>",
+        "<b>[SETUP NEEDED]</b> Alert destinations are not configured.",
+        "Nothing is broadcast meanwhile: an unconfigured route is not a "
+        "default route.",
+        "Open <b>/notifications</b> here (or Settings → Notifications on the "
+        "dashboard) and choose a destination and a preset.",
+        "<i>Existing wallet alerts are unaffected.</i>",
     ])

@@ -94,11 +94,20 @@ The /scan chart is the message's LINK PREVIEW (`link_preview_options` url,
 anyone could make the server call GeckoTerminal. Needs `PUBLIC_URL`; a
 refused preview is retried without it (`_safe_edit`).
 
-**An alert is short (`.185`, "too big for an alert card").** `watch_alert`
-and `watch_dca` show the event line, Buyer (short link), CA (whole), the
-dormancy/conviction banner and ONE glance quote (move since watch, market,
-worth, `_score_glance`); every other block goes through `_alert_details`,
-which flattens them (a quote cannot hold a quote) into one expandable quote,
-budgeted by `ALERT_DETAIL_ROOM`, ending with the buyer's full address. New
-alert detail goes into that fold, never above it. `track_offer` is one line.
+**An alert is a glance (CARD STYLE v2; the owner: "I wont read a one pager
+... at least let me copy the buyer", "any card we get").** At most ~8 short
+lines, one fact a line, NO fold, no headings, no stacked quotes: (1) event --
+icon, WHO bold (badge or good verdict name), verb, size bold, `$TICKER` chart
+link; (2) market -- entry MC bold, Liq, 24h, "since you watched" only with
+`mcapAtWatch`; (3) the wallet fact -- `worth_line` (exact / at least /
+unknown) + "held before" / "N earlier txs" / "first buy" only when verified;
+(4) the ONE strongest why (`_why_line`: DO NOT FOLLOW > dormancy > a top-up's
+conviction > the judge's reasons); (5) record + scores, one line; then
+`👤 <b>Buyer</b> <code>FULL</code>`, `🪙 <b>CA</b> <code>FULL</code>`,
+Chart · Tx · Wallet (· Dashboard via the payload's `dashboardUrl`).
+Intel breakdowns, the 30-day record, legs and holdings live on the dashboard
+wallet page -- never in another fold. The same rules for tracking updates,
+follow-ups, the roster card and ops cards. `track_offer` is one line.
+`test_any_alert_card_is_short_precise_and_lets_you_copy_the_buyer` measures
+the worst case (<= 9 lines, <= 900 visible chars).
 

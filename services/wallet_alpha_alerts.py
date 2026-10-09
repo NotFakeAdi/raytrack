@@ -17,7 +17,9 @@ nothing legacy produces any of these.
 EVERY CARD IS SELF-CONTAINED (section 75). What happened, the market state,
 the wallet's record, why it matters, and the context that changes its
 meaning. Unknowns appear only where material, and a failed lookup is never
-printed as a finding.
+printed as a finding. And every card is a GLANCE (CARD STYLE v2, the owner:
+"any card we get, I dont want too long info. Be precise"): no blank lines,
+one fact a line, the token's CA and any wallet whole in <code> to copy.
 
 IT NEVER RAISES. It is called from a worker that has already done the
 useful work; an exception here would cost the pass to save a message.
@@ -308,20 +310,26 @@ async def milestone(watch: dict, reached: str) -> dict:
     name = _name(watch)
     base, latest = watch.get("first_mc"), watch.get("latest_mc")
     mult = f"{latest / base:.1f}x" if (base and latest and base > 0) else None
-    lines = [f"🚀 <b>{reached.upper()} MILESTONE</b> · <b>{name}</b>", ""]
+    head = f"🚀 <b>{reached.upper()} MILESTONE</b> · <b>{html.escape(name)}</b>"
     if base:
-        lines.append(f"Tracked from {_usd(base)} → {_usd(latest)}")
-    lines.append(f"{watch.get('tracked_wallets') or 0} tracked wallet(s) in it")
+        head += f" · {_usd(base)} → {_usd(latest)}"
+    lines = [head]
+    seen = [f"{watch.get('tracked_wallets') or 0} tracked wallet(s) in it"]
+    if watch.get("first_tracked_buy_ts"):
+        hrs = max(0, (_now() - int(watch["first_tracked_buy_ts"])) // 3600)
+        seen.append(f"watched for {hrs}h")
+    lines.append(" · ".join(seen))
     first = watch.get("first_tracked_wallet")
     if first:
         lines.append(f"First tracked buyer: {who(watch.get('chain'), first)}")
-    if watch.get("first_tracked_buy_ts"):
-        hrs = max(0, (_now() - int(watch["first_tracked_buy_ts"])) // 3600)
-        lines.append(f"Watched for {hrs}h")
-    lines += ["", "💡 <b>Why:</b> a token tracked wallets bought has moved "
-              + (f"{mult} since the first tracked buy" if mult
-                 else f"to {reached.upper()}")
-              + " — the outcome that shows which wallets were early."]
+    lines.append("💡 <b>Why:</b> "
+                 + (f"{mult} since the first tracked buy" if mult
+                    else f"reached {reached.upper()}")
+                 + " — shows which wallets were early")
+    if first:
+        lines.append(f"👤 <code>{html.escape(first)}</code>")
+    if watch.get("token"):
+        lines.append(f"🪙 <b>CA</b> <code>{html.escape(watch['token'])}</code>")
     cat = c.WINNER_DISCOVERED if reached in ("10x", "20x") else c.TOKEN_MILESTONE
     return await DEL.dispatch(
         cat, chain=watch.get("chain"), subject=watch.get("token"),
@@ -345,25 +353,30 @@ async def volume_surge(watch: dict, verdict: dict) -> dict:
     §18: every alert explains why it fired.
     """
     name = _name(watch)
-    lines = [f"<b>[VOLUME SURGE]</b> — {name}", ""]
+    head = f"📊 <b>VOLUME SURGE</b> · <b>{html.escape(name)}</b>"
+    if watch.get("latest_mc"):
+        head += f" · MC {_usd(watch.get('latest_mc'))}"
+    lines = [head]
     base, now_ = verdict.get("baseline_usd"), verdict.get("recent_usd")
-    if base is not None and now_ is not None:
-        lines.append(f"24h volume {_usd(base)} → {_usd(now_)} "
-                     f"({verdict.get('ratio')}x)")
     held = verdict.get("sustained")
+    vol = []
+    if base is not None and now_ is not None:
+        vol.append(f"24h volume {_usd(base)} → {_usd(now_)} "
+                   f"({verdict.get('ratio')}x)")
     if held:
-        lines.append(f"Held across {held} consecutive readings — "
-                     f"not a single spike")
+        vol.append(f"held {held} readings in a row — not one spike")
+    if vol:
+        lines.append(" · ".join(vol))
     if verdict.get("buyers_ratio"):
         lines.append(f"Unique buyers {verdict['buyers_ratio']}x — "
                      f"more people, not more trades")
     elif verdict.get("why_buyers"):
         # Stated, never implied. A surge we could not test for broadening
         # is a weaker claim than one we could, and the card says which.
-        lines.append("Buyer counts unavailable, so the broadening test "
-                     "could not run")
-    if watch.get("latest_mc"):
-        lines.append(f"Market cap {_usd(watch.get('latest_mc'))}")
+        lines.append("<i>Buyer counts unavailable — the broadening test "
+                     "could not run</i>")
+    if watch.get("token"):
+        lines.append(f"🪙 <b>CA</b> <code>{html.escape(watch['token'])}</code>")
     return await DEL.dispatch(
         c.VOLUME_SURGE, chain=watch.get("chain"), subject=watch.get("token"),
         # The RATIO BAND is in the key, not the ratio: keying on the exact
@@ -391,20 +404,24 @@ async def coordinated_buy(watch: dict, group: dict) -> dict:
     # they are.
     crowd = _crowd(watch.get("chain"), list(group.get("members") or []), n,
                    noun="wallet")
-    lines = [f"<b>[{group.get('kind', 'COORDINATED')}]</b> — {name}", "",
-             f"{crowd['words']} · "
-             f"{_usd(group.get('usd'))} combined",
-             f"Within <b>{group.get('span_seconds')}s</b> of each other"]
-    if group.get("shared_funder"):
-        lines.append(f"{group.get('shared_funded')} funded by "
-                     f"<code>{str(group['shared_funder'])[:10]}…</code>")
+    head = (f"🧩 <b>{html.escape(str(group.get('kind', 'COORDINATED')))}</b>"
+            f" · <b>{html.escape(name)}</b>")
     if watch.get("latest_mc"):
-        lines.append(f"Market cap {_usd(watch.get('latest_mc'))}")
+        head += f" · MC {_usd(watch.get('latest_mc'))}"
+    lines = [head,
+             f"{crowd['words']} · {_usd(group.get('usd'))} combined · "
+             f"within <b>{group.get('span_seconds')}s</b>"]
+    if group.get("shared_funder"):
+        # Whole, in <code>: a cut address in a code tag is a paste that
+        # fails silently.
+        lines.append(f"{group.get('shared_funded')} funded by "
+                     f"<code>{html.escape(str(group['shared_funder']))}</code>")
     # The limitation, every time, in the card itself.
-    lines += ["", f"<i>{group.get('basis')}. "
-                  f"{group.get('verified_why')}.</i>"]
+    lines.append(f"<i>{group.get('basis')}. {group.get('verified_why')}.</i>")
     if crowd.get("note"):
         lines.append(f"<i>Linked: {crowd['note']}</i>")
+    if watch.get("token"):
+        lines.append(f"🪙 <b>CA</b> <code>{html.escape(watch['token'])}</code>")
     return await DEL.dispatch(
         c.BUNDLE_LIKE, chain=watch.get("chain"), subject=watch.get("token"),
         # Keyed on the group's FIRST trade, so the same group found again
@@ -426,16 +443,17 @@ async def lifecycle(chain: str, address: str, to_status: str,
         return {"state": "SKIPPED", "why": f"{to_status} is not announced"}
     verb = "PROMOTED" if cat == c.WALLET_PROMOTED else "RETIRED"
     nick = _nicknames([address]).get(address)
-    lines = [f"<b>WALLET {verb}</b>", ""]
-    if nick:
-        lines.append(f"🏷 <b>{html.escape(nick)}</b>")
-    lines += [f"<code>{address}</code>",
+    lines = [f"<b>WALLET {verb}</b>"
+             + (f" · 🏷 <b>{html.escape(nick)}</b>" if nick else ""),
+             f"👤 <code>{address}</code>",
              f"Why: {why or 'criteria met'}"]
-    for k in ("sample", "winners", "hits_2x"):
-        if (evidence or {}).get(k) is not None:
-            lines.append(f"{k.replace('_', ' ')}: {evidence[k]}")
+    facts = [f"{k.replace('_', ' ')}: {evidence[k]}"
+             for k in ("sample", "winners", "hits_2x")
+             if (evidence or {}).get(k) is not None]
+    if facts:
+        lines.append(" · ".join(facts))
     if cat == c.WALLET_RETIRED:
-        lines += ["", "<i>Kept and searchable. It can be restored.</i>"]
+        lines.append("<i>Kept and searchable. It can be restored.</i>")
     return await DEL.dispatch(
         cat, chain=chain, subject=address,
         event=f"lifecycle:{address}:{to_status}", text="\n".join(lines),
@@ -445,8 +463,9 @@ async def lifecycle(chain: str, address: str, to_status: str,
 async def early_buyers(chain: str, token: str, found: int,
                        complete: bool) -> dict:
     """Section 21's result, with its own limits attached."""
-    lines = [f"<b>EARLY BUYERS FOUND</b> — <code>{token[:12]}…</code>", "",
-             f"{found} buyer(s) recovered from stored trades"]
+    lines = [f"<b>EARLY BUYERS FOUND</b> · {found} buyer(s) recovered "
+             f"from stored trades",
+             f"🪙 <b>CA</b> <code>{html.escape(token)}</code>"]
     if not complete:
         # The honest half. "The first fifty" from our own table is a
         # different claim from the same phrase after a full chain read.

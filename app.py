@@ -2259,7 +2259,12 @@ def _watch_card(hit: dict, chat_id: int, intel: dict | None = None) -> str:
                # were a tail below the signature block, which is the last place
                # a reader looks and the wrong place for the number the card is
                # arranged around. Absent -> the card renders exactly as before.
-               "intel": intel or {}}
+               "intel": intel or {},
+               # The links line's Dashboard (the buyer's wallet page, where
+               # what left the short card lives); None without PUBLIC_URL.
+               "dashboardUrl": audit_render.dashboard_wallet_url(
+                   config.PUBLIC_URL, hit.get("chain") or "solana",
+                   hit.get("owner"))}
     text = audit_render.alert_card(payload)
     # The tracking footer. An OFFER, not a subscription (SS17): saying whether
     # tracking is on for this room and this token is the whole of it, and

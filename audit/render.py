@@ -2859,59 +2859,268 @@ def _left(seconds) -> str:
     return f"{max(1, seconds // 60)}m"
 
 
-def _clips(clips: list) -> str:
-    """The individual buys behind a top-up, and how long they took."""
-    shown = clips[:6]
-    line = " · ".join(money(c["usd"]) for c in shown)
-    if len(clips) > len(shown):
-        line += f" · <i>+{len(clips) - len(shown)} more</i>"
-    span = (clips[-1]["ts"] or 0) - (clips[0]["ts"] or 0)
-    if span >= 60:
-        line += f" <i>over {_left(span)}</i>"
-    return line
+# ---------------------------------------------------------------------------
+# CARD STYLE v2 -- an alert is a glance.
+#
+# Reported with a screenshot of a dormant add that ran a phone screen and a
+# half (event, banner, a glance quote and a "Details" fold of nine headed
+# blocks): "Everything has to be concise ... if I have to look at an alert,
+# I wont read a one pager ... at least let me copy the buyer", and then
+# "it's not about just dormant card, any card we get". So both wallet alert
+# cards are at most about eight short lines, one fact a line, no fold, no
+# headings, no stacked quotes:
+#
+#   1  the event   icon, WHO bold, the action, the size bold, $TICKER (chart)
+#   2  the market  MC (the entry MC) · Liq · 24h · since you watched
+#   3  the wallet  worth (exact / at least / unknown) · held before · history
+#   4  the why     the ONE strongest reason: DO NOT FOLLOW, else dormancy,
+#                  else conviction (a top-up), else the judge's reasons
+#   5  the record  a good verdict's PnL and the scores, one line (optional)
+#   👤 the buyer's FULL address in <code> -- tap to copy in every client,
+#      including the ones that do not draw a copy_text button
+#   🪙 the CA, whole, in <code>
+#      Chart · Tx · Wallet (· Dashboard)
+#
+# What left the card -- the intel breakdowns, the 30-day record, the
+# position's legs, the other holdings, the score's working -- is on the
+# dashboard wallet page. It does not go into another fold.
+# ---------------------------------------------------------------------------
 
 
-def _since_watched(hit: dict) -> str:
-    """How far the cap has moved since THIS room started watching.
+def _chart_link(hit: dict) -> str:
+    return (f'<a href="{_link(hit.get("chain"), "chart", hit.get("mint"))}">'
+            f"<b>{esc(_ticker(hit.get('symbol')))}</b></a>")
 
-    On the full card it leads; here it rides on the market cap it modifies.
-    A top-up at $94M means one thing on a watch that began at $20M and quite
-    another on one that began at $120M, and the short card was dropping the
-    difference entirely.
-    """
+
+def _size(hit: dict) -> str:
+    """The size on the event line: `_buy_size` (a floor says "at least", an
+    unpriced buy says so and never "$0"), with the quantity beside an
+    unpriced one -- the only measure of that buy the card has."""
+    size = f"<b>{_buy_size(hit)}</b>"
+    if hit.get("buyUsd") is None and hit.get("qty"):
+        size += f" <i>({_amount(hit['qty'])} tokens)</i>"
+    return size
+
+
+def _market_line(hit: dict) -> str:
+    """'MC $4.9M · Liq $332k · 24h ▲ 45% · since you watched ▲ 9%'.
+
+    The cap leads and is the ENTRY MC -- what the market was worth when this
+    wallet paid; "$4k in" reads differently at $200k than at $40m. "Since
+    you watched" is this ROOM's own mark (`mcapAtWatch`, per chat), absent
+    when the room has none -- the home copy never does -- and absent for a
+    move under 5%, which is not news."""
+    t = hit.get("token") or {}
+    bits = [f"MC <b>{money(hit['mcap'])}</b>" if hit.get("mcap")
+            else "<i>MC unavailable</i>"]
+    if t.get("liquidity"):
+        bits.append(f"Liq {money(t['liquidity'])}")
+    if t.get("change24h") is not None:
+        bits.append(f"24h {_delta(t['change24h'])}")
     started, now = hit.get("mcapAtWatch"), hit.get("mcap")
-    if not (started and now):
-        return ""
-    delta = (now / started - 1) * 100
-    if abs(delta) < 5:
-        return ""
-    return f" <i>({_delta(delta)} since you started watching)</i>"
+    if started and now:
+        delta = (now / started - 1) * 100
+        if abs(delta) >= 5:
+            bits.append(f"since you watched {_delta(delta)}")
+    return " · ".join(bits)
+
+
+def _history_bits(hit: dict) -> list[str]:
+    """What the wallet already had in this token, said only when verified.
+
+    Three statements, and only one is a claim about history: 0 prior
+    transactions is a first buy; N is a top-up; unknown (the lookup failed)
+    is nothing at all -- not "first buy", not a hedged one. Counting the
+    token account's own history settles it: comparing position value read
+    an unpriced wallet as empty and empty as new, and announced a wallet
+    with a hundred prior transactions as a first buyer, over and over. The
+    exact count when the position was walked back to its first transaction,
+    the capped "100+" only when it was not."""
+    bits = []
+    if hit.get("heldBefore"):
+        bits.append(f"held ~{money(hit['heldBefore'])} before")
+    prior = hit.get("priorTxs")
+    if prior:
+        pos = hit.get("position") or {}
+        exact = ((pos.get("txs") - 1)
+                 if (pos.get("txs") and not pos.get("partial")) else None)
+        bits.append(f"{exact if exact is not None else f'{prior}+'} earlier txs")
+    elif prior == 0:
+        bits.append("<b>first buy</b>")
+    return bits
+
+
+def _position_line(hit: dict, intel: dict) -> str:
+    """A top-up's one position fact: what the add did to the bag.
+
+    The change is the event (§42: not "bought 6"), so the conviction
+    metrics lead when they ran -- now, before, by how much, and the counts,
+    which are floors when the walk hit the paging ceiling. Without them,
+    the walked position with its window named (a capped read is "its last
+    N txs", never "since its first buy"), its net approximate because the
+    native coin is valued at today's price throughout. With neither, the
+    wallet's worth."""
+    m = ((intel or {}).get("conviction") or {}).get("metrics") or {}
+    if m.get("position_usd") is not None:
+        line = f"Holds <b>{money(m['position_usd'])}</b>"
+        was = []
+        if m.get("previous_position_usd") is not None:
+            was.append(f"was {money(m['previous_position_usd'])}")
+        if m.get("position_change_pct") is not None:
+            was.append(_delta(m["position_change_pct"]))
+        if was:
+            line += f" ({', '.join(was)})"
+        if m.get("buys") is not None:
+            floor = "at least " if m.get("partial_history") else ""
+            line += f" · {floor}{m['buys']} buys · {m.get('sells') or 0} sells"
+        return line
+    p = hit.get("position") or {}
+    if p.get("buys") or p.get("sells"):
+        bits = []
+        if p.get("openUsd") is not None:
+            bits.append(f"Holds <b>{money(p['openUsd'])}</b>")
+        bits.append(f"{p.get('buys') or 0} buys · {p.get('sells') or 0} sells")
+        if p.get("netUsd") is not None:
+            bits.append(f"net ≈<b>{signed(p['netUsd'])}</b>")
+        scope = (f"last {p.get('txs') or 0} txs" if p.get("partial")
+                 else "since first buy")
+        return " · ".join(bits) + f" <i>({scope})</i>"
+    return worth_line(_worth.reading(hit, hit.get("position"), hit.get("symbol")))
+
+
+def _dormancy_line(intel: dict) -> str | None:
+    """'💤 Silent 47d (usually 2d) · verified 93/100' -- the gap against the
+    wallet's OWN rhythm, which is what makes a dormancy claim checkable:
+    "silent 14 days" is enormous for one wallet and a Tuesday for another.
+    Its own confidence, never the signal score's. A check that could not
+    run says so -- "unverified", with the whole clause saying why -- and
+    never reads as a refutation."""
+    d = (intel or {}).get("dormancy") or {}
+    conf = d.get("confidence")
+    if conf is None:
+        why = str(d.get("reason_missing") or "")
+        if not why:
+            return None
+        return (f"❔ Dormancy <b>unverified</b> — "
+                f"<i>{esc(why.split(', so ')[0])}</i>")
+    icon = "💤" if conf >= 70 else "↩️" if conf >= 40 else "🐢"
+    bits = []
+    if d.get("gap_sec"):
+        silent = f"Silent <b>{_gap_words(d['gap_sec'])}</b>"
+        median = (d.get("stats") or {}).get("median_gap_sec")
+        if median:
+            silent += f" (usually {_gap_words(median)})"
+        bits.append(silent)
+    word = d.get("verdict")
+    if word and d.get("classification") == "dormant":
+        bits.append(f"{esc(word)} {conf:.0f}/100")
+    else:
+        bits.append(f"dormancy {conf:.0f}/100"
+                    + (f" ({esc(word)})" if word else ""))
+    return f"{icon} " + " · ".join(bits)
+
+
+def _conviction_line(intel: dict) -> str | None:
+    """'💰 DCA / ADD · conviction 62/100 moderate' -- what the add was and
+    how much it commits, its own axis (a big add from a huge bag is low
+    conviction, most of a small wallet is high). None when unmeasured:
+    absence makes no claim."""
+    c = (intel or {}).get("conviction") or {}
+    if c.get("score") is None:
+        return None
+    band = (c.get("band") or "").lower()
+    return (f"{esc(c.get('headline') or '➕ ADD')} · conviction "
+            f"<b>{c['score']:.0f}</b>/100" + (f" {esc(band)}" if band else ""))
+
+
+def _why_line(hit: dict, intel: dict, verdict: dict | None, dormant: bool,
+              conviction: bool = False) -> str | None:
+    """The single strongest WHY. A DO NOT FOLLOW found on the record or the
+    address takes the line (section 25: one line, the alert still goes);
+    then the dormancy check, then a top-up's conviction, then the judge's
+    own top reasons -- never a made-up one."""
+    if _follow_finding(verdict):
+        return verdict_glance(verdict, dormant=dormant, action="")[0]
+    if conviction and (line := _conviction_line(intel)):
+        return line
+    return _dormancy_line(intel) or _why_glance(hit)
+
+
+def _record_line(intel: dict, verdict: dict | None) -> str | None:
+    """The record and the scores, one line: a GOOD verdict's PnL in the word
+    its coverage earns, the lifetime beside the recent form (section 29:
+    either alone misleads -- a proven wallet in a bad quarter), then the two
+    scores. An unprofiled wallet's signal is a score of the buy against the
+    token and says so -- "weak score" beside nothing read as a low opinion
+    of a wallet nobody had measured."""
+    bits = []
+    if _verdict_good(verdict):
+        if (pnl := verdict_pnl_short(verdict)):
+            bits.append(pnl)
+        if (form := verdict_form_line(verdict)):
+            bits.append(esc(form))
+    buy = (intel or {}).get("buy") or {}
+    if buy.get("score") is not None:
+        bits.append(f"🎯 Buy <b>{buy['score']:.0f}</b>")
+    sig = (intel or {}).get("signal") or {}
+    if sig.get("score") is not None:
+        profiled = bool(((intel or {}).get("quality") or {}).get("available"))
+        bits.append(f"◆ Signal <b>{sig['score']:.0f}</b>"
+                    + ("" if profiled else " <i>(not a wallet rating)</i>"))
+    return " · ".join(bits) or None
+
+
+def _buyer_line(addr) -> str:
+    """'👤 Buyer <code>FULL</code>': the whole address, tap to copy in every
+    Telegram client (a copy_text button does not render everywhere). The
+    nickname, when there is one, before it (section 38)."""
+    name = nickname(addr)
+    named = f"<b>{esc(name)}</b> · " if name else ""
+    return f"👤 <b>Buyer</b> {named}<code>{esc(addr or '')}</code>"
+
+
+def _ca_line(mint) -> str:
+    return f"🪙 <b>CA</b> <code>{esc(mint or '')}</code>"
+
+
+def dashboard_wallet_url(base, chain, wallet) -> str | None:
+    """The dashboard wallet page for an alert's buyer, or None. `base` is
+    `config.PUBLIC_URL`, handed in by the caller: audit/ does not import
+    config."""
+    if not (base and wallet):
+        return None
+    return f"{str(base).rstrip('/')}/admin/wallets/{chain or 'solana'}/{wallet}"
+
+
+def _links_line(hit: dict, wallet) -> str:
+    """Chart · Tx · Wallet, per chain (a Base alert offering Solscan, a
+    /solana/ chart and a GMGN page was three dead links on a correct card),
+    and Dashboard when the caller handed in its URL."""
+    chain = hit.get("chain")
+    bits = [f'<a href="{_link(chain, "chart", hit.get("mint"))}">Chart</a>']
+    if hit.get("sig"):
+        bits.append(f'<a href="{_link(chain, "tx", hit["sig"])}">Tx</a>')
+    if wallet:
+        bits.append(f'<a href="{_link(chain, "address", wallet)}">Wallet</a>')
+    if hit.get("dashboardUrl"):
+        bits.append(f'<a href="{html.escape(str(hit["dashboardUrl"]))}">'
+                    f"Dashboard</a>")
+    return " · ".join(bits)
 
 
 def watch_dca(hit: dict) -> str:
-    """A wallet adding to a position already reported.
+    """A wallet adding to a position already reported, as a glance.
 
-    This was four lines: "Topped up $723 — 6 buys, now 7 in total". Every
-    number in it was true and none of them answered the question, which is
-    whether somebody is building a position or fidgeting. Six buys and no sells
-    is accumulation; six buys and five sells is a wallet trading, and a card
-    that only counts prints the same "6" for both.
-
-    Now it leads with what the add DID to the position and what that is worth,
-    and it degrades exactly like the first-buy card: with no enrichment it
-    falls back to the four lines it always was, so nothing is lost when the
-    intelligence layer is absent.
+    Six buys and no sells is accumulation; six buys and five sells is a
+    wallet trading, and a card that only counts prints the same "6" for
+    both -- so the position line says what the add DID to the bag, and the
+    why line names the kind of add and its conviction. With no enrichment
+    it is still the whole card: the event, the market, the position, the
+    buyer and the CA.
     """
     intel = hit.get("intel") or {}
-    conv = intel.get("conviction") or {}
     tiers = _badges(hit.get("labels") or []) or ["NOTABLE"]
     nth = hit.get("nth") or 2
-
-    # The headline names what happened to the position, not just that a buy
-    # happened. "LIGHT TOP-UP" and "HEAVY ACCUMULATION" are different events
-    # and both used to render as "added to".
-    head = conv.get("headline") or "➕ ADD"
-    chain = hit.get("chain")
     # A good stored verdict names the add, as it names a first buy (see
     # verdict_name). The DCA path does not reclassify dormancy, so DORMANT
     # here is the judge's badge as printed beside it.
@@ -2922,52 +3131,21 @@ def watch_dca(hit: dict) -> str:
         rest = [t for t in tiers if t != "NOTABLE"
                 and not ("DORMANT" in named and t.upper() in _DORMANT_BADGES)]
         tiers = [named] + rest
-    L = [f"{head} · <b>{esc(' · '.join(tiers))}</b> · "
-         f'<a href="{_link(chain, "chart", hit.get("mint"))}">'
-         f"<b>{esc(_ticker(hit.get('symbol')))}</b></a>"]
-
-    # The EVENT first (hardening brief, Part 3): how much was added and at
-    # what cap, on the line under the headline. Then who and which token --
-    # the full addresses are for copying, not reading first -- and then the
-    # conviction banner, which says what the add did to the position.
-    L.append(f"<b>Topped up {_buy_size(hit)}</b>"
-             + (f" at <b>{money(hit['mcap'])}</b> entry MC" + _since_watched(hit)
-                if hit.get("mcap") else " — <i>entry MC unavailable</i>")
-             # One line can cover several buys: buys inside the quiet window
-             # are summed rather than dropped. Say how many, so the figure is
-             # not mistaken for a single order.
-             + (f" — <i>{hit['buys']} buys, now {nth} in total</i>"
-                if (hit.get("buys") or 1) > 1 else f" — <i>buy {nth}</i>"))
-    # The CA is what gets copied, so it is the full address; the buyer is a
-    # short link here and its full address closes the folded details (.185).
-    L += [f"👤 <b>Buyer</b> {_addr_link(chain, hit.get('owner') or '')}",
-          f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>"]
-    conv_banner = _conviction_banner(intel)
-    if conv_banner:
-        L.append(quoted(conv_banner))
-    glance = []
-    if line := _token_line(hit):
-        glance.append(line)
-    if len(hit.get("clips") or []) > 1:
-        glance.append(_clips(hit["clips"]))
-    glance += verdict_glance(verdict, dormant=dormant,
-                             action="added to a watched token")
-    glance.append(_score_glance(intel))
-    L.append(quoted([g for g in glance if g]) if any(glance) else "")
-
-    detail = (verdict_detail(verdict)
-              + _position_change_block(intel) + _significance_block(intel)
-              + _wallet_block(intel) + _secondary_score(intel)
-              + _why_conviction(intel) + _legs_block(hit, intel)
-              + _connections_block(intel) + _history_block(intel))
-    # The old position block, only when the new one did not run -- otherwise
-    # the same position is stated twice in two shapes.
-    if not (conv.get("metrics") or {}):
-        detail += _position_block(hit)
-    L.append(_alert_details("Details", detail, hit.get("owner")))
-
-    L.append(f'<a href="{_link(chain, "chart", hit.get("mint"))}">Chart</a>'
-             f' · <a href="{_link(chain, "address", hit.get("owner") or "")}">Wallet</a>')
+    # One line can cover several buys: buys inside the quiet window are
+    # summed rather than dropped. Say how many, so the figure is not
+    # mistaken for a single order.
+    count = (f" · {hit['buys']} buys, now {nth} in total"
+             if (hit.get("buys") or 1) > 1 else f" · buy {nth}")
+    L = [f"➕ <b>{esc(' · '.join(tiers))}</b> "
+         f"{'·' if named else 'topped up'} {_size(hit)} · "
+         f"{_chart_link(hit)}{count}",
+         _market_line(hit),
+         _position_line(hit, intel),
+         _why_line(hit, intel, verdict, dormant, conviction=True),
+         _record_line(intel, verdict),
+         _buyer_line(hit.get("owner")),
+         _ca_line(hit.get("mint")),
+         _links_line(hit, hit.get("owner"))]
     return blocks(L)
 
 
@@ -2984,109 +3162,9 @@ def alert_card(hit: dict) -> str:
     return watch_dca(hit) if hit.get("kind") == "dca" else watch_alert(hit)
 
 
-def _token_line(hit: dict) -> str | None:
-    """The token itself, in one line.
-
-    A buy reads completely differently against forty thousand dollars of
-    liquidity than against two million, and an alert that names a size without
-    naming what it was spent into is asking the reader to go and look it up.
-    """
-    t = hit.get("token") or {}
-    bits = []
-    if t.get("liquidity"):
-        bits.append(f"{money(t['liquidity'])} liquidity")
-    if t.get("volume24h"):
-        bits.append(f"{money(t['volume24h'])} traded today")
-    if t.get("change24h") is not None:
-        bits.append(f"{_delta(t['change24h'])} today")
-    if t.get("pairCreatedAt"):
-        age = (time.time() - t["pairCreatedAt"] / 1000)
-        if age > 0:
-            bits.append(("pool " + _left(age) + " old") if age < 86400
-                        else f"pool {round(age / 86400)}d old")
-    return " · ".join(bits) if bits else None
-
-
-# ---------------------------------------------------------------------------
-# The intelligence blocks.
-#
-# Everything here reads `hit["intel"]`, which is what ai/enrich.for_alert
-# returned, and renders NOTHING when it is absent. That is the contract: an
-# enrichment that failed, or a deploy with no store, leaves a card identical to
-# the one this bot has always sent -- the blocks are additive and cannot take a
-# sentence away.
-#
-# The ordering is the point of the redesign. The old card opened with badges
-# and a market cap and made a reader work out for themselves whether $254 was a
-# lot, which is the one question it had all the numbers to answer and never
-# did. The signal score leads now, the ratios that produced it come next, and
-# the wallet's own history follows -- most-decisive first.
-#
-# This file imports nothing from intel/, ai/ or data/. Everything it needs
-# arrives in the payload, which is what keeps the whole intelligence layer
-# deletable.
-# ---------------------------------------------------------------------------
-
-# The bar drawn between sections. One string, so the card cannot end up with
-# three different rules in it.
+# The bar drawn between sections of the non-alert cards. One string, so a
+# card cannot end up with three different rules in it.
 RULE = "━━━━━━━━━━━━━━"
-
-_QUOTE_TAG = _re.compile(r"</?blockquote(?: expandable)?>")
-
-
-def _flat(lines: list) -> list[str]:
-    """Card lines with their quotes and spacing taken out, for the folded
-    details. Telegram cannot put a quote inside a quote, so every block the
-    alert used to stack becomes plain rows under its own bold heading."""
-    out = []
-    for line in lines or []:
-        if not line or line == RULE:
-            continue
-        for part in _QUOTE_TAG.sub("\n", line).split("\n"):
-            if part.strip():
-                out.append(part)
-    return out
-
-
-def _score_glance(intel: dict) -> str | None:
-    """The two scores in one line for the top of an alert; their working is
-    in the details."""
-    bits = []
-    buy = (intel or {}).get("buy") or {}
-    if buy.get("score") is not None:
-        bits.append(f"🎯 Buy <b>{buy['score']:.0f}</b>/100"
-                    + (f" <i>{esc(buy.get('band') or '')}</i>" if buy.get("band") else ""))
-    sig = (intel or {}).get("signal") or {}
-    if sig.get("score") is not None:
-        bits.append(f"◆ Signal <b>{sig['score']:.0f}</b>/100"
-                    + (f" <i>{esc((sig.get('band') or '').lower())}</i>" if sig.get("band") else ""))
-    return " · ".join(bits) or None
-
-
-def _alert_details(title: str, blocks_: list, buyer: str | None) -> str:
-    """Everything below the glance, folded behind Telegram's "show more"
-    (.185). Reported with a screenshot of a whale top-up alert: "They look
-    ugly and too big for an alert card" -- eleven stacked sections, a phone
-    screen and a half. Nothing is dropped: the why, the score's working, the
-    30-day record, the position and the other holdings are one tap away, and
-    the buyer's full address is at the end, tap to copy."""
-    rows, used, cut = [], 0, 0
-    # One element for fit(), so it is budgeted here: whole rows, and the count
-    # of any left out, rather than the card losing the whole fold at the cap.
-    for r in _flat(blocks_):
-        if cut or used + len(r) > ALERT_DETAIL_ROOM:
-            cut += 1
-            continue
-        rows.append(r)
-        used += len(r) + 1
-    if cut:
-        rows.append(f"<i>…and {cut} more on the wallet page</i>")
-    if buyer:
-        rows.append(f"Buyer <code>{esc(buyer)}</code>")
-    return quoted([f"🔎 <b>{esc(title)}</b>", *rows], expandable=True) if rows else ""
-
-
-ALERT_DETAIL_ROOM = 2600
 
 
 # ---------------------------------------------------------------------------
@@ -3103,25 +3181,27 @@ ALERT_DETAIL_ROOM = 2600
 #     assessed is a claim from no data.
 #   * Only a GOOD trader quality names the event. UNPROVEN and PROMISING are
 #     verdicts, but "PROMISING WALLET BUY" on every five-trade wallet is the
-#     spam that gets a group muted; they go in the fold.
+#     spam that gets a group muted; they stay off the alert (the
+#     dashboard wallet page has them).
 #   * Characteristics never imply quality. DORMANT here is the alert's own
 #     dormancy badge (after the historical check), and it only says WHEN the
 #     wallet woke -- "GOOD" comes from trader_quality alone, so a dormant
 #     wallet with a poor record is never called good, and a whale is not
 #     good for being a whale.
 #   * DO NOT FOLLOW (section 25) found on the record or the address earns
-#     ONE glance line and vetoes a good name; the thin-data kind is "not
-#     yet" in the fold. Neither ever holds an alert back.
+#     the alert's why line and vetoes a good name; the thin-data kind is
+#     "not yet" on /wallet and never on an alert. Neither ever holds an
+#     alert back.
 # ---------------------------------------------------------------------------
 
 _GOOD_QUALITY = ("CONSISTENT", "PROVEN", "EXCEPTIONAL")
 
-#: The DO NOT FOLLOW bases that earn a line in the alert's glance: a finding
-#: about the RECORD (poor, inconsistent, deteriorating, one-hit) or about
-#: the ADDRESS (infrastructure, not a trader). The thin-data kind
-#: (`insufficient_evidence`) stays in the fold and reads "not yet": it is
-#: most alerted wallets, and a caution on every card is a caution nobody
-#: reads -- and missing history is not a bad record.
+#: The DO NOT FOLLOW bases that earn the alert's why line: a finding about
+#: the RECORD (poor, inconsistent, deteriorating, one-hit) or about the
+#: ADDRESS (infrastructure, not a trader). The thin-data kind
+#: (`insufficient_evidence`) stays off the alert and reads "not yet" where
+#: it is shown: it is most alerted wallets, and a caution on every card is a
+#: caution nobody reads -- and missing history is not a bad record.
 _FOLLOW_GLANCE_BASES = ("bad_record", "not_a_trader")
 
 
@@ -3200,8 +3280,7 @@ def verdict_pnl_line(v: dict | None) -> str | None:
     amt = f"{'+' if r >= 0 else '−'}{money(abs(r))}"
     conf = v.get("data_confidence")
     complete = v.get("realised_state") == "measured"
-    if complete and (conf == "VERIFIED"
-                     or (conf == "MEASURED" and v.get("history_complete"))):
+    if _pnl_verified(v):
         return f"Verified historical PnL: <b>{amt}</b>"
     cover = []
     if conf:
@@ -3216,6 +3295,40 @@ def verdict_pnl_line(v: dict | None) -> str | None:
     if not complete:
         cover.append("some sells unpriced")
     return f"Recorded PnL: <b>{amt}</b> <i>({esc(', '.join(cover))})</i>"
+
+
+def _pnl_verified(v: dict) -> bool:
+    """Whether a realised PnL may be called verified. ONE rule for the long
+    line and the alert's short one, so the two cannot drift: data confidence
+    VERIFIED, or MEASURED over the whole history, and every sell priced."""
+    conf = v.get("data_confidence")
+    return (v.get("realised_state") == "measured"
+            and (conf == "VERIFIED"
+                 or (conf == "MEASURED" and bool(v.get("history_complete")))))
+
+
+#: The coverage a recorded (not verified) PnL rests on, in the alert's words.
+_PNL_COVER_SHORT = {"tracked": "since tracking", "backfilled": "backfilled",
+                    "alerted_buys_only": "alerted buys only"}
+
+
+def verdict_pnl_short(v: dict | None) -> str | None:
+    """'🏅 Verified PnL +$42.6k' for the alert's record line, or 'Recorded
+    PnL' with what it covers when the coverage does not earn the word --
+    the same rule as `verdict_pnl_line`. None when nothing was measured:
+    unknown is not zero, and never prints as $0."""
+    v = v or {}
+    r = v.get("realised_usd")
+    if r is None:
+        return None
+    amt = f"{'+' if r >= 0 else '−'}{money(abs(r))}"
+    if _pnl_verified(v):
+        return f"🏅 Verified PnL <b>{amt}</b>"
+    cover = [_PNL_COVER_SHORT.get(v.get("coverage_mode") or "",
+                                  "coverage not recorded")]
+    if v.get("realised_state") != "measured":
+        cover.append("some sells unpriced")
+    return f"🏅 Recorded PnL <b>{amt}</b> <i>({esc(', '.join(cover))})</i>"
 
 
 def verdict_why(v: dict | None, *, dormant: bool, action: str,
@@ -3253,43 +3366,6 @@ def verdict_glance(v: dict | None, *, dormant: bool, action: str) -> list[str]:
         return [verdict_follow_line(v)
                 + (f" <i>({esc(form)})</i>" if form else "")]
     return []
-
-
-def verdict_detail(v: dict | None) -> list[str]:
-    """Every verdict, for the folded details -- including the ones that do
-    not earn a headline. Characteristics are labelled as what they are."""
-    v = v or {}
-    if not v.get("trader_quality"):
-        return []
-    rows = ["", "🧾 <b>RAYTRACK VERDICT</b>",
-            f"Trader quality <b>{esc(v['trader_quality'])}</b> · evidence "
-            f"<b>{esc(v.get('evidence_state') or '—')}</b> · data "
-            f"<b>{esc(v.get('data_confidence') or '—')}</b>"]
-    if v.get("signal_quality"):
-        rows.append(f"Signal quality <b>{esc(v['signal_quality'])}</b>")
-    # Lifetime beside recent form, and current activity: separate words,
-    # one row. The follow verdict too, unless the glance already said it.
-    ctx = [x for x in (verdict_form_line(v),
-                       (f"activity {v['activity_state']}"
-                        if v.get("activity_state") else None)) if x]
-    if ctx:
-        rows.append(esc(" · ".join(ctx)))
-    if v.get("follow_state") and not _follow_finding(v):
-        rows.append(verdict_follow_line(v) or
-                    f"Follow? <b>{esc(v['follow_state'].replace('_', ' '))}"
-                    f"</b>" + (f" <i>{esc(v['follow_why'])}</i>"
-                               if v.get("follow_why") else ""))
-    if v.get("concerns"):
-        rows.append("Concerns: <b>" + esc(", ".join(v["concerns"])) + "</b>")
-    if v.get("characteristics"):
-        rows.append("Characteristics: " + esc(", ".join(v["characteristics"]))
-                    + " <i>(what the wallet is, not how good)</i>")
-    if (pnl := verdict_pnl_line(v)) and not _verdict_good(v):
-        rows.append(pnl)
-    if v.get("assessed_at"):
-        age = max(0, time.time() - int(v["assessed_at"]))
-        rows.append(f"<i>Assessed {_left(age)} ago</i>")
-    return rows
 
 
 #: What /wallet and /walletcheck say for a wallet with no stored verdict.
@@ -3368,17 +3444,18 @@ def wallet_verdict_section(v: dict | None) -> str:
 # a new vocabulary.
 # ---------------------------------------------------------------------------
 
-#: Rows per section before "+N more on the dashboard".
-ROSTER_CARD_ROWS = 10
+#: Rows per side before "+N more on the dashboard". Five: the card is a
+#: glance (CARD STYLE v2), and the dashboard has the rest.
+ROSTER_CARD_ROWS = 5
 
-#: Characters BOTH sections' rows may use together. Split so neither can
-#: push the other off the card (each keeps at least half when both need
-#: it); rows past a section's share are counted, never cut.
-ROSTER_ROOM = 3400
+#: Characters BOTH sides' rows may use together. Split so neither can push
+#: the other off the card (each keeps at least half when both need it);
+#: rows past a side's share are counted, never cut.
+ROSTER_ROOM = 1400
 
 #: A row's reason keeps whole "; "-separated bullets up to this length --
 #: the first bullet always, whole: a half-sentence is a claim nobody made.
-ROSTER_WHY_ROOM = 140
+ROSTER_WHY_ROOM = 80
 
 
 def _roster_who(r: dict) -> str:
@@ -3447,15 +3524,15 @@ def _roster_rooms(need_a: int, need_r: int) -> tuple[int, int]:
 
 def roster_update_card(added: list, removed: list, *,
                        good: int | None) -> str:
-    """'🧭 GOOD WALLETS UPDATE': the wallets that entered the good category
-    and the ones that left it since the last update, then how many are good
-    now. Each row is one wallet: its nickname (or short address), the
-    quality word, and why -- an added wallet with its realised P&L when one
-    was measured, a removed one as 'was X → now Y'. At most
-    ROSTER_CARD_ROWS a section, the rest counted. `good` None means the
-    count could not be read, and is said so rather than printed as 0."""
+    """'🧭 GOOD WALLETS UPDATE · 57 good now': the wallets that entered the
+    good category (🟢) and the ones that left it (🔴) since the last update,
+    one line each -- its nickname (or short address, linked), the quality
+    word, and why: an added wallet with its realised P&L when one was
+    measured, a removed one as 'was X → now Y'. At most ROSTER_CARD_ROWS a
+    side, the rest counted for the dashboard. `good` None means the count
+    could not be read, and is said so rather than printed as 0."""
     def add_row(r):
-        bits = [_roster_who(r)]
+        bits = ["🟢 " + _roster_who(r)]
         if r.get("after"):
             bits.append(f"<b>{_roster_word(r['after'])}</b>")
         if (pnl := _roster_realised(r)):
@@ -3467,7 +3544,7 @@ def roster_update_card(added: list, removed: list, *,
     def rm_row(r):
         was = _roster_word(r.get("before")) or "good"
         now = _roster_word(r.get("after")) or "not good"
-        bits = [_roster_who(r), f"was <b>{was}</b> → now <b>{now}</b>"]
+        bits = ["🔴 " + _roster_who(r), f"was <b>{was}</b> → now <b>{now}</b>"]
         if (why := _roster_why(r.get("why"))):
             bits.append(f"<i>{esc(why)}</i>")
         return " · ".join(bits)
@@ -3476,18 +3553,20 @@ def roster_update_card(added: list, removed: list, *,
     rm_lines = [rm_row(r) for r in (removed or [])[:ROSTER_CARD_ROWS]]
     room_a, room_r = _roster_rooms(sum(len(x) + 1 for x in add_lines),
                                    sum(len(x) + 1 for x in rm_lines))
-    parts = ["🧭 <b>GOOD WALLETS UPDATE</b>"]
+    count = (f"<b>{esc(f'{good:,}')}</b> good now" if good is not None
+             else "<i>the good-wallet count could not be read</i>")
+    tally = " · ".join(t for t in (f"🟢 {len(added)} in" if added else "",
+                                   f"🔴 {len(removed)} out" if removed else "")
+                       if t)
+    parts = ["🧭 <b>GOOD WALLETS UPDATE</b> · "
+             + (f"{tally} · " if tally else "") + count]
     if added:
-        parts.append(section("🟢", f"ADDED ({len(added)})",
-                             _roster_rows(add_lines, len(added), room_a)))
+        parts += _roster_rows(add_lines, len(added), room_a)
     if removed:
-        parts.append(section("🔴", f"REMOVED ({len(removed)})",
-                             _roster_rows(rm_lines, len(removed), room_r)))
-    parts.append(kv("Good wallets now", esc(f"{good:,}")) if good is not None
-                 else miss("the current good-wallet count could not be read"))
-    parts.append("<i>Judged from each wallet's stored RayTrack verdict. A "
-                 "removed wallet keeps its record and stays in the "
-                 "registry.</i>")
+        parts += _roster_rows(rm_lines, len(removed), room_r)
+        # A removal is not a deletion, and the reader of a red row should
+        # not have to wonder whether the wallet is gone.
+        parts.append("<i>Removed wallets keep their record.</i>")
     return fit(parts)
 
 
@@ -3558,446 +3637,27 @@ def who_tag(name, verdict: dict | None, *, entry: bool = True,
     return f"{label} · {tag}" if label else tag
 
 
-def _connections_block(intel: dict) -> list[str]:
-    """Other wallets this one is connected to, exchanges excluded.
-
-    §15. An empty section is never printed as an empty list: "no non-exchange
-    relationship found" and "we did not look" are different sentences, and an
-    empty box reads as neither.
-
-    Nothing here says two wallets have the same owner. The levels stop at
-    "strong" because nothing available can establish ownership, and a card
-    that claimed it would be asserting something no provider knows.
-    """
-    c = (intel or {}).get("connections") or {}
-    if not c.get("available"):
-        return []
-    related = c.get("related") or []
-    if not related:
-        return ["", f"🔗 <b>CONNECTIONS</b> · "
-                    f"<i>{esc(c.get('reason') or 'none found')}.</i>"]
-    rows = []
-    for r in related[:3]:
-        why = "; ".join(e["text"] for e in (r.get("evidence") or [])[:2])
-        # Full address: a related wallet is one somebody goes and looks at,
-        # and a truncated code block cannot be pasted anywhere.
-        rows.append(f"<b>{esc(r.get('level') or '')}</b> "
-                    f"{r['score']:.0f}/100")
-        rows.append(f"<code>{esc(r['wallet'])}</code>")
-        if why:
-            rows.append(f"<i>  {esc(why)}</i>")
-    found = c.get("found")
-    if found is not None and found > len(related):
-        rows.append(f"<i>…and {found - len(related)} more</i>")
-    n = found if found is not None else len(related)
-    return ["", f"🔗 <b>CONNECTIONS</b> <i>— {n} non-exchange "
-                f"relationship{'' if n == 1 else 's'}</i>",
-            quoted(rows)]
-
-
-def _freshness_block(intel: dict) -> list[str]:
-    """Where a NEW wallet's money came from. §16.
-
-    "Recently created" is not a signal -- thousands of wallets are created
-    every hour. Where the money came from is, and exchange funding is the
-    ABSENCE of that signal rather than a mark against the wallet: most people
-    fund from an exchange.
-    """
-    f = (intel or {}).get("freshness") or {}
-    if not f.get("available"):
-        return []
-    conf = f.get("confidence")
-    head = ("🌱 <b>NEW WALLET</b>" if conf is None else
-            f"🌱 <b>NEW WALLET {conf:.0f}/100</b> · "
-            f"<i>{esc(f.get('verdict') or '')}</i>")
-    rows = [f"{r['sign']} {esc(r['text'])}" for r in (f.get("reasons") or [])[:4]]
-    return ["", head, quoted(rows)] if rows else []
-
-
 def _short_addr(a) -> str:
     a = str(a or "")
     return f"{a[:6]}…{a[-4:]}" if len(a) > 14 else a
 
 
-def _conviction_banner(intel: dict) -> list[str]:
-    """CONVICTION 86/100 · HIGH, or the honest alternative.
-
-    Its own axis, like dormancy. A wallet can make a significant buy with low
-    conviction (a trivial top-up from a large position) and an insignificant
-    one with high conviction (most of a small wallet), and one number cannot
-    carry both.
-    """
-    c = (intel or {}).get("conviction") or {}
-    score = c.get("score")
-    if score is None:
-        if c.get("reason_missing"):
-            return [f"🔥 <b>CONVICTION</b> — <i>{esc(c['reason_missing'])}</i>"]
-        return []
-    icon = "🔥" if score >= 70 else "◆" if score >= 50 else "◇"
-    return [f"{icon} <b>CONVICTION {score:.0f}/100</b> · "
-            f"<b>{esc((c.get('band') or '').upper())}</b>"]
-
-
-def _position_change_block(intel: dict) -> list[str]:
-    """What the add did: before, after, and by how much.
-
-    The old card printed the add and the resulting position and left the
-    reader to subtract. The change is the event.
-    """
-    c = (intel or {}).get("conviction") or {}
-    m = c.get("metrics") or {}
-    if not m:
-        return []
-    rows = []
-    if m.get("add_usd") is not None:
-        rows.append(f"Added         <b>{money(m['add_usd'])}</b>")
-    if m.get("previous_position_usd") is not None:
-        rows.append(f"Previous      {money(m['previous_position_usd'])}")
-    if m.get("position_usd") is not None:
-        rows.append(f"Now           <b>{money(m['position_usd'])}</b>")
-    if m.get("position_change_pct") is not None:
-        rows.append(f"Change        <b>{_delta(m['position_change_pct'])}</b>")
-    if not rows:
-        return []
-    out = ["", "⚡ <b>THE ADD</b>", quoted(rows)]
-
-    behaviour = []
-    if m.get("buys") is not None:
-        behaviour.append(f"{m['buys']} buys · {m.get('sells', 0)} sells")
-    if m.get("invested_usd") is not None:
-        behaviour.append(f"Invested {money(m['invested_usd'])}")
-    if m.get("position_roi_pct") is not None:
-        behaviour.append(f"Position ROI <b>{_delta(m['position_roi_pct'])}</b>")
-    if m.get("realised_usd"):
-        behaviour.append(f"Realised {signed(m['realised_usd'])}")
-    if m.get("move_since_first_entry_pct") is not None:
-        behaviour.append(f"Token {_delta(m['move_since_first_entry_pct'])} "
-                         f"since its first entry")
-    elif m.get("move_since_avg_entry_pct") is not None:
-        behaviour.append(f"Token {_delta(m['move_since_avg_entry_pct'])} "
-                         f"since its average entry")
-    if m.get("held_for_sec"):
-        behaviour.append(f"Holding for {_gap_words(m['held_for_sec'])}")
-    if behaviour:
-        out += ["", "🧠 <b>POSITION BEHAVIOUR</b>", quoted(behaviour)]
-
-    # A walk that hit the paging ceiling has not seen the first buy, so every
-    # count and entry price above is a floor. Never printed as a total.
-    if m.get("partial_history"):
-        out.append("<i>Its history with this token is longer than could be "
-                   "read, so the counts above are at least this many.</i>")
-    return out
-
-
-def _why_conviction(intel: dict) -> list[str]:
-    """The reasoning, in the reader's terms rather than as weights."""
-    c = (intel or {}).get("conviction") or {}
-    reasons = [r for r in (c.get("reasons") or []) if r.get("sign") in "+−?"]
-    if not reasons:
-        return []
-    return ["", "🧠 <b>WHY THIS ADD MATTERS</b>",
-            quoted([f"{r['sign']} {esc(r['text'])}" for r in reasons[:5]])]
-
-
-def _legs_block(hit: dict, intel: dict) -> list[str]:
-    """Every buy in the position, so the shape of the accumulation is visible.
-
-    A total says a wallet is averaging in; the legs say how. Five even clips a
-    minute apart is a program; one large entry and four small adds is somebody
-    working an order, and the sum cannot tell those apart.
-    """
-    legs = ((hit.get("position") or {}).get("legs")) or []
-    if len(legs) < 2:
-        return []
-    rows = []
-    for i, leg in enumerate(legs[-6:], 1):
-        side = "Bought" if leg.get("side") == "buy" else "Sold"
-        rows.append(f"{i}. {side} {money(leg.get('usd') or 0)}")
-    return ["", "📚 <b>POSITION HISTORY</b>", quoted(rows)]
-
-
-def _dormancy_banner(intel: dict) -> list[str]:
-    """DORMANCY 93/100 · VERIFIED, or the honest alternative.
-
-    §5 and §22: this is its OWN confidence, separate from the signal score. A
-    card can carry a strong signal and a weak dormancy, and collapsing them
-    would hide exactly the disagreement a reader needs to see.
-    """
-    d = (intel or {}).get("dormancy") or {}
-    conf, verdict = d.get("confidence"), d.get("verdict")
-    if conf is None:
-        if d.get("reason_missing"):
-            return [f"❔ <b>DORMANCY UNVERIFIED</b> — <i>{esc(d['reason_missing'])}</i>"]
-        return []
-    icon = "😴" if conf >= 70 else "↩️" if conf >= 40 else "🐢"
-    return [f"{icon} <b>DORMANCY {conf:.0f}/100</b> · "
-            f"<b>{esc((verdict or '').upper())}</b>"]
-
-
-def _activity_block(intel: dict) -> list[str]:
-    """How this wallet normally spends its time, next to what it did now.
-
-    The numbers that make a dormancy claim checkable rather than assertable:
-    the current gap against the wallet's own median and maximum. Without them
-    "silent for 14 days" is a fact with no meaning attached -- it is enormous
-    for one wallet and a Tuesday for another.
-    """
-    d = (intel or {}).get("dormancy") or {}
-    s = d.get("stats") or {}
-    if not s.get("episodes"):
-        return []
-    rows = []
-    if d.get("gap_sec"):
-        rows.append(f"Current gap      <b>{_gap_words(d['gap_sec'])}</b>")
-    if s.get("median_gap_sec"):
-        rows.append(f"Its typical gap  <b>{_gap_words(s['median_gap_sec'])}</b>"
-                    + (f" · {d['ratio']:.1f}x" if d.get("ratio") else ""))
-    if s.get("max_gap_sec"):
-        rows.append(f"Longest ever     <b>{_gap_words(s['max_gap_sec'])}</b>")
-    if s.get("active_days_90d"):
-        rows.append(f"Active days 90d  <b>{s['active_days_90d']}</b>"
-                    f" over {s.get('episodes_90d', 0)} sessions")
-    if not rows:
-        return []
-    out = ["", "🕒 <b>ACTIVITY</b>", quoted(rows)]
-
-    # The verdict in a sentence, because four numbers do not interpret
-    # themselves for somebody glancing at a phone.
-    reasons = [r for r in (d.get("reasons") or []) if r.get("sign") in "+−?"]
-    if reasons:
-        out.append(quoted([f"{r['sign']} {esc(r['text'])}" for r in reasons[:3]]))
-    return out
-
-
-def _signal_banner(intel: dict) -> list[str]:
-    """SIGNAL 82/100 · STRONG. The line the whole card is arranged around."""
-    sig = (intel or {}).get("signal") or {}
-    score = sig.get("score")
-    if score is None:
-        return []
-    band = (sig.get("band") or "").upper()
-    icon = ("🔥" if score >= 80 else "⭐" if score >= 70
-            else "◆" if score >= 55 else "◇")
-    conf = sig.get("confidence") or "low"
-    line = (f"{icon} <b>SIGNAL {score:.0f}/100</b> · <b>{esc(band)}</b>"
-            f" · <i>{esc(conf)} confidence</i>")
-    # A weak score is never allowed to read as a verdict on the wallet. It is a
-    # statement about how much this BUY moves relative to the token, and a $200
-    # buy from an excellent wallet lands here.
-    #
-    # And with no wallet profile at all, the score says only that. Reported:
-    # "weak score" followed by "No profile computed" read as a low opinion of
-    # the wallet, when nothing about the wallet had been measured.
-    profiled = bool(((intel or {}).get("quality") or {}).get("available"))
-    # Unprofiled: the label above the banner already says it scores the buy
-    # against the token only, so the banner does not repeat it.
-    if profiled and score < 55:
-        line += ("\n<i>Low significance buy — the alert still fired on its "
-                 "own merits</i>")
-    axes = sig.get("axes_missing") or []
-    if axes:
-        line += (f"\n<i>Scored without {esc(', '.join(axes))} — "
-                 "not enough was readable</i>")
-    return [line]
-
-
-def _secondary_score(intel: dict) -> list[str]:
-    """The signal score, labelled as what it is: a summary, after the facts.
-
-    Named for what it measures. With no wallet profile it is a score of the
-    BUY against the token, and "Summary score" above a wallet section saying
-    "no profile computed" read as a rating of a wallet nobody measured."""
-    banner = _signal_banner(intel)
-    if not banner:
-        return []
-    profiled = bool(((intel or {}).get("quality") or {}).get("available"))
-    label = ("Summary score" if profiled
-             else "Buy score — token-relative, not a wallet rating")
-    return ["", f"<i>{label}</i>", quoted(banner)]
-
-
-def _why_this_one(hit: dict) -> list[str]:
-    """WHY THIS ONE: the evidence each label was given, as a list."""
-    # The size reason says exactly what the "Wallet worth" line already said,
-    # and the badge said before that. What belongs here is the detail a badge
-    # cannot carry: how long it slept, how old it is, who it is.
-    reasons = hit.get("reasons") or []
-    why = [r for r in reasons if not r.startswith("wallet holds $")]
-    # ...unless that leaves nothing. Dropping the size reason is right when
-    # something else explains the alert; when it is the ONLY reason, dropping it
-    # removes the whole section and the card stops saying why it fired.
-    why = why or reasons
-    if not why:
-        return []
-    return ["", "<b>WHY THIS ONE</b>", quoted([f"• {esc(r)}" for r in why])]
-
-
-#: How many reasons the glance carries. Two fit a phone line; the rest are in
-#: WHY THIS ONE inside the fold.
+#: How many of the judge's reasons the why line carries. Two fit a phone
+#: line; the rest are on the dashboard.
 WHY_GLANCE_MAX = 2
 
 
 def _why_glance(hit: dict) -> str | None:
-    """The alert's top reasons as ONE glance line, from the same list (and the
-    same size-reason rule) as `_why_this_one`. None when there are none --
-    never a made-up reason."""
+    """The alert's top reasons as ONE line. The size reason ("wallet holds
+    $...") says what the worth line and the badge already said, so it goes
+    -- unless it is the ONLY reason, when dropping it would leave the card
+    not saying why it fired. None when there are none: never a made-up
+    reason."""
     reasons = hit.get("reasons") or []
     why = [r for r in reasons if not r.startswith("wallet holds $")] or reasons
     if not why:
         return None
     return "💡 <b>Why</b> — " + esc(" · ".join(why[:WHY_GLANCE_MAX]))
-
-
-def _significance_block(intel: dict) -> list[str]:
-    """How big this buy is against the token, the market and the wallet."""
-    buy = (intel or {}).get("buy") or {}
-    if buy.get("score") is None:
-        if buy.get("reason_missing"):
-            return ["", "🎯 <b>BUY SIGNIFICANCE</b>",
-                    quoted([f"<i>{esc(buy['reason_missing'])}</i>"])]
-        return []
-    rows = []
-    r = buy.get("ratios") or {}
-    if r.get("mcap") is not None:
-        rows.append(f"of market cap   <b>{esc(_ratio_pct(r['mcap']))}</b>")
-    if r.get("liquidity") is not None:
-        rows.append(f"of liquidity    <b>{esc(_ratio_pct(r['liquidity']))}</b>")
-    if r.get("volume") is not None:
-        rows.append(f"of 24h volume   <b>{esc(_ratio_pct(r['volume']))}</b>")
-    if r.get("wallet") is not None:
-        # The basis travels with the number. A floor understates the wallet and
-        # so overstates this ratio, and a reader has to be able to tell.
-        floor = "" if buy.get("worth_exact") else " <i>(worth is a floor)</i>"
-        rows.append(f"of this wallet  <b>{esc(_ratio_pct(r['wallet']))}</b>{floor}")
-    if buy.get("first_entry") is True:
-        rows.append("<i>a first position in this token</i>")
-    elif buy.get("first_entry") is False:
-        rows.append("<i>adding to a position already held</i>")
-
-    missing = buy.get("inputs_missing") or []
-    if missing:
-        rows.append(f"<i>not read: {esc(', '.join(missing))}</i>")
-    if not rows:
-        return []
-    head = (f"🎯 <b>BUY SIGNIFICANCE {buy['score']:.0f}/100</b>"
-            f" · <i>{esc(buy.get('band') or '')}</i>")
-    return ["", head, quoted(rows)]
-
-
-def _ratio_pct(r: float) -> str:
-    """A ratio as a percentage nobody has to count zeros in."""
-    p = r * 100
-    if p >= 10:
-        return f"{p:.0f}%"
-    if p >= 1:
-        return f"{p:.1f}%"
-    if p >= 0.01:
-        return f"{p:.2f}%"
-    return f"{p:.4f}".rstrip("0").rstrip(".") + "%"
-
-
-# The scores worth a line on a card. The engine computes ten; a card that
-# printed all of them would bury the three that change how the buy reads.
-CARD_SCORES = (("smart_money", "Smart money"), ("trader", "Trader"),
-               ("bot", "Bot"), ("whale", "Whale"), ("kol_like", "KOL-like"),
-               ("sniper", "Sniper"))
-
-
-def _wallet_block(intel: dict) -> list[str]:
-    """What is known about the buyer, and what plainly is not.
-
-    A score of None is printed as "not enough history", never as 0 and never
-    omitted. Omitting it is how a reader concludes the bot checked and found
-    nothing, when it did not check.
-    """
-    q = (intel or {}).get("quality") or {}
-    if not q.get("available"):
-        # One line. It was a three-line section saying nothing was measured,
-        # which cost a phone screen of scrolling to learn an absence.
-        reason = q.get("reason") or "no profile computed for this wallet yet"
-        return ["", f"🧠 <b>WALLET INTELLIGENCE</b> · <i>{esc(reason)} — "
-                    f"not a finding about the wallet.</i>"]
-
-    scores = q.get("scores") or {}
-    named, unscored = [], []
-    for key, label in CARD_SCORES:
-        s = (scores.get(key) or {})
-        if s.get("score") is None:
-            unscored.append(label.lower())
-        else:
-            named.append(f"{label} <b>{s['score']:.0f}</b>")
-    rows = []
-    if named:
-        rows.append(" · ".join(named))
-    if unscored:
-        rows.append(f"<i>not enough history to score: "
-                    f"{esc(', '.join(unscored))}</i>")
-
-    t = q.get("trading") or {}
-    pnl = q.get("pnl") or {}
-    stats = []
-    if t.get("win_rate") is not None:
-        # The denominator, always. A win rate over four positions and one over
-        # four hundred are the same number and different facts.
-        stats.append(f"Win rate <b>{t['win_rate']:.0f}%</b> over "
-                     f"{t.get('graded_positions')} closed positions")
-    elif t.get("win_rate_withheld"):
-        # The threshold travels in the payload rather than being imported.
-        # audit/ imports nothing from intel/ -- that direction is what makes
-        # "the bot still works without all of this" structural rather than a
-        # promise, and one integer is not worth spending it.
-        need = t.get("min_graded")
-        stats.append(f"<i>Win rate withheld — only {t.get('graded_positions')} "
-                     f"closed priced position"
-                     f"{'' if t.get('graded_positions') == 1 else 's'}"
-                     + (f", {need} needed" if need else "") + "</i>")
-    if t.get("trade_count"):
-        stats.append(f"{t['trade_count']} trades recorded")
-    if pnl.get("realised_usd") is not None:
-        cover = ""
-        if pnl.get("priced_positions") is not None and pnl.get("positions"):
-            cover = (f" <i>(over {pnl['priced_positions']} of "
-                     f"{pnl['positions']} positions)</i>")
-        stats.append(f"Realised {signed(pnl['realised_usd'])}{cover}")
-    if t.get("median_hold_seconds"):
-        stats.append(f"Holds {_hold(t['median_hold_seconds'])} on average")
-    if t.get("early_entry_rate") is not None and t.get("early_entry_samples"):
-        stats.append(f"Early in {t['early_entry_rate']:.0f}% of "
-                     f"{t['early_entry_samples']} tokens")
-    rows += stats
-
-    dq = (q.get("data_quality") or {}).get("level")
-    if dq in ("thin", "none"):
-        rows.append("<i>Thin history — read the above lightly</i>")
-    if not rows:
-        return []
-    return ["", "🧠 <b>WALLET INTELLIGENCE</b>", quoted(rows)]
-
-
-def _why_scored(intel: dict) -> list[str]:
-    """The arithmetic, in words. §13: the reader must see WHY the score exists."""
-    sig = (intel or {}).get("signal") or {}
-    reasons = sig.get("reasons") or []
-    if not reasons or sig.get("score") is None:
-        return []
-    out = []
-    # The buy-size ratios are already printed, with their basis, in BUY
-    # SIGNIFICANCE a few lines up. Repeating all four here made the same four
-    # percentages the longest part of the card.
-    shown = ((intel or {}).get("buy") or {}).get("score") is not None
-    ratio = ("of market cap", "of liquidity", "of 24h volume",
-             "of what the wallet holds")
-    if shown:
-        reasons = [r for r in reasons
-                   if not any(k in (r.get("text") or "") for k in ratio)]
-    if not reasons:
-        return []
-    for r in reasons[:6]:
-        sign = r.get("sign") or "·"
-        text = esc(r.get("text") or "")
-        basis = r.get("basis")
-        out.append(f"{sign} {text}" + (f" <i>({esc(basis)})</i>" if basis else ""))
-    return ["", "<b>WHY THIS SCORE</b>", quoted(out)]
 
 
 def followup(step: dict) -> str:
@@ -4010,6 +3670,9 @@ def followup(step: dict) -> str:
 
     Reads what data/followup.observe recorded and invents nothing: a state of
     "unknown" is printed as unknown, with the reason, rather than as holding.
+    A glance (CARD STYLE v2): what the wallet did, the market second, then
+    the wallet and the CA whole to copy -- it replies to the alert, but may
+    land without it.
     """
     sym = _ticker(step.get("symbol") or "")
     hz = esc(step.get("horizon") or "")
@@ -4025,40 +3688,44 @@ def followup(step: dict) -> str:
 
     L = [f"{icon} <b>{hz} UPDATE</b> · <b>{esc(sym)}</b> — {headline}"]
 
-    body = []
+    detail = step.get("detail") if isinstance(step.get("detail"), dict) else None
+    did = []
     if step.get("added_usd"):
-        body.append(f"Added <b>{money(step['added_usd'])}</b>"
-                    + (f" over {step['buys_since']} buys"
-                       if (step.get("buys_since") or 0) > 1 else ""))
+        did.append(f"Added <b>{money(step['added_usd'])}</b>"
+                   + (f" over {step['buys_since']} buys"
+                      if (step.get("buys_since") or 0) > 1 else ""))
     if step.get("sold_usd"):
         # The SHARE sold, by quantity. Proceeds over cost is a return, not a
         # share, and printing it as one produced "sold 240% of what it put in"
         # about a wallet that sold most of a position after the token tripled.
-        pctq = (step.get("detail") or {}).get("sold_share_pct")             if isinstance(step.get("detail"), dict) else step.get("sold_share_pct")
+        pctq = (detail.get("sold_share_pct") if detail is not None
+                else step.get("sold_share_pct"))
         share = f" — <b>{pctq:.0f}%</b> of what it held" if pctq is not None else ""
-        body.append(f"Sold <b>{money(step['sold_usd'])}</b>{share}")
-    realised = (step.get("detail") or {}).get("realised_usd") \
-        if isinstance(step.get("detail"), dict) else step.get("realised_usd")
+        did.append(f"Sold <b>{money(step['sold_usd'])}</b>{share}")
+    realised = (detail.get("realised_usd") if detail is not None
+                else step.get("realised_usd"))
     if realised:
-        body.append(f"Realised <b>{signed(realised)}</b>")
+        did.append(f"realised <b>{signed(realised)}</b>")
+    if did:
+        L.append(" · ".join(did))
 
     # The market, second and clearly separate. §23: a call that went +200%
     # while the buyer sold at +12% is not a good call for whoever followed it,
-    # and one number cannot say that.
-    if step.get("market_pct") is not None:
-        body.append(f"Token <b>{_delta(step['market_pct'])}</b> since the alert")
-    else:
-        body.append("<i>Token move not measurable at this checkpoint</i>")
+    # and one number cannot say that. Tied back to the call it is grading,
+    # which is the whole point of keeping the alert-time snapshot.
+    market = (f"Token <b>{_delta(step['market_pct'])}</b> since the alert"
+              if step.get("market_pct") is not None
+              else "<i>Token move not measurable at this checkpoint</i>")
+    if step.get("signal_score") is not None:
+        market += f" · <i>Original signal: {step['signal_score']:.0f}/100</i>"
+    L.append(market)
 
     if state == "unknown" and step.get("basis"):
-        body.append(f"<i>{esc(step['basis'])}</i>")
-
-    L.append(quoted(body))
-
-    if step.get("signal_score") is not None:
-        # Tied back to the call it is grading, which is the whole point of
-        # keeping the alert-time snapshot.
-        L += ["", f"<i>Original signal: {step['signal_score']:.0f}/100</i>"]
+        L.append(f"<i>{esc(step['basis'])}</i>")
+    if step.get("wallet"):
+        L.append(_buyer_line(step["wallet"]))
+    if step.get("token"):
+        L.append(_ca_line(step["token"]))
     return fit(L)
 
 
@@ -4098,36 +3765,6 @@ def outcome_card(alert_id: int, out: dict, symbol: str | None = None) -> str:
     return fit(L)
 
 
-def _history_block(intel: dict) -> list[str]:
-    """This wallet's last few signals, and what came of them.
-
-    §13. Alert-time and outcome are printed as separate columns because they
-    are separate claims: the score is what was known when the call was made,
-    the ROI is what happened afterwards, and a history that blends them is one
-    nobody can learn from.
-
-    An alert with no measured outcome yet prints "pending", never 0% -- an
-    unmeasured call is not a flat call.
-    """
-    rows = (intel or {}).get("history") or []
-    if not rows:
-        return []
-    lines = []
-    for r in rows:
-        when = _ago(r.get("triggered_at")) if r.get("triggered_at") else "?"
-        sym = esc((r.get("symbol") or (r.get("token") or "")[:8]) or "?")
-        kind = esc((r.get("alert_type") or "").replace("_", "+"))
-        score = (f"{r['signal_score']:.0f}" if r.get("signal_score") is not None
-                 else "—")
-        peak = r.get("peak_roi_pct")
-        got = _delta(peak) if peak is not None else "<i>pending</i>"
-        lines.append(f"{when} · <b>{sym}</b> · {kind} · signal {score} → {got}")
-    return ["", f"<b>ITS LAST {len(lines)} SIGNAL"
-                f"{'' if len(lines) == 1 else 'S'}</b> "
-                "<i>— score when called, result after</i>",
-            quoted(lines)]
-
-
 def _worth_tail(read: dict) -> str:
     """The non-exact half of a worth statement, for cards that print their own
     label in front of it ("Net worth ...")."""
@@ -4147,75 +3784,37 @@ def _worth_tail(read: dict) -> str:
 
 
 def worth_line(read: dict) -> str:
-    """The one line about what the wallet is worth. Always exactly one.
+    """The one statement about what the wallet is worth, short enough to share
+    the alert's wallet line (CARD STYLE v2). Always exactly one: an absent
+    worth is indistinguishable from a card that rendered wrong, and it is the
+    field a reader checks first. Five states, never fewer:
 
-    An absent line is indistinguishable from a card that rendered wrong, and
-    this is the field a reader checks first.
+      exact     'Worth $312k'
+      floor     'Worth at least $41 (SOL alone; rest unpriced)' -- a floor read
+                as a total is the mistake this wording exists to stop
+      unpriced  'Worth unknown — 6 tokens, none priced': NOT empty -- the
+                explorer answered and has no rate; "empty" told the reader to
+                stop looking at a wallet holding six tokens
+      empty     'Wallet empty (nothing priced now)' -- a finding, not a failure
+      unknown   'Worth could not be priced', and when the index refused, that
+                it did: a rate limit is not a reading of zero
     """
     kind = read["kind"]
     if kind == "exact":
-        return (f"Wallet worth <b>{money(read['usd'])}</b> across "
-                f"{read.get('positions') or 0} positions")
+        return f"Worth <b>{money(read['usd'])}</b>"
     if kind == "empty":
-        return "Wallet is <b>empty</b> — <i>nothing priced in it right now</i>"
+        return "Wallet <b>empty</b> <i>(nothing priced now)</i>"
     if kind == "unpriced":
-        # Not "empty". The explorer answered and the wallet holds things; what
-        # is missing is a rate for any of them, which is a statement about the
-        # index rather than about the wallet. Saying "empty" here told the
-        # reader to stop looking at a wallet holding six tokens.
         n = read.get("unpriced") or 0
-        return (f"Wallet holds <b>{n} token{'' if n == 1 else 's'}</b> "
-                "<i>— none of them priced, so what it is worth is unknown "
-                "rather than nothing</i>")
+        return (f"Worth <i>unknown — {n} token{'' if n == 1 else 's'}, "
+                "none priced</i>")
     if kind == "floor":
-        # "At least", and then what that at-least is made of. A floor read as a
-        # total is the mistake this wording exists to stop.
         held = " and ".join(read.get("parts") or []) or "what it holds"
-        return (f"Wallet holds <b>at least {money(read['usd'])}</b> "
-                f"<i>— {held} alone; the price index would not value the "
-                "rest</i>")
-    # Named, not shrugged at. A pricing call that was rate-limited is a
-    # different fact from a wallet holding nothing priceable, and the reader
-    # can act on the difference: one is worth re-checking.
-    return ("Wallet worth <i>could not be priced</i>"
-            + (" <i>— the price index did not answer, not a reading of "
-               "zero</i>" if read.get("error") else ""))
-
-
-def _position_block(hit: dict) -> list[str]:
-    """Everything this wallet has done with this token, and where it stands.
-
-    Only on a card that is not a first buy — on a first buy there is nothing to
-    summarise, and the buy line already says so.
-
-    The window is named. A hundred transactions is the most that can be read in
-    one pass, so a wallet past that gets "its last 100 transactions" rather than
-    "since its first buy", because the difference changes what the totals mean.
-    """
-    p = hit.get("position") or {}
-    if not p or not (p.get("buys") or p.get("sells")):
-        return []
-
-    scope = (f"its last {p.get('txs') or 0} transactions" if p.get("partial")
-             else "since its first buy")
-    L = ["", f"<b>ITS POSITION</b> <i>— {scope}</i>"]
-    rows = [f"{p['buys']} buys · {p['sells']} sells",
-            f"Put in {money(p['boughtUsd'])} · took out {money(p['soldUsd'])}"]
-    if p.get("openUsd") is not None:
-        rows.append(f"Still holding {money(p['openUsd'])}"
-                    f" against {money(p['openCostUsd'])} of cost")
-    net = p.get("netUsd")
-    if net is not None:
-        parts = [f"Net <b>{signed(net)}</b>"]
-        if p.get("realisedUsd") is not None and p.get("unrealisedUsd") is not None:
-            parts.append(f"{signed(p['realisedUsd'])} realised, "
-                         f"{signed(p['unrealisedUsd'])} on paper")
-        rows.append(" — ".join(parts))
-    L.append(quoted(rows))
-    # SOL is priced at today's rate for every leg, which is close over the hours
-    # a position like this lives but is not exact, and saying so costs one line.
-    L.append("<i>Approximate: SOL valued at today's price throughout.</i>")
-    return L
+        return (f"Worth <b>at least {money(read['usd'])}</b> "
+                f"<i>({esc(held)} alone; rest unpriced)</i>")
+    return ("Worth <i>could not be priced"
+            + (" — the price index did not answer" if read.get("error") else "")
+            + "</i>")
 
 
 def _link(chain, kind: str, value) -> str:
@@ -4296,14 +3895,12 @@ def _explorer_host(chain) -> str:
 
 
 def watch_alert(hit: dict) -> str:
-    """One buyer, worth interrupting a group for.
-
-    Ordered by what someone glancing at a phone needs: who, what kind, how much,
-    at what valuation. The reasons underneath are why this wallet passed the
-    filter when the hundred buys around it did not — an alert that does not say
-    why it fired trains people to ignore it.
+    """One buyer, worth interrupting a group for -- as a glance (CARD STYLE
+    v2, above watch_dca): who and how much, at what cap, what the wallet is
+    worth, and the one reason this buy passed the filter when the hundred
+    around it did not. An alert that does not say why it fired trains
+    people to ignore it; one that says everything is not read at all.
     """
-    g = hit.get("gmgn") or {}
     addr = hit.get("owner") or hit.get("address")
     labels = list(hit.get("labels") or [])
     # A whale badge is a claim about money, so it stands exactly as long as the
@@ -4319,228 +3916,48 @@ def watch_alert(hit: dict) -> str:
             labels = ["buyer"]
     tiers = _badges(labels)
 
-    # The headline follows the EVIDENCE, not the label.
-    #
-    # A dormant label whose historical check says the gap is ordinary FOR THIS
-    # WALLET must not print DORMANT. That is the false positive this release
-    # exists to end, and printing it anyway above numbers that contradict it is
-    # worse than either alone. The alert still fires and the judge is untouched
-    # -- only the name changes, to one the evidence supports.
+    # The headline follows the EVIDENCE, not the label: a dormant label whose
+    # historical check says the gap is ordinary FOR THIS WALLET must not print
+    # DORMANT. The alert still fires and the judge is untouched -- only the
+    # name changes, to one the evidence supports.
     intel = hit.get("intel") or {}
     tiers = _reclassify(tiers, intel)
 
-    # "added to" ONLY when the history says there was something to add to.
-    #
-    # This read `"bought" if priorTxs == 0 else "added to"`, so an unknown
-    # history -- which is every EVM alert, because it is not read there -- was
-    # headed "DORMANT added to $ASTEROID". judge_base sets priorTxs to None
-    # under a comment saying that stops the card "announcing a first entry it
-    # has no way to know is one", and the headline then went and announced a
-    # top-up it equally could not know. The body has always got this right:
-    # "First buy —" when verified, "Added" when verified, a plain "Bought" when
-    # not. The headline was the half still making a claim.
-    #
-    # "bought" is the neutral of the two, not the stronger one. It is true of a
-    # first buy and true of a top-up; "added to" is FALSE of a first buy. So
-    # unknown reads as "bought" and the body carries the distinction when there
-    # is one to carry.
-    verb = "added to" if (hit.get("priorTxs") or 0) > 0 else "bought"
+    # "added" ONLY when the history says there was something to add to. This
+    # read `"bought" if priorTxs == 0 else "added to"`, so an unknown history
+    # -- every EVM alert, where it is not read -- was headed "DORMANT added to
+    # $ASTEROID", a top-up nobody could know. "bought" is the neutral of the
+    # two: true of a first buy and of a top-up, where "added" is FALSE of a
+    # first buy. The wallet line carries "first buy" when that is verified.
+    verb = "added" if (hit.get("priorTxs") or 0) > 0 else "bought"
     # One icon per kind of buyer, so a scrolling reader can tell a whale from a
     # dormant wallet before reading a word. First matching tier wins.
     joined = " ".join(tiers).upper()
     icon = ("💤" if any(k in joined for k in ("DORMANT", "RE-ENTRY", "INFREQUENT"))
             else "🐋" if "WHALE" in joined
             else "🟢" if "FRESH" in joined else "🚨")
-    chain = hit.get("chain")
     # The stored quality verdict names the event when it is a good one
     # (section 46). DORMANT is the badge that SURVIVED _reclassify, so a
     # wallet the historical check called a re-entry is not "dormant" here.
     verdict = intel.get("verdict") or None
     dormant = any(t.upper() in _DORMANT_BADGES for t in tiers)
     named = verdict_name(verdict, dormant=dormant, event="BUY")
-    chart_link = (f'<a href="{_link(chain, "chart", hit.get("mint"))}">'
-                  f"<b>{esc(_ticker(hit.get('symbol')))}</b></a>")
     if named:
         rest = [t for t in tiers
                 if not ("DORMANT" in named and t.upper() in _DORMANT_BADGES)]
-        L = [f"{icon} <b>{esc(named)}</b> · {chart_link}"
-             + (f" · <b>{esc(' · '.join(rest))}</b>" if rest else "")]
+        head = f"{icon} <b>{esc(' · '.join([named, *rest]))}</b> · {_size(hit)}"
     else:
-        L = [f"{icon} <b>{esc(' · '.join(tiers))}</b> {verb} {chart_link}"]
-
-    # The headline: how much, at what market cap. Both, because "$4k in" reads
-    # very differently at a $200k cap than at $40m.
-    # Said outright rather than left to be inferred. This card only ever fires
-    # on a wallet's first buy of a watched token -- a top-up gets the one-line
-    # notice instead -- and that distinction is the whole point of the alert,
-    # so it goes in words.
-    # "First buy" alone claims more than was checked: a watch sees only what has
-    # happened since it started, and the wallet may have been trading this token
-    # all morning.
-    # Three different statements, and only one of them is a claim about history.
-    #
-    #   0 prior transactions   this really is the first buy — say so plainly
-    #   N prior transactions   it has been trading this token; a top-up
-    #   unknown                the lookup failed; claim only what was seen
-    #
-    # Counting the token account's own history is what settles it. The old test
-    # compared position value, which reads an unpriced wallet as empty and empty
-    # as new -- and announced a wallet with a hundred prior transactions as a
-    # first buyer, over and over.
-    prior = hit.get("priorTxs")
-    if prior:
-        # The exact figure when the position was walked back to its first
-        # transaction; the capped one only when it was not. "100+" was an
-        # artefact of the first page, not a fact about the wallet.
-        pos = hit.get("position") or {}
-        exact = (pos.get("txs") - 1) if (pos.get("txs") and not pos.get("partial")) else None
-        count = f"{exact}" if exact is not None else f"{prior}+"
-        bought = (f"<b>Added {_buy_size(hit)}</b>"
-                  f" — <i>already {count} transactions on this token</i>")
-    elif prior == 0:
-        bought = f"<b>First buy — {_buy_size(hit)}</b>"
-    else:
-        # priorTxs is None: the history lookup did not answer. It is NOT zero,
-        # and it is not "the first buy I saw" either -- both of those are claims
-        # about a history nobody read. Say only what is certain: a buy happened.
-        #
-        # Said plainly because the wrong version of this line survived three
-        # reports: a wallet with a hundred prior transactions kept being
-        # announced as a first buyer, and every fix so far addressed why the
-        # lookup failed rather than what to print when it does.
-        bought = f"<b>Bought {_buy_size(hit)}</b>"
-    # The EVENT, straight under the headline (the hard rule: who, token,
-    # action, amount, entry MC before anything else). The size and the cap it
-    # was paid at are one fact -- "$4k in" reads very differently at a $200k
-    # cap than at $40m -- so they share a line, and the cap is named ENTRY MC:
-    # it is what the market was worth when this wallet bought, not now.
-    if hit.get("mcap"):
-        bought += f" at <b>{money(hit['mcap'])}</b> entry MC"
-    else:
-        bought += " <i>· entry MC unavailable</i>"
-    L.append(bought)
-    # The CA is what a reader copies, so it stays whole and tap-to-copy; the
-    # buyer is a short link to its page here, and its full address closes the
-    # folded details (.185: "too big for an alert card").
-    L.append(f"👤 <b>Buyer</b> {_addr_link(chain, addr or '')}")
-    L.append(f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>")
-    banner = _dormancy_banner(intel)
-    if banner:
-        L.append(quoted(banner))
-
-    # At a glance: the few lines that decide whether to open anything else.
-    glance = []
-    if hit.get("mcapAtWatch") and hit.get("mcap"):
-        delta = (hit["mcap"] / hit["mcapAtWatch"] - 1) * 100
-        if abs(delta) >= 5:
-            glance.append(f"{_delta(delta)} since you started watching "
-                          f"({money(hit['mcapAtWatch'])})")
-    if line := _token_line(hit):
-        glance.append(line)
-    if hit.get("qty"):
-        glance.append(f"Got {_amount(hit['qty'])} {esc(hit.get('symbol') or 'tokens')}"
-                      + (f" — {hit['supplyPct']:.2f}% of supply" if hit.get("supplyPct") else ""))
-    if hit.get("heldBefore"):
-        glance.append(f"<i>Already held about {money(hit['heldBefore'])} of it before "
-                      f"this — not a new position</i>")
-    # Always a line here. An absent one is indistinguishable from a card that
-    # rendered wrong, and this is the field a reader checks first. Three
-    # states, not two: a wallet that holds nothing is not one that could not
-    # be read, and one that sold out an hour ago is the most interesting.
-    glance.append(worth_line(read))
-    glance += verdict_glance(verdict, dormant=dormant, action=(
-        "re-entered a watched token" if dormant else "bought a watched token"))
-    glance.append(_score_glance(intel))
-    # WHY IT MATTERS, above the fold (§46). Every element of the order was on
-    # this card except that one, which sat inside the folded details -- so
-    # the card a reader actually saw said who bought and how much, and never
-    # why RayTrack thought it worth an interruption. The top reasons ride
-    # here; the full list stays in the fold, whose budget is untouched.
-    glance.append(_why_glance(hit))
-    L.append(quoted([g for g in glance if g]))
-
-    # Everything else, folded (see _alert_details): why RayTrack alerted --
-    # the evidence that made this buy pass the filter -- then how the wallet
-    # normally spends its time, how significant the buy is, who the buyer is,
-    # the score's working, its 30-day record, its position here and what else
-    # it holds. Each block renders nothing when its data did not arrive.
-    detail = (_why_this_one(hit) + verdict_detail(verdict)
-              + _activity_block(intel) + _significance_block(intel)
-              + _wallet_block(intel) + _freshness_block(intel)
-              + _connections_block(intel) + _history_block(intel)
-              + _secondary_score(intel) + _why_scored(intel))
-
-    # Whether this wallet has ever been right. Cached where possible, and simply
-    # absent when it is not — a missing record is never dressed up as a finding.
-    if not g:
-        # "No record" and "I could not read the record" are different claims,
-        # and printing the first when the second is true says something false
-        # about a wallet nobody managed to look up. The wallet in the report
-        # had six buys and two sells on GMGN; the lookup had timed out behind
-        # a throttle.
-        err = hit.get("gmgnError")
-        why = hit.get("gmgnWhy")
-        if err == "not on this chain":
-            # Kept for records written before the EVM record builder existed:
-            # an alert already on screen re-renders through here. New alerts on
-            # Ethereum and Base carry a real reason now, below.
-            said = ("<i>Not available on this chain — the trading record "
-                    "covers Solana wallets only.</i>")
-        elif why:
-            # An answer, not a failure. The wallet was read and this is what
-            # the reading said -- "no swaps in the last 30 days", "2 tokens
-            # bought and none sold yet". Printing it through the "could not
-            # read" branch would turn a finding into a broken lookup, which is
-            # the same mistake in the opposite direction.
-            said = f"<i>{esc(why[0].upper() + why[1:])}</i>"
-        elif err:
-            said = ("<i>Could not read its trading record — "
-                    + ("no GMGN key configured" if err == "no key"
-                       else "the lookup timed out" if err == "timed out"
-                       else f"the lookup failed ({esc(err)})")
-                    + ". This is not the same as having none.</i>")
-        else:
-            said = "<i>No trading record found for this wallet</i>"
-        detail += ["<b>ITS LAST 30 DAYS</b> <i>— every token, not just this one</i>", said]
-    if g:
-        # Always, never conditionally. Skipping the line when there is no win
-        # rate left a record block that opened on "Net -$172" with no hint that
-        # a win rate had been looked for at all -- _winrate says why there is
-        # not one, which is the useful half of the answer for a day-old wallet.
-        rec = [_winrate(g)]
-        if g.get("netUsd") is not None:
-            rec.append(f"Net {signed(g['netUsd'])}")
-        if g.get("avgHoldSec"):
-            rec.append(f"Holds {_hold(g['avgHoldSec'])} on average")
-        # Only tags that did not already become a badge. "Tagged top followed"
-        # under a KOL badge is the same fact for the third time.
-        spare = [t for t in _shown_tags(g)
-                 if t.replace(" ", "_") not in ("top_followed", "top_copytraded", "kol")]
-        if spare:
-            rec.append(f"Tagged <b>{esc(', '.join(spare))}</b>")
-        detail += ["<b>ITS LAST 30 DAYS</b> <i>— every token, not just this one</i>",
-                   " · ".join(rec)]
-
-    detail += _position_block(hit)
-    # "Also" means other than this one. The token just bought is the subject of
-    # the alert, and listing it here read as a second, separate position.
-    this = (hit.get("symbol") or "").strip().lower()
-    held = [p for p in (hit.get("positions") or [])
-            if p["usd"] >= 1000 and p["symbol"].strip().lower() != this][:3]
-    if held:
-        detail += ["<b>ALSO HOLDS</b>",
-                   " · ".join(f"{esc(p['symbol'].strip() or '?')} — {money(p['usd'])}"
-                              for p in held)]
-    L.append(_alert_details("Details", detail, addr))
-
-    # Per chain, not per hope. All three of these were hardcoded to Solana, so
-    # every Base alert offered a Solscan page for a transaction Solscan has
-    # never heard of, a DexScreener path under /solana/, and a GMGN wallet page
-    # for a chain it does not index -- three dead links on a card that was
-    # otherwise correct, and judge_base had been setting "chain" all along.
-    L.append(f'<a href="{_link(chain, "chart", hit.get("mint"))}">Chart</a>'
-             f' · <a href="{_link(chain, "tx", hit.get("sig") or "")}">Transaction</a>'
-             f' · <a href="{_link(chain, "address", addr)}">Wallet</a>')
+        head = f"{icon} <b>{esc(' · '.join(tiers))}</b> {verb} {_size(hit)}"
+    L = [f"{head} · {_chart_link(hit)}",
+         _market_line(hit),
+         # Always a worth: an absent one is indistinguishable from a card
+         # that rendered wrong, and it is the field a reader checks first.
+         " · ".join([worth_line(read), *_history_bits(hit)]),
+         _why_line(hit, intel, verdict, dormant),
+         _record_line(intel, verdict),
+         _buyer_line(addr),
+         _ca_line(hit.get("mint")),
+         _links_line(hit, addr)]
     return blocks(L)
 
 
@@ -5167,11 +4584,12 @@ def track_offer(state: dict | None = None) -> list[str]:
     opens a form rather than switching something on.
     """
     st = state or {}
-    # One line (.185, "too big for an alert card"): it was a rule, the state
-    # and a sentence -- three lines to say on or off.
+    # One short line (CARD STYLE v2): the state, and "one-off" when off --
+    # the footer offers, it never promises anything is scheduled. How to
+    # turn it on is the button under the card, not a sentence on it.
     if st.get("tracking"):
-        return [tracking_line(st) + " · <i>follow-ups come here</i>"]
-    return [tracking_line(st) + " · <i>a one-off — turn tracking on to follow it</i>"]
+        return [tracking_line(st)]
+    return [tracking_line(st) + " · <i>one-off</i>"]
 
 
 def track_keyboard(chain: str, token: str, state: dict | None = None) -> dict:
@@ -5422,6 +4840,12 @@ def wallet_track_update(sub: dict, events: list) -> str:
     return fit(L)
 
 
+#: Wallet events a tracking update shows before "and N more on the token
+#: page". Each is two lines (what it did; its address to copy), so three
+#: keep the card a glance (CARD STYLE v2).
+TRACK_ROWS = 3
+
+
 def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
     """What a tracking check found. Sent ONLY when something happened.
 
@@ -5429,8 +4853,12 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
     a NO_CHANGE check is recorded and stays silent (SS22, SS23). If this
     renders at all, something in the list below is a real event.
 
-    Events are grouped by kind so three wallets adding reads as one thing that
-    happened rather than three separate interruptions.
+    A glance (CARD STYLE v2): the token and its CA, one summary line, one
+    line of market moves and one of the market now, then each wallet event
+    in two lines -- what it did (amount, cap, share, the position before and
+    after, when) and its FULL address to copy with the explorer and the tx
+    beside it -- at most TRACK_ROWS of them, and the expiry. Events are
+    grouped by wallet and side so one trade from two feeds is one entry.
     """
     # WHICH token. The old fallback was the literal word "token", so a
     # subscription saved without a symbol produced "token — tracking update"
@@ -5440,30 +4868,23 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
     # address is the thing somebody pastes somewhere else.
     ca = str(sub.get("token") or "")
     _chain = sub.get("chain")
-    # The MARKET reading this check already took is the third place to look,
-    # and it was not being looked at.
-    #
+    # The MARKET reading this check already took is the third place to look.
     # Reported live: a card headed "EygStH…pump — tracking update" for a token
-    # the reading in the same function knew was called PUMP. The subscription
-    # stores a symbol only if one was known when it was saved, and `due()`
-    # fills it from the `tokens` table -- which has no row for a mint this bot
-    # has never audited. Both can be empty for a token somebody pasted, which
-    # is most of them.
-    #
-    # `market` is already an argument. It cost nothing to ask, and the answer
-    # was sitting in it.
+    # the reading in the same function knew was called PUMP -- the
+    # subscription and the `tokens` table can both be empty for a token
+    # somebody pasted, which is most of them.
     sym = sub.get("symbol") or (market or {}).get("symbol")
     name = (market or {}).get("name")
     title = f"${esc(sym)}" if sym else (esc(_short_addr(ca)) or "a token")
-    L = [f"🔔 <b>{title}</b> — tracking update"]
+    head = f"🔔 <b>{title}</b> — tracking update"
     # The full name beside it when it adds something. "$PUMP" and "Pump" say
     # the same thing twice; "$PUMP · Pump Science" does not.
     if name and str(name).strip().lower() not in (str(sym or "").lower(),
                                                   str(ca).lower()):
-        L.append(f"<i>{esc(str(name)[:48])}</i>")
+        head += f" · <i>{esc(str(name)[:48])}</i>"
+    L = [head]
     if ca:
         L.append(f"🪙 <b>CA</b> <code>{esc(ca)}</code>")
-    L.append(RULE)
 
     market_kinds = ("price_move", "mcap_move", "liquidity_move", "volume_spike")
     moves = [e for e in events or [] if e.get("event") in market_kinds]
@@ -5493,26 +4914,40 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
         L.append(" · ".join(said)
                  + (f" · net <b>{signed(flow)}</b>" if moved else ""))
 
+    # The market, ONE line: what moved since tracking started, then the
+    # reading this check took. The reading is absent rather than zero when
+    # it was not taken -- a failed lookup is not a finding, and this card
+    # must not print a flat price it never read.
+    bits = []
     for r in moves:
         label = esc(r.get("label") or r.get("event"))
         if r.get("event") == "volume_spike":
-            L.append(f"📊 <b>{label}</b> {r.get('ratio', 0):.1f}× "
-                     f"<i>the volume when tracking started</i>")
+            bits.append(f"📊 <b>{label}</b> {r.get('ratio', 0):.1f}×")
             continue
         pct = r.get("pct") or 0
-        L.append(f"{'📈' if pct > 0 else '📉'} <b>{label}</b> {pct:+.1f}% "
-                 f"<i>since tracking started</i>")
+        bits.append(f"{'📈' if pct > 0 else '📉'} <b>{label}</b> {pct:+.1f}%")
+    market_line = (" · ".join(bits) + " <i>since tracking started</i>"
+                   if bits else "")
+    m = market or {}
+    now = []
+    if m.get("marketCap") or m.get("priceUsd"):
+        if m.get("marketCap"):
+            now.append(f"{money(m['marketCap'])} mc")
+        if m.get("liquidityUsd"):
+            now.append(f"{money(m['liquidityUsd'])} liq")
+    if now:
+        market_line += ((" · " if market_line else "")
+                        + f"<i>now {esc(' · '.join(now))}</i>")
+    if market_line:
+        L.append(market_line)
 
-    # Each wallet event on its own, self-contained: time, what kind, who,
-    # what it did and for how much, at what cap, the position before and
-    # after, and why it was flagged. It was "• Whale buy $2.5k" over a bare
-    # address, which left the reader to work out what $2.5k was.
-    for e in entries[:6]:
+    # Each wallet event: what kind, what it did and for how much, at what
+    # cap, the position before and after and when -- on ONE line -- then the
+    # wallet. It was "• Whale buy $2.5k" over a bare address, which left the
+    # reader to work out what $2.5k was.
+    for e in entries[:TRACK_ROWS]:
         icon = {"buy": "🟢", "add": "➕", "sell": "🟠", "exit": "🔴",
                 "cross": "🔵"}[e["kind"]]
-        L.append("")
-        L.append(f"{icon} <b>{esc(' · '.join(e['labels']))}</b>"
-                 + (f" <i>· {_clock_utc(e['ts'])}</i>" if e.get("ts") else ""))
         # HOLDS, not bought. The crossing row has no purchase behind it and
         # `position_usd` is what the bag is worth, so it gets its own verb
         # and its own number rather than borrowing the buy row's.
@@ -5522,7 +4957,7 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
             verb = "bought" if e["side"] == "buy" else (
                 "exited" if e["kind"] == "exit" else "sold")
             amount = e.get("usd")
-        act = f"{_who(e.get('wallet'))} {verb}"
+        act = f"{icon} <b>{esc(' · '.join(e['labels']))}</b> — {verb}"
         if amount:
             act += f" <b>{money(amount)}</b>"
         if e["kind"] == "cross" and e.get("limit"):
@@ -5532,14 +4967,12 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
         if e.get("mcap"):
             act += (f" at <b>{'~' if e.get('mcap_derived') else ''}"
                     f"{money(e['mcap'])}</b> MC")
-        L.append(act)
         if e.get("qty_after") is not None and e.get("qty_before") is not None:
-            pos = f"position {_amount(e['qty_before'])} → {_amount(e['qty_after'])}"
-            if e.get("value_after") is not None:
-                pos += f" <i>(≈{money(e['value_after'])} at that price)</i>"
-            L.append(pos)
-        if e.get("why"):
-            L.append(f"<i>why: {esc(e['why'])}</i>")
+            act += (f" · position {_amount(e['qty_before'])} → "
+                    f"{_amount(e['qty_after'])}")
+        if e.get("ts"):
+            act += f" <i>· {_clock_utc(e['ts'])}</i>"
+        L.append(act)
         # The FULL address in <code>, and somewhere to GO beside it.
         #
         # Reported: "I can't click on the wallets and see on etherscan...
@@ -5548,7 +4981,9 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
         # element both tap-to-copy and tappable-as-a-link, so the address
         # stays in <code> for the copy and the link sits next to it.
         if e.get("wallet"):
-            bits = [f"<code>{esc(e['wallet'])}</code>",
+            who = nickname(e["wallet"])
+            bits = [(f"<b>{esc(who)}</b> " if who else "")
+                    + f"<code>{esc(e['wallet'])}</code>",
                     f'<a href="{_link(_chain, "address", e["wallet"])}">'
                     f'{esc(_explorer_host(_chain))}</a>']
             # The transaction, ONLY where one transaction is what happened.
@@ -5556,39 +4991,20 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
             # a crossing never had one to begin with.
             if e.get("sig"):
                 bits.append(
-                    f'<a href="{_link(_chain, "tx", e["sig"])}">the tx</a>')
-            L.append(" · ".join(bits))
-    if len(entries) > 6:
-        L.append(f"<i>and {len(entries) - 6} more on the token page</i>")
-
-    # The market reading, when one was taken. Absent rather than zero when it
-    # was not -- a failed lookup is not a finding, and this card must not print
-    # a flat price it never read.
-    m = market or {}
-    if m.get("marketCap") or m.get("priceUsd"):
-        parts = []
-        if m.get("marketCap"):
-            parts.append(f"{money(m['marketCap'])} mc")
-        if m.get("liquidityUsd"):
-            parts.append(f"{money(m['liquidityUsd'])} liq")
-        if parts:
-            L += ["", f"<i>{esc(' · '.join(parts))}</i>"]
+                    f'<a href="{_link(_chain, "tx", e["sig"])}">tx</a>')
+            L.append("👤 " + " · ".join(bits))
+    if len(entries) > TRACK_ROWS:
+        L.append(f"<i>and {len(entries) - TRACK_ROWS} more on the token page</i>")
 
     # The expiry, and nothing about how to change it -- the card carries the
-    # buttons now. It used to end "Open the token to change or stop it",
-    # which was an instruction to go and find the token because there was no
-    # other way; reported as "need something to cut it manually". Leaving the
-    # sentence beside a Stop button would be telling somebody to walk when
-    # they are already holding the handle.
-    #
-    # The same three states `tracking_line` distinguishes, for the same
-    # reason: "expires in expired" was this function's helper too.
+    # buttons ("need something to cut it manually"). The same three states
+    # `tracking_line` distinguishes: "expires in expired" was this
+    # function's helper too.
     left = sub.get("expires_at")
     if left:
         secs = int(left) - int(time.time())
-        L += ["", RULE,
-              f"<i>Tracking expires in {esc(_expiry_words(secs))}.</i>"
-              if secs > 0 else "<i>Tracking is expiring now.</i>"]
+        L.append(f"<i>Tracking expires in {esc(_expiry_words(secs))}.</i>"
+                 if secs > 0 else "<i>Tracking is expiring now.</i>")
     return fit(L)
 
 

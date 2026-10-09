@@ -282,3 +282,54 @@ verdict may be in an older rules vocabulary). Traps:
 - One card per `ROSTER_DIGEST_MIN`, netted (added and removed inside the
   window is nothing), ten rows a section, the two sections sharing the
   card's room so neither is pushed off.
+
+### Tracked-wallet cards: the record, the thread, exits, transfers
+
+Reported with a tracked BUY card: "I wanna see this tracking alert on
+dashboard ... it didnt show", and of a ~12x: no word when the wallet "sold
+any, or it took profits, or transferred".
+- **Every room's fate is a `tracked_alerts` row** (`data/tracked_alerts.py`,
+  the one writer), written by `alerts.deliver` beside `db.notifications`
+  (which stays: the dedup and the confluence read it). Claim per room, then
+  SENT with the Telegram message id and `reply_to`, or SUPPRESSED / FAILED
+  with exactly the `notify_skip` reason. Drops before a card is built (the
+  token cooldown, the alert floor, "carried by the confluence card", muted)
+  go through `alerts.suppress` -- these returns used to be silent. Kinds:
+  buy / add / new_position / dca / large_change (per room, from what fired:
+  `trackprefs.card_kind`), sell / trim / take_profit / exit (from the ledger),
+  confluence (one row per member, ONE message id; distribution rows are
+  "sell"), transfer_out. The home group's ops copy is recorded from the
+  message id ops delivery returned (`app._record_home_crowd`).
+- **The thread.** A sell / trim / take_profit / exit / transfer_out REPLIES
+  to `tracked_alerts.anchor` in that room; an add / dca / large_change buy
+  replies only when the room already has an ENTRY card (`rooms_for`); a
+  first buy starts the thread. `allow_sending_without_reply=True` always.
+- **A sell is read from the ledger**, never `db.position` (pruned after 7d,
+  SOL-only cost): `app._on_leg` reads `positions` before and after
+  `_record_leg` (two PK reads); `trackprefs.position_change` classifies --
+  FULL EXIT (open before, flat after, and the chain holds no more), TAKE
+  PROFIT / TRIM (realised on this sell > 0 / < 0; multiple = (realised + cost
+  out) / cost out), else plain SELL with "realised unknown". A realised delta
+  of exactly 0 is the ledger having stored the sale UNPRICED, not a
+  break-even: unknown, never $0. A leg the ledger already had (backfill raced
+  the webhook) has no "before". Exit / take profit / trim are the `exit`
+  category.
+- **The cooldown is for buy noise.** `cooling(mint)` drops buys only (as
+  SUPPRESSED "token cooldown (N min)"); sells and exits are exempt, and only
+  a buy card starts the cooldown.
+- **Transfers out need the second webhook.** The main one is SWAP-only and
+  shared with watched pools; `commands.sync_transfers_webhook` keeps a second
+  (tracked wallets only, `["TRANSFER"]`, `PUBLIC_URL/helius?feed=transfers`,
+  same auth header), run by every `sync_webhook`. Helius bills 100 credits
+  per EDIT, so it is PUT only when the address set changed (fingerprint, and
+  the live webhook compared after a restart); a refusal is UNSUPPORTED with
+  Helius' redacted words. `TRACK_TRANSFERS=0` is OFF. State lives in
+  `transfer_feed` (on /health as `transfers_webhook`, never the key or URL),
+  and the Track vocabulary offers "Tokens moved out" ONLY while it is SYNCED.
+  `app._transfer_out` replies only for a token the ledger holds, only in
+  rooms `rooms_for` returns, only where `kinds_on` has transfer_out; the
+  share must be KNOWN (chain balance after, or the whole ledger bag less
+  earlier transfers) and >= 5%; a dollar figure only from a stored snapshot,
+  labelled not proceeds. Event `transfer_out:{sig}:{wallet}:{mint}`.
+- `track()` stores `alerts_offered` (what the vocabulary offered) whenever
+  the person chose categories, so the modal needs no change.

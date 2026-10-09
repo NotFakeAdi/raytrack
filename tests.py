@@ -25613,9 +25613,15 @@ def test_wallet_alerts_go_only_to_people_who_asked_through_one_gate():
         got = run([r_dm, r_grp], "buy:sig1:W")
         check("both get it: the DM list in the DM, the group list in the group",
               sorted(p["chat_id"] for p in posts), [-100, 11])
-        check("the group's alert says it was tracked there, not 'your'",
-              "Tracked in this group" in next(p["text"] for p in posts
-                                              if p["chat_id"] == -100), True)
+        # CHANGED for CARD STYLE v2: a header that would only say "tracked
+        # here" is no line. The .176 honesty it pinned stays: a group's card
+        # never says "your", and a named list says where it was tracked.
+        grp = next(p["text"] for p in posts if p["chat_id"] == -100)
+        dm = next(p["text"] for p in posts if p["chat_id"] == 11)
+        check("the group's alert never says 'your'", "your" in grp.lower(),
+              False)
+        check("the DM's names its own list", "📌 <b>Uncle</b> · your tracked "
+              "wallet" in dm, True)
         check("landed is reported", len(got), 2)
         posts.clear()
         run([r_dm, r_grp], "buy:sig1:W")
@@ -35113,17 +35119,32 @@ def test_wallet_buy_card_leads_with_the_event_and_its_record_from_the_ledger():
                                {}, 15_270_000.0, None, 100.0)
     finally:
         store.get = real_get
+    # CHANGED for CARD STYLE v2 (owner: "it's not about just dormant card,
+    # any card we get, I dont want too long info. Be precise"): the event,
+    # the market, the one position fact, the ONE why, then the buyer's full
+    # address and the CA, the links last -- no section heading, no quote.
+    # The honesty pinned is unchanged: the record from the LEDGER in USD,
+    # never the legacy registry, never $0 for an unread price.
     lines = card.splitlines()
-    check("the first line is the event: bought, which token, how much",
-          ("BUY $OSAMA" in lines[0], "$163" in lines[0]), (True, True))
-    check("then who, then the token",
-          (lines[1].startswith("👤 <b>Buyer</b>"),
-           lines[2].startswith("🪙 <b>CA</b>")), (True, True))
-    check("then the action and size with its entry MC",
-          lines[3].startswith("Bought <b>16.01M</b> $OSAMA"), True)
-    check("why it matters closes the card, from the LEDGER in USD",
-          "WHY IT MATTERS" in card and "realised <b>+$30</b>" in card
-          and "2 trades" in card, True)
+    check("the first line is the event: bought, how much, which token",
+          (lines[0].startswith("🟢 <b>BUY</b> <b>$163</b>"),
+           ">$OSAMA</a>" in lines[0]), (True, True))
+    check("then the market: the entry MC at the trade's own price",
+          lines[1].startswith("MC <b>$10.2k</b> at entry"), True)
+    check("then what it bought and holds now", lines[2].startswith(
+        "Bought <b>16.01M</b> · holds <b>15.27M</b>"), True)
+    check("then the ONE why, from the LEDGER in USD",
+          ("realised <b>+$30</b>" in lines[3], "2 trades" in lines[3]),
+          (True, True))
+    check("then who (its full address) and the token (its full CA)",
+          (lines[4].startswith("👤 <b>Buyer</b>") and f"<code>{W}</code>"
+           in lines[4], lines[5] == f"🪙 <b>CA</b>  <code>{M}</code>"),
+          (True, True))
+    check("the links close it",
+          (">Chart</a>" in lines[-1], ">Wallet</a>" in lines[-1]),
+          (True, True))
+    check("no section heading, no fold",
+          ("WHY IT MATTERS" in card, "expandable" in card), (False, False))
     check("the legacy registry is not read", touched, [])
     check("one dollar formatter: the card's MC reads like every other card's",
           alerts.fmt_usd(61710), render.money(61710))
@@ -35140,8 +35161,8 @@ def test_wallet_buy_card_leads_with_the_event_and_its_record_from_the_ledger():
     sell = alerts.sell_card(W, tok, 3.1, 310.0, 1e6, "", {}, 0, None, 100.0,
                             record={"trades": 0})
     check("the sell card follows the same order",
-          (sell.splitlines()[0].startswith("🔴 <b>SELL $OSAMA</b>"),
-           "WHY IT MATTERS" in sell), (True, True))
+          (sell.splitlines()[0].startswith("🔴 <b>SELL</b> <b>$310</b>"),
+           "No trade on record yet" in sell), (True, True))
 
     # The CALL, through deliver: the header lands on line two, the event
     # stays first, the notice stays last.
@@ -35187,7 +35208,7 @@ def test_wallet_buy_card_leads_with_the_event_and_its_record_from_the_ledger():
     check("delivered: the event is still the first line",
           sent_lines[0], lines[0])
     check("and the recipient's header is directly under it",
-          sent_lines[1], "👤 <b>Uncle</b> · your tracked wallet")
+          sent_lines[1], "📌 <b>Uncle</b> · your tracked wallet")
     check("with the notice at the foot",
           posts[0]["text"].endswith(alerts.TESTING_NOTICE), True)
     check("inside Telegram's limit", len(posts[0]["text"]) <= 4096, True)
@@ -37633,11 +37654,16 @@ def test_an_alert_with_no_verdict_reads_exactly_as_before():
           meh_buy.replace(" · Unproven", " · <i>not assessed</i>"), base)
     check("no verdict reads 'not assessed', never 'unproven'",
           ("<i>not assessed</i>" in base, "nproven" in base), (True, False))
+    # CHANGED for CARD STYLE v2: the Buyer line moved below the event, the
+    # market and the WHY (the address line, not line two); the ticker on
+    # line one is its chart link. The honesty pinned is the same.
+    buyer = next((x for x in meh_buy.split("\n")
+                  if x.startswith("👤 <b>Buyer</b>")), "")
     check("an UNPROVEN verdict is named as what it is",
           "<b>Buyer</b>  <code>VerdictW" in meh_buy
-          and " · Unproven" in meh_buy.split("\n")[1], True)
+          and " · Unproven" in buyer, True)
     check("its headline is today's", base.split("\n")[0].startswith(
-        "🟢 <b>BUY $TOK</b>"), True)
+        "🟢 <b>BUY</b> "), True)
     good = _stored_verdict()
     named = alerts.buy_card(*args, record=None, verdict=good)
     check("a good dormant tracked wallet is named on its buy",
@@ -39829,6 +39855,723 @@ def test_the_webhook_records_the_trade_before_the_confluence_reads_it():
           "cluster_for" in inspect.getsource(app.evaluate), False)
 
 
+def test_the_buy_card_a_room_got_is_on_record_with_its_telegram_message_id():
+    """Reported with a "🟢 BUY $HeeHaw ... tracked in this group" card: "I got
+    this alert, now I wanna see this tracking alert on dashboard in the
+    respective category and it didnt show". `alerts.deliver` wrote only the
+    legacy `db.notifications` (no token, no message id, no reader). Every
+    room's fate is now a `tracked_alerts` row: SENT with Telegram's message
+    id, or SUPPRESSED with exactly the reason the legacy ledger got -- and
+    the card copies its buyer first ("at least let me copy the buyer")."""
+    import db
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    try:
+        a, other = _conf_wallet(1), -100515151
+        rig.track(a, name="calid good")
+        rig.track(a, chat=other, user=51)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"])
+        rig.personal.set_prefs(other, 51, a, alerts_on=["sell"])
+        sent = rig.trade(a, 1500.0)
+        check("one room got the card", [p["chat_id"] for p in sent], [_CONF_G])
+        rows = {r["chat_id"]: r for r in TA.feed(chain="solana", wallet=a)}
+        g = rows.get(_CONF_G) or {}
+        check("it is on record as SENT, with Telegram's message id",
+              (g.get("state"), g.get("message_id"), g.get("kind")),
+              ("SENT", len(rig.posts), "buy"))
+        check("with the token, the tx, the size and what fired",
+              (g.get("token"), str(g.get("tx_hash"))[:7], g.get("usd"),
+               g.get("categories")), (_CONF_T, "confsig", 1500.0, ["buy"]))
+        legacy = [r["suppression_reason"]
+                  for r in db.notifications(chat_id=other)]
+        o = rows.get(other) or {}
+        check("the room that did not want it is SUPPRESSED, in the legacy "
+              "ledger's own words",
+              (o.get("state"), o.get("why"), legacy),
+              ("SUPPRESSED", "not a category this wallet alerts on",
+               ["not a category this wallet alerts on"]))
+        kb = (sent[0].get("reply_markup") or {}).get("inline_keyboard") or [[]]
+        check("the first button row copies the buyer, then the CA",
+              [b.get("copy_text", {}).get("text") for b in kb[0]],
+              [a, _CONF_T])
+        check("the room's list name is the header, not 'your' in a group",
+              (sent[0]["text"].split("\n")[1],
+               "your" in sent[0]["text"].lower()),
+              ("📌 <b>calid good</b> · tracked in this group", False))
+    finally:
+        rig.restore()
+
+
+def test_a_take_profit_replies_to_the_buy_card_and_says_what_it_realised():
+    """Reported: "if hit like 12-13x but the bot didnt alert about ... the
+    wallet position if wallet sold any, or it took profits". A sell had no
+    category saying took profit or full exit, and never replied to the buy
+    card it continued (no message id was kept anywhere). Now the LEDGER
+    reads the sell -- 35% of the bag at a profit is TOOK PROFIT with what it
+    realised and its multiple on cost, the rest is a FULL EXIT -- each a
+    reply to the room's buy card, on record with the thread."""
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    try:
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy", "exit"])
+        rig.trade(a, 1000.0, qty=1000.0)
+        mid = len(rig.posts)
+        tp = rig.trade(a, 2450.0, side="sell", qty=350.0)
+        t = tp[0]["text"] if tp else ""
+        check("the take profit is sent, as a REPLY to the buy card",
+              (len(tp), tp[0].get("reply_to_message_id") if tp else None,
+               tp[0].get("allow_sending_without_reply") if tp else None),
+              (1, mid, True))
+        check("headlined as what it was: the share, realised, the multiple",
+              (t.split("\n")[0].startswith("💰 <b>TOOK PROFIT</b>"),
+               "sold <b>35%</b> · <b>+$2.1k</b> (7.0x)" in t,
+               "Still holds <b>65%</b>" in t), (True, True, True))
+        row = TA.feed(wallet=a, kinds=["take_profit"])
+        check("on record as a take profit, threaded under the buy",
+              [(r["state"], r["reply_to"], r["categories"]) for r in row],
+              [("SENT", mid, ["exit"])])
+        ex = rig.trade(a, 4550.0, side="sell", qty=650.0)
+        t2 = ex[0]["text"] if ex else ""
+        check("selling the rest is a FULL EXIT with what it realised, "
+              "threaded too",
+              (t2.split("\n")[0].startswith("🚪 <b>FULL EXIT</b>"),
+               "realised <b>+$3.9k</b> (7.0x)" in t2, "Bag closed" in t2,
+               ex[0].get("reply_to_message_id") if ex else None),
+              (True, True, True, mid))
+        check("and recorded as the exit",
+              [r["kind"] for r in TA.feed(wallet=a, states=["SENT"])],
+              ["exit", "take_profit", "buy"])
+    finally:
+        rig.restore()
+
+
+def test_a_sell_inside_the_token_cooldown_is_sent_and_a_cooled_buy_is_on_record():
+    """Reported, the investigation of the ~12x: `cooling(mint)` dropped EVERY
+    tracked sell of a token for 45 minutes after its buy card -- a take
+    profit among them -- and returned without a trace. The cooldown is for
+    buy noise: a sell continues a card the room already has and is exempt,
+    and a buy it drops is recorded SUPPRESSED "token cooldown (45 min)" in
+    both ledgers."""
+    import config
+    import db
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    try:
+        config.TOKEN_COOLDOWN_MIN = 45
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
+                               alerts_on=["buy", "sell", "exit"])
+        rig.trade(a, 1000.0, qty=1000.0)
+        again = rig.trade(a, 900.0, qty=500.0)
+        check("a second buy inside the cooldown is not sent", again, [])
+        why = "token cooldown (45 min)"
+        legacy = [r["suppression_reason"] for r in db.notifications(
+            chat_id=_CONF_G) if r["suppression_reason"]]
+        check("and says why, in the legacy ledger", legacy, [why])
+        check("and on the record, as the add it was",
+              [(r["kind"], r["why"]) for r in TA.feed(
+                  wallet=a, states=["SUPPRESSED"])], [("add", why)])
+        sold = rig.trade(a, 3000.0, side="sell", qty=700.0)
+        check("a take profit inside the same cooldown is still sent",
+              (len(sold), "TOOK PROFIT" in (sold[0]["text"] if sold else "")),
+              (1, True))
+        late = rig.trade(a, 900.0, qty=500.0)
+        check("and a sell card starts no cooldown of its own -- the buy one "
+              "still runs", late, [])
+    finally:
+        rig.restore()
+
+
+def test_a_sell_a_week_after_a_usdc_buy_reads_the_ledger_not_the_pruned_log():
+    """The two false statements the old sell card made (investigation of
+    the ~12x): it read the legacy `db.position`, so a sell more than seven
+    days after the buy (events pruned) printed "opened before tracking", and
+    a buy paid in USDC had zero SOL cost, so the whole sale read as profit
+    at "+0.0%". The card reads the durable ledger now."""
+    import db
+    rig = _conf_rig()
+    try:
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["exit"])
+        rig.trade(a, 1000.0, qty=1000.0, stable=True)      # paid in USDC
+        db._shared.execute("DELETE FROM events")            # db.prune, 7d on
+        db._shared.commit()
+        out = rig.trade(a, 3000.0, side="sell", qty=500.0)
+        t = out[0]["text"] if out else ""
+        check("a take profit, read from the ledger",
+              t.split("\n")[0].startswith("💰 <b>TOOK PROFIT</b>"), True)
+        check("never 'opened before tracking'",
+              "opened before tracking" in t.lower(), False)
+        check("and the USDC cost is a cost: +$2.5k at 6.0x, not +0.0%",
+              ("sold <b>50%</b> · <b>+$2.5k</b> (6.0x)" in t, "+0.0%" in t),
+              (True, False))
+    finally:
+        rig.restore()
+
+
+def test_a_sell_is_classified_from_the_ledger_and_unknown_cost_is_never_zero():
+    """The classification behind the follow-ups, pure: a bag flat after an
+    open bag before is a FULL EXIT (unless the chain says it still holds
+    more); part of a costed bag at a profit is a TAKE PROFIT, at a loss a
+    TRIM; a sell whose cost RayTrack does not know -- no ledger bag, an
+    unpriced sale, or a sale the ledger itself stored unpriced -- is a plain
+    sell with realised UNKNOWN, never $0. Exit, take profit and trim are the
+    "exit" category (share, realised, multiple); a buy into a held bag is an
+    add; and a leg the ledger already had is not read as its own before."""
+    import time as _t
+    import alerts
+    import app
+    import trackprefs as T
+    now = int(_t.time())
+    b = {"qty": 1000.0, "cost_usd": 1000.0, "realised_usd": 0.0, "buys": 1,
+         "sells": 0, "opened_ts": now - 3600}
+    ex = T.position_change("sell", qty=1000.0, usd=3000.0, held=0.0, before=b,
+                           after={"qty": 0.0, "cost_usd": 0.0,
+                                  "realised_usd": 2000.0, "closed_ts": now})
+    check("the whole bag sold is a full exit, 3x on cost",
+          (ex["kind"], ex["share"], ex["realised"], ex["multiple"]),
+          ("exit", 1.0, 2000.0, 3.0))
+    trim = T.position_change("sell", qty=200.0, usd=100.0, held=800.0,
+                             before=b, after={"qty": 800.0, "cost_usd": 800.0,
+                                              "realised_usd": -100.0})
+    check("part of the bag at a loss is a trim",
+          (trim["kind"], trim["share"], trim["realised"], trim["multiple"]),
+          ("trim", 0.2, -100.0, 0.5))
+    nobag = T.position_change("sell", qty=200.0, usd=500.0, held=0.0,
+                              before=None, after=None)
+    unpriced = T.position_change("sell", qty=200.0, usd=None, held=800.0,
+                                 before=b, after={"qty": 800.0,
+                                                  "cost_usd": 800.0,
+                                                  "realised_usd": 0.0})
+    stored = T.position_change("sell", qty=200.0, usd=500.0, held=800.0,
+                               before=b, after={"qty": 800.0,
+                                                "cost_usd": 800.0,
+                                                "realised_usd": 0.0})
+    check("no bag, an unpriced sale, a sale the ledger stored unpriced: "
+          "realised unknown",
+          [(x["kind"], x["realised"]) for x in (nobag, unpriced, stored)],
+          [("sell", None)] * 3)
+    still = T.position_change("sell", qty=1000.0, usd=3000.0, held=5000.0,
+                              before=b, after={"qty": 0.0, "cost_usd": 0.0,
+                                               "realised_usd": 2000.0,
+                                               "closed_ts": now})
+    check("a flat ledger bag while the chain still holds more is no exit",
+          (still["kind"], round(still["share"], 3)), ("take_profit", 0.167))
+    tok = {"mint": "M" * 44, "symbol": "TOK", "price_usd": 1.0}
+    card = alerts.sell_card("W" * 44, tok, 1.0, None, 200.0, "", {}, 800.0,
+                            None, 150.0, record=None, verdict=None,
+                            change=unpriced)
+    check("the card says SOLD 20% · realised unknown, never $0",
+          (card.split("\n")[0].startswith("🔴 <b>SOLD 20%</b>"),
+           "realised unknown" in card, "$0" in card), (True, True, False))
+    sig = T.signals("sell", qty=1000.0, held=0.0, pos={}, usd=3000.0, sol=20.0,
+                    change=ex)
+    check("an exit is the exit category, with its share, realised, multiple",
+          (sig.get("exit") or {}).get("share"), 1.0)
+    check("and carries the numbers", ((sig["exit"]["realised"],
+                                       sig["exit"]["multiple"])), (2000.0, 3.0))
+    check("a sell of unknown cost is not",
+          "exit" in T.signals("sell", qty=200.0, held=800.0, pos={}, usd=500.0,
+                              sol=3.0, change=stored), False)
+    add = T.position_change("buy", qty=10.0, usd=50.0, before=b, after=b)
+    check("a buy into a held bag is an add; the most specific category wins",
+          (add["kind"], T.card_kind("buy", add, ["buy"]),
+           T.card_kind("buy", add, ["dca", "buy"]),
+           T.card_kind("buy", T.position_change("buy", qty=1, usd=1), ["buy"]),
+           T.card_kind("sell", trim, ["exit", "sell"])),
+          ("add", "add", "dca", "buy", "trim"))
+    leg = {"side": "buy"}
+    check("a leg the ledger already had: its 'before' is unknown",
+          app._leg_positions(leg, {"qty": 5.0, "buys": 2},
+                             {"qty": 5.0, "buys": 2}),
+          (None, {"qty": 5.0, "buys": 2}))
+    check("a newly recorded leg keeps both",
+          app._leg_positions(leg, {"qty": 5.0, "buys": 1},
+                             {"qty": 9.0, "buys": 2})[0], {"qty": 5.0,
+                                                          "buys": 1})
+
+
+def test_an_add_replies_to_the_rooms_entry_card_and_a_first_buy_starts_the_thread():
+    """Reported with a repeat-buy card ("should be a reply message ...
+    context isn't clear"), now on the tracked path too: a buy into the bag
+    the ledger already holds reads ADD, says what it held before, and
+    replies to the room's entry card. A first buy starts the thread, and a
+    room that never got the entry card gets the add unthreaded."""
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    try:
+        a, g2 = _conf_wallet(1), -100626262
+        rig.track(a)
+        rig.track(a, chat=g2, user=62)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"])
+        rig.personal.set_prefs(g2, 62, a, alerts_on=["sell"])
+        first = rig.trade(a, 1000.0, qty=1000.0)
+        check("a first buy is a BUY and starts the thread",
+              (first[0]["text"].startswith("🟢 <b>BUY</b> ") if first else None,
+               "reply_to_message_id" in (first[0] if first else {})),
+              (True, False))
+        mid = len(rig.posts)
+        rig.personal.set_prefs(g2, 62, a, alerts_on=["buy"])
+        add = {p["chat_id"]: p for p in rig.trade(a, 800.0, qty=5000.0)}
+        here = add.get(_CONF_G) or {}
+        check("an add says ADD and what it held before, as a reply",
+              (here.get("text", "").startswith("🟢 <b>ADD</b> "),
+               "Added <b>5.0K</b> · held 1.0K before" in here.get("text", ""),
+               here.get("reply_to_message_id")), (True, True, mid))
+        check("the room that never got the entry card: unthreaded",
+              "reply_to_message_id" in (add.get(g2) or {"x": 1}), False)
+        check("both on record as adds, the thread only where there was one",
+              sorted((r["chat_id"], r["kind"], r["reply_to"])
+                     for r in TA.feed(wallet=a, kinds=["add"])),
+              sorted([(_CONF_G, "add", mid), (g2, "add", None)]))
+    finally:
+        rig.restore()
+
+
+def test_a_tracked_card_has_copy_buttons_first_and_a_dashboard_link():
+    """Reported: "at least let me copy the buyer" and "I couldn't navigate"
+    to the alert on the dashboard. A tracked card's keyboard is the copy row
+    FIRST (wallet, CA), then the trading links and a "📊 Dashboard" button
+    to the wallet's tracked-alerts feed -- when PUBLIC_URL is set -- packed
+    so no label truncates; the card's last line links it too."""
+    import alerts
+    import config
+    from audit import render
+    W, M = "Btn" + "w" * 41, "Btn" + "m" * 41
+    saved = config.PUBLIC_URL
+    try:
+        config.PUBLIC_URL = "https://rt.example"
+        kb = alerts.alert_buttons(-100, M, W)["inline_keyboard"]
+        check("the copy row is first: the wallet, then the CA",
+              [b.get("copy_text", {}).get("text") for b in kb[0]], [W, M])
+        urls = [b.get("url") for row in kb for b in row if b.get("url")]
+        dash = f"https://rt.example/admin/tracked-alerts?chain=solana&wallet={W}"
+        check("a Dashboard button opens the wallet's tracked alerts",
+              dash in urls, True)
+        check("the trading links stay", any("jup.ag" in u for u in urls), True)
+        check("no row is wider than the keyboard budget",
+              all(max(render.btn_width(b["text"]) for b in row) * len(row)
+                  <= render.ROW_BUDGET for row in kb if row), True)
+        crowd = alerts.alert_buttons(-100, M)["inline_keyboard"]
+        check("a crowd card copies the CA and links the token's feed",
+              ([b.get("copy_text", {}).get("text") for b in crowd[0]],
+               any(f"&token={M}" in (b.get("url") or "")
+                   for row in crowd for b in row)), ([M], True))
+        card = alerts.buy_card(W, {"mint": M, "symbol": "TOK",
+                                   "price_usd": 1.0}, 1.0, 150.0, 150.0, "",
+                               {}, 0.0, None, 150.0, record=None,
+                               verdict=None, sig="SIGX")
+        last = card.split("\n")[-1]
+        check("the card's last line links chart, tx, wallet and dashboard",
+              (">Chart</a>" in last, "solscan.io/tx/SIGX" in last,
+               ">Wallet</a>" in last, ">Dashboard</a>" in last),
+              (True, True, True, True))
+        config.PUBLIC_URL = ""
+        check("no PUBLIC_URL, no dashboard anywhere",
+              (any("Dashboard" in b["text"] for row in
+                   alerts.alert_buttons(-100, M, W)["inline_keyboard"]
+                   for b in row),
+               "Dashboard" in alerts.buy_card(
+                   W, {"mint": M, "symbol": "TOK"}, 1.0, 150.0, 150.0, "", {},
+                   0.0, None, 150.0, record=None, verdict=None)),
+              (False, False))
+    finally:
+        config.PUBLIC_URL = saved
+
+
+def test_a_confluence_is_one_record_per_member_and_their_sells_reply_to_it():
+    """Owner sections 44/45 plus the follow-ups: a confluence card is one
+    `tracked_alerts` row per member wallet with ONE message id, so a
+    member's later take profit replies to the crowd card that carried its
+    buy. The home group's ops copy is recorded the same way, from the
+    message id ops delivery got back."""
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    try:
+        a, b = _conf_wallet(1), _conf_wallet(2)
+        for w in (a, b):
+            rig.track(w)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, w,
+                                   alerts_on=["buy", "exit"])
+        rig.trade(a, 1000.0, qty=1000.0)
+        rig.trade(b, 1000.0, qty=1000.0)
+        conf = rig.cards()
+        mid = rig.posts.index(conf[0]) + 1 if conf else None
+        rows = TA.feed(chain="solana", token=_CONF_T, kinds=["confluence"])
+        check("one row per member, one message id",
+              sorted((r["wallet"], r["message_id"], r["state"]) for r in rows),
+              sorted([(a, mid, "SENT"), (b, mid, "SENT")]))
+        sold = rig.trade(b, 3000.0, side="sell", qty=400.0)
+        check("a member's take profit replies to the confluence card",
+              sold[0].get("reply_to_message_id") if sold else None, mid)
+    finally:
+        rig.restore()
+
+    import app
+    from ops import destinations as D
+    real = D.all_rows
+    _fresh_store()
+    D.all_rows = lambda *a, **k: [{"id": 7, "address": "-100909090"}]
+    try:
+        home = {"wallets": [{"wallet": "HomeA" + "a" * 39, "usd": 900.0},
+                            {"wallet": "HomeB" + "b" * 39, "usd": 700.0}],
+                "side": "buy", "chain": "solana", "token": "HomeTok" + "t" * 37,
+                "tier": 2, "independent": 2, "combined_usd": 1600.0,
+                "window_s": 600}
+        app._record_home_crowd(home, {"rows": [
+            {"destination_id": 7, "state": "SENT", "message_id": "4242"},
+            {"destination_id": 7, "state": "FAILED"}]}, home["token"], "buy",
+            {"symbol": "HT"}, int(time.time()))
+        got = TA.feed(chain="solana", token=home["token"])
+        check("the home copy is recorded per member with its message id",
+              sorted((r["wallet"][:5], r["chat_id"], r["message_id"])
+                     for r in got),
+              [("HomeA", -100909090, 4242), ("HomeB", -100909090, 4242)])
+    finally:
+        D.all_rows = real
+
+
+def test_a_held_token_moved_out_replies_to_the_buy_card_with_its_share():
+    """Reported: "...or it took profits, or transferred or anything like
+    that". The webhook was SWAP-only, so a plain transfer never arrived; the
+    second webhook (`?feed=transfers`, same auth header) carries tracked
+    wallets' TRANSFER transactions. A held token moved out is a reply to
+    the buy card in the room that got it -- "📤 MOVED OUT ... 40% of the
+    bag", the destination named from evidence -- once per transfer, never
+    for dust under 5%, never when the share cannot be known, never to a room
+    that unticked it, and not at all with TRACK_TRANSFERS off."""
+    import asyncio
+    import os
+    from fastapi.testclient import TestClient
+    import app
+    import enrich
+    import trackprefs
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    real_secret = app.WEBHOOK_SECRET
+    env = os.environ.get("TRACK_TRANSFERS")
+    BIN = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+    try:
+        os.environ.pop("TRACK_TRANSFERS", None)
+        app.WEBHOOK_SECRET = "hook-secret"
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
+                               alerts_on=["buy", "transfer_out"])
+        rig.trade(a, 1000.0, qty=1000.0)
+        mid = len(rig.posts)
+        held = {"v": 600.0}
+
+        async def holdings(c, w, m):
+            return held["v"]
+        enrich.holdings = holdings
+
+        def tx(sig, qty, to=BIN):
+            return {"signature": sig, "timestamp": int(time.time()),
+                    "slot": 9, "feePayer": a, "fee": 5000, "type": "TRANSFER",
+                    "source": "SYSTEM_PROGRAM",
+                    "tokenTransfers": [{"mint": _CONF_T, "fromUserAccount": a,
+                                        "toUserAccount": to,
+                                        "tokenAmount": qty}],
+                    "nativeTransfers": [], "accountData": []}
+        cl = TestClient(app.app)
+        H = {"authorization": "hook-secret"}
+
+        def push(sig, qty):
+            before = len(rig.posts)
+            r = cl.post("/helius?feed=transfers", json=[tx(sig, qty)],
+                        headers=H)
+            return r.status_code, rig.posts[before:]
+        check("the transfers feed needs the same auth header",
+              cl.post("/helius?feed=transfers", json=[tx("t0", 1.0)]).status_code,
+              401)
+        code, got = push("t1", 400.0)
+        t = got[0]["text"] if got else ""
+        check("accepted, and ONE moved-out card", (code, len(got)), (200, 1))
+        check("the share of the bag and the destination, from evidence",
+              ("📤 <b>MOVED OUT</b>" in t, "<b>40%</b> of the bag" in t,
+               "known exchange" in t, "≈$" in t), (True, True, True, False))
+        check("as a reply to the buy card",
+              got[0].get("reply_to_message_id") if got else None, mid)
+        check("on record, threaded",
+              [(r["state"], r["reply_to"]) for r in TA.feed(
+                  wallet=a, kinds=["transfer_out"])], [("SENT", mid)])
+        before = len(rig.posts)
+        asyncio.run(app._transfer_out({
+            "sig": "t1", "wallet": a, "token": _CONF_T, "qty": 400.0,
+            "kind": "transfer_out", "direction": "out", "counterparty": BIN}))
+        check("the same transfer twice is one card", rig.posts[before:], [])
+        held["v"] = 10_000.0
+        check("dust under 5% of the bag is not a card", push("t2", 20.0)[1], [])
+        held["v"] = 0.0
+        check("a share that cannot be known is not a card",
+              push("t3", 100.0)[1], [])
+        held["v"] = 600.0
+        os.environ["TRACK_TRANSFERS"] = "0"
+        check("TRACK_TRANSFERS off: nothing", push("t4", 50.0)[1], [])
+        os.environ.pop("TRACK_TRANSFERS", None)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"],
+                               alerts_offered=list(trackprefs.ALERT_KINDS))
+        check("a room shown the box that left it unticked: nothing",
+              push("t5", 50.0)[1], [])
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
+                               alerts_on=["buy", "transfer_out"])
+        held["v"] = 0.0
+        code, whole = push("t6", 380.0)
+        check("moving the whole bag the ledger holds is known: 100%",
+              ["<b>100%</b> of the bag" in p["text"] for p in whole], [True])
+        card = __import__("alerts").transfer_card(
+            a, {"mint": _CONF_T, "symbol": "ABC"}, 100.0, 0.5, "Dest" + "d" * 40,
+            price={"price_usd": 2.0, "ts": int(time.time()) - 600})
+        check("a stored price is a figure 'at the last stored price', not "
+              "proceeds", ("≈$200 at the last stored price (10m old)" in card,
+                           "not proceeds" in card, "Dest…dddd" in card),
+              (True, True, True))
+    finally:
+        app.WEBHOOK_SECRET = real_secret
+        if env is None:
+            os.environ.pop("TRACK_TRANSFERS", None)
+        else:
+            os.environ["TRACK_TRANSFERS"] = env
+        rig.restore()
+
+
+def test_the_transfers_webhook_is_edited_only_when_the_tracked_set_changes():
+    """The second Helius webhook (tracked wallets only, TRANSFER only):
+    each EDIT costs 100 credits, so it is PUT only when the tracked set
+    actually changed -- not on an unchanged resync, not after a restart
+    when Helius already carries the set -- and a refusal is recorded
+    UNSUPPORTED in Helius' words, never the key. /health shows the state
+    with no key and no URL; TRACK_TRANSFERS=0 is OFF."""
+    import asyncio
+    import inspect
+    import io
+    import json as _json
+    import os
+    import app
+    import commands
+    import config
+    import transfer_feed as TF
+    personal, saved = _personal_sandbox()
+    keep = (config.HELIUS_KEY, config.PUBLIC_URL, config.WEBHOOK_SECRET,
+            os.environ.get("TRACK_TRANSFERS"))
+    KEY = "hk-test-123456"
+    hooks: list = []
+    calls: list = []
+
+    class R:
+        text = ""
+
+        def __init__(self, code=200, body=None):
+            self.status_code, self._b = code, body
+
+        def json(self):
+            return self._b
+
+    class Client:
+        refuse = False
+
+        async def get(self, url, **kw):
+            calls.append("GET")
+            return R(200, [dict(h) for h in hooks])
+
+        async def post(self, url, json=None, **kw):
+            calls.append("POST")
+            if Client.refuse:
+                return R(403, {"error": f"webhook limit reached for this "
+                                        f"plan ({KEY})"})
+            hooks.append({**json, "webhookID": f"wh{len(hooks)}"})
+            return R(200, {})
+
+        async def put(self, url, json=None, **kw):
+            calls.append("PUT")
+            for h in hooks:
+                if f"/{h['webhookID']}?" in url:
+                    h.update(json)
+            return R(200, {})
+    run = lambda: asyncio.run(commands.sync_transfers_webhook(Client()))
+    try:
+        config.HELIUS_KEY, config.PUBLIC_URL = KEY, "https://rt.example"
+        config.WEBHOOK_SECRET = "hook-secret"
+        os.environ.pop("TRACK_TRANSFERS", None)
+        TF.reset_for_tests()
+        W1, W2 = "Tf1" + "w" * 41, "Tf2" + "w" * 41
+        personal.add(-1001, 1, W1)
+        personal.set_state(-1001, 1, W1, tracking=True)
+        run()
+        body = hooks[0] if hooks else {}
+        check("a second webhook: TRANSFER only, the tracked wallets, the "
+              "transfers feed, the auth header",
+              (body.get("transactionTypes"), body.get("accountAddresses"),
+               body.get("webhookURL"), body.get("authHeader")),
+              (["TRANSFER"], [W1], "https://rt.example/helius?feed=transfers",
+               "hook-secret"))
+        st = TF.state()
+        check("SYNCED, with its address count and when",
+              (st["state"], st["addresses"], bool(st["last_sync"])),
+              ("SYNCED", 1, True))
+        calls.clear()
+        run()
+        check("an unchanged set costs nothing", calls, [])
+        personal.add(-1001, 1, W2)
+        personal.set_state(-1001, 1, W2, tracking=True)
+        run()
+        check("a changed set is ONE edit of the same webhook",
+              (calls, len(hooks), hooks[0]["accountAddresses"]),
+              (["GET", "PUT"], 1, sorted([W1, W2])))
+        TF.reset_for_tests()
+        calls.clear()
+        run()
+        check("after a restart, a webhook already carrying the set is not "
+              "edited", (calls, TF.state()["state"]), (["GET"], "SYNCED"))
+        hooks.clear()
+        TF.reset_for_tests()
+        Client.refuse = True
+        run()
+        st = TF.state()
+        check("a refusal is UNSUPPORTED, in Helius' words",
+              (st["state"], "limit reached" in (st["why"] or "")),
+              ("UNSUPPORTED", True))
+        check("and never the key", KEY in _json.dumps(st), False)
+        os.environ["TRACK_TRANSFERS"] = "0"
+        run()
+        doc = app._transfers_health()
+        check("TRACK_TRANSFERS=0 is OFF, and /health says so with no key "
+              "or URL", (doc["state"], doc["enabled"], KEY in _json.dumps(doc),
+                         "rt.example" in _json.dumps(doc)),
+              ("OFF", False, False, False))
+        check("/health carries the block",
+              '"transfers_webhook"' in inspect.getsource(app._health_doc),
+              True)
+        src = io.open("commands.py", encoding="utf-8").read()
+        sync = src[src.index("async def sync_webhook("):]
+        sync = sync[:sync.index("\ndef ")]
+        check("every resync of the main webhook syncs the transfer feed too",
+              "await sync_transfers_webhook(" in sync, True)
+    finally:
+        (config.HELIUS_KEY, config.PUBLIC_URL, config.WEBHOOK_SECRET,
+         env) = keep
+        if env is None:
+            os.environ.pop("TRACK_TRANSFERS", None)
+        else:
+            os.environ["TRACK_TRANSFERS"] = env
+        TF.reset_for_tests()
+        _personal_restore(saved)
+
+
+def test_moved_out_is_offered_only_while_transfers_stream_and_a_track_keeps_what_it_offered():
+    """services.md: "A checkbox that cannot fire must not exist." The Track
+    vocabulary offers "Tokens moved out" only while the transfers webhook
+    is SYNCED, and a bar-free category gets no dollar box. `track()`
+    records what its person was offered (server-side, so the modal needs
+    no change): a box they were shown and left unticked stays off, and a
+    category that appeared after they chose is not one they declined."""
+    import trackprefs
+    import transfer_feed as TF
+    from services import tracked_wallets as tw
+    HOME, ADMIN = -100717171, 7171
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    try:
+        TF.reset_for_tests()
+        v = tw.vocabulary()
+        check("not streaming: no 'Tokens moved out' box",
+              "transfer_out" in [x["key"] for x in v["alerts"]], False)
+        check("a dollar box only for a category with a bar",
+              [b["kind"] for b in v["thresholds"]],
+              [k for k, s in trackprefs.ALERT_KINDS.items() if s["usd_key"]])
+        W1, W2 = "Mov1" + "w" * 40, "Mov2" + "w" * 40
+        tw.track(W1, scope=HOME, user_id=ADMIN, alerts_on=["buy", "exit"])
+        e1 = personal.get(HOME, ADMIN, W1)
+        check("a Track records what its person was offered",
+              e1.get("alerts_offered"), tw.offered_kinds())
+        check("so 'moved out', never shown, is on for them",
+              trackprefs.kinds_on(HOME, e1["alerts_on"], e1["alerts_offered"]),
+              ["buy", "exit", "transfer_out"])
+        TF.note(TF.SYNCED, addresses=2, fingerprint="t", synced=True)
+        check("streaming: the box is offered",
+              "transfer_out" in [x["key"] for x in tw.vocabulary()["alerts"]],
+              True)
+        tw.track(W2, scope=HOME, user_id=ADMIN, alerts_on=["buy", "exit"])
+        e2 = personal.get(HOME, ADMIN, W2)
+        check("shown it and left it unticked: it stays off",
+              trackprefs.kinds_on(HOME, e2["alerts_on"], e2["alerts_offered"]),
+              ["buy", "exit"])
+        check("the new kinds are accepted as categories",
+              tw.clean_alerts_on(["exit", "multiples", "transfer_out", "x"]),
+              ["exit", "multiples", "transfer_out"])
+    finally:
+        TF.reset_for_tests()
+        _personal_restore(saved)
+        restore_env()
+
+
+def test_every_tracked_card_is_a_glance_not_a_report():
+    """Owner, about every alert card: "Everything has to be concise ... I
+    wont read a one pager info ... Make it precise, format it properly, at
+    least let me copy the buyer" -- "it's not about just dormant card, any
+    card we get". CARD STYLE v2 on every tracked card: no fold, no section
+    heading, a handful of lines, the wallet's full address and the CA as
+    <code>, the links last -- and the honesty rules unchanged."""
+    import re
+    import time as _t
+    import alerts
+    import trackprefs
+    W, M = "Glance" + "w" * 38, "Glance" + "m" * 38
+    tok = {"mint": M, "symbol": "TOK", "price_usd": 0.004, "mcap": 4_000_000.0,
+           "supply": 1e9}
+    b = {"qty": 1000.0, "cost_usd": 400.0, "realised_usd": 0.0, "buys": 1,
+         "opened_ts": int(_t.time()) - 7200}
+    tp = trackprefs.position_change("sell", qty=350.0, usd=1400.0, held=650.0,
+                                    before=b, after={"qty": 650.0,
+                                                     "cost_usd": 260.0,
+                                                     "realised_usd": 1260.0})
+    rec = {"trades": 34, "tokens": 12, "realised_usd": 12000.0,
+           "win_rate": 62.0, "graded_sells": 21}
+    single = {
+        "buy": alerts.buy_card(W, tok, 10.0, 1500.0, 375_000.0, "PumpSwap", {},
+                               375_000.0, None, 150.0, record=rec,
+                               verdict=None, sig="S1"),
+        "sell": alerts.sell_card(W, tok, 9.3, 1400.0, 350.0, "PumpSwap", {},
+                                 650.0, None, 150.0, record=rec, verdict=None,
+                                 change=tp, sig="S2"),
+        "transfer": alerts.transfer_card(W, tok, 400.0, 0.4, "D" * 44,
+                                         sig="S3"),
+    }
+    for name, c in single.items():
+        lines = c.split("\n")
+        visible = re.sub(r"<[^>]+>", "", c)
+        check(f"{name}: at most 8 lines, under 600 characters",
+              (len(lines) <= 8, len(visible) < 600), (True, True))
+        check(f"{name}: no fold, no section heading, no stacked quote",
+              ("expandable" in c, "WHY IT MATTERS" in c, "<blockquote>" in c),
+              (False, False, False))
+        check(f"{name}: the full wallet and the full CA, copyable",
+              (f"<code>{W}</code>" in c, f"<code>{M}</code>" in c),
+              (True, True))
+        check(f"{name}: the links close it", ">Chart</a>" in lines[-1], True)
+    now = int(_t.time())
+    conf = {"side": "buy", "token": M, "independent": 3, "tier": 3,
+            "trades": 3, "span_s": 300, "min_usd": 250, "combined_usd": 3000.0,
+            "wallets": [{"wallet": f"Crowd{k}" + "w" * 39, "usd": 1000.0,
+                         "n": 1, "last_ts": now - 60} for k in range(3)]}
+    crowd = alerts.confluence_card(conf, tok)
+    check("a 3-wallet confluence: each member named with its full address, "
+          "no fold", (len(crowd.split("\n")) <= 12, "expandable" in crowd,
+                      all(f"<code>{m['wallet']}</code>" in crowd
+                          for m in conf["wallets"])), (True, False, True))
+    f = {"created_ts": now - 3600, "price0": 0.002, "mcap0": 2_000_000.0,
+         "sol_spent": 2.0, "symbol": "TOK"}
+    fu = alerts.followup_card(f, tok, 150.0)
+    check("the hour-later follow-up is three lines",
+          (len(fu.split("\n")), "+100.0%" in fu, "mooned" in fu),
+          (3, True, True))
+
+
 def test_two_tracked_wallets_buying_one_token_make_one_confluence_card():
     """Owner sections 44 and 47: two tracked wallets meaningfully buying one
     token inside the window are ONE 'TRACKED CONFLUENCE' card in the room
@@ -39858,8 +40601,13 @@ def test_two_tracked_wallets_buying_one_token_make_one_confluence_card():
         check("to the group that tracks them", conf[0]["chat_id"], _CONF_G)
         check("WHAT HAPPENED and the TOKEN lead",
               lines[0], "🔥 <b>TRACKED CONFLUENCE</b> · <b>$ABC</b>")
-        check("the header names the room's list, not one member",
-              lines[1], "👤 <i>Tracked in this group</i>")
+        # CHANGED for CARD STYLE v2: a crowd card names every member on its
+        # own rows, so it gets no per-recipient header line at all -- the
+        # honesty pinned (never one member's name as if the card were about
+        # that wallet) holds by there being no such line.
+        check("no header naming one member: the count is line two",
+              lines[1].startswith("<b>2</b> tracked wallets accumulating"),
+              True)
         check("how many, and the market cap",
               "<b>2</b> tracked wallets accumulating · MC <b>$1.8M</b>" in t,
               True)
@@ -40381,7 +41129,10 @@ def test_a_confluence_card_of_many_wallets_fits_and_is_never_sliced():
     check("tags balance",
           all(t.count(f"<{x}>") + t.count(f"<{x} ") == t.count(f"</{x}>")
               for x in ("a", "b", "i", "code", "blockquote")), True)
-    check("the rest are counted", "…and 32 more" in t, True)
+    # CHANGED for CARD STYLE v2 ("I don't want too long info"): five
+    # members are named, each with its full address, and the rest counted.
+    check("the rest are counted", f"…and {40 - alerts.CROWD_ROWS} more" in t,
+          True)
 
 
 def test_the_room_confluence_bar_is_per_chat_and_unknown_is_not_a_size():
@@ -41365,7 +42116,7 @@ def test_do_not_follow_rides_on_the_alert_and_never_holds_it_back():
             150.0)
     buy = alerts.buy_card(*args, record=None, verdict=bad)
     check("a tracked wallet's buy carries the same line, and still goes out",
-          (buy.split("\n")[0].startswith("🟢 <b>BUY $TOK</b>"),
+          (buy.split("\n")[0].startswith("🟢 <b>BUY</b> "),
            "DO NOT FOLLOW" in buy), (True, True))
 
 
@@ -43104,31 +43855,66 @@ def test_a_track_offers_only_alert_categories_that_can_fire():
     can produce, and transfers, mints and airdrops are shown as RECORDED,
     not alerted (the stream carries swaps; an inbound token has no price).
     EVM wallets are saved, not streamed, and get no alert box at all."""
+    import inspect
     import io
+    import app
     import trackprefs
+    import transfer_feed as TF
     from services import tracked_wallets as tw
-    v = tw.vocabulary()
-    offered = [a["key"] for a in v["alerts"]]
-    check("the modal offers exactly the categories the alert path knows",
-          offered, list(trackprefs.ALERT_KINDS))
-    produced = set()
-    produced |= set(trackprefs.signals("buy", qty=10, held=10, pos={"buys": 1},
-                                       usd=500.0, sol=3.0))
-    produced |= set(trackprefs.signals("buy", qty=10, held=20, pos={"buys": 3,
-                                       "buy_sol": 9.0}, usd=500.0, sol=3.0,
-                                       sol_px=150.0))
-    produced |= set(trackprefs.signals("sell", qty=10, held=1, pos={},
-                                       usd=500.0, sol=3.0))
-    check("and every one of them can actually be produced",
-          sorted(produced), sorted(offered))
-    rec = {r["key"]: r for r in v["record"]}
-    check("the owner's Track list is all recorded",
-          sorted(rec), sorted(["buys", "sells", "transfers", "mints", "dca",
-                               "airdrops", "position_changes"]))
-    check("transfers, mints and airdrops are recorded, not alerted",
-          sorted(v["not_alerted"]), ["airdrops", "mints", "transfers"])
-    check("and no alert category pretends otherwise",
-          [k for k in offered if k in ("transfer", "airdrop", "mint")], [])
+    # CHANGED with the follow-up categories (exit, price multiples, tokens
+    # moved out). The rule is the same -- every box offered can fire -- and
+    # "moved out" can fire only while the transfers webhook streams, so it is
+    # offered only then.
+    TF.reset_for_tests()
+    try:
+        v = tw.vocabulary()
+        offered = [a["key"] for a in v["alerts"]]
+        check("the modal offers every category the alert path knows that "
+              "can fire now", offered,
+              [k for k in trackprefs.ALERT_KINDS if k != "transfer_out"])
+        produced = set()
+        produced |= set(trackprefs.signals("buy", qty=10, held=10,
+                                           pos={"buys": 1}, usd=500.0, sol=3.0))
+        produced |= set(trackprefs.signals("buy", qty=10, held=20, pos={
+            "buys": 3, "buy_sol": 9.0}, usd=500.0, sol=3.0, sol_px=150.0))
+        produced |= set(trackprefs.signals("sell", qty=10, held=1, pos={},
+                                           usd=500.0, sol=3.0))
+        # "exit": a sell the LEDGER reads as a full exit / take profit / trim.
+        ch = trackprefs.position_change(
+            "sell", qty=10, usd=500.0, held=0.0,
+            before={"qty": 10.0, "cost_usd": 100.0, "realised_usd": 0.0},
+            after={"qty": 0.0, "cost_usd": 0.0, "realised_usd": 400.0,
+                   "closed_ts": 1})
+        produced |= set(trackprefs.signals("sell", qty=10, held=0.0, pos={},
+                                           usd=500.0, sol=3.0, change=ch))
+        # The bar-free follow-ups are not a trade's categories: a price rung
+        # comes from the outcome pass over stored prices, a transfer from the
+        # webhook's transfer path.
+        check("a transfer out is produced by the webhook's transfer path",
+              "await _transfer_alerts(read)" in inspect.getsource(app.hook),
+              True)
+        check("and every one of them can actually be produced",
+              sorted(produced | {"multiples"}), sorted(offered))
+        rec = {r["key"]: r for r in v["record"]}
+        check("the owner's Track list is all recorded",
+              sorted(rec), sorted(["buys", "sells", "transfers", "mints",
+                                   "dca", "airdrops", "position_changes"]))
+        check("transfers, mints and airdrops are recorded, not alerted",
+              sorted(v["not_alerted"]), ["airdrops", "mints", "transfers"])
+        check("and no alert category pretends otherwise",
+              [k for k in offered if k in ("transfer", "airdrop", "mint")], [])
+        TF.note(TF.SYNCED, addresses=1, fingerprint="t", synced=True)
+        live = tw.vocabulary()
+        check("while transfers stream, 'Tokens moved out' is offered and "
+              "transfers alert",
+              ([a["key"] for a in live["alerts"]][-1],
+               sorted(live["not_alerted"])),
+              ("transfer_out", ["airdrops", "mints"]))
+        check("and it too can be produced",
+              sorted(produced | {"multiples", "transfer_out"}),
+              sorted(a["key"] for a in live["alerts"]))
+    finally:
+        TF.reset_for_tests()
     check("an EVM wallet gets no alert category",
           tw.clean_alerts_on(["buy", "sell"], "evm"), [])
     check("unknown categories are dropped, not stored",
@@ -43178,8 +43964,15 @@ def test_tracked_alert_thresholds_are_usd_per_category_and_unpriced_is_not_zero(
               (True, False))
         sig = trackprefs.signals("buy", qty=10, held=10, pos={}, usd=None, sol=2.0)
         check("an unpriced leg's size is None, never 0", sig["buy"]["usd"], None)
-        check("each category has its own bar",
-              len(set(trackprefs.USD_KEYS)), len(trackprefs.ALERT_KINDS))
+        # CHANGED with the follow-ups: a price rung and a transfer have no
+        # dollar bar (their own rule decides), so every category WITH a bar
+        # has its own, and the bar-free ones carry no USD key at all.
+        barred = [k for k, v in trackprefs.ALERT_KINDS.items() if v["usd_key"]]
+        check("each category with a bar has its own bar",
+              len(set(trackprefs.USD_KEYS)), len(barred))
+        check("and the bar-free follow-ups have no USD key",
+              [k for k, v in trackprefs.ALERT_KINDS.items()
+               if not v["usd_key"]], ["multiples", "transfer_out"])
         check("every bar is a per-chat setting",
               all(k in trackprefs.PER_CHAT_KEYS and k in config.TUNABLE
                   for k in trackprefs.USD_KEYS), True)

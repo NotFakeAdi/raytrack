@@ -44,18 +44,31 @@ async def main():
     check("mint copyable", f"<code>{MINT}</code>" in card, card)
     check("holdings shown", "15.27M" in card, card)
     check("supply share shown", "% of supply" in card, card)
-    check("first seen shown", "first seen" in card, card)
+    # CARD STYLE v2: "first seen" left the card (the bot's own first
+    # sighting of a mint, which read as the token's age); links close it.
+    check("links close the card", ">Chart</a>" in card.splitlines()[-1], card)
 
     print()
     print("sell card")
     db.record("s2", A, MINT, "sell", 3.10, now - 60, 16_011_230.0, "PUMP_AMM")
     pos = db.position(A, MINT)
+    # The sell reads RayTrack's LEDGER of the position (before and after the
+    # leg), not the legacy event log, which forgot buys after a week and
+    # costed USDC buys at zero.
+    import trackprefs
+    change = trackprefs.position_change(
+        "sell", qty=16_011_230.0, usd=310.0, held=0.0,
+        before={"qty": 16_011_230.0, "cost_usd": 163.0, "realised_usd": 0.0},
+        after={"qty": 0.0, "cost_usd": 0.0, "realised_usd": 147.0,
+               "closed_ts": now})
     card = alerts.sell_card(A, TOK, 3.10, 310.0, 16_011_230.0, "PumpSwap",
-                            pos, 0.0, now - 780, SOLPX)
+                            pos, 0.0, now - 780, SOLPX, change=change)
     print(plain(card))
-    check("sold percent shown", "Sold" in card and "100%" in card, card)
-    check("pnl computed", "+1.46 SOL" in card or "P&L" in card, card)
-    check("profit marked green", "🟩" in card, card)
+    check("the whole bag sold is a full exit", "FULL EXIT" in card
+          and "Sold" in card, card)
+    check("pnl computed from the ledger", "realised <b>+$147</b>" in card,
+          card)
+    check("with its multiple on cost", "(1.9x)" in card, card)
 
     print()
     print("sell with no observed buy")

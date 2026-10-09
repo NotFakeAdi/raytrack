@@ -239,15 +239,16 @@ def passes(chat_id, leg: dict | None, cluster_n: int = 0,
 # Owner sections 39-40: a tracked wallet alerts by CATEGORY, each measured in
 # DOLLARS against its own bar, and only a category that can actually fire is
 # offered anywhere (`services/tracked_wallets.vocabulary` reads this table).
-# Every category is decided in `app.evaluate` from facts it already reads for
-# the card -- the leg, the legacy `db.position` running view and the balance
-# read after the trade -- so the alert path gains no query and no call.
+# Every trade category is decided in `app.evaluate` from facts it already
+# reads for the card -- the leg, the legacy `db.position` running view, the
+# balance read after the trade and the ledger's position before and after
+# (`position_change`) -- so the alert path gains no provider call.
 #
-# Transfers, mints and airdrops are deliberately absent. The webhook RECORDS
-# them for streamed wallets (`token_transfers`), but it is registered for
-# SWAP transactions only and an inbound token carries no price, so an alert
-# on them would be a checkbox that almost never fires and cannot say how big
-# the thing was. They are shown as recorded, not alerted.
+# Mints and airdrops are deliberately absent: an inbound token carries no
+# price and no decision. A transfer OUT is a follow-up (`transfer_out`),
+# offered only while the second Helius webhook streams tracked wallets'
+# TRANSFER transactions (`commands.sync_transfers_webhook`); the main one is
+# SWAP-only, so without it the box could not fire.
 
 #: Buys of one token inside the window that make it "heavy DCA".
 DCA_MIN_BUYS = 3
@@ -331,8 +332,129 @@ USD_KEYS = tuple(dict.fromkeys(k["usd_key"] for k in ALERT_KINDS.values()
                                if k["usd_key"]))
 
 
+#: A ledger bag at or under this share of what it held before the sell is
+#: flat -- selling "everything" routinely leaves a rounding remainder.
+EXIT_DUST = 0.001
+
+#: A transfer out of under this share of the bag is dust, not a card.
+TRANSFER_MIN_SHARE = 0.05
+
+
+def _num(v) -> float:
+    try:
+        return float(v or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _is_open(p: dict | None) -> bool:
+    """A `positions` row that holds something and was not closed."""
+    return bool(p) and _num(p.get("qty")) > 0 and not p.get("closed_ts")
+
+
+def position_change(side: str, *, qty, usd, held=None, before: dict | None = None,
+                    after: dict | None = None) -> dict:
+    """What ONE leg did to the position, read from RayTrack's own ledger:
+    the `positions` row just before the leg was recorded and just after
+    (`app._on_leg` reads both; two primary-key reads, nothing rebuilt).
+
+    Reported with a tracked wallet that took profit on a ~12x and was never
+    told about: "or the wallet position if wallet sold any, or it took
+    profits". The sell card read the legacy `db.position`, which forgets a
+    buy after seven days (a sell a week later printed "opened before
+    tracking") and counted cost in SOL only (a USDC-paid buy had no cost, so
+    the whole sale read as profit at +0.0%). The ledger has neither hole.
+
+    Returns {"kind", "share", "realised", "multiple", "cost_known",
+    "held_before", "held_after", "opened_ts"}:
+
+    * a buy is "add" when the ledger already held an open bag, else "buy";
+    * a sell is "exit" when the bag was open before and is flat after (and
+      the chain does not say it still holds more -- `held` > 0 means part of
+      its bag predates what RayTrack saw), "take_profit" / "trim" when part
+      of a bag with a known cost went at a profit / a loss, and plain
+      "sell" when the cost is unknown -- realised UNKNOWN, never $0.
+
+    `share` is a QUANTITY ratio of the bag sold (None when no bag is known);
+    `realised` is what THIS sell realised (after minus before); `multiple`
+    is the exit against the average cost of what left the bag:
+    (realised + cost out) / cost out -- exact even for a bag that is part
+    priced, part not, because the ledger realises only the priced share.
+    """
+    qty = _num(qty)
+    b_qty = _num((before or {}).get("qty"))
+    a_qty = _num((after or {}).get("qty")) if after else None
+    held = _num(held)
+    out = {"kind": side, "share": None, "realised": None, "multiple": None,
+           "cost_known": False,
+           "held_before": b_qty if before else None,
+           "held_after": a_qty,
+           "opened_ts": (before or after or {}).get("opened_ts")}
+    if side == "buy":
+        out["kind"] = "add" if _is_open(before) else "buy"
+        return out
+    out["kind"] = "sell"
+    if not _is_open(before) or qty <= 0:
+        # RayTrack never saw this bag open: no cost, and no share from the
+        # ledger. The chain's balance after the trade still sizes the sale.
+        if held > 0 and qty > 0:
+            out["share"] = qty / (held + qty)
+        return out
+    flat = after is not None and (a_qty <= b_qty * EXIT_DUST
+                                  or bool((after or {}).get("closed_ts")))
+    # The chain holding more than dust after a "flat" ledger bag: the wallet
+    # sold what RayTrack saw it buy plus some, and still has tokens.
+    chain_holds = held > max(qty, b_qty) * EXIT_DUST
+    if flat and not chain_holds:
+        out["share"] = 1.0
+    elif held > 0:
+        out["share"] = min(1.0, qty / (held + qty))
+    else:
+        out["share"] = min(1.0, qty / b_qty) if b_qty > 0 else None
+    b_cost = _num((before or {}).get("cost_usd"))
+    a_cost = _num((after or {}).get("cost_usd"))
+    cost_out = b_cost - a_cost
+    if usd is not None and after is not None and b_cost > 0 and cost_out > 0:
+        realised = (_num((after or {}).get("realised_usd"))
+                    - _num((before or {}).get("realised_usd")))
+        # The ledger realises nothing on a sale IT stored unpriced (its SOL
+        # price was older than half an hour) even when this card could price
+        # it, and the cost still leaves the bag. Not moving at all is that,
+        # not a break-even to the cent: unknown, never "$0".
+        if abs(realised) > 1e-9:
+            out.update(cost_known=True, realised=round(realised, 2),
+                       multiple=round((realised + cost_out) / cost_out, 3))
+    if flat and not chain_holds:
+        out["kind"] = "exit"
+    elif out["realised"] is not None and out["realised"] > 0:
+        out["kind"] = "take_profit"
+    elif out["realised"] is not None and out["realised"] < 0:
+        out["kind"] = "trim"
+    return out
+
+
+#: The sell classifications the "exit" category fires on.
+EXIT_CHANGES = ("exit", "take_profit", "trim")
+
+
+def card_kind(side: str, change: dict | None, fired) -> str:
+    """The kind of card ONE room gets for this leg (`data.tracked_alerts`):
+    a sell is what the ledger says it was (exit / take_profit / trim /
+    sell); a buy is the most specific category that fired for THIS room
+    (dca, large_change, new_position), else "add" when the ledger already
+    held a bag, else "buy"."""
+    ch = change or {}
+    if side == "sell":
+        k = ch.get("kind")
+        return k if k in EXIT_CHANGES else "sell"
+    for k in ("dca", "large_change", "new_position"):
+        if k in (fired or ()):
+            return k
+    return "add" if ch.get("kind") == "add" else "buy"
+
+
 def signals(side: str, *, qty, held, pos: dict | None, usd, sol,
-            sol_px=None) -> dict:
+            sol_px=None, change: dict | None = None) -> dict:
     """The categories ONE leg belongs to, each with the size its bar is
     measured against: {kind: {"usd", "sol", "note"}}.
 
@@ -341,6 +463,9 @@ def signals(side: str, *, qty, held, pos: dict | None, usd, sol,
     an unread balance and no position fact is claimed from it. `pos` is
     `db.position`, which counts the legs streamed in the last week and
     includes this one. `usd` is None for an unpriced leg -- never 0.
+    `change` is `position_change(...)` from the ledger: a sell it reads as
+    an exit, a take profit or a trim is also the "exit" category, carrying
+    the share sold, what it realised and its multiple.
     """
     qty = float(qty or 0.0)
     held = float(held or 0.0)
@@ -348,6 +473,7 @@ def signals(side: str, *, qty, held, pos: dict | None, usd, sol,
     sol = float(sol or 0.0)
     base = {"usd": usd, "sol": sol}
     out: dict = {}
+    ch = change or {}
     if side == "buy":
         out["buy"] = {**base, "note": None}
         if held > 0 and qty > 0:
@@ -374,10 +500,21 @@ def signals(side: str, *, qty, held, pos: dict | None, usd, sol,
                                   f"{DCA_WINDOW_DAYS}d"}
         return out
     out["sell"] = {**base, "note": None}
+    if ch.get("kind") in EXIT_CHANGES:
+        # No header note: the sell card's own headline already says TOOK
+        # PROFIT / FULL EXIT / TRIMMED, and saying it twice is the length
+        # the owner asked to lose.
+        out["exit"] = {**base, "note": None, "change": ch["kind"],
+                       "share": ch.get("share"),
+                       "realised": ch.get("realised"),
+                       "multiple": ch.get("multiple")}
     if qty > 0:
         pct = None
         if held > 0:
             pct = 100.0 * qty / (held + qty)
+        elif ch.get("share") is not None:
+            # The ledger's own bag, when the balance read said nothing.
+            pct = 100.0 * float(ch["share"])
         elif (float(pos.get("buy_qty") or 0) > 0
               and float(pos.get("held_qty") or 0)
               <= float(pos.get("buy_qty") or 0) * 0.001):
@@ -385,8 +522,12 @@ def signals(side: str, *, qty, held, pos: dict | None, usd, sol,
             # it open is flat: that much is known, and only that much.
             pct = 100.0
         if pct is not None and pct >= LARGE_CHANGE_PCT:
-            out["large_change"] = {**base, "pct": -round(pct, 1),
-                                   "note": f"sold {pct:.0f}% of the position"}
+            # The sell card's headline already says the share when the
+            # ledger knows it ("SOLD 60%"); the header does not repeat it.
+            out["large_change"] = {
+                **base, "pct": -round(pct, 1),
+                "note": (None if ch.get("share") is not None
+                         else f"sold {pct:.0f}% of the position")}
     return out
 
 

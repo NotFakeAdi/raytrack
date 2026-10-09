@@ -299,9 +299,13 @@ def _markup_refused(got: dict | None) -> bool:
 
 
 async def sync_webhook(client: httpx.AsyncClient) -> str:
-    """Push the current address list to Helius so new wallets actually stream."""
+    """Push the current address list to Helius so new wallets actually stream.
+    The tracked wallets' TRANSFER webhook is synced with it, every time."""
     if not (config.HELIUS_KEY and config.PUBLIC_URL):
-        return "webhook not synced (PUBLIC_URL unset)"
+        # No network either way: the transfer feed only records that it is
+        # OFF, so /health says so rather than UNKNOWN.
+        return ("webhook not synced (PUBLIC_URL unset); transfers "
+                + await sync_transfers_webhook(client))
     url = f"{config.PUBLIC_URL}/helius"
     # Tracked wallets and watched pools share one webhook. Helius takes a flat
     # address list and does not care what each address is, so a watch costs a
@@ -311,8 +315,10 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
     # used. What streams is what somebody is tracking, plus watched pools.
     addrs = sorted(personal.tracked_addresses("solana") | set(watch.pools()))
     if not addrs:
-        return "webhook not synced (nothing tracked or watched)"
+        return ("webhook not synced (nothing tracked or watched); transfers "
+                + await sync_transfers_webhook(client))
     base = f"https://api.helius.xyz/v0/webhooks?api-key={config.HELIUS_KEY}"
+    cur = None
     try:
         cur = (await client.get(base, timeout=40)).json()
         mine = next((w for w in cur if w.get("webhookURL") == url), None)
@@ -326,10 +332,109 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
                 f"?api-key={config.HELIUS_KEY}", json=body, timeout=40)
         else:
             r = await client.post(base, json=body, timeout=40)
-        return f"webhook synced ({len(addrs)} addresses)" if r.status_code < 300 \
-            else f"webhook sync failed: {r.status_code}"
+        out = (f"webhook synced ({len(addrs)} addresses)" if r.status_code < 300
+               else f"webhook sync failed: {r.status_code}")
     except Exception as e:
-        return f"webhook sync error: {type(e).__name__}"
+        out = f"webhook sync error: {type(e).__name__}"
+    # The tracked wallets' TRANSFER feed rides every resync of the main one,
+    # so a wallet tracked from anywhere streams its transfers too. Reusing
+    # the list read above costs no second GET.
+    got = await sync_transfers_webhook(
+        client, cur=cur if isinstance(cur, list) else None)
+    return f"{out}; transfers {got}"
+
+
+#: Helius' answers that mean "your plan / this request will not do that" --
+#: a refusal to record as UNSUPPORTED with its words, not a blip to retry.
+_REFUSALS = (400, 401, 402, 403, 404, 405, 409, 422)
+
+
+def _helius_words(r) -> str:
+    """Helius' reason, with the key and any URL taken out (/health shows
+    it)."""
+    try:
+        body = r.json()
+        why = (body.get("error") or body.get("message") or str(body)) \
+            if isinstance(body, dict) else str(body)
+    except Exception:                                        # noqa: BLE001
+        why = getattr(r, "text", "") or ""
+    why = str(why)
+    if config.HELIUS_KEY:
+        why = why.replace(config.HELIUS_KEY, "…")
+    return f"{r.status_code}: {redact(why)[:160]}"
+
+
+async def sync_transfers_webhook(client: httpx.AsyncClient,
+                                 cur: list | None = None) -> str:
+    """The SECOND Helius webhook: tracked wallets only, TRANSFER only.
+
+    Reported: "the bot didn't alert ... if wallet sold any, or it took
+    profits, or transferred". The main webhook is SWAP-only and shared with
+    watched pools, so a plain wallet-to-wallet transfer never arrived, and
+    adding TRANSFER there would bill a credit for every transfer of every
+    watched pool. This one carries exactly `personal.tracked_addresses`.
+
+    Helius' free plan allows a handful of webhooks (legacy plans one); each
+    EDIT costs 100 credits and each delivery one. So it is PUT only when the
+    tracked set actually changed (a fingerprint of the sorted list, and the
+    live webhook compared after a restart), and a refusal is recorded as
+    UNSUPPORTED with Helius' own words, redacted -- never the key.
+    `TRACK_TRANSFERS=0` switches it off. State: `transfer_feed.state()`.
+    """
+    import hashlib
+    import transfer_feed as TF
+    if not TF.enabled():
+        TF.note(TF.OFF, why="TRACK_TRANSFERS is off")
+        return "off (TRACK_TRANSFERS)"
+    if not (config.HELIUS_KEY and config.PUBLIC_URL):
+        TF.note(TF.OFF, why="HELIUS_API_KEY or PUBLIC_URL unset")
+        return "off (PUBLIC_URL unset)"
+    addrs = sorted(personal.tracked_addresses("solana"))
+    if not addrs:
+        TF.note(TF.OFF, addresses=0, why="nothing is tracked")
+        return "off (nothing tracked)"
+    secret = config.WEBHOOK_SECRET or ""
+    fp = hashlib.sha256(("\n".join(addrs) + "|" + hashlib.sha256(
+        secret.encode()).hexdigest()).encode()).hexdigest()[:24]
+    if TF.state()["state"] == TF.SYNCED and TF.fingerprint() == fp:
+        return f"unchanged ({len(addrs)} addresses)"
+    url = f"{config.PUBLIC_URL}/helius?feed={TF.FEED}"
+    base = f"https://api.helius.xyz/v0/webhooks?api-key={config.HELIUS_KEY}"
+    try:
+        if cur is None:
+            cur = (await client.get(base, timeout=40)).json()
+        mine = next((w for w in (cur if isinstance(cur, list) else [])
+                     if w.get("webhookURL") == url), None)
+        # After a restart the fingerprint is gone; a live webhook already
+        # carrying this exact set is not worth a 100-credit edit. Only when
+        # Helius shows the auth header too -- a rotated secret must be
+        # pushed, or every delivery would be refused at the door.
+        if (mine and sorted(mine.get("accountAddresses") or []) == addrs
+                and list(mine.get("transactionTypes") or []) == ["TRANSFER"]
+                and (not secret or mine.get("authHeader") == secret)):
+            TF.note(TF.SYNCED, addresses=len(addrs), fingerprint=fp,
+                    synced=True)
+            return f"synced ({len(addrs)} addresses, no edit needed)"
+        body = {"webhookURL": url, "transactionTypes": ["TRANSFER"],
+                "accountAddresses": addrs, "webhookType": "enhanced"}
+        if secret:
+            body["authHeader"] = secret
+        if mine:
+            r = await client.put(
+                f"https://api.helius.xyz/v0/webhooks/{mine['webhookID']}"
+                f"?api-key={config.HELIUS_KEY}", json=body, timeout=40)
+        else:
+            r = await client.post(base, json=body, timeout=40)
+        if r.status_code < 300:
+            TF.note(TF.SYNCED, addresses=len(addrs), fingerprint=fp,
+                    synced=True)
+            return f"synced ({len(addrs)} addresses)"
+        state = TF.UNSUPPORTED if r.status_code in _REFUSALS else TF.ERROR
+        TF.note(state, addresses=len(addrs), why=_helius_words(r))
+        return f"{state.lower()} ({r.status_code})"
+    except Exception as e:                                   # noqa: BLE001
+        TF.note(TF.ERROR, why=type(e).__name__)
+        return f"error ({type(e).__name__})"
 
 
 def _scope_title(scope, uid) -> str | None:

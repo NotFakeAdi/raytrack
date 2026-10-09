@@ -14,9 +14,10 @@ rule pairs within a transaction hash and nowhere else:
   funding edge). A lone arrival is `transfer_in`, never an airdrop; one from
   the zero address is a `mint`.
 
-Deliberately NOT here: pool-event decoding. `intel/decoders.py` reads Swap
-events and attributes them properly; this reads what a free explorer can give
-for an arbitrary wallet's whole history, and `source` on every row says which.
+Deliberately NOT here: pool-event decoding (`intel/decoders.py` did that,
+had no production caller, and was deleted on the 2026-10-09 brief). This
+reads what a free explorer can give for an arbitrary wallet's whole history,
+and `source` on every row says where it came from.
 The output shape is `flows.read`'s, so one writer stores all of it.
 """
 from __future__ import annotations

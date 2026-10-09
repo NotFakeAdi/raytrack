@@ -203,8 +203,10 @@ def bot_scores_exist() -> bool:
     """Has anything ever written an automation score?
 
     `repo.put_score` is the function that would, and it has no callers
-    -- `wallet_scores` is only ever written by `refresh_trust`, with
-    kind 'trust'. So every control resting on `b.kind='bot'` (the
+    -- nothing in production writes `wallet_scores` at all (the one
+    other writer, `refresh_trust`, wrote only kind 'trust', had no caller
+    and was deleted on the 2026-10-09 brief). So every control resting on
+    `b.kind='bot'` (the
     AUTOMATED sort, the "show bots" checkbox, the "Bot <=" ceiling, and
     `exclude_bots` on every ranking) filters on a column that is
     empty in every row, in every deployment, always.
@@ -980,15 +982,16 @@ def dossier(chain: str, wallet: str) -> dict:
         # This read the profile document, then was changed to read
         # `wallet_scores` because a wallet could show 77 in the list and
         # "not judged" on its own page. Right diagnosis, wrong direction:
-        # `wallet_scores` has exactly ONE writer (`refresh_trust`, kind
-        # 'trust') and `repo.put_score`, which would write the other
-        # eleven, has no callers at all. So unifying on that table unified
-        # both surfaces on a blank -- twelve permanently dashed meters on
-        # a page whose numbers were sitting in `wallet_profiles` the whole
-        # time, which is where the Telegram card reads them.
+        # nothing in production writes `wallet_scores` (`repo.put_score`
+        # has no callers, and `refresh_trust`, which wrote only 'trust',
+        # had none either and was deleted on the 2026-10-09 brief). So
+        # unifying on that table unified both surfaces on a blank --
+        # twelve permanently dashed meters on a page whose numbers were
+        # sitting in `wallet_profiles` the whole time, which is where the
+        # Telegram card reads them.
         #
-        # The profile leads, `wallet_scores` fills what it lacks (which in
-        # practice means 'trust'), and `scores_basis` says per kind which
+        # The profile leads, `wallet_scores` fills what it lacks (legacy
+        # rows only, today), and `scores_basis` says per kind which
         # store answered -- so a reader can never be shown one as the
         # other, and the day a scorer starts writing `wallet_scores` the
         # page picks it up without a change here.
@@ -1181,26 +1184,6 @@ def trust_stats(chain: str, wallet: str) -> dict:
         "outcome_spread": perf.get("outcome_spread"),
         "bot_score": bot.get("score"),
     }
-
-
-@safe(None)
-def refresh_trust(chain: str, wallet: str) -> dict | None:
-    """Score the evidence and keep it beside the wallet row.
-
-    Stored in `wallet_scores` under its own kind rather than in a new column,
-    because that table already exists for exactly this and a fourteenth column
-    on `wallets` is how a wide table becomes a wider one.
-    """
-    stats = trust_stats(chain, wallet)
-    t = trust.score(stats)
-    engine.execute(
-        "INSERT INTO wallet_scores(chain,wallet,kind,score,detail,computed_at) "
-        "VALUES(?,?,?,?,?,?) "
-        "ON CONFLICT(chain,wallet,kind) DO UPDATE SET score=excluded.score, "
-        "detail=excluded.detail, computed_at=excluded.computed_at",
-        (chain, norm_address(chain, wallet), "trust", t.value,
-         engine.encode(t.as_dict()), _now()), write=True)
-    return t.as_dict()
 
 
 # --------------------------------------------------------- relationships --

@@ -285,10 +285,10 @@ async def on_wallet_alert(hit: dict, alert_id: int | None = None):
 WIRED: dict = {
     # RayTrack 2.0. Wired to `services/wallet_alpha_alerts.py`.
     #
-    # These six and no more. `TRACKED_WALLET_BUY` stays DECLARED because it
+    # These and no more. `TRACKED_WALLET_BUY` stays DECLARED because it
     # can describe the same trade as WHALE_BUY, and section 31 forbids two
     # routes delivering one alert -- that question is settled by a parity
-    # test on real traffic, not by adding a producer here. The six below
+    # test on real traffic, not by adding a producer here. The ones below
     # have NO legacy equivalent, so they are disjoint by construction and
     # cannot duplicate anything.
     c.MULTIPLE_WALLET_BUY: (
@@ -301,9 +301,6 @@ WIRED: dict = {
         "wallet_alpha_alerts.distribution",
         "the sell twin: several independent tracked wallets cutting one "
         "token inside the window, as one warning card"),
-    c.EARLY_BUYER_DISCOVERED: (
-        "wallet_alpha_alerts.early_buyers",
-        "archaeology result, carrying whether it was a full read"),
     c.BUNDLE_LIKE: (
         "wallet_alpha_alerts.coordinated_buy",
         "wallets that bought a watched token together, with the window, "
@@ -315,11 +312,6 @@ WIRED: dict = {
         "volume that HELD across consecutive readings, with the baseline "
         "it rose from and whether the buyer count broadened -- never a "
         "single spike, which is what `intel/volume_regime` refuses"),
-    c.WALLET_PROMOTED: (
-        "wallet_alpha_alerts.lifecycle",
-        "promotion, with the sample and winners behind it"),
-    c.WALLET_RETIRED: (
-        "wallet_alpha_alerts.lifecycle", "as WALLET_PROMOTED"),
     c.WALLET_ROSTER_UPDATE: (
         "wallet_alpha_alerts.roster_update",
         "the wallets that entered and left the good category since the "
@@ -394,16 +386,34 @@ NOT_WIRED: dict = {
     # tracked buy went ~12x unremarked. The rung reaches the rooms that got
     # the buy card instead, as a reply under it, per room and per entry
     # (`services/tracked_outcomes.multiples_pass`), which this per-TOKEN
-    # home-room category cannot express.
+    # home-room category cannot express. `milestone` itself was deleted on
+    # the 2026-10-09 brief, so nothing can send this category any more.
     c.TOKEN_MILESTONE:
-        "no production caller: wallet_alpha_alerts.milestone is reached only "
-        "from a test. A tracked entry's 2x/3x/5x... goes to the rooms that "
-        "got its buy card as a reply (services/tracked_outcomes), not "
-        "through this category",
+        "no producer: wallet_alpha_alerts.milestone, its only sender, never "
+        "had a production caller and was deleted (2026-10-09). A tracked "
+        "entry's 2x/3x/5x... goes to the rooms that got its buy card as a "
+        "reply (services/tracked_outcomes.multiples_pass), not through this "
+        "category",
     c.WINNER_DISCOVERED:
         "as TOKEN_MILESTONE: the 10x/20x rungs reach the rooms that got the "
-        "buy card as replies (services/tracked_outcomes); nothing dispatches "
-        "this category",
+        "buy card as replies (services/tracked_outcomes.multiples_pass); "
+        "nothing dispatches this category",
+    # The same false LIVE, found by the 2026-10-09 dead-code pass: these
+    # three were WIRED to `wallet_alpha_alerts.early_buyers` / `lifecycle`,
+    # which nothing in production ever called, and both were deleted.
+    c.EARLY_BUYER_DISCOVERED:
+        "no producer: wallet_alpha_alerts.early_buyers, its only sender, "
+        "never had a production caller and was deleted (2026-10-09). A "
+        "winner's early buyers are recorded by wallet_import.excavation_pass "
+        "and the repeat ones are triaged on the Candidates page, never sent",
+    c.WALLET_PROMOTED:
+        "no producer: wallet_alpha_alerts.lifecycle, its only sender, never "
+        "had a production caller and was deleted (2026-10-09). "
+        "watch_evaluator.evaluate_probation writes each decision, with its "
+        "why, to the wallet's lifecycle in the store; nothing announces it",
+    c.WALLET_RETIRED:
+        "as WALLET_PROMOTED: the retirement is written to the wallet's "
+        "lifecycle, with its why, and nothing announces it",
     c.NEW_WALLET_CANDIDATE:
         "deliberate (.396). Candidates are reviewed on the dashboard's "
         "Candidates page -- Track or Reject -- and never sent to Telegram: "

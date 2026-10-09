@@ -1,13 +1,16 @@
 """Deterministic wallet intelligence. Every number here is computed by code.
 
 That is the Phase 3 boundary and it is a hard one: **no model calculates a
-blockchain fact.** Trades are reconstructed from pool events, positions from
-trades, features from positions, scores from features -- each step readable,
-testable and arguable. A later phase may put a model in front of these numbers
-to explain them; nothing may put one behind them to produce them.
+blockchain fact.** Trades arrive already read -- `flows.py` for the webhook,
+the history backfill (`providers/evm_pairing.py`) for the past -- and from
+them come positions, features from positions, scores from features -- each
+step readable, testable and arguable. A later phase may put a model in front
+of these numbers to explain them; nothing may put one behind them to produce
+them.
 
-    decoders    a swap read out of a transaction's logs
-    trades      reconstruction into a common Trade, or a refusal
+(`decoders` and `trades`, a pool-event reader nothing in production ever
+called, were deleted on the 2026-10-09 brief.)
+
     prices      what something was worth, kept separate, never zero
     positions   quantity, cost, realised and unrealised P&L
     features    countable facts about a wallet, or None

@@ -12,28 +12,25 @@ Trades, positions, scores, dormancy and connections: deterministic.
 
 Phase 3, and additive like `data/`: nothing in `audit/` imports it, nothing in
 the alert path calls it, and deleting the directory leaves the bot working.
-**No model computes a blockchain fact here** — trades come from pool events,
-positions from trades, features from positions, scores from features, each step
+**No model computes a blockchain fact here** — trades come from the readers
+below, positions from trades, features from positions, scores from features, each step
 readable and testable.
 
 **A token transfer is not a trade.** One routed purchase produces five
 transfers, two of them the same token in the same direction; counted as trades
 that is five trades, three imaginary, and the wallet appears to have bought
-twice what it did. `decoders.py` reads the pool's own Swap event and attributes
-the wallet from the transaction. An aggregator splitting one order across three
-pools is merged back into one Trade — otherwise "three buys in one block" feeds
-straight into the bot score, and a parsing error becomes a claim about a wallet.
-
-Uniswap V3 and V4 report both legs on one axis and use the **sign** to say
-which way each went. Read unsigned, a -1000 output becomes 1.15e77 — a number
-nobody notices being wrong, which makes every position meaningless. `_signed()`
-exists for that, V4's convention is the opposite of V3's, and both are tested
-by mutation.
-
-Every Trade carries a **confidence**, and `MIN_CONFIDENCE = "medium"` means a
-swap that cannot be attributed produces no Trade at all. A wrong trade poisons
-a position, then an average entry, then a win rate, then a smart-money score,
+twice what it did. A trade is paired inside ONE transaction — `flows.py` for
+the webhook, `providers/evm_pairing.py` for EVM history — and anything unpaired
+stays a transfer. Better no trade than a guessed one: a wrong trade poisons a
+position, then an average entry, then a win rate, then a smart-money score,
 and by then it looks like an opinion rather than a bug.
+
+`intel/decoders.py` and `intel/trades.py` (pool Swap events, signed V3/V4
+amounts, a `MIN_CONFIDENCE` gate) had no production caller and were deleted
+on the 2026-10-09 brief. If pool-event decoding ever comes back, so do its two
+traps: V3/V4 put both legs on one axis and use the **sign** for direction
+(read unsigned, -1000 becomes 1.15e77, and V4's convention is the opposite of
+V3's), and an unattributable swap must produce no trade at all.
 
 **Scores are independent axes, and two collapses are forbidden**: high activity
 is not a bot (rhythm, repetition and hours are — a busy trader and a bot both

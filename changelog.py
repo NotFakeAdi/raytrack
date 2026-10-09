@@ -16,6 +16,48 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.405",
+        "headline": "Tracked wallets: follow-ups as replies, a Tracked tab on the dashboard, short cards",
+        "added": [
+            "<b>What happens after a tracked wallet buys.</b> The room that got "
+            "the buy card now gets replies under it: 2x, 3x, 5x, 10x and up "
+            "since the wallet's buy; when it takes profit, trims at a loss or "
+            "exits (with the share sold and what it made); and when it moves "
+            "the tokens to another address. Lists made before this release "
+            "get these automatically; a sell-free list never gets sell cards.",
+            "<b>Alerts → Tracked</b> on the dashboard: every tracked-wallet "
+            "card by category (buys, adds, sells, take profit, exits, "
+            "transfers, multiples), the room it went to, or why it was not "
+            "sent. Each row opens the wallet and the token; pick a wallet to "
+            "see its performance over time and every position it opened.",
+            "<b>A daily performance record for every tracked wallet</b>, kept "
+            "from today, plus what became of each position: peak, rungs "
+            "reached, sold or still holding.",
+        ],
+        "changed": [
+            "<b>Every alert card is short:</b> what happened, the market, one "
+            "fact about the wallet, one reason, the buyer and the CA (tap to "
+            "copy), links. The long Details section is gone; that detail is "
+            "on the wallet's dashboard page.",
+            "<b>Copy wallet / Copy CA buttons</b> on tracked-wallet cards, and "
+            "a Dashboard button when the bot knows its address.",
+            "A sell is no longer dropped because the coin alerted in the last "
+            "45 minutes; a wallet selling in chunks is told once per 10 "
+            "minutes, and a full exit always goes.",
+        ],
+        "fixed": [
+            "A sell more than a week after the buy said \"opened before "
+            "tracking\", and a buy paid in USDC showed the whole sale as "
+            "profit. Sell cards now read RayTrack's own record of the position.",
+        ],
+        "notes": [
+            "Cards are recorded from this release on; earlier tracked cards "
+            "were never stored, so the Tracked tab starts empty.",
+            "Transfer alerts need a second Helius webhook; if the Helius plan "
+            "refuses it, the \"Tokens moved out\" option is simply not offered.",
+        ],
+    },
+    {
         "version": "2026.09.25.404",
         "headline": "The good-wallet list was stuck at one wallet; it updates again",
         "fixed": [

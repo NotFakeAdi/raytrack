@@ -149,6 +149,88 @@ export function LineChart({
   );
 }
 
+/** Several series on ONE scale, with a key -- realised beside total P&L, so
+ *  the gap between them (what is still open) reads at a glance. Each series
+ *  breaks at its own nulls: a day that could not be priced is a gap in that
+ *  line, never a drop to zero, and a series with fewer than two readings is
+ *  named in the key as "not enough readings" rather than drawn. */
+export function Lines({
+  series,
+  height = 150,
+  format = (v: number) => v.toFixed(0),
+  zeroLine = false,
+  note,
+}: {
+  series: { key: string; label: string; tone: "accent" | "ok" | "warn" | "info";
+            points: Point[] }[];
+  height?: number;
+  format?: (v: number) => string;
+  zeroLine?: boolean;
+  note?: string;
+}) {
+  const realOf = (pts: Point[]) =>
+    pts.filter((p) => p.y !== null) as { x: number; y: number }[];
+  const drawn = series.filter((s) => realOf(s.points).length >= 2);
+  if (!drawn.length)
+    return <Empty note={note ?? "Not enough readings to draw a line yet."} />;
+
+  const W = 600;
+  const H = height;
+  const pad = { l: 4, r: 4, t: 8, b: 14 };
+  const all = drawn.flatMap((s) => realOf(s.points));
+  const [x0, x1] = extent(all.map((p) => p.x));
+  let [lo, hi] = extent(all.map((p) => p.y));
+  if (zeroLine) {
+    lo = Math.min(lo, 0);
+    hi = Math.max(hi, 0);
+  }
+  const px = (x: number) => pad.l + ((x - x0) / (x1 - x0)) * (W - pad.l - pad.r);
+  const py = (y: number) => pad.t + (1 - (y - lo) / (hi - lo)) * (H - pad.t - pad.b);
+  const runsOf = (pts: Point[]) => {
+    const runs: string[] = [];
+    let cur: string[] = [];
+    pts.forEach((p) => {
+      if (p.y === null) {
+        if (cur.length > 1) runs.push(cur.join(" "));
+        cur = [];
+        return;
+      }
+      cur.push(`${cur.length ? "L" : "M"}${px(p.x).toFixed(1)},${py(p.y).toFixed(1)}`);
+    });
+    if (cur.length > 1) runs.push(cur.join(" "));
+    return runs;
+  };
+
+  return (
+    <div className="chart">
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+        {zeroLine && lo < 0 && hi > 0 && (
+          <line x1={pad.l} x2={W - pad.r} y1={py(0)} y2={py(0)} className="axis" />
+        )}
+        {drawn.map((s) => runsOf(s.points).map((d, i) => (
+          <path key={`${s.key}${i}`} d={d} fill="none" strokeWidth="1.8"
+                className={`lines-series tone-${s.tone}`} />
+        )))}
+      </svg>
+      <div className="chart-key lines-key">
+        {series.map((s) => {
+          const r = realOf(s.points);
+          const last = r.length ? r[r.length - 1].y : null;
+          return (
+            <span key={s.key}>
+              <i className={`key tone-${s.tone}`} />
+              {s.label}{" "}
+              {r.length >= 2 && last !== null
+                ? <b>{format(last)}</b>
+                : <em className="muted">not enough readings</em>}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 /** Stacked bars over time. Series keys become the stack, in the order given. */
 export function StackedBars({
   buckets,

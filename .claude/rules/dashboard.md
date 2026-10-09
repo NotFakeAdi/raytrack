@@ -232,3 +232,39 @@ tokens, costed share, ages in words), never by moving, merging, hiding or
 restyling them. `test_the_wallet_page_keeps_the_layout_the_owner_chose`
 pins it.
 
+**Tracked Alerts (`pages/TrackedAlerts.tsx`, `services/tracked_feed.py`)
+is where a tracked wallet's cards are.** Reported holding a tracked BUY card:
+"I wanna see this tracking alert on dashboard in the respective category and
+it didnt show, or if it did I couldn't navigate." Every alert page read the
+judges' `alerts` table; the tracked cards live in `tracked_alerts` (one row
+per card per room, sent or not and why), and only `/tracked-alerts` reads
+them. It is a tab of the Alerts workspace right after Wallet -- no sidebar
+slot.
+- **The chips are the service's** (`tracked_feed.CHIPS`, a `kind` the feed
+  accepts each); the page's copy only draws the row before the first answer
+  and a test pins it to the server's. The counts come from the same
+  `counts()` read as the list, with the same wallet AND token: chips counting
+  every token beside a list of one promise rows the list cannot show.
+- **Two filters that cannot both hold list nothing.** `kind=notsent&state=SENT`
+  intersects to an empty state list, and the reader takes an empty list as
+  "no filter" -- so the service answers it without reading.
+- **Performance over time rides the existing reads.** Each Tracked Wallets
+  card's `series_30d` and `entries` summary come from one batched read per
+  chain inside the 45s-cached build (`tracked_feed.attach_history`), so the
+  page keeps its one clock. The wallet panel on Tracked Alerts reads
+  `/tracked-wallets/{chain}/{address}/history` at the `historical` tier: a
+  daily row cannot change faster.
+- **A day is a gap, never a zero.** `Lines` (lib/charts) and the card's
+  `Spark` walk the days from the first stored row to the last; a missing
+  day or an unpriced total breaks the line. Fewer than two days draws
+  nothing: not tracked long enough is not flat.
+- **Every way in links here:** a Tracked Wallets card's "Alerts →"
+  (`trackedAlertsHref`), Wallet Alerts' "Buy · Sell · DCA → Tracked" (it
+  used to grey those out as "not written" and claim it listed tracked
+  buys), the Live Tokens row's triggering wallet, and the wallet page's
+  existing Alerts slot (`wallet_terminal.alerts()["tracked"]`; no section
+  added). `?wallet=` on Tracked Wallets opens that one card.
+- **A bar-free follow-up has no dollar box** in the Track modal: an alert
+  kind whose `usd_key` is null (price multiples, tokens moved out) fires on
+  what happened, not on a size.
+

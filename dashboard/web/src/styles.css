@@ -2157,6 +2157,33 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 .tw-card-body { padding: 10px 14px 14px; }
 .tw-card-body > h4 { margin: 14px 0 6px; font-size: 11px; text-transform: uppercase;
   letter-spacing: 0.8px; color: var(--muted); }
+/* A card's 30-day P&L line, in the summary beside "last". */
+.tw-spark { display: inline-flex; align-items: center; }
+
+/* Tracked Alerts. `.ta-sub` is a small heading inside a panel (the entries
+   table, the wallet page's tracked cards); the rest lay out one row each. */
+.ta-who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  margin-bottom: 10px; }
+.ta-sub { margin: 14px 0 6px; font-size: 11px; text-transform: uppercase;
+  letter-spacing: 0.8px; color: var(--muted); }
+.ta-rungs { display: inline-flex; flex-wrap: wrap; gap: 3px; }
+.ta-filter { display: inline-flex; align-items: center; gap: 6px; }
+.ta-filter > input { width: min(320px, 60vw); }
+.ta-wallet { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.ta-status { display: inline-flex; align-items: center; gap: 4px; max-width: 280px; }
+.tracked-link { font-size: 12px; white-space: nowrap; }
+
+/* `Lines` (lib/charts): several series on one scale, coloured by tone. */
+.lines-key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11px;
+  margin-top: 4px; color: var(--muted); }
+.lines-series.tone-accent { stroke: var(--accent); }
+.lines-series.tone-ok { stroke: var(--ok); }
+.lines-series.tone-warn { stroke: var(--warn); }
+.lines-series.tone-info { stroke: var(--info); }
+.lines-key .key.tone-accent { background: var(--accent); }
+.lines-key .key.tone-ok { background: var(--ok); }
+.lines-key .key.tone-warn { background: var(--warn); }
+.lines-key .key.tone-info { background: var(--info); }
 @media (max-width: 520px) {
   .tw-alert { flex-direction: column; align-items: flex-start; }
   .tw-card-figs { width: 100%; }

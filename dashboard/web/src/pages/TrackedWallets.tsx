@@ -13,14 +13,19 @@
 // wallet's history it is looking at (streamed since tracking began, or
 // saved-only for EVM).
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { download } from "../lib/api";
+import { Spark } from "../lib/charts";
 import { REFRESH, useLive } from "../lib/refresh";
 import { useUrlState } from "../lib/urlstate";
 import { ExportMenu } from "../components/WalletActions";
 import { Segmented } from "../components/Segmented";
 import { TrackButton, TrackWalletModal } from "../components/TrackWalletModal";
-import type { TrackedPerformance, TrackedRow } from "../lib/tracked";
+import {
+  trackedAlertsHref, type EntrySummary, type PerfDay, type TrackedPerformance,
+  type TrackedRowWithHistory,
+} from "../lib/tracked";
 import {
   Badge, Body, Chain, Panel, Stat, StaleNote, Table, TokenLink,
   WalletLink, ago, num, pct, short, stamp, usd,
@@ -54,11 +59,62 @@ function qty(v: number | null | undefined): string {
   return num(v, a < 10 ? 2 : 0);
 }
 
-function WalletCard({ r, onChanged }: { r: TrackedRow; onChanged: () => void }) {
+/** The 30-day line on a card: total P&L per stored day, else realised when
+ *  no day could price the open positions. A missing day is a gap. Fewer
+ *  than two days draws nothing: not tracked long enough is not flat. */
+function PerfSpark({ days }: { days: PerfDay[] | undefined }) {
+  const rows = days ?? [];
+  if (rows.length < 2) return null;
+  const useTotal = rows.some((d) => d.total_pnl_usd !== null);
+  const pick = (d: PerfDay) => (useTotal ? d.total_pnl_usd : d.realised_usd);
+  const byDay = new Map(rows.map((d) => [d.day, d]));
+  const pts: (number | null)[] = [];
+  for (let day = rows[0].day; day <= rows[rows.length - 1].day; day += 86400) {
+    const d = byDay.get(day);
+    pts.push(d ? pick(d) : null);
+  }
+  const real = pts.filter((v): v is number => v !== null);
+  const tone = real.length >= 2 && real[real.length - 1] < real[0] ? "bad" : "ok";
+  return (
+    <span className="tw-spark"
+          title={`${useTotal ? "Total" : "Realised"} P&L per day, last ${rows.length} stored days`}>
+      <Spark points={pts} width={90} height={22} tone={tone} />
+    </span>
+  );
+}
+
+/** What became of its entries, in one line. A peak never measured is left
+ *  out of "best", and said. */
+function EntryLine({ e }: { e: EntrySummary | null | undefined }) {
+  if (!e) return <span className="muted">Entries could not be read.</span>;
+  if (!e.total) return <span className="muted">No entry recorded yet: entries are recorded from this release on.</span>;
+  const best = e.best_peak === null ? null : `${e.best_peak.toFixed(e.best_peak >= 10 ? 0 : 1)}x`;
+  return (
+    <span>
+      {num(e.total)}{e.capped ? "+" : ""} entr{e.total === 1 ? "y" : "ies"}
+      {" · "}{num(e.open)} open · {num(e.exited)} exited
+      {" · "}{num(e.hit_2x)} reached 2x{e.hit_10x ? ` (${num(e.hit_10x)} 10x)` : ""}
+      {best && <> · best peak <b>{best}</b></>}
+      {e.unmeasured > 0 && <em className="muted small"> · {num(e.unmeasured)} never priced after the buy</em>}
+    </span>
+  );
+}
+
+function WalletCard({ r, onChanged, focus }: {
+  r: TrackedRowWithHistory; onChanged: () => void; focus?: boolean;
+}) {
   const t = r.totals;
   const lists = r.lists ?? [];
+  const chainKey = r.chain === "evm" ? "ethereum" : r.chain;
+  // `?wallet=` (a link from Tracked Alerts) opens this card and brings it
+  // into view: the page had no per-wallet address, so "the card" could not
+  // be linked to at all.
+  const ref = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (focus) ref.current?.scrollIntoView({ block: "start" });
+  }, [focus]);
   return (
-    <details className="tw-card">
+    <details className="tw-card" ref={ref} open={focus || undefined}>
       <summary>
         <span className="tw-card-who">
           {/* The canonical nickname rides on WalletLink (section 38), with
@@ -106,6 +162,7 @@ function WalletCard({ r, onChanged }: { r: TrackedRow; onChanged: () => void }) 
             <em className="muted small">last </em>
             {r.last_activity_ts ? `${ago(r.last_activity_ts)} ago` : "—"}
           </span>
+          <PerfSpark days={r.series_30d} />
         </span>
       </summary>
 
@@ -138,6 +195,9 @@ function WalletCard({ r, onChanged }: { r: TrackedRow; onChanged: () => void }) 
                   hint="proceeds are real; the profit on them is unknown" tone="warn" />
           ) : null}
         </div>
+
+        <h4>Entries</h4>
+        <p className="small"><EntryLine e={r.entries} /></p>
 
         <h4>Current positions</h4>
         <Table
@@ -184,9 +244,13 @@ function WalletCard({ r, onChanged }: { r: TrackedRow; onChanged: () => void }) 
         />
 
         <div className="tw-actions">
-          <TrackButton chain={r.chain === "evm" ? "ethereum" : r.chain}
+          <TrackButton chain={chainKey}
                        address={r.address} className="ghost tiny"
                        label="Edit tracking" onTracked={onChanged} />
+          <Link to={trackedAlertsHref(r.chain, r.address)}
+                title="Every card this wallet raised, with its performance over time">
+            Alerts →
+          </Link>
         </div>
       </div>
     </details>
@@ -217,6 +281,8 @@ function TrackByAddress({ onChanged }: { onChanged: () => void }) {
 export default function TrackedWallets() {
   const [who, setWho] = useUrlState<string>("who", "mine", WHO.map((w) => w[0]));
   const [chain, setChain] = useUrlState<string>("chain", "all", CHAINS.map((c) => c[0]));
+  // One wallet's card, from a link (Tracked Alerts' "Tracked Wallets card").
+  const [only, setOnly] = useUrlState<string>("wallet", "");
   const q = `who=${who}${chain !== "all" ? `&chain=${chain}` : ""}`;
   const live = useLive<TrackedPerformance>(`/tracked-wallets?${q}`, { interval: REFRESH.active });
   const s = live.data?.summary;
@@ -254,10 +320,34 @@ export default function TrackedWallets() {
       </Panel>
 
       <Body live={live} rows={6}>
-        {(d) => d.rows.length ? (
+        {(d) => {
+          const rows = d.rows as TrackedRowWithHistory[];
+          // EVM folds case; a Solana address is case-sensitive and never does.
+          const evmish = /^0x/i.test(only);
+          const shown = only
+            ? rows.filter((r) => (evmish ? r.address.toLowerCase() === only.toLowerCase()
+                                         : r.address === only))
+            : rows;
+          if (only && !shown.length) return (
+            <div className="empty-explained">
+              <p className="empty-title">That wallet is not in this view.</p>
+              <p className="muted">
+                {who === "mine" ? "It may be on somebody else's streamed list: try Every streamed. " : ""}
+                <button className="ghost tiny" onClick={() => setOnly("")}>Show every wallet</button>
+              </p>
+            </div>
+          );
+          return rows.length ? (
           <div className="tw-cards">
-            {d.rows.map((r) => (
-              <WalletCard key={`${r.chain}:${r.address}`} r={r} onChanged={live.reload} />
+            {only && (
+              <p className="muted small">
+                One wallet.{" "}
+                <button className="ghost tiny" onClick={() => setOnly("")}>Show every wallet</button>
+              </p>
+            )}
+            {shown.map((r) => (
+              <WalletCard key={`${r.chain}:${r.address}`} r={r} onChanged={live.reload}
+                          focus={!!only} />
             ))}
           </div>
         ) : (
@@ -269,7 +359,8 @@ export default function TrackedWallets() {
               here with its positions and P&L as RayTrack records its trades.
             </p>
           </div>
-        )}
+        );
+        }}
       </Body>
     </>
   );

@@ -574,6 +574,16 @@ def _build(chain: str | None, who: str, now: int) -> dict:
         })
     rows.sort(key=lambda x: (x.get("last_activity_ts") is None,
                              -(x.get("last_activity_ts") or 0)))
+    # Performance over time on each card: its last 30 daily snapshots and
+    # what became of its entries, batched once per chain inside this build
+    # (and so inside its 45s cache) -- not a second clock on the page.
+    try:
+        from services import tracked_feed
+        tracked_feed.attach_history(rows, now=now)
+    except Exception:                                        # noqa: BLE001
+        for x in rows:
+            x.setdefault("series_30d", [])
+            x.setdefault("entries", None)
 
     def total(key):
         vals = [(x.get("totals") or {}).get(key) for x in rows]

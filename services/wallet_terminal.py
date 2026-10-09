@@ -1725,7 +1725,16 @@ def alerts(chain: str, addr: str) -> dict:
         "SELECT a.alert_type, COUNT(*) AS n FROM alert_wallets aw "
         "JOIN alerts a ON a.id = aw.alert_id WHERE aw.chain=? AND aw.wallet=? "
         "GROUP BY a.alert_type ORDER BY n DESC", (chain, addr)) or []
-    return {"rows": rows, "by_type": kinds,
+    # The cards it raised as a TRACKED wallet, in the same slot. They live
+    # in `tracked_alerts`, not `alerts`, so a tracked wallet's page said
+    # "never been on an alert" beside a buy card the owner was holding.
+    # A failed read is None (unknown), never an empty list.
+    try:
+        from services import tracked_feed
+        tracked = tracked_feed.for_wallet(chain, addr)
+    except Exception:                                        # noqa: BLE001
+        tracked = None
+    return {"rows": rows, "by_type": kinds, "tracked": tracked,
             "note": ("The outcome is the LONGEST horizon that finished, not "
                      "the first. A pending horizon is not a loss.")}
 

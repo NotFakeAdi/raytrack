@@ -19,7 +19,7 @@ import { useUrlState } from "../lib/urlstate";
 import { useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, Countdown, Freshly, Metric, Panel, Stat, Table, TokenLink,
-  ago, num, usd,
+  WalletLink, ago, num, usd,
 } from "../lib/ui";
 
 interface Watch {
@@ -149,7 +149,19 @@ export default function WalletAlphaWatches() {
                     ? <> <Badge tone="ok">{r.milestone}</Badge></>
                     : null}
                 </>,
-                r.tracked_wallets ? num(r.tracked_wallets)
+                // The wallet that triggered it, as a link. It was fetched and
+                // never shown, so a wallet-triggered token led nowhere.
+                r.tracked_wallets
+                  ? <span className="ta-wallet">
+                      {num(r.tracked_wallets)}
+                      {r.first_tracked_wallet && (
+                        <span title="the first tracked wallet in">
+                          {" · "}
+                          <WalletLink chain={r.chain} address={r.first_tracked_wallet}
+                                      from={`token:${r.token}`} edit={false} />
+                        </span>
+                      )}
+                    </span>
                   : <span className="muted">—</span>,
                 usd(r.tracked_capital_usd),
                 usd(r.first_mc),

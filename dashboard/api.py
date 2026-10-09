@@ -1915,6 +1915,48 @@ def tracked_wallets_performance(chain: str | None = None, who: str = "mine",
     return _tw.performance(chain, who)
 
 
+@router.get("/tracked-alerts")
+def tracked_alerts_feed(kind: str | None = None, state: str | None = None,
+                        chain: str | None = None, wallet: str | None = None,
+                        token: str | None = None,
+                        days: int | None = Query(None, alias="range", ge=1,
+                                                 le=3650),
+                        offset: int = Query(0, ge=0),
+                        limit: int = Query(100, ge=1, le=500),
+                        authorization: str | None = Header(default=None)):
+    """Tracked Alerts: every card a tracked wallet raised, per room, sent or
+    not and why. Reported: "I got this alert, now I wanna see this tracking
+    alert on dashboard in the respective category and it didnt show" --
+    no page read the cards. `kind` is one kind or a group (entries, exits,
+    transfers, multiples, buys, adds, sells, notsent); `range` is days.
+    Stored reads only."""
+    _auth(authorization)
+    c = (chain or "").lower()
+    if c and c != "all" and c not in _TRACK_CHAINS:
+        raise HTTPException(400, f"chain must be one of {list(_TRACK_CHAINS)}")
+    from services import tracked_feed as _tf
+    got = _tf.feed(kind=kind, state=state, chain=chain, wallet=wallet,
+                   token=token, days=days, offset=offset, limit=limit)
+    if got.get("bad_request"):
+        raise HTTPException(400, got.get("reason") or "bad filter")
+    return got
+
+
+@router.get("/tracked-wallets/{chain}/{address}/history")
+def tracked_wallet_history(chain: str, address: str,
+                           days: int = Query(90, ge=1, le=730),
+                           authorization: str | None = Header(default=None)):
+    """One tracked wallet's performance over time (one stored row per day),
+    what became of each entry it made, and its card counts. Asked for as "a
+    database of its performance overtime". Stored reads only."""
+    _auth(authorization)
+    chain = (chain or "").lower()
+    if chain not in _TRACK_CHAINS:
+        raise HTTPException(400, f"chain must be one of {list(_TRACK_CHAINS)}")
+    from services import tracked_feed as _tf
+    return _tf.history(chain, address, days=days)
+
+
 @router.get("/tracked-wallets/export")
 def tracked_wallets_export(fmt: str = Query("xlsx"), chain: str | None = None,
                            who: str = "mine",

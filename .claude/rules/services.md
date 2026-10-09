@@ -215,6 +215,29 @@ who asked). `discovered_wallets` merges the linked tokens' trader plays
 (by TOKEN, not walk id) into ONE row per wallet, `found_as` holder |
 trader | holder+trader; the filter is inclusive and is applied after the
 cached (chain, order) list, so it never multiplies the cache.
+
+**Scan -> good wallets is ONE path (the 2026-10-09 brief).** A scan's kept
+holders and walked traders are read in the backfill's scan line (see
+`providers.md`) and judged when their read lands. Each `discovered_wallets`
+row carries `verdict_state` GOOD (on the `wallet_roster` table -- so the
+count is the Good wallets tab's, never a second reading of the verdicts) /
+NOT_GOOD (a verdict, not on the roster) / NOT_JUDGED with `verdict_why`
+(not read yet / read, no trades / read, waiting for its verdict / read
+failed -- a failed read is never a finding), and `group` (`groups_of` of
+the scan-time category; a trader no scan kept has none). `verdict` and
+`group` filter after the cache like `found_as`; `verdict_counts` counts the
+whole set; `wallet_export.gather_discovered` passes both (its `**_ignored`
+would otherwise swallow them). `run(id)["wallet_check"]` (`run_check`,
+stored reads only) counts one run: found = kept holders + traders not
+already holders; read / waiting / failed / not_queued add up to found;
+judged; good, with the first 20 named. Waiting is never "not good".
+- **No candidate from repeat sightings.** `_propose_repeat_discoveries`
+  (top holder in 3 tokens -> candidate, no record checked) is gone; a found
+  wallet is good by its verdict, and leftover PENDING rows age out (14d).
+- **Each scan once in Scan History.** With no `source` filter, `_run_where`
+  leaves out a TOPTRADERS walk linked to a scan (`top_traders_requests.
+  walk_run_id`); a typed /toptraders walk stays, the TOPTRADERS filter
+  lists every walk, and a walk still opens by id (From Plays `?run=`).
 ### One Track (owner sections 39-43)
 
 `services/tracked_wallets.py` is THE Track: Telegram `/add`, the dashboard
@@ -267,7 +290,11 @@ verdict is UNKNOWN -- never added, never removed. `wallet_roster` is a
 CATEGORY over the one wallet store (one row per good wallet), never a second
 wallet list; leaving it deletes only that row. `refresh_verdicts` calls
 `observe` after each write, compared against the ROSTER TABLE (a previous
-verdict may be in an older rules vocabulary). Traps:
+verdict may be in an older rules vocabulary). The roster TABLE is what
+"good" means everywhere a count is shown: All wallets' GOOD rows, a run's
+wallet check and the Good wallets tab all read it. A scan's wallet joins it
+as soon as its read lands (`wallet_backfill._verdict_after`), not when the
+10-minute sweep reaches it. Traps:
 - **The silent baseline.** Changes are `silent=1` while any verdict the
   sweep can reach is on an older `wallet_verdicts.VERSION` (a rules-change
   wave) or before `build` reconciled the roster at this VERSION

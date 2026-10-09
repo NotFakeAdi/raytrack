@@ -78,14 +78,46 @@ The owner asked for every cell of a run's table filled, for past and future
 runs. So EVERY top wallet of a run is queued (priority 3,
 `requested_by="discovery"`; `DISCOVERY_BACKFILL_CAP` default 100),
 Telegram-recorded runs included (`DISCOVERY_BACKFILL_TELEGRAM=0` turns that
-off), and past runs are queued by `wallet_discovery.history_sweep` from the
-idle worker (newest runs first, never-read wallets only, while fewer than
-24 Discovery jobs wait -- not gated on the hour's room, so the page says
-"queued" rather than "not read"). A Discovery PARTIAL resumes
-(`DISCOVERY_PASS_PAGES` per pass) up to `DISCOVERY_BACKFILL_MAX_PAGES`
-(default 9); other priority-3+ reads still get one pass. A first read
-goes before a resume at the same priority (`next_job` order): on `.186`'s
-first boot 36 old partials took the hour and the new run waited.
+off). A Discovery PARTIAL resumes (`DISCOVERY_PASS_PAGES` per pass) up to
+`DISCOVERY_BACKFILL_MAX_PAGES` (default 9); other priority-3+ reads still
+get one pass. A first read goes before a resume at the same priority
+(`next_job` order): on `.186`'s first boot 36 old partials took the hour
+and the new run waited.
+
+**A scan's own wallets are THE SCAN LINE (the 2026-10-09 brief).**
+`request(..., scan=True)` -- `record_scan`, a DASHBOARD `run_pipeline`,
+`top_traders.adopt` -- is NOT refused by `BACKGROUND_QUEUE_CAP`: the cap
+had turned a fresh scan's wallets away while older runs filled the line. A
+bulk QUEUE re-scan passes `scan=False` and stays capped. The exemption
+holds only for a row the line counts (priority 3, `requested_by=
+"discovery"`), and the line has its own ceiling, `SCAN_LINE_MAX` (300,
+about a day at 40 pages an hour): a request that would add to a full line
+first DROPS its oldest never-run, untracked row (`_make_scan_room`; SELECT
+then DELETE by key -- Postgres has no `DELETE ... LIMIT`), and refuses out
+loud when nothing can go. A dropped wallet reads "not read", which is
+true. `/health` providers.backfill `scan_line` = {waiting, max,
+dropped_since_start}. Unbounded, this exemption is the 589 -> 840 blow-up
+the cap was built to stop.
+
+**Newest scan first.** Right after the stored priority, `next_job` sorts
+priority-3 rows by 10-minute bucket of `requested_ts`, newest bucket first:
+one bucket is one scan, and the scan somebody just ran no longer waits
+behind every older run's wallets. Inside a bucket the old order holds
+(first read before resume, dormant first, oldest request). Tiers 0-2 still
+come before every scan.
+
+**`history_sweep` is gone** (with `DISCOVERY_SWEEP_*` and
+`_queued_discovery`). It only re-queued wallets the cap had refused, and
+under newest-first its fresh timestamps would have pushed old runs ahead of
+the scan just run. Old runs' never-read Solana wallets are still reached by
+`registry_sweep` (P4); old runs' never-read EVM holders are not re-queued.
+
+**A wallet is judged as soon as its read lands.** After a successful
+`run()` (PARTIAL or COMPLETE) the worker calls `_verdict_after` ->
+`wallet_evaluator.refresh_verdicts([(chain, wallet)], limit=1)`, which also
+updates the good-wallet roster. Never inside `run()` (the inline
+`/walletcheck` read must not pay for it); a failed read is not judged; the
+10-minute `sweep_verdicts` stays the catch-up.
 
 **The Helius allowance is what makes that safe.** Background Solana reads
 (priority >= 3) get `BACKFILL_SOLANA_PAGES_PER_HOUR` pages an hour (default

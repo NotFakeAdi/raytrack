@@ -44,8 +44,10 @@ EVM
 THE 30 ARE A CANDIDATE POOL, NOT 30 GOOD WALLETS
     The top 30 by realised P&L ON THIS TOKEN go through the same pipeline as
     /scan and Discovery: a sighting (`registry.observe`, source TOP_TRADERS),
-    a `discovery_runs` row (source TOPTRADERS, so Scan History lists it) and
-    a bounded history read at the discovery priority. A wallet's QUALITY is
+    a `discovery_runs` row (source TOPTRADERS: Scan History's TOPTRADERS
+    filter lists it; a walk a scan asked for is otherwise shown once, as
+    its scan) and a bounded history read at the discovery priority, in the
+    backfill's scan line. A wallet's QUALITY is
     `services.wallet_quality` over whatever the ledger holds; the ranking
     here is only ever shown as "on this token".
 

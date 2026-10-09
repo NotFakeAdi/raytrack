@@ -2288,15 +2288,21 @@ DISCOVERED_COLUMNS = [
 @safe({"rows": [], "meta": {}})
 def gather_discovered(*, chain=None, order: str = "recent",
                       limit: int = MAX_ROWS, found_as: str | None = "all",
+                      verdict: str | None = "all", group: str | None = "all",
                       **_ignored) -> dict:
     """Every wallet Discovery found, through the page's own reader
     (`wallet_discovery.discovered_wallets`) in the page's own order and
-    found-as filter, with the quality engine's verdicts as columns."""
+    found-as, verdict and type filters, with the quality engine's verdicts
+    as columns. `verdict` and `group` are named here, not left to
+    `**_ignored`: an export that swallowed them would download a different
+    set from the page it was pressed on (the 2026-10-09 brief)."""
     from services import wallet_discovery as _wd
     cap = max(1, min(int(limit), MAX_ROWS))
     got = _wd.discovered_wallets(chain=chain or None, order=order or "recent",
                                  limit=cap, offset=0,
-                                 found_as=found_as or "all") or {}
+                                 found_as=found_as or "all",
+                                 verdict=verdict or "all",
+                                 group=group or "all") or {}
     rows = []
     for r in got.get("rows") or []:
         x = dict(r)
@@ -2318,6 +2324,8 @@ def gather_discovered(*, chain=None, order: str = "recent",
     return {"rows": rows, "meta": {
         "kind": "discovered", "chain": chain, "order": order,
         "found_as": got.get("found_as") or found_as,
+        "verdict": got.get("verdict") or verdict,
+        "group": got.get("group") or group,
         "wallets": len(rows), "total_matching": total,
         "complete": total is not None and len(rows) >= total,
         "capped_at": cap if total is not None and total > len(rows) else None,

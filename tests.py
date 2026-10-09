@@ -36287,12 +36287,16 @@ def test_rescanning_one_token_is_one_piece_of_discovery_evidence():
     """`refresh_rollups` set `discovery_count = COUNT(*)`, so a token scanned
     three times made a wallet look three times as discovered as one found
     once -- and nothing read repeated discovery ACROSS tokens at all. Now
-    the count is distinct evidence (a token once, an alert once), the
-    sightings stay append-only, and a wallet seen in N distinct scanned
-    tokens becomes a CANDIDATE -- one that cannot promote itself, because a
-    scan proves neither early-in-winners nor a measured sample."""
+    the count is distinct evidence (a token once, an alert once) and the
+    sightings stay append-only.
+
+    Changed on purpose (the 2026-10-09 brief): a wallet seen in N distinct
+    scanned tokens no longer becomes a candidate -- see
+    `test_a_repeat_holder_is_not_a_candidate_without_a_record` -- so the
+    candidate merge below starts from a leftover PENDING row of that rule,
+    as production still has until they are pruned."""
     from data import registry, universe as U
-    from services import wallet_discovery as wd, wallet_import as WI
+    from services import wallet_discovery as wd
     ds = _discovery_store("disc_distinct.db")
     w = "0x" + "b7" * 20
     holders = [{"address": w, "labels": [], "usd": 150_000, "rank": 1,
@@ -36318,22 +36322,15 @@ def test_rescanning_one_token_is_one_piece_of_discovery_evidence():
           U.candidates("PENDING"), [])
 
     scan(tokB)
-    out = scan(tokC)
+    scan(tokC)
     row = ds.engine.one("SELECT * FROM wallets WHERE chain=? AND address=?",
                         ("base", w))
     check("three distinct tokens, three pieces of evidence",
           row["discovery_count"], 3)
-    check("the run reports the candidate it made", out["repeat_candidates"], 1)
-    cand = [c for c in U.candidates("PENDING") if c["address"] == w]
-    check("seen in three distinct tokens builds a candidate", len(cand), 1)
-    check("which says why, with its runs",
-          (cand[0]["found_reason"] or "").startswith(
-              "seen in 3 distinct scanned tokens (5 runs"), True)
-    check("and claims no winners and no sample",
-          (cand[0]["early_entries"], cand[0]["sample"]), (None, 0))
-    check("so it does not promote itself", WI.promote_ready()["promoted"], 0)
 
     # A second producer that knows less must not blank what another measured.
+    U.put_candidate("base", w, found_via_token=tokC,
+                    found_reason="seen in 3 distinct scanned tokens (5 runs)")
     U.put_candidate("base", w, winner_appearances=[{"token": "x", "rank": 1}],
                     early_entries=2, sample=9)
     U.put_candidate("base", w, found_reason="seen in 4 distinct scanned tokens")
@@ -36343,6 +36340,41 @@ def test_rescanning_one_token_is_one_piece_of_discovery_evidence():
            c["early_entries"], c["sample"]), (1, 2, 9))
     check("and the first token that found it stays the first",
           c["found_via_token"], tokC)
+
+
+def test_a_repeat_holder_is_not_a_candidate_without_a_record():
+    """The 2026-10-09 brief: "find the wallets which are good". Being a top
+    holder of three scanned tokens made a wallet a CANDIDATE with no record
+    at all (`_propose_repeat_discoveries`, the "3 tokens, no quality check"
+    rule) -- a second meaning of "worth adding" beside the verdict. Gone:
+    whether a found wallet is good is its own verdict, and with no history
+    read it is NOT JUDGED, saying why -- never a candidate, never bad."""
+    from data import registry, universe as U
+    from services import wallet_discovery as wd
+    _discovery_store("disc_repeat.db")
+    wd._DISCOVERED_CACHE.clear()
+    w = "0x" + "b8" * 20
+    holders = [{"address": w, "labels": [], "usd": 150_000, "rank": 1,
+                "scan": {"worth_usd": 400_000}}]
+    outs = []
+    for tok in ("0x" + "a1" * 20, "0x" + "a1" * 20, "0x" + "b2" * 20,
+                "0x" + "c3" * 20, "0x" + "c3" * 20):
+        rid = wd.start_run("base", tok, symbol="T", source="DASHBOARD")
+        outs.append(wd.analyse("base", tok, holders, run_id=rid, symbol="T",
+                               queue_history=False))
+    ev = registry.discovery_evidence("base", [w])[w]
+    check("seen in three distinct tokens over five runs",
+          (ev["tokens"], ev["runs"]), (3, 5))
+    check("and still no candidate", U.candidates("PENDING"), [])
+    check("the run reports no candidate count any more",
+          any("repeat_candidates" in o for o in outs), False)
+    check("the rule itself is gone",
+          hasattr(wd, "_propose_repeat_discoveries"), False)
+    row = wd.discovered_wallets(chain="base")["rows"][0]
+    check("it is a found wallet, not judged yet, saying why",
+          (row["wallet"], row["verdict_state"], row["verdict_why"]),
+          (w, wd.NOT_JUDGED, "history not read yet"))
+    wd._DISCOVERED_CACHE.clear()
 
 
 def test_the_watch_evaluator_reads_the_keys_market_for_returns():
@@ -47126,6 +47158,190 @@ def test_owner_discovery_ca_checks_both_top_holders_and_top_traders():
     lines = list(_csv.reader(io.StringIO(exp.text)))
     check("the export takes the filter and writes the whole filtered set",
           (exp.status_code, "found as" in lines[0], len(lines) - 1), (200, True, 30))
+    _st_reset()
+
+
+def _good_scan_fixture():
+    """One Discovery run of a Solana token and its top-30 walk, through the
+    writers the bot uses (`analyse`, `top_traders.open_run` / `adopt`, the
+    walk link), with every verdict state a found wallet can be in:
+
+      G  whale holder, also a top trader; a CONSISTENT record, judged by
+         `refresh_verdicts` -> on the good-wallet roster (GOOD)
+      B  dormant rich holder; two trades, judged -> NOT_GOOD
+      Q  freshie holder; history queued -> NOT_JUDGED, not read yet
+      F  whale holder; history read failed -> NOT_JUDGED, failed
+      E  rich holder; history read, no trades -> NOT_JUDGED, no trades
+      N  rich holder; no history read ever queued -> NOT_JUDGED
+      T  a top trader no scan kept as a holder; queued by the walk
+    """
+    import time as _t
+    from data import engine
+    from services import top_traders as tt, top_traders_queue as Q
+    from services import wallet_backfill as WB, wallet_discovery as wd
+    from services import wallet_evaluator as WE
+    _fresh_store()
+    _st_reset()
+    now = int(_t.time())
+    tok = "GoodTok" + "k" * 37
+    w = {k: f"Fx{k}" + k.lower() * 41 for k in "GBQFENT"}
+    holders = [
+        {"address": w["G"], "labels": [], "usd": 9_000.0, "rank": 1,
+         "scan": {"worth_usd": 400_000}},
+        {"address": w["B"], "labels": [], "usd": 4_000.0, "rank": 2,
+         "scan": {"worth_usd": 50_000, "dormant_gap_days": 40}},
+        {"address": w["Q"], "labels": [], "usd": 300.0, "rank": 3,
+         "scan": {"worth_usd": 1_000, "first_ever_action": True}},
+        {"address": w["F"], "labels": [], "usd": 3_000.0, "rank": 4,
+         "scan": {"worth_usd": 150_000}},
+        {"address": w["E"], "labels": [], "usd": 2_000.0, "rank": 5,
+         "scan": {"worth_usd": 30_000}},
+        {"address": w["N"], "labels": [], "usd": 1_000.0, "rank": 6,
+         "scan": {"worth_usd": 25_000}},
+    ]
+    rid = wd.start_run("solana", tok, symbol="GOOD", source="DASHBOARD")
+    wd.analyse("solana", tok, holders, run_id=rid, symbol="GOOD",
+               queue_history=False)
+    wid = tt.open_run("solana", tok, context={"discovery_run_id": rid})
+    Q.record_started(rid, "solana", tok, origin=Q.DISCOVERY, walk_run_id=wid,
+                     reused=False)
+    tt.adopt(wid, "solana", tok, [{"wallet": w["T"], "rank": 1},
+                                  {"wallet": w["G"], "rank": 2}],
+             symbol="GOOD")
+    wd.finish_run(wid, counts={})
+    _q_consistent(w["G"], now, n=45)
+    _q_trade(w["B"], "Bt", "buy", 100.0, now - 9 * 86400, 1)
+    _q_trade(w["B"], "Bt", "sell", 60.0, now - 8 * 86400, 1)
+    WE.refresh_verdicts([("solana", w["G"]), ("solana", w["B"])], now=now)
+    # G's and T's reads were queued by the walk (`adopt`, scan=True).
+    for k in "BQFE":
+        WB.request("solana", w[k], priority=3, reason=f"discovery run #{rid}",
+                   requested_by="discovery", scan=True)
+    for k, state in (("G", "COMPLETE"), ("B", "COMPLETE"), ("F", "FAILED"),
+                     ("E", "COMPLETE")):
+        engine.execute("UPDATE wallet_backfills SET state=?, finished_ts=? "
+                       "WHERE wallet=?", (state, now, w[k]), write=True)
+    wd._DISCOVERED_CACHE.clear()
+    return rid, wid, w
+
+
+def test_all_wallets_filters_good_and_type_on_the_server():
+    """The 2026-10-09 brief: All wallets carries the ONE good rule and
+    filters on the server. GOOD is membership of the good-wallet roster --
+    seeded here by `refresh_verdicts`, never by hand -- so the count equals
+    the Good wallets tab's; NOT_GOOD has a verdict and is not on it;
+    NOT_JUDGED always says why, and a failed read says it failed (a failed
+    read is never a finding). Type is the scan-time category's groups; a
+    trader no scan kept has none. Both filters reach the export."""
+    from data import engine
+    from services import wallet_discovery as wd, wallet_export as WX
+    from services import wallet_roster as R
+    rid, wid, w = _good_scan_fixture()
+    got = wd.discovered_wallets(chain="solana", limit=200)
+    by = {r["wallet"]: r for r in got["rows"]}
+    check("every found wallet is listed once", sorted(by), sorted(w.values()))
+    check("GOOD is the roster, and only the roster",
+          sorted(x for x, r in by.items() if r["verdict_state"] == wd.GOOD),
+          sorted(r["wallet"] for r in engine.query(
+              "SELECT wallet FROM wallet_roster")))
+    check("so its count is the Good wallets tab's",
+          got["verdict_counts"][wd.GOOD], R.good_count("solana"))
+    check("the states", {k: by[w[k]]["verdict_state"] for k in "GBQFENT"},
+          {"G": wd.GOOD, "B": wd.NOT_GOOD, "Q": wd.NOT_JUDGED,
+           "F": wd.NOT_JUDGED, "E": wd.NOT_JUDGED, "N": wd.NOT_JUDGED,
+           "T": wd.NOT_JUDGED})
+    check("NOT JUDGED always says why -- a failed read is not 'no trades'",
+          {k: by[w[k]]["verdict_why"] for k in "GBQFENT"},
+          {"G": None, "B": None, "Q": "history not read yet",
+           "F": "history read failed",
+           "E": "history read, no trades recorded",
+           "N": "history not read yet", "T": "history not read yet"})
+    check("verdict_counts counts the whole set",
+          got["verdict_counts"],
+          {wd.GOOD: 1, wd.NOT_GOOD: 1, wd.NOT_JUDGED: 5})
+    check("the groups are the scan-time category's; a trader has none",
+          {k: by[w[k]]["group"] for k in "GBQFENT"},
+          {"G": ["whale"], "B": ["rich", "dormant"], "Q": ["freshie"],
+           "F": ["whale"], "E": ["rich"], "N": ["rich"], "T": []})
+
+    def ids(**k):
+        page = wd.discovered_wallets(chain="solana", limit=200, **k)
+        return (page["total"], sorted(r["wallet"] for r in page["rows"]))
+
+    check("verdict=good", ids(verdict="good"), (1, [w["G"]]))
+    check("verdict=not_good", ids(verdict="not_good"), (1, [w["B"]]))
+    check("verdict=not_judged", ids(verdict="not_judged")[0], 5)
+    check("group=whales", ids(group="whales"), (2, sorted([w["G"], w["F"]])))
+    check("group=dormants", ids(group="dormants"), (1, [w["B"]]))
+    check("group=freshies", ids(group="freshies"), (1, [w["Q"]]))
+    check("group=rich", ids(group="rich"),
+          (3, sorted([w["B"], w["E"], w["N"]])))
+    check("the filters combine, with found_as too",
+          (ids(verdict="not_judged", group="whales"),
+           ids(found_as="trader", verdict="good")),
+          ((1, [w["F"]]), (1, [w["G"]])))
+    check("an unknown filter value is 'all', never an empty list",
+          (ids(verdict="bogus")[0], ids(group="bogus")[0]), (7, 7))
+    out = WX.gather_discovered(chain="solana", verdict="good", group="whales")
+    check("the export applies the page's verdict and type filters",
+          ([r["wallet"] for r in out["rows"]], out["meta"]["verdict"],
+           out["meta"]["group"]), ([w["G"]], "good", "whales"))
+    _st_reset()
+
+
+def test_a_run_counts_the_good_wallets_its_scan_found():
+    """The 2026-10-09 brief: "now we run another wallet check on that once
+    the scan of discovery is done to find the wallets which are good". Each
+    run carries its wallet check (`run()["wallet_check"]`, stored reads
+    only): its kept holders plus its token's top traders, how many have had
+    their history read, are waiting, failed or were never queued -- each
+    said as itself, never as "not good" -- how many are judged, and which
+    are good, by the roster's rule."""
+    from services import wallet_discovery as wd
+    rid, wid, w = _good_scan_fixture()
+    chk = wd.run(rid)["wallet_check"]
+    check("found = kept holders + traders not already holders",
+          (chk["found"], chk["holders"], chk["traders"]), (7, 6, 1))
+    check("history: read, waiting, failed, never queued -- adding up",
+          (chk["read"], chk["waiting"], chk["failed"], chk["not_queued"],
+           chk["read"] + chk["waiting"] + chk["failed"] + chk["not_queued"]),
+          (3, 2, 1, 1, 7))
+    check("judged and good", (chk["judged"], chk["good"]), (2, 1))
+    check("the good ones are named, with how they were found",
+          chk["good_wallets"],
+          [{"chain": "solana", "wallet": w["G"], "found_as": "holder",
+            "label": "CONSISTENT"}])
+    check("the walk's own run checks its traders",
+          {k: wd.run(wid)["wallet_check"][k]
+           for k in ("found", "holders", "traders", "good")},
+          {"found": 2, "holders": 0, "traders": 2, "good": 1})
+    check("a route that only asks whether a run exists can skip it",
+          "wallet_check" in wd.run(rid, with_check=False), False)
+    check("a run that is not there has no check", wd.run_check(999_999), None)
+    _st_reset()
+
+
+def test_a_scan_appears_once_in_scan_history():
+    """The 2026-10-09 brief: a scan's top-30 walk is a TOPTRADERS run of its
+    own, so Scan History listed every scan twice. A walk a scan asked for is
+    now left out by default; a typed /toptraders walk is still listed, the
+    TOPTRADERS source filter still lists every walk, and a linked walk
+    still opens by its id (From Plays' `?run=` links)."""
+    from services import top_traders as tt, wallet_discovery as wd
+    rid, wid, w = _good_scan_fixture()
+    solo = tt.open_run("solana", "Solo" + "s" * 40)
+    page = wd.runs_page(order="desc")
+    check("each scan once: the scan and the typed walk, not the scan's walk",
+          ([r["id"] for r in page["rows"]], page["total"]), ([solo, rid], 2))
+    check("and the older run list agrees", [r["id"] for r in wd.runs()],
+          [solo, rid])
+    walks = wd.runs_page(source="TOPTRADERS", order="desc")
+    check("the TOPTRADERS filter still lists every walk",
+          [r["id"] for r in walks["rows"]], [solo, wid])
+    check("From Plays still lists both", sorted(
+        r["id"] for r in tt.runs().get("runs") or []), sorted([solo, wid]))
+    check("and the linked walk still opens by its id",
+          (wd.run(wid) or {}).get("id"), wid)
     _st_reset()
 
 

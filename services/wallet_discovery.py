@@ -86,14 +86,6 @@ SOURCES = ("TELEGRAM", "DASHBOARD")
 NOT_NOTABLE = "NOT_NOTABLE"
 NOT_PROFILED = "NOT_PROFILED"
 
-# Who counts as a top wallet (owner's rule, .167). Freshies and dormant
-# wallets always qualify -- they are the signals -- and so do whales, whose
-# label already means $100K+. Every other top-50 holder qualifies only with
-# SIX FIGURES in at least one of: the whole wallet, the holding of this token,
-# or stablecoins. Below that it is discarded, however the scanner flagged it.
-TOP_WALLET_USD = 100_000
-ALWAYS_NOTABLE = {"freshie", "dormant", "whale"}
-
 # The owner's categories (.182), the same size words as Telegram's /scan:
 # a WHALE has $100K+ and a RICH wallet $20K to $100K -- in the whole wallet,
 # in stablecoins or in any one holding (the holding of this token counts).
@@ -200,22 +192,6 @@ def telegram_runs_read_history() -> bool:
     # On by default since .186 ("fix it for all ca's ... scanned"): the
     # backfill's hourly Solana allowance bounds the spend. "0" switches off.
     return os.environ.get("DISCOVERY_BACKFILL_TELEGRAM", "").strip() != "0"
-
-
-def _top_wallet_basis(token_metrics: dict) -> tuple[str, float] | None:
-    """Which six-figure value makes a holder a top wallet, if any."""
-    sc = token_metrics.get("scan") or {}
-    for label, v in (("in the wallet", sc.get("worth_usd")),
-                     ("holding this token", token_metrics.get("usd")
-                      if token_metrics.get("usd") is not None
-                      else sc.get("position_usd")),
-                     ("in stablecoins", sc.get("stable_usd"))):
-        try:
-            if v is not None and float(v) >= TOP_WALLET_USD:
-                return label, float(v)
-        except (TypeError, ValueError):
-            continue
-    return None
 
 
 def notable_reason(cohorts, token_metrics: dict) -> list[str] | None:
@@ -668,8 +644,8 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
     stages["stage3_dust_excluded"] = len(still) - len(kept)
     still = kept
 
-    # STAGE 3c -- notable or not (TOP_WALLET_USD above): a freshie, a
-    # dormant wallet or a whale; otherwise six figures in the wallet, the
+    # STAGE 3c -- notable or not, by the one rule (`category_of`): a
+    # freshie, a dormant wallet, or $20K+ (RICH_USD) in the wallet, the
     # holding or stablecoins. Everything else was READ and is recorded as
     # such -- not a candidate, never enriched, costs nothing further.
     for s in still:
@@ -902,10 +878,12 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
                          worth_usd=(r.get("performance") or {}).get("worth_usd"),
                          token_context=token_context or {},
                          evidence=discovery_provenance(r, run_id, run_row))
-    # After the sightings above, so this run's own token is one of the N.
-    repeat = _propose_repeat_discoveries(chain, token, rows)
-    return {"run_id": run_id, "counts": counts, "stages": stages, "rows": rows,
-            "repeat_candidates": repeat}
+    # NO CANDIDATE IS MADE HERE (the 2026-10-09 brief). Being a top holder
+    # of three scanned tokens made a wallet a candidate with no record at
+    # all; whether a found wallet is GOOD is now its own verdict, judged
+    # once its history lands (`wallet_backfill._verdict_after`), and the
+    # Good wallets tab is the shortlist.
+    return {"run_id": run_id, "counts": counts, "stages": stages, "rows": rows}
 
 
 @safe({})
@@ -944,77 +922,6 @@ def discovery_provenance(row: dict, run_id: int, run_row: dict | None) -> dict:
            "share_pct": tm.get("share_pct"),
            "holder_rank": tm.get("rank")}
     return {k: v for k, v in out.items() if v not in (None, [], "")}
-
-
-#: Seen as a top wallet in this many DIFFERENT scanned tokens and the wallet
-#: becomes a candidate (a proposal, never a tracked wallet -- section 22).
-#: Tokens, not sightings: rescanning one token proves nothing new about the
-#: wallet. `DISCOVERY_CANDIDATE_TOKENS` changes it without a deploy.
-DISCOVERY_CANDIDATE_TOKENS = 3
-
-
-def discovery_candidate_tokens() -> int:
-    try:
-        v = int(os.environ.get("DISCOVERY_CANDIDATE_TOKENS") or
-                DISCOVERY_CANDIDATE_TOKENS)
-        return v if v >= 2 else DISCOVERY_CANDIDATE_TOKENS
-    except ValueError:
-        return DISCOVERY_CANDIDATE_TOKENS
-
-
-@safe(0)
-def _propose_repeat_discoveries(chain: str, token: str, rows: list) -> int:
-    """Repeated discovery across different tokens builds a candidate.
-
-    Discovery recorded every sighting and nothing ever read them together:
-    a wallet found as a top holder in five unrelated tokens was exactly as
-    unknown to the candidate queue as one found once. Two batched reads
-    for the whole run (the evidence, then who is already a candidate or in
-    the universe), then one write per wallet that crosses the line.
-
-    What the candidate does NOT carry is as important: no `early_entries`
-    and no `sample`. Those mean "early in winners" and "measured trades"
-    and promotion reads them (`wallet_import.promote_ready`); a scan proves
-    neither, so this candidate waits for a human or for real measurements
-    rather than promoting itself on scan sightings.
-    """
-    from data import universe as U
-    kept = [r["wallet"] for r in rows if not r.get("excluded")]
-    if not kept:
-        return 0
-    need = discovery_candidate_tokens()
-    ev = registry.discovery_evidence(chain, kept)
-    ripe = {w: e for w, e in ev.items() if e["tokens"] >= need}
-    if not ripe:
-        return 0
-    marks = ",".join("?" for _ in ripe)
-    taken = {r["address"]: r for r in engine.query(
-        f"SELECT address, found_reason FROM wallet_candidates "
-        f"WHERE chain=? AND address IN ({marks})", (chain, *ripe)) or []}
-    ours = {r["address"] for r in engine.query(
-        f"SELECT address FROM wallet_universe WHERE chain=? "
-        f"AND address IN ({marks})", (chain, *ripe)) or []}
-    n = 0
-    for w, e in ripe.items():
-        if w in ours:
-            continue                      # already in the universe
-        prior = taken.get(w)
-        # A candidate proposed for a stronger reason (early in winners)
-        # keeps it; only one this rule made is refreshed with the new count.
-        if prior and not str(prior.get("found_reason") or "").startswith(
-                REPEAT_REASON_PREFIX):
-            continue
-        runs = sorted({x for v in e["by_token"].values() for x in v})
-        reason = (f"{REPEAT_REASON_PREFIX} {e['tokens']} distinct scanned "
-                  f"tokens ({e['runs']} runs"
-                  + (f": #{', #'.join(str(x) for x in runs[-8:])}" if runs
-                     else "") + ")")
-        U.put_candidate(chain, w, found_via_token=token, found_reason=reason)
-        n += 1
-    return n
-
-
-REPEAT_REASON_PREFIX = "seen in"
 
 
 def _queue_history(chain: str, run_id: int, rows: list,
@@ -1099,10 +1006,13 @@ def _persist(run_id: int, chain: str, rows: list) -> int:
 # ------------------------------------------------------------- reading --
 
 @safe(None)
-def run(run_id: int, *, with_top_traders: bool = False) -> dict | None:
+def run(run_id: int, *, with_top_traders: bool = False,
+        with_check: bool = True) -> dict | None:
     """One run row. `with_top_traders` adds the run's linked top-30 walk
     (`top_traders_of`) -- the run page's payload; the routes that only ask
-    "does this run exist" leave it off and pay nothing for it."""
+    "does this run exist" leave it off and pay nothing for it.
+    `wallet_check` is the run's wallet check (`run_check`); None when it
+    could not be read, which never costs the run itself."""
     r = engine.one("SELECT * FROM discovery_runs WHERE id=?", (run_id,))
     if not r:
         return None
@@ -1114,7 +1024,82 @@ def run(run_id: int, *, with_top_traders: bool = False) -> dict | None:
                        .get((r["chain"], r["token"])) or {}).get("symbol")
     if with_top_traders:
         r["top_traders"] = top_traders_of(run_id, row=r)
+    if with_check:
+        r["wallet_check"] = run_check(run_id, row=r)
     return r
+
+
+#: How many good wallets a run's check names; the rest are counted.
+RUN_CHECK_NAMED = 20
+
+
+@safe(None)
+def run_check(run_id: int, *, row: dict | None = None) -> dict | None:
+    """THE WALLET CHECK OF ONE SCAN (the 2026-10-09 brief: "now we run
+    another wallet check on that once the scan of discovery is done to find
+    the wallets which are good"). Stored reads only, no provider:
+
+      found       the run's kept holders plus its token's top traders, once
+      holders     kept holders (`discovery_wallets`, excluded=0)
+      traders     top traders that were not also kept holders, so
+                  holders + traders == found
+      read        history read (COMPLETE or PARTIAL)
+      waiting     queued, running, or due again after a rate limit
+      failed      the read failed -- said as that, never as "not good"
+      not_queued  no history read was ever queued (or a full scan line
+                  dropped it before it ran) -- said as that
+      judged      a stored verdict exists (`wallet_verdicts.for_alert`)
+      good        on the good-wallet roster -- the Good wallets tab's rule
+      good_wallets  the first RUN_CHECK_NAMED good ones, holders first
+
+    read + waiting + failed + not_queued == found. Waiting is never "not
+    good": a wallet with no verdict is unknown, not bad."""
+    r = row or engine.one("SELECT id, chain, token FROM discovery_runs "
+                          "WHERE id=?", (run_id,))
+    if not r:
+        return None
+    chain, token = r["chain"], r["token"]
+    holders = [h["wallet"] for h in engine.query(
+        "SELECT wallet FROM discovery_wallets WHERE run_id=? AND chain=? "
+        "AND excluded=0 ORDER BY COALESCE(rank, 999999), wallet",
+        (run_id, chain)) or []]
+    plays = _discovery_traders(chain, token)
+    held = set(holders)
+    traders = [k[1] for k, _ in sorted(
+        plays.items(), key=lambda kv: (kv[1].get("rank") is None,
+                                       kv[1].get("rank") or 0, kv[0][1]))
+        if k[1] not in held]
+    found = list(dict.fromkeys(holders + traders))
+    pairs = [(chain, w) for w in found]
+    states = {b["wallet"]: b["state"] for b in _pairs_query(
+        "SELECT chain, wallet, state FROM wallet_backfills "
+        "WHERE (chain, wallet) IN ({marks})", pairs)} if pairs else {}
+    from data import wallet_verdicts as WV
+    judged = WV.for_alert(chain, found) if found else {}
+    good, _ = _good_and_judged(pairs) if pairs else ({}, set())
+    out = {"found": len(found), "holders": len(holders),
+           "traders": len(traders), "read": 0, "waiting": 0, "failed": 0,
+           "not_queued": 0, "judged": 0, "good": 0, "good_wallets": []}
+    for w in found:
+        st = states.get(w)
+        if st in ("COMPLETE", "PARTIAL"):
+            out["read"] += 1
+        elif st in ("QUEUED", "RUNNING", "RATE_LIMITED"):
+            out["waiting"] += 1
+        elif st == "FAILED":
+            out["failed"] += 1
+        else:
+            out["not_queued"] += 1
+        if w in judged:
+            out["judged"] += 1
+        if (chain, w) in good:
+            out["good"] += 1
+            if len(out["good_wallets"]) < RUN_CHECK_NAMED:
+                out["good_wallets"].append({
+                    "chain": chain, "wallet": w,
+                    "found_as": HOLDER if w in held else TRADER,
+                    "label": good[(chain, w)]})
+    return out
 
 
 RUN_COLUMNS = (
@@ -1137,6 +1122,17 @@ def _run_where(chain=None, token=None, source=None, telegram_id=None,
     if source:
         where.append("COALESCE(source,'DASHBOARD')=?")
         args.append(source.upper())
+    else:
+        # EACH SCAN ONCE (the 2026-10-09 brief). A scan's top-30 walk is
+        # its own TOPTRADERS run, so Scan History listed every scan twice.
+        # A walk a scan asked for (linked in `top_traders_requests`) is
+        # left out by default; a typed /toptraders walk stays, the
+        # TOPTRADERS source filter still lists every walk, and a walk is
+        # still opened by its id (From Plays' `?run=` links).
+        where.append(
+            "(COALESCE(source,'DASHBOARD')<>'TOPTRADERS' OR NOT EXISTS "
+            "(SELECT 1 FROM top_traders_requests q "
+            "WHERE q.walk_run_id = discovery_runs.id))")
     if telegram_id is not None:
         where.append("telegram_id=?")
         args.append(int(telegram_id))
@@ -1360,6 +1356,33 @@ RESULT_ORDERS = {"rank": "rank ASC", "alpha": "alpha_quality DESC",
 HOLDER, TRADER, BOTH = "holder", "trader", "holder+trader"
 FOUND_AS = ("all", HOLDER, TRADER)
 
+#: Whether a found wallet is GOOD, on ONE rule (the 2026-10-09 brief: "find
+#: the wallets which are good"). GOOD is membership of the good-wallet
+#: roster (`wallet_roster`), so All wallets' Good count is the Good wallets
+#: tab's, never a second reading of the verdicts. NOT_GOOD has a stored
+#: verdict and is not on the roster. NOT_JUDGED has no verdict yet and
+#: always says why (`_not_judged_why`) -- unknown is not bad, and a failed
+#: read is never a finding.
+GOOD, NOT_GOOD, NOT_JUDGED = "GOOD", "NOT_GOOD", "NOT_JUDGED"
+VERDICT_FILTERS = {"good": GOOD, "not_good": NOT_GOOD,
+                   "not_judged": NOT_JUDGED}
+#: The Type filter's words -> `groups_of` groups. A dormant whale is in
+#: Whales AND Dormants; a trader no scan kept as a holder has no group.
+GROUP_FILTERS = {"whales": "whale", "rich": "rich", "dormants": "dormant",
+                 "freshies": "freshie"}
+
+
+def _not_judged_why(history: str | None, trades: int) -> str:
+    """Why a found wallet has no verdict yet, from its backfill state. A
+    read that failed says so, never "no record"; a wallet with no read yet
+    says that, never "no trades"."""
+    if history == "FAILED":
+        return "history read failed"
+    if history in ("COMPLETE", "PARTIAL"):
+        return ("history read, waiting for its verdict" if trades else
+                "history read, no trades recorded")
+    return "history not read yet"
+
 
 def _pairs_query(sql: str, pairs: list, size: int = 400) -> list:
     """`sql` with one `{marks}` slot for `(chain, wallet) IN (...)`, run in
@@ -1374,18 +1397,21 @@ def _pairs_query(sql: str, pairs: list, size: int = 400) -> list:
     return out
 
 
-def _discovery_traders(chain: str | None) -> dict:
+def _discovery_traders(chain: str | None, token: str | None = None) -> dict:
     """{(chain, wallet): its newest trader play} for every token a Discovery
     request (/scan or the Discovery page) had walked -- the `wallet_plays`
     rows, written by the walk; no second wallet list. Linked by TOKEN, not
     by walk id: a token walked again from /toptraders moves its plays to the
     newer walk, and they are still the traders of a token Discovery asked
-    about."""
+    about. `token` narrows it to one run's token (`run_check`)."""
     where = ["p.source=?", "p.role=?"]
     args: list = ["TOP_TRADERS", "trader"]
     if chain:
         where.append("p.chain=?")
         args.append(chain)
+    if token:
+        where.append("p.token=?")
+        args.append(token)
     rows = engine.query(
         "SELECT p.chain, p.wallet, p.token, p.symbol, p.rank, p.realised_usd, "
         "p.return_pct, p.invested_usd, p.strong, p.run_id, p.found_at, "
@@ -1407,10 +1433,26 @@ def _discovery_traders(chain: str | None) -> dict:
     return out
 
 
+def _good_and_judged(pairs: list) -> tuple[dict, set]:
+    """({(chain, wallet): roster label} for the wallets on the good-wallet
+    roster, {(chain, wallet)} with a stored verdict) -- two batched reads,
+    the roster table itself rather than a re-reading of the verdicts, so
+    the Good count here is the Good wallets tab's."""
+    good = {(r["chain"], r["wallet"]): r.get("label") for r in _pairs_query(
+        "SELECT chain, wallet, label FROM wallet_roster "
+        "WHERE (chain, wallet) IN ({marks})", pairs)}
+    judged = {(r["chain"], r["wallet"]) for r in _pairs_query(
+        "SELECT chain, wallet FROM wallet_verdicts "
+        "WHERE (chain, wallet) IN ({marks})", pairs)}
+    return good, judged
+
+
 @safe({"rows": [], "total": 0})
 def discovered_wallets(*, chain: str | None = None, order: str = "recent",
                        limit: int = 50, offset: int = 0,
-                       found_as: str | None = "all") -> dict:
+                       found_as: str | None = "all",
+                       verdict: str | None = "all",
+                       group: str | None = "all") -> dict:
     """Every wallet Discovery has found, once each: the TOP holders its
     scans kept (latest run) and -- since .399 -- the top 30 traders of every
     token a /scan or Discovery run had walked, ONE row per wallet with
@@ -1424,8 +1466,18 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     of their trades. Sorted over the whole set, not the page; `found_as`
     (all / holder / trader) filters it on the server, so the pager's total
     and the export are the filtered set's.
+
+    Each row also says whether the wallet is good (the 2026-10-09 brief):
+    `verdict_state` GOOD / NOT_GOOD / NOT_JUDGED (see GOOD), `verdict_why`
+    for a NOT_JUDGED one, and `group`, the Type groups of its scan-time
+    category. `verdict` (all / good / not_good / not_judged) and `group`
+    (all / whales / rich / dormants / freshies) filter on the server like
+    `found_as`; `verdict_counts` counts the whole set by `verdict_state`.
     """
     fa = found_as if found_as in FOUND_AS else "all"
+    vf = verdict if verdict in VERDICT_FILTERS else "all"
+    gf = (group if group in GROUP_FILTERS
+          else {v: k for k, v in GROUP_FILTERS.items()}.get(group, "all"))
     # BUILT ONCE PER WINDOW, PAGED FROM THE RESULT.
     #
     # The sort keys come out of `token_metrics`, which is JSON, so a global
@@ -1442,7 +1494,7 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     ck = (chain or "", order or "recent")
     hit = _DISCOVERED_CACHE.get(ck)
     if hit and time.time() - hit[0] < _DISCOVERED_TTL:
-        return _discovered_page(hit[1], fa, limit, offset)
+        return _discovered_page(hit[1], fa, limit, offset, vf, gf)
 
     where = ["d.excluded=0", "r.notable IS NOT NULL"]
     args: list = []
@@ -1464,7 +1516,7 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     # below: one row per wallet, never a second list beside this one.
     traders = _discovery_traders(chain)
     if not rows and not traders:
-        return _discovered_page([], fa, limit, offset)
+        return _discovered_page([], fa, limit, offset, vf, gf)
     pairs = list(dict.fromkeys([(r["chain"], r["wallet"]) for r in rows]
                                + list(traders)))
     trades = {(t["chain"], t["wallet"]): t for t in _pairs_query(
@@ -1478,18 +1530,26 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     history = {(b["chain"], b["wallet"]): b["state"] for b in _pairs_query(
         "SELECT chain, wallet, state FROM wallet_backfills "
         "WHERE (chain, wallet) IN ({marks})", pairs)}
+    good, judged = _good_and_judged(pairs)
 
     def ledger(key) -> dict:
         t = trades.get(key) or {}
         p = realised.get(key) or {}
+        n = int(t.get("n") or 0)
+        hist = history.get(key) or "NOT_STARTED"
+        state = (GOOD if key in good else NOT_GOOD if key in judged
+                 else NOT_JUDGED)
         return {
-            "trades": int(t.get("n") or 0),
+            "trades": n,
             "last_trade_ts": t.get("last_ts"),
             "realised_usd": (round(float(p["realised"]), 2)
                              if t.get("n") and p.get("realised") is not None
                              else None),
             "open_positions": p.get("open"),
-            "history": history.get(key) or "NOT_STARTED",
+            "history": hist,
+            "verdict_state": state,
+            "verdict_why": (_not_judged_why(hist, n)
+                            if state == NOT_JUDGED else None),
         }
 
     def trader_of(tp: dict | None) -> dict | None:
@@ -1514,6 +1574,8 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
         seen.add(key)
         tp = traders.get(key)
         because = tm.get("selected_because") or []
+        cat = category_of([c for c in (tm.get("categories") or [])
+                           if c in ("dormant", "freshie")], tm)
         out.append({
             "chain": r["chain"], "wallet": r["wallet"], "run_id": r["run_id"],
             "found_on": {"token": r["token"], "symbol": r["symbol"]},
@@ -1523,8 +1585,8 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
             "trader": trader_of(tp),
             "categories": tm.get("categories") or [],
             # The owner's category, by the one rule, whatever the run stored.
-            "category": category_of([c for c in (tm.get("categories") or [])
-                                     if c in ("dormant", "freshie")], tm),
+            "category": cat,
+            "group": groups_of(cat),
             "because": because[0] if because else None,
             "worth_usd": sc.get("worth_usd"),
             "position_usd": tm.get("usd"),
@@ -1544,7 +1606,7 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
             "found_at": tp.get("found_at"), "runs": 0,
             "found_as": TRADER, "holder_rank": None,
             "trader": trader_of(tp),
-            "categories": [], "category": None,
+            "categories": [], "category": None, "group": [],
             "because": (f"top trader #{tp['rank']} on this token"
                         if tp.get("rank") is not None else "top trader"),
             "worth_usd": None, "position_usd": None, "stable_usd": None,
@@ -1568,28 +1630,41 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
         for old in sorted(_DISCOVERED_CACHE,
                           key=lambda k: _DISCOVERED_CACHE[k][0])[:20]:
             _DISCOVERED_CACHE.pop(old, None)
-    return _discovered_page(ordered, fa, limit, offset)
+    return _discovered_page(ordered, fa, limit, offset, vf, gf)
 
 
 def _discovered_page(ordered: list, found_as: str, limit: int,
-                     offset: int) -> dict:
-    """One page of the ordered list under the found-as filter. The cache
-    holds the whole ordered set per (chain, order); the filter is applied
-    here, so a filter change costs no rebuild and the total is the
-    filtered set's."""
+                     offset: int, verdict: str = "all",
+                     group: str = "all") -> dict:
+    """One page of the ordered list under the found-as, verdict and type
+    filters. The cache holds the whole ordered set per (chain, order); the
+    filters are applied here, so a filter change costs no rebuild and the
+    total is the filtered set's. `counts` and `verdict_counts` are the
+    whole set's."""
     counts = {HOLDER: 0, TRADER: 0, BOTH: 0}
+    verdict_counts = {GOOD: 0, NOT_GOOD: 0, NOT_JUDGED: 0}
     for x in ordered:
         counts[x.get("found_as") or HOLDER] = counts.get(
             x.get("found_as") or HOLDER, 0) + 1
+        st = x.get("verdict_state") or NOT_JUDGED
+        verdict_counts[st] = verdict_counts.get(st, 0) + 1
     if found_as == HOLDER:
         rows = [x for x in ordered if x.get("found_as") in (HOLDER, BOTH)]
     elif found_as == TRADER:
         rows = [x for x in ordered if x.get("found_as") in (TRADER, BOTH)]
     else:
         rows = ordered
+    if verdict in VERDICT_FILTERS:
+        rows = [x for x in rows
+                if x.get("verdict_state") == VERDICT_FILTERS[verdict]]
+    if group in GROUP_FILTERS:
+        rows = [x for x in rows if GROUP_FILTERS[group] in (x.get("group") or ())]
     return {"rows": rows[offset:offset + limit], "total": len(rows),
             "orders": list(DISCOVERED_ORDERS), "found_as": found_as,
-            "found_as_options": list(FOUND_AS), "counts": counts}
+            "found_as_options": list(FOUND_AS), "counts": counts,
+            "verdict": verdict, "verdict_options": ["all", *VERDICT_FILTERS],
+            "group": group, "group_options": ["all", *GROUP_FILTERS],
+            "verdict_counts": verdict_counts}
 
 
 # The ordered list, per (chain, order). See `discovered_wallets`.

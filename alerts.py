@@ -345,7 +345,8 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                   card_kind=None, members: list[str] | None = None,
                   record: dict | None = None,
                   chain: str = "solana",
-                  since: int | None = None) -> list[tuple[int, int]]:
+                  since: int | None = None,
+                  until: int | None = None) -> list[tuple[int, int]]:
     """Send a tracked-wallet alert to exactly the people who asked for it.
 
     Every recipient goes through the same gate, in this order, and every
@@ -377,11 +378,15 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
 
     `since` is when the wallet's CURRENT bag of this token opened (the
     ledger's, `app._ledger_bag`): an entry card older than that is about a
-    position that closed, so it neither threads an add nor opens the gate
-    below. A follow-up category no one ticked -- on only because
-    `trackprefs.kinds_on` defaulted it -- fires only in a room that got
-    this position's entry card. Reported (release review): a defaulted
-    "exit" sent TOOK PROFIT cards to rooms that never saw the buy.
+    position that closed, so it neither threads a follow-up nor counts as
+    this room having been told. A POSITION UPDATE (`trackprefs.
+    POSITION_KINDS`) goes wherever the wallet is tracked (owner,
+    2026-10-10): a reply, unheld by any dollar bar, where the room got this
+    position's entry card; standalone where it clears the exit bar by
+    `trackprefs.position_size` otherwise. `until` bounds those cards from
+    above for a position update caught up late (`services/tracked_outcomes
+    .position_pass`): a card the room got AFTER the sell is about a later
+    bag, never this one.
 
     `recipients` come from personal.recipients(), which has already dropped
     anybody whose alerts were switched on after the event happened.
@@ -426,7 +431,8 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                     cut = int(since) - SINCE_SLACK_S if since else None
                     entry_cards = {
                         int(x["chat_id"]): x["message_id"]
-                        for x in T.rooms_for(chain, wallet, mint, since=cut)}
+                        for x in T.rooms_for(chain, wallet, mint, since=cut,
+                                             until=until)}
                 except Exception:                            # noqa: BLE001
                     entry_cards = {}
         return entry_cards
@@ -443,12 +449,27 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
             continue
         fired: list[str] = []
         if signals is not None:
+            # A position update (take profit / trim / exit / moved out) is
+            # judged knowing whether THIS room got this position's entry
+            # card. Owner, 2026-10-10: "there was no alert sent about
+            # position update when this wallet exited, or tp'd etc. only
+            # was on dashboard, send the update where its being tracked as
+            # well in form of reply cards". With the card it is a reply no
+            # dollar bar holds back; without it, a standalone card that
+            # clears the exit bar (`trackprefs.clears_position`).
+            told = (int(to) in entries() if any(
+                k in trackprefs.POSITION_KINDS for k in signals) else False)
             fired, why = trackprefs.significant(
                 r["chat_id"], signals, r.get("alerts_on"),
                 r.get("thresholds"), side=(leg or {}).get("side") or kind,
-                offered=r.get("alerts_offered"))
+                offered=r.get("alerts_offered"), entry_card=told)
+            # A follow-up nobody ticked that is NOT a position update (none
+            # reaches `deliver` today; the rungs gate themselves) still
+            # needs the entry card. A position update no longer does: that
+            # gate is what kept the owner's exits off Telegram.
             unasked = [k for k in fired
-                       if trackprefs.defaulted(k, r.get("alerts_on"))]
+                       if trackprefs.defaulted(k, r.get("alerts_on"))
+                       and k not in trackprefs.POSITION_KINDS]
             if unasked and int(to) not in entries():
                 # A follow-up nobody ticked continues a card this room has;
                 # with no such card it is a subscription nobody asked for.
@@ -506,7 +527,17 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
         if wallet and not members and T is not None:
             try:
                 if ck in REPLY_ALWAYS:
-                    reply_to = T.anchor(chain, to, wallet, mint)
+                    # THIS position's entry card, else any card this room
+                    # got about it since the bag opened; else none -- a
+                    # room that never heard of the position gets the update
+                    # standalone, never threaded under the card of a bag
+                    # closed months ago (owner, 2026-10-10).
+                    reply_to = entries().get(int(to))
+                    if reply_to is None:
+                        reply_to = T.anchor(
+                            chain, to, wallet, mint,
+                            since=(int(since) - SINCE_SLACK_S
+                                   if since else None), until=until)
                 elif ck in REPLY_IF_ENTRY:
                     reply_to = entries().get(int(to))
             except Exception:                                # noqa: BLE001
@@ -709,12 +740,13 @@ def links_line(mint: str, *, sig: str | None = None,
 
 
 def _who(label: str, wallet: str, verdict: dict | None, *,
-         entry: bool = True) -> str:
+         entry: bool = True, named: bool = True) -> str:
     """`👤 Buyer  Name · <code>FULL ADDRESS</code> · quality` -- the full
-    address always, its ONE nickname before it, and its stored quality
-    ("not assessed" when there is none, never "unproven": §47)."""
-    return (f"👤 <b>{label}</b>  {_named(wallet)}<code>{wallet}</code> · "
-            f"{who_tag(None, verdict, entry=entry)}")
+    address always, its ONE nickname before it (unless the headline
+    already names it: `named=False`), and its stored quality ("not
+    assessed" when there is none, never "unproven": §47)."""
+    return (f"👤 <b>{label}</b>  {_named(wallet) if named else ''}"
+            f"<code>{wallet}</code> · {who_tag(None, verdict, entry=entry)}")
 
 
 def _ca(mint: str) -> str:
@@ -815,47 +847,131 @@ def _span_words(secs) -> str | None:
         return None
 
 
+def _money_line(ch: dict, usd, sol) -> str:
+    """Line 2 of a position update: what it realised, on what cost, and the
+    multiple on cost -- `realised +$100 on $64.90 · 2.5x on cost`. Never
+    "$0": a realised figure the ledger could not take is "realised unknown"
+    with which half is missing (the sale unpriced, no cost on record, or a
+    sale the ledger itself stored unpriced)."""
+    realised, mult, cost = ch.get("realised"), ch.get("multiple"), ch.get(
+        "cost_out")
+    if realised is not None:
+        s = f"realised <b>{_signed(realised)}</b>"
+        if cost:
+            s += f" on {fmt_usd(cost)}"
+        if mult:
+            s += f" · <b>{_mult(mult)}</b> on cost"
+        return s
+    if not usd:
+        why = "the sale could not be priced"
+    elif not cost:
+        why = "no cost on record for this bag"
+    else:
+        why = "the ledger stored this sale unpriced"
+    sold = f"sold for {_paid(usd, sol)} · " if usd else ""
+    return f"{sold}realised unknown — <i>{why}</i>"
+
+
+def _story_line(ch: dict, tok: dict, price) -> str:
+    """Line 3 of a position update: the bag after it (closed / the share
+    still held), how long it was held (from when THIS bag opened, the
+    ledger's `opened_ts`), and the average entry MC -> the MC at the sale
+    (and now, when the card is late enough for it to differ). An MC is
+    printed only from a price x supply -- never the current cap passed off
+    as the entry."""
+    kind, share = ch.get("kind"), ch.get("share")
+    bits: list[str] = []
+    if kind == "exit":
+        bits.append("Bag closed")
+    elif ch.get("ledger_flat") and ch.get("balance_unread"):
+        # The bag RayTrack saw is gone, but the chain was not read: the
+        # wallet may still hold tokens from before tracking. Never "Bag
+        # closed" or "Still holds 0%" (release review: a failed read was a
+        # FULL EXIT).
+        bits.append("Sold all RayTrack saw it buy · <i>balance unread</i>")
+    elif share is not None:
+        bits.append(f"Still holds <b>{100 * max(0.0, 1.0 - share):.0f}%</b>")
+    if ch.get("opened_ts"):
+        held_for = _span_words(time.time() - int(ch["opened_ts"]))
+        if held_for:
+            bits.append(f"held {held_for}")
+    entry = _mc_at(ch["avg_entry_usd"], tok) if ch.get("avg_entry_usd") else None
+    sale = _mc_at(price, tok) if price else None
+    now = tok.get("mcap") or None
+    if entry and sale:
+        mc = f"MC {fmt_usd(entry)} avg entry → <b>{fmt_usd(sale)}</b> at sale"
+    elif sale:
+        mc = f"sold at <b>{fmt_usd(sale)}</b> MC"
+    elif entry and now:
+        mc = f"MC {fmt_usd(entry)} avg entry → <b>{fmt_usd(now)}</b> now"
+    else:
+        mc = None
+    if mc:
+        if sale and now and abs(float(now) / sale - 1) > 0.05:
+            mc += f" · now {fmt_usd(now)}"
+        bits.append(mc)
+    return " · ".join(bits)
+
+
 def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
               venue: str, pos: dict, held: float, seen_ts: int | None,
               sol_px: float, record: dict | None | bool = False,
               verdict: dict | None | bool = False, *,
               change: dict | None = None, sig: str | None = None) -> str:
     """A tracked wallet's sell, read from RayTrack's own LEDGER of the
-    position (`change` = `trackprefs.position_change`), CARD STYLE v2.
+    position (`change` = `trackprefs.position_change`), CARD STYLE v2. The
+    ONE renderer of a sell: the live webhook (`app.evaluate`) and the
+    position catch-up (`services/tracked_outcomes.position_pass`) both
+    build it here, so a late card can never drift from a live one.
 
-    The headline is what the sell WAS: 💰 TOOK PROFIT · sold 35% · +$4.1k
-    (6.2x), 🚪 FULL EXIT · realised +$X, ✂️ TRIMMED AT A LOSS · sold 20% ·
-    −$300, or 🔴 SOLD 40% · realised unknown when the cost is unknown --
-    never $0. It read the legacy `db.position`, which forgets a buy after
-    seven days (a sell a week later printed "opened before tracking") and
-    costs in SOL only (a USDC-paid buy had no cost, so the whole sale read
-    as profit at +0.0%). With no ledger bag before the sell, it says it was
-    opened before tracking, and claims no P&L. `held` is the balance read
-    after the sell, 0.0 when unread (`change["balance_unread"]` says
-    which)."""
+    A POSITION UPDATE -- a sell out of a bag the ledger saw open -- is
+    three lines and the copy lines (owner, 2026-10-10: "send the update
+    where its being tracked as well in form of reply cards, well
+    formatted"):
+
+      🚪 FULL EXIT · Name · $TICK   /  💰 TOOK PROFIT · sold 35% · $TICK
+      ✂️ TRIMMED at a loss · sold 20%  /  🔴 SOLD 40% (realised unknown)
+      realised +$100 on $64.90 · 2.5x on cost   (or "realised unknown")
+      Bag closed · held 1d · MC $40k avg entry → $100k at sale
+
+    It read the legacy `db.position`, which forgets a buy after seven days
+    and costs in SOL only (a USDC-paid buy read as profit at +0.0%). A sell
+    with no ledger bag before it says it was opened before tracking and
+    claims no P&L. `held` is the balance read after the sell, 0.0 when
+    unread (`change["balance_unread"]` says which). The record (`record`,
+    a ledger replay) is read only for that plain sell: a position update's
+    WHY is the position."""
     sym = _ticker(tok.get("symbol"))
     esym = html.escape(sym)
     ch = change or {}
     kind = ch.get("kind") or "sell"
-    share, realised, mult = ch.get("share"), ch.get("realised"), ch.get("multiple")
+    share = ch.get("share")
     price = (float(usd) / qty) if (usd and qty) else None
     tick = _tick(tok)
-    pct = f"<b>{100 * share:.0f}%</b>" if share is not None else None
-    money = (f"<b>{_signed(realised)}</b>"
-             + (f" ({_mult(mult)})" if mult else "")) if realised is not None \
-        else None
+    mint = tok.get("mint") or ""
     v = stored_verdict(wallet) if verdict is False else verdict
-    sized = False                         # the headline carries the size
-    if kind == "exit":
-        head = (f"🚪 <b>FULL EXIT</b> {tick} · "
-                + (f"realised {money}" if money else "realised unknown"))
-    elif kind == "take_profit":
-        head = f"💰 <b>TOOK PROFIT</b> {tick} · sold {pct} · {money}"
-    elif kind == "trim":
-        head = f"✂️ <b>TRIMMED AT A LOSS</b> {tick} · sold {pct} · {money}"
-    elif share is not None:
+    if ch.get("held_before") and (kind in trackprefs.EXIT_CHANGES
+                                  or share is not None):
+        nick = nickname(wallet)
+        who = f" · <b>{html.escape(nick)}</b>" if nick else ""
+        pct = f" · sold <b>{100 * share:.0f}%</b>" if share is not None else ""
+        if kind == "exit":
+            head = f"🚪 <b>FULL EXIT</b>{who} · {tick}"
+        elif kind == "take_profit":
+            head = f"💰 <b>TOOK PROFIT</b>{pct}{who} · {tick}"
+        elif kind == "trim":
+            head = f"✂️ <b>TRIMMED</b> at a loss{pct}{who} · {tick}"
+        else:
+            head = f"🔴 <b>SOLD {100 * share:.0f}%</b>{who} · {tick}"
+        out = [head, _money_line(ch, usd, sol), _story_line(ch, tok, price),
+               _who("Seller", wallet, v, entry=False, named=not nick),
+               _ca(mint), links_line(mint, sig=sig, wallet=wallet)]
+        return fit([x for x in out if x], cap=ALERT_CAP)
+    # A sell RayTrack never saw the bag of: no cost, no P&L claimed.
+    if share is not None:
         head = (f"🔴 <b>SOLD {100 * share:.0f}%</b> {tick} · "
-                + (f"realised {money}" if money else "realised unknown"))
+                "realised unknown")
+        sized = False
     else:
         named = _verdict_event(v, "SELL")
         head = (f"🔴 <b>{html.escape(named or 'SELL')}</b> {_paid(usd, sol)}"
@@ -866,22 +982,7 @@ def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
               + (f" at <b>{fmt_usd(_mc_at(price, tok))}</b> MC"
                  if price and _mc_at(price, tok) else "")
               + (f" · {html.escape(venue)}" if venue else ""))
-    if kind == "exit":
-        held_for = None
-        if ch.get("opened_ts"):
-            held_for = _span_words(time.time() - int(ch["opened_ts"]))
-        bag = "Bag closed" + (f" · held {held_for}" if held_for else "")
-    elif ch.get("ledger_flat") and ch.get("balance_unread"):
-        # The bag RayTrack saw is gone, but the chain was not read: the
-        # wallet may still hold tokens from before tracking. Never "Bag
-        # closed" or "Still holds 0%" (release review: a failed read was a
-        # FULL EXIT).
-        bag = "Sold all RayTrack saw it buy · <i>balance unread</i>"
-    elif ch.get("held_before") and share is not None:
-        left = max(0.0, 1.0 - share)
-        bag = (f"Still holds <b>{100 * left:.0f}%</b>"
-               + (f" · {fmt_qty(held)} {esym}" if held > 0 else ""))
-    elif held > 0:
+    if held > 0:
         bag = (f"Still holds {fmt_qty(held)} {esym} · "
                "<i>opened before tracking — no cost basis</i>")
     else:
@@ -891,27 +992,34 @@ def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
     why = _verdict_rows(v, f"sold {sym}") or record_rows(rec)
     out = [head, action, bag, *why[:2],
            _who("Seller", wallet, v, entry=False),
-           _ca(tok.get("mint") or ""),
-           links_line(tok.get("mint") or "", sig=sig, wallet=wallet)]
+           _ca(mint),
+           links_line(mint, sig=sig, wallet=wallet)]
     return fit([x for x in out if x], cap=ALERT_CAP)
 
 
 def transfer_card(wallet: str, tok: dict, qty: float, share: float,
                   counterparty: str | None, *, price: dict | None = None,
-                  sig: str | None = None) -> str:
+                  sig: str | None = None, opened_ts: int | None = None,
+                  cost_out: float | None = None) -> str:
     """📤 MOVED OUT: a tracked wallet sent a token it holds to another
-    address -- a follow-up to the buy card, as a reply to it.
+    address -- a position update, as a reply to the room's entry card when
+    it has one (`alerts.deliver`). The ONE renderer for the live transfer
+    feed and the position catch-up.
 
     Reported: "...or transferred or anything like that". NOT a sale: no
     proceeds, nothing realised. `share` is the QUANTITY share of the bag it
     moved (the caller skips the card when that cannot be known). The
     destination is named only from evidence: a known exchange (likely a
     cash-out), its ONE nickname, else a short address linked to its page.
-    A dollar figure only from a STORED price (`price` = the latest
-    snapshot row), with its age, and said to be not proceeds."""
+    `cost_out` is what the moved part COST in the ledger's bag; a dollar
+    value only from a STORED price (`price` = the latest snapshot row),
+    with its age, said to be not proceeds."""
     mint = tok.get("mint") or ""
-    head = (f"📤 <b>MOVED OUT</b> <b>{fmt_qty(qty)}</b> {_tick(tok)} · "
-            f"<b>{100 * share:.0f}%</b> of the bag")
+    esym = html.escape(_ticker(tok.get("symbol")))
+    nick = nickname(wallet)
+    who = f" · <b>{html.escape(nick)}</b>" if nick else ""
+    head = (f"📤 <b>MOVED OUT</b> <b>{100 * share:.0f}%</b> of the bag{who}"
+            f" · {_tick(tok)}")
     dest = None
     if counterparty:
         try:
@@ -919,27 +1027,147 @@ def transfer_card(wallet: str, tok: dict, qty: float, share: float,
             service = _ks.is_service("solana", counterparty)
         except Exception:                                    # noqa: BLE001
             service = False
-        nick = nickname(counterparty)
+        cnick = nickname(counterparty)
         if service:
             dest = "→ a known exchange <i>(likely a cash-out)</i>"
-        elif nick:
-            dest = f"→ <b>{html.escape(nick)}</b>"
+        elif cnick:
+            dest = f"→ <b>{html.escape(cnick)}</b>"
         else:
             dest = ("→ " + _link(f"https://gmgn.ai/sol/address/{counterparty}",
                                  f"{counterparty[:4]}…{counterparty[-4:]}"))
-    value = None
+    what = f"<b>{fmt_qty(qty)}</b> {esym} " + (dest or "moved — <i>not a sale</i>")
+    bits: list[str] = []
+    if opened_ts:
+        held_for = _span_words(time.time() - int(opened_ts))
+        if held_for:
+            bits.append(f"held {held_for}")
+    if cost_out:
+        bits.append(f"cost {fmt_usd(cost_out)}")
     p = (price or {}).get("price_usd")
     if p:
         age = _span_words(time.time() - int((price or {}).get("ts") or 0)) \
             if (price or {}).get("ts") else None
-        value = (f"≈{fmt_usd(float(p) * qty)} at the last stored price"
-                 + (f" ({age} old)" if age else "")
-                 + " — <i>not proceeds</i>")
-    out = [head, dest, value,
-           f"👤 <b>Wallet</b>  {_named(wallet)}<code>{wallet}</code>",
+        bits.append(f"≈{fmt_usd(float(p) * qty)} at the last stored price"
+                    + (f" ({age} old)" if age else "")
+                    + " — <i>not proceeds</i>")
+    out = [head, what, " · ".join(bits),
+           f"👤 <b>Wallet</b>  <code>{wallet}</code>",
            _ca(mint),
            links_line(mint, sig=sig, wallet=wallet)]
     return fit([x for x in out if x], cap=ALERT_CAP)
+
+
+def trade_record(tok: dict, sig: str | None, usd, qty, venue: str | None,
+                 sol, held, change: dict | None, via: str | None = None) -> dict:
+    """The measured fields a tracked trade card's `tracked_alerts` rows
+    store -- ONE builder for the live webhook and the position catch-up.
+    `usd` None is an unpriced leg, never $0. `via` says a card came from
+    the catch-up rather than the live webhook."""
+    ch = change or {}
+    price = (usd / qty) if (usd and qty) else None
+    detail = {"venue": venue, "sol": sol, "held": held or None,
+              "change": ch.get("kind"), "share": ch.get("share"),
+              "realised": ch.get("realised"),
+              "multiple": ch.get("multiple"),
+              "held_before": ch.get("held_before"),
+              "cost_out": ch.get("cost_out")}
+    if via:
+        detail["via"] = via
+    return {"symbol": tok.get("symbol"), "tx_hash": sig, "usd": usd,
+            "qty": qty or None, "price_usd": price,
+            "mcap_usd": _mc_at(price, tok) if price else None,
+            "detail": detail}
+
+
+def sell_cooldown(recips: list, wallet: str, mint: str, change: dict,
+                  drop: dict) -> list:
+    """The rooms still owed a sell card: those NOT sent one for this wallet
+    and token in the last `trackprefs.SELL_COOLDOWN_MIN` minutes. The rest
+    are recorded SUPPRESSED with why.
+
+    Reported (release review): sells left the buy cooldown -- rightly, it
+    dropped the take profit the owner asked about -- and nothing limited
+    them after that, so a wallet unwinding in eight swaps sent eight
+    "TOOK PROFIT · sold 12%" replies to every room inside ninety seconds.
+    The caller lets a FULL EXIT through always; a sell never cools a buy.
+    Moved here from `app` so the position catch-up obeys the same window.
+    One indexed read (`tracked_alerts`, this wallet, since the window); a
+    store that will not answer cools nobody."""
+    mins = trackprefs.SELL_COOLDOWN_MIN
+    if mins <= 0 or not recips:
+        return recips
+    try:
+        from data import tracked_alerts as _t
+        recent = {int(r["chat_id"]) for r in _t.feed(
+            chain="solana", wallet=wallet, token=mint,
+            kinds=["sell", "trim", "take_profit", "exit"], states=["SENT"],
+            since=int(time.time()) - mins * 60, limit=500)}
+    except Exception:                                        # noqa: BLE001
+        return recips
+    cooled = [r for r in recips if int(r["deliver_to"]) in recent]
+    if cooled:
+        suppress(cooled, why=f"sell card cooldown ({mins} min): this "
+                             "room just got one for this wallet and "
+                             "token",
+                 **{**drop, "card_kind": trackprefs.card_kind(
+                     "sell", change, ())})
+    return [r for r in recips if int(r["deliver_to"]) not in recent]
+
+
+#: Why a MOVED OUT update was not built, in the record (`transfer_skip`).
+TRANSFER_DUST = (f"moved under {trackprefs.TRANSFER_MIN_SHARE:.0%} of the "
+                 "bag")
+TRANSFER_UNKNOWN = ("the share of the bag it moved could not be known "
+                    "(balance unread, and not the whole bag)")
+
+
+async def deliver_transfer(client, *, wallet: str, mint: str, sig: str,
+                           qty: float, share: float, before: dict | None,
+                           after: dict | None, held, counterparty,
+                           recips: list, recheck=None,
+                           via: str | None = None,
+                           until: int | None = None) -> list:
+    """ONE delivery of a MOVED OUT position update: the live transfer feed
+    (`app._transfer_out`) and the position catch-up both end here, under
+    one event id -- `transfer_out:{sig}:{wallet}:{mint}` -- so the two can
+    never both send it.
+
+    Sized for a room without this position's entry card by
+    `trackprefs.position_size`: the larger of what the moved part COST in
+    the ledger's bag and its value at the last STORED price (none read
+    here). A room with the entry card gets it as a reply, unheld by a bar
+    (owner, 2026-10-10)."""
+    tok = await enrich.token(client, mint)
+    price = None
+    try:
+        from data import repo as _repo
+        price = (_repo.latest_snapshots([("solana", mint)]) or {}).get(
+            ("solana", mint))
+    except Exception:                                        # noqa: BLE001
+        price = None
+    b_cost = float((before or {}).get("cost_usd") or 0.0)
+    a_cost = float((after or {}).get("cost_usd") or 0.0) if after else None
+    cost_out = (round(b_cost - a_cost, 2)
+                if a_cost is not None and b_cost - a_cost > 0 else None)
+    p = (price or {}).get("price_usd")
+    value = float(p) * float(qty) if p else None
+    since = (before or {}).get("opened_ts")
+    text = transfer_card(wallet, tok, qty, share, counterparty, price=price,
+                         sig=sig, opened_ts=since, cost_out=cost_out)
+    detail = {"share": round(share, 4), "counterparty": counterparty,
+              "held_after": held, "cost_out": cost_out,
+              "value_usd": round(value, 2) if value is not None else None}
+    if via:
+        detail["via"] = via
+    return await deliver(
+        client, text, mint, recips,
+        event_id=f"transfer_out:{sig}:{wallet}:{mint}", kind="transfer_out",
+        wallet=wallet, recheck=recheck,
+        signals={"transfer_out": {"usd": trackprefs.position_size(
+            value, cost_out), "sol": 0.0, "note": None, "share": share}},
+        card_kind="transfer_out", since=since, until=until,
+        record={"symbol": tok.get("symbol"), "tx_hash": sig, "qty": qty,
+                "detail": detail})
 
 
 #: The alert kinds that are about SEVERAL tracked wallets at once

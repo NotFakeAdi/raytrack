@@ -41848,9 +41848,13 @@ def test_a_take_profit_replies_to_the_buy_card_and_says_what_it_realised():
               (len(tp), tp[0].get("reply_to_message_id") if tp else None,
                tp[0].get("allow_sending_without_reply") if tp else None),
               (1, mid, True))
+        # CHANGED for the owner's 2026-10-10 report ("... in form of reply
+        # cards, well formatted"): the share on line one, what it realised
+        # ON WHAT COST and the multiple on cost on line two.
         check("headlined as what it was: the share, realised, the multiple",
-              (t.split("\n")[0].startswith("💰 <b>TOOK PROFIT</b>"),
-               "sold <b>35%</b> · <b>+$2.1k</b> (7.0x)" in t,
+              (t.split("\n")[0].startswith("💰 <b>TOOK PROFIT</b> · sold "
+                                           "<b>35%</b>"),
+               "realised <b>+$2.1k</b> on $350 · <b>7.0x</b> on cost" in t,
                "Still holds <b>65%</b>" in t), (True, True, True))
         row = TA.feed(wallet=a, kinds=["take_profit"])
         check("on record as a take profit, threaded under the buy",
@@ -41861,7 +41865,8 @@ def test_a_take_profit_replies_to_the_buy_card_and_says_what_it_realised():
         check("selling the rest is a FULL EXIT with what it realised, "
               "threaded too",
               (t2.split("\n")[0].startswith("🚪 <b>FULL EXIT</b>"),
-               "realised <b>+$3.9k</b> (7.0x)" in t2, "Bag closed" in t2,
+               "realised <b>+$3.9k</b> on $650 · <b>7.0x</b> on cost" in t2,
+               "Bag closed" in t2,
                ex[0].get("reply_to_message_id") if ex else None),
               (True, True, True, mid))
         check("and recorded as the exit",
@@ -41871,55 +41876,169 @@ def test_a_take_profit_replies_to_the_buy_card_and_says_what_it_realised():
         rig.restore()
 
 
-def test_a_room_that_declined_sells_gets_no_take_profit_and_an_unticked_exit_needs_the_buy_card():
-    """Reported (release review): `kinds_on` switched the new "exit"
-    category on for every list saved before it -- a room with sells off,
-    and one whose owner unticked "Important sells" -- so TOOK PROFIT / FULL
-    EXIT cards reached them at the $100 exit bar; a room with a $5,000 sell
-    bar was paged at $100; and the defaulted exit reached rooms that never
-    got the buy card. Now exit is defaulted on only where sells are on, an
-    explicit sell bar is its bar until somebody sets an exit bar, and a
-    follow-up nobody ticked goes only to a room that got this position's
-    buy card."""
+_PU_T2 = "PuTok2" + "t" * 38
+
+
+def _pu_sell_leg(rig, wallet, usd, qty, *, px, sig, mint=_CONF_T):
+    """A sell leg priced at SOL `px` (the rig prices at $150), straight
+    through the webhook's `_on_leg`. Returns what was posted."""
+    import asyncio
+    import app
+    import enrich
+    keep = (enrich.sol_price, enrich._cache.get("__sol__"))
+
+    async def price(client):
+        return px
+    enrich.sol_price = price
+    enrich._cache["__sol__"] = (time.time(), {"p": px})
+    before = len(rig.posts)
+    try:
+        asyncio.run(app._on_leg({
+            "sig": sig, "wallet": wallet, "mint": mint, "side": "sell",
+            "qty": qty, "venue": "pumpswap", "ts": int(time.time()),
+            "sol": usd / px}))
+    finally:
+        enrich.sol_price = keep[0]
+        if keep[1] is None:
+            enrich._cache.pop("__sol__", None)
+        else:
+            enrich._cache["__sol__"] = keep[1]
+    return rig.posts[before:]
+
+
+def test_a_legacy_list_with_sells_off_gets_a_full_exit_reply_where_it_got_the_buy_card():
+    """Owner, 2026-10-10: "there was no alert sent about position update
+    when this wallet exited, or tp'd etc. only was on dashboard, send the
+    update where its being tracked as well in form of reply cards, well
+    formatted". The screenshot: an exit at 0.1x, realised -$146 on $168.
+    Two things held it back on the live path. `kinds_on` defaulted the
+    exit on only where sells were on, so a legacy list with sells off
+    never had it; and the alert floor (0.1 SOL) dropped the $22 sale
+    silently once SOL is over $220. A position update is on wherever the
+    wallet is tracked, a sell taking real COST out of a bag the ledger saw
+    open is not dust, and where the room got the buy card no dollar bar
+    holds the update back: a FULL EXIT reply, realised on its cost."""
     import trackprefs
     from data import tracked_alerts as TA
     rig = _conf_rig()
     try:
         a = _conf_wallet(1)
-        legacy, unticked, high, nobuy, sells = (-100710001, -100710002,
-                                                -100710003, -100710004,
-                                                -100710005)
-        for i, room in enumerate((legacy, unticked, high, nobuy, sells)):
-            rig.track(a, chat=room, user=7100 + i)
-        trackprefs.set_setting(legacy, "alert_a_sells", "false")
-        rig.personal.set_prefs(unticked, 7101, a,
-                               alerts_on=["buy", "new_position"])
-        rig.personal.set_prefs(high, 7102, a, alerts_on=["buy", "sell"])
-        trackprefs.set_setting(high, "min_sell_usd", "5000")
-        rig.personal.set_prefs(nobuy, 7103, a, alerts_on=["sell"])
-        rig.personal.set_prefs(sells, 7104, a, alerts_on=["buy", "sell"])
-        got = {p["chat_id"]: p for p in rig.trade(a, 1000.0, qty=1000.0)}
-        check("the buy reached every room that takes buys", sorted(got),
-              sorted([legacy, unticked, high, sells]))
-        mid = rig.posts.index(got[sells]) + 1 if sells in got else None
+        rig.track(a)                       # a legacy list: no categories
+        trackprefs.set_setting(_CONF_G, "alert_a_sells", "false")
+        trackprefs.set_setting(_CONF_G, "min_buy_usd", "100")
+        check("a legacy list with sells off has the exit on now",
+              "exit" in trackprefs.kinds_on(_CONF_G, None), True)
+        buy = rig.trade(a, 168.0, qty=1_000_000.0)
+        check("the room got the buy card", len(buy), 1)
+        mid = len(rig.posts)
+        # $22 at SOL $250 is 0.088 SOL: under the 0.1 SOL floor.
+        out = _pu_sell_leg(rig, a, 22.0, 1_000_000.0, px=250.0, sig="pu-ex1")
+        t = out[0]["text"] if out else ""
+        lines = t.split("\n")
+        check("a FULL EXIT, as a reply to that buy card",
+              (len(out), lines[0].startswith("🚪 <b>FULL EXIT</b>"),
+               out[0].get("reply_to_message_id") if out else None),
+              (1, True, mid))
+        check("line two: what it realised, on what cost, the multiple",
+              "realised <b>−$146</b> on $168 · <b>0.1x</b> on cost" in t, True)
+        check("then the bag, the copy lines and the links",
+              ("Bag closed" in t, f"<code>{a}</code>" in t,
+               f"<code>{_CONF_T}</code>" in t), (True, True, True))
+        row = TA.feed(wallet=a, kinds=["exit"]) or [{}]
+        check("on record as the exit, threaded, the category that fired",
+              (row[0].get("state"), row[0].get("reply_to"),
+               row[0].get("categories")), ("SENT", mid, ["exit"]))
+    finally:
+        rig.restore()
+
+
+def test_a_room_without_the_buy_card_gets_a_standalone_exit_when_its_cost_clears_the_bar():
+    """Owner, 2026-10-10 ("send the update where its being tracked as
+    well"): a room tracking the wallet that never got this position's buy
+    card -- it alerts on sells only -- gets the position update as a
+    STANDALONE card when it clears the exit bar, measured by the larger of
+    the cost of what left and the proceeds: an exit losing $146 on $22 of
+    proceeds is a $168 event, not a $22 one. Under the bar it is recorded
+    SUPPRESSED with why; it is never threaded under a card the room never
+    got."""
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    try:
+        a, b, other = _conf_wallet(1), _conf_wallet(2), -100810001
+        for w in (a, b):
+            rig.track(w)
+            rig.track(w, chat=other, user=8101)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, w, alerts_on=["buy"],
+                                   thresholds={"min_buy_usd": 50})
+            rig.personal.set_prefs(other, 8101, w, alerts_on=["sell"])
+        rig.trade(a, 168.0, qty=1_000_000.0)
+        rig.trade(b, 60.0, qty=1_000_000.0, mint=_PU_T2)
+        told = {p["chat_id"]: p for p in _pu_sell_leg(
+            rig, a, 22.0, 1_000_000.0, px=250.0, sig="pu-sa1")}
+        check("both rooms get the exit", sorted(told), sorted([_CONF_G, other]))
+        s = told.get(other) or {}
+        check("the room with no buy card: standalone, a FULL EXIT",
+              (s.get("text", "").startswith("🚪 <b>FULL EXIT</b>"),
+               "reply_to_message_id" in s), (True, False))
+        small = {p["chat_id"]: p for p in _pu_sell_leg(
+            rig, b, 30.0, 1_000_000.0, px=250.0, sig="pu-sa2", mint=_PU_T2)}
+        check("a $60 bag closing for $30: the room told of it hears, the "
+              "other is under the $100 exit bar", sorted(small), [_CONF_G])
+        why = {r["chat_id"]: (r["state"], r["why"])
+               for r in TA.feed(wallet=b, kinds=["exit"])}
+        check("and that is on the record, with why",
+              why.get(other), ("SUPPRESSED", "below this chat's threshold"))
+    finally:
+        rig.restore()
+
+
+def test_an_unticked_exit_or_a_set_exit_bar_still_holds_a_position_update_back():
+    """CHANGED on purpose for the owner's 2026-10-10 report. This pinned
+    the release review's rule -- exit defaulted on only where sells were
+    on, a defaulted exit measured against an explicit SELL bar even beside
+    the buy card, and no position update to a room without the buy card --
+    which is what kept the owner's exits off Telegram. What stays from it:
+    a box its person was SHOWN and left unticked is off, and an exit bar
+    somebody SET (the room's or the wallet's `min_exit_usd`) still holds
+    an exit back even where the room got the buy card. A room whose only
+    choice was a $5,000 SELL bar now hears its wallet take profit under
+    the buy card it was sent."""
+    import trackprefs
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    try:
+        a = _conf_wallet(1)
+        unticked, room_bar, wallet_bar, sellbar = (-100820001, -100820002,
+                                                   -100820003, -100820004)
+        for i, room in enumerate((unticked, room_bar, wallet_bar, sellbar)):
+            rig.track(a, chat=room, user=8200 + i)
+        rig.personal.set_prefs(unticked, 8200, a, alerts_on=["buy"],
+                               alerts_offered=list(trackprefs.ALERT_KINDS))
+        rig.personal.set_prefs(room_bar, 8201, a, alerts_on=["buy"])
+        trackprefs.set_setting(room_bar, "min_exit_usd", "500")
+        rig.personal.set_prefs(wallet_bar, 8202, a, alerts_on=["buy"],
+                               thresholds={"min_exit_usd": 500})
+        rig.personal.set_prefs(sellbar, 8203, a, alerts_on=["buy", "sell"])
+        trackprefs.set_setting(sellbar, "min_sell_usd", "5000")
+        got = {p["chat_id"] for p in rig.trade(a, 1000.0, qty=1000.0)}
+        check("every room got the buy card", len(got), 4)
         tp = {p["chat_id"]: p
               for p in rig.trade(a, 150.0, side="sell", qty=50.0)}
-        check("a $150 take profit reaches only the room with sells on that "
-              "got the buy", sorted(tp), [sells])
-        t = (tp.get(sells) or {}).get("text", "")
-        check("as TOOK PROFIT, a reply to that room's buy card",
-              (t.split("\n")[0].startswith("💰 <b>TOOK PROFIT</b>"),
-               (tp.get(sells) or {}).get("reply_to_message_id")), (True, mid))
+        check("a $150 take profit reaches only the room whose one choice "
+              "was a sell bar", sorted(tp), [sellbar])
+        check("as TOOK PROFIT, a reply to its buy card",
+              ((tp.get(sellbar) or {}).get("text", "").startswith(
+                  "💰 <b>TOOK PROFIT</b>"),
+               bool((tp.get(sellbar) or {}).get("reply_to_message_id"))),
+              (True, True))
         why = {r["chat_id"]: (r["state"], r["why"])
                for r in TA.feed(wallet=a, kinds=["take_profit"])}
-        check("sells off, or unticked: not a category it alerts on",
-              (why.get(legacy), why.get(unticked)),
-              (("SUPPRESSED", "not a category this wallet alerts on"),) * 2)
-        check("a $5,000 sell bar is the unticked exit's bar too",
-              why.get(high), ("SUPPRESSED", "below this chat's threshold"))
-        check("no buy card for this position: no follow-up nobody ticked",
-              why.get(nobuy),
-              ("SUPPRESSED", "no buy card in this room for this position"))
+        check("shown the box and left it unticked: not a category",
+              why.get(unticked),
+              ("SUPPRESSED", "not a category this wallet alerts on"))
+        check("an exit bar somebody set holds it back, room or wallet",
+              (why.get(room_bar), why.get(wallet_bar)),
+              (("SUPPRESSED", "below this chat's threshold"),) * 2)
     finally:
         rig.restore()
 
@@ -42019,9 +42138,12 @@ def test_a_sell_a_week_after_a_usdc_buy_reads_the_ledger_not_the_pruned_log():
               t.split("\n")[0].startswith("💰 <b>TOOK PROFIT</b>"), True)
         check("never 'opened before tracking'",
               "opened before tracking" in t.lower(), False)
+        # CHANGED for the owner's 2026-10-10 card ("well formatted"): the
+        # share on line one, the money on cost on line two.
         check("and the USDC cost is a cost: +$2.5k at 6.0x, not +0.0%",
-              ("sold <b>50%</b> · <b>+$2.5k</b> (6.0x)" in t, "+0.0%" in t),
-              (True, False))
+              ("sold <b>50%</b>" in t.split("\n")[0],
+               "realised <b>+$2.5k</b> on $500 · <b>6.0x</b> on cost" in t,
+               "+0.0%" in t), (True, True, False))
     finally:
         rig.restore()
 
@@ -42212,7 +42334,9 @@ def test_a_bag_moved_out_and_bought_again_is_a_buy_and_selling_it_is_a_full_exit
         check("selling that bag is a FULL EXIT at +$100 (1.2x), not a 50% "
               "take profit",
               (t.split("\n")[0].startswith("🚪 <b>FULL EXIT</b>"),
-               "realised <b>+$100</b> (1.2x)" in t, "Still holds" in t),
+               # CHANGED for the 2026-10-10 card: realised ON its cost.
+               "realised <b>+$100</b> on $500 · <b>1.2x</b> on cost" in t,
+               "Still holds" in t),
               (True, True, False))
         check("held from when this bag opened, not the first buy ever",
               "held 1h" in t, True)
@@ -42281,6 +42405,259 @@ def test_a_leg_under_the_alert_floor_writes_no_row_in_either_ledger():
               (engine.one("SELECT COUNT(*) AS n FROM trades WHERE wallet=?",
                           (a,)) or {}).get("n"), 1)
     finally:
+        rig.restore()
+
+
+def _pu_backfill_sell(wallet, usd, qty, *, sig, ago):
+    """A sell stored the way the history backfill stores one
+    (`wallet_backfill.write` -> `repo.record_trade`): in the ledger, and
+    never through `app.evaluate`."""
+    from data import repo
+    from data.models import Trade
+    repo.record_trade(Trade(
+        chain="solana", tx_hash=sig, wallet=wallet, token=_CONF_T,
+        side="sell", qty=qty, usd=usd, price_usd=usd / qty,
+        quote_symbol="SOL", ts=int(time.time()) - int(ago),
+        venue="PUMP_AMM", source="helius_backfill"))
+
+
+def test_a_backfilled_sell_inside_the_window_gets_one_catch_up_reply_and_a_live_one_none():
+    """Owner, 2026-10-10: "there was no alert sent about position update
+    when this wallet exited, or tp'd etc. only was on dashboard". The
+    Tracked Alerts page showed the wallet's exits ("exited at 2.5x,
+    realised +$100") beside "Sells 0 · Not sent 0": no sell of it ever
+    reached `alerts.deliver`, which records every room it decides about.
+    A sell the Helius webhook does not deliver reaches the ledger only
+    through the history backfill, which never alerts. The catch-up
+    (`services/tracked_outcomes.position_pass`, on the worker's clock)
+    sends the SAME card for a tracked wallet's sell inside the window
+    whose live event id has no row in any room -- a reply to the buy card,
+    under that event id, so the webhook delivering it late sends nothing
+    -- and leaves alone a sell the live path already handled."""
+    import asyncio
+    import inspect
+    import app
+    from services import tracked_outcomes as TO
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    TO._positions_seen.clear()
+    try:
+        a, b = _conf_wallet(1), _conf_wallet(2)
+        for w in (a, b):
+            rig.track(w)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, w, alerts_on=["buy"],
+                                   thresholds={"min_buy_usd": 50})
+        rig.trade(a, 64.9, qty=1_000_000.0, ago=7200)
+        mid = len(rig.posts)
+        rig.trade(b, 500.0, qty=1000.0, ago=7200, mint=_PU_T2)
+        live = rig.trade(b, 900.0, side="sell", qty=1000.0, ago=3600,
+                         mint=_PU_T2)
+        check("the webhook's own exit of the other wallet went live",
+              len(live), 1)
+        # A minute after the chain did it: the rig stamps every card with
+        # the real clock, and a card is this bag's only if it predates the
+        # sale (`until`; a later card is about a later bag).
+        _pu_backfill_sell(a, 164.9, 1_000_000.0, sig="pu-bf1", ago=60)
+        before = len(rig.posts)
+        now = int(time.time()) + 600           # past the live path's turn
+        out = asyncio.run(TO.position_pass(app.client, now=now))
+        got = rig.posts[before:]
+        check("ONE catch-up card: the backfilled exit, a reply to the buy "
+              "card in the room tracking it",
+              [(p["chat_id"], p.get("reply_to_message_id"),
+                p["text"].startswith("🚪 <b>FULL EXIT</b>")) for p in got],
+              [(_CONF_G, mid, True)])
+        check("the same card the live path builds: realised on its cost",
+              "realised <b>+$100</b> on $65 · <b>2.5x</b> on cost"
+              in (got[0]["text"] if got else ""), True)
+        rows = TA.feed(wallet=a, kinds=["exit"]) or []
+        check("on record under the LIVE event id, saying it was caught up",
+              [(r["event_id"], r["state"], r["reply_to"],
+                (r.get("detail") or {}).get("via")) for r in rows],
+              [(f"sell:pu-bf1:{a}", "SENT", mid, TO.POSITION_VIA)])
+        check("the webhook's own exit is not a candidate: the live path "
+              "decided it", (out["candidates"], out["sent"], out["error"]),
+              (1, 1, None))
+        asyncio.run(TO.position_pass(app.client, now=now + 60))
+        asyncio.run(app._on_leg({
+            "sig": "pu-bf1", "wallet": a, "mint": _CONF_T, "side": "sell",
+            "qty": 1_000_000.0, "venue": "pumpswap",
+            "ts": int(time.time()) - 60, "sol": 164.9 / 150.0}))
+        check("a second pass, and the webhook delivering it late: nothing",
+              rig.posts[before + len(got):], [])
+        TO._positions_seen.clear()                  # as after a restart
+        again = asyncio.run(TO.position_pass(app.client, now=now + 120))
+        check("decided once: after a restart it is handled, not a candidate",
+              (again["candidates"], again["handled"]), (0, 1))
+        h = TO.health()
+        check("/health counts the position updates",
+              (h["positions_sent"] >= 1, "last_positions" in h), (True, True))
+        check("the worker runs it: run() calls it with the HTTP client, "
+              "and the follow-up worker hands run() that client",
+              ("position_pass(client" in inspect.getsource(TO.run),
+               "client=client)" in inspect.getsource(app.followup_worker)),
+              (True, True))
+    finally:
+        TO._positions_seen.clear()
+        rig.restore()
+
+
+def test_a_caught_up_sale_replies_to_its_own_bags_card_never_the_next_bags():
+    """Owner, 2026-10-10, the catch-up's thread: a sale caught up hours
+    late may have a LATER bag after it -- the wallet sold out and bought
+    again, and the room already has the new buy card. The update replies to
+    the card of the bag the sale came out of (`until` = the sale +
+    CARD_LAG; the bag from the ledger rows BEFORE the sale, not every other
+    row), and since the wallet traded again after it, today's balance is
+    not the balance after the sale: unread, never a FULL EXIT claimed."""
+    import asyncio
+    import app
+    from data import engine
+    from services import tracked_outcomes as TO
+    rig = _conf_rig()
+    TO._positions_seen.clear()
+    try:
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"],
+                               thresholds={"min_buy_usd": 50})
+        rig.trade(a, 100.0, qty=1000.0, ago=3 * 3600)
+        first = len(rig.posts)
+        # That card went out when that buy happened, three hours ago.
+        engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
+                       "tx_hash=?", (int(time.time()) - 3 * 3600,
+                                     "confsig1"), write=True)
+        _pu_backfill_sell(a, 300.0, 1000.0, sig="pu-th1", ago=2 * 3600)
+        rig.trade(a, 100.0, qty=500.0, ago=60)          # a new bag, live
+        second = len(rig.posts)
+        before = len(rig.posts)
+        asyncio.run(TO.position_pass(app.client, now=int(time.time()) + 600))
+        got = rig.posts[before:]
+        t = got[0]["text"] if got else ""
+        check("the sale replies to its own bag's buy card, not the new one",
+              ([p.get("reply_to_message_id") for p in got], first != second),
+              ([first], True))
+        check("the whole bag RayTrack saw, balance unread -- no FULL EXIT",
+              ("sold <b>100%</b>" in t.split(chr(10))[0],
+               "FULL EXIT" in t, "balance unread" in t), (True, False, True))
+    finally:
+        TO._positions_seen.clear()
+        rig.restore()
+
+
+def test_a_sell_older_than_the_catch_up_window_gets_no_card():
+    """Owner, 2026-10-10, bounded: a day-old exit is not news. The
+    catch-up reads only sells and transfers out from the last
+    POSITION_CATCHUP_WINDOW (6h, chain time), so the first pass after a
+    deploy -- or after a backfill of months of history -- announces
+    nothing older; and it leaves anything stored in the last
+    POSITION_GRACE to the live webhook still deciding it."""
+    import asyncio
+    import app
+    from services import tracked_outcomes as TO
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    TO._positions_seen.clear()
+    try:
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"],
+                               thresholds={"min_buy_usd": 50})
+        rig.trade(a, 64.9, qty=1_000_000.0, ago=9 * 3600)
+        _pu_backfill_sell(a, 164.9, 1_000_000.0, sig="pu-old1",
+                          ago=TO.POSITION_CATCHUP_WINDOW + 3600)
+        before = len(rig.posts)
+        out = asyncio.run(TO.position_pass(app.client,
+                                           now=int(time.time()) + 600))
+        check("a sell older than the window: no card, no row",
+              (rig.posts[before:], out["candidates"],
+               TA.feed(wallet=a, kinds=["exit", "trim", "take_profit",
+                                        "sell"])), ([], 0, []))
+        _pu_backfill_sell(a, 10.0, 1.0, sig="pu-new1", ago=0)
+        out = asyncio.run(TO.position_pass(app.client,
+                                           now=int(time.time())))
+        check("and one stored a moment ago is left to the live path",
+              (rig.posts[before:], out["candidates"]), ([], 0))
+    finally:
+        TO._positions_seen.clear()
+        rig.restore()
+
+
+def test_a_backfilled_transfer_out_gets_one_catch_up_moved_out_reply():
+    """Owner, 2026-10-10 ("exited, or tp'd etc."), the transfer half: a
+    tracked wallet's transfer out that the live transfers feed never
+    handled is caught up like a sell -- the SAME `alerts.deliver_transfer`
+    card ("📤 MOVED OUT 40% of the bag", what the moved part cost), a reply
+    to the buy card, under the live event id
+    `transfer_out:{sig}:{wallet}:{mint}`, once."""
+    import asyncio
+    import os
+    import app
+    import enrich
+    from data import repo as _repo, tracked_alerts as TA
+    from services import tracked_outcomes as TO
+    rig = _conf_rig()
+    TO._positions_seen.clear()
+    env = os.environ.get("TRACK_TRANSFERS")
+    try:
+        os.environ.pop("TRACK_TRANSFERS", None)
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"],
+                               thresholds={"min_buy_usd": 50})
+        rig.trade(a, 100.0, qty=1000.0, ago=7200)
+        mid = len(rig.posts)
+        _repo.record_flow("solana", {
+            "sig": "pu-mv1", "ts": int(time.time()) - 60, "wallet": a,
+            "token": _CONF_T, "direction": "out",
+            "counterparty": "Dest" + "d" * 40, "qty": 400.0,
+            "kind": "transfer_out", "tx_type": "TRANSFER"})
+
+        async def holds(c, w, m, slot=None):
+            return 600.0
+        enrich.holdings = holds
+        # A dust move decided LIVE (3% of the bag) is on the record, so the
+        # catch-up never re-decides it with a later balance.
+        _repo.record_flow("solana", {
+            "sig": "pu-mv0", "ts": int(time.time()) - 120, "wallet": a,
+            "token": _CONF_T, "direction": "out",
+            "counterparty": "Dest" + "d" * 40, "qty": 20.0,
+            "kind": "transfer_out", "tx_type": "TRANSFER"})
+        asyncio.run(app._transfer_out({
+            "sig": "pu-mv0", "wallet": a, "token": _CONF_T, "qty": 20.0,
+            "kind": "transfer_out", "direction": "out",
+            "counterparty": "Dest" + "d" * 40,
+            "ts": int(time.time()) - 120}))
+        import alerts
+        check("the live path's dust decision is recorded, with why",
+              [(r["state"], r["why"]) for r in TA.feed(
+                  wallet=a, kinds=["transfer_out"])],
+              [("SUPPRESSED", alerts.TRANSFER_DUST)])
+        before = len(rig.posts)
+        now = int(time.time()) + 600
+        asyncio.run(TO.position_pass(app.client, now=now))
+        asyncio.run(TO.position_pass(app.client, now=now + 60))
+        got = rig.posts[before:]
+        t = got[0]["text"] if got else ""
+        check("ONE moved-out reply to the buy card",
+              [(p["chat_id"], p.get("reply_to_message_id")) for p in got],
+              [(_CONF_G, mid)])
+        check("the share of the bag and what the moved part cost",
+              ("📤 <b>MOVED OUT</b> <b>40%</b> of the bag" in t,
+               "cost $40" in t), (True, True))
+        rows = TA.feed(wallet=a, kinds=["transfer_out"],
+                       states=["SENT"]) or []
+        check("under the live event id, caught up",
+              [(r["event_id"], r["state"], (r.get("detail") or {}).get("via"))
+               for r in rows],
+              [(f"transfer_out:pu-mv1:{a}:{_CONF_T}", "SENT",
+                TO.POSITION_VIA)])
+    finally:
+        if env is None:
+            os.environ.pop("TRACK_TRANSFERS", None)
+        else:
+            os.environ["TRACK_TRANSFERS"] = env
+        TO._positions_seen.clear()
         rig.restore()
 
 
@@ -42500,11 +42877,16 @@ def test_a_moved_out_reply_goes_only_to_rooms_told_of_this_position():
     ago got "MOVED OUT 100% of the bag" about a re-entry it was never told
     of, threaded under the old card. It asks since the CURRENT bag opened
     (`app._ledger_bag` -- not `opened_ts`, the first buy ever): the room
-    that got this bag's buy card gets the reply, under that card; the room
-    that did not gets nothing."""
+    that got this bag's buy card gets the reply, under that card.
+
+    CHANGED on purpose for the owner's 2026-10-10 report ("send the update
+    where its being tracked as well"): the room that did NOT get this
+    bag's buy card no longer gets nothing -- it gets the update standalone
+    when the moved part's cost ($100) clears the exit bar -- and still
+    never threaded under the old position's cards."""
     import asyncio
     import app
-    from data import engine
+    from data import engine, repo as _repo
     rig = _conf_rig()
     try:
         a, other = _conf_wallet(1), -100730001
@@ -42518,26 +42900,36 @@ def test_a_moved_out_reply_goes_only_to_rooms_told_of_this_position():
                                thresholds={"min_buy_usd": 50})
         old = rig.trade(a, 1000.0, qty=1000.0, ago=90 * 86400)
         check("both rooms got the first position's buy card", len(old), 2)
-        # Sent when that buy happened, three months ago.
-        engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
-                       "tx_hash=?", (int(time.time()) - 90 * 86400,
-                                     "confsig1"), write=True)
         rig.trade(a, 3000.0, side="sell", qty=1000.0, ago=80 * 86400)
+        # Sent when that buy and that exit happened, months ago.
+        for sig, ago in (("confsig1", 90), ("confsig2", 80)):
+            engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
+                           "tx_hash=?", (int(time.time()) - ago * 86400,
+                                         sig), write=True)
         new = {p["chat_id"]: p
                for p in rig.trade(a, 100.0, qty=1000.0, ago=600)}
         check("the re-entry's buy card reached only the room with the lower "
               "bar", sorted(new), [other])
         mid = rig.posts.index(new[other]) + 1 if other in new else None
         before = len(rig.posts)
+        # Stored first, as the webhook does (`_record_flows` before the
+        # alert), so the ledger knows what the moved part cost.
+        _repo.record_flow("solana", {
+            "sig": "mv-new", "ts": int(time.time()), "wallet": a,
+            "token": _CONF_T, "direction": "out",
+            "counterparty": "Dest" + "d" * 40, "qty": 1000.0,
+            "kind": "transfer_out", "tx_type": "TRANSFER"})
         asyncio.run(app._transfer_out({
             "sig": "mv-new", "wallet": a, "token": _CONF_T, "qty": 1000.0,
             "kind": "transfer_out", "direction": "out",
             "counterparty": "Dest" + "d" * 40, "ts": int(time.time())}))
         got = rig.posts[before:]
-        check("moving the new bag out replies only in the room told of it, "
-              "under that buy card",
-              [(p["chat_id"], p.get("reply_to_message_id")) for p in got],
-              [(other, mid)])
+        check("moving the new bag out replies under THIS bag's buy card in "
+              "the room told of it, and stands alone in the other -- never "
+              "under the old position's cards",
+              sorted((p["chat_id"], p.get("reply_to_message_id"))
+                     for p in got),
+              sorted([(other, mid), (_CONF_G, None)]))
     finally:
         rig.restore()
 

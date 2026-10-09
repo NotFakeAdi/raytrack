@@ -331,17 +331,47 @@ any, or it took profits, or transferred".
   "sell"), transfer_out. The home group's ops copy is recorded from the
   message id ops delivery returned (`app._record_home_crowd`).
 - **The thread.** A sell / trim / take_profit / exit / transfer_out REPLIES
-  to `tracked_alerts.anchor` in that room; an add / dca / large_change buy
-  replies only when the room already has an ENTRY card for THIS bag
-  (`rooms_for(since=` the bag's open`)`); a first buy starts the thread.
-  `allow_sending_without_reply=True` always.
-- **A follow-up nobody ticked** (on because `kinds_on` defaulted it for a
-  list never shown it) fires only in a room SENT this bag's entry card
-  (`alerts.deliver`, SUPPRESSED "no buy card in this room for this
-  position"). `exit` is defaulted on only where `sell` is on, and a
-  defaulted exit is measured against an explicit wallet/room SELL bar until
-  somebody sets an exit bar (release review: sells-off rooms got TOOK
-  PROFIT at $100, a $5k sell bar was paged at $100).
+  to the room's ENTRY card for THIS bag (`rooms_for(since=` the bag's
+  open`)`), else to `tracked_alerts.anchor(since=)` (any card about this
+  bag), else stands alone -- never under a closed bag's card. An add /
+  dca / large_change buy replies only to such an entry card; a first buy
+  starts the thread. `allow_sending_without_reply=True` always.
+- **Position updates go wherever the wallet is tracked** (owner,
+  2026-10-10: "there was no alert sent about position update when this
+  wallet exited, or tp'd etc. only was on dashboard, send the update where
+  its being tracked as well in form of reply cards"). Take profit / trim /
+  full exit (`exit`) and moved out (`transfer_out`) are
+  `trackprefs.POSITION_KINDS`: ON for every entry never SHOWN the box
+  (sells on or off -- the old "exit only where sells are on" kept a
+  sells-off legacy list from ever hearing its wallet close a bag), OFF
+  only where its person left it unticked. `clears_position`: the room got
+  this bag's entry card -> a reply no dollar bar holds back except an exit
+  bar somebody SET (`min_exit_usd`, wallet or room); it did not -> a
+  standalone card at the exit bar (a defaulted exit: an explicit sell bar
+  first), sized by `position_size` = max(cost of what left, proceeds /
+  stored value) -- a 0.1x exit of $168 is $168, not its $22. A sell taking
+  >= $10 of cost out of an open bag is never under the alert floor
+  (`trackprefs.under_floor`). The sell cooldown, mute, pause and unticks
+  hold as before. `NO_ENTRY_CARD` now gates only a defaulted follow-up that
+  is NOT a position update (none reaches `deliver` today).
+- **Two triggers, one card, one event id.** The live webhook
+  (`app.evaluate`, `app._transfer_out`) and the CATCH-UP
+  (`tracked_outcomes.position_pass`, worker clock, `run(client=)`) both
+  build `alerts.sell_card` / `transfer_card` and go through
+  `alerts.deliver` under `sell:{sig}:{wallet}` /
+  `transfer_out:{sig}:{wallet}:{mint}`. The catch-up takes sells and
+  transfers out from the last 6h (chain time) whose event id has NO row in
+  any room (`tracked_alerts.handled`; a failed read sends nothing), never a
+  trade the webhook stored (`LIVE_SOURCE`: decided live, dust included),
+  never one stored in the last 5 min; 10 sent / 100 examined a pass;
+  threads bounded by `until` = the sale + `CARD_LAG`; the bag from
+  `wallet_ledger.bag_around(in_order=True)`; the balance read NOW only when
+  the sale is the pair's newest row. The live transfer path records an
+  unknown / under-5% share SUPPRESSED, so the catch-up never re-decides it
+  with a later balance. Rows carry `detail.via`; /health
+  `tracked_outcomes.positions_*`. Why: an exit the SWAP-only webhook never
+  delivered reached the ledger only by the history backfill, which never
+  alerts -- the dashboard showed it, the room never heard.
 - **A sell is read from the ledger**, never `db.position` (pruned after 7d,
   SOL-only cost) and never the stored `positions` row (trades only, and
   `opened_ts` is the first buy EVER): `app._ledger_bag` is ONE read of the
@@ -383,12 +413,14 @@ any, or it took profits, or transferred".
   Transfer alerts run for the TRANSFERS FEED ONLY, and never for a
   trade-typed row: on the SWAP feed a transfer_out row is a sale too small
   to be a leg (a rug dumped for 0.002 SOL got "MOVED OUT 100%").
-  `app._transfer_out` replies only for a bag the ledger (with earlier
-  transfers, `_ledger_bag`) held open just before, only in rooms
-  `rooms_for(since=` that bag's open`)` returns, only where `kinds_on` has
-  transfer_out; the share must be KNOWN (chain balance after, or the whole
-  ledger bag) and >= 5%; a dollar figure only from a stored snapshot,
-  labelled not proceeds. Event `transfer_out:{sig}:{wallet}:{mint}`.
+  `app._transfer_out` sends only for a bag the ledger (with earlier
+  transfers, `_ledger_bag`) held open just before, through
+  `alerts.deliver_transfer` (the position rule above: a reply where the
+  room got this bag's entry card, else standalone at the exit bar by the
+  moved part's cost); the share must be KNOWN (chain balance after, or the
+  whole ledger bag) and >= 5% (`trackprefs.transfer_share`); a dollar
+  figure only from a stored snapshot, labelled not proceeds. Event
+  `transfer_out:{sig}:{wallet}:{mint}`.
 - `track()` stores `alerts_offered` (what the vocabulary offered) whenever
   the person chose categories; `describe()` sends `alerts_effective`
   (`kinds_on`, limited to what is offered) and the Track modal pre-fills

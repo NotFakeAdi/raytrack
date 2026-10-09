@@ -733,79 +733,32 @@ def _ledger_position(leg: dict) -> dict | None:
 
 
 def _fold_bag(rows: list, wallet: str, mint: str) -> dict | None:
-    """Trades and transfers out, folded by the ledger's own arithmetic
-    (`intel.positions.replay`), as a `positions`-shaped dict -- or None
-    when there is nothing to fold.
-
-    `opened_ts` is when the CURRENT bag opened: the first buy after the
-    last time it went flat, where flat is the exit classifier's own dust
-    rule (`trackprefs.EXIT_DUST` of the bag before a sell or transfer) --
-    so the crumbs a FULL EXIT leaves behind are a closed bag (`closed_ts`
-    set), never an open one a later sweep of them could "move 100% of"."""
-    from intel import positions as _positions
-    events = _positions.replay(rows, chain="solana", wallet=wallet,
-                               token=mint)
-    if not events:
-        return None
-    start = closed = None
-    for e in events:
-        if e["side"] == "buy":
-            if start is None:
-                start, closed = int(e["ts"] or 0), None
-        elif start is not None and e["qty_after"] <= max(
-                e["qty_before"] * trackprefs.EXIT_DUST, 1e-9):
-            start, closed = None, int(e["ts"] or time.time())
-    p = events[-1]["position"]
-    return {"qty": p.qty, "cost_usd": p.cost_basis_usd,
-            "realised_usd": p.realised_usd, "buys": p.buys, "sells": p.sells,
-            "transfers_out": p.transfers_out, "opened_ts": start,
-            "closed_ts": closed if start is None else None}
+    """`services.wallet_ledger.fold_bag` -- the ONE fold of a bag, shared
+    with the position catch-up (`services/tracked_outcomes.position_pass`)
+    so a live card and a late one can never read two different bags."""
+    from services.wallet_ledger import fold_bag
+    return fold_bag(rows, wallet, mint, "solana")
 
 
 def _ledger_bag(wallet: str, mint: str, sig: str | None) -> dict | None:
     """The ledger's bag of this token just BEFORE and just AFTER one
     transaction (`sig`), transfers out included: {"before", "after"}, each
-    a `positions`-shaped dict (`_fold_bag`) or None. None when the store or
-    the fold could not answer -- the caller then says less, never more.
+    a `positions`-shaped dict or None. None when the store or the fold
+    could not answer -- the caller then says less, never more.
 
-    ONE indexed read (the wallet's trades in the token and its transfers
-    out of it), in place of the two `positions` reads it replaces. Reported
-    (release review): the stored `positions` row folds TRADES ONLY. A wallet
-    that moved its bag out and bought again printed "ADD · held 1,000
-    before" when it held nothing; selling its real bag read "TOOK PROFIT ·
-    sold 50% · +$300 (2.0x)" for a full exit at 1.2x, while the dashboard
-    ledger -- which replays the transfers -- disagreed; and `opened_ts`
-    there is the first buy EVER, so a re-entry an hour old printed "held
-    2mo" and a MOVED OUT reply went to a room whose only buy card was for a
-    position closed months before.
-
-    "Before" is every other row, so a trade a history backfill stored
-    seconds earlier is never read as its own "before" (that called a first
-    buy an add). Transfers are de-duplicated by the ledger's own rule
-    (`wallet_ledger._transfer_rows`): one per transaction and token, none
-    for a transaction that is also a recorded trade."""
+    ONE read, `services.wallet_ledger.bag_around` (moved there so the
+    catch-up reads the same bag; owner, 2026-10-10). Reported (release
+    review): the stored `positions` row folds TRADES ONLY. A wallet that
+    moved its bag out and bought again printed "ADD · held 1,000 before"
+    when it held nothing; selling its real bag read "TOOK PROFIT · sold
+    50% · +$300 (2.0x)" for a full exit at 1.2x; and `opened_ts` there is
+    the first buy EVER, so a MOVED OUT reply went to a room whose only buy
+    card was for a position closed months before. "Before" is every other
+    row, so a trade a history backfill stored seconds earlier is never
+    read as its own "before"."""
     try:
-        from data import engine as _engine
-        from data.models import norm_address
-        from services.wallet_ledger import _transfer_rows
-        w, t = norm_address("solana", wallet), norm_address("solana", mint)
-        rows = _engine.query(
-            "SELECT 'trade' AS src, tx_hash, token, side, qty, usd, price_usd,"
-            " ts, NULL AS amount_ui, NULL AS to_address FROM trades"
-            " WHERE chain=? AND wallet=? AND token=?"
-            " UNION ALL SELECT 'transfer' AS src, tx_hash, token, NULL, NULL,"
-            " NULL, NULL, ts, amount_ui, to_address FROM token_transfers"
-            " WHERE chain=? AND from_address=? AND token=?"
-            " AND kind='transfer_out' AND amount_ui > 0",
-            ("solana", w, t, "solana", w, t)) or []
-        trades = [dict(r) for r in rows if r["src"] == "trade"]
-        moves = _transfer_rows("solana", w, [dict(r) for r in rows
-                                             if r["src"] == "transfer"], trades)
-        every = trades + moves
-        others = [r for r in every if r.get("tx_hash") != sig]
-        return {"before": _fold_bag(others, w, t),
-                "after": (_fold_bag(every, w, t)
-                          if len(others) < len(every) else None)}
+        from services.wallet_ledger import bag_around
+        return bag_around(wallet, mint, sig, chain="solana")
     except Exception as e:                                   # noqa: BLE001
         print("[ledger bag]", type(e).__name__, str(e)[:120])
         return None
@@ -848,10 +801,14 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         recips = [r for r in recips if r["deliver_to"] not in covered]
     if not recips:
         return
-    floor = min(config.MIN_BUY_SOL, config.MIN_SELL_SOL, 0.1)
     # A leg paid in USDC moves no SOL, and the SOL floor alone dropped a
-    # $14,000 stablecoin buy here before anything sized it.
-    if sol < floor and float(leg.get("usd_quote") or 0.0) < trackprefs.MIN_LEG_USD:
+    # $14,000 stablecoin buy here before anything sized it. A sell taking
+    # real COST out of a bag the ledger saw open is not dust either (owner,
+    # 2026-10-10: an exit at 0.1x on $168 of cost fetched $22, under 0.1
+    # SOL once SOL is over $220).
+    if trackprefs.under_floor(sol, leg.get("usd_quote"),
+                              trackprefs.alert_floor(),
+                              early if side == "sell" else None):
         # Silent, deliberately: nothing under the floor can ever alert, and
         # recording it wrote a never-pruned `db.notifications` row plus a
         # `tracked_alerts` row per room for EVERY dust swap -- a volume bot
@@ -891,7 +848,7 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         side, qty=qty, usd=usd, held=balance, before=leg.get("pos_before"),
         after=leg.get("pos_after"))
     if side == "sell" and change.get("kind") != "exit":
-        recips = _sell_cooldown(recips, wallet, mint, change, drop)
+        recips = alerts.sell_cooldown(recips, wallet, mint, change, drop)
         if not recips:
             return
     # Which categories this trade is (owner sections 39-40): an important
@@ -903,16 +860,8 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     build = alerts.sell_card if side == "sell" else alerts.buy_card
     text = build(wallet, tok, sol, usd, qty, vname, pos, held, None, px,
                  change=change, sig=leg.get("sig"))
-    price = (usd / qty) if (usd and qty) else None
-    record = {"symbol": tok.get("symbol"), "tx_hash": leg.get("sig"),
-              "usd": usd, "qty": qty or None, "price_usd": price,
-              "mcap_usd": alerts._mc_at(price, tok) if price else None,
-              "detail": {"venue": vname, "sol": sol, "held": held or None,
-                         "change": change.get("kind"),
-                         "share": change.get("share"),
-                         "realised": change.get("realised"),
-                         "multiple": change.get("multiple"),
-                         "held_before": change.get("held_before")}}
+    record = alerts.trade_record(tok, leg.get("sig"), usd, qty, vname, sol,
+                                 held, change)
     landed = await alerts.deliver(
         client, text, mint, recips, event_id=event_id,
         kind=side, wallet=wallet, leg=leg,
@@ -924,40 +873,6 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     if landed and side == "buy":
         db.log_alert(mint, side, 1)
         _schedule(landed, mint, "buy", tok, wallet, sol)
-
-
-def _sell_cooldown(recips: list, wallet: str, mint: str, change: dict,
-                   drop: dict) -> list:
-    """The rooms still owed a sell card: those NOT sent one for this wallet
-    and token in the last `trackprefs.SELL_COOLDOWN_MIN` minutes. The rest
-    are recorded SUPPRESSED with why.
-
-    Reported (release review): sells left the buy cooldown -- rightly, it
-    dropped the take profit the owner asked about -- and nothing limited
-    them after that, so a wallet unwinding in eight swaps sent eight
-    "TOOK PROFIT · sold 12%" replies to every room inside ninety seconds.
-    The caller lets a FULL EXIT through always; a sell never cools a buy.
-    One indexed read (`tracked_alerts`, this wallet, since the window); a
-    store that will not answer cools nobody."""
-    mins = trackprefs.SELL_COOLDOWN_MIN
-    if mins <= 0 or not recips:
-        return recips
-    try:
-        from data import tracked_alerts as _ta
-        recent = {int(r["chat_id"]) for r in _ta.feed(
-            chain="solana", wallet=wallet, token=mint,
-            kinds=["sell", "trim", "take_profit", "exit"], states=["SENT"],
-            since=int(time.time()) - mins * 60, limit=500)}
-    except Exception:                                        # noqa: BLE001
-        return recips
-    cooled = [r for r in recips if int(r["deliver_to"]) in recent]
-    if cooled:
-        alerts.suppress(cooled, why=f"sell card cooldown ({mins} min): this "
-                                    "room just got one for this wallet and "
-                                    "token",
-                        **{**drop, "card_kind": trackprefs.card_kind(
-                            "sell", change, ())})
-    return [r for r in recips if int(r["deliver_to"]) not in recent]
 
 
 async def _transfer_alerts(read: dict) -> None:
@@ -989,77 +904,62 @@ async def _transfer_alerts(read: dict) -> None:
 
 
 async def _transfer_out(row: dict, slot: int | None = None) -> None:
-    """One transfer_out row -> a 📤 MOVED OUT reply, or nothing.
+    """One transfer_out row -> a 📤 MOVED OUT position update, or nothing.
 
-    Nothing unless: the ledger -- trades AND earlier transfers out
-    (`_ledger_bag`) -- held an open bag of the token just before it; some
-    room got an entry card for THIS bag (`tracked_alerts.rooms_for` since
-    the bag opened -- a follow-up nobody asked for is not sent); that
-    room's entry still alerts and has "Tokens moved out" on; the share of
-    the bag can be KNOWN (the chain's balance after it, or a move of the
-    whole ledger bag) and is at least 5% -- dust is not a card.
+    Nothing unless the ledger -- trades AND earlier transfers out
+    (`_ledger_bag`) -- held an open bag of the token just before it, and
+    some entry tracking the wallet still alerts. Then `alerts.
+    deliver_transfer` -- the ONE delivery the position catch-up
+    (`services/tracked_outcomes.position_pass`) also ends in -- sends it
+    to every such room: a reply to the room's entry card for THIS bag,
+    else standalone when it clears the exit bar (owner, 2026-10-10: "send
+    the update where its being tracked as well in form of reply cards").
+    A room that unticked "Tokens moved out" is SUPPRESSED, not skipped. The
+    share of the bag must be KNOWN (the chain's balance after it, or a move
+    of the whole ledger bag) and at least 5%; when it is not, the rooms
+    that would have been told are recorded SUPPRESSED with why, so the
+    catch-up -- which reads "no row in any room" as "never handled" --
+    never second-guesses this decision with a later balance.
 
-    Three findings from the release review. `rooms_for` had no `since`, so
-    a room whose only buy card was for a position closed months ago got
-    the reply about a re-entry it was never told of. The crumbs a FULL EXIT
-    leaves (under `EXIT_DUST` of the bag) still read as an open bag, so
-    sweeping them out posted "MOVED OUT · 100% of the bag" under the exit
-    card. And the balance was read at `finalized`, before the transfer
-    landed, so a full move printed "50% of the bag"."""
-    from data import repo as _repo, tracked_alerts as _ta
-    chain = "solana"
+    Findings from the release review: a room whose only buy card was for a
+    position closed months ago got the reply threaded under it (the thread
+    is THIS bag's since it opened); the crumbs a FULL EXIT leaves (under
+    `EXIT_DUST` of the bag) still read as an open bag, so sweeping them out
+    posted "MOVED OUT · 100% of the bag"; and the balance was read at
+    `finalized`, before the transfer landed, so a full move printed "50%
+    of the bag"."""
     wallet, mint, sig = row.get("wallet"), row.get("token"), row.get("sig")
     qty = float(row.get("qty") or 0.0)
     if not (wallet and mint and sig) or qty <= 0:
         return
-    before = (_ledger_bag(wallet, mint, sig) or {}).get("before")
+    bag = _ledger_bag(wallet, mint, sig) or {}
+    before = bag.get("before")
     if not trackprefs._is_open(before):
         return
-    since = before.get("opened_ts")
-    cut = int(since) - alerts.SINCE_SLACK_S if since else None
-    rooms = {int(r["chat_id"])
-             for r in _ta.rooms_for(chain, wallet, mint, since=cut)}
-    if not rooms:
-        return
     ts = int(row.get("ts") or time.time())
-    recips = [r for r in personal.recipients(wallet, ts=ts)
-              if int(r["deliver_to"]) in rooms
-              and "transfer_out" in trackprefs.kinds_on(
-                  r["chat_id"], r.get("alerts_on"), r.get("alerts_offered"))]
+    recips = personal.recipients(wallet, ts=ts)
     if not recips:
         return
+    # Read at `confirmed`, no older than this transaction: what it holds
+    # AFTER the move, so qty / (held + qty) is the share it moved.
     held = await enrich.holdings(client, wallet, mint, slot=slot)
-    if held is not None:
-        # Read at `confirmed`, no older than this transaction: what it
-        # holds AFTER the move, so qty / (held + qty) is the share it moved.
-        share = qty / (held + qty)
-    else:
-        # The balance could not be read. Known only when this moved the
-        # WHOLE bag the ledger held (earlier transfers already out of it).
-        bag = float(before.get("qty") or 0.0)
-        share = (1.0 if bag > 0 and qty >= bag * (1 - trackprefs.EXIT_DUST)
-                 else None)
+    share = trackprefs.transfer_share(qty, held, before)
     if share is None or share < trackprefs.TRANSFER_MIN_SHARE:
+        told = [r for r in recips if "transfer_out" in trackprefs.kinds_on(
+            r["chat_id"], r.get("alerts_on"), r.get("alerts_offered"))]
+        alerts.suppress(
+            told, event_id=f"transfer_out:{sig}:{wallet}:{mint}",
+            kind="transfer_out", mint=mint, wallet=wallet,
+            why=(alerts.TRANSFER_UNKNOWN if share is None
+                 else alerts.TRANSFER_DUST),
+            record={"tx_hash": sig, "qty": qty,
+                    "detail": {"share": share, "held_after": held}})
         return
-    tok = await enrich.token(client, mint)
-    price = None
-    try:
-        price = (_repo.latest_snapshots([(chain, mint)]) or {}).get((chain, mint))
-    except Exception:                                        # noqa: BLE001
-        price = None
-    text = alerts.transfer_card(wallet, tok, qty, share,
-                                row.get("counterparty"), price=price, sig=sig)
-    await alerts.deliver(
-        client, text, mint, recips,
-        event_id=f"transfer_out:{sig}:{wallet}:{mint}", kind="transfer_out",
-        wallet=wallet, recheck=lambda r: personal.still_wants(r, wallet),
-        signals={"transfer_out": {"usd": None, "sol": 0.0, "note": None,
-                                  "share": share}},
-        card_kind="transfer_out", since=since,
-        record={"symbol": tok.get("symbol"), "tx_hash": sig, "qty": qty,
-                "detail": {"share": round(share, 4),
-                           "counterparty": row.get("counterparty"),
-                           "held_after": held}})
+    await alerts.deliver_transfer(
+        client, wallet=wallet, mint=mint, sig=sig, qty=qty, share=share,
+        before=before, after=bag.get("after"), held=held,
+        counterparty=row.get("counterparty"), recips=recips,
+        recheck=lambda r: personal.still_wants(r, wallet))
 
 
 async def _announce_release() -> None:
@@ -2174,8 +2074,11 @@ async def followup_worker() -> None:
             # from the trades, a GeckoTerminal batch for their tokens (the
             # budget is on /health), the samples folded in, and a REPLY to
             # the buy card in each room that got it when a higher rung is
-            # crossed. Each step is wrapped inside `run`; this try only
-            # keeps a surprise from costing the rest of the worker.
+            # crossed -- and the position updates (take profit, exit, moved
+            # out) the live webhook never handled, e.g. a sell only the
+            # history backfill stored (owner, 2026-10-10). Each step is
+            # wrapped inside `run`; this try only keeps a surprise from
+            # costing the rest of the worker.
             try:
                 from services import tracked_outcomes as _outcomes
                 oc = await _outcomes.run(
@@ -2184,11 +2087,15 @@ async def followup_worker() -> None:
                         disable_web_page_preview=True, **kw),
                     client=client)
                 mu = oc.get("multiples") or {}
-                if mu.get("sent") or mu.get("failed") or any(
+                po = oc.get("positions") or {}
+                if (mu.get("sent") or mu.get("failed") or po.get("sent")
+                        or po.get("failed")) or any(
                         (oc.get(k) or {}).get("error") for k in (
-                            "entries", "sampling", "samples", "multiples")):
+                            "entries", "sampling", "samples", "multiples",
+                            "positions")):
                     print("[outcomes]", {k: oc.get(k) for k in (
-                        "entries", "sampling", "samples", "multiples")})
+                        "entries", "sampling", "samples", "multiples",
+                        "positions")})
             except Exception as e:                           # noqa: BLE001
                 print("[outcomes]", type(e).__name__, str(e)[:90])
 

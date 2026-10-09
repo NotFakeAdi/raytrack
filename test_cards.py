@@ -64,11 +64,15 @@ async def main():
     card = alerts.sell_card(A, TOK, 3.10, 310.0, 16_011_230.0, "PumpSwap",
                             pos, 0.0, now - 780, SOLPX, change=change)
     print(plain(card))
+    # CHANGED for the owner's 2026-10-10 report ("send the update where its
+    # being tracked as well in form of reply cards, well formatted"): a
+    # position update is three lines -- what happened, what it realised on
+    # what cost, the bag and its MC story -- not a "Sold N ..." line.
     check("the whole bag sold is a full exit", "FULL EXIT" in card
-          and "Sold" in card, card)
-    check("pnl computed from the ledger", "realised <b>+$147</b>" in card,
-          card)
-    check("with its multiple on cost", "(1.9x)" in card, card)
+          and "Bag closed" in card, card)
+    check("pnl computed from the ledger", "realised <b>+$147</b> on $163"
+          in card, card)
+    check("with its multiple on cost", "<b>1.9x</b> on cost" in card, card)
 
     print()
     print("sell with no observed buy")

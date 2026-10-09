@@ -538,6 +538,96 @@ def _transfer_rows(chain: str, wallet: str, sent: list, trades: list) -> list:
     return out
 
 
+def fold_bag(rows: list, wallet: str, token: str,
+             chain: str = "solana") -> dict | None:
+    """Trades and transfers out, folded by the ledger's own arithmetic
+    (`intel.positions.replay`), as a `positions`-shaped dict -- or None
+    when there is nothing to fold.
+
+    `opened_ts` is when the CURRENT bag opened: the first buy after the
+    last time it went flat, where flat is the exit classifier's own dust
+    rule (`trackprefs.EXIT_DUST` of the bag before a sell or transfer) --
+    so the crumbs a FULL EXIT leaves behind are a closed bag (`closed_ts`
+    set), never an open one a later sweep of them could "move 100% of".
+    `priced_qty` is the part of the bag that carried a cost, so an average
+    entry is cost over THAT, never over a bag part bought unpriced.
+
+    Moved here from `app` (owner, 2026-10-10: position updates the live
+    webhook never handled are caught up by `services/tracked_outcomes`),
+    so the live card and the catch-up card read ONE bag."""
+    import trackprefs
+    events = _positions.replay(rows, chain=chain, wallet=wallet, token=token)
+    if not events:
+        return None
+    start = closed = None
+    for e in events:
+        if e["side"] == "buy":
+            if start is None:
+                start, closed = int(e["ts"] or 0), None
+        elif start is not None and e["qty_after"] <= max(
+                e["qty_before"] * trackprefs.EXIT_DUST, 1e-9):
+            start, closed = None, int(e["ts"] or time.time())
+    p = events[-1]["position"]
+    return {"qty": p.qty, "cost_usd": p.cost_basis_usd,
+            "realised_usd": p.realised_usd, "buys": p.buys, "sells": p.sells,
+            "transfers_out": p.transfers_out, "priced_qty": p.priced_qty,
+            "opened_ts": start, "closed_ts": closed if start is None else None}
+
+
+def bag_around(wallet: str, token: str, sig: str | None, *,
+               chain: str = "solana", in_order: bool = False) -> dict | None:
+    """The ledger's bag of this token just BEFORE and just AFTER one
+    transaction (`sig`), transfers out included: {"before", "after",
+    "last", "traded"}, each bag a `fold_bag` dict or None; `last` is True
+    when no other row of the pair comes after this transaction, and
+    `traded` when `sig` is a recorded TRADE of the pair (so a transfer row
+    in it is that trade, never a second movement). Raises on a store that
+    will not answer: the caller says less, never more.
+
+    ONE indexed read (the wallet's trades in the token and its transfers
+    out of it). Reported (release review): the stored `positions` row folds
+    TRADES ONLY, so a wallet that moved its bag out and bought again printed
+    "ADD · held 1,000 before" when it held nothing, and `opened_ts` there is
+    the first buy EVER.
+
+    The live path (`in_order=False`) reads "before" as every other row, so
+    a trade a history backfill stored seconds earlier is never read as its
+    own "before" (that called a first buy an add). The catch-up
+    (`in_order=True`) handles a sell hours after later rows may exist, so
+    "before" is the rows the ledger orders BEFORE it (`replay` sorts on
+    (ts, tx_hash)) -- every other row would fold a later sell or re-entry
+    into the bag this sell came out of. Transfers are de-duplicated by the
+    ledger's own rule (`_transfer_rows`)."""
+    w, t = norm_address(chain, wallet), norm_address(chain, token)
+    rows = engine.query(
+        "SELECT 'trade' AS src, tx_hash, token, side, qty, usd, price_usd,"
+        " ts, NULL AS amount_ui, NULL AS to_address FROM trades"
+        " WHERE chain=? AND wallet=? AND token=?"
+        " UNION ALL SELECT 'transfer' AS src, tx_hash, token, NULL, NULL,"
+        " NULL, NULL, ts, amount_ui, to_address FROM token_transfers"
+        " WHERE chain=? AND from_address=? AND token=?"
+        " AND kind='transfer_out' AND amount_ui > 0",
+        (chain, w, t, chain, w, t)) or []
+    trades = [dict(r) for r in rows if r["src"] == "trade"]
+    moves = _transfer_rows(chain, w, [dict(r) for r in rows
+                                      if r["src"] == "transfer"], trades)
+    every = trades + moves
+    mine = [r for r in every if r.get("tx_hash") == sig]
+    others = [r for r in every if r.get("tx_hash") != sig]
+    later = False
+    if in_order and mine:
+        at = (int(mine[0].get("ts") or 0), str(sig or ""))
+
+        def key(r):
+            return (int(r.get("ts") or 0), str(r.get("tx_hash") or ""))
+        later = any(key(r) > at for r in others)
+        others = [r for r in others if key(r) < at]
+    return {"before": fold_bag(others, w, t, chain),
+            "after": fold_bag(others + mine, w, t, chain) if mine else None,
+            "last": bool(mine) and not later,
+            "traded": any(r.get("tx_hash") == sig for r in trades)}
+
+
 @safe({})
 def ledger(chain: str, wallet: str, *, held: dict | None = None,
            prefetch: dict | None = None) -> dict:

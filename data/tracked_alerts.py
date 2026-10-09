@@ -133,26 +133,40 @@ def settle(row_id: int, state: str, *, message_id=None, why=None,
 
 
 @safe(None)
-def anchor(chain: str, chat_id, wallet: str, token: str) -> int | None:
+def anchor(chain: str, chat_id, wallet: str, token: str,
+           since: int | None = None,
+           until: int | None = None) -> int | None:
     """The message a follow-up about this wallet's position in this token
     should REPLY to in this room: its newest delivered ENTRY card (the buy
     or add the follow-up continues), else its newest delivered card of any
     kind there. None when the room never got one -- a follow-up then
-    starts no thread rather than replying to some other wallet's card."""
+    starts no thread rather than replying to some other wallet's card.
+
+    `since` (owner, 2026-10-10): a position update now reaches rooms that
+    never got this position's buy card, and without a lower bound one
+    would thread under the card of a position closed months ago -- the
+    release-review bug `rooms_for(since=)` fixed for transfers. `until`
+    is the catch-up's upper bound (`rooms_for`): a sell caught up hours
+    late must not thread under the card of the bag the wallet opened
+    AFTER it."""
     chain = (chain or "solana").lower()
     w, t = norm_address(chain, wallet or ""), norm_address(chain, token or "")
     marks = ",".join("?" for _ in ENTRY_KINDS)
+    low = int(since or 0)
+    high = int(until) if until is not None else 2 ** 62
     row = engine.one(
         "SELECT message_id FROM tracked_alerts WHERE chat_id=? AND chain=? "
         "AND wallet=? AND token=? AND state=? AND message_id IS NOT NULL "
-        f"AND kind IN ({marks}) ORDER BY created_at DESC, id DESC LIMIT 1",
-        (int(chat_id), chain, w, t, SENT, *ENTRY_KINDS))
+        f"AND kind IN ({marks}) AND created_at >= ? AND created_at <= ? "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (int(chat_id), chain, w, t, SENT, *ENTRY_KINDS, low, high))
     if not row:
         row = engine.one(
             "SELECT message_id FROM tracked_alerts WHERE chat_id=? AND "
             "chain=? AND wallet=? AND token=? AND state=? AND message_id "
-            "IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1",
-            (int(chat_id), chain, w, t, SENT))
+            "IS NOT NULL AND created_at >= ? AND created_at <= ? "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (int(chat_id), chain, w, t, SENT, low, high))
     return int(row["message_id"]) if row and row.get("message_id") else None
 
 
@@ -297,3 +311,39 @@ def counts(*, chain: str | None = None, wallet: str | None = None,
     for r in rows:
         out.setdefault(r["kind"], {})[r["state"]] = int(r["n"] or 0)
     return out
+
+
+@safe(None)
+def handled(chain: str, event_ids) -> set | None:
+    """The event ids among `event_ids` that have a row in ANY room --
+    sent, suppressed, failed or in flight. None when the read FAILED: the
+    position catch-up (`services/tracked_outcomes.position_pass`) treats
+    an event with no row as one the live path never handled, and a failed
+    read is never that finding."""
+    chain = (chain or "solana").lower()
+    ids = [str(e) for e in dict.fromkeys(event_ids or ())]
+    got: set = set()
+    # Through the cursor, not `engine.query`: that answers [] when the
+    # store is down, which here would read as "no room has it" and send.
+    with engine.cursor() as cur:
+        if cur is None:
+            return None
+        for i in range(0, len(ids), 400):
+            part = ids[i:i + 400]
+            cur.execute(engine._q(
+                "SELECT DISTINCT event_id FROM tracked_alerts WHERE chain=? "
+                f"AND event_id IN ({','.join('?' for _ in part)})"),
+                (chain, *part))
+            got |= {str(r["event_id"]) for r in engine._rows(cur)}
+    return got
+
+
+@safe(None)
+def states_for(chain: str, event_id: str) -> dict | None:
+    """{state: rooms} for one event -- what one delivery came to. None
+    when the read failed."""
+    rows = engine.query(
+        "SELECT state, COUNT(*) AS n FROM tracked_alerts WHERE chain=? AND "
+        "event_id=? GROUP BY state", ((chain or "solana").lower(),
+                                     str(event_id))) or []
+    return {r["state"]: int(r["n"] or 0) for r in rows}

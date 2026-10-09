@@ -9,8 +9,8 @@ its performance over time". Nothing followed a tracked buy after its card:
 milestone sender had no caller, and a wallet on a group's personal list
 never had its tokens sampled at all.
 
-Four passes, each store-only except the sampling, run by `run()` on the
-follow-up worker's clock (about once a minute):
+Five passes, each store-only except the sampling and the sends, run by
+`run()` on the follow-up worker's clock (about once a minute):
 
   entries_pass   trades and transfers-out of TRACKED Solana wallets past a
                  durable cursor -> one `tracked_entry_outcomes` row per
@@ -28,6 +28,11 @@ follow-up worker's clock (about once a minute):
                  and the rungs crossed with when.
   multiples_pass a reply to the buy card, in each room that got it, when an
                  entry crosses a rung higher than any that room was told.
+  position_pass  the CATCH-UP for position updates (take profit, trim,
+                 full exit, moved out) the live webhook never handled --
+                 e.g. a sell that reached the ledger only through the
+                 history backfill (owner, 2026-10-10). Same card, same
+                 gate, same event id as the live path.
 
 EVM tracked wallets are save-only (nothing streams their trades), so this
 is Solana only, and says so rather than producing rows of blanks.
@@ -126,6 +131,8 @@ _STATE: dict = {"last_pass_ts": None, "followed": None, "open_entries": None,
                 "entries": None, "sampling": None, "rows_sampled": 0,
                 "multiples_sent": 0, "multiples_failed": 0,
                 "multiples_suppressed": 0, "last_multiples": None,
+                "positions_sent": 0, "positions_failed": 0,
+                "positions_suppressed": 0, "last_positions": None,
                 "last_error": None, "last_error_at": None}
 
 #: {entry id: (top rung handled, when)} -- see RECHECK. In-process only: a
@@ -892,11 +899,287 @@ async def multiples_pass(send, rows: list | None = None, *,
     return out
 
 
+# ------------------------------------------------------------- positions --
+#
+# Owner, 2026-10-10 (verbatim): "there was no alert sent about position
+# update when this wallet exited, or tp'd etc. only was on dashboard, send
+# the update where its being tracked as well in form of reply cards, well
+# formatted". The dashboard showed two exits of a tracked wallet ("exited
+# at 0.1x, realised -$146", "exited at 2.5x, realised +$100") and NO sell
+# row at all, sent or suppressed -- and `alerts.deliver` writes a row for
+# every room it decides about. The sells never reached it: the live path
+# runs only on what the Helius webhook delivers (the main one is SWAP-typed),
+# while the ledger also fills from the history backfill
+# (`services/wallet_backfill.write`), which never alerts. So a position
+# update has two triggers -- the live webhook, and this catch-up -- and ONE
+# card (`alerts.sell_card` / `alerts.transfer_card`), ONE gate
+# (`alerts.deliver`, `trackprefs.clears_position`) and ONE event id each:
+# whichever claims it first sends it, and the other finds the row.
+
+#: A sell or transfer out older than this (chain time) is history, not
+#: news: "a day-old exit is not news". Every pass reads only rows inside
+#: it, so the first pass after a deploy announces nothing older either.
+POSITION_CATCHUP_WINDOW = 6 * 3600
+
+#: The live path's turn: a row stored less than this long ago (trades:
+#: when RayTrack stored it; transfers, which keep no such stamp: chain
+#: time) is left to the webhook that is still deciding it.
+POSITION_GRACE = 5 * 60
+
+#: Position updates delivered per pass (each to all of its rooms). A pass
+#: that reaches it leaves the rest for the next minute.
+POSITION_EVENTS_PER_PASS = 10
+
+#: Candidate rows read per pass from each table, newest first...
+POSITION_ROWS = 2000
+
+#: ...and examined per pass at most (each is one ledger read of its pair,
+#: and most are not position updates at all). The rest wait a minute.
+POSITION_EXAMINED_PER_PASS = 100
+
+#: The `trades.source` the live webhook stores (`app._record_leg`). Every
+#: such trade went through `app.evaluate`, which DECIDED it -- even when
+#: the decision was "dust, write nothing" -- so the catch-up never reads
+#: them: a tracked volume bot's thousands of dust swaps a day would
+#: otherwise each cost a ledger read here, and be second-guessed.
+LIVE_SOURCE = "helius_webhook"
+
+#: What a catch-up card's rows say in `detail.via`.
+POSITION_VIA = "catch-up: the live webhook never handled it"
+
+#: {event id: when this process decided it} -- handled live, delivered,
+#: or not a position update (dust, a bag RayTrack never saw open, a share
+#: that cannot be known). In-process: a restart re-reads each once; the
+#: claim in `tracked_alerts` is what makes a resend impossible.
+_positions_seen: dict = {}
+
+
+def sell_event(sig: str, wallet: str) -> str:
+    """The event id the live path gives a tracked wallet's sell
+    (`app.evaluate`: f"{side}:{sig}:{wallet}")."""
+    return f"sell:{sig}:{wallet}"
+
+
+def transfer_event(sig: str, wallet: str, token: str) -> str:
+    """The event id the live path gives a transfer out
+    (`alerts.deliver_transfer`)."""
+    return f"transfer_out:{sig}:{wallet}:{token}"
+
+
+def _position_rows(t: int) -> tuple[list, int] | None:
+    """(the tracked wallets' sells and transfers out inside the window
+    that NO room has a `tracked_alerts` row for, oldest first; how many
+    already had one). Store only. Sells the live webhook stored are not
+    read at all (`LIVE_SOURCE`). None when the store could not say which
+    were handled -- a failed read is never "never handled"."""
+    tracked = sorted(personal.tracked_addresses(CHAIN) or ())
+    lo, hi = t - POSITION_CATCHUP_WINDOW, t - POSITION_GRACE
+    rows: list = []
+    for i in range(0, len(tracked), 400):
+        part = tracked[i:i + 400]
+        marks = ",".join("?" for _ in part)
+        for r in engine.query(
+                "SELECT tx_hash, wallet, token, qty, usd, ts, venue FROM "
+                f"trades WHERE chain=? AND wallet IN ({marks}) AND "
+                "side='sell' AND ts >= ? AND COALESCE(observed_ts, ts) <= ? "
+                "AND COALESCE(source, '') != ? ORDER BY ts DESC LIMIT ?",
+                (CHAIN, *part, lo, hi, LIVE_SOURCE, POSITION_ROWS)) or []:
+            rows.append({**r, "what": "sell",
+                         "event": sell_event(r["tx_hash"], r["wallet"])})
+        for r in engine.query(
+                "SELECT tx_hash, from_address AS wallet, token, amount_ui AS "
+                "qty, ts, to_address, tx_type FROM token_transfers WHERE "
+                f"chain=? AND from_address IN ({marks}) AND "
+                "kind='transfer_out' AND amount_ui > 0 AND ts >= ? AND "
+                "ts <= ? ORDER BY ts DESC LIMIT ?",
+                (CHAIN, *part, lo, hi, POSITION_ROWS)) or []:
+            rows.append({**r, "what": "transfer",
+                         "event": transfer_event(r["tx_hash"], r["wallet"],
+                                                 r["token"])})
+    rows = [r for r in rows if r["event"] not in _positions_seen]
+    if not rows:
+        return [], 0
+    done = TA.handled(CHAIN, [r["event"] for r in rows])
+    if done is None:
+        return None
+    for e in done:
+        _positions_seen[e] = t
+    todo = [r for r in rows if r["event"] not in done]
+    todo.sort(key=lambda r: (int(r.get("ts") or 0), str(r["tx_hash"])))
+    return todo, len(rows) - len(todo)
+
+
+async def _catch_up_sell(client, c: dict, t: int) -> dict | None:
+    """One sell the live path never handled -> the position update the
+    live path would have sent, through the same functions. None when it is
+    not one (no room tracks the wallet, a bag RayTrack never saw open,
+    dust, a sale whose realised money and bag cannot be told apart)."""
+    import alerts
+    import enrich
+    import trackprefs
+    from services import wallet_ledger as WL
+    wallet, mint, sig = c["wallet"], c["token"], c["tx_hash"]
+    recips = personal.recipients(wallet, ts=int(c.get("ts") or 0))
+    if not recips:
+        return None
+    bag = await asyncio.to_thread(WL.bag_around, wallet, mint, sig,
+                                  chain=CHAIN, in_order=True)
+    before, after = bag.get("before"), bag.get("after")
+    if not trackprefs._is_open(before) or after is None:
+        return None
+    qty, usd = float(c.get("qty") or 0.0), _num(c.get("usd"))
+    early = trackprefs.position_change("sell", qty=qty, usd=usd, held=None,
+                                       before=before, after=after)
+    # The live floor, with the proceeds standing in for the quote (no SOL
+    # figure is stored): dust no room ever hears about.
+    if trackprefs.under_floor(0.0, usd, trackprefs.alert_floor(), early):
+        return None
+    # The balance NOW stands in for the balance after the sale only when
+    # nothing RayTrack knows of came after it; otherwise it is unread, and
+    # a flat bag is then never claimed as a FULL EXIT.
+    held = (await enrich.holdings(client, wallet, mint)
+            if bag.get("last") else None)
+    change = trackprefs.position_change("sell", qty=qty, usd=usd, held=held,
+                                        before=before, after=after)
+    if change.get("kind") not in trackprefs.EXIT_CHANGES:
+        return None
+    event = sell_event(sig, wallet)
+    if change.get("kind") != "exit":
+        drop = dict(event_id=event, kind="sell", mint=mint, wallet=wallet,
+                    card_kind=trackprefs.card_kind("sell", change, ()),
+                    record={"tx_hash": sig, "qty": qty or None,
+                            "detail": {"via": POSITION_VIA}})
+        recips = alerts.sell_cooldown(recips, wallet, mint, change, drop)
+    if recips:
+        tok = await enrich.token(client, mint)
+        venue = enrich.venue(c.get("venue"))
+        sigs = trackprefs.signals("sell", qty=qty, held=held or 0.0, pos={},
+                                  usd=usd, sol=0.0, change=change)
+        text = alerts.sell_card(wallet, tok, 0.0, usd, qty, venue, {},
+                                held or 0.0, None, 0.0, record=None,
+                                change=change, sig=sig)
+        await alerts.deliver(
+            client, text, mint, recips, event_id=event, kind="sell",
+            wallet=wallet, leg={"side": "sell", "sol": 0.0},
+            recheck=lambda r: personal.still_wants(r, wallet),
+            signals={"exit": sigs["exit"]},
+            card_kind=lambda fired: trackprefs.card_kind("sell", change,
+                                                         fired),
+            record=alerts.trade_record(tok, sig, usd, qty, venue, None, held,
+                                       change, via=POSITION_VIA),
+            since=change.get("opened_ts"),
+            until=int(c.get("ts") or t) + CARD_LAG)
+    return TA.states_for(CHAIN, event) or {}
+
+
+async def _catch_up_transfer(client, c: dict, t: int) -> dict | None:
+    """One transfer out the live path never handled -> the MOVED OUT
+    update, through `alerts.deliver_transfer` (the live path's own). None
+    when it is not one: the transfers feed is off (the live path would
+    not have sent it either), a trade-typed transaction (on the SWAP feed
+    a "transfer" is a sale too small to be a leg), a transaction that is a
+    recorded trade, a bag RayTrack never saw open, or a share of the bag
+    that cannot be known or is dust."""
+    import alerts
+    import enrich
+    import flows
+    import trackprefs
+    import transfer_feed
+    from services import wallet_ledger as WL
+    if not transfer_feed.enabled():
+        return None
+    if (c.get("tx_type") or "").upper() not in flows.NON_TRADE_TYPES:
+        return None
+    wallet, mint, sig = c["wallet"], c["token"], c["tx_hash"]
+    qty = float(c.get("qty") or 0.0)
+    recips = personal.recipients(wallet, ts=int(c.get("ts") or 0))
+    if not recips or qty <= 0:
+        return None
+    bag = await asyncio.to_thread(WL.bag_around, wallet, mint, sig,
+                                  chain=CHAIN, in_order=True)
+    if bag.get("traded") or not trackprefs._is_open(bag.get("before")):
+        return None
+    held = (await enrich.holdings(client, wallet, mint)
+            if bag.get("last") else None)
+    share = trackprefs.transfer_share(qty, held, bag.get("before"))
+    if share is None or share < trackprefs.TRANSFER_MIN_SHARE:
+        return None
+    await alerts.deliver_transfer(
+        client, wallet=wallet, mint=mint, sig=sig, qty=qty, share=share,
+        before=bag.get("before"), after=bag.get("after"), held=held,
+        counterparty=c.get("to_address"), recips=recips,
+        recheck=lambda r: personal.still_wants(r, wallet), via=POSITION_VIA,
+        until=int(c.get("ts") or t) + CARD_LAG)
+    return TA.states_for(CHAIN, transfer_event(sig, wallet, mint)) or {}
+
+
+async def position_pass(client, *, now: int | None = None,
+                        limit: int = POSITION_EVENTS_PER_PASS) -> dict:
+    """The CATCH-UP trigger for position updates (take profit, trim at a
+    loss, full exit, tokens moved out): every tracked wallet's sell or
+    transfer out inside POSITION_CATCHUP_WINDOW that the live path NEVER
+    handled -- its event id has no `tracked_alerts` row in ANY room, and a
+    sell was not stored by the webhook itself (`LIVE_SOURCE`) -- is sent
+    now, the SAME card to the same rooms by the same gate
+    (`alerts.deliver`: mute / pause, the entry's ticked categories, the
+    position rule in `trackprefs.clears_position`, the per room + wallet +
+    token sell cooldown, `personal.still_wants`), as a reply to the room's
+    entry card for that position when it has one, under the SAME event
+    id. Every room's fate is a row (SENT / FAILED / SUPPRESSED with why),
+    so it is decided once. At most `limit` updates a pass, oldest first."""
+    t = int(now or _now())
+    out = {"candidates": 0, "handled": 0, "sent": 0, "failed": 0,
+           "suppressed": 0, "not_updates": 0, "deferred": False,
+           "error": None}
+    try:
+        got = await asyncio.to_thread(_position_rows, t)
+        if got is None:
+            out["error"] = ("the store could not say which position updates "
+                            "were handled; nothing was sent")
+        else:
+            todo, out["handled"] = got
+            out["candidates"] = len(todo)
+            done = looked = 0
+            for c in todo:
+                if done >= int(limit) or looked >= POSITION_EXAMINED_PER_PASS:
+                    out["deferred"] = True
+                    break
+                looked += 1
+                go = _catch_up_sell if c["what"] == "sell" else _catch_up_transfer
+                try:
+                    states = await go(client, c, t)
+                except Exception as e:                       # noqa: BLE001
+                    # Not memoised: a failure that clears is retried next
+                    # pass; one that repeats is on /health.
+                    _fail(f"positions ({c['event'][:24]}...)", e)
+                    continue
+                _positions_seen[c["event"]] = t
+                if states is None:
+                    out["not_updates"] += 1
+                    continue
+                done += 1
+                out["sent"] += int(states.get(TA.SENT) or 0)
+                out["failed"] += int(states.get(TA.FAILED) or 0)
+                out["suppressed"] += int(states.get(TA.SUPPRESSED) or 0)
+        stale = t - POSITION_CATCHUP_WINDOW - 3600
+        for k in [k for k, v in _positions_seen.items() if v < stale]:
+            _positions_seen.pop(k, None)
+    except Exception as e:                                   # noqa: BLE001
+        out["error"] = _fail("positions", e)
+    _STATE["positions_sent"] += out["sent"]
+    _STATE["positions_failed"] += out["failed"]
+    _STATE["positions_suppressed"] += out["suppressed"]
+    _STATE["last_positions"] = out
+    return out
+
+
 # ------------------------------------------------------------------- run --
 
 async def run(send, *, client=None, batch=None,
               now: int | None = None) -> dict:
-    """One full pass: entries, sampling, samples, replies -- in that order,
+    """One full pass: entries, sampling, samples, replies, then the
+    position catch-up (`position_pass`, when a `client` is given) -- in
+    that order,
     each in its own try so one failing costs the others nothing. Entries
     first so a reply's "sold 40%" includes a sell that landed this minute;
     the replies last because sending is the part allowed to fail.
@@ -933,6 +1216,15 @@ async def run(send, *, client=None, batch=None,
         out["multiples"] = await multiples_pass(send, fresh, now=t)
     except Exception as e:                                   # noqa: BLE001
         out["multiples"] = {"error": _fail("multiples", e)}
+    if client is not None:
+        # The position updates the live webhook never handled (owner,
+        # 2026-10-10) -- after the entries, so the ledger they read has
+        # every row this minute stored. Needs the HTTP client: they go out
+        # through `alerts.deliver`, the live path's own gate.
+        try:
+            out["positions"] = await position_pass(client, now=t)
+        except Exception as e:                               # noqa: BLE001
+            out["positions"] = {"error": _fail("positions", e)}
     _STATE.update({
         "last_pass_ts": t, "followed": len(rows),
         "open_entries": sum(1 for r in rows

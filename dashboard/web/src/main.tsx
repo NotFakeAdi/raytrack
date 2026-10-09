@@ -22,6 +22,7 @@ const TrackedAlerts = lazy(() => import("./pages/TrackedAlerts"));
 const Tokens = lazy(() => import("./pages/Tokens"));
 const TokenDetail = lazy(() => import("./pages/TokenDetail"));
 const Wallets = lazy(() => import("./pages/Wallets"));
+const GoodWallets = lazy(() => import("./pages/GoodWallets"));
 const WalletDetail = lazy(() => import("./pages/WalletDetail"));
 const Discovery = lazy(() => import("./pages/Discovery"));
 const Scans = lazy(() => import("./pages/Scans"));
@@ -107,6 +108,7 @@ const router = createBrowserRouter([
       { path: "tokens", element: <Tokens /> },
       { path: "tokens/:chain/:token", element: <TokenDetail /> },
       { path: "wallets", element: <Wallets /> },
+      { path: "good-wallets", element: <GoodWallets /> },
       { path: "wallets/:chain/:address", element: <WalletDetail /> },
       { path: "discovery", element: <Discovery /> },
       { path: "scans", element: <Scans /> },

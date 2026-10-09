@@ -397,7 +397,9 @@ export default function TopWallets() {
   return (
     <>
       <div className="page-head">
-        <h1>Top Traders</h1>
+        {/* The page's name is the registry's (nav.ts): "Top traders" now
+            means only a play's top 30 (the 2026-10-09 brief). */}
+        <h1>P&amp;L Leaderboard</h1>
         <span className="sub">
           What wallets made or lost, per period, from the RayTrack ledger, with the quality
           engine's verdicts beside each. Sorted over every matching wallet — not just this page.

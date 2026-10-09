@@ -2634,16 +2634,37 @@ def intel_wallets_overview(chain: str | None = None,
 #
 # The good-wallet roster (.399): how many wallets are good now and the latest
 # changes -- added to or removed from the good category, the quality word
-# before and after, and why. The Wallets overview's "Good wallets — recent
-# changes" panel. Stored reads only; no provider, no ledger.
+# before and after, and why. The Good wallets tab's header and its "recent
+# changes" panel (the 2026-10-09 brief). Stored reads only; no provider, no
+# ledger.
 
 @router.get("/wallets/roster")
 def wallets_roster(chain: str | None = None,
                    limit: int = Query(30, ge=1, le=100),
                    authorization: str | None = Header(default=None)):
+    """The Good wallets tab's header and its "recent changes" panel. The
+    count and the baseline are read from the roster's OWN helpers (the
+    2026-10-09 brief), not re-derived: `good` is `good_count()`, the number
+    the tab's list totals to, and `baseline` says whether changes are being
+    announced yet -- with how many verdicts are still on older rules while
+    a re-assessment runs. Read-only; `wallet_roster` is not changed here."""
     _auth(authorization)
-    from services import wallet_roster as _wr
-    return _wr.recent(chain=chain or None, limit=limit)
+    from services import wallet_overview as _wo, wallet_roster as _wr
+    ch = (chain or "").strip().lower() or None
+    out = _wr.recent(chain=ch, limit=limit)
+    if not out.get("ok"):
+        return out
+    b = _wr.baseline(count=True) or {}
+    out["baseline"] = b.get("state")
+    out["baseline_older"] = b.get("older")
+    out["baseline_built_at"] = b.get("built_at")
+    out["good"] = _wr.good_count(ch)
+    # "M not tracked yet" in the tab's header, from the list's own reader
+    # under its own filter, so the header and "Not tracked yet" agree. A
+    # failed read is None ("could not be read"), never 0.
+    nt = _wo.members(_wo.GOOD, ch, limit=1, tracked="no") or {}
+    out["not_tracked"] = None if nt.get("error") else nt.get("total")
+    return out
 
 
 # ---- walletui ----
@@ -2696,12 +2717,21 @@ def _walletui_file(kind: str, fmt: str, bundle: dict) -> Response:
 
 
 def _walletui_label(label: str) -> str:
-    from services import wallet_quality as _wq
+    from services import wallet_overview as _wo
     lab = (label or "").strip().upper()
-    if lab not in _wq.CHARACTERISTICS:
-        raise HTTPException(400, f"label must be one of "
-                                 f"{list(_wq.CHARACTERISTICS)}")
+    if lab not in _wo.labels():
+        raise HTTPException(400, f"label must be one of {_wo.labels()}")
     return lab
+
+
+def _walletui_tracked(tracked: str | None) -> str:
+    """all / no. Unknown is a 400: read as "all" it would hand back tracked
+    wallets under a filter that promised none."""
+    from services import wallet_overview as _wo
+    v = (tracked or "all").strip().lower()
+    if v not in _wo.TRACKED:
+        raise HTTPException(400, f"tracked must be one of {list(_wo.TRACKED)}")
+    return v
 
 
 @router.get("/intel/characteristic/{label}")
@@ -2709,16 +2739,20 @@ def intel_characteristic(label: str, chain: str | None = None,
                          order: str = "evidence",
                          limit: int = Query(50, ge=1, le=200),
                          offset: int = Query(0, ge=0),
+                         tracked: str = Query("all"),
                          authorization: str | None = Header(default=None)):
     """Freshies, Whales, Rich or classified Dormant wallets: the stored
-    verdicts carrying the label -- the rows the overview tile counts."""
+    verdicts carrying the label -- the rows the overview tile counts. GOOD
+    is the good-wallet roster (the Good wallets tab); `tracked=no` leaves
+    out the wallets somebody already tracks."""
     _auth(authorization)
     from services import wallet_overview as _wo
     lab = _walletui_label(label)
     if order not in _wo.MEMBER_ORDERS:
         raise HTTPException(400, f"order must be one of {list(_wo.MEMBER_ORDERS)}")
     return {"ok": True, **_wo.members(lab, chain or None, limit=limit,
-                                      offset=offset, order=order)}
+                                      offset=offset, order=order,
+                                      tracked=_walletui_tracked(tracked))}
 
 
 @router.get("/intel/characteristic/{label}/export")
@@ -2726,15 +2760,18 @@ def intel_characteristic_export(label: str, fmt: str = Query("xlsx"),
                                 chain: str | None = None,
                                 order: str = "evidence",
                                 limit: int = Query(5000, ge=1, le=5000),
+                                tracked: str = Query("all"),
                                 authorization: str | None = Header(default=None)):
-    """The whole list the page shows, in its order, with the verdicts."""
+    """The whole list the page shows, in its order and under its Tracked
+    filter, with the verdicts."""
     _auth(authorization)
     from services import wallet_overview as _wo
     lab = _walletui_label(label)
     if order not in _wo.MEMBER_ORDERS:
         raise HTTPException(400, f"order must be one of {list(_wo.MEMBER_ORDERS)}")
     return _walletui_file("characteristic", fmt, wallet_export.gather_characteristic(
-        label=lab, chain=chain or None, order=order, limit=limit))
+        label=lab, chain=chain or None, order=order, limit=limit,
+        tracked=_walletui_tracked(tracked)))
 
 
 @router.get("/candidates/export")
@@ -3377,19 +3414,47 @@ def discovery_run_records(run_id: int, days: int = Query(30, ge=1, le=400),
     return wallet_discovery.run_records(run_id, days)
 
 
+#: All wallets' Verdict and Type filters (the 2026-10-09 brief). Verdict is
+#: the roster's one rule (good / not good) or "not judged yet"; Type is the
+#: scan-time size/behaviour group a holder was kept for (traders have none).
+DISCOVERED_VERDICTS = ("all", "good", "not_good", "not_judged")
+DISCOVERED_GROUPS = ("all", "whales", "rich", "dormants", "freshies")
+
+
+def _discovered_filters(verdict: str | None, group: str | None) -> dict:
+    """The Verdict and Type filters, checked. An unknown value is a 400 --
+    read as "all" it would list every wallet under a label promising a
+    subset. Only a SET filter is passed on, so the default view is the
+    call every version of the reader answers."""
+    out: dict = {}
+    for name, raw, allowed in (("verdict", verdict, DISCOVERED_VERDICTS),
+                               ("group", group, DISCOVERED_GROUPS)):
+        v = (raw or "all").strip().lower()
+        if v not in allowed:
+            raise HTTPException(400, f"{name} must be one of {list(allowed)}")
+        if v != "all":
+            out[name] = v
+    return out
+
+
 @router.get("/discovery/wallets")
 def discovery_wallets(chain: str | None = None, order: str = "recent",
                       limit: int = Query(50, ge=1, le=200),
                       offset: int = Query(0, ge=0),
                       found_as: str = Query("all"),
+                      verdict: str = Query("all"),
+                      group: str = Query("all"),
                       authorization: str | None = Header(default=None)):
     """Every wallet Discovery found, once each -- the Wallets page's
     default view: top holders and (.399) the top 30 traders of every token
-    a /scan or Discovery run walked, `found_as` all / holder / trader."""
+    a /scan or Discovery run walked, `found_as` all / holder / trader,
+    `verdict` all / good / not_good / not_judged and `group` (the holder's
+    scan-time type), all filtered on the server."""
     _auth(authorization)
     return wallet_discovery.discovered_wallets(chain=chain or None, order=order,
                                                limit=limit, offset=offset,
-                                               found_as=found_as)
+                                               found_as=found_as,
+                                               **_discovered_filters(verdict, group))
 
 
 @router.get("/discovery/wallets/export")
@@ -3397,17 +3462,20 @@ def discovery_wallets_export(fmt: str = Query("xlsx"),
                              chain: str | None = None, order: str = "recent",
                              limit: int = Query(5000, ge=1, le=5000),
                              found_as: str = Query("all"),
+                             verdict: str = Query("all"),
+                             group: str = Query("all"),
                              authorization: str | None = Header(default=None)):
     """The Wallets page's DEFAULT view as a file. It had no export: the menu
     on that page exported the other view, so the download described
     different wallets from the screen it was pressed on. Same reader, same
-    chain, order and found-as filter, every row (not the page), with the
-    quality verdicts."""
+    chain, order, found-as, verdict and type filters, every row (not the
+    page), with the quality verdicts."""
     _auth(authorization)
     out = wallet_export.render("discovered", fmt,
                                wallet_export.gather_discovered(
                                    chain=chain, order=order, limit=limit,
-                                   found_as=found_as))
+                                   found_as=found_as,
+                                   **_discovered_filters(verdict, group)))
     if out is None:
         raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
     body, media, filename = out

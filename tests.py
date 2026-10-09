@@ -43199,6 +43199,61 @@ def test_a_sell_helius_does_not_type_as_swap_reaches_the_room_from_the_tracked_f
         rig.restore()
 
 
+def test_the_tracked_feed_alerts_on_swap_and_unknown_trades_never_nft_or_lp():
+    """Review, 2026-10-10: with every type streaming on the tracked feed, an
+    NFT_SALE or an ADD_LIQUIDITY has the shape of a buy to `flows.read`, and
+    a tracked wallet minting an LP position would get a BUY card it never
+    got before. Only SWAP and UNKNOWN (the pump.fun trades the SWAP-only
+    webhook missed) reach the alert path from that feed."""
+    import asyncio
+    import inspect
+    import app
+    import transfer_feed as TF
+    check("the allow-list is SWAP and UNKNOWN",
+          set(TF.LIVE_TRADE_TYPES) >= {"SWAP", "UNKNOWN"}
+          and "NFT_SALE" not in TF.LIVE_TRADE_TYPES
+          and "ADD_LIQUIDITY" not in TF.LIVE_TRADE_TYPES, True)
+    src = inspect.getsource(app.hook)
+    check("the hook filters the tracked feed's legs before _on_leg",
+          src.index("LIVE_TRADE_TYPES") < src.index("await _on_leg(leg)"),
+          True)
+    seen = []
+    keep = (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
+            app.db.mark_seen, app._transfer_alerts)
+
+    async def on_leg(leg):
+        seen.append(leg["type"])
+
+    async def nothing(*a, **k):
+        return None
+
+    class Req:
+        query_params = {"feed": "transfers"}
+        headers = {}
+
+        async def json(self):
+            return [{"signature": "nft1"}]
+    try:
+        app._on_leg = on_leg
+        app._record_flows = lambda *a, **k: None
+        app._record_tx = lambda *a, **k: None
+        app._transfer_alerts = nothing
+        app.db.mark_seen = lambda sig: True
+        app.flows.read = lambda tx, tracked: {"legs": [
+            {"type": "NFT_SALE"}, {"type": "ADD_LIQUIDITY"},
+            {"type": "UNKNOWN"}, {"type": "SWAP"}], "transfers": [],
+            "funding": []}
+        try:
+            asyncio.run(app.hook(Req(), authorization=None))
+        except TypeError:
+            asyncio.run(app.hook(Req()))
+    finally:
+        (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
+         app.db.mark_seen, app._transfer_alerts) = keep
+    check("an NFT sale and an LP add are not alerted; UNKNOWN and SWAP are",
+          seen, ["UNKNOWN", "SWAP"])
+
+
 def test_the_main_webhook_leaves_tracked_wallets_to_their_own_feed_only_while_it_is_synced():
     """Owner, 2026-10-10 (the root cause above): the tracked wallets' own
     webhook asks Helius for EVERY type, so while it is SYNCED the main SWAP
@@ -43220,6 +43275,7 @@ def test_the_main_webhook_leaves_tracked_wallets_to_their_own_feed_only_while_it
     keep = (config.HELIUS_KEY, config.PUBLIC_URL, config.WEBHOOK_SECRET,
             os.environ.get("TRACK_TRANSFERS"), commands.watch.pools)
     KEY = "hk-test-654321"
+    ids: list = []
     POOL = "MainPool" + "p" * 36
     hooks: list = []
     calls: list = []
@@ -43256,7 +43312,8 @@ def test_the_main_webhook_leaves_tracked_wallets_to_their_own_feed_only_while_it
             if Client.refuse_tracked and which(json.get("webhookURL")) == \
                     "tracked":
                 return R(403, {"error": "webhook limit reached"})
-            hooks.append({**json, "webhookID": f"wh{len(hooks)}"})
+            ids.append(1)   # unique, as Helius's are: a freed id is not reused
+            hooks.append({**json, "webhookID": f"wh{len(ids)}"})
             return R(200, {})
 
         async def put(self, url, json=None, **kw):
@@ -43295,6 +43352,19 @@ def test_the_main_webhook_leaves_tracked_wallets_to_their_own_feed_only_while_it
               (["tracked webhook (every transaction type)"], ["ANY"], False))
         check("the ops verification counts what the main webhook was sent",
               app._ops_webhook_state()["addresses"], 1)
+        check("successful transactions only: a tracked sniper's failed "
+              "attempts are not delivered and billed",
+              hook("tracked").get("txnStatus"), "success")
+        # Deleted out of band (the Helius dashboard, another process with the
+        # same key): the in-memory SYNCED must not keep the tracked wallets
+        # off BOTH webhooks (review, 2026-10-10).
+        hooks[:] = [h for h in hooks if which(h["webhookURL"]) != "tracked"]
+        calls.clear()
+        run()
+        check("a tracked webhook gone from Helius' list is re-created, so "
+              "the tracked wallets are never on neither webhook",
+              ("POST tracked" in calls, hook("tracked").get("accountAddresses")),
+              (True, [W1]))
         calls.clear()
         TF.reset_for_tests()                  # as after a restart
         run()
@@ -43343,6 +43413,43 @@ def test_the_main_webhook_leaves_tracked_wallets_to_their_own_feed_only_while_it
             os.environ["TRACK_TRANSFERS"] = env
         TF.reset_for_tests()
         _personal_restore(saved)
+
+
+def test_a_refresh_never_promotes_a_wallet_or_turns_a_full_read_into_one_page():
+    """Review, 2026-10-10: the tracked refresh asked at priority 2, and
+    `request` only ever lowers the stored priority, so a Discovery wallet
+    (3) tracked once stayed tier 1 for good -- even untracked, its scan
+    reads skipped the scan-line ceiling and read 60 pages. And
+    `requested_by` survived a later request that named no requester, so a
+    full read asked for afterwards ran as a ONE-page refresh."""
+    from data import engine
+    from services import wallet_backfill as WB
+    _fresh_store().setup()
+    W = "Refr" + "r" * 40
+    WB.request("solana", W, priority=3, requested_by="discovery")
+    engine.execute("UPDATE wallet_backfills SET state=?, finished_ts=? "
+                   "WHERE wallet=?", (WB.COMPLETE, 1, W), write=True)
+    WB.request("solana", W, priority=3, reason=WB.TRACKED_REFRESH_REASON,
+               requested_by=WB.TRACKED_REFRESH_BY, force=True)
+    row = engine.one("SELECT priority, requested_by FROM wallet_backfills "
+                     "WHERE wallet=?", (W,))
+    check("a refresh at the row's own priority leaves it there",
+          (row["priority"], row["requested_by"]), (3, WB.TRACKED_REFRESH_BY))
+    check("a refresh is never held back by the background allowance",
+          WB._held_back({"chain": "solana", "priority": 3,
+                         "requested_by": WB.TRACKED_REFRESH_BY}), False)
+    engine.execute("UPDATE wallet_backfills SET state=? WHERE wallet=?",
+                   (WB.COMPLETE, W), write=True)
+    WB.request("solana", W, priority=5, reason="run without a request",
+               force=True)
+    row = engine.one("SELECT requested_by FROM wallet_backfills WHERE "
+                     "wallet=?", (W,))
+    check("a later request with no requester clears the refresh marker",
+          row["requested_by"], None)
+    import inspect
+    src = inspect.getsource(WB.tracked_refresh)
+    check("tracked_refresh asks at the row's own priority",
+          'priority=int(r.get("priority") or 5)' in src, True)
 
 
 def test_a_tracked_wallets_finished_history_is_reread_for_its_newest_page_so_a_missed_sell_is_caught_up():
@@ -43717,6 +43824,35 @@ def test_a_late_webhook_for_a_caught_up_take_profit_leaves_its_row_sent():
     finally:
         TO._positions_seen.clear()
         rig.restore()
+
+
+def test_a_snipers_second_sell_does_not_cut_its_own_buy_card_out_of_the_thread():
+    """Review, 2026-10-10: the catch-up's thread bound was the pair's NEXT
+    ledger row of any kind, so a sniper selling 40% at T+5s and 60% at T+9s
+    had the first sale's bound end at T+8 -- before its own buy card (T+12)
+    -- and the room read as never told. The bound is the next buy into a
+    FLAT bag, the rule `_cycle_end` applies."""
+    from data import repo
+    from data.models import Trade
+    from services import wallet_ledger as WL
+    _fresh_store().setup()
+    W, T0 = "Snipe" + "s" * 39, 1_791_000_000
+    TOK = "SnipeTok" + "t" * 36
+    # An ADD into the still-open bag at T0+7 is the same bag, not the next:
+    # only a buy into a FLAT bag opens one.
+    for sig, side, qty, ts in (("b1", "buy", 100.0, T0),
+                               ("s1", "sell", 40.0, T0 + 5),
+                               ("a1", "buy", 20.0, T0 + 7),
+                               ("s2", "sell", 80.0, T0 + 9),
+                               ("b2", "buy", 50.0, T0 + 300)):
+        repo.ingest_trade(Trade(chain="solana", tx_hash=sig, wallet=W,
+                                token=TOK, side=side, qty=qty, usd=qty,
+                                price_usd=1.0, ts=ts, source="webhook"))
+    first = WL.bag_around(W, TOK, "s1", in_order=True)
+    check("a further sell, or an add, of the same bag is not the next bag",
+          first["next_ts"], T0 + 300)
+    last = WL.bag_around(W, TOK, "s2", in_order=True)
+    check("the re-buy after the flat bag is", last["next_ts"], T0 + 300)
 
 
 def test_a_caught_up_sale_never_threads_under_a_rebuy_carded_right_after_it():

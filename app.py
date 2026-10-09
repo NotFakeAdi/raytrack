@@ -2533,7 +2533,12 @@ async def hook(req: Request):
         # Only wallets somebody is tracking. The old registry of eighty-nine
         # is kept as records but no longer read here -- nobody chose it.
         read = flows.read(tx, personal.tracked_addresses("solana"))
-        for leg in read["legs"]:
+        legs = read["legs"]
+        if feed == "transfers":
+            import transfer_feed
+            legs = [lg for lg in legs if str(lg.get("type") or "").upper()
+                    in transfer_feed.LIVE_TRADE_TYPES]
+        for leg in legs:
             await _on_leg(leg)
         _record_flows(tx, read)
         # The tracked wallets' own feed (`?feed=transfers`): their legs were

@@ -16,6 +16,34 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.407",
+        "headline": "A tracked wallet's exits and take-profits now reach the group that tracks it",
+        "fixed": [
+            "<b>Exits, take-profits and trims were missing from the groups.</b> "
+            "They showed on the dashboard and nowhere else. Two causes: about "
+            "half of pump.fun trades are not labelled \"swap\" by Helius, and "
+            "the bot only listened for swaps, so those sells (and buys) never "
+            "reached the alerts; and exit cards only went to lists that take "
+            "sell alerts. Tracked wallets now stream every kind of trade, and "
+            "position updates go wherever the wallet is tracked.",
+        ],
+        "changed": [
+            "<b>Position updates are replies under the buy card:</b> "
+            "\U0001F6AA FULL EXIT, \U0001F4B0 TOOK PROFIT, \u2702\uFE0F TRIMMED, "
+            "\U0001F4E4 MOVED OUT -- with what it made on what it cost, how long "
+            "it was held and the market cap then and now. A group that got the "
+            "buy card always hears how that position ends, whatever the size; "
+            "without the buy card, a standalone card when it is big enough.",
+            "If a sell still slips past the live feed, RayTrack re-reads each "
+            "tracked wallet's newest history every 3 hours and sends the same "
+            "card for a sale up to 6 hours old -- once.",
+        ],
+        "notes": [
+            "Untick \"Take profit / exit\" in a wallet's tracking settings to "
+            "stop these for that wallet.",
+        ],
+    },
+    {
         "version": "2026.09.25.406",
         "headline": "Wallets made simple: scan, all wallets, checked, good wallets",
         "changed": [

@@ -419,7 +419,7 @@ def tracked_refresh(now: int | None = None,
         part = tracked[i:i + 400]
         marks = ",".join("?" for _ in part)
         due += engine.query(
-            "SELECT wallet, finished_ts FROM wallet_backfills WHERE "
+            "SELECT wallet, finished_ts, priority FROM wallet_backfills WHERE "
             f"chain='solana' AND wallet IN ({marks}) AND (state=? OR "
             "(state=? AND next_run_ts IS NULL)) AND finished_ts IS NOT NULL "
             "AND finished_ts < ?", (*part, COMPLETE, PARTIAL,
@@ -430,7 +430,13 @@ def tracked_refresh(now: int | None = None,
     for r in due[:max(0, room)]:
         # `force`: REFRESH_AFTER (6h) equals the catch-up window, so an
         # unforced re-read could never land inside it.
-        got = request("solana", r["wallet"], priority=2,
+        # The row's OWN priority: `request` only ever lowers it, so asking at
+        # 2 promoted the wallet for good (review: untracked later, its scan
+        # reads ran tier 1, past the scan-line ceiling, 60 pages deep). The
+        # tier is decided live (`_tier_sql`: a tracked wallet is tier 1
+        # whatever it stores), so the refresh does not need the promotion.
+        got = request("solana", r["wallet"],
+                      priority=int(r.get("priority") or 5),
                       reason=TRACKED_REFRESH_REASON,
                       requested_by=TRACKED_REFRESH_BY, force=True)
         if got.get("requeued") or got.get("state") == QUEUED:
@@ -481,6 +487,8 @@ def _held_back(job: dict) -> bool:
     """
     if job.get("chain") != "solana" or int(job.get("priority") or 5) < 3:
         return False
+    if job.get("requested_by") == TRACKED_REFRESH_BY:
+        return False      # one page on its own clock (TRACKED_REFRESH_EVERY)
     room = background_room()
     if room <= 0:
         return True
@@ -737,12 +745,17 @@ def request(chain: str, wallet: str, *, priority: int = 5,
                 "why": (f"the scan line is full ({SCAN_LINE_MAX} waiting); "
                         f"this one keeps what it has")}
     engine.execute(
+        # A request that is not itself a refresh clears the refresh marker:
+        # `worker` reads `requested_by` to cut a run to one page, and a full
+        # read asked for later with no requester kept "tracked_refresh".
         "UPDATE wallet_backfills SET state=?, priority=?, reason=COALESCE(?, "
-        "reason), requested_by=COALESCE(?, requested_by), requested_ts=?, "
+        "reason), requested_by=CASE WHEN ? IS NOT NULL THEN ? "
+        f"WHEN requested_by = '{TRACKED_REFRESH_BY}' THEN NULL "
+        "ELSE requested_by END, requested_ts=?, "
         "next_run_ts=?, attempts=CASE WHEN state IN ('COMPLETE','PARTIAL') "
         "THEN 0 ELSE attempts END WHERE chain=? AND wallet=?",
-        (QUEUED, best, reason, requested_by, now, now, chain, addr),
-        write=True)
+        (QUEUED, best, reason, requested_by, requested_by, now, now, chain,
+         addr), write=True)
     return {**status(chain, addr), "requeued": True}
 
 
@@ -1914,7 +1927,8 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
     # Only Helius pages spend the Helius allowance (.192). Charging Zerion's
     # to it would close the hour on the very fallback that exists to survive
     # the hour being closed.
-    if chain == "solana" and priority >= 3 and pages and provider_used == "helius":
+    if (chain == "solana" and priority >= 3 and pages and not refresh
+            and provider_used == "helius"):
         _bg_pages.append((time.time(), int(pages)))
     rebuild_positions(chain, addr, touched)
     await _name_tokens(chain, touched)

@@ -42,6 +42,11 @@ from data.models import norm_address
 from data.repo import safe
 from intel import positions as _positions
 
+#: A bag at or under this share of its peak is flat (`trackprefs.EXIT_DUST`,
+#: restated rather than imported: `trackprefs` imports this module's
+#: callers, and a cycle here would cost the alert path an import).
+_EXIT_DUST = 0.001
+
 DAY = 86400
 
 # The horizons the wallet page offers. 30D and 60D are both here because they
@@ -624,13 +629,28 @@ def bag_around(wallet: str, token: str, sig: str | None, *,
             return (int(r.get("ts") or 0), str(r.get("tx_hash") or ""))
         after_rows = [key(r) for r in others if key(r) > at]
         later = bool(after_rows)
-        # When the pair's NEXT row happened: the catch-up's thread bound.
-        # Reported (review): a re-buy carded within CARD_LAG of a sale only
-        # the backfill stored won the "newest card before the sale + 2 min"
-        # range, so the old bag's FULL EXIT replied under the NEW bag's buy
-        # card -- the cap `_cycle_end` already applies.
-        next_ts = min(after_rows)[0] if after_rows else None
-        others = [r for r in others if key(r) < at]
+        before_rows = [r for r in others if key(r) < at]
+        # When the NEXT BAG opened: the catch-up's thread bound. A re-buy
+        # carded within CARD_LAG of a sale won the "newest card before the
+        # sale + 2 min" range (review), so the cap is needed -- but at the
+        # first buy into a FLAT bag, the rule `_cycle_end` applies, not at the
+        # next row: a sniper's second sell seconds later cut this bag's own
+        # buy card out of range, and the room read as never told.
+        bag = fold_bag(before_rows + mine, w, t, chain) or {}
+        qty = float(bag.get("qty") or 0.0)
+        prev = fold_bag(before_rows, w, t, chain) or {}
+        peak = max(qty, float(prev.get("qty") or 0.0), 1e-12)
+        for r in sorted((r for r in others if key(r) > at), key=key):
+            moved = float(r.get("qty") or r.get("amount_ui") or 0.0)
+            if r.get("side") == "buy":
+                if qty <= peak * _EXIT_DUST:
+                    next_ts = int(r.get("ts") or 0)
+                    break
+                qty += moved
+                peak = max(peak, qty)
+            else:
+                qty = max(0.0, qty - moved)
+        others = before_rows
     return {"before": fold_bag(others, w, t, chain),
             "after": fold_bag(others + mine, w, t, chain) if mine else None,
             "last": bool(mine) and not later,

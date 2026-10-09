@@ -438,6 +438,17 @@ any, or it took profits, or transferred".
   `TRACK_TRANSFERS=0` is OFF. State lives in
   `transfer_feed` (on /health as `transfers_webhook`, never the key or URL),
   and the Track vocabulary offers "Tokens moved out" ONLY while it is SYNCED.
+  Three review traps on that feed: only SWAP and UNKNOWN legs from it reach
+  the alert path (`transfer_feed.LIVE_TRADE_TYPES` -- an NFT_SALE or an
+  ADD_LIQUIDITY has the shape of a buy and never alerted before); it asks
+  for `txnStatus: success` (a sniper's failed attempts are not billed);
+  and "unchanged" holds only while Helius still LISTS it -- deleted out of
+  band, an in-memory SYNCED kept the tracked wallets off BOTH webhooks. The
+  backfill's tracked refresh asks at the row's OWN priority (`request`
+  only lowers it: a refresh at 2 promoted a wallet for good), is never held
+  back or charged to the background hour, and any later request that is
+  not a refresh clears its `requested_by` marker -- or a full read asked
+  for afterwards ran as one page.
   Transfer alerts run for the TRANSFERS FEED ONLY, and never for a
   trade-typed row (that feed carries swaps too now): a transfer_out row of
   a swap is a sale too small to be a leg (a rug dumped for 0.002 SOL got

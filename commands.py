@@ -500,15 +500,23 @@ async def sync_transfers_webhook(client: httpx.AsyncClient,
     # ANY is pushed once -- one 100-credit edit after the deploy -- and an
     # unchanged boot after that edits nothing (the durable copy matches).
     fp = hashlib.sha256(("\n".join(addrs) + "|" + hashlib.sha256(
-        secret.encode()).hexdigest() + "|" + ",".join(types)
-    ).encode()).hexdigest()[:24]
-    if TF.state()["state"] == TF.SYNCED and TF.fingerprint() == fp:
-        return f"unchanged ({len(addrs)} addresses)"
+        secret.encode()).hexdigest() + "|" + ",".join(types) + "|"
+        + TF.TXN_STATUS).encode()).hexdigest()[:24]
     url = f"{config.PUBLIC_URL}/helius?feed={TF.FEED}"
+    # "Unchanged" only while Helius still LISTS the webhook. Reported
+    # (review): deleted out of band (the Helius dashboard, or another
+    # process with the same key), the in-memory SYNCED kept the tracked
+    # wallets off the main webhook too, so their swaps reached neither. A
+    # list the caller already read and that lacks it falls through to the
+    # locked path, which re-creates it.
+    listed = cur is None or any(w.get("webhookURL") == url for w in cur or [])
+    if listed and TF.state()["state"] == TF.SYNCED and TF.fingerprint() == fp:
+        return f"unchanged ({len(addrs)} addresses)"
     base = f"https://api.helius.xyz/v0/webhooks?api-key={config.HELIUS_KEY}"
     async with _transfers_lock():
         # Another sync may have finished while this one waited.
-        if TF.state()["state"] == TF.SYNCED and TF.fingerprint() == fp:
+        if (listed and TF.state()["state"] == TF.SYNCED
+                and TF.fingerprint() == fp):
             return f"unchanged ({len(addrs)} addresses)"
         try:
             mine = [w for w in (cur or []) if w.get("webhookURL") == url]
@@ -532,7 +540,8 @@ async def sync_transfers_webhook(client: httpx.AsyncClient,
                         synced=True, why=dup or None)
                 return f"synced ({len(addrs)} addresses, no edit needed)"
             body = {"webhookURL": url, "transactionTypes": types,
-                    "accountAddresses": addrs, "webhookType": "enhanced"}
+                    "accountAddresses": addrs, "webhookType": "enhanced",
+                    "txnStatus": TF.TXN_STATUS}
             if secret:
                 body["authHeader"] = secret
             if mine:

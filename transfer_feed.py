@@ -49,6 +49,18 @@ FEED = "transfers"
 #: ONCE -- one 100-credit edit -- and never again on an unchanged boot.
 TYPES = ("ANY",)
 
+#: Successful transactions only. With every type on, a tracked sniper's
+#: failed attempts (slippage, failed bundles) would each be delivered and
+#: billed a credit, and `flows.read` drops a failed transaction unread.
+TXN_STATUS = "success"
+
+#: The trade legs the tracked feed may hand to the alert path. Every type
+#: streams so a pump.fun trade Helius types UNKNOWN (about as often as SWAP,
+#: `flows.NON_TRADE_TYPES`) is no longer missed -- but an NFT_SALE or an
+#: ADD_LIQUIDITY also has the shape of a buy, and those never alerted
+#: before (review: a tracked wallet minting an LP position got a BUY card).
+LIVE_TRADE_TYPES = ("SWAP", "UNKNOWN", "")
+
 _lock = threading.Lock()
 _state: dict = {"state": UNKNOWN, "addresses": 0, "last_sync": None,
                 "why": None, "fingerprint": None}

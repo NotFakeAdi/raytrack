@@ -3360,7 +3360,7 @@ def _provider_health() -> dict:
         q = wallet_backfill.metrics()
         return {"sources": rows,
                 "backfill": {k: q.get(k) for k in
-                             ("queue_depth", "waiting_by_tier",
+                             ("queue_depth", "waiting_by_tier", "scan_line",
                               "oldest_queued_s", "by_state",
                               "run_p50_s", "run_p95_s", "failure_rate_24h",
                               "stale_running")}}

@@ -684,8 +684,11 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
     """Every candidate through the Discovery pipeline: a sighting with its
     performance on this token, a PLAY row (`data/plays.record`, role
     trader -- the Top Traders from Plays page and the repeat-trader view
-    read it), and a history read at the discovery priority. The queue cap
-    is `wallet_backfill.request`'s own -- a refusal comes back as
+    read it), and a history read at the discovery priority, in the
+    backfill's SCAN line (`scan=True`, the 2026-10-09 brief): a walk only
+    happens because a person or a scan asked for one, so its traders are
+    read ahead of the backlog and past the background cap. The line's own
+    ceiling is `wallet_backfill.request`'s -- a refusal comes back as
     NOT_QUEUED and is recorded on the row, never reported as queued.
 
     `origin` (`_origin`) is the door the walk came through: a walk a /scan
@@ -740,7 +743,7 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
                 got = _bf.request(chain, w,
                                   priority=DISCOVERY_BACKFILL_PRIORITY,
                                   reason=f"top traders run #{run_id}",
-                                  requested_by="discovery")
+                                  requested_by="discovery", scan=True)
                 state = got.get("state")
                 if state in (_bf.QUEUED, _bf.RUNNING):
                     queued += 1

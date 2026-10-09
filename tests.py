@@ -8922,6 +8922,214 @@ def test_the_background_queue_does_not_promise_work_it_will_not_do():
     check("opening a finished wallet re-reads it anyway",
           opened.get("requeued"), True)
 
+    # A SCAN'S OWN WALLET IS NOT REFUSED (added on purpose, the 2026-10-09
+    # brief). The cap still holds for the default path, a discovery read
+    # included; a wallet a scan just found joins the scan line instead,
+    # which has its own ceiling (SCAN_LINE_MAX).
+    check("the queue is still full", WB.queued_background() >= WB.BACKGROUND_QUEUE_CAP,
+          True)
+    plain = WB.request("solana", "PLAIN" + "z" * 34, priority=3,
+                       reason="discovery run #10", requested_by="discovery")
+    check("a discovery read on the default path is still refused",
+          plain["state"], WB.NOT_QUEUED)
+    scanned = WB.request("solana", "SCANNED" + "z" * 32, priority=3,
+                         reason="discovery run #10", requested_by="discovery",
+                         scan=True)
+    check("a scan's own wallet is queued past the full cap",
+          scanned["state"], WB.QUEUED)
+
+
+def test_a_scans_own_wallets_are_queued_past_the_cap_and_read_newest_first():
+    """The 2026-10-09 brief, in the owner's words: "when scan is done in
+    either telegram or website, find the best wallets based on that play".
+    The 60-job background cap REFUSED a fresh scan's own wallets while the
+    line was full of older runs' wallets, and `next_job` served priority 3
+    oldest-first, so the scan somebody had just run waited behind the whole
+    backlog. A scan's wallets now pass the cap and the newest scan is read
+    first -- inside a ceiling of its own (SCAN_LINE_MAX), so the exemption
+    cannot repeat the 589 -> 840 queue blow-up the cap was built to stop."""
+    import inspect
+    import time as _t
+    import personal
+    from data import engine
+    from services import wallet_backfill as WB
+    _fresh_store()
+    now = int(_t.time())
+
+    def W(tag, i=0):
+        return f"{tag}{i:03d}" + "z" * (41 - len(tag))
+
+    def scan(w, run=2):
+        return WB.request("solana", w, priority=3, reason=f"discovery run #{run}",
+                          requested_by="discovery", scan=True)
+
+    # THE CAP: refused for everybody but a scan's own wallets.
+    for i in range(WB.BACKGROUND_QUEUE_CAP):
+        WB.request("solana", W("BG", i), priority=5, reason="sweep",
+                   requested_by="sweep", dormant=False)
+    check("the background queue is full", WB.queued_background(),
+          WB.BACKGROUND_QUEUE_CAP)
+    check("a scan's own wallet is QUEUED past it",
+          scan(W("NEW", 1))["state"], WB.QUEUED)
+    check("a sweep's request is still refused",
+          WB.request("solana", W("SWP", 1), priority=4,
+                     reason=WB.REGISTRY_REASON, requested_by="registry",
+                     dormant=False)["state"], WB.NOT_QUEUED)
+    check("and so is the same request with scan=False",
+          WB.request("solana", W("PLN", 1), priority=3,
+                     reason="discovery run #2", requested_by="discovery",
+                     dormant=False)["state"], WB.NOT_QUEUED)
+    check("scan=True on a row the scan line would not count is no exemption",
+          WB.request("solana", W("ODD", 1), priority=5, reason="sweep",
+                     requested_by="sweep", dormant=False, scan=True)["state"],
+          WB.NOT_QUEUED)
+    engine.execute(
+        "INSERT INTO wallet_backfills(chain,wallet,state,priority,requested_by,"
+        "requested_ts,started_ts,finished_ts) VALUES(?,?,?,?,?,?,?,?)",
+        ("solana", W("READ", 1), WB.COMPLETE, 3, "discovery", now - 99_999,
+         now - 99_999, now - 99_999), write=True)
+    check("a scan re-reading a wallet it read long ago is re-queued too",
+          scan(W("READ", 1)).get("requeued"), True)
+
+    # THE ORDER: tracked first, then the newest scan, then older scans.
+    _fresh_store()
+    T, NEWER, OLDER = W("TRK"), W("NEWER"), W("OLDDORM")
+    real_tracked = personal.tracked_addresses
+    personal.tracked_addresses = lambda chain="solana": {T}
+    try:
+        WB.request("solana", T, priority=4, reason="test",
+                   requested_by="registry", dormant=False)
+        WB.request("solana", OLDER, priority=3, reason="discovery run #1",
+                   requested_by="discovery", dormant=True, scan=True)
+        scan(NEWER)
+        for w, ts in ((T, now - 7200), (OLDER, now - 3600), (NEWER, now)):
+            engine.execute("UPDATE wallet_backfills SET requested_ts=? WHERE "
+                           "wallet=?", (ts, w), write=True)
+        order = []
+        for _ in range(3):
+            job = WB.next_job(now=now + 1)
+            order.append(job["wallet"])
+            engine.execute("UPDATE wallet_backfills SET state='COMPLETE' "
+                           "WHERE wallet=?", (job["wallet"],), write=True)
+        check("a tracked job, then the newer scan, then the older scan's "
+              "dormant job -- dormant-first no longer outranks a newer scan",
+              order, [T, NEWER, OLDER])
+
+        # Inside one scan (one 10-minute bucket) the old order still holds:
+        # a first read before a resume.
+        b = (now // 600) * 600
+        FIRST, RESUME = W("FIRST"), W("RESUME")
+        for w in (RESUME, FIRST):
+            scan(w)
+        engine.execute("UPDATE wallet_backfills SET requested_ts=?, "
+                       "state='PARTIAL', next_run_ts=0 WHERE wallet=?",
+                       (b, RESUME), write=True)
+        engine.execute("UPDATE wallet_backfills SET requested_ts=? WHERE "
+                       "wallet=?", (b + 1, FIRST), write=True)
+        check("inside one scan a first read still goes before a resume",
+              WB.next_job(now=now + 1)["wallet"], FIRST)
+
+        # THE CEILING: a full line drops its oldest NEVER-RUN, untracked row.
+        _fresh_store()
+        keep = WB.SCAN_LINE_MAX
+        WB.SCAN_LINE_MAX = 4
+        STARTED, TRACKED, OLDEST, NEXT = (W("STARTED"), T, W("OLDEST"),
+                                          W("NEXT"))
+        for i, w in enumerate((STARTED, TRACKED, OLDEST, NEXT)):
+            scan(w)
+            engine.execute("UPDATE wallet_backfills SET requested_ts=? WHERE "
+                           "wallet=?", (now - 500 + i * 100, w), write=True)
+        engine.execute("UPDATE wallet_backfills SET started_ts=? WHERE "
+                       "wallet=?", (now - 9000, STARTED), write=True)
+        before = WB.metrics()["scan_line"]["dropped_since_start"]
+        try:
+            check("the line is at its ceiling", WB.scan_line_waiting(), 4)
+            check("a new scan wallet still gets in", scan(W("LATEST"))["state"],
+                  WB.QUEUED)
+            check("by dropping the oldest never-run, untracked row",
+                  [bool(WB.get("solana", w)) for w in
+                   (STARTED, TRACKED, OLDEST, NEXT)], [True, True, False, True])
+            check("which then reads 'not read', the truth",
+                  WB.status("solana", OLDEST)["state"], WB.NOT_STARTED)
+            check("the line did not grow", WB.scan_line_waiting(), 4)
+            check("and /health counts the drop",
+                  WB.metrics()["scan_line"]["dropped_since_start"], before + 1)
+            engine.execute("UPDATE wallet_backfills SET started_ts=? WHERE "
+                           "wallet<>?", (now - 9000, TRACKED), write=True)
+            full = scan(W("REFUSED"))
+            check("a line of read or tracked rows refuses out loud instead",
+                  (full["state"], "scan line is full" in full.get("why", ""),
+                   WB.get("solana", W("REFUSED"))), (WB.NOT_QUEUED, True, None))
+        finally:
+            WB.SCAN_LINE_MAX = keep
+    finally:
+        personal.tracked_addresses = real_tracked
+    src = inspect.getsource(WB._make_scan_room)
+    check("SELECT, then DELETE by key -- Postgres has no DELETE ... LIMIT",
+          ("DELETE FROM wallet_backfills WHERE chain=? AND wallet=?" in src,
+           src.index("SELECT") < src.index("DELETE")), (True, True))
+
+
+def test_the_scan_paths_ask_for_scan_reads():
+    """The scan exemption is only real if the scan paths ASK for it: a guard
+    nothing invokes passed its own test for four releases. A Telegram /scan
+    (`record_scan`) and a person's Discovery run ask with scan=True; a bulk
+    re-scan from the QUEUE asks with scan=False (forty-one re-scanned
+    contracts must not refill the scan line); a top-30 walk's traders
+    (`top_traders.adopt`) ask with scan=True -- a walk only happens because
+    a person or a scan asked for one (the 2026-10-09 brief)."""
+    import asyncio
+    from services import top_traders as tt, wallet_backfill as WB
+    from services import wallet_discovery as wd
+    now = _scan_store("scan_paths_ask")
+    _st_reset()
+    calls = []
+    real = WB.request
+
+    def spy(chain, wallet, **k):
+        calls.append(k)
+        return real(chain, wallet, **k)
+
+    payload = _st_scan_result("ScanAsk" + "s" * 37, now)
+
+    async def fake_read(chain, token, *, client=None):
+        return wd.rows_from_scan(payload)
+
+    real_read, real_tt = wd.read_holders_and_token, wd.request_top_traders
+    WB.request = spy
+    wd.read_holders_and_token = fake_read
+    wd.request_top_traders = lambda *a, **k: {"state": "QUEUED"}
+    try:
+        with _with_env(SCAN_TOP_TRADERS="0", DISCOVERY_BACKFILL_TELEGRAM=None,
+                       HELIUS_API_KEY=None):
+            wd.record_scan(payload, source="TELEGRAM",
+                           identity={"telegram_id": 7})
+            tg = [c.get("scan") for c in calls]
+            calls.clear()
+            asyncio.run(wd.run_pipeline("solana", "QueueAsk" + "q" * 36,
+                                        source="QUEUE"))
+            queue = [c.get("scan") for c in calls]
+            calls.clear()
+            asyncio.run(wd.run_pipeline("solana", "DashAsk" + "d" * 37,
+                                        source="DASHBOARD"))
+            dash = [c.get("scan") for c in calls]
+            calls.clear()
+            rid = wd.start_run("solana", "WalkAsk" + "w" * 37, source="DASHBOARD")
+            tt.adopt(rid, "solana", "WalkAsk" + "w" * 37,
+                     [{"wallet": "Trader" + "t" * 38, "rank": 1}])
+            walk = [c.get("scan") for c in calls]
+    finally:
+        WB.request = real
+        wd.read_holders_and_token, wd.request_top_traders = real_read, real_tt
+        _st_reset()
+    check("a Telegram /scan asks for scan reads", (bool(tg), set(tg)),
+          (True, {True}))
+    check("a QUEUE re-scan does not", (bool(queue), set(queue)),
+          (True, {False}))
+    check("a person's Discovery run does", (bool(dash), set(dash)),
+          (True, {True}))
+    check("and so does a top-30 walk's adopt", walk, [True])
+
 
 def test_discovery_history_is_a_dataset_not_a_widget():
     """Reported: "The current Discovery history is too sparse and the
@@ -25165,6 +25373,74 @@ def test_the_backfill_worker_runs_the_urgent_job_first_and_survives_a_crash():
           wb.get("solana", a)["state"], "COMPLETE")
 
 
+def test_a_finished_history_read_refreshes_that_wallets_verdict_and_the_roster():
+    """The 2026-10-09 brief: "now we run another wallet check on that once
+    the scan of discovery is done to find the wallets which are good". A
+    scan's wallet whose history had landed still waited for the 10-minute
+    verdict sweep -- whose 600-wallet window it might not even be in --
+    before it could be called good or not good. The worker now judges a
+    wallet straight after its read finishes (`_verdict_after`), and the
+    roster is observed in the same step. NOT inside `run()`: the inline
+    /walletcheck read must not pay for a verdict on top of its read."""
+    import asyncio
+    import inspect
+    _fresh_store()
+    from data import engine, repo
+    from data import wallet_verdicts as V
+    from data.models import Trade
+    from services import wallet_backfill as wb, wallet_roster
+    W, TOK, FAIL = "Vrd" + "w" * 41, "Vrd" + "t" * 41, "Vrf" + "f" * 41
+    wb.request("solana", W, priority=1)
+    wb.request("solana", FAIL, priority=1)
+    ran, observed = [], []
+    saved_run, saved_observe = wb.run, wallet_roster.observe
+
+    async def fake_run(chain, wallet, pages=None, skip=()):
+        ran.append(wallet)
+        if wallet == FAIL:
+            engine.execute("UPDATE wallet_backfills SET state='FAILED', "
+                           "finished_ts=1 WHERE wallet=?", (wallet,), write=True)
+            return wb.status(chain, wallet)
+        # The read landed one trade, exactly where a real read writes it.
+        repo.ingest_trade(Trade(chain="solana", tx_hash="vrd1", wallet=wallet,
+                                token=TOK, side="buy", qty=1, usd=10,
+                                ts=100, source="t"))
+        engine.execute("UPDATE wallet_backfills SET state='COMPLETE', "
+                       "finished_ts=1 WHERE wallet=?", (wallet,), write=True)
+        return wb.status(chain, wallet)
+
+    def spy_observe(chain, wallet, stored, **k):
+        observed.append((wallet, bool(stored)))
+        return saved_observe(chain, wallet, stored, **k)
+
+    async def drive():
+        stop = asyncio.Event()
+        task = asyncio.ensure_future(wb.worker(poll=0.01, stop=stop))
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            if len(ran) >= 2 and observed:
+                break
+        stop.set()
+        await asyncio.wait_for(task, 5)
+
+    check("no verdict before the read", V.for_alert("solana", [W]), {})
+    wb.run, wallet_roster.observe = fake_run, spy_observe
+    try:
+        asyncio.run(drive())
+    finally:
+        wb.run, wallet_roster.observe = saved_run, saved_observe
+    check("both reads ran", sorted(ran), sorted([W, FAIL]))
+    check("the wallet whose read finished has a stored verdict at once, "
+          "before any sweep", W in (V.for_alert("solana", [W]) or {}), True)
+    check("and the good-wallet roster was asked about it in the same step",
+          observed, [(W, True)])
+    check("a failed read is not judged -- a failed read is no finding",
+          V.for_alert("solana", [FAIL]), {})
+    check("the worker calls it after `run`, and `run` itself does not",
+          ("_verdict_after(" in inspect.getsource(wb.worker),
+           "_verdict_after" in inspect.getsource(wb.run)), (True, False))
+
+
 def _put_wallet_read(chain, addr, positions, *, complete=True, age=0):
     """Store a /walletcheck balance read exactly where audit/store puts it."""
     import time
@@ -26392,10 +26668,15 @@ def test_every_top_wallet_of_every_run_gets_its_history_read():
     need all entries filled dig deep. fix it for all ca's in future and past
     scanned". Only the 10 largest of a dashboard run were ever read, a
     Telegram run's none, and a Discovery read stopped after one pass. Now
-    every top wallet of every run is queued (past runs by a sweep, newest
-    first), a Discovery read resumes, an hourly Helius allowance paces the
-    background reads, and until the ledger has a wallet the cells show what
-    the scan read, each with its source."""
+    every top wallet of every run is queued, a Discovery read resumes, an
+    hourly Helius allowance paces the background reads, and until the ledger
+    has a wallet the cells show what the scan read, each with its source.
+
+    Changed on purpose (the 2026-10-09 brief): `history_sweep`, which
+    re-queued past runs' wallets the cap had refused, is gone. A scan now
+    queues its own wallets past the cap (`request(scan=True)`), so the
+    wallets are seeded here the way a scan queues them, and the worker is
+    checked NOT to sweep past runs any more."""
     import inspect
     import io
     import os
@@ -26426,14 +26707,21 @@ def test_every_top_wallet_of_every_run_gets_its_history_read():
                 "token_metrics,observed_at) VALUES(?,?,?,?,?,?,?)",
                 (rid, "solana", w, ex, code, engine.encode(tm), 1), write=True)
         wd._records_cache.clear()          # keyed by run id, which a fresh store reuses
-        check("a past run's top wallets are queued by the sweep, by today's rule",
-              wd.history_sweep(10), 2)
+        # The run's top wallets by today's rule, queued as a scan queues them.
+        top = [r["wallet"] for r in
+               wd.results(rid, scope="qualified", limit=500)["rows"]]
+        check("today's rule keeps the rich holders, not the dust",
+              sorted(top), sorted(["Rich" + "r" * 40, "Old" + "o" * 41]))
+        for w in top:
+            bf.request("solana", w, priority=wd.DISCOVERY_BACKFILL_PRIORITY,
+                       reason=f"discovery run #{rid}", requested_by="discovery",
+                       scan=True)
         job = bf.get("solana", "Rich" + "r" * 40)
         check("at Discovery priority, marked as Discovery's",
               (job["state"], job["priority"], job["requested_by"]),
               (bf.QUEUED, wd.DISCOVERY_BACKFILL_PRIORITY, "discovery"))
-        check("and a wallet already queued is not queued twice", wd.history_sweep(10), 0)
-        check("a dust holder is not queued", bf.get("solana", "Dust" + "d" * 40), None)
+        check("there is no past-runs sweep any more",
+              hasattr(wd, "history_sweep"), False)
 
         r30 = wd.run_records(rid, 30)
         a = r30["rows"]["Rich" + "r" * 40]
@@ -26500,9 +26788,11 @@ def test_every_top_wallet_of_every_run_gets_its_history_read():
         check("a Discovery read resumes until its own ceiling",
               'row.get("requested_by") == "discovery"' in src
               and "discovery_max_total_pages()" in src, True)
-        check("the worker sweeps past runs and paces the pages",
+        check("the worker paces the pages",
               all(x in inspect.getsource(bf.worker)
-                  for x in ("history_sweep(", "_held_back(job)", "background_room()")), True)
+                  for x in ("_held_back(job)", "background_room()")), True)
+        check("and no longer sweeps past runs",
+              "history_sweep" in inspect.getsource(bf.worker), False)
 
         # .192: a spent hour sends the read to a provider whose budget is not
         # spent, instead of parking it. Measured on production first: 51 jobs

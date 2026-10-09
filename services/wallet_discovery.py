@@ -585,13 +585,16 @@ def finish_run(run_id: int, *, counts: dict, stages=None, provider_calls=0,
 def analyse(chain: str, token: str, holders: list, *, run_id: int,
             symbol=None, token_context=None, max_deep: int = MAX_DEEP,
             extra_stages: dict | None = None,
-            queue_history: bool = True) -> dict:
+            queue_history: bool = True, scan: bool = False) -> dict:
     """Stages 2-5. Pure over the holder list it is handed.
 
     `holders` is what a scanner already produced -- {address, labels, usd, qty,
     pct, rank} -- so this function fetches NOTHING and can be tested against a
     fixture. The one expensive step, reading holders for the contract, happens
     in the caller and is stage 1.
+
+    `scan` says a person's scan asked (`_queue_history`): its wallets go in
+    the backfill's scan line rather than under the background cap.
 
     Returns the ranked rows and the counts, and writes both.
     """
@@ -873,7 +876,7 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
     stages["stage5_ranked"] = counts["usable"]
 
     counts["history_queued"] = stages["history_queued"] = (
-        _queue_history(chain, run_id, rows) if queue_history else 0)
+        _queue_history(chain, run_id, rows, scan) if queue_history else 0)
     _persist(run_id, chain, rows)
     finish_run(run_id, counts=counts, stages=stages,
                duration_ms=int((time.time() - started) * 1000))
@@ -1014,9 +1017,15 @@ def _propose_repeat_discoveries(chain: str, token: str, rows: list) -> int:
 REPEAT_REASON_PREFIX = "seen in"
 
 
-def _queue_history(chain: str, run_id: int, rows: list) -> int:
+def _queue_history(chain: str, run_id: int, rows: list,
+                   scan: bool = False) -> int:
     """Queue bounded history reads for the run's top wallets. Returns how
-    many were queued. Never raises: discovery works without a backfill."""
+    many were queued. Never raises: discovery works without a backfill.
+
+    `scan` (a /scan, or a person's Discovery run) puts them in the backfill's
+    scan line: past the background cap, newest scan first, inside the line's
+    own ceiling (`wallet_backfill.request`). A bulk re-scan from the queue
+    passes False and stays under the cap."""
     try:
         from services import wallet_backfill as _bf
     except Exception:                                        # noqa: BLE001
@@ -1044,7 +1053,7 @@ def _queue_history(chain: str, run_id: int, rows: list) -> int:
                               priority=DISCOVERY_BACKFILL_PRIORITY,
                               reason=f"discovery run #{run_id}",
                               requested_by="discovery",
-                              dormant=dormant(r) or None)
+                              dormant=dormant(r) or None, scan=scan)
             if got.get("state") in (_bf.QUEUED, _bf.RUNNING):
                 n += 1
         except Exception:                                    # noqa: BLE001
@@ -1190,35 +1199,6 @@ def _num(v):
         return None if v is None else float(v)
     except (TypeError, ValueError):
         return None
-
-
-@safe(0)
-def history_sweep(limit: int = 12, runs: int = 40) -> int:
-    """Queue history reads for past runs' top wallets never read (.186).
-
-    Newest runs first, the run's own rule deciding who is a top wallet
-    (`results`), only wallets with no backfill row at all -- a read in
-    progress resumes by itself. Queued at Discovery priority; the backfill's
-    hourly allowance paces how fast they are read.
-    """
-    from services import wallet_backfill as _bf
-    recent = engine.query(
-        "SELECT id, chain FROM discovery_runs ORDER BY id DESC LIMIT ?",
-        (int(runs),)) or []
-    n = 0
-    for run in recent:
-        if run["chain"] not in _bf.CHAINS:
-            continue
-        rows = results(run["id"], scope="qualified", limit=500).get("rows") or []
-        for r in rows:
-            if n >= limit:
-                return n
-            if _bf.get(run["chain"], r["wallet"]):
-                continue
-            _bf.request(run["chain"], r["wallet"], priority=DISCOVERY_BACKFILL_PRIORITY,
-                        reason=f"discovery run #{run['id']}", requested_by="discovery")
-            n += 1
-    return n
 
 
 RECORD_WINDOWS = (7, 30, 120, 360)
@@ -1928,8 +1908,11 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
         print("[discovery] holder count not stored",
               type(e).__name__, str(e)[:90])
 
+    # A person's Discovery run is a scan: its wallets jump the backfill's
+    # line. A bulk QUEUE re-scan is not, and stays under the background cap
+    # -- forty-one re-scanned contracts must not refill the scan line.
     out = analyse(ch.key, token, holders, run_id=run_id, symbol=sym,
-                  token_context=context)
+                  token_context=context, scan=(source == "DASHBOARD"))
     set_cost(run_id, duration_ms=(_time.time() - started) * 1000,
              provider_calls=summary.get("provider_calls"))
     # THE OTHER HALF OF THE CONTRACT (.399): its top 30 TRADERS, not only
@@ -2124,7 +2107,10 @@ def record_scan(result: dict | None, *, source: str, identity: dict | None = Non
     analyse(chain, token, holders[:MAX_HOLDERS], run_id=run_id,
             symbol=summary.get("symbol"), token_context=summary,
             extra_stages=extra,
-            queue_history=(source == "DASHBOARD" or telegram_runs_read_history()))
+            queue_history=(source == "DASHBOARD" or telegram_runs_read_history()),
+            # A /scan is somebody asking about this token now: its wallets
+            # are read ahead of the backlog (the 2026-10-09 brief).
+            scan=True)
     set_cost(run_id, duration_ms=int(duration_ms or 0),
              provider_calls=summary.get("provider_calls"))
     # AND ITS TOP 30 TRADERS (.399): "/scan is finding notable wallets, I

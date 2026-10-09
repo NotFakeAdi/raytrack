@@ -4,6 +4,9 @@ paths:
   - "services/query_service.py"
   - "services/coverage.py"
   - "services/position_service.py"
+  - "services/tracked_outcomes.py"
+  - "data/entry_outcomes.py"
+  - "data/perf_history.py"
   - "intel/positions.py"
   - "data/repo.py"
   - "data/record.py"
@@ -155,3 +158,46 @@ trades RayTrack had never seen. Nothing joined them. The rules now:
   `token_watches.started_at - token_age_sec`), never `tokens.first_seen`.
   A buy under `MEANINGFUL_BUY_USD` is stored but never an episode.
 
+### What became of a tracked buy (`services/tracked_outcomes.py`)
+
+Reported: a tracked buy at a $338k entry went ~12x and the bot said nothing
+-- no 2x, no 3x, nothing about the wallet selling, taking profit or moving
+the bag -- and "make a database of its performance over time".
+
+- **One entry row per position** (`tracked_entry_outcomes`, written ONLY by
+  `data/entry_outcomes.py`): `entries_pass` reads trades and `transfer_out`
+  rows of wallets tracked NOW (Solana; EVM lists are save-only) past two
+  cursors (`outcomes:trades`, `outcomes:transfers`) and REBUILDS each touched
+  (wallet, token) from its whole history through `wallet_ledger.ledger`
+  (prefetch of that token's trades). Cycles are cut at the ledger's own
+  `Position.is_open`; every money figure is a difference of two ledger
+  states (cost = invested delta, realised = the replay's `realised_here`).
+  `sold_share` is a QUANTITY ratio. No known sell realises NULL; a partly
+  priced set says "priced sells only". A buy after an exit is a new row; a
+  backfilled older buy does NOT re-key a row the rooms were told about.
+  Cycles opened >30 days ago get no new row.
+- **Multiples are PRICE ratios** against the wallet's own fill, folded from
+  stored snapshots newer than `last_price_ts` (`sample_pass`). A rung counts
+  from the first SAMPLE at or past it; the peak is "at least" the sampled
+  max. An unpriced entry has no multiple, ever.
+- **Sampling** (`watch_passes.entry_snapshot_pass`): every followed entry's
+  token, not only `wallet_universe` watches -- GeckoTerminal `tokens/multi`
+  (30 a call), <=60 tokens a pass, 5 min while an entry is under 72h, 30 min
+  after, skipped when any writer stored a fresher snapshot; the budget is on
+  /health `state.tracked_outcomes.budget`. Followed = open entries under 14
+  days, plus closed ones for 48h after the exit (the room that bought on the
+  card still wants the run).
+- **Replies, never broadcasts** (`multiples_pass`): only rooms SENT an entry
+  card for that wallet+token since the entry (`tracked_alerts.rooms_for`),
+  only if that list still has the wallet with `multiples` on
+  (`trackprefs.kinds_on`, `personal.still_wants`), claimed per room per rung
+  (`multiple:{token}:{wallet}:{entry_tx}:{rung}`), one reply carrying the
+  highest NEW rung (1.5x -> 12x says 10x once). A refusal is FAILED, never
+  SENT, and is not retried at that rung.
+- **Daily table** (`wallet_perf_daily`, `tracked_wallets.snapshot_daily`):
+  once per UTC day from `performance(who="all", fresh=True)` + stored
+  verdict + entry counts. Unknown money stays NULL beside the unvalued count.
+- **Retention**: entries newest 500 per wallet, never an open one; undelivered
+  `tracked_alerts` after 180 days, SENT kept (thread anchors); the daily
+  table is kept. `token_performance_snapshots` is still unbounded and grows
+  faster with entry sampling -- see `retention.prune_entry_outcomes`.

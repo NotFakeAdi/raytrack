@@ -352,6 +352,36 @@ def record_transaction(tx) -> None:
          tx.success, tx.fee, tx.source), write=True)
 
 
+#: How old a trade's recorded market reading may be and still be handed
+#: to the watch code as the market NOW. The webhook stamps a cached reading
+#: up to 15 minutes old (`app.LEG_MARKET_MAX_AGE`); anything older is a
+#: different market and must not become a watch's `latest_mc`.
+HOOK_MARKET_MAX_AGE = 900
+
+
+def _hook_market(extra: dict) -> dict | None:
+    """The market `on_trade` reads, from what the caller passed.
+
+    THE HAND-OFF THAT NEVER HAPPENED. Every writer passes the reading as
+    `mcap_usd=` / `liq_usd=` (the trade columns), and this handed the hook
+    `market=extra.get("market")`, which nobody passes -- so the watch code
+    always got nothing: `token_watches.first_mc` and `token_watch_wallets.
+    first_buy_mc` were NULL for every webhook-opened watch, and no 2x / 5x /
+    10x milestone could ever be computed against a baseline that was never
+    stored. An explicit `market=` still wins; a reading without a
+    timestamp, or older than HOOK_MARKET_MAX_AGE, is not handed on."""
+    if extra.get("market") is not None:
+        return extra["market"]
+    mc, liq, ts = extra.get("mcap_usd"), extra.get("liq_usd"), \
+        extra.get("market_ts")
+    if (mc is None and liq is None) or ts is None:
+        return None
+    if abs(_now() - int(ts)) > HOOK_MARKET_MAX_AGE:
+        return None
+    return {k: v for k, v in (("mcap", mc), ("liquidity", liq))
+            if v is not None}
+
+
 #: Called with each NEW trade, once, by `ingest_trade`.
 #:
 #: A hook and not an import: `data/` must import nothing from `services/`,
@@ -380,7 +410,7 @@ def ingest_trade(trade, **extra) -> int:
         apply_trade_to_position(trade)
         if on_trade is not None:
             try:
-                on_trade(trade, market=extra.get("market"),
+                on_trade(trade, market=_hook_market(extra),
                          tags=extra.get("tags"))
             except Exception as e:                           # noqa: BLE001
                 # The trade is already durable. Nothing downstream of it may

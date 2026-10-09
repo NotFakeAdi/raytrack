@@ -255,13 +255,28 @@ async def _sample(limit: int = SNAPSHOT_PER_PASS, *, client=None,
     out["due"] = len(due)
     if not due:
         return out
+    await _fetch_store(due, out, client=client, batch=batch)
+    return out
+
+
+async def _fetch_store(due: list, out: dict, *, client=None,
+                       batch=None) -> None:
+    """Ask GeckoTerminal's batch for `due` ([{chain, token}]) and store one
+    snapshot per token that answered. Shared by the watch sampler and the
+    entry sampler, so both store exactly one shape (`repo.cap_of`) and a
+    failed read is never a row. `out` counts asked / stored / unanswered /
+    calls / error."""
     from data import repo
+    if batch is None:
+        from audit.market import gecko_batch as batch
     if batch is None:
         from audit.market import gecko_batch as batch
     own = None
     if client is None:
         import httpx
         own = client = httpx.AsyncClient()
+    for k in ("asked", "stored", "unanswered", "calls"):
+        out.setdefault(k, 0)
     # One batch per CHAIN: chain is part of identity, and one EVM address
     # can be two tokens on two chains -- keyed by address alone, the second
     # would be stored with the first one's market.
@@ -272,6 +287,7 @@ async def _sample(limit: int = SNAPSHOT_PER_PASS, *, client=None,
     try:
         for ch, toks in by_chain.items():
             out["asked"] += len(toks)
+            out["calls"] += -(-len(toks) // GECKO_BATCH)
             try:
                 rows = await batch(client, toks, {t: ch for t in toks}) or {}
             except Exception as e:                           # noqa: BLE001
@@ -299,4 +315,101 @@ async def _sample(limit: int = SNAPSHOT_PER_PASS, *, client=None,
                             volume24h=m.get("volume24h"),
                             source=m.get("source") or SNAPSHOT_SOURCE)
         out["stored"] += 1
+
+
+# ---------------------------------------------------- tracked-entry sampling --
+#
+# THE GAP THIS CLOSES. Snapshots were taken only for open `token_watches`,
+# and a watch opens only for a `wallet_universe` wallet -- so a wallet on a
+# group's personal list (`/add`, the dashboard Track modal: the HeeHaw
+# buyer) had its tokens NEVER sampled, and its 12x could not be seen, let
+# alone announced. Every open tracked entry (`data.entry_outcomes`) is
+# sampled here instead, whatever list the wallet came from.
+#
+# PROVIDER BUDGET (also on /health, `state.tracked_outcomes.budget`):
+# GeckoTerminal `tokens/multi` only -- a real batch of 30 per call, never a
+# per-token DexScreener call (DexScreener's multi-address call caps the
+# whole response at 30 pairs, `market-data.md`). At most
+# ENTRY_SAMPLE_PER_PASS tokens a pass = 2 calls; the follow-up worker turns
+# about once a minute, so the hard ceiling is ~2 calls/min (~2,900/day),
+# well inside GeckoTerminal's free ~30/min. Typical spend is far lower: a
+# token is asked once per cadence (5 min while any entry in it is under
+# 72h old, 30 min after) and NOT AT ALL when any writer stored a snapshot
+# inside that cadence -- the watch sampler, a token read, an alert horizon.
+
+#: GeckoTerminal's `tokens/multi` batch size (`audit.market.GECKO_MULTI_MAX`).
+GECKO_BATCH = 30
+
+#: How often a token with a young entry is sampled, and how young is young.
+#: Five minutes: a memecoin can 3x inside an hour, and a rung only counts
+#: when a sample SAW it -- at 30 minutes a spike that came and went between
+#: samples was simply never reached.
+ENTRY_YOUNG_EVERY = 5 * 60
+ENTRY_YOUNG_FOR = 72 * 3600
+
+#: The cadence after that: the run is either over or slow enough for this.
+ENTRY_OLD_EVERY = 30 * 60
+
+#: Tokens sampled per pass, at most: two GeckoTerminal calls.
+ENTRY_SAMPLE_PER_PASS = 60
+
+#: When each token was last ASKED, answered or not. A token the batch does
+#: not answer (rugged, delisted) writes no row, so without this it would be
+#: due again on every pass and spend a slot a minute for ever.
+_entry_asked: dict = {}
+
+
+def entry_snapshot_due(rows: list, *, now: int | None = None,
+                       limit: int = ENTRY_SAMPLE_PER_PASS) -> list[dict]:
+    """The tokens of followed entries (`data.entry_outcomes.followed`) that
+    are due a market sample: young-entry tokens every ENTRY_YOUNG_EVERY,
+    the rest every ENTRY_OLD_EVERY, measured from the newest stored
+    snapshot by ANY writer or from when this pass last asked, whichever is
+    later. Young first, then the stalest. One batched read
+    (`repo.latest_snapshots`)."""
+    from data import repo
+    t = int(now or _now())
+    toks: dict = {}
+    for r in rows or []:
+        key = (r.get("chain") or "solana", r.get("token"))
+        if not key[1]:
+            continue
+        young = int(r.get("entry_ts") or 0) >= t - ENTRY_YOUNG_FOR
+        toks[key] = toks.get(key, False) or young
+    if not toks:
+        return []
+    last = repo.latest_snapshots(list(toks)) or {}
+    due = []
+    for (ch, tok), young in toks.items():
+        seen = max(int((last.get((ch, tok)) or {}).get("ts") or 0),
+                   int(_entry_asked.get((ch, tok)) or 0))
+        every = ENTRY_YOUNG_EVERY if young else ENTRY_OLD_EVERY
+        if t - seen >= every:
+            due.append({"chain": ch, "token": tok, "young": young,
+                        "last_ts": seen})
+    due.sort(key=lambda r: (0 if r["young"] else 1, r["last_ts"]))
+    return due[:max(0, int(limit))]
+
+
+async def entry_snapshot_pass(rows: list, *, client=None, batch=None,
+                              now: int | None = None,
+                              limit: int = ENTRY_SAMPLE_PER_PASS) -> dict:
+    """Sample the tokens of followed tracked entries (see the block above
+    for the gap and the budget). Stores snapshots only; what they mean for
+    each entry is `services/tracked_outcomes.sample_pass`'s job."""
+    out = {"due": 0, "asked": 0, "stored": 0, "unanswered": 0, "calls": 0,
+           "error": None}
+    t = int(now or _now())
+    due = entry_snapshot_due(rows, now=t, limit=limit)
+    out["due"] = len(due)
+    if not due:
+        return out
+    for r in due:
+        _entry_asked[(r["chain"], r["token"])] = t
+    if len(_entry_asked) > 5000:
+        # Bounded: drop what is no longer due-able anyway.
+        for k, v in list(_entry_asked.items()):
+            if t - int(v) > ENTRY_OLD_EVERY:
+                _entry_asked.pop(k, None)
+    await _fetch_store(due, out, client=client, batch=batch)
     return out

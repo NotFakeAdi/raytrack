@@ -1212,6 +1212,19 @@ async def wallet_alpha_worker() -> None:
             except Exception as e:                           # noqa: BLE001
                 print("[wallet-alpha] classification failed",
                       type(e).__name__, str(e)[:90])
+            # ONE ROW PER TRACKED WALLET PER UTC DAY: "make a database of
+            # its performance over time and all other wallets which get
+            # added to tracking". Every per-wallet table was overwritten in
+            # place. Gated to once a day inside; in a thread because it is
+            # one batched ledger build over every tracked wallet.
+            try:
+                from services import tracked_wallets as _tw
+                dp = await asyncio.to_thread(_tw.snapshot_daily)
+                if dp.get("ran") or dp.get("error"):
+                    print("[wallet-alpha] daily performance", dp)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] daily performance failed",
+                      type(e).__name__, str(e)[:90])
             p = watch_evaluator.evaluate_probation()
             if p.get("looked"):
                 print("[wallet-alpha] probation", p)
@@ -2042,6 +2055,30 @@ async def followup_worker() -> None:
                           f"failed={t['failed']}")
             except Exception as e:
                 print("[watch-market]", type(e).__name__, str(e)[:90])
+
+            # WHAT BECAME OF EVERY TRACKED BUY. Reported: a tracked buy at a
+            # $338k entry went ~12x and nothing was said -- no 2x, no 3x, not
+            # whether the wallet sold, took profit or moved the bag. Entries
+            # from the trades, a GeckoTerminal batch for their tokens (the
+            # budget is on /health), the samples folded in, and a REPLY to
+            # the buy card in each room that got it when a higher rung is
+            # crossed. Each step is wrapped inside `run`; this try only
+            # keeps a surprise from costing the rest of the worker.
+            try:
+                from services import tracked_outcomes as _outcomes
+                oc = await _outcomes.run(
+                    lambda **kw: commands.tg(
+                        client, "sendMessage", parse_mode="HTML",
+                        disable_web_page_preview=True, **kw),
+                    client=client)
+                mu = oc.get("multiples") or {}
+                if mu.get("sent") or mu.get("failed") or any(
+                        (oc.get(k) or {}).get("error") for k in (
+                            "entries", "sampling", "samples", "multiples")):
+                    print("[outcomes]", {k: oc.get(k) for k in (
+                        "entries", "sampling", "samples", "multiples")})
+            except Exception as e:                           # noqa: BLE001
+                print("[outcomes]", type(e).__name__, str(e)[:90])
 
             # Wallet subscriptions. Free by construction -- every event is a
             # read of a row the bot already wrote -- so this runs on every
@@ -3573,6 +3610,17 @@ def _health_doc():
                            f"failed in the last hour")
     except Exception as e:
         state["tracking"] = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
+
+    # What became of every tracked buy (services/tracked_outcomes): the
+    # last pass, entries followed, rows sampled, rung replies sent/failed,
+    # the last error, and what its sampling may spend. Counts kept by the
+    # pass itself -- no store read here.
+    try:
+        from services import tracked_outcomes as _outcomes
+        state["tracked_outcomes"] = _timed(_t, "tracked_outcomes",
+                                           _outcomes.health)
+    except Exception as e:                                   # noqa: BLE001
+        state["tracked_outcomes"] = {"error": f"{type(e).__name__}"}
 
     # Owner section 46: do wallet signals reach the home group, in ONE
     # sentence at the top of the document, and a refused id is LOUD. A typo

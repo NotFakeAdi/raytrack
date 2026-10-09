@@ -134,6 +134,31 @@ def open_rows(limit: int = 500, *, since: int | None = None) -> list[dict]:
     return [_row(r) for r in rows]
 
 
+@safe(list)
+def followed(limit: int = 2000, *, since: int | None = None,
+             closed_since: int | None = None) -> list[dict]:
+    """Entries still worth following, YOUNGEST first: open ones opened at or
+    after `since`, plus ones that closed (EXITED / TRANSFERRED) at or after
+    `closed_since`.
+
+    The closed half is the reported case seen from the room's side: a
+    wallet that sold at 1.5x does not stop the token running to 12x, and
+    the room that got its buy card still wants to hear it. Youngest first,
+    not least-recently-updated: a row with nothing new is not rewritten,
+    so an updated_at order would let a long tail of quiet rows fill the
+    window and starve the young ones the 5-minute sampling is for."""
+    marks = ",".join("?" for _ in OPEN_STATES)
+    cond, args = f"state IN ({marks})", list(OPEN_STATES)
+    if closed_since is not None:
+        cond = f"({cond} OR (exited_at IS NOT NULL AND exited_at >= ?))"
+        args.append(int(closed_since))
+    rows = engine.query(
+        f"SELECT * FROM tracked_entry_outcomes WHERE entry_ts >= ? AND {cond} "
+        "ORDER BY entry_ts DESC, id DESC LIMIT ?",
+        (int(since or 0), *args, max(1, int(limit)))) or []
+    return [_row(r) for r in rows]
+
+
 @safe(dict)
 def for_wallets(chain: str, wallets: list, limit_each: int = 50) -> dict:
     """{wallet: [row, ...]} newest entry first, in one read per 200

@@ -3570,6 +3570,106 @@ def roster_update_card(added: list, removed: list, *,
     return fit(parts)
 
 
+# ---------------------------------------------------------------------------
+# "3x since calid good's buy": the reply under a tracked buy card when the
+# token crosses a rung (services/tracked_outcomes). Reported with a tracked
+# buy at $338k that went ~12x with no word at any multiple, nor about what
+# the wallet itself did. CARD STYLE v2: a glance, one fact per line.
+# ---------------------------------------------------------------------------
+
+def _times(m) -> str:
+    m = float(m)
+    return f"{m:,.0f}x" if m >= 100 else f"{m:.1f}x"
+
+
+def _share(s) -> str:
+    """A share of the bag as a percentage -- "<1%" rather than "0%" for a
+    sliver: something is not nothing."""
+    p = 100.0 * float(s)
+    return "<1%" if 0 < p < 1 else f"{min(100.0, p):.0f}%"
+
+
+def _multiple_wallet_line(p: dict) -> str:
+    """What the wallet itself did since its buy, in one line. RayTrack's
+    ledger of the trades it saw: no sell seen is said as exactly that --
+    transfers are not streamed for every wallet, so "still holds all of it"
+    would be a claim. Realised money unknown is "realised unknown", never
+    $0; a figure covering only the priced sells says so."""
+    state = p.get("state")
+    realised = p.get("realised_usd")
+    money_bit = None
+    if (p.get("sold_share") or 0) > 0 or state == "EXITED":
+        if realised is None:
+            money_bit = "realised unknown"
+        else:
+            money_bit = (f"realised <b>{signed(realised)}</b>"
+                         + (" (priced sells only)"
+                            if p.get("realised_partial") else ""))
+    if state == "EXITED":
+        head = (f"Wallet exited at <b>{_times(p['exit_multiple'])}</b>"
+                if p.get("exit_multiple") is not None
+                else "Wallet exited (its exit price is unknown)")
+        return " · ".join(x for x in (head, money_bit) if x)
+    if state == "TRANSFERRED":
+        return "Wallet moved the bag to another address — not a sale"
+    bits = []
+    if (p.get("sold_share") or 0) > 0:
+        bits.append(f"Wallet sold <b>{_share(p['sold_share'])}</b>")
+    if (p.get("moved_share") or 0) > 0:
+        bits.append(f"moved {_share(p['moved_share'])} out (not a sale)")
+    if not bits:
+        return "Wallet: no sell seen since its buy"
+    if money_bit:
+        bits.append(money_bit)
+    return " · ".join(bits)
+
+
+def tracked_multiple(p: dict) -> str:
+    """'🚀 10x since calid good's buy · $HeeHaw', as a reply to that buy.
+
+    Every multiple is a PRICE ratio against the wallet's own fill, read
+    from stored samples: the rung is the highest one a sample SAW (a spike
+    between two samples is not claimed), "at the last reading" is exactly
+    that reading, and the peak is "at least" what was sampled. The caps
+    beside it are shown only when the reading carried one; an FDV is
+    labelled FDV. `p` comes from `tracked_outcomes.payload`; the dashboard
+    link is passed in (`audit/` never reads config)."""
+    chain = p.get("chain") or "solana"
+    token, wallet = p.get("token") or "", p.get("wallet") or ""
+    who = p.get("who") or _short_addr(wallet)
+    sym = _ticker(p.get("symbol")) if p.get("symbol") else _short_addr(token)
+    L = [f"🚀 <b>{esc(p.get('rung'))}x</b> since <b>{esc(who)}</b>'s buy · "
+         f'<a href="{_link(chain, "chart", token)}">{esc(sym)}</a>']
+    em, nm = p.get("entry_mcap"), p.get("now_mcap")
+    label = "FDV" if p.get("now_is_fdv") else "MC"
+    bits = []
+    if em is not None and nm is not None:
+        bits.append(f"Entry MC {money(em)} → {label} <b>{money(nm)}</b>")
+    elif em is not None:
+        bits.append(f"Entry MC {money(em)}")
+    elif nm is not None:
+        bits.append(f"{label} now <b>{money(nm)}</b>")
+    mult, peak = p.get("multiple_now"), p.get("peak_multiple")
+    if mult is not None:
+        bits.append(f"{_times(mult)} at the last reading")
+    if peak is not None and (mult is None or peak > mult * 1.005):
+        bits.append(f"peak at least {_times(peak)}")
+    if bits:
+        L.append(" · ".join(bits))
+    L.append(_multiple_wallet_line(p))
+    L.append(f"👤 {esc(p['who'])} <code>{esc(wallet)}</code>" if p.get("who")
+             else f"👤 <code>{esc(wallet)}</code>")
+    L.append(f"🪙 <code>{esc(token)}</code>")
+    links = [f'<a href="{_link(chain, "chart", token)}">Chart</a>']
+    if p.get("entry_tx"):
+        links.append(f'<a href="{_link(chain, "tx", p["entry_tx"])}">Buy tx</a>')
+    links.append(f'<a href="{_link(chain, "address", wallet)}">Wallet</a>')
+    if p.get("dashboard_url"):
+        links.append(f'<a href="{esc(p["dashboard_url"])}">Dashboard</a>')
+    L.append(" · ".join(links))
+    return fit(L)
+
+
 # The badge text a dormant label produces today. Swapped for the assessment's
 # own headline when the evidence does not support it -- intel/dormancy.py owns
 # the vocabulary, this only performs the substitution.

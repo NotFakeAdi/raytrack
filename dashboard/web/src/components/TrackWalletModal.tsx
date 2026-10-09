@@ -273,7 +273,8 @@ export function TrackWalletModal({
               <fieldset className="tw-group">
                 <legend>Alerts</legend>
                 {v.alerts.map((a) => {
-                  const bar = v.thresholds.find((t) => t.key === a.usd_key);
+                  const key = a.usd_key;
+                  const bar = key ? v.thresholds.find((t) => t.key === key) : undefined;
                   const on = ticked.includes(a.key);
                   return (
                     <div key={a.key} className="tw-alert">
@@ -281,15 +282,23 @@ export function TrackWalletModal({
                         <input type="checkbox" checked={on} onChange={() => toggle(a.key)} />
                         {a.label}
                       </label>
-                      <label className="tw-bar" title={`${a.label}: alert at or over this many dollars`}>
-                        <span className="muted small">over $</span>
-                        <input type="number" min={0} step="any" inputMode="decimal"
-                               disabled={!on}
-                               aria-label={`${a.label} bar in USD`}
-                               placeholder={String(roomBars[a.usd_key] ?? bar?.default ?? "")}
-                               value={bars[a.usd_key] ?? ""}
-                               onChange={(e) => setBars({ ...bars, [a.usd_key]: e.target.value })} />
-                      </label>
+                      {/* A BAR-FREE FOLLOW-UP HAS NO DOLLAR BOX. Price multiples
+                          and tokens moved out fire on what happened, not on a
+                          size; a box there would save a `null` bar the alert
+                          path never reads -- a control that changes nothing. */}
+                      {key ? (
+                        <label className="tw-bar" title={`${a.label}: alert at or over this many dollars`}>
+                          <span className="muted small">over $</span>
+                          <input type="number" min={0} step="any" inputMode="decimal"
+                                 disabled={!on}
+                                 aria-label={`${a.label} bar in USD`}
+                                 placeholder={String(roomBars[key] ?? bar?.default ?? "")}
+                                 value={bars[key] ?? ""}
+                                 onChange={(e) => setBars({ ...bars, [key]: e.target.value })} />
+                        </label>
+                      ) : (
+                        <span className="muted small" title={a.what}>no dollar bar</span>
+                      )}
                     </div>
                   );
                 })}

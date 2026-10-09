@@ -21,7 +21,9 @@ export interface TrackAlertKind {
   key: string;
   label: string;
   what: string;
-  usd_key: string;
+  /** null for a bar-free follow-up (price multiples, tokens moved out):
+   *  it fires on what happened, not on a dollar size, so it has no bar. */
+  usd_key: string | null;
 }
 
 export interface TrackBar {
@@ -229,3 +231,159 @@ export interface TrackedPerformance {
   note: string;
   provider_calls: number;
 }
+
+// ------------------------------------------------ performance over time --
+
+/** One stored day of a tracked wallet (`wallet_perf_daily`). A blank is a
+ *  figure the snapshot could not establish -- never $0. */
+export interface PerfDay {
+  day: number;
+  realised_usd: number | null;
+  unrealised_usd: number | null;
+  total_pnl_usd: number | null;
+  value_usd: number | null;
+  cost_basis_usd: number | null;
+  open_positions: number | null;
+  valued_positions: number | null;
+  unvalued_positions: number | null;
+  win_rate_pct: number | null;
+  graded_closed: number | null;
+  trades: number | null;
+  entries_open: number | null;
+  entries_2x: number | null;
+  entries_5x: number | null;
+  entries_10x: number | null;
+  best_multiple: number | null;
+}
+
+/** What became of a wallet's entries, in one line for its card. */
+export interface EntrySummary {
+  total: number;
+  capped: boolean;
+  open: number;
+  exited: number;
+  hit_2x: number;
+  hit_5x: number;
+  hit_10x: number;
+  /** The best peak multiple MEASURED; null when none was. */
+  best_peak: number | null;
+  unmeasured: number;
+  newest_ts: number | null;
+}
+
+/** The Tracked Wallets row, with the history the build attaches. */
+export type TrackedRowWithHistory = TrackedRow & {
+  series_30d?: PerfDay[];
+  entries?: EntrySummary | null;
+};
+
+// --------------------------------------------------- the tracked alerts --
+
+export interface TrackedChip {
+  key: string;
+  label: string;
+  n: number;
+}
+
+/** One card a tracked wallet raised, in one room (`tracked_alerts`). */
+export interface TrackedAlert {
+  id: number;
+  chain: string;
+  token: string;
+  symbol: string | null;
+  wallet: string;
+  nickname: string | null;
+  kind: string;
+  kind_label: string;
+  /** entry / exit / transfer / multiple / confluence: the badge's tone. */
+  group: string;
+  state: string;
+  sent: boolean;
+  /** "Sent", or "Not sent: <why>" -- the server's own sentence. */
+  status: string;
+  why: string | null;
+  room: string;
+  room_label: string;
+  message_id: number | null;
+  reply_to: number | null;
+  replied_to: { id: number | null; kind: string | null; kind_label: string | null;
+                created_at: number | null; message_id: number } | null;
+  /** null is an unpriced card, never $0. */
+  usd: number | null;
+  qty: number | null;
+  price_usd: number | null;
+  mcap_usd: number | null;
+  multiple: number | null;
+  tx_hash: string | null;
+  categories: string[];
+  detail: Record<string, unknown> | null;
+  created_at: number;
+}
+
+export interface TrackedAlertFeed {
+  ok: boolean;
+  reason?: string;
+  rows: TrackedAlert[];
+  total: number;
+  offset: number;
+  limit: number;
+  chips: TrackedChip[];
+  by_state: Record<string, number>;
+  note: string;
+}
+
+export interface TrackedEntry {
+  token: string;
+  symbol: string | null;
+  entry_tx: string;
+  entry_ts: number;
+  entry_price_usd: number | null;
+  entry_mcap_usd: number | null;
+  entry_market_basis: string | null;
+  cost_usd: number | null;
+  buys: number | null;
+  multiple_now: number | null;
+  last_mcap_usd: number | null;
+  last_price_ts: number | null;
+  peak_multiple: number | null;
+  peak_mcap_usd: number | null;
+  peak_ts: number | null;
+  milestones: { rung: string; ts: number }[];
+  state: string;
+  /** holding / sold N% / exited at Nx / moved out (not sold) / unknown. */
+  state_label: string;
+  sold_pct: number | null;
+  realised_usd: number | null;
+  exit_multiple: number | null;
+  exited_at: number | null;
+}
+
+export interface TrackedHistory {
+  ok: boolean;
+  reason?: string;
+  chain: string;
+  wallet: string;
+  nickname: string | null;
+  days: number;
+  series: PerfDay[];
+  first_day: number | null;
+  entries: TrackedEntry[];
+  entries_capped: boolean;
+  summary: EntrySummary;
+  chips: TrackedChip[];
+  total_cards: number;
+  rooms: { room: string; room_label: string; tracking: boolean; alerts: boolean }[];
+  tracked_by_others: number;
+  links: { wallet: string; tracked: string; alerts: string };
+  note: string;
+}
+
+/** The Tracked Alerts page for a wallet (and optionally a token). */
+export const trackedAlertsHref = (chain: string | null | undefined, wallet: string,
+                                  token?: string) => {
+  const q = new URLSearchParams();
+  if (chain && chain !== "evm") q.set("chain", chain);
+  q.set("wallet", wallet);
+  if (token) q.set("token", token);
+  return `/admin/tracked-alerts?${q}`;
+};

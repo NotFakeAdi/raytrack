@@ -31881,6 +31881,339 @@ def test_a_page_that_reads_a_deleted_endpoint_is_a_finding():
     os.environ.pop("ADMIN_API_TOKEN", None)
 
 
+@_restores_admin_env
+def test_a_tracked_card_shows_on_the_dashboard_in_its_category_and_leads_to_the_wallet():
+    """Reported with a tracked-wallet card ("🟢 BUY $HeeHaw · $1.5k (13.9
+    SOL) · PumpSwap / 👤 calid good · tracked in this group") in a group
+    named "Wallet Alerts": "I got this alert, now I wanna see this tracking
+    alert on dashboard in the respective category and it didnt show, or if
+    it did I couldn't navigate." No page read the cards. /tracked-alerts
+    lists them by category with who (the canonical name), which room (by
+    its own title), sent or why not, and what a follow-up replied to; the
+    chips count what each would list, for the same wallet and token; an
+    unpriced card is unpriced, never $0. Stored reads only. The wallet
+    page's Alerts sub-tab lists the same cards in its existing slot."""
+    import socket
+    import access
+    from data import nicknames
+    from data import tracked_alerts as TA
+    from services import tracked_feed as tf
+    from services import wallet_terminal as wt
+    client, h = _admin_client("tracked-feed.db")
+    HOME, ADMIN, GROUP = -100777001, 7001, -100777002
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    real_chats = access.chats
+    access.chats = lambda: [{"id": str(GROUP), "title": "Wallet Alerts",
+                             "type": "supergroup"}]
+    W, W2 = "Calid" + "c" * 39, "Other" + "o" * 39
+    T, T2 = "HeeHaw" + "h" * 38, "TokTwo" + "t" * 38
+    try:
+        nicknames.set(W, "calid good", by="test")
+        buy = TA.claim("solana", T, W, "buy", "buy:s1:" + W, GROUP,
+                       symbol="HeeHaw", usd=1500.0, mcap_usd=4_900_000.0,
+                       tx_hash="s1", categories=["buy"])
+        TA.settle(buy, TA.SENT, message_id=901)
+        TA.record("solana", T, W, "take_profit", "tp:s2:" + W, GROUP, TA.SENT,
+                  message_id=950, reply_to=901, usd=None, multiple=6.2,
+                  tx_hash="s2")
+        TA.record("solana", T, W, "multiple", f"multiple:{T}:{W}:s1:3x", GROUP,
+                  TA.SENT, message_id=960, reply_to=901, multiple=3.0)
+        TA.record("solana", T, W, "sell", "sell:s3:" + W, HOME, TA.SUPPRESSED,
+                  why="below this chat's threshold", usd=40.0)
+        TA.record("solana", T2, W2, "buy", "buy:s4:" + W2, HOME, TA.SENT,
+                  message_id=5, usd=10.0)
+
+        check("the feed refuses without the token",
+              client.get("/admin/api/tracked-alerts").status_code, 401)
+        # The service with every socket refused (the test client itself
+        # opens one on Windows, so the route is read outside the block).
+        real_sock = socket.socket
+        socket.socket = _no_socket
+        try:
+            direct = tf.feed()
+        finally:
+            socket.socket = real_sock
+        r = client.get("/admin/api/tracked-alerts", headers=h).json()
+        check("every card is listed, with a total for the pager, from the store alone",
+              (direct["ok"], direct["total"], r["ok"], r["total"], len(r["rows"]),
+               r["provider_calls"]), (True, 5, True, 5, 5, 0))
+        check("each category is a chip counting what it would list",
+              {c["key"]: c["n"] for c in r["chips"]},
+              {"": 5, "buys": 2, "adds": 0, "sells": 1, "take_profit": 1,
+               "exit": 0, "transfers": 0, "multiples": 1, "confluence": 0,
+               "notsent": 1})
+        rows = {x["kind"] + ":" + x["wallet"][:5]: x for x in r["rows"]}
+        b = rows["buy:Calid"]
+        check("the owner's card: who by the canonical name, the token, the room by its title",
+              (b["nickname"], b["symbol"], b["room_label"], b["sent"], b["status"],
+               b["usd"], b["mcap_usd"], b["kind_label"], b["group"]),
+              ("calid good", "HeeHaw", "Wallet Alerts", True, "Sent", 1500.0,
+               4_900_000.0, "Buy", "entry"))
+        tp = rows["take_profit:Calid"]
+        check("an unpriced card is unpriced (None), never $0",
+              (tp["usd"], tp["multiple"]), (None, 6.2))
+        check("and a follow-up names the card it replied to",
+              (tp["reply_to"], (tp["replied_to"] or {}).get("kind"),
+               (tp["replied_to"] or {}).get("id")), (901, "buy", buy))
+        s = rows["sell:Calid"]
+        check("a card kept from a room says which room and why",
+              (s["room_label"], s["sent"], s["status"]),
+              ("Home", False, "Not sent: below this chat's threshold"))
+
+        def get(q):
+            return client.get("/admin/api/tracked-alerts?" + q, headers=h)
+
+        check("Take profit lists take-profit cards",
+              [x["kind"] for x in get("kind=take_profit").json()["rows"]],
+              ["take_profit"])
+        check("Not sent lists the suppressed and failed",
+              [x["state"] for x in get("kind=notsent").json()["rows"]],
+              ["SUPPRESSED"])
+        check("a group: entries are the buys and adds",
+              get("kind=entries").json()["total"], 2)
+        check("a single kind a link may carry", get("kind=multiple").json()["total"], 1)
+        one = get(f"wallet={W}").json()
+        check("one wallet: its cards, and chips counted for it alone",
+              (one["total"], next(c["n"] for c in one["chips"] if c["key"] == "")),
+              (4, 4))
+        tok = get(f"token={T2}").json()
+        check("one token: the chips follow the token, not every token",
+              (tok["total"], [x["token"] for x in tok["rows"]],
+               next(c["n"] for c in tok["chips"] if c["key"] == "")),
+              (1, [T2], 1))
+        check("a chain and a range are filters, not refusals",
+              (get("chain=solana&range=1").json()["total"],
+               get("chain=base").json()["total"]), (5, 0))
+        page2 = get("limit=2&offset=2").json()
+        check("paging by offset keeps the total and walks the list",
+              (page2["total"], [x["id"] for x in page2["rows"]]),
+              (5, [x["id"] for x in r["rows"]][2:4]))
+        none = get("kind=notsent&state=SENT").json()
+        check("two filters that cannot both hold list nothing -- not everything",
+              (none["total"], none["rows"]), (0, []))
+        check("an unknown category is refused, not silently ignored",
+              (get("kind=bogus").status_code, get("state=nope").status_code,
+               get("chain=dogechain").status_code), (400, 400, 400))
+
+        doc = wt.alerts("solana", W)
+        check("the wallet page's Alerts slot lists the same cards, with the way back",
+              ((doc.get("tracked") or {}).get("total"),
+               sorted(x["kind"] for x in doc["tracked"]["rows"]),
+               doc["tracked"]["link"]),
+              (4, ["buy", "multiple", "sell", "take_profit"],
+               f"/admin/tracked-alerts?chain=solana&wallet={W}"))
+        check("and the chips a link would land on", tf.chips({})[0],
+              {"key": "", "label": "All", "n": 0})
+    finally:
+        access.chats = real_chats
+        _personal_restore(saved)
+        restore_env()
+
+
+@_restores_admin_env
+def test_a_tracked_wallets_performance_over_time_is_on_its_card_and_its_page():
+    """Asked for with a tracked buy that went ~12x unremarked: "make a
+    database of its performance overtime and all other wallets which get
+    added to tracking". The store keeps one row per wallet per day and one
+    per entry; the dashboard shows them. /tracked-wallets/{chain}/{address}
+    /history serves the stored days (a day it could not price stays None,
+    never 0), what became of each entry (holding / sold N% / exited at Nx,
+    the rungs crossed in order) and its card counts; /tracked-wallets gives
+    every card its 30-day series and entry summary inside the same build --
+    one batched read per chain, no second clock on the page."""
+    import time as _t
+    from data import entry_outcomes as EO
+    from data import perf_history as PH
+    from data import tracked_alerts as TA
+    from services import tracked_wallets as tw
+    client, h = _admin_client("tracked-history.db")
+    HOME, ADMIN = -100777101, 7101
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    W, W2 = "Hist" + "h" * 40, "Bare" + "b" * 40
+    T1, T2, T3, T4 = ("Tone" + "1" * 40, "Ttwo" + "2" * 40,
+                      "Tthr" + "3" * 40, "Tfou" + "4" * 40)
+    now = int(_t.time())
+    D = 86400
+    real_series = PH.series
+    calls = []
+    try:
+        tw.track(W, scope=HOME, user_id=ADMIN, nickname="Hist Lad",
+                 canonical_name=True, by="test")
+        tw.track(W2, scope=HOME, user_id=ADMIN)
+        PH.put([{"chain": "solana", "wallet": W, "realised_usd": 100.0,
+                 "unrealised_usd": 150.0, "total_pnl_usd": 250.0}], now=now - 2 * D)
+        PH.put([{"chain": "solana", "wallet": W, "realised_usd": 120.0,
+                 "unrealised_usd": None, "total_pnl_usd": None,
+                 "unvalued_positions": 2}], now=now - D)
+        PH.put([{"chain": "solana", "wallet": W, "realised_usd": 400.0,
+                 "total_pnl_usd": 900.0}], now=now)
+        EO.upsert({"chain": "solana", "wallet": W, "token": T1, "entry_tx": "e1",
+                   "entry_ts": now - 5 * D, "entry_mcap_usd": 338_000.0,
+                   "state": EO.HOLDING, "multiple_now": 12.4,
+                   "peak_multiple": 13.1,
+                   "milestones": {"10x": now - D, "2x": now - 4 * D,
+                                  "3x": now - 3 * D}})
+        EO.upsert({"chain": "solana", "wallet": W, "token": T2, "entry_tx": "e2",
+                   "entry_ts": now - 4 * D, "state": EO.TRIMMED,
+                   "qty_bought": 100.0, "qty_sold": 35.0, "peak_multiple": 2.5})
+        EO.upsert({"chain": "solana", "wallet": W, "token": T3, "entry_tx": "e3",
+                   "entry_ts": now - 3 * D, "state": EO.EXITED,
+                   "exit_multiple": 6.2, "peak_multiple": 7.0,
+                   "realised_usd": 4100.0})
+        EO.upsert({"chain": "solana", "wallet": W, "token": T4, "entry_tx": "e4",
+                   "entry_ts": now - 2 * D, "state": EO.HOLDING})
+        TA.record("solana", T1, W, "buy", "buy:e1:" + W, HOME, TA.SENT,
+                  message_id=1, usd=None)
+
+        check("the history refuses without the token",
+              client.get(f"/admin/api/tracked-wallets/solana/{W}/history").status_code,
+              401)
+        r = client.get(f"/admin/api/tracked-wallets/solana/{W}/history",
+                       headers=h).json()
+        check("its stored days, oldest first; a day it could not price stays None",
+              ([d["realised_usd"] for d in r["series"]],
+               [d["total_pnl_usd"] for d in r["series"]],
+               r["series"][1]["unvalued_positions"]),
+              ([100.0, 120.0, 400.0], [250.0, None, 900.0], 2))
+        ent = {e["token"]: e for e in r["entries"]}
+        check("what the wallet did with each entry, in words",
+              [ent[t]["state_label"] for t in (T1, T2, T3, T4)],
+              ["holding", "sold 35%", "exited at 6.2x", "holding"])
+        check("the rungs it crossed, in order, with when",
+              [m["rung"] for m in ent[T1]["milestones"]], ["2x", "3x", "10x"])
+        check("an entry never priced after the buy has no multiple -- not 1x",
+              (ent[T4]["multiple_now"], ent[T4]["peak_multiple"], ent[T4]["sold_pct"]),
+              (None, None, None))
+        check("and the summary leaves it out of the best, and says so",
+              (r["summary"]["total"], r["summary"]["open"], r["summary"]["exited"],
+               r["summary"]["hit_2x"], r["summary"]["hit_10x"],
+               r["summary"]["best_peak"], r["summary"]["unmeasured"]),
+              (4, 3, 1, 3, 1, 13.1, 1))
+        check("who, where it is tracked, its cards, and the ways out",
+              (r["nickname"], [x["room_label"] for x in r["rooms"]],
+               r["total_cards"], r["links"]["wallet"], r["links"]["alerts"],
+               r["provider_calls"]),
+              ("Hist Lad", ["Home"], 1, f"/admin/wallets/solana/{W}",
+               f"/admin/tracked-alerts?chain=solana&wallet={W}", 0))
+        check("a chain the bot does not serve is refused",
+              client.get(f"/admin/api/tracked-wallets/dogechain/{W}/history",
+                         headers=h).status_code, 400)
+
+        def counted(*a, **k):
+            calls.append(a[0] if a else k.get("chain"))
+            return real_series(*a, **k)
+        PH.series = counted
+        tw.forget_cache()
+        perf = client.get("/admin/api/tracked-wallets?who=mine", headers=h).json()
+        rows = {x["address"]: x for x in perf["rows"]}
+        check("every Tracked Wallets card carries its 30 days, a gap kept a gap",
+              ([d["total_pnl_usd"] for d in rows[W]["series_30d"]],
+               rows[W2]["series_30d"]), ([250.0, None, 900.0], []))
+        check("and what became of its entries",
+              (rows[W]["entries"]["total"], rows[W]["entries"]["best_peak"],
+               rows[W2]["entries"]["total"], rows[W2]["entries"]["best_peak"]),
+              (4, 13.1, 0, None))
+        check("in ONE batched series read for the chain, inside the build",
+              calls, ["solana"])
+    finally:
+        PH.series = real_series
+        tw.forget_cache()
+        _personal_restore(saved)
+        restore_env()
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_tracked_alerts_is_a_tab_beside_wallet_and_every_way_in_links_to_it():
+    """The second half of the report: "or if it did I couldn't navigate."
+    Tracked Alerts is a tab of the Alerts workspace right after Wallet (no
+    sidebar slot), lazily loaded, reading endpoints that exist; every place
+    a tracked wallet appears leads to it -- each Tracked Wallets card, the
+    Wallet Alerts page (which claimed "Buys by tracked and watched wallets"
+    and greyed out Buy/Sell/DCA as never written), the Live Tokens row's
+    triggering wallet and the wallet page's Alerts slot. The Track modal
+    draws no dollar box for a bar-free follow-up."""
+    import io
+    import os
+    import re
+    from ops import qa as QA, routes as R
+    from services import tracked_feed as tf
+    os.environ["ADMIN_API_TOKEN"] = "qa-parse-token"
+    _ops_store("ops-tracked-nav.db")
+    QA.reset_for_tests()
+    R.pages.cache_clear()
+
+    def src(p):
+        return io.open(p, encoding="utf-8").read()
+
+    nav = src("dashboard/web/src/lib/nav.ts")
+    main = src("dashboard/web/src/main.tsx")
+    entry = nav.split('{ path: "tracked-alerts",', 1)[1].split("}", 1)[0]
+    check("the page is in the registry, titled and labelled",
+          ('title: "Tracked Alerts"' in entry, 'tabLabel: "Tracked"' in entry,
+           'workspace: "alerts"' in entry, "primary" in entry), (True, True, True, False))
+    check("right after Wallet in the Alerts strip",
+          'pages: ["alerts", "tracked-alerts", "performance", "activity"]' in nav, True)
+    check("its own chunk, named like its file, and routed",
+          ('const TrackedAlerts = lazy(() => import("./pages/TrackedAlerts"));' in main,
+           '{ path: "tracked-alerts", element: <TrackedAlerts /> }' in main), (True, True))
+    page = next((p for p in R.pages() if p["path"] == "tracked-alerts"), {})
+    check("ops QA sees a non-primary Monitor tab of the alerts workspace",
+          (page.get("workspace"), page.get("primary"), page.get("group")),
+          ("alerts", False, "Monitor"))
+    got = QA.apis_for("tracked-alerts")
+    check("it reads the feed and the wallet history",
+          got["apis"], ["/tracked-alerts", "/tracked-wallets/{}/{}/history"])
+    check("and both are served", all(QA._endpoint_exists(a) for a in got["apis"]), True)
+    check("the audit finds nothing on it",
+          [f for f in QA.semantic()["findings"] if f["route"] == "tracked-alerts"], [])
+    check("and its purpose is declared", "tracked-alerts" in QA.CONTRACTS, True)
+
+    ta = src("dashboard/web/src/pages/TrackedAlerts.tsx")
+    block = ta.split("const CHIPS", 1)[1].split("];", 1)[0]
+    check("the page's chips are the service's chips, in order",
+          re.findall(r'\["([a-z_]*)", "([^"]+)"\]', block), list(tf.CHIPS))
+    check("filters live in the URL, text debounced, paged by offset, one clock for the feed",
+          ('useUrlState<string>("kind"' in ta, "window.setTimeout(" in ta,
+           'useUrlNumber("offset"' in ta, ta.count("useLive<TrackedAlertFeed>")),
+          (True, True, True, 1))
+    check("a row leads to the wallet, and the wallet panel draws realised and total P&L",
+          ("navigate(`/admin/wallets/${r.chain}/${r.wallet}?from=tracked`)" in ta,
+           "<Lines" in ta and '"realised_usd"' in ta and '"total_pnl_usd"' in ta),
+          (True, True))
+    check("and the empty page says why it may be empty",
+          "earlier tracked cards were never stored" in " ".join(ta.split()), True)
+
+    tw_page = src("dashboard/web/src/pages/TrackedWallets.tsx")
+    check("each Tracked Wallets card links to its alerts, draws its 30 days and its entries",
+          ("trackedAlertsHref(r.chain, r.address)" in tw_page, "Alerts →" in tw_page,
+           "<Spark points={pts}" in tw_page, "<EntryLine e={r.entries}" in tw_page),
+          (True, True, True, True))
+    check("and a link can open one card", 'useUrlState<string>("wallet"' in tw_page, True)
+    tracked = src("dashboard/web/src/lib/tracked.ts")
+    check("the link is the route the brief names",
+          "return `/admin/tracked-alerts?${q}`;" in tracked, True)
+    alerts = src("dashboard/web/src/pages/Alerts.tsx")
+    check("Wallet Alerts no longer claims tracked buys it never lists",
+          "Buys by tracked and watched wallets" in alerts, False)
+    check("and sends Buy / Sell / DCA to the Tracked tab instead of greying them out",
+          ('const TRACKED_HREF = "/admin/tracked-alerts";' in alerts,
+           "to={TRACKED_HREF}" in alerts, '["buy", "Buy", NOT_WRITTEN]' in alerts,
+           '["dca", "DCA", NOT_WRITTEN]' in alerts), (True, True, False, False))
+    live_tokens = src("dashboard/web/src/pages/WalletAlphaWatches.tsx")
+    check("a wallet-triggered token names its wallet as a link",
+          "address={r.first_tracked_wallet}" in live_tokens, True)
+    intel = src("dashboard/web/src/components/WalletIntel.tsx")
+    check("the wallet page's Alerts slot renders the tracked cards and the way to all of them",
+          ("const tr = a.tracked;" in intel, "All in Tracked Alerts →" in intel), (True, True))
+    modal = src("dashboard/web/src/components/TrackWalletModal.tsx")
+    check("a bar-free follow-up gets no dollar box in the Track modal",
+          ("{key ? (" in modal, "no dollar bar" in modal), (True, True))
+    os.environ.pop("ADMIN_API_TOKEN", None)
+
+
 @_restores_ops_env
 @_restores_admin_env
 def test_the_sidebar_is_small_and_nothing_became_unreachable():

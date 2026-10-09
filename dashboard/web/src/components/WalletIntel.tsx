@@ -1300,6 +1300,12 @@ export function Funding({ chain, f, r }: {
 export function AlertHistory({ chain, a, from }: {
   chain: string; a: Intel["alerts"]; from?: string;
 }) {
+  // The cards it raised as a TRACKED wallet, in this same slot (the layout is
+  // the owner's; nothing is added beside it). They live in their own ledger,
+  // so this panel told a tracked wallet's page "never been on an alert"
+  // while the owner held its BUY card.
+  const tr = a.tracked;
+  const trRows = tr?.rows ?? [];
   return (
     <Panel
       title="Alert history"
@@ -1308,6 +1314,34 @@ export function AlertHistory({ chain, a, from }: {
         <Badge key={t.alert_type} tone="muted">{t.alert_type} · {t.n}</Badge>
       ))}
     >
+      <h4 className="ta-sub">
+        As a tracked wallet{tr ? ` · ${num(tr.total)} card${tr.total === 1 ? "" : "s"}` : ""}
+        {tr && tr.total > 0 && <> · <Link to={tr.link}>All in Tracked Alerts →</Link></>}
+      </h4>
+      {tr === null || tr === undefined
+        ? <p className="muted small">Its tracked-wallet cards could not be read.</p>
+        : (
+          <Table
+            dense
+            head={["When", "Card", "Token", "Size", "MC", "Room", "Status"]}
+            rows={trRows.map((r) => [
+              <span title={stamp(r.created_at)}>{ago(r.created_at)} ago</span>,
+              <Badge tone={r.group === "entry" ? "ok" : r.group === "exit" ? "bad" : "info"}>
+                {r.kind_label}
+              </Badge>,
+              <TokenLink chain={r.chain} token={r.token} symbol={r.symbol} />,
+              r.kind === "multiple" ? <span className="muted">—</span>
+                : r.usd === null ? <span className="muted" title="never $0">unpriced</span>
+                : usd(r.usd),
+              usd(r.mcap_usd),
+              r.room_label,
+              r.sent ? <Badge tone="ok">Sent</Badge>
+                : <span title={r.status}><Badge tone="warn">Not sent</Badge> <span className="muted small">{r.why ?? r.status}</span></span>,
+            ])}
+            empty="No tracked-wallet card recorded for it. Cards are recorded from this release on."
+          />
+        )}
+      <h4 className="ta-sub">On watched-token alerts</h4>
       <Table
         dense
         head={["When", "Type", "Token", "Bought", "MC at alert", "Signal",
@@ -1327,7 +1361,7 @@ export function AlertHistory({ chain, a, from }: {
                     title={`at ${r.outcome_horizon}`}>{pct(r.outcome_pct as number)}</span>
             : <span className="muted">pending</span>,
         ])}
-        empty="This wallet has never been on an alert."
+        empty="No watched-token alert has named this wallet."
       />
     </Panel>
   );

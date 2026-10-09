@@ -18,6 +18,7 @@ const UserDetail = lazy(() => import("./pages/UserDetail"));
 const Watches = lazy(() => import("./pages/Watches"));
 const Alerts = lazy(() => import("./pages/Alerts"));
 const AlertDetail = lazy(() => import("./pages/AlertDetail"));
+const TrackedAlerts = lazy(() => import("./pages/TrackedAlerts"));
 const Tokens = lazy(() => import("./pages/Tokens"));
 const TokenDetail = lazy(() => import("./pages/TokenDetail"));
 const Wallets = lazy(() => import("./pages/Wallets"));
@@ -102,6 +103,7 @@ const router = createBrowserRouter([
       { path: "watches", element: <Watches /> },
       { path: "alerts", element: <Alerts /> },
       { path: "alerts/:id", element: <AlertDetail /> },
+      { path: "tracked-alerts", element: <TrackedAlerts /> },
       { path: "tokens", element: <Tokens /> },
       { path: "tokens/:chain/:token", element: <TokenDetail /> },
       { path: "wallets", element: <Wallets /> },

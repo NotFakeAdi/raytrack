@@ -230,8 +230,10 @@ def feed(*, chain: str | None = None, wallet: str | None = None,
 
 @safe(dict)
 def counts(*, chain: str | None = None, wallet: str | None = None,
-           since: int | None = None) -> dict:
-    """{kind: {state: n}} for the feed's filter chips."""
+           since: int | None = None, token: str | None = None) -> dict:
+    """{kind: {state: n}} for the feed's filter chips. `token` narrows them
+    the way `feed(token=)` narrows the list: chips counting every token
+    beside a list of one would promise rows the list cannot show."""
     where, args = [], []
     if chain:
         where.append("chain=?")
@@ -239,6 +241,9 @@ def counts(*, chain: str | None = None, wallet: str | None = None,
     if wallet:
         where.append("wallet=?")
         args.append(norm_address(chain or "solana", wallet))
+    if token:
+        where.append("token=?")
+        args.append(norm_address(chain or "solana", token))
     if since:
         where.append("created_at >= ?")
         args.append(int(since))

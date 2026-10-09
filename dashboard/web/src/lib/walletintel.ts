@@ -15,6 +15,7 @@
 
 import type { State } from "./ui";
 import type { OperatorGroup } from "./operators";
+import type { TrackedAlert, TrackedChip } from "./tracked";
 
 export const HORIZONS = ["5d", "7d", "30d", "60d", "90d", "180d", "1y", "all"] as const;
 export type Horizon = (typeof HORIZONS)[number];
@@ -756,6 +757,15 @@ export interface Intel {
     })[];
     by_type: { alert_type: string; n: number }[];
     note: string;
+    /** The cards it raised as a TRACKED wallet (`tracked_alerts`). null is
+     *  a read that failed -- not "none". */
+    tracked?: {
+      rows: TrackedAlert[];
+      total: number;
+      chips: TrackedChip[];
+      link: string;
+      note: string;
+    } | null;
   };
   coverage: {
     components: Record<string, { state: string; value: number | null; detail: string }>;

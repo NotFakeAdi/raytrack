@@ -96,6 +96,15 @@ CONTRACTS: dict = {
     "alerts": {"purpose": "wallet alerts that fired, newest first",
                "primary": ["main table, main .empty"],
                "empty_ok": ["No alerts"]},
+    # The tracked wallets' own cards (`tracked_alerts`), which no alert
+    # page used to read. Empty is legitimate until the first card lands:
+    # nothing before this release was stored.
+    "tracked-alerts": {
+        "purpose": "every card a tracked wallet raised, by category and "
+                   "room, sent or not and why",
+        "primary": ["main table, main .empty-explained"],
+        "empty_ok": ["No tracked-wallet card recorded yet",
+                     "No card matches these filters"]},
     "tokens": {"purpose": "tokens the bot has seen, with market state",
                "primary": ["main table, main .empty"]},
     "wallets": {"purpose": "every wallet in the record",

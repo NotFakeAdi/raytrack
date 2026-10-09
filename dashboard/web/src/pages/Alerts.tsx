@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { StackedBars } from "../lib/charts";
 import { SavedViews } from "../components/Workspace";
 import { useLive } from "../lib/refresh";
@@ -47,6 +48,11 @@ const ALL_ON = () => true;
 const TOKEN_LOCKED = (c: { key: string }) => c.key === "token";
 const PAGE = 80;
 const NOT_WRITTEN = "Not a wallet-alert type this pipeline writes — this filter could only ever return nothing.";
+// Buy, sell and DCA cards ARE written -- by tracked wallets, into their own
+// ledger (`tracked_alerts`), which this page does not read. They were three
+// greyed chips saying "not written"; the owner, holding a tracked BUY card,
+// read that as "it is not on the dashboard". Now a link to where they are.
+const TRACKED_HREF = "/admin/tracked-alerts";
 /** Part 23's time ranges, as hours. "all" sends no bound. */
 const RANGES: [string, number | null][] = [
   ["1h", 1], ["6h", 6], ["24h", 24], ["7d", 168], ["30d", 720], ["all", null],
@@ -131,7 +137,9 @@ export default function Alerts() {
       <div className="page-head">
         <h1>Wallet Alerts</h1>
         <span className="sub">
-          Buys by tracked and watched wallets, with what happened after.
+          Judge alerts on watched tokens (dormant, fresh and whale buyers), with
+          what happened after. Tracked wallets' buy, sell and DCA cards are
+          under <Link to={TRACKED_HREF}>Tracked</Link>.
         </span>
         <span className="spacer" />
         <Freshly state={alerts.state} updatedAt={alerts.updatedAt}
@@ -163,10 +171,10 @@ export default function Alerts() {
           <SavedViews page="alerts" />
         </div>
         <div className="filter-row">
-          {/* Part 18. DCA, buy, sell and cluster are named by the brief but
-              are not wallet-alert types this pipeline writes; they are shown
-              disabled, with the reason, rather than as filters that can only
-              ever return nothing. */}
+          {/* Part 18. Cluster is named by the brief but is not a wallet-alert
+              type any pipeline writes; it is shown disabled, with the reason,
+              rather than as a filter that can only ever return nothing. Buy,
+              sell and DCA are tracked-wallet cards: a link, after the row. */}
           <Segmented label="Type" value={kind} onChange={setKind}
                      options={[["", "All"], ["dormant", "Dormant"], ["fresh", "Fresh"],
                                ["whale", "Whale"], ["dormant_whale", "Dormant + Whale"],
@@ -183,8 +191,11 @@ export default function Alerts() {
                                ...((types.data?.kinds?.smart_money ?? 0) > 0
                                    || (types.data?.types ?? []).some((t) => t.type === "smart_money"))
                                  ? [["smart_money", "Smart money"] as [string, string]] : [],
-                               ["dca", "DCA", NOT_WRITTEN], ["buy", "Buy", NOT_WRITTEN],
-                               ["sell", "Sell", NOT_WRITTEN], ["cluster", "Cluster", NOT_WRITTEN]]} />
+                               ["cluster", "Cluster", NOT_WRITTEN]]} />
+          <Link className="tracked-link" to={TRACKED_HREF}
+                title="Tracked wallets' cards: buys, adds, sells, take profit, exits, transfers, multiples">
+            Buy · Sell · DCA → Tracked
+          </Link>
         </div>
         <div className="filter-row">
           <Segmented label="Outcome" value={outcome} onChange={setOutcome}

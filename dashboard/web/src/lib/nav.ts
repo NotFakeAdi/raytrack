@@ -108,7 +108,7 @@ export const WORKSPACES: WorkspaceDef[] = [
   { key: "scans", home: "scans", title: "Scans",
     pages: ["scans"] },
   { key: "alerts", home: "alerts", title: "Alerts",
-    pages: ["alerts", "performance", "activity"] },
+    pages: ["alerts", "tracked-alerts", "performance", "activity"] },
   { key: "health", home: "health", title: "Health",
     pages: ["health", "ops", "ops/incidents", "ops/qa"] },
   { key: "providers", home: "providers", title: "Providers",
@@ -232,6 +232,17 @@ export const PAGES: PageDef[] = [
   { path: "alerts", title: "Wallet Alerts", icon: "bell", group: "Monitor",
     primary: true, workspace: "alerts", tabLabel: "Wallet",
     keywords: ["alert", "buy", "dormant", "fresh", "whale"] },
+  // Reported with a tracked wallet's BUY card in a group: "I wanna see this
+  // tracking alert on dashboard in the respective category and it didnt
+  // show, or if it did I couldn't navigate". A tab beside Wallet, not a
+  // sidebar entry: Monitor keeps its free slot, and Alerts is where the
+  // owner looks for an alert by category.
+  { path: "tracked-alerts", title: "Tracked Alerts", icon: "bell",
+    group: "Monitor", workspace: "alerts", tabLabel: "Tracked",
+    keywords: ["tracked", "tracked wallet", "buy", "sell", "take profit",
+               "exit", "transfer", "moved out", "multiple", "2x", "milestone",
+               "confluence", "not sent", "suppressed", "position",
+               "performance over time"] },
   { path: "performance", title: "Signal Outcomes", icon: "chart",
     group: "Monitor", workspace: "alerts", tabLabel: "Outcomes",
     keywords: ["roi", "outcome", "signal", "horizon", "performance",

@@ -39403,6 +39403,55 @@ def test_every_registry_wallet_with_trades_gets_a_verdict_not_only_the_universe(
           (False, False, False, False))
 
 
+def test_the_verdict_sweep_reaches_evm_wallets_on_older_rules():
+    """Production showed ONE good wallet and the roster's baseline stuck in
+    WAVE with 373 verdicts on the previous rules VERSION. `sweep_verdicts`
+    sorted every Solana wallet ahead of every EVM wallet and took 600; with
+    2,219 Solana wallets holding trades, no EVM wallet ever entered the
+    window, so their older-VERSION verdicts were never re-assessed, the
+    baseline never left WAVE and `wallet_roster.build()` never ran. A
+    verdict on an older VERSION is due whatever its chain; Solana goes first
+    only among wallets never assessed at all."""
+    import time as _t
+    from data import engine, repo, wallet_verdicts as V
+    from data.models import Trade
+    from services import wallet_evaluator as WE, wallet_roster as WR
+    _fresh_store()
+    now = int(_t.time())
+    sol = ["Wave" + c * 40 for c in "ABC"]
+    eth = "0x" + "ab" * 20
+    for w in sol:
+        repo.upsert_wallet("solana", w)
+    repo.upsert_wallet("ethereum", eth)
+    n = 0
+    for w, chain in [(x, "solana") for x in sol] + [(eth, "ethereum")]:
+        for i in range(3):
+            n += 1
+            repo.ingest_trade(Trade(chain=chain, tx_hash=f"wv{n}", wallet=w,
+                                    token="T" + "t" * 40, side="buy",
+                                    qty=10.0, usd=100.0, price_usd=10.0,
+                                    ts=now - 86400 * (10 - i), source="webhook"))
+    WE.sweep_verdicts(now=now)
+    engine.execute("UPDATE wallet_verdicts SET quality_version=? "
+                   "WHERE chain='ethereum'", (V.VERSION - 1,), write=True)
+    check("one verdict is on the older rules, like production",
+          WR.baseline(count=True)["state"], WR.WAVE)
+    keep = WE.SWEEP_CANDIDATES
+    try:
+        # A window smaller than the Solana wallets with trades, as 600 is
+        # smaller than production's 2,219.
+        WE.SWEEP_CANDIDATES = 2
+        got = WE.sweep_verdicts(now=now + 60)
+    finally:
+        WE.SWEEP_CANDIDATES = keep
+    ver = engine.scalar("SELECT quality_version FROM wallet_verdicts "
+                        "WHERE chain='ethereum'")
+    check("the EVM verdict on the older rules is re-assessed",
+          (got.get("assessed"), ver), (1, V.VERSION))
+    check("so the roster leaves its silent rebuild",
+          WR.baseline(count=True)["state"] != WR.WAVE, True)
+
+
 def test_every_never_read_solana_wallet_is_queued_below_discovery():
     """History for the whole registry, without crowding out a fresh scan.
 

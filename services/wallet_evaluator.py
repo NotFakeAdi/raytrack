@@ -396,8 +396,16 @@ def _roster_observe(chain: str, wallet: str, previous: dict | None,
 # Only wallets with a RECORDED TRADE are candidates: `wallet_verdicts.stale`
 # leaves the rest out, because a verdict over no data is a claim from nothing
 # -- they get one once `wallet_backfill.registry_sweep` has read their
-# history. Never-assessed first, Solana first among those, then the oldest
-# verdicts, so the pass works through the backlog and then keeps it fresh.
+# history. Never-assessed first (Solana first among THOSE only), then any
+# verdict on an older rules VERSION, then the oldest verdicts, so the pass
+# works through the backlog and then keeps it fresh.
+#
+# Solana first was once across EVERY wallet, and that froze the good-wallet
+# list on production at 1: 2,219 Solana wallets with trades filled the
+# 600-wallet window ahead of every EVM wallet, so 373 EVM verdicts on the
+# previous rules VERSION were never re-assessed, the roster's baseline stayed
+# in its silent rebuild (WAVE) for ever, and `build()` refused to run. A
+# verdict on an older VERSION is due whatever its chain.
 SWEEP_VERDICTS = 150
 SWEEP_CANDIDATES = 600
 
@@ -405,16 +413,19 @@ SWEEP_CANDIDATES = 600
 def sweep_verdicts(limit: int = SWEEP_VERDICTS,
                    now: int | None = None) -> dict:
     """(Re)assess registry wallets with trades whose verdict is due."""
+    from data import wallet_verdicts as V
     rows = engine.query(
         "SELECT w.chain AS chain, w.address AS address FROM wallets w "
         "LEFT JOIN wallet_verdicts v "
         "ON v.chain=w.chain AND v.wallet=w.address "
         "WHERE EXISTS (SELECT 1 FROM trades t "
         "              WHERE t.chain=w.chain AND t.wallet=w.address) "
-        "ORDER BY CASE WHEN v.assessed_at IS NULL THEN 0 ELSE 1 END, "
-        "CASE WHEN w.chain='solana' THEN 0 ELSE 1 END, "
+        "ORDER BY CASE WHEN v.assessed_at IS NULL THEN 0 "
+        "WHEN COALESCE(v.quality_version, 0) < ? THEN 1 ELSE 2 END, "
+        "CASE WHEN v.assessed_at IS NULL AND w.chain <> 'solana' "
+        "THEN 1 ELSE 0 END, "
         "COALESCE(v.assessed_at, 0) "
-        "LIMIT ?", (SWEEP_CANDIDATES,)) or []
+        "LIMIT ?", (V.VERSION, SWEEP_CANDIDATES)) or []
     out = refresh_verdicts([(r["chain"], r["address"]) for r in rows],
                            now=now, limit=limit)
     out["candidates"] = len(rows)

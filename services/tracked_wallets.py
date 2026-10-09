@@ -18,8 +18,10 @@ WHAT IS RECORDED VS WHAT ALERTS. A streamed (Solana) wallet has every swap
 recorded as a trade, and the transfers, airdrops and mints the stream carries
 recorded beside them; DCA and position changes are read from those trades.
 Only the categories that can FIRE are offered as alerts
-(`trackprefs.ALERT_KINDS`); transfers, mints and airdrops are recorded, not
-alerted. EVM wallets are saved, not streamed: no alert box is offered.
+(`trackprefs.ALERT_KINDS`, filtered by `offered_kinds`); mints and airdrops
+are recorded, not alerted, and a transfer OUT is alerted only while the
+second (TRANSFER) webhook streams. EVM wallets are saved, not streamed: no
+alert box is offered.
 
 NICKNAMES. An explicit name from the dashboard or from an ADMIN is written to
 `data/nicknames` -- the canonical label every surface shows. A non-admin's
@@ -69,6 +71,13 @@ NOT_ALERTED_WHY = (
     "stream carries swap transactions, and an inbound token has no price, "
     "so an alert could neither fire reliably nor say how big it was.")
 
+#: While the transfers webhook streams tracked wallets' TRANSFER
+#: transactions, a held token moved OUT is alerted ("Tokens moved out").
+NOT_ALERTED_WHY_STREAMED = (
+    "Token mints and airdrops are recorded, not alerted: an inbound token "
+    "has no price and no decision behind it. A held token moved OUT is "
+    "alerted as \"Tokens moved out\", as a reply to its buy card.")
+
 EVM_WHY = (
     "EVM wallets are saved, not streamed: nothing reads their trades live, so "
     "no alert can fire. Their history comes from on-demand reads only.")
@@ -80,11 +89,35 @@ MAX_BAR_USD = 1_000_000_000.0
 
 # ------------------------------------------------------------ vocabulary --
 
+def _streams_transfers() -> bool:
+    """Is the tracked wallets' TRANSFER webhook live right now? Wrapped:
+    unknown is "no", so the box is not offered on a guess."""
+    try:
+        import transfer_feed
+        return transfer_feed.streaming()
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
+def offered_kinds() -> list[str]:
+    """The alert categories a Track offers RIGHT NOW: every category that
+    can fire. "Tokens moved out" only while the transfers webhook is synced
+    -- a checkbox that cannot fire must not exist."""
+    stream = _streams_transfers()
+    return [k for k, v in trackprefs.ALERT_KINDS.items()
+            if v.get("streamed") != "transfers" or stream]
+
+
 def _bar_rows(chat_id=None) -> list[dict]:
-    """Each USD bar with its default -- this room's value when one is given."""
+    """Each USD bar with its default -- this room's value when one is given.
+    A bar-free follow-up (price multiples, a transfer) has no row: its own
+    rule decides it, and a dollar box beside it would be a control that
+    changes nothing."""
     out = []
     for kind, spec in trackprefs.ALERT_KINDS.items():
         key = spec["usd_key"]
+        if not key:
+            continue
         attr, _cast = config.TUNABLE[key]
         value = (trackprefs.setting(chat_id, key) if chat_id is not None
                  else getattr(config, attr))
@@ -98,17 +131,33 @@ def vocabulary() -> dict:
     """Everything the Track modal renders, from the code that decides it.
 
     The modal asks rather than keeping a list, so an alert box appears there
-    only by existing in `trackprefs.ALERT_KINDS` -- which is the list
-    `app.evaluate` fires from."""
+    only by existing in `trackprefs.ALERT_KINDS` -- which is the list the
+    alert path fires from -- AND being able to fire now (`offered_kinds`).
+    Transfers are alerted (as "Tokens moved out") only while the transfers
+    webhook streams them; otherwise they are recorded, not alerted."""
+    offered = offered_kinds()
+    stream = "transfer_out" in offered
+    record = []
+    for r in RECORD_KINDS:
+        row = dict(r)
+        if row["key"] == "transfers" and stream:
+            row["alert"] = "transfer_out"
+            row["how"] = ("token transfers of streamed wallets, in "
+                          "token_transfers, from a second webhook that "
+                          "carries their TRANSFER transactions")
+        record.append(row)
     return {
-        "record": [dict(r) for r in RECORD_KINDS],
-        "alerts": [{"key": k, "label": v["label"], "what": v["what"],
-                    "usd_key": v["usd_key"]}
-                   for k, v in trackprefs.ALERT_KINDS.items()],
-        "defaults": {"alerts_on": list(trackprefs.DEFAULT_ALERTS)},
+        "record": record,
+        "alerts": [{"key": k, "label": trackprefs.ALERT_KINDS[k]["label"],
+                    "what": trackprefs.ALERT_KINDS[k]["what"],
+                    "usd_key": trackprefs.ALERT_KINDS[k]["usd_key"]}
+                   for k in offered],
+        "defaults": {"alerts_on": [k for k in trackprefs.DEFAULT_ALERTS
+                                   if k in offered]},
         "thresholds": _bar_rows(),
-        "not_alerted": [r["key"] for r in RECORD_KINDS if not r["alert"]],
-        "not_alerted_why": NOT_ALERTED_WHY,
+        "not_alerted": [r["key"] for r in record if not r["alert"]],
+        "not_alerted_why": (NOT_ALERTED_WHY_STREAMED if stream
+                            else NOT_ALERTED_WHY),
         "evm": EVM_WHY,
         "rules": {"dca_min_buys": trackprefs.DCA_MIN_BUYS,
                   "dca_window_days": trackprefs.DCA_WINDOW_DAYS,
@@ -260,7 +309,15 @@ def track(address: str, *, scope, user_id, nickname=None, alerts_on=None,
         cats = list(alerts_on)
     cats = clean_alerts_on(cats, fam)
     bars = clean_thresholds(thresholds) if thresholds is not None else None
-    personal.set_prefs(scope, user_id, addr, alerts_on=cats, thresholds=bars)
+    # What the person was SHOWN when they chose, recorded here rather than
+    # sent by the modal (so no front end has to): a box they left unticked
+    # stays off, and a category added after they chose is not one they
+    # declined (`trackprefs.kinds_on`). Only when they chose: a Track that
+    # keeps the entry's own categories was shown nothing new.
+    offered = (offered_kinds() if alerts_on is not None and fam == "solana"
+               else None)
+    personal.set_prefs(scope, user_id, addr, alerts_on=cats, thresholds=bars,
+                       alerts_offered=offered)
 
     if fam == "solana":
         if alerts == KEEP:

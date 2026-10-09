@@ -549,6 +549,47 @@ async def _warm_sol_price() -> None:
         print("[sol price]", type(e).__name__)
 
 
+def _crowd_record(conf: dict, tok: dict) -> dict:
+    """The measured fields a confluence row stores: the combined USD (None
+    when nothing in it was priced -- never $0), the counts."""
+    return {"symbol": tok.get("symbol"), "usd": conf.get("combined_usd"),
+            "detail": {"wallets": len(conf.get("wallets") or []),
+                       "independent": conf.get("independent"),
+                       "tier": conf.get("tier"), "trades": conf.get("trades"),
+                       "side": conf.get("side")}}
+
+
+def _record_home_crowd(conf: dict, got: dict, mint: str, side: str,
+                       tok: dict, now: int) -> None:
+    """The home group's confluence copy goes through ops delivery, not
+    `alerts.deliver`, so it is recorded here: one tracked_alerts row per
+    member in each home room the dispatch SENT it to, with its message id --
+    a member's sell there then replies to it. Wrapped: never the card's
+    problem."""
+    try:
+        from ops import destinations as _D
+        from services import confluence as CF
+        by_id = {int(d["id"]): d.get("address") for d in _D.all_rows()}
+        key = CF.key_for(conf, now)
+        kind = "sell" if side == "sell" else "confluence"
+        rec = _crowd_record(conf, tok)
+        rec["detail"]["via"] = "the home group's ops copy"
+        for row in (got or {}).get("rows") or []:
+            if row.get("state") != "SENT" or not row.get("message_id"):
+                continue
+            try:
+                chat = int(str(by_id.get(int(row.get("destination_id") or 0))))
+                mid = int(str(row["message_id"]))
+            except (TypeError, ValueError):
+                continue
+            for m in conf.get("wallets") or []:
+                alerts.track_row("solana", mint, m["wallet"], kind,
+                                 f"{key}:{m['wallet']}", chat, "SENT",
+                                 message_id=mid, categories=[kind], **rec)
+    except Exception as e:                                   # noqa: BLE001
+        print("[confluence record]", type(e).__name__, str(e)[:120])
+
+
 async def _confluence(leg: dict) -> set:
     """Several tracked wallets moving one token together: ONE card per room
     that tracks them, and ONE copy for the home group (owner sections
@@ -637,6 +678,7 @@ async def _confluence(leg: dict) -> set:
             got = await send(home, text=alerts.confluence_card(
                 home, tok, names, verdicts), now=now)
             reached = set(got.get("reached") or ())
+            _record_home_crowd(home, got, mint, side, tok, now)
             if CF.member(home, wallet):
                 covered |= reached
 
@@ -660,13 +702,17 @@ async def _confluence(leg: dict) -> set:
                 continue
             names = {**personal.names_in([to], every), **canon}
             ws = [m["wallet"] for m in conf["wallets"]]
+            # One tracked_alerts row per member, the same message id, so
+            # each member's sell or transfer later replies to this card.
             landed = await alerts.deliver(
                 client, alerts.confluence_card(conf, tok, names, verdicts),
                 mint, [slot["r"]], event_id=key, kind=kind, leg=leg,
                 cluster_n=conf["independent"],
                 cluster_usd=conf["combined_usd"],
                 recheck=lambda r, ws=ws: any(
-                    personal.still_wants(r, w) for w in ws))
+                    personal.still_wants(r, w) for w in ws),
+                card_kind="sell" if side == "sell" else "confluence",
+                members=ws, record=_crowd_record(conf, tok))
             if landed and CF.member(conf, wallet):
                 covered.add(to)
             if landed and side == "buy":
@@ -676,12 +722,40 @@ async def _confluence(leg: dict) -> set:
     return covered
 
 
+def _ledger_position(leg: dict) -> dict | None:
+    """The ledger's `positions` row for this leg's wallet and token, or None
+    when the store cannot answer. One primary-key read, wrapped."""
+    try:
+        from data import repo as _repo
+        return _repo.get_position("solana", leg["wallet"], leg["mint"])
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def _leg_positions(leg: dict, before: dict | None,
+                   after: dict | None) -> tuple:
+    """(before, after) as the card may read them. When recording the leg
+    changed nothing -- the trade was already in the ledger (a history
+    backfill can land the same swap seconds earlier) -- `before` already
+    includes it, and reading it as the bag BEFORE would call a first buy an
+    add and a full exit a sell from nothing. Then before is unknown."""
+    if before and after:
+        n = "buys" if leg.get("side") == "buy" else "sells"
+        if int(after.get(n) or 0) <= int(before.get(n) or 0):
+            return None, after
+    return before, after
+
+
 async def evaluate(leg: dict, covered: set | None = None) -> None:
     """Decide whether this leg is worth a message, then send it.
 
     `covered` is what `_confluence` returned: rooms where a confluence card
     already carries this wallet's trade. They do not get the single card as
-    well -- one fact, one card; a member's top-up is aggregated there."""
+    well -- one fact, one card; a member's top-up is aggregated there.
+
+    Every room a leg is dropped for gets the reason in both ledgers
+    (`alerts.suppress` / `alerts.deliver` -> `db.notifications` and
+    `tracked_alerts`): these early returns used to leave no trace at all."""
     mint, wallet, side = leg["mint"], leg["wallet"], leg["side"]
     sol, qty = leg["sol"], leg.get("qty") or 0.0
 
@@ -692,11 +766,18 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # asked for.
     recips = personal.recipients(wallet, ts=ts)
     event_id = f"{side}:{leg.get('sig')}:{wallet}"
+    # What the ledger alone says this leg was (add / exit / sell ...), for
+    # the rows of rooms dropped before anything is priced.
+    early = trackprefs.position_change(
+        side, qty=qty, usd=None, before=leg.get("pos_before"),
+        after=leg.get("pos_after"))
+    drop = dict(event_id=event_id, kind=side, mint=mint, wallet=wallet,
+                card_kind=trackprefs.card_kind(side, early, ()),
+                record={"tx_hash": leg.get("sig"), "qty": qty or None})
     if covered:
-        for r in [r for r in recips if r["deliver_to"] in covered]:
-            db.notify_skip(r["deliver_to"], event_id, side,
-                           "carried by the confluence card in this room",
-                           entity=wallet, user_id=r["user_id"])
+        alerts.suppress([r for r in recips if r["deliver_to"] in covered],
+                        why="carried by the confluence card in this room",
+                        **drop)
         recips = [r for r in recips if r["deliver_to"] not in covered]
     if not recips:
         return
@@ -704,36 +785,164 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # A leg paid in USDC moves no SOL, and the SOL floor alone dropped a
     # $14,000 stablecoin buy here before anything sized it.
     if sol < floor and float(leg.get("usd_quote") or 0.0) < trackprefs.MIN_LEG_USD:
+        alerts.suppress(recips, why=f"under the alert floor ({floor:g} SOL "
+                                    f"and ${trackprefs.MIN_LEG_USD:.0f})",
+                        **drop)
         return
-    if cooling(mint):
+    # The per-token cooldown exists to stop BUY noise. A sell, a take profit
+    # or an exit continues a card a room already has, so it is exempt:
+    # reported, every tracked sell of a token in the 45 minutes after its
+    # buy card was dropped -- the take-profit the owner asked about among
+    # them -- and the drop was silent.
+    if side == "buy" and cooling(mint):
+        alerts.suppress(recips, why=f"token cooldown "
+                                    f"({config.TOKEN_COOLDOWN_MIN} min)",
+                        **drop)
         return
 
     tok = await enrich.token(client, mint)
     px = await enrich.sol_price(client)
     held = await enrich.holdings(client, wallet, mint)
     pos = db.position(wallet, mint)
-    seen = db.first_seen(mint)
     vname = enrich.venue(leg.get("venue"))
     # One valuation rule for the card, the gate and the ledger
     # (`flows.value_leg`): SOL at its price plus stables at a dollar, and
     # None -- never $0 -- for a leg nobody can price.
     usd, _basis = flows.value_leg(leg, px)
+    # What the leg did to the position, from the ledger's own bag before and
+    # after it (`_on_leg`): a full exit, a take profit, a trim at a loss, a
+    # sell of unknown cost, an add. Replaces the legacy `db.position` view,
+    # which forgot buys after a week and costed in SOL only.
+    change = trackprefs.position_change(
+        side, qty=qty, usd=usd, held=held, before=leg.get("pos_before"),
+        after=leg.get("pos_after"))
     # Which categories this trade is (owner sections 39-40): an important
-    # buy or sell, a new position, heavy DCA, a large position change. All
-    # from what was just read for the card; each recipient's own ticked
-    # categories and USD bars decide in `alerts.deliver`.
+    # buy or sell, a new position, heavy DCA, a large position change, an
+    # exit. All from what was just read for the card; each recipient's own
+    # ticked categories and USD bars decide in `alerts.deliver`.
     sigs = trackprefs.signals(side, qty=qty, held=held, pos=pos, usd=usd,
-                              sol=sol, sol_px=px)
+                              sol=sol, sol_px=px, change=change)
     build = alerts.sell_card if side == "sell" else alerts.buy_card
-    text = build(wallet, tok, sol, usd or 0.0, qty, vname, pos, held, seen, px)
+    text = build(wallet, tok, sol, usd, qty, vname, pos, held, None, px,
+                 change=change, sig=leg.get("sig"))
+    price = (usd / qty) if (usd and qty) else None
+    record = {"symbol": tok.get("symbol"), "tx_hash": leg.get("sig"),
+              "usd": usd, "qty": qty or None, "price_usd": price,
+              "mcap_usd": alerts._mc_at(price, tok) if price else None,
+              "detail": {"venue": vname, "sol": sol, "held": held or None,
+                         "change": change.get("kind"),
+                         "share": change.get("share"),
+                         "realised": change.get("realised"),
+                         "multiple": change.get("multiple"),
+                         "held_before": change.get("held_before")}}
     landed = await alerts.deliver(
         client, text, mint, recips, event_id=event_id,
         kind=side, wallet=wallet, leg=leg,
-        recheck=lambda r: personal.still_wants(r, wallet), signals=sigs)
-    if landed:
+        recheck=lambda r: personal.still_wants(r, wallet), signals=sigs,
+        card_kind=lambda fired: trackprefs.card_kind(side, change, fired),
+        record=record)
+    # Only a BUY starts the token's cooldown: a sell card is a follow-up,
+    # not buy noise, and must not silence the next buy either.
+    if landed and side == "buy":
         db.log_alert(mint, side, 1)
-        if side == "buy":
-            _schedule(landed, mint, "buy", tok, wallet, sol)
+        _schedule(landed, mint, "buy", tok, wallet, sol)
+
+
+async def _transfer_alerts(read: dict) -> None:
+    """A tracked wallet moving a token it HOLDS (per the ledger) to another
+    address: a reply to the buy card in every room that got one.
+
+    Reported with a tracked buy that went ~12x: "...or it took profits, or
+    transferred or anything like that". Transfers arrive on the second
+    Helius webhook (`commands.sync_transfers_webhook`, TRANSFER only, tracked
+    wallets only). Never raises into the webhook."""
+    import transfer_feed
+    if not transfer_feed.enabled():
+        return
+    for row in read.get("transfers") or []:
+        if row.get("kind") != "transfer_out" or row.get("direction") != "out":
+            continue
+        try:
+            await _transfer_out(row)
+        except Exception as e:                               # noqa: BLE001
+            print("[transfer alert]", type(e).__name__, str(e)[:120])
+
+
+def _moved_out_since(wallet: str, mint: str, since, sig: str) -> float:
+    """Tokens this wallet already moved out of this bag since it opened --
+    the `positions` row counts trades only, so a second transfer would
+    otherwise be measured against a bag the first one already shrank."""
+    try:
+        from data import engine as _engine
+        row = _engine.one(
+            "SELECT COALESCE(SUM(amount_ui), 0) AS q FROM token_transfers "
+            "WHERE chain=? AND token=? AND from_address=? AND kind=? "
+            "AND tx_hash<>? AND ts>=?",
+            ("solana", mint, wallet, "transfer_out", sig, int(since or 0)))
+        return float((row or {}).get("q") or 0.0)
+    except Exception:                                        # noqa: BLE001
+        return 0.0
+
+
+async def _transfer_out(row: dict) -> None:
+    """One transfer_out row -> a 📤 MOVED OUT reply, or nothing.
+
+    Nothing unless: the ledger holds an open bag of the token; some room
+    got an entry card for this wallet and token (`tracked_alerts.rooms_for`
+    -- a follow-up nobody asked for is not sent); that room's entry still
+    alerts and has "Tokens moved out" on; the share of the bag can be KNOWN
+    (the chain's balance after it, or a move of the whole ledger bag) and
+    is at least 5% -- dust is not a card."""
+    from data import repo as _repo, tracked_alerts as _ta
+    chain = "solana"
+    wallet, mint, sig = row.get("wallet"), row.get("token"), row.get("sig")
+    qty = float(row.get("qty") or 0.0)
+    if not (wallet and mint and sig) or qty <= 0:
+        return
+    pos = _repo.get_position(chain, wallet, mint)
+    if not trackprefs._is_open(pos):
+        return
+    rooms = {int(r["chat_id"]) for r in _ta.rooms_for(chain, wallet, mint)}
+    if not rooms:
+        return
+    ts = int(row.get("ts") or time.time())
+    recips = [r for r in personal.recipients(wallet, ts=ts)
+              if int(r["deliver_to"]) in rooms
+              and "transfer_out" in trackprefs.kinds_on(
+                  r["chat_id"], r.get("alerts_on"), r.get("alerts_offered"))]
+    if not recips:
+        return
+    held = await enrich.holdings(client, wallet, mint)
+    if held > 0:
+        share = qty / (held + qty)
+    else:
+        # The balance read said nothing (0.0 is also its failure). Known
+        # only when this moved the WHOLE bag the ledger holds.
+        bag = (float(pos.get("qty") or 0.0)
+               - _moved_out_since(wallet, mint, pos.get("opened_ts"), sig))
+        share = 1.0 if bag > 0 and qty >= bag * (1 - trackprefs.EXIT_DUST) \
+            else None
+    if share is None or share < trackprefs.TRANSFER_MIN_SHARE:
+        return
+    tok = await enrich.token(client, mint)
+    price = None
+    try:
+        price = (_repo.latest_snapshots([(chain, mint)]) or {}).get((chain, mint))
+    except Exception:                                        # noqa: BLE001
+        price = None
+    text = alerts.transfer_card(wallet, tok, qty, share,
+                                row.get("counterparty"), price=price, sig=sig)
+    await alerts.deliver(
+        client, text, mint, recips,
+        event_id=f"transfer_out:{sig}:{wallet}:{mint}", kind="transfer_out",
+        wallet=wallet, recheck=lambda r: personal.still_wants(r, wallet),
+        signals={"transfer_out": {"usd": None, "sol": 0.0, "note": None,
+                                  "share": share}},
+        card_kind="transfer_out",
+        record={"symbol": tok.get("symbol"), "tx_hash": sig, "qty": qty,
+                "detail": {"share": round(share, 4),
+                           "counterparty": row.get("counterparty"),
+                           "held_after": held or None}})
 
 
 async def _announce_release() -> None:
@@ -2188,7 +2397,14 @@ async def _on_leg(leg: dict) -> None:
               leg["sol"], leg["ts"], leg.get("qty") or 0.0,
               leg.get("venue"))
     await _warm_sol_price()
+    # The ledger's bag just before and just after this leg -- what the card
+    # classifies a sell from (full exit / took profit / trimmed) and an add
+    # from. Two primary-key reads; the position itself is rebuilt by
+    # `ingest_trade`, never here ("the alert path reads, never builds").
+    before = _ledger_position(leg)
     _record_leg(leg)
+    after = _ledger_position(leg)
+    leg["pos_before"], leg["pos_after"] = _leg_positions(leg, before, after)
     covered = await _confluence(leg)
     try:
         await evaluate(leg, covered)
@@ -2210,6 +2426,9 @@ async def hook(req: Request):
     except Exception:
         return Response(status_code=400)
     txs = body if isinstance(body, list) else [body]
+    # Which Helius webhook this came from: the main SWAP one, or the tracked
+    # wallets' TRANSFER one (same route, same auth header).
+    feed = str(req.query_params.get("feed") or "")
     # Deliveries cost credits like calls do, and on a busy watch they are the
     # larger half of the bill.
     try:
@@ -2232,7 +2451,15 @@ async def hook(req: Request):
         for leg in read["legs"]:
             await _on_leg(leg)
         _record_flows(tx, read)
+        # A held token moved out: recorded above, and now a reply to the buy
+        # card in the rooms that got one. AFTER the record, like a trade: the
+        # fact is durable before any card is tried.
+        await _transfer_alerts(read)
 
+        # The tracked wallets' TRANSFER feed (`?feed=transfers`) carries no
+        # swaps, and the watched pools are not on it.
+        if feed == "transfers":
+            continue
         # Watched tokens ride the same stream. Separate pass because the two ask
         # opposite questions: the tracker looks for wallets it already follows,
         # a watch looks for the buyer nobody knows yet.
@@ -3229,6 +3456,10 @@ def _health_doc():
         # /cmd@thebot in groups -- privacy mode, fixed by making the bot an
         # admin of the group rather than by anything in here.
         "reads_groups": bool(getattr(config, "BOT_READS_ALL", False)),
+        # The tracked wallets' TRANSFER webhook: SYNCED / UNSUPPORTED (with
+        # Helius' redacted words) / OFF / ERROR, its address count and last
+        # sync. Never the key, never the URL (`transfer_feed.state`).
+        "transfers_webhook": _timed(_t, "transfers_webhook", _transfers_health),
         "chats":       len(_timed(_t, "chats", access.chats) or []),
         # Lookups that failed and what was recovered afterwards. Silent
         # failures were being printed to readers as facts.
@@ -3380,6 +3611,14 @@ def _health_doc():
             "muted_min": _timed(_t, "store.muted", lambda: store.muted()), "pending_followups": _timed(_t, "db.pending_followups", lambda: db.pending_followups()),
             "alerts_home": home.get("sentence"), "config_errors": errors,
             "state": state, "config": cfg, "missing": missing}
+
+
+def _transfers_health() -> dict:
+    try:
+        import transfer_feed
+        return transfer_feed.state()
+    except Exception as e:                                   # noqa: BLE001
+        return {"state": "ERROR", "why": type(e).__name__}
 
 
 def _alerts_home() -> dict:

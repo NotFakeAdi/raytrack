@@ -62,7 +62,8 @@ backticks exists.
 | `helpmenu.py`, `intro.py`, `tracked.py`, `flaglist.py` | `/help`, onboarding, `/trackedwallets`, flags |
 | `access.py`, `chatlist.py`, `dmusers.py`, `alertprefs.py`, `trackprefs.py` | Who may use the bot, per-chat preferences |
 | `personal.py` | Manual wallet tracking per (chat, user): the webhook set and the alert audience (`.154`) |
-| `alerts.deliver`, `db.notifications` | The gate every wallet alert goes through, and the ledger of what was sent or suppressed and why |
+| `transfer_feed.py` | Is the tracked wallets' TRANSFER webhook live (SYNCED / UNSUPPORTED / OFF / ERROR)? `commands.sync_transfers_webhook` writes it; the Track vocabulary, `app` and /health read it |
+| `alerts.deliver`, `db.notifications`, `data/tracked_alerts.py` | The gate every wallet alert goes through, the ledger of what was sent or suppressed and why, and the per-room record (message id, the thread a follow-up replies to) |
 | `audit/coordination.py`, `audit/known_services.py` | Bundle-like groups and funding clusters on /scan, /bundle, /cluster; the one known-service list |
 | `changelog.py` | Release entries (newest first); `VERSION` is the release string |
 | `dcord/`, `discord_app.py` | Discord mirror (Telegram HTML → embeds) |

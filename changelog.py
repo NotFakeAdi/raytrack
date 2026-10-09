@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.406",
+        "headline": "Wallets made simple: scan, all wallets, checked, good wallets",
+        "changed": [
+            "<b>Wallets is three tabs: All wallets, Good wallets, Tracked.</b> "
+            "Dormant, fresh, whale and rich are filters on All wallets now, "
+            "not separate pages. The P&L leaderboard and Candidates are under "
+            "More; the other pages are tucked away, and old links and Ctrl+K "
+            "still open them.",
+            "<b>After every scan (Telegram or website) its wallets are checked "
+            "straight away.</b> The top 50 holders worth keeping and the top 30 "
+            "traders go to the front of the history-reading line, newest scan "
+            "first, and each wallet is judged the moment its history is read. "
+            "The scan's page shows the check: found, read, waiting, good.",
+            "<b>All wallets says Good, Not good or Not judged yet</b> for every "
+            "wallet, and why one is not judged yet. Good wallets lists the ones "
+            "that pass the one rule, with a \"not tracked yet\" filter and "
+            "Track on every row.",
+        ],
+        "removed": [
+            "A wallet no longer becomes a candidate just for holding three "
+            "scanned coins; it has to show a record. Code nothing used was "
+            "deleted.",
+        ],
+        "notes": [
+            "Checking a scan's wallets fully takes a few hours on the shared "
+            "Helius key: about 13 first reads an hour.",
+        ],
+    },
+    {
         "version": "2026.09.25.405",
         "headline": "Tracked wallets: follow-ups as replies, a Tracked tab on the dashboard, short cards",
         "added": [

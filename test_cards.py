@@ -38,15 +38,20 @@ async def main():
     card = alerts.buy_card(A, TOK, 1.64, 163.0, 16_011_230.0, "PumpSwap",
                            pos, 15_270_000.0, now - 780, SOLPX)
     print(plain(card))
-    check("venue shown", "PumpSwap" in card, card)
-    check("token qty shown", "16.01M" in card, card)
-    check("full address copyable", f"<code>{A}</code>" in card, card)
-    check("mint copyable", f"<code>{MINT}</code>" in card, card)
-    check("holdings shown", "15.27M" in card, card)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the venue
+    # and the token quantities are on the dashboard; the card is the event,
+    # who, ONE quote of numbers (entry MC, what it holds now in dollars, its
+    # record) and the CA; the wallet is the 📋 Copy wallet button.
+    check("the event leads", card.startswith("🟢 <b>BUY $163</b> · "), card)
+    check("the wallet is linked on line 2", A[:6] in card.splitlines()[1],
+          card)
+    check("wallet copyable",
+          alerts.alert_buttons(-1, MINT, A)["inline_keyboard"][0][0][
+              "copy_text"]["text"] == A, card)
+    check("mint copyable", f"CA <code>{MINT}</code>" in card, card)
+    check("holdings shown, in dollars", "Holds <b>$942</b>" in card, card)
     check("supply share shown", "% of supply" in card, card)
-    # CARD STYLE v2: "first seen" left the card (the bot's own first
-    # sighting of a mint, which read as the token's age); links close it.
-    check("links close the card", ">Chart</a>" in card.splitlines()[-1], card)
+    check("one quote of numbers", card.count("<blockquote>") == 1, card)
 
     print()
     print("sell card")
@@ -108,12 +113,14 @@ async def main():
         print(shown)
         rows = [l for l in shown.split("\n") if l.strip()]
         check(f"{name}: a glance ({len(rows)} lines)", len(rows) <= 9, card)
-        check(f"{name}: the buyer whole, tap to copy",
-              f"<code>{A}</code>" in card, card)
-        check(f"{name}: the CA whole", f"<code>{MINT}</code>" in card, card)
-        check(f"{name}: no fold", "<blockquote" not in card, card)
+        check(f"{name}: the buyer linked on line 2",
+              A[:6] in card.splitlines()[1], card)
+        check(f"{name}: the CA whole", f"CA <code>{MINT}</code>" in card, card)
+        check(f"{name}: no fold, one quote of numbers",
+              ("<blockquote expandable" not in card,
+               card.count("<blockquote>")) == (True, 1), card)
     check("the dormancy is the why line",
-          "💤 Silent <b>33d</b> (usually 2h) · verified 98/100"
+          "💤 Silent 33d (usually 2h) · verified"
           in render.watch_alert(hit), render.watch_alert(hit))
 
     print()

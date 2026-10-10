@@ -14,6 +14,8 @@ from config import TELEGRAM_TOKEN, CHAT_IDS
 from audit.render import (fit, money as _r_money, token_price as _r_price,
                           _ticker, verdict_name, verdict_glance, nickname,
                           who_tag, copy_row, fit_rows)
+from audit import cardkit as kit
+from audit import render as _render
 import enrich, store
 import db
 import alertprefs
@@ -215,6 +217,12 @@ REPLY_ALWAYS = ("sell", "trim", "take_profit", "exit", "transfer_out")
 #: ENTRY card for it -- a first buy starts the thread.
 REPLY_IF_ENTRY = ("add", "dca", "large_change")
 
+def ck_kind_tracks(card_kind: str) -> bool:
+    """Whether a tracked card of this kind carries the room's tracking
+    button: a first card does, a reply continuing a position does not."""
+    return str(card_kind) not in REPLY_ALWAYS
+
+
 #: Why a defaulted follow-up did not reach a room (`deliver`).
 NO_ENTRY_CARD = "no buy card in this room for this position"
 
@@ -289,12 +297,17 @@ def dashboard_url(wallet: str | None = None, token: str | None = None,
     return f"{base}/admin/tracked-alerts?{q}"
 
 
-def alert_buttons(chat_id: int, mint: str, wallet: str | None = None) -> dict:
-    """One room's keyboard for a tracked card: the copy row FIRST ("at
-    least let me copy the buyer"), then Jupiter / Photon / BullX / Chart and
-    the dashboard, packed by `fit_rows` so no label truncates, then this
-    room's token-tracking controls. Every piece wrapped: a footer is never
-    worth the card."""
+def alert_buttons(chat_id: int, mint: str, wallet: str | None = None, *,
+                  track: bool = True) -> dict:
+    """One room's keyboard for a tracked card (CARD SYSTEM v3): the copy row
+    FIRST ("at least let me copy the buyer"), then the trade venues --
+    Jupiter / Photon / BullX -- packed by `fit_rows` so no label truncates,
+    then ONE button with this room's tracking state (`cardkit.track_button`).
+    The chart and the dashboard are text links on the card (the ticker and
+    the meta line), never buttons that repeat them. A reply (`track=False`:
+    a sell, a take profit, an exit, a move) carries no tracking control --
+    the first card of the position does. Every piece wrapped: a footer is
+    never worth the card."""
     rows: list = []
     try:
         cp = copy_row(wallet, mint)
@@ -302,16 +315,36 @@ def alert_buttons(chat_id: int, mint: str, wallet: str | None = None) -> dict:
             rows.append(cp)
     except Exception:                                        # noqa: BLE001
         pass
-    flat = [b for row in enrich.links(mint) for b in row]
-    dash = dashboard_url(wallet=wallet, token=None if wallet else mint)
-    if dash:
-        flat.append({"text": "📊 Dashboard", "url": dash})
+    venues = [b for row in enrich.links(mint) for b in row
+              if "Chart" not in str(b.get("text"))]
     try:
-        rows += fit_rows(flat)
+        rows += fit_rows(venues)
     except Exception:                                        # noqa: BLE001
-        rows += enrich.links(mint)
-    rows += _track_row(chat_id, mint)
-    return {"inline_keyboard": rows}
+        rows.append(venues)
+    if track:
+        rows += _track_row(chat_id, mint)
+    return {"inline_keyboard": [r for r in rows if r]}
+
+
+def room_bits(r: dict, wallet: str | None) -> list[str]:
+    """This ROOM's context for a CARD SYSTEM v3 card's meta line: whose list
+    ("your list" in a DM, "group list" in a group -- a group list alerts the
+    group, .176) and, when the person's own name for the wallet differs from
+    the name the card already shows, " as {name}". Replaces the v2 "📌"
+    header line, which pushed the event off the notification."""
+    room = "your list" if r.get("chat_id") == r.get("user_id") else "group list"
+    name = " ".join(str(r.get("name") or "").split())
+    shown = nickname(wallet) if wallet else None
+    if name and name != shown:
+        room += f" as {name}"
+    return [room]
+
+
+#: The tracked card kinds already on CARD SYSTEM v3: their room context goes
+#: into the meta line (`cardkit.for_room`, "your list · DYOR"); the rest keep
+#: the v2 header line and TESTING_NOTICE until they are ported (the porting
+#: order in .claude/rules/cards.md).
+KIT_KINDS = ("buy",)
 
 
 def _header(r: dict, kind: str, fired: list, signals: dict | None) -> str | None:
@@ -542,11 +575,14 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                     reply_to = entries().get(int(to))
             except Exception:                                # noqa: BLE001
                 reply_to = None
-        payload = {"chat_id": to,
-                   "text": with_header(body, _header(r, kind, fired, signals)),
+        text = (kit.for_room(body, *room_bits(r, wallet), dyor=True)
+                if kind in KIT_KINDS and not members
+                else with_header(body, _header(r, kind, fired, signals)))
+        payload = {"chat_id": to, "text": text,
                    "parse_mode": "HTML", "disable_web_page_preview": True,
-                   "reply_markup": alert_buttons(to, mint,
-                                                 None if members else wallet)}
+                   "reply_markup": alert_buttons(
+                       to, mint, None if members else wallet,
+                       track=ck_kind_tracks(ck))}
         if reply_to:
             payload.update(reply_to_message_id=int(reply_to),
                            allow_sending_without_reply=True)
@@ -783,61 +819,142 @@ def _market_line(tok: dict, price, venue: str, *, entry: bool) -> str:
     return " · ".join(bits)
 
 
+def _ledger_row(rec: dict | None) -> str:
+    """The Record row for a tracked wallet: what RayTrack's ledger has of it.
+
+    Three different statements, never merged: the record could not be read;
+    RayTrack has no trade on record (which is not "no history" -- nothing
+    before tracking is read); or the measured record, with its denominator
+    ("9 of 55 sells won"). A realised of exactly 0 is not printed as +$0."""
+    if rec is None:
+        return kit.row("Record", missing="could not be read just now")
+    trades = int(rec.get("trades") or 0)
+    if not trades:
+        return kit.row("Record",
+                      missing="none yet, history before tracking not read")
+    graded = int(rec.get("graded_sells") or 0)
+    won = (f"{round(rec['win_rate'] * graded / 100)} of {graded} sells won"
+           if rec.get("win_rate") is not None and graded else None)
+    amt = kit.usd_signed(rec.get("realised_usd"))
+    if amt is not None:
+        return kit.row("Record", amt, won)
+    tokens = rec.get("tokens")
+    return kit.row("Record", f"{trades} trade{'' if trades == 1 else 's'}",
+                  (f"{tokens} token{'' if tokens == 1 else 's'}"
+                   if tokens else None), won)
+
+
+def _quality(v: dict | None) -> str | None:
+    """The WHO line's quality tail: the stored verdict word, lower-cased
+    ("proven", "inconsistent"), "poor record" when the verdict carries the
+    POOR concern; None -- shown as "not assessed" -- with no verdict."""
+    v = v or {}
+    q = v.get("trader_quality")
+    if not q:
+        return None
+    if "POOR" in (v.get("concerns") or []) and not _render._verdict_good(v):
+        return "poor record"
+    return str(q).replace("_", " ").lower()
+
+
+def _tracked_who(wallet: str, v: dict | None, *, entry: bool = True) -> str:
+    """`{nickname | phrase} · {short link} · {quality}`. A tracked wallet
+    carries no dormancy badge, so "dormant" here is the STORED
+    characteristic -- said of an entry alone (a sell is never "dormant")."""
+    dormant = entry and "DORMANT" in ((v or {}).get("characteristics") or [])
+    phrase = kit.subject(badges=[], dormancy_word="dormant") if dormant else None
+    return kit.who(chain="solana", wallet=wallet, name=nickname(wallet),
+                  phrase=phrase, quality=_quality(v), assessed=True)
+
+
+def trade_note(signals: dict | None) -> str | None:
+    """The one category note worth a reason line ("heavy DCA: 4th buy in
+    7d", "position +80%") from `trackprefs.signals`, as the card's 💡 line.
+    A fact about the TRADE, so it goes in the body every room reads (CARD
+    SYSTEM v3) -- not in a per-room header. "new position" is never one:
+    BUY already says it."""
+    for k, s in (signals or {}).items():
+        note = (s or {}).get("note")
+        if note and k != "new_position":
+            text = str(note).replace(": ", " · ")
+            return text[:1].upper() + text[1:]
+    return None
+
+
 def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
              venue: str, pos: dict, held: float, seen_ts: int | None,
              sol_px: float, record: dict | None | bool = False,
              verdict: dict | None | bool = False, *,
-             change: dict | None = None, sig: str | None = None) -> str:
-    """A tracked wallet's buy, CARD STYLE v2: the event (bought / added, how
-    much, which token), the entry MC, what it holds now, the ONE strongest
-    WHY, the buyer's full address, the CA, the links.
+             change: dict | None = None, sig: str | None = None,
+             note: str | None = None) -> str:
+    """A tracked wallet's buy, CARD SYSTEM v3 (owner 2026-10-10: "design it
+    like a pro"): line 1 the event and its size, line 2 who (nickname or
+    phrase, the short address linked to its wallet page, the stored quality
+    word), the one reason when there is one, then ONE quote of numbers --
+    the entry MC, what it holds now, its record from the ledger -- and the
+    CA. `alerts.deliver` adds this ROOM's context to the italic last line
+    ("your list · DYOR", `cardkit.for_room`); the body is the same for every
+    room. The buyer's full address is the 📋 Copy wallet button.
 
-    `alerts.deliver` puts the recipient's header under the headline, never
-    above it, so the event is the first thing on the screen. "ADD" only when
-    RayTrack's own ledger held an open bag before this buy (`change`, from
-    `trackprefs.position_change`) -- prior history it cannot verify is a
-    BUY. `record` is `ledger_record(wallet)`; left out, it is read here.
-    `verdict` is `stored_verdict(wallet)`, likewise: a GOOD one names the
-    headline and is the WHY, a DO NOT FOLLOW finding takes the WHY line,
-    anything else changes nothing but the quality word. `pos` (the legacy
-    running view) is no longer printed: its SOL-only cost misread every
-    stablecoin buy. Ends with `fit()` at ALERT_CAP.
+    "ADD" only when RayTrack's own ledger held an open bag before this buy
+    (`change`, from `trackprefs.position_change`) -- prior history it cannot
+    verify is a BUY. `record` is `ledger_record(wallet)`; left out, it is read
+    here. `verdict` is `stored_verdict(wallet)`, likewise: it is the quality
+    word, and a DO NOT FOLLOW finding takes the reason line and drops the
+    Record row. `note` is `trade_note(signals)`. `pos` (the legacy running
+    view) and `venue` are no longer printed: the SOL-only cost misread every
+    stablecoin buy, and the venue is on the dashboard. Unpriced is never
+    "$0": line 1 loses its figure and the Got row says what was bought.
     """
-    sym = _ticker(tok.get("symbol"))
+    mint = tok.get("mint") or ""
+    sym = tok.get("symbol")
     # The trade's OWN price; none when it was unpriced -- the current price
     # would print today's cap as the entry.
     price = (float(usd) / qty) if (usd and qty) else None
-    event = "ADD" if (change or {}).get("kind") == "add" else "BUY"
+    kind = "add" if (change or {}).get("kind") == "add" else "buy"
     v = stored_verdict(wallet) if verdict is False else verdict
-    named = _verdict_event(v, event)
-    head = (f"🟢 <b>{html.escape(named or event)}</b> {_paid(usd, sol)}"
-            f" · {_tick(tok)}")
-    # What it got, what it held before (only from the ledger's own bag --
-    # history RayTrack never saw is not "held none") and what it holds now
-    # (read from chain after the trade).
-    bag = [f"{'Added' if event == 'ADD' else 'Bought'} <b>{fmt_qty(qty)}</b>"]
-    hb = (change or {}).get("held_before")
-    if event == "ADD" and hb:
-        bag.append(f"held {fmt_qty(hb)} before")
-    if held > 0:
-        # A bag that is just this buy is not said twice.
-        if not (qty and abs(held - qty) <= qty * 0.01):
-            bag.append(f"holds <b>{fmt_qty(held)}</b>")
-        if tok.get("supply"):
-            bag.append(f"{100 * held / tok['supply']:.2f}% of supply")
-        if tok.get("price_usd"):
-            bag.append(f"worth <b>{fmt_usd(held * tok['price_usd'])}</b>")
+    dnf = _render._follow_finding(v)
+    mc, now = (_mc_at(price, tok) if price else None), tok.get("mcap")
+    liq = f"Liq {_r_money(tok['liquidity'])}" if tok.get("liquidity") else None
+    if mc:
+        moved = (f"now {_r_money(now)}"
+                 if now and abs(float(now) / mc - 1) > 0.05 else None)
+        mc_row = kit.row("MC", _r_money(mc), liq, moved, qualifier="at entry")
+    elif now:
+        mc_row = kit.row("MC", _r_money(now), "entry not priced",
+                        qualifier="now")
+    else:
+        mc_row = kit.row("MC", missing="unavailable")
+    got = None
+    if not usd:
+        got = kit.row("Got", kit.qty(qty, sym) if qty else None,
+                     "<i>unpriced</i>",
+                     f"paid {sol:.3g} SOL" if sol else None,
+                     missing="unpriced")
+    # Read from chain after the trade; 0.0 is an unread balance, never "holds
+    # nothing" -- a wallet that just bought holds what it bought.
+    share = (f"{100 * held / tok['supply']:.2f}% of supply"
+             if held > 0 and tok.get("supply") else None)
+    if held > 0 and tok.get("price_usd"):
+        holds = kit.row("Holds", _r_money(held * tok["price_usd"]), share)
+    elif held > 0:
+        holds = kit.row("Holds", kit.qty(held, sym), share)
+    else:
+        holds = kit.row("Holds", missing="balance unread")
     rec = ledger_record(wallet) if record is False else record
-    why = (_verdict_rows(v, f"bought {sym}", f"woke and bought {sym}")
-           or record_rows(rec))
-    out = [head,
-           _market_line(tok, price, venue, entry=True),
-           " · ".join(bag),
-           *why[:2],
-           _who("Buyer", wallet, v),
-           _ca(tok.get("mint") or ""),
-           links_line(tok.get("mint") or "", sig=sig, wallet=wallet)]
-    return fit([x for x in out if x], cap=ALERT_CAP)
+    reason = (_render._do_not_follow_line(v) if dnf
+              else kit.why("reason", html.escape(kit.clip(note, kit.LINE_MAX - 3)))
+              if note else None)
+    return kit.card(
+        kit.head(kind, _r_money(usd) if usd else None, chain="solana",
+                mint=mint, symbol=sym),
+        top=[_tracked_who(wallet, v), reason],
+        panel_html=kit.panel(mc_row, got, holds,
+                            None if dnf else _ledger_row(rec)),
+        foot=[kit.ca(mint),
+              kit.meta(chain="solana", tx=sig,
+                      dashboard=dashboard_url(wallet=wallet))],
+        budget=kit.ALERT, cap=ALERT_CAP, name="buy_card")
 
 
 def _span_words(secs) -> str | None:
@@ -1382,7 +1499,9 @@ def followup_card(f: dict, tok: dict, sol_px: float) -> str:
 
 
 def _track_row(chat_id: int, mint: str) -> list:
-    """One button under an alert: set alerts for this token, in this room.
+    """ONE button under an alert, labelled with this room's tracking state
+    for the token (`cardkit.track_button`: Track token / Tracking on /
+    Resume tracking) -- never hidden (SS9), never a subscription by itself.
 
     Wrapped and swallowed. An unreadable store costs the card a button, never
     the card -- an alert that failed to send because a footer could not be
@@ -1393,9 +1512,9 @@ def _track_row(chat_id: int, mint: str) -> list:
     reaches another one.
     """
     try:
-        from audit import render as _render
         from services import tracking_service as _ts
         state = _ts.get(chat_id, "solana", mint)
-        return _render.track_keyboard("solana", mint, state)["inline_keyboard"]
+        btn = kit.track_button("solana", mint, state or {})
+        return [btn] if btn else []
     except Exception:
         return []

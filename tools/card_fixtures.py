@@ -1,0 +1,1013 @@
+"""Every card the bot sends, built from realistic payloads.
+
+CARD SYSTEM v3 (owner 2026-10-10: "all these alert cards aren't looking
+good, unorganised ... design it like a pro"). One registry, two readers:
+
+  ALERT_FIXTURES  the cards already on `audit/cardkit.py`, with what the
+                  skeleton test needs: the budget, the line-1 kind, the
+                  traits, the wallet and mint the copy buttons must carry,
+                  the room's tracking state. `tests.py::
+                  test_every_alert_card_follows_the_one_skeleton` runs every
+                  one under CARDKIT_STRICT=1 through `skeleton_problems`.
+  GALLERY         every card in the inventory, converted or not, for
+                  `tools/card_gallery.py`: a group, a name, a builder, and
+                  the parent line a reply card quotes.
+
+Pure: no network and no store writes. A builder that needs a service the
+gallery does not run raises, and the gallery shows that card as NOT
+RENDERED with the reason -- never a blank.
+"""
+from __future__ import annotations
+
+import contextlib
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Callable
+
+# ------------------------------------------------------------- fixtures ---
+
+ASTEROID = "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr"
+BUYER = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+HIGGS = "DoVAVzViX8Bjy3r15nwikSaSbzE6dV4ovd28aWpJpump"
+DORMANT = "DVhgYJSUqyXQiwgNtNiuBvXqdR7w8yPqvreVfpaEb27c"
+HEEHAW = "EEpng77ZPn9FbgbT4xsRjwuxNCcMBYq3HTwEscyTpump"
+HEEHAW_BUYER = "922M9fBTzwGfC4Gqu3WxB8S89WHaTfVAUZKwK5PNtZpk"
+BOCCA = "BoCCa7sW1pQm3n8FzD2yTqk9XvR4LcJhUe6GtYb5pump"
+VENT = "VentQx3pL9rT2mN8kD4sW7yH6jF5gB1cZaXeRuYoPump"
+UNCLE = "EhSeHYLmrU26EAPd43G4TtqoGUBQpByLijPxhembo7Wt"
+CALID = "3Kq8vRtYw2NfLpZ6sHdJ9mXcB4gTuE7aQyV1oW5iPnMz"
+OTHER = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+WHALE2 = "284f91FPn2xKGdxJ3MyKNEZW6mDAWisALL62KEnFMDXr"
+FUNDER = "FXgjim2uZh7jNtQvycQ5ksFaTjVzTTqc6Y7kRk2jCCv4"
+SIG = ("4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"
+       "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi")
+PEPE = "0x6982508145454ce325ddbe47a25d4ec3d2311933"
+EVM_BUYER = "0x28c6c06298d514db089934071355e5743bf21d60"
+EVM_TX = "0x" + "9f3a" * 16
+DASH = "https://raytrack.example"
+NAMES = {UNCLE: "UncleWhale", CALID: "calid"}
+
+
+@contextlib.contextmanager
+def nicknames(names: dict | None = None):
+    """The ONE nickname hook (`render.NICKNAME`), set for one card."""
+    from audit import render
+    saved = render.NICKNAME
+    render.NICKNAME = (lambda a: (names or {}).get(a)) if names else None
+    try:
+        yield
+    finally:
+        render.NICKNAME = saved
+
+
+@contextlib.contextmanager
+def public_url(url: str = DASH):
+    """`config.PUBLIC_URL` for the Dashboard links, restored after."""
+    import config
+    saved = getattr(config, "PUBLIC_URL", "")
+    config.PUBLIC_URL = url
+    try:
+        yield
+    finally:
+        config.PUBLIC_URL = saved
+
+
+@contextlib.contextmanager
+def room_state(state: dict | None):
+    """A tracked card's keyboard reads the room's tracking state from the
+    store (`alerts._track_row`); a fixture hands it in instead."""
+    import alerts
+    from audit import cardkit
+    saved = alerts._track_row
+
+    def fake(chat_id, mint):
+        btn = cardkit.track_button("solana", mint, state)
+        return [btn] if btn else []
+    alerts._track_row = fake
+    try:
+        yield
+    finally:
+        alerts._track_row = saved
+
+
+def watch_hit(**over) -> dict:
+    """M1: a proven dormant whale's first buy, everything enriched."""
+    now = int(time.time())
+    intel = {
+        "dormancy": {"confidence": 93.0, "verdict": "verified",
+                     "classification": "dormant", "headline": "DORMANT",
+                     "gap_sec": 33 * 86400,
+                     "stats": {"median_gap_sec": 7200, "episodes": 40}},
+        "verdict": {"trader_quality": "PROVEN", "concerns": [],
+                    "evidence_state": "PROVEN", "data_confidence": "VERIFIED",
+                    "realised_usd": 42600.0, "realised_state": "measured",
+                    "lifetime_quality": "PROVEN", "recent_form": "STRONG",
+                    "why": "44 closed positions; profit factor 2.1"},
+        "signal": {"score": 87.0, "band": "strong"},
+        "buy": {"score": 88.0, "band": "strong"},
+    }
+    hit = {"kind": "major", "chain": "solana", "mint": ASTEROID,
+           "owner": BUYER, "sig": SIG, "ts": now, "symbol": "ASTEROID",
+           "labels": ["dormant_10d", "whale"],
+           "reasons": ["silent for 33 days before this",
+                       "woke 4 minutes before the buy and moved straight in",
+                       "wallet holds $312k"],
+           "buyUsd": 4200.0, "qty": 9_870_000.0, "mcap": 4_900_000.0,
+           "mcapAtWatch": 4_500_000.0,
+           "token": {"mcap": 4_900_000.0, "liquidity": 332_000.0,
+                     "change24h": 45.0, "volume24h": 1_800_000.0},
+           "usdKnown": True, "usdTotal": 312_000.0, "positionCount": 9,
+           "positions": [], "unpricedCount": 0, "priorTxs": 0,
+           "heldBefore": None, "position": None, "gmgn": None,
+           "intel": intel,
+           "dashboardUrl": f"{DASH}/admin/wallets/solana/{BUYER}"}
+    hit.update(over)
+    return hit
+
+
+def dca_hit(**over) -> dict:
+    """M2: a dormant wallet's light top-up of $HIGGS."""
+    hit = {"kind": "dca", "chain": "solana", "mint": HIGGS, "owner": DORMANT,
+           "sig": SIG, "ts": int(time.time()), "symbol": "HIGGS",
+           "labels": ["dormant_10d"], "reasons": ["topped up"],
+           "buyUsd": 548.0, "buys": 1, "nth": 23, "clips": [548.0],
+           "qty": 512_000.0, "mcap": 1_100_000.0, "mcapAtWatch": 4_230_000.0,
+           "token": {"mcap": 1_100_000.0, "liquidity": 96_000.0,
+                     "change24h": -12.0},
+           "usdKnown": True, "usdTotal": 48_000.0, "positionCount": 4,
+           "positions": [], "position": None, "priorTxs": 22,
+           "intel": {"conviction": {
+               "score": 31.0, "band": "low", "headline": "➕ LIGHT TOP-UP",
+               "metrics": {"position_usd": 12_900.0,
+                           "previous_position_usd": 12_300.0,
+                           "position_change_pct": 4.5, "buys": 23,
+                           "sells": 0}}},
+           "dashboardUrl": f"{DASH}/admin/wallets/solana/{DORMANT}"}
+    hit.update(over)
+    return hit
+
+
+BOCCA_TOK = {"mint": BOCCA, "symbol": "BOCCA", "name": "bocca",
+             "price_usd": 0.000109, "mcap": 109_000.0, "supply": 1e9,
+             "decimals": 6, "liquidity": 38_000.0}
+RECORD = {"trades": 55, "tokens": 21, "realised_usd": -50_700.0,
+          "win_rate": 16.4, "graded_sells": 55}
+DM_ROOM = {"deliver_to": 11, "chat_id": 11, "user_id": 11,
+           "name": "UncleWhale"}
+GROUP_ROOM = {"deliver_to": -100, "chat_id": -100, "user_id": 7,
+              "name": "my whale"}
+
+
+def tracked_buy(*, room=DM_ROOM, state=None, names=NAMES, wallet=UNCLE,
+                tok=BOCCA_TOK, usd=1100.0, qty=10_090_000.0, held=None,
+                record=RECORD, verdict=None, change=None, note=None,
+                sol=7.3) -> tuple[str, dict]:
+    """M3 through the real delivery pieces: `alerts.buy_card`, this room's
+    meta (`cardkit.for_room` + `alerts.room_bits`) and keyboard
+    (`alerts.alert_buttons`)."""
+    import alerts
+    from audit import cardkit
+    v = {"trader_quality": "INCONSISTENT"} if verdict is None else verdict
+    with nicknames(names), public_url(), room_state(state):
+        body = alerts.buy_card(wallet, tok, sol, usd, qty, "PumpSwap", {},
+                               qty if held is None else held, None, 150.0,
+                               record=record, verdict=v or None,
+                               change=change, sig=SIG, note=note)
+        text = cardkit.for_room(body, *alerts.room_bits(room, wallet),
+                                dyor=True)
+        kb = alerts.alert_buttons(room["deliver_to"], tok["mint"], wallet)
+    return text, kb
+
+
+def watch_card(hit: dict, state: dict | None = "room",
+               names: dict | None = None) -> tuple[str, dict]:
+    """A watch alert as a room gets it: `render.alert_card` and
+    `render.alert_keyboard` (the watching room's state, or none for the
+    home copy)."""
+    from audit import render
+    with nicknames(names):
+        text = render.alert_card(hit)
+    st = None if state == "room" else state
+    kb = render.alert_keyboard(hit.get("chain") or "solana", hit.get("mint"),
+                               hit.get("owner"), st)
+    return text, kb
+
+
+def home_copy(hit: dict) -> tuple[str, dict]:
+    """The home room's copy (`ops.cards.wallet_alert`): no room mark, no
+    tracking state, the copy row only."""
+    from audit import render
+    from ops import cards
+    payload = {k: v for k, v in hit.items() if k != "dashboardUrl"}
+    with public_url():
+        text = cards.wallet_alert(payload)
+    return text, render.alert_keyboard(hit.get("chain") or "solana",
+                                       hit.get("mint"), hit.get("owner"))
+
+
+# ------------------------------------------------------------- registry ---
+
+@dataclass
+class Fixture:
+    name: str
+    build: Callable[[], tuple]
+    budget: str = "alert"
+    kind: str | None = None
+    traits: frozenset = field(default_factory=frozenset)
+    wallet: str | None = None
+    mint: str | None = None
+    state: dict | None = None
+    reply_to: str | None = None
+    group: str = ""
+    v3: bool = True
+    renderer: str = ""
+    note: str = ""
+
+
+def _f(name, build, **kw) -> Fixture:
+    kw.setdefault("traits", frozenset())
+    if isinstance(kw["traits"], (set, list, tuple)):
+        kw["traits"] = frozenset(kw["traits"])
+    return Fixture(name, build, **kw)
+
+
+OFF, ON, PAUSED = {"tracking": False}, {"tracking": True, "expires_in": 32100}, \
+    {"tracking": False, "status": "paused"}
+DNF = {"trader_quality": "UNPROVEN", "concerns": ["DETERIORATING"],
+       "follow_state": "DO_NOT_FOLLOW", "follow_basis": "bad_record",
+       "follow_why": "deteriorating: lifetime expectancy +$149/position, "
+                     "but the last 90 days realised -$2.0K",
+       "lifetime_quality": "PROVEN", "recent_form": "WEAK"}
+
+ALERT_FIXTURES: list[Fixture] = [
+    # 5A M1 -- watch first buy
+    _f("watch first buy · proven dormant whale · watching room",
+       lambda: watch_card(watch_hit(), OFF), kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert"),
+    _f("watch first buy · this room is tracking it",
+       lambda: watch_card(watch_hit(), ON), kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=ON, group="5A Watch alerts",
+       renderer="render.watch_alert"),
+    _f("watch first buy · tracking paused",
+       lambda: watch_card(watch_hit(), PAUSED), kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=PAUSED, group="5A Watch alerts",
+       renderer="render.watch_alert"),
+    _f("watch first buy · home copy (no room mark, copy row only)",
+       lambda: home_copy(watch_hit()), kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "home_copy"},
+       wallet=BUYER, mint=ASTEROID, group="5A Watch alerts",
+       renderer="ops.cards.wallet_alert"),
+    _f("watch first buy · DO NOT FOLLOW",
+       lambda: watch_card(watch_hit(intel={**watch_hit()["intel"],
+                                           "verdict": DNF}), OFF),
+       kind="buy", traits={"token", "single_wallet", "unsolicited",
+                           "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="H13"),
+    _f("watch first buy · unpriced (no figure, Got row)",
+       lambda: watch_card(watch_hit(buyUsd=None), OFF), kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="H1"),
+    _f("watch first buy · clips summed, one unpriced (a floor)",
+       lambda: watch_card(watch_hit(buyUsdIsFloor=True), OFF), kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="H2"),
+    _f("watch first buy · Base, history unread, worth a floor",
+       lambda: watch_card(watch_hit(
+           chain="base", mint=PEPE, owner=EVM_BUYER, sig=EVM_TX,
+           symbol="PEPE", priorTxs=None, usdKnown=False, solOnlyUsd=41.2,
+           nativeSymbol="ETH", labels=["fresh"], intel={},
+           mcapAtWatch=None,
+           dashboardUrl=f"{DASH}/admin/wallets/base/{EVM_BUYER}"), OFF),
+       kind="buy", traits={"token", "single_wallet", "unsolicited",
+                           "watching_room"},
+       wallet=EVM_BUYER, mint=PEPE, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="H3 None, EVM"),
+    _f("watch first buy · 36 earlier txs here, nicknamed buyer",
+       lambda: watch_card(watch_hit(
+           priorTxs=36, position={"txs": 37, "partial": False},
+           intel={}, labels=["whale"]), OFF,
+           names={BUYER: "Bonk Season Rotation Desk"}),
+       kind="buy", traits={"token", "single_wallet", "unsolicited",
+                           "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="H3 36, long nickname"),
+    _f("watch first buy · worth unread (whale withdrawn)",
+       lambda: watch_card(watch_hit(usdKnown=False, usdTotal=0,
+                                    priceError="HeliusError",
+                                    labels=["whale"], intel={}), OFF),
+       kind="buy", traits={"token", "single_wallet", "unsolicited",
+                           "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="H4"),
+    # 5A M2 -- watch top-up
+    _f("watch top-up · light top-up of $HIGGS (reply)",
+       lambda: watch_card(dca_hit(), ON), kind="add",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=DORMANT, mint=HIGGS, state=ON, group="5A Watch alerts",
+       renderer="render.watch_dca",
+       reply_to="🟢 BUY $9.1k · $HIGGS"),
+    _f("watch top-up · heavy accumulation, 2 clips summed, proven",
+       lambda: watch_card(watch_hit(
+           kind="dca", buys=2, nth=37, buyUsd=1000.0, intel={
+               **watch_hit()["intel"],
+               "conviction": {"score": 81.0, "band": "high",
+                              "headline": "🔥 HEAVY ACCUMULATION",
+                              "metrics": {"position_usd": 7100.0,
+                                          "previous_position_usd": 6100.0,
+                                          "position_change_pct": 16.4,
+                                          "buys": 37, "sells": 3}}}), OFF),
+       kind="add", traits={"token", "single_wallet", "unsolicited",
+                           "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_dca", reply_to="🟢 BUY $4.2k · $ASTEROID"),
+    _f("watch top-up · home copy",
+       lambda: home_copy(dca_hit()), kind="add",
+       traits={"token", "single_wallet", "unsolicited", "home_copy"},
+       wallet=DORMANT, mint=HIGGS, group="5A Watch alerts",
+       renderer="ops.cards.wallet_alert"),
+    # 5A M3 -- tracked buy
+    _f("tracked buy · UncleWhale · your list",
+       lambda: tracked_buy(state=OFF), kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "tracked"},
+       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
+       renderer="alerts.buy_card"),
+    _f("tracked add · heavy DCA note · group list as its own name",
+       lambda: tracked_buy(room=GROUP_ROOM, state=ON, change={"kind": "add"},
+                           note="Heavy DCA · 4th buy in 7d"),
+       kind="add", traits={"token", "single_wallet", "unsolicited",
+                           "tracked"},
+       wallet=UNCLE, mint=BOCCA, state=ON, group="5A Tracked wallets",
+       renderer="alerts.buy_card", reply_to="🟢 BUY $2.0k · $BOCCA"),
+    _f("tracked buy · unpriced, balance unread, record unreadable",
+       lambda: tracked_buy(state=OFF, usd=None, held=0.0, record=None,
+                           verdict={}, names={}),
+       kind="buy", traits={"token", "single_wallet", "unsolicited",
+                           "tracked"},
+       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
+       renderer="alerts.buy_card", note="H1, H12"),
+    _f("tracked buy · record none yet",
+       lambda: tracked_buy(state=OFF, record={"trades": 0},
+                           verdict={"trader_quality": "PROVEN"}),
+       kind="buy", traits={"token", "single_wallet", "unsolicited",
+                           "tracked"},
+       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
+       renderer="alerts.buy_card", note="H12"),
+    _f("tracked buy · DO NOT FOLLOW",
+       lambda: tracked_buy(state=OFF, verdict=DNF), kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "tracked"},
+       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
+       renderer="alerts.buy_card", note="H13"),
+]
+
+
+# ------------------------------------------------ the skeleton contract ---
+
+_TAG_NOISE = re.compile(
+    r"&lt;\$1|[+−-]?\$[\d.,]+[kMB]?|\b\d[\d.,]*(?:%|x|h|m|d|s)?\b"
+    r"|[▲▼≈]")
+F_PATTERNS = {
+    "F1 score": re.compile(r"\b\d{1,3}/100\b"),
+    "F2 methodology": re.compile(
+        r"(?i)not a wallet rating|original signal|\bbuy score\b"
+        r"|conviction\s*(<b>)?\d"),
+    "F3 vocabulary": re.compile(
+        r"(?im)\bupdate\b|tracking update|topped up|DCA / add|\bNOTABLE\b"
+        r"|^\[[A-Z ]+\]"),
+    "F4 retired emoji": re.compile("[📌👤🪙🎯◆🏅🔵🟠⚪⚫❔]"),
+    "F5 retired words": re.compile(
+        r"Tracking:|one-off|expires in|What a wallet did|<b>Buyer</b>"
+        r"|<b>CA</b>"),
+    "F6 tilde money": re.compile(r"~\$"),
+    "F7 ascii minus": re.compile(r"(?<![\w−+])-\$"),
+    "F8 zero dollars": re.compile(r"[+−]?\$0(?![.\d])"),
+}
+_LINK_ROW = re.compile(r"^(<a [^>]+>[^<]+</a>( · )?){3,}$")
+_TRACK_LABEL = {"on": "🔔 Track token", "ed": "⚙️ Tracking on",
+                "re": "▶️ Resume tracking"}
+
+
+def expected_track_label(state: dict | None) -> str | None:
+    if state is None:
+        return None
+    if state.get("tracking"):
+        return "⚙️ Tracking on"
+    if (state.get("status") or "") == "paused":
+        return "▶️ Resume tracking"
+    return "🔔 Track token"
+
+
+def tg_html_errors(text: str) -> list[str]:
+    """What Telegram's HTML parser would refuse: unknown tags, unbalanced
+    nesting, a bare < or &. (The same rule as tests.py's guard.)"""
+    from html.parser import HTMLParser
+    allowed = {"b", "strong", "i", "em", "u", "ins", "s", "strike", "del",
+               "a", "code", "pre", "blockquote", "tg-spoiler", "span",
+               "tg-emoji"}
+    errs, stack = [], []
+
+    class P(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if tag not in allowed:
+                errs.append(f"<{tag}> is not a Telegram tag")
+            stack.append(tag)
+
+        def handle_endtag(self, tag):
+            if not stack or stack[-1] != tag:
+                errs.append(f"</{tag}> unbalanced")
+            elif stack:
+                stack.pop()
+    errs += [f"bare & near {m.start()}" for m in re.finditer(
+        r"&(?!(lt|gt|amp|quot|#\d+|#x[0-9a-fA-F]+);)", text)]
+    errs += [f"bare < near {m.start()}"
+             for m in re.finditer(r"<(?![/a-zA-Z])", text)]
+    P(convert_charrefs=False).feed(text)
+    if stack:
+        errs.append(f"unclosed {stack}")
+    if len(text) > 4096:
+        errs.append(f"{len(text)} characters > 4096")
+    return errs
+
+
+def skeleton_problems(text: str, keyboard: dict | None, fx: Fixture) -> list:
+    """Every way one card breaks the v3 contract (S1-S10 in
+    .claude/rules/cards.md); [] when it keeps it."""
+    from audit import cardkit as ck
+    from audit import chains
+    budget = {"alert": ck.ALERT, "digest": ck.DIGEST, "ops": ck.OPS,
+              "panel": ck.PANEL}[fx.budget]
+    out = [f"S1 {e}" for e in tg_html_errors(text)]
+    out += [f"S2/S3 {v}" for v in ck.violations(text, budget)]
+    s = ck.shape(text)
+    blocks = s["blocks"]
+    if fx.budget in ("alert", "digest") and len(blocks) != 3:
+        out.append(f"S3 {len(blocks)} blocks, want 3 (top, panel, foot)")
+    lines = text.split("\n")
+    m = re.match(r"^(?P<i>\S+) <b>(?P<t>[^<]+)</b>( · .+)?$", lines[0])
+    if not m:
+        out.append("S4 line 1 is not `{icon} <b>{TAG}</b> · {slot}`")
+    else:
+        if fx.kind and m.group("i") != ck.ICON.get(fx.kind):
+            out.append(f"S4 icon {m.group('i')} is not {fx.kind}'s")
+        tag = _TAG_NOISE.sub("", m.group("t"))
+        if tag != tag.upper():
+            out.append(f"S4 tag not CAPS: {m.group('t')!r}")
+    top = blocks[0] if blocks else []
+    if not 1 <= len(top) <= 4:
+        out.append(f"S5 top block has {len(top)} lines")
+    if fx.budget != "panel":
+        n = ck.emoji_count("\n".join(top))
+        if not 1 <= n <= 2:
+            out.append(f"S5 {n} emoji in the top block")
+        if n == 2 and not any(l.startswith(tuple(ck.WHY_ICON.values()))
+                              for l in top[1:]):
+            out.append("S5 the second emoji is not a reason icon")
+    if "single_wallet" in fx.traits and fx.wallet:
+        want = ck.wallet_link(fx.mint and chains.get(_chain_of(text)).key,
+                              fx.wallet)
+        if len(top) < 2 or ck.short(fx.wallet) not in top[1] or \
+                want.split('">')[0] not in top[1]:
+            out.append("S5 line 2 does not link the wallet's short address")
+    foot = blocks[-1] if blocks else []
+    if "token" in fx.traits and fx.mint:
+        ca = f"CA <code>{fx.mint}</code>"
+        if s["ca_lines"] != 1 or ca not in foot:
+            out.append("S7 the CA line is not once, in the foot")
+    if s["meta"] is not None and ck.emoji_count(s["meta"]):
+        out.append("S7 emoji in the meta line")
+    if {"tracked", "crowd"} & fx.traits:
+        if text.count("DYOR") != 1 or "DYOR" not in lines[-1]:
+            out.append("S7 DYOR is not once, in the last line")
+    rows = (keyboard or {}).get("inline_keyboard") or []
+    if fx.budget == "alert":
+        copy = [b.get("copy_text", {}).get("text") for b in (rows[0] if rows
+                                                             else [])]
+        if "single_wallet" in fx.traits and fx.wallet not in copy:
+            out.append("S8 row 0 does not copy the wallet")
+        if "token" in fx.traits and fx.mint not in copy:
+            out.append("S8 row 0 does not copy the CA")
+        if len(rows) > 3:
+            out.append(f"S9 {len(rows)} keyboard rows > 3")
+    for r in rows:
+        if r and max(ck.btn_width(b.get("text")) for b in r) * len(r) > 34:
+            out.append(f"S9 a row truncates: {[b.get('text') for b in r]}")
+        for b in r:
+            if len(str(b.get("callback_data") or "").encode()) > 64:
+                out.append("S9 a callback over 64 bytes")
+            if b.get("url") and any(w in b.get("text", "")
+                                    for w in ("Chart", "Dashboard")):
+                out.append(f"S9 a {b['text']} button repeats a link")
+            if "🛑" in b.get("text", "") and (fx.kind != "tracking"
+                                              or len(r) != 1):
+                out.append("S9 a destructive button on an alert")
+    want = expected_track_label(fx.state)
+    labels = [b.get("text") for b in (rows[-1] if rows else [])]
+    if "watching_room" in fx.traits or "tracked" in fx.traits:
+        if want and labels != [want]:
+            out.append(f"S9 last row {labels}, want [{want!r}]")
+    if {"home_copy", "reply"} & fx.traits and \
+            any(t in _TRACK_LABEL.values() for t in labels):
+        out.append("S9 a track button on a home copy or a reply")
+    if fx.budget in ("alert", "digest"):
+        for name, rx in F_PATTERNS.items():
+            if rx.search(text):
+                out.append(f"S10 {name}: {rx.search(text).group(0)!r}")
+        for l in lines:
+            if _LINK_ROW.match(l):
+                out.append("S10 F9 a row of links")
+        for l in lines[1:]:
+            bare = re.sub(r"<code>.*?</code>|<a [^>]*>.*?</a>", "", l)
+            for w in re.findall(r"(?<!\$)\b[A-Z]{3,}\b", ck.visible(bare)):
+                if w not in ck.CAPS_OK:
+                    out.append(f"S10 F10 CAPS word below line 1: {w}")
+    if "expires in expired" in text:
+        out.append("S10 F11 'expires in expired'")
+    return out
+
+
+def _chain_of(text: str) -> str:
+    """The chain a card's links point at (for the WHO link check)."""
+    for key, host in (("base", "basescan.org"), ("ethereum", "etherscan.io"),
+                      ("bnb", "bscscan.com"), ("robinhood", "robinscan.io")):
+        if host in text:
+            return key
+    return "solana"
+
+
+# ------------------------------------------- the rest of the inventory ---
+# Cards not yet on cardkit (the porting order in .claude/rules/cards.md):
+# rendered by their CURRENT functions so the gallery shows where each
+# stands. `v3=False`: the gallery measures them against the budget they
+# will have, and flags the gap rather than hiding it.
+
+def _sell(kind: str):
+    import alerts
+    import trackprefs
+    b = {"qty": 1000.0, "cost_usd": 400.0, "realised_usd": 0.0, "buys": 1,
+         "opened_ts": int(time.time()) - 3 * 3600}
+    if kind == "take_profit":
+        ch = trackprefs.position_change(
+            "sell", qty=350.0, usd=805.0, held=650.0, before=b,
+            after={"qty": 650.0, "cost_usd": 260.0, "realised_usd": 665.0})
+        args = (5.4, 805.0, 350.0, 650.0)
+    elif kind == "trim":
+        ch = trackprefs.position_change(
+            "sell", qty=200.0, usd=60.0, held=800.0, before=b,
+            after={"qty": 800.0, "cost_usd": 320.0, "realised_usd": -20.0})
+        args = (0.4, 60.0, 200.0, 800.0)
+    elif kind == "exit":
+        ch = trackprefs.position_change(
+            "sell", qty=1000.0, usd=1000.0, held=0.0, before=b,
+            after={"qty": 0.0, "cost_usd": 0.0, "realised_usd": 600.0})
+        args = (6.7, 1000.0, 1000.0, 0.0)
+    else:
+        ch = trackprefs.position_change(
+            "sell", qty=400.0, usd=None, held=600.0, before=b,
+            after={"qty": 600.0, "cost_usd": 240.0, "realised_usd": 0.0})
+        args = (0.0, None, 400.0, 600.0)
+    sol, usd, qty, held = args
+    with nicknames(NAMES), public_url():
+        text = alerts.sell_card(UNCLE, BOCCA_TOK, sol, usd, qty, "PumpSwap",
+                                {}, held, None, 150.0, record=RECORD,
+                                verdict={"trader_quality": "INCONSISTENT"},
+                                change=ch, sig=SIG)
+        kb = alerts.alert_buttons(11, BOCCA, UNCLE, track=False)
+    return alerts.with_header(text, None), kb
+
+
+def _transfer(exchange: bool):
+    import alerts
+    with nicknames(NAMES), public_url():
+        text = alerts.transfer_card(
+            UNCLE, BOCCA_TOK, 1_200_000.0, 0.4,
+            "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9" if not exchange
+            else "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1",
+            sig=SIG, opened_ts=int(time.time()) - 6 * 3600, cost_out=440.0)
+        kb = alerts.alert_buttons(11, BOCCA, UNCLE, track=False)
+    return alerts.with_header(text, None), kb
+
+
+def _multiple():
+    from audit import render
+    p = {"chain": "solana", "token": BOCCA, "wallet": UNCLE,
+         "symbol": "BOCCA", "rung": 3, "who": "UncleWhale",
+         "entry_mcap": 109_000.0, "now_mcap": 327_000.0,
+         "now_is_fdv": False, "multiple_now": 3.0, "peak_multiple": 3.4,
+         "state": "HOLDING", "sold_share": 0, "moved_share": None,
+         "realised_usd": None, "entry_tx": SIG,
+         "dashboard_url": f"{DASH}/admin/tracked-alerts?chain=solana"}
+    return render.tracked_multiple(p), {"inline_keyboard": [
+        render.copy_row(UNCLE, BOCCA)]}
+
+
+def _followup(state: str):
+    from audit import render
+    step = {"symbol": "HeeHaw", "horizon": "1h", "state": state,
+            "wallet": HEEHAW_BUYER, "token": HEEHAW, "chain": "solana",
+            "market_pct": -10.0, "signal_score": 72.0, "buys_after": 0,
+            "basis": "no trade of this wallet seen since the alert"}
+    if state == "added":
+        step.update(added_usd=2300.0, buys_after=1)
+    if state in ("reduced", "exited"):
+        step.update(sold_usd=2400.0, market_pct=84.0,
+                    detail={"sold_share_pct": 93.0 if state == "reduced"
+                            else 100.0, "realised_usd": 1400.0})
+    return render.followup(step), {"inline_keyboard": [
+        render.copy_row(HEEHAW_BUYER, HEEHAW)]}
+
+
+def _followup_tracked(rug: bool):
+    import alerts
+    f = {"created_ts": int(time.time()) - 3600, "price0": 0.000109,
+         "mcap0": 109_000.0, "sol_spent": 7.3, "symbol": "BOCCA"}
+    tok = {**BOCCA_TOK, "price_usd": 0.000003 if rug else 0.000134,
+           "mcap": 3_300.0 if rug else 134_000.0}
+    text = alerts.followup_card(f, tok, 150.0).rstrip() + "\n\n" + \
+        alerts.TESTING_NOTICE
+    return text, None
+
+
+def _tracking_update(kind: str):
+    from audit import render
+    sub = {"token": HIGGS, "symbol": "HIGGS", "chain": "solana",
+           "expires_at": int(time.time()) + 32340,
+           "created_at": int(time.time()) - 3 * 3600}
+    now = int(time.time())
+    if kind == "trades":
+        ev = [{"event": "whale_buy", "label": "Whale buy", "wallet": WHALE2,
+               "usd": 586.0, "ts": now - 600, "side": "buy",
+               "mcap": 1_200_000.0, "mcap_derived": True, "sig": SIG},
+              {"event": "sell", "label": "Partial sell", "wallet": OTHER,
+               "usd": 420.0, "ts": now - 300, "side": "sell", "share": 30.0,
+               "sig": SIG}]
+        mk = {"marketCap": 1.1e6, "liquidityUsd": 96_000.0}
+    elif kind == "milestone":
+        ev = [{"event": "position_crossed", "label": "Position crossed",
+               "wallet": DORMANT, "usd": 25_000.0, "threshold": 20_000.0,
+               "ts": now - 120}]
+        mk = {"marketCap": 1.1e6}
+    else:
+        ev = [{"event": "mc_move", "label": "Market cap", "pct": 25.0},
+              {"event": "price_move", "label": "Price", "pct": 18.0}]
+        mk = {"marketCap": 1.4e6, "liquidityUsd": 210_000.0}
+    text = render.tracking_update(sub, ev, mk)
+    kb = render.track_keyboard("solana", HIGGS,
+                               {"tracking": True, "expires_in": 32340})
+    return text, {"inline_keyboard": [render.copy_row(None, HIGGS)]
+                  + kb["inline_keyboard"]}
+
+
+def _wallet_update():
+    from audit import render
+    with nicknames(NAMES):
+        text = render.wallet_track_update(
+            {"wallet": UNCLE, "coverage": "streamed since tracking began"},
+            [{"kind": "buy", "token": BOCCA, "symbol": "BOCCA", "usd": 1100,
+              "score": 64},
+             {"kind": "sell", "token": HEEHAW, "symbol": "HeeHaw",
+              "usd": 2300, "score": 51}])
+    return text, None
+
+
+def _confluence(side: str):
+    import alerts
+    now = int(time.time())
+    conf = {"side": side, "token": BOCCA, "independent": 3, "tier": 3,
+            "trades": 3, "span_s": 480, "min_usd": 500,
+            "combined_usd": 6200.0 if side == "buy" else 5200.0,
+            "wallets": [{"wallet": UNCLE, "usd": 3100.0, "n": 1,
+                         "last_ts": now - 60},
+                        {"wallet": CALID, "usd": 2000.0, "n": 1,
+                         "last_ts": now - 200},
+                        {"wallet": OTHER, "usd": 1100.0, "n": 1,
+                         "last_ts": now - 400}]}
+    with nicknames(NAMES), public_url():
+        text = alerts.confluence_card(
+            conf, BOCCA_TOK, verdicts={UNCLE: {"trader_quality":
+                                               "INCONSISTENT"},
+                                       OTHER: {"trader_quality":
+                                               "CONSISTENT"}})
+        kb = alerts.alert_buttons(-100, BOCCA, None)
+    return text, kb
+
+
+def _roster():
+    from audit import render
+    added = [{"chain": "solana", "wallet": UNCLE, "name": "UncleWhale",
+              "after": "PROVEN", "realised_usd": 12_000.0,
+              "realised_state": "measured", "why": "44 closed positions"},
+             {"chain": "solana", "wallet": WHALE2, "name": None,
+              "after": "CONSISTENT", "realised_usd": None,
+              "why": "61% of 52 positions won"}]
+    removed = [{"chain": "solana", "wallet": OTHER, "name": None,
+                "before": "CONSISTENT", "after": "INCONSISTENT",
+                "why": "record turned: 9 losses in a row"}]
+    return render.roster_update_card(added, removed, good=57), None
+
+
+async def _capture_alpha(fn, *args):
+    import services.wallet_alpha_alerts as wa
+    got = {}
+    saved = wa.DEL.dispatch
+
+    async def grab(category, **kw):
+        got.update(kw)
+        return {"ok": True}
+    wa.DEL.dispatch = grab
+    try:
+        await fn(*args)
+    finally:
+        wa.DEL.dispatch = saved
+    return got.get("text") or ""
+
+
+def _volume():
+    import asyncio
+    import services.wallet_alpha_alerts as wa
+    watch = {"token": HIGGS, "chain": "solana", "symbol": "HIGGS",
+             "latest_mc": 1_400_000.0}
+    verdict = {"baseline_usd": 268_000.0, "recent_usd": 1_900_000.0,
+               "ratio": 7.1, "sustained": 4, "buyers_ratio": 3.2}
+    return asyncio.run(_capture_alpha(wa.volume_surge, watch, verdict)), None
+
+
+def _coordinated():
+    import asyncio
+    import services.wallet_alpha_alerts as wa
+    watch = {"token": HIGGS, "chain": "solana", "symbol": "HIGGS",
+             "latest_mc": 1_400_000.0}
+    group = {"kind": "BUNDLE-LIKE", "wallets": 4, "usd": 31_000.0,
+             "span_seconds": 11, "shared_funder": FUNDER,
+             "shared_funded": 3, "members": [UNCLE, CALID, OTHER, WHALE2],
+             "basis": "shared funder in the slot window",
+             "verified_why": "no bundle-proof source is read",
+             "first_ts": int(time.time()) - 60}
+    return asyncio.run(_capture_alpha(wa.coordinated_buy, watch, group)), None
+
+
+def _ops(which: str):
+    from ops import cards
+    now = int(time.time())
+    if which == "incident":
+        return cards.incident_card({
+            "subsystem": "Base poller", "detected_at": now - 840,
+            "title": "Base poller stalled", "severity": "high",
+            "occurrences": 4, "id": 182, "needs_human": True,
+            "repair_packet": {
+                "facts": {"last block": "21,404,113", "behind": "14m",
+                          "refusals": "9 of 10 Blockscout calls"},
+                "unknown": ["whether the RPC fallback ran"],
+                "likely_module": "audit/watch.py",
+                "last_healthy_release": ".406",
+                "suggested_test": "test_base_poller_resumes_after_a_refusal"}}), None
+    if which == "repaired":
+        return cards.repaired({"subsystem": "Base poller", "verified": True,
+                               "created_at": now - 120,
+                               "action": "restarted the poller",
+                               "verification_result": "blocks advancing"}), None
+    if which == "repair_failed":
+        return cards.repair_failed(
+            {"subsystem": "Helius webhook", "created_at": now - 300,
+             "action": "re-registered the webhook"},
+            {"title": "webhook returns 401", "needs_human": True}), None
+    if which == "qa":
+        return cards.qa_card(
+            {"release": ".407", "routes_checked": 41, "passed": 38,
+             "warned": 1, "failed": 2, "finished_at": now - 60},
+            [{"route": "/admin/tokens", "severity": "fail",
+              "why": "500 on load"},
+             {"route": "/admin/ops", "severity": "fail",
+              "why": "blank panel"}]), None
+    return cards.card("PROVIDER_COOLDOWN", subject="GeckoTerminal",
+                      chain="solana", at=now - 60,
+                      why=["429 on 6 of 10 calls", "cooling down 5m"],
+                      unknown=["whether the budget resets at 00:00"],
+                      coverage="market reads only"), None
+
+
+def _panel(which: str):
+    """Command replies and panels (PANEL budget), current renderers."""
+    from audit import render
+    now = int(time.time())
+    if which == "price":
+        return render.price_card({
+            "mint": HIGGS, "found": True, "symbol": "HIGGS",
+            "market": {"priceUsd": 0.000421, "marketCap": 1_100_000,
+                       "liquidityUsd": 96_000, "volume24h": 1_900_000,
+                       "change": {"h1": -2.1, "h6": 8.0, "h24": 12.0}},
+            "token": {"mintAuthority": None, "freezeAuthority": None},
+            "holders": {"count": 1284}}), render.price_keyboard(HIGGS)
+    if which == "holders":
+        return render.holder_card(
+            HIGGS, "HIGGS", 1284,
+            [render._holder_row("1h", 1284, 1272),
+             render._holder_row("6h", 1284, 1199),
+             render._holder_row("24h", 1284, 974)],
+            asked=86400, measured=(974, 86400), span="24h"), \
+            render.holder_keyboard(HIGGS)
+    if which == "scan":
+        data = {"token": {"mint": HIGGS, "symbol": "HIGGS",
+                          "mintedTs": now - 9 * 86400,
+                          "mintAuthority": None, "freezeAuthority": None},
+                "market": {"marketCap": 1_100_000, "liquidityUsd": 96_000,
+                           "volume24h": 1_900_000},
+                "stats": {"uniqueOwners": 1284, "pooledPct": 9.8,
+                          "scanned": 50, "notable": 17, "notablePct": 13.2,
+                          "flaggedPct": 0, "entryUnknown": 2},
+                "entry": {"priced": 48, "of": 50, "missing": 2,
+                          "missReason": "older than price history",
+                          "avgMcap": 277_000, "avgPriceUsd": 0.000277,
+                          "meanPriceUsd": 0.000382, "sinceAvgPct": 37},
+                "holders": []}
+        return render.summary(data), None
+    if which == "dormant":
+        rows = [{"wallet": DORMANT, "gapSec": 47 * 86400, "wokeSec": 900,
+                 "at": now - 3600, "buyUsd": 548, "buys": 1,
+                 "buyTs": now - 3600, "checked": 1, "labels": ["dormant_10d"],
+                 "posAt": now - 3600, "why": ["silent for 47 days"],
+                 "costUsd": 548, "qty": 512_000, "soldUsd": 0},
+                {"wallet": HEEHAW_BUYER, "gapSec": 33 * 86400,
+                 "wokeSec": 600, "at": now - 7200, "buyUsd": 4200, "buys": 2,
+                 "buyTs": now - 7200, "checked": 1,
+                 "labels": ["dormant_10d", "whale"], "posAt": now - 7200,
+                 "why": ["silent for 33 days"], "costUsd": 4200,
+                 "qty": 9_000_000, "soldUsd": 1700}]
+        return render.dormant_card("HIGGS", HIGGS, rows)
+    if which == "watchlist":
+        rows = [{"mint": HIGGS, "chain": "solana", "symbol": "HIGGS",
+                 "until": now + 32100, "alerts": 3, "mcap": 1.1e6,
+                 "mcapAt": 4.2e6, "tracking": {"tracking": True,
+                                                "expires_in": 32100}},
+                {"mint": BOCCA, "chain": "solana", "symbol": "BOCCA",
+                 "until": now + 21 * 3600, "alerts": 0, "mcap": 122_000,
+                 "mcapAt": 109_000, "tracking": {"tracking": False}},
+                {"mint": PEPE, "chain": "base", "symbol": "PEPE",
+                 "until": now + 2 * 86400 + 4 * 3600, "alerts": 1,
+                 "mcap": 3.1e9, "tracking": {"tracking": False}}]
+        return render.watch_list(rows, 10), render.watch_list_keyboard(rows)
+    if which == "tracking_panel":
+        st = {"tracking": True, "status": "active", "expires_in": 32100,
+              "events": ["whale_buy", "sell", "exit", "price_move"],
+              "intervals": ["15m"], "thresholds": {"min_usd": 500,
+                                                   "price_pct": 20}}
+        return render.tracking_panel(st, HIGGS, "HIGGS"), \
+            render.track_keyboard("solana", HIGGS, st)
+    if which == "walletcheck":
+        wc = {"address": UNCLE, "labels": ["smart_money"], "style": "momentum",
+              "styleWhy": "buys strength, sells within hours",
+              "usdKnown": True, "usdTotal": 29_800, "stableUsd": 300,
+              "positionCount": 7,
+              "positions": [{"symbol": "holyshit", "usd": 1800},
+                            {"symbol": "BOCCA", "usd": 1100}],
+              "txCount": 1284, "txExact": True,
+              "firstTxTs": now - 210 * 86400, "lastTxTs": now - 540}
+        return render.wallet_check(wc, "o"), render.check_keyboard("s1", "o")
+    if which == "watch_started":
+        return render.watch_started(HIGGS, "HIGGS", now + 86400,
+                                    mcap=1_100_000), None
+    if which == "top_traders":
+        with nicknames(NAMES):
+            return render.top_traders_card({
+                "chain": "solana", "token": HIGGS, "symbol": "HIGGS",
+                "state": "COMPLETE", "status": "done",
+                "rows": [{"rank": 1, "wallet": UNCLE, "realised_usd": 12_400.0,
+                          "trades": 9, "buys": 5, "sells": 4},
+                         {"rank": 2, "wallet": WHALE2, "realised_usd": 8100.0,
+                          "trades": 4, "buys": 2, "sells": 2},
+                         {"rank": 3, "wallet": OTHER, "realised_usd": -900.0,
+                          "trades": 6, "buys": 3, "sells": 3}]}), None
+    if which == "top_wallets":
+        with nicknames(NAMES):
+            return render.top_wallets_card({"period": "30d", "rows": [
+                {"chain": "solana", "wallet": UNCLE, "total_pnl_usd": 12_000.0},
+                {"chain": "solana", "wallet": WHALE2, "total_pnl_usd": 8_100.0},
+                {"chain": "base", "wallet": EVM_BUYER,
+                 "total_pnl_usd": 4_400.0}]}), None
+    if which == "help":
+        import helpmenu
+        out = helpmenu.panel("home") if hasattr(helpmenu, "panel") else None
+        if isinstance(out, tuple):
+            return out
+        return out, None
+    if which == "release":
+        import changelog
+        out = changelog.card() if hasattr(changelog, "card") else None
+        return (out[0], None) if isinstance(out, tuple) else (out, None)
+    raise KeyError(which)
+
+
+def _g(group, name, build, renderer, *, budget="alert", kind=None,
+       reply_to=None, note="", v3=False) -> Fixture:
+    return Fixture(name, build, budget=budget, kind=kind, group=group,
+                   v3=v3, renderer=renderer, reply_to=reply_to, note=note)
+
+
+PENDING: list[Fixture] = [
+    _g("5A Tracked wallets", "tracked take profit (reply)",
+       lambda: _sell("take_profit"), "alerts.sell_card", kind="take_profit",
+       reply_to="🟢 BUY $1.1k · $BOCCA"),
+    _g("5A Tracked wallets", "tracked trim (reply)", lambda: _sell("trim"),
+       "alerts.sell_card", kind="trim", reply_to="🟢 BUY $1.1k · $BOCCA"),
+    _g("5A Tracked wallets", "tracked sell, realised unknown (reply)",
+       lambda: _sell("sell"), "alerts.sell_card", kind="sell",
+       reply_to="🟢 BUY $1.1k · $BOCCA"),
+    _g("5A Tracked wallets", "tracked full exit (reply)",
+       lambda: _sell("exit"), "alerts.sell_card", kind="exit",
+       reply_to="🟢 BUY $1.1k · $BOCCA"),
+    _g("5A Tracked wallets", "moved out to an exchange (reply)",
+       lambda: _transfer(True), "alerts.transfer_card", kind="transfer_out",
+       reply_to="🟢 BUY $1.1k · $BOCCA"),
+    _g("5A Tracked wallets", "moved out to a wallet (reply)",
+       lambda: _transfer(False), "alerts.transfer_card",
+       kind="transfer_out", reply_to="🟢 BUY $1.1k · $BOCCA"),
+    _g("5A Follow-ups", "3x since buy (reply)", _multiple,
+       "render.tracked_multiple", kind="multiple",
+       reply_to="🟢 BUY $1.1k · $BOCCA"),
+    _g("5A Follow-ups", "watch follow-up 1h · added (reply)",
+       lambda: _followup("added"), "render.followup", kind="followup",
+       reply_to="🟢 BUY $4.2k · $HeeHaw"),
+    _g("5A Follow-ups", "watch follow-up 1h · sold 93% (reply)",
+       lambda: _followup("reduced"), "render.followup", kind="followup",
+       reply_to="🟢 BUY $4.2k · $HeeHaw"),
+    _g("5A Follow-ups", "watch follow-up 1h · exited (reply)",
+       lambda: _followup("exited"), "render.followup", kind="followup",
+       reply_to="🟢 BUY $4.2k · $HeeHaw"),
+    _g("5A Follow-ups", "watch follow-up 1h · holding (reply)",
+       lambda: _followup("holding"), "render.followup", kind="followup",
+       reply_to="🟢 BUY $4.2k · $HeeHaw"),
+    _g("5A Follow-ups", "watch follow-up 1h · nothing seen (reply)",
+       lambda: _followup("unknown"), "render.followup", kind="followup",
+       reply_to="🟢 BUY $4.2k · $HeeHaw"),
+    _g("5A Follow-ups", "tracked follow-up 1h · up (reply)",
+       lambda: _followup_tracked(False), "alerts.followup_card",
+       kind="followup_tracked", reply_to="🟢 BUY $1.1k · $BOCCA"),
+    _g("5A Follow-ups", "tracked follow-up 1h · rugged (reply)",
+       lambda: _followup_tracked(True), "alerts.followup_card",
+       kind="followup_tracked", reply_to="🟢 BUY $1.1k · $BOCCA"),
+    _g("5A Market signals", "volume surge", _volume,
+       "services.wallet_alpha_alerts.volume_surge", kind="volume"),
+    _g("5A Market signals", "coordinated buy", _coordinated,
+       "services.wallet_alpha_alerts.coordinated_buy", kind="coordinated"),
+    _g("5B Digests", "token tracking update · 2 trades",
+       lambda: _tracking_update("trades"), "render.tracking_update",
+       budget="digest", kind="tracking"),
+    _g("5B Digests", "token tracking update · milestone",
+       lambda: _tracking_update("milestone"), "render.tracking_update",
+       budget="digest", kind="tracking"),
+    _g("5B Digests", "token tracking update · market only",
+       lambda: _tracking_update("market"), "render.tracking_update",
+       budget="digest", kind="tracking"),
+    _g("5B Digests", "wallet tracking update", _wallet_update,
+       "render.wallet_track_update", budget="digest", kind="tracking"),
+    _g("5B Digests", "tracked confluence · 3 wallets",
+       lambda: _confluence("buy"), "alerts.confluence_card",
+       budget="digest", kind="confluence"),
+    _g("5B Digests", "tracked distribution · 3 wallets",
+       lambda: _confluence("sell"), "alerts.confluence_card",
+       budget="digest", kind="distribution"),
+    _g("5B Digests", "good wallets roster", _roster,
+       "render.roster_update_card", budget="digest", kind="roster"),
+    _g("5C Ops", "incident", lambda: _ops("incident"),
+       "ops.cards.incident_card", budget="ops", kind="incident"),
+    _g("5C Ops", "repaired", lambda: _ops("repaired"), "ops.cards.repaired",
+       budget="ops", kind="repaired"),
+    _g("5C Ops", "repair failed", lambda: _ops("repair_failed"),
+       "ops.cards.repair_failed", budget="ops", kind="repair_failed"),
+    _g("5C Ops", "QA failed", lambda: _ops("qa"), "ops.cards.qa_card",
+       budget="ops", kind="qa"),
+    _g("5C Ops", "generic ops signal", lambda: _ops("generic"),
+       "ops.cards.card", budget="ops", kind="ops_signal"),
+    _g("5D Commands", "/price", lambda: _panel("price"), "render.price_card",
+       budget="panel", kind="price"),
+    _g("5D Commands", "/holders", lambda: _panel("holders"),
+       "render.holder_card", budget="panel", kind="holders"),
+    _g("5D Commands", "/scan summary", lambda: _panel("scan"),
+       "render.summary", budget="panel", kind="scan"),
+    _g("5D Commands", "dormant buyers", lambda: _panel("dormant"),
+       "render.dormant_card", budget="panel", kind="dormant"),
+    _g("5D Commands", "/watchlist", lambda: _panel("watchlist"),
+       "render.watch_list", budget="panel", kind="watching"),
+    _g("5D Commands", "token tracking panel", lambda: _panel("tracking_panel"),
+       "render.tracking_panel", budget="panel", kind="settings"),
+    _g("5D Commands", "/walletcheck overview", lambda: _panel("walletcheck"),
+       "render.wallet_check", budget="panel", kind="wallet"),
+    _g("5E Commands", "watch started", lambda: _panel("watch_started"),
+       "render.watch_started", budget="panel", kind="watching"),
+    _g("5E Commands", "/toptraders", lambda: _panel("top_traders"),
+       "render.top_traders_card", budget="panel", kind="top_traders"),
+    _g("5E Commands", "/topwallets", lambda: _panel("top_wallets"),
+       "render.top_wallets_card", budget="panel", kind="top_wallets"),
+    _g("5E Commands", "/help", lambda: _panel("help"), "helpmenu.panel",
+       budget="panel", kind="help"),
+    _g("5E Announcements", "release card", lambda: _panel("release"),
+       "changelog.card", budget="panel", kind="release"),
+]
+
+GALLERY: list[Fixture] = ALERT_FIXTURES + PENDING

@@ -15,8 +15,15 @@ import re as _re
 import time
 
 from .classify import NOISE_TAGS
+from . import cardkit
 from . import chains
 from . import worth as _worth
+# The primitives every card shares live in cardkit (CARD SYSTEM v3) and are
+# re-exported here so the existing call sites -- and every caller outside
+# audit/ that imports them from render -- keep working unchanged.
+from .cardkit import (btn_width, cb, esc, fit, fit_rows,  # noqa: F401
+                      money, signed)
+from .cardkit import copy_buttons as copy_row  # noqa: F401
 
 CAP = 4096
 
@@ -33,63 +40,13 @@ CAP = 4096
 # `a:tk:ed:solana:` plus a 44-character mint at 59. Nothing is over today.
 # Four bytes of headroom is not a margin anybody should rely on by accident,
 # which is what `cb()` is for.
-CALLBACK_LIMIT = 64
-
-
-def cb(*parts) -> str | None:
-    """Callback data from its parts, or None if it will not fit.
-
-    None rather than a truncated string, and that is the whole point: a
-    truncated address in a callback is a button that acts on the WRONG token,
-    which is worse than a button that is not there. Callers drop the button
-    and say so -- `watch_list_keyboard` already does exactly that.
-
-    Every builder in this file goes through here so a prefix that grows later
-    cannot silently push a keyboard over the limit; the test drives all five
-    chains against every prefix.
-    """
-    data = ":".join(str(p) for p in parts if p not in (None, ""))
-    return data if len(data.encode()) <= CALLBACK_LIMIT else None
+CALLBACK_LIMIT = cardkit.CALLBACK_LIMIT
 
 
 def fits_callback(data: str) -> bool:
     """Whether one already-built callback string is within the limit."""
     return len(str(data).encode()) <= CALLBACK_LIMIT
 
-
-def fit(lines, cap: int = CAP, note: str | None = None) -> str:
-    """Join lines, and drop whole lines rather than cut one in half.
-
-    Every card in this file used to end `"\\n".join(L)[:CAP]`, and that slice
-    is a live bug rather than a safety net. Telegram parses the HTML it is
-    sent, so a cut landing inside a tag makes it reject the WHOLE message --
-    the card does not come back short, it does not come back at all.
-
-    Reported live, and reproduced exactly: a dormant list with 94 buyers would
-    not open, and one with 12 opened showing 7. Measured on the real renderer,
-    twelve dormant rows come to 4,096 characters on the nose and the cut lands
-    mid-sentence inside an `<i>`, leaving 74 opening tags against 73 closing
-    ones. Nine rows came to 3,166 and worked perfectly. So the failure appeared
-    at a row count nobody would think to test, looked like a broken button, and
-    the button was fine.
-
-    Dropping whole lines cannot leave a tag open, because every line here is
-    balanced on its own. When something is dropped the reader is told, because
-    a card that quietly ends early is the other half of this bug.
-    """
-    out, used, dropped = [], 0, 0
-    room = cap - (len(note) + 1 if note else 0) - 40
-    for line in lines:
-        n = len(line) + 1
-        if dropped or used + n > room:
-            dropped += 1
-            continue
-        out.append(line)
-        used += n
-    if dropped:
-        out.append(note or f"<i>… and {dropped} more line"
-                           f"{'' if dropped == 1 else 's'} that did not fit</i>")
-    return "\n".join(out)[:cap]
 
 # The day-by-day trade list is off by default: it was the densest block on a card
 # and pushed everything else below the fold on a phone.
@@ -131,58 +88,6 @@ BAND = {"solid": "✅ Worth weighing", "mixed": "🟡 Read with care",
 TIMING = {"fresh", "dormant_7d", "dormant_10d"}
 
 
-def esc(s) -> str:
-    return html.escape(str(s if s is not None else ""), quote=False)
-
-
-def money(n) -> str:
-    v = float(n or 0)
-    sign = "-" if v < 0 else ""
-    a = abs(v)
-    if a >= 1e9:
-        return f"{sign}${a / 1e9:.2f}B"
-    if a >= 1e6:
-        return f"{sign}${a / 1e6:.0f}M" if a >= 1e7 else f"{sign}${a / 1e6:.1f}M"
-    if a >= 1e3:
-        return f"{sign}${a / 1e3:.0f}k" if a >= 1e5 else f"{sign}${a / 1e3:.1f}k"
-    # Something is not nothing. round() turns anything under fifty cents into
-    # "$0", which is how a card came to read "Wallet holds at least $0" and how
-    # a holdings list came to show four rows of "$0" that were really cents.
-    # A true zero still prints as $0; a small amount says it is small.
-    #
-    # ESCAPED, because every card this returns into is HTML: a bare "<$1" is a
-    # start tag named "$1" to Telegram's parser, which rejects the WHOLE
-    # message -- seen live on .191 twice in five minutes ("Unsupported start
-    # tag \"$1\" at byte offset 1672", 2,142 characters that never arrived).
-    # It only bites a card carrying a sub-dollar row, which is why it sat here
-    # unnoticed from the day it was added. Nothing esc()s money(), so this
-    # cannot double-escape; the HTML guard test now walks every card for it.
-    if a and round(a) == 0:
-        return f"{sign}&lt;$1"
-    return f"{sign}${round(a)}"
-
-
-
-def _buy_size(hit: dict) -> str:
-    """The dollar size of a buy, or an honest admission there is not one.
-
-    `buyUsd` is None when neither what the wallet handed over nor what it
-    received could be priced -- a routed swap paid in some third token, on a
-    token whose own index would not answer. The old line rendered that as
-    "Bought $0", which is a claim about a real purchase that the data does not
-    support; the quantity on the next line is what the reader actually has.
-
-    A floor is not a total: a run of top-ups where one clip could not be priced
-    sums to less than what was spent, so it says "at least".
-    """
-    usd = hit.get("buyUsd")
-    if usd is None:
-        return "an unpriced amount"
-    if hit.get("buyUsdIsFloor"):
-        return f"at least {money(usd)}"
-    return money(usd)
-
-
 def token_price(v) -> str:
     """A token price, at a readable number of digits.
 
@@ -197,10 +102,6 @@ def token_price(v) -> str:
     if v < 0.01:
         return "$" + (f"{v:.10f}".rstrip("0") or "0")
     return f"${v:,.4f}" if v < 1 else f"${v:,.2f}"
-
-
-def signed(n) -> str:
-    return ("+" if float(n or 0) >= 0 else "−") + money(abs(float(n or 0)))
 
 
 def moved(pct) -> str:
@@ -781,46 +682,7 @@ def holder_card(mint: str, symbol: str | None, now: int, windows: list,
 #: four is the ceiling; "Fresh wallet" fits two-up at ~15 width and
 #: "Dormant / re-entry" does not at ~21, which puts the row budget
 #: between 30 and 42.
-ROW_BUDGET = 34
-ROW_MAX = 4
-
-
-def btn_width(text: str) -> int:
-    """Roughly how wide a label renders, counting emoji as two.
-
-    A tick prefix is an emoji and a space, so it costs three -- which is
-    most of the difference between a label that fits two-up and one that
-    does not, and was invisible to a plain `len()`.
-    """
-    n = 0
-    for ch in str(text or ""):
-        n += 2 if ord(ch) > 0x2000 else 1
-    return n
-
-
-def fit_rows(buttons: list, budget: int = ROW_BUDGET,
-              cap: int = ROW_MAX) -> list:
-    """Pack buttons into rows none of which will truncate.
-
-    Greedy and width-aware: a button joins the current row only while the
-    WIDEST label in it, times the number of buttons, still fits. That is
-    the rule Telegram actually applies, and it is why a fixed "two per
-    row" produced both the unreadable six-up duration row and the
-    truncated "Dormant / re-..." at two-up in the same keyboard.
-    """
-    rows, row, widest = [], [], 0
-    for b in buttons:
-        w = btn_width(b.get("text"))
-        nxt = max(widest, w)
-        if row and (len(row) >= cap or nxt * (len(row) + 1) > budget):
-            rows.append(row)
-            row, widest = [b], w
-        else:
-            row.append(b)
-            widest = nxt
-    if row:
-        rows.append(row)
-    return rows
+ROW_BUDGET, ROW_MAX = cardkit.ROW_BUDGET, cardkit.ROW_MAX
 
 
 def holder_keyboard(mint: str) -> dict:
@@ -2860,227 +2722,261 @@ def _left(seconds) -> str:
 
 
 # ---------------------------------------------------------------------------
-# CARD STYLE v2 -- an alert is a glance.
+# CARD SYSTEM v3 -- the two watch-alert cards, built with `audit/cardkit.py`.
 #
-# Reported with a screenshot of a dormant add that ran a phone screen and a
-# half (event, banner, a glance quote and a "Details" fold of nine headed
-# blocks): "Everything has to be concise ... if I have to look at an alert,
-# I wont read a one pager ... at least let me copy the buyer", and then
-# "it's not about just dormant card, any card we get". So both wallet alert
-# cards are at most about eight short lines, one fact a line, no fold, no
-# headings, no stacked quotes:
+# Owner, 2026-10-10, with screenshots of these cards: "all these alert cards
+# aren't looking good, unorganised, poor texting and formatting ... I want
+# every one of them to look perfect not scattered, if you gotta add more
+# space do it". v2 had made them short, but every line was its own layout --
+# a bold badge string, an italic aside, five emoji, the buyer's 44-character
+# address, a row of four links and a tracking footer. v3 is one skeleton:
 #
-#   1  the event   icon, WHO bold, the action, the size bold, $TICKER (chart)
-#   2  the market  MC (the entry MC) · Liq · 24h · since you watched
-#   3  the wallet  worth (exact / at least / unknown) · held before · history
-#   4  the why     the ONE strongest reason: DO NOT FOLLOW, else dormancy,
-#                  else conviction (a top-up), else the judge's reasons
-#   5  the record  a good verdict's PnL and the scores, one line (optional)
-#   👤 the buyer's FULL address in <code> -- tap to copy in every client,
-#      including the ones that do not draw a copy_text button
-#   🪙 the CA, whole, in <code>
-#      Chart · Tx · Wallet (· Dashboard)
+#   🟢 <b>BUY $4.2k</b> · $ASTEROID            the event, bold CAPS, 40 wide
+#   Proven dormant whale · 5tzFki…uAi9       who (linked to its wallet page)
+#   💤 Silent 33d (usually 2h) · verified    the ONE strongest why
 #
-# What left the card -- the intel breakdowns, the 30-day record, the
-# position's legs, the other holdings, the score's working -- is on the
-# dashboard wallet page. It does not go into another fold.
+#   | MC $4.9M · ▲ 9% since you watched      ONE quote of label/value rows,
+#   | Liq $332k · 24h ▲ 45%                  at most four, by priority
+#   | Worth $312k · first buy
+#   | Record +$42.6k verified · strong form
+#
+#   CA <code>7GCihg…W2hr</code>              the CA, whole, to copy
+#   Tx · Dashboard                           italic meta, always last
+#
+# The buyer's full address is the 📋 Copy wallet button (`alert_keyboard`)
+# and the WHO link; the scores, the conviction number and the dormancy
+# confidence number are on the dashboard wallet page. Every honesty rule of
+# v2 stands: unpriced is never $0, a floor says "at least", "first buy" only
+# when verified, and a whale only beside the money it claims.
 # ---------------------------------------------------------------------------
 
-
-def _chart_link(hit: dict) -> str:
-    return (f'<a href="{_link(hit.get("chain"), "chart", hit.get("mint"))}">'
-            f"<b>{esc(_ticker(hit.get('symbol')))}</b></a>")
-
-
-def _size(hit: dict) -> str:
-    """The size on the event line: `_buy_size` (a floor says "at least", an
-    unpriced buy says so and never "$0"), with the quantity beside an
-    unpriced one -- the only measure of that buy the card has."""
-    size = f"<b>{_buy_size(hit)}</b>"
-    if hit.get("buyUsd") is None and hit.get("qty"):
-        size += f" <i>({_amount(hit['qty'])} tokens)</i>"
-    return size
+#: How many of the judge's reasons the why line carries: ONE (v3). The rest
+#: are on the dashboard.
+WHY_GLANCE_MAX = 1
 
 
-def _market_line(hit: dict) -> str:
-    """'MC $4.9M · Liq $332k · 24h ▲ 45% · since you watched ▲ 9%'.
+def _buy_figure(hit: dict) -> str | None:
+    """Line 1's figure: the buy's dollars, "AT LEAST" for a floor (a run of
+    clips with one unpriced sums to less than was spent), or None -- no
+    figure at all -- when nothing could be priced. Never "$0": a zero is a
+    size nobody measured, and the Got row says what the card does know."""
+    v = hit.get("buyUsd")
+    if not v:
+        return None
+    return f"AT LEAST {money(v)}" if hit.get("buyUsdIsFloor") else money(v)
 
-    The cap leads and is the ENTRY MC -- what the market was worth when this
-    wallet paid; "$4k in" reads differently at $200k than at $40m. "Since
-    you watched" is this ROOM's own mark (`mcapAtWatch`, per chat), absent
-    when the room has none -- the home copy never does -- and absent for a
-    move under 5%, which is not news."""
+
+def _got_row(hit: dict) -> str | None:
+    """An unpriced buy's only measure: the quantity it got, never "$0"."""
+    if hit.get("buyUsd"):
+        return None
+    if hit.get("qty"):
+        return cardkit.row("Got", cardkit.qty(hit["qty"], hit.get("symbol")),
+                           "<i>unpriced</i>")
+    return cardkit.row("Got", missing="unpriced")
+
+
+def _market_rows(hit: dict) -> list:
+    """The market as one row -- `MC $4.9M · Liq $332k · 24h ▲ 45%` -- or two
+    when THIS room has a "since you watched" move of 5% or more.
+
+    The cap is the ENTRY MC, what the market was worth when this wallet
+    paid; "$4k in" reads differently at $200k than at $40m. "Since you
+    watched" is the room's own mark (`mcapAtWatch`, per chat): the home copy
+    never has one, and a move under 5% is not news."""
     t = hit.get("token") or {}
-    bits = [f"MC <b>{money(hit['mcap'])}</b>" if hit.get("mcap")
-            else "<i>MC unavailable</i>"]
-    if t.get("liquidity"):
-        bits.append(f"Liq {money(t['liquidity'])}")
-    if t.get("change24h") is not None:
-        bits.append(f"24h {_delta(t['change24h'])}")
-    started, now = hit.get("mcapAtWatch"), hit.get("mcap")
-    if started and now:
-        delta = (now / started - 1) * 100
+    mc, liq = hit.get("mcap"), t.get("liquidity")
+    day = (f"24h {cardkit.move(t['change24h'])}"
+           if t.get("change24h") is not None else None)
+    since = None
+    started = hit.get("mcapAtWatch")
+    if started and mc:
+        delta = (mc / started - 1) * 100
         if abs(delta) >= 5:
-            bits.append(f"since you watched {_delta(delta)}")
-    return " · ".join(bits)
+            since = f"{cardkit.move(delta)} since you watched"
+    value = money(mc) if mc else None
+    if since and liq:
+        return [cardkit.row("MC", value, since, missing="unavailable"),
+                cardkit.row("Liq", money(liq), day)]
+    tails = [x for x in (f"Liq {money(liq)}" if liq else None, since, day) if x]
+    return [cardkit.row("MC", value, *tails[:2], missing="unavailable")]
 
 
 def _history_bits(hit: dict) -> list[str]:
     """What the wallet already had in this token, said only when verified.
 
     Three statements, and only one is a claim about history: 0 prior
-    transactions is a first buy; N is a top-up; unknown (the lookup failed)
-    is nothing at all -- not "first buy", not a hedged one. Counting the
-    token account's own history settles it: comparing position value read
-    an unpriced wallet as empty and empty as new, and announced a wallet
-    with a hundred prior transactions as a first buyer, over and over. The
-    exact count when the position was walked back to its first transaction,
-    the capped "100+" only when it was not."""
-    bits = []
-    if hit.get("heldBefore"):
-        bits.append(f"held ~{money(hit['heldBefore'])} before")
+    transactions is a first buy; N is "N earlier txs here"; unknown (the
+    lookup failed) is nothing at all -- not "first buy", not a hedged one.
+    Counting the token account's own history settles it: comparing position
+    value read an unpriced wallet as empty and empty as new, and announced a
+    wallet with a hundred prior transactions as a first buyer, over and
+    over. The exact count when the position was walked back to its first
+    transaction, the capped "100+" only when it was not. (What it held
+    before is on the dashboard: v3 keeps one tail.)"""
     prior = hit.get("priorTxs")
     if prior:
         pos = hit.get("position") or {}
         exact = ((pos.get("txs") - 1)
                  if (pos.get("txs") and not pos.get("partial")) else None)
-        bits.append(f"{exact if exact is not None else f'{prior}+'} earlier txs")
-    elif prior == 0:
-        bits.append("<b>first buy</b>")
-    return bits
+        return [f"{exact if exact is not None else f'{prior}+'} earlier txs here"]
+    if prior == 0:
+        return ["first buy"]
+    return []
 
 
-def _position_line(hit: dict, intel: dict) -> str:
-    """A top-up's one position fact: what the add did to the bag.
+def _with_tails(row_html: str | None, *tails) -> str | None:
+    """A row with each tail added only while it still fits LINE_MAX: a tail
+    that would wrap the row onto a second phone line is left for the
+    dashboard rather than breaking the panel's one-fact-a-line."""
+    if not row_html:
+        return row_html
+    for t in tails:
+        if t and cardkit.width(f"{row_html} · {t}") <= cardkit.LINE_MAX:
+            row_html = f"{row_html} · {t}"
+    return row_html
 
-    The change is the event (§42: not "bought 6"), so the conviction
-    metrics lead when they ran -- now, before, by how much, and the counts,
-    which are floors when the walk hit the paging ceiling. Without them,
-    the walked position with its window named (a capped read is "its last
-    N txs", never "since its first buy"), its net approximate because the
-    native coin is valued at today's price throughout. With neither, the
-    wallet's worth."""
-    m = ((intel or {}).get("conviction") or {}).get("metrics") or {}
-    if m.get("position_usd") is not None:
-        line = f"Holds <b>{money(m['position_usd'])}</b>"
-        was = []
-        if m.get("previous_position_usd") is not None:
-            was.append(f"was {money(m['previous_position_usd'])}")
-        if m.get("position_change_pct") is not None:
-            was.append(_delta(m["position_change_pct"]))
-        if was:
-            line += f" ({', '.join(was)})"
-        if m.get("buys") is not None:
-            floor = "at least " if m.get("partial_history") else ""
-            line += f" · {floor}{m['buys']} buys · {m.get('sells') or 0} sells"
-        return line
-    p = hit.get("position") or {}
-    if p.get("buys") or p.get("sells"):
-        bits = []
-        if p.get("openUsd") is not None:
-            bits.append(f"Holds <b>{money(p['openUsd'])}</b>")
-        bits.append(f"{p.get('buys') or 0} buys · {p.get('sells') or 0} sells")
-        if p.get("netUsd") is not None:
-            bits.append(f"net ≈<b>{signed(p['netUsd'])}</b>")
-        scope = (f"last {p.get('txs') or 0} txs" if p.get("partial")
-                 else "since first buy")
-        return " · ".join(bits) + f" <i>({scope})</i>"
-    return worth_line(_worth.reading(hit, hit.get("position"), hit.get("symbol")))
+
+def _worth_row(hit: dict, read: dict) -> str:
+    """Always a worth row -- an absent one is indistinguishable from a card
+    that rendered wrong, and it is the field a reader checks first -- with
+    the verified history as its tail."""
+    return _with_tails(worth_line(read), *_history_bits(hit))
+
+
+def _record_row(verdict: dict | None) -> str | None:
+    """A GOOD verdict's realised PnL, in the word its coverage earns:
+    "verified" only when the ledger's coverage supports it (`_pnl_verified`),
+    else what it covers ("since tracking", "some sells unpriced"); then the
+    recent form, because a lifetime figure alone misleads about a wallet in a
+    bad quarter. None when nothing was measured -- unknown is not zero -- and
+    for every verdict that is not good: a DO NOT FOLLOW card never carries a
+    record that reads like an endorsement."""
+    v = verdict or {}
+    if not _verdict_good(v):
+        return None
+    amt = cardkit.usd_signed(v.get("realised_usd"))
+    if amt is None:
+        return None
+    form = (f"{str(v['recent_form']).lower()} form"
+            if v.get("recent_form") else None)
+    if _pnl_verified(v):
+        return _with_tails(cardkit.row("Record", amt, qualifier="verified"),
+                           form)
+    cover = _PNL_COVER_SHORT.get(v.get("coverage_mode") or "",
+                                 "coverage not recorded")
+    if v.get("realised_state") != "measured":
+        cover += ", some sells unpriced"
+    return _with_tails(cardkit.row("Record", amt), cover, form)
 
 
 def _dormancy_line(intel: dict) -> str | None:
-    """'💤 Silent 47d (usually 2d) · verified 93/100' -- the gap against the
+    """'💤 Silent 47d (usually 2d) · verified' -- the gap against the
     wallet's OWN rhythm, which is what makes a dormancy claim checkable:
     "silent 14 days" is enormous for one wallet and a Tuesday for another.
-    Its own confidence, never the signal score's. A check that could not
-    run says so -- "unverified", with the whole clause saying why -- and
-    never reads as a refutation."""
+    Its own confidence as ONE word (70+ verified, 40-69 likely, under 40
+    weak; the number is on the wallet page). A check that could not run says
+    so -- "unverified", with why -- and never reads as a refutation. A gap the
+    check called ordinary for this wallet (re-entry, infrequent) is not a
+    dormancy claim: it reads "· not dormant for it" under 💡, and the WHO
+    line says what the evidence supports."""
     d = (intel or {}).get("dormancy") or {}
     conf = d.get("confidence")
-    if conf is None:
-        why = str(d.get("reason_missing") or "")
-        if not why:
+    cls = d.get("classification")
+    if conf is None or cls == "unknown":
+        why_ = str(d.get("reason_missing") or "")
+        if not why_:
             return None
-        return (f"❔ Dormancy <b>unverified</b> — "
-                f"<i>{esc(why.split(', so ')[0])}</i>")
-    icon = "💤" if conf >= 70 else "↩️" if conf >= 40 else "🐢"
-    bits = []
+        lead = "Dormancy unverified · "
+        return cardkit.why("dormancy", esc(lead + cardkit.clip(
+            why_.split(", so ")[0], cardkit.LINE_MAX - 3 - len(lead))))
+    word = "verified" if conf >= 70 else "likely" if conf >= 40 else "weak"
     if d.get("gap_sec"):
-        silent = f"Silent <b>{_gap_words(d['gap_sec'])}</b>"
+        silent = f"Silent {cardkit.dur(d['gap_sec'])}"
         median = (d.get("stats") or {}).get("median_gap_sec")
         if median:
-            silent += f" (usually {_gap_words(median)})"
-        bits.append(silent)
-    word = d.get("verdict")
-    if word and d.get("classification") == "dormant":
-        bits.append(f"{esc(word)} {conf:.0f}/100")
+            silent += f" (usually {cardkit.dur(median)})"
     else:
-        bits.append(f"dormancy {conf:.0f}/100"
-                    + (f" ({esc(word)})" if word else ""))
-    return f"{icon} " + " · ".join(bits)
+        silent = "Dormant"
+    if cls not in (None, "dormant"):
+        # Refuted, and said rather than hidden -- but not under 💤: the gap
+        # is ordinary FOR THIS WALLET, and the WHO line says what it is.
+        return cardkit.why("reason", esc(f"{silent} · not dormant for it"))
+    return cardkit.why("dormancy", esc(f"{silent} · {word}"))
 
 
 def _conviction_line(intel: dict) -> str | None:
-    """'💰 DCA / ADD · conviction 62/100 moderate' -- what the add was and
-    how much it commits, its own axis (a big add from a huge bag is low
-    conviction, most of a small wallet is high). None when unmeasured:
-    absence makes no claim."""
+    """'💡 Heavy accumulation · high conviction' -- what the add was and how
+    much it commits, in words (a big add from a huge bag is low conviction,
+    most of a small wallet is high; the score is on the dashboard). None
+    when unmeasured: absence makes no claim."""
     c = (intel or {}).get("conviction") or {}
     if c.get("score") is None:
         return None
+    # The intel vocabulary in card words: "DCA / ADD" read as a category
+    # label, not a sentence, and a bare "ADD" repeats line 1's tag.
+    name = cardkit.sentence(c.get("headline"))
+    what = {"DCA / add": "DCA top-up", "Add": "Top-up"}.get(name, name) or "Top-up"
     band = (c.get("band") or "").lower()
-    return (f"{esc(c.get('headline') or '➕ ADD')} · conviction "
-            f"<b>{c['score']:.0f}</b>/100" + (f" {esc(band)}" if band else ""))
+    text = what + (f" · {band} conviction" if band else "")
+    return cardkit.why("reason", esc(cardkit.clip(text, cardkit.LINE_MAX - 3)))
 
 
-def _why_line(hit: dict, intel: dict, verdict: dict | None, dormant: bool,
+def _why_glance(hit: dict) -> str | None:
+    """The judge's top reason as ONE line. The size reason ("wallet holds
+    $...") says what the worth row and the badge already said, so it goes, as
+    does "silent for N days" (the WHO line's "dormant") -- unless it is the
+    ONLY reason, when dropping it would leave the card not
+    saying why it fired. None when there are none: never a made-up reason.
+    Clipped at a word to fit a phone line (the full list is on the
+    dashboard); a reason is plain text, so a clip can never cut a tag."""
+    reasons = hit.get("reasons") or []
+    # "silent for N days" is what the WHO line's "dormant" (and the 💤 line,
+    # when the check ran) already says: the next reason is the news.
+    why_ = [r for r in reasons
+            if not r.startswith(("wallet holds $", "silent for"))] or reasons
+    if not why_:
+        return None
+    text = " · ".join(why_[:WHY_GLANCE_MAX])
+    text = text[:1].upper() + text[1:]
+    return cardkit.why("reason", esc(cardkit.clip(text, cardkit.LINE_MAX - 3)))
+
+
+def _do_not_follow_line(v: dict) -> str:
+    """'⛔ Do not follow · deteriorating' (section 25): one line, and the
+    alert still goes. The finding's label, not its paragraph -- the full
+    reason is on the wallet page."""
+    reason = str(v.get("follow_why") or "").strip()
+    label = reason.split(":", 1)[0].strip() if reason else ""
+    text = "Do not follow" + (f" · {label}" if label else "")
+    return cardkit.why("caution", esc(cardkit.clip(text, cardkit.LINE_MAX - 3)))
+
+
+def _why_line(hit: dict, intel: dict, verdict: dict | None,
               conviction: bool = False) -> str | None:
     """The single strongest WHY. A DO NOT FOLLOW found on the record or the
-    address takes the line (section 25: one line, the alert still goes);
-    then the dormancy check, then a top-up's conviction, then the judge's
-    own top reasons -- never a made-up one."""
+    address takes the line (section 25: one line, the alert still goes); a
+    scam flag is a caution, never a kind; then a top-up's conviction, then
+    the dormancy check, then the judge's own top reason -- never a made-up
+    one."""
     if _follow_finding(verdict):
-        return verdict_glance(verdict, dormant=dormant, action="")[0]
+        return _do_not_follow_line(verdict or {})
+    if "scam" in (hit.get("labels") or []):
+        return cardkit.why("caution", "Flagged as a scam wallet")
     if conviction and (line := _conviction_line(intel)):
         return line
     return _dormancy_line(intel) or _why_glance(hit)
 
 
-def _record_line(intel: dict, verdict: dict | None) -> str | None:
-    """The record and the scores, one line: a GOOD verdict's PnL in the word
-    its coverage earns, the lifetime beside the recent form (section 29:
-    either alone misleads -- a proven wallet in a bad quarter), then the two
-    scores. An unprofiled wallet's signal is a score of the buy against the
-    token and says so -- "weak score" beside nothing read as a low opinion
-    of a wallet nobody had measured."""
-    bits = []
-    if _verdict_good(verdict):
-        if (pnl := verdict_pnl_short(verdict)):
-            bits.append(pnl)
-        if (form := verdict_form_line(verdict)):
-            bits.append(esc(form))
-    buy = (intel or {}).get("buy") or {}
-    if buy.get("score") is not None:
-        bits.append(f"🎯 Buy <b>{buy['score']:.0f}</b>")
-    sig = (intel or {}).get("signal") or {}
-    if sig.get("score") is not None:
-        profiled = bool(((intel or {}).get("quality") or {}).get("available"))
-        bits.append(f"◆ Signal <b>{sig['score']:.0f}</b>"
-                    + ("" if profiled else " <i>(not a wallet rating)</i>"))
-    return " · ".join(bits) or None
-
-
-def _buyer_line(addr) -> str:
-    """'👤 Buyer <code>FULL</code>': the whole address, tap to copy in every
-    Telegram client (a copy_text button does not render everywhere). The
-    nickname, when there is one, before it (section 38)."""
-    name = nickname(addr)
-    named = f"<b>{esc(name)}</b> · " if name else ""
-    return f"👤 <b>Buyer</b> {named}<code>{esc(addr or '')}</code>"
-
-
-def _ca_line(mint) -> str:
-    return f"🪙 <b>CA</b> <code>{esc(mint or '')}</code>"
+def _trim_rows(rows: list, drop_order: tuple) -> list[str]:
+    """At most PANEL_ROWS rows: `rows` is [(key, row)] in display order, and
+    the keys in `drop_order` go first, lowest priority first."""
+    keep = [(k, r) for k, r in rows if r]
+    for key in drop_order:
+        if len(keep) <= cardkit.PANEL_ROWS:
+            break
+        keep = [(k, r) for k, r in keep if k != key]
+    return [r for _, r in keep[:cardkit.PANEL_ROWS]]
 
 
 def dashboard_wallet_url(base, chain, wallet) -> str | None:
@@ -3092,61 +2988,141 @@ def dashboard_wallet_url(base, chain, wallet) -> str | None:
     return f"{str(base).rstrip('/')}/admin/wallets/{chain or 'solana'}/{wallet}"
 
 
-def _links_line(hit: dict, wallet) -> str:
-    """Chart · Tx · Wallet, per chain (a Base alert offering Solscan, a
-    /solana/ chart and a GMGN page was three dead links on a correct card),
-    and Dashboard when the caller handed in its URL."""
-    chain = hit.get("chain")
-    bits = [f'<a href="{_link(chain, "chart", hit.get("mint"))}">Chart</a>']
-    if hit.get("sig"):
-        bits.append(f'<a href="{_link(chain, "tx", hit["sig"])}">Tx</a>')
-    if wallet:
-        bits.append(f'<a href="{_link(chain, "address", wallet)}">Wallet</a>')
-    if hit.get("dashboardUrl"):
-        bits.append(f'<a href="{html.escape(str(hit["dashboardUrl"]))}">'
-                    f"Dashboard</a>")
-    return " · ".join(bits)
+def _watch_meta(hit: dict) -> str | None:
+    """Tx · Dashboard (· the chain when it is not Solana), per chain: a Base
+    alert offering Solscan was a dead link on a correct card."""
+    return cardkit.meta(chain=hit.get("chain") or "solana", tx=hit.get("sig"),
+                        dashboard=hit.get("dashboardUrl"))
+
+
+def _good_word(verdict: dict | None) -> str | None:
+    """The stored GOOD verdict's word ("Proven"), only when it is good."""
+    return (str(verdict["trader_quality"]).capitalize()
+            if _verdict_good(verdict) else None)
+
+
+def watch_alert(hit: dict) -> str:
+    """One buyer, worth interrupting a group for (CARD SYSTEM v3, above):
+    the buy and its size, who bought, the one reason this buy passed the
+    filter when the hundred around it did not, then the numbers in one box.
+    An alert that does not say why it fired trains people to ignore it; one
+    that says everything is not read at all.
+    """
+    addr = hit.get("owner") or hit.get("address")
+    chain = hit.get("chain") or "solana"
+    labels = list(hit.get("labels") or [])
+    # A whale badge is a claim about money, so it stands exactly as long as the
+    # card can show money. Not "as long as the index answered": a wallet whose
+    # index lookup failed but which demonstrably holds $92k is a whale, and the
+    # card can say so and show the $92k. What it may not do is wear the badge
+    # over a row that says nothing is known.
+    read = _worth.reading(hit, hit.get("position"), hit.get("symbol"))
+    if "whale" in labels and not _worth.is_whale(hit, hit.get("position")):
+        labels.remove("whale")
+        if not labels:
+            labels = ["buyer"]
+    # The WHO follows the EVIDENCE, not the label: a dormant label whose
+    # historical check says the gap is ordinary FOR THIS WALLET must not say
+    # dormant. The alert still fires and the judge is untouched.
+    intel = hit.get("intel") or {}
+    tiers = _reclassify(_badges(labels), intel)
+    verdict = intel.get("verdict") or None
+    shown = read["kind"] in ("exact", "floor")
+    phrase = cardkit.subject(badges=tiers, verdict_word=_good_word(verdict),
+                             money_shown=shown)
+    rows = _trim_rows(
+        [*(("mc" if i == 0 else "liq", r)
+           for i, r in enumerate(_market_rows(hit))),
+         ("got", _got_row(hit)), ("worth", _worth_row(hit, read)),
+         ("record", _record_row(verdict))],
+        ("liq", "record"))
+    return cardkit.card(
+        cardkit.head("buy", _buy_figure(hit), chain=chain,
+                     mint=hit.get("mint"), symbol=hit.get("symbol")),
+        top=[cardkit.who(chain=chain, wallet=addr, name=nickname(addr),
+                         phrase=phrase, money_shown=shown),
+             _why_line(hit, intel, verdict)],
+        panel_html=cardkit.panel(*rows),
+        foot=[cardkit.ca(hit.get("mint")), _watch_meta(hit)],
+        budget=cardkit.ALERT, name="watch_alert")
+
+
+def _holds_row(hit: dict, intel: dict) -> tuple[str, bool]:
+    """A top-up's position fact, and whether it shows money: what the add did
+    to the bag (`Holds $12.9k · was $12.3k, ▲ 4.5%`) when the conviction
+    metrics ran; the walked position's open value without them; the wallet's
+    worth with neither."""
+    m = ((intel or {}).get("conviction") or {}).get("metrics") or {}
+    if m.get("position_usd") is not None:
+        was = []
+        if m.get("previous_position_usd") is not None:
+            was.append(f"was {money(m['previous_position_usd'])}")
+        if m.get("position_change_pct") is not None:
+            was.append(cardkit.move(m["position_change_pct"]))
+        return (cardkit.row("Holds", money(m["position_usd"]),
+                            ", ".join(was) or None), True)
+    p = hit.get("position") or {}
+    if (p.get("buys") or p.get("sells")) and p.get("openUsd") is not None:
+        return cardkit.row("Holds", money(p["openUsd"])), True
+    read = _worth.reading(hit, hit.get("position"), hit.get("symbol"))
+    return worth_line(read), read["kind"] in ("exact", "floor")
+
+
+def _buys_row(hit: dict, intel: dict) -> str | None:
+    """'Buys 37 · 2 summed here · 3 sells': six buys and no sells is
+    accumulation, six buys and five sells is a wallet trading, and a card
+    that only counts prints the same "6" for both. "at least" when the
+    history walk hit its ceiling; "summed here" when one alert covers
+    several buys inside the quiet window (they are summed, not dropped)."""
+    m = ((intel or {}).get("conviction") or {}).get("metrics") or {}
+    p = hit.get("position") or {}
+    if m.get("buys") is not None:
+        n, floor, sells = m["buys"], m.get("partial_history"), m.get("sells") or 0
+    elif p.get("buys") or p.get("sells"):
+        n, floor, sells = p.get("buys") or 0, p.get("partial"), p.get("sells") or 0
+    else:
+        n, floor, sells = hit.get("nth"), False, None
+    if n is None:
+        return None
+    tails = []
+    if (hit.get("buys") or 1) > 1:
+        tails.append(f"{hit['buys']} summed here")
+    if sells is not None:
+        tails.append("no sells" if not sells
+                     else f"{sells} sell{'' if sells == 1 else 's'}")
+    return cardkit.row("Buys", f"at least {n}" if floor else str(n), *tails)
 
 
 def watch_dca(hit: dict) -> str:
-    """A wallet adding to a position already reported, as a glance.
-
-    Six buys and no sells is accumulation; six buys and five sells is a
-    wallet trading, and a card that only counts prints the same "6" for
-    both -- so the position line says what the add DID to the bag, and the
-    why line names the kind of add and its conviction. With no enrichment
-    it is still the whole card: the event, the market, the position, the
-    buyer and the CA.
+    """A wallet adding to a position already reported (CARD SYSTEM v3): the
+    add and its size, who, the kind of add and its conviction in words, then
+    what the add did to the bag and the buy/sell counts. With no enrichment
+    it is still the whole card: the event, the market, the position and the
+    CA, with the buyer one tap away (📋 Copy wallet).
     """
     intel = hit.get("intel") or {}
+    chain = hit.get("chain") or "solana"
+    addr = hit.get("owner")
     tiers = _badges(hit.get("labels") or []) or ["NOTABLE"]
-    nth = hit.get("nth") or 2
-    # A good stored verdict names the add, as it names a first buy (see
-    # verdict_name). The DCA path does not reclassify dormancy, so DORMANT
-    # here is the judge's badge as printed beside it.
     verdict = intel.get("verdict") or None
-    dormant = any(t.upper() in _DORMANT_BADGES for t in tiers)
-    named = verdict_name(verdict, dormant=dormant, event="ADD")
-    if named:
-        rest = [t for t in tiers if t != "NOTABLE"
-                and not ("DORMANT" in named and t.upper() in _DORMANT_BADGES)]
-        tiers = [named] + rest
-    # One line can cover several buys: buys inside the quiet window are
-    # summed rather than dropped. Say how many, so the figure is not
-    # mistaken for a single order.
-    count = (f" · {hit['buys']} buys, now {nth} in total"
-             if (hit.get("buys") or 1) > 1 else f" · buy {nth}")
-    L = [f"➕ <b>{esc(' · '.join(tiers))}</b> "
-         f"{'·' if named else 'topped up'} {_size(hit)} · "
-         f"{_chart_link(hit)}{count}",
-         _market_line(hit),
-         _position_line(hit, intel),
-         _why_line(hit, intel, verdict, dormant, conviction=True),
-         _record_line(intel, verdict),
-         _buyer_line(hit.get("owner")),
-         _ca_line(hit.get("mint")),
-         _links_line(hit, hit.get("owner"))]
-    return blocks(L)
+    holds, shown = _holds_row(hit, intel)
+    phrase = cardkit.subject(badges=tiers, verdict_word=_good_word(verdict),
+                             money_shown=shown)
+    rows = _trim_rows(
+        [*(("mc" if i == 0 else "liq", r)
+           for i, r in enumerate(_market_rows(hit))),
+         ("got", _got_row(hit)), ("holds", holds),
+         ("buys", _buys_row(hit, intel)), ("record", _record_row(verdict))],
+        ("liq", "record", "buys"))
+    return cardkit.card(
+        cardkit.head("add", _buy_figure(hit), chain=chain,
+                     mint=hit.get("mint"), symbol=hit.get("symbol")),
+        top=[cardkit.who(chain=chain, wallet=addr, name=nickname(addr),
+                         phrase=phrase, money_shown=shown),
+             _why_line(hit, intel, verdict, conviction=True)],
+        panel_html=cardkit.panel(*rows),
+        foot=[cardkit.ca(hit.get("mint")), _watch_meta(hit)],
+        budget=cardkit.ALERT, name="watch_dca")
 
 
 def alert_card(hit: dict) -> str:
@@ -3160,6 +3136,20 @@ def alert_card(hit: dict) -> str:
     was reported as "context isn't clear ... looks so bland" beside the
     card this function draws."""
     return watch_dca(hit) if hit.get("kind") == "dca" else watch_alert(hit)
+
+
+def _buyer_line(addr) -> str:
+    """'👤 Buyer <code>FULL</code>' for the follow-up card, until it is
+    ported to CARD SYSTEM v3 (the watch alerts hand the buyer over with the
+    📋 Copy wallet button instead). The nickname, when there is one, before
+    it (section 38)."""
+    name = nickname(addr)
+    named = f"<b>{esc(name)}</b> · " if name else ""
+    return f"👤 <b>Buyer</b> {named}<code>{esc(addr or '')}</code>"
+
+
+def _ca_line(mint) -> str:
+    return f"🪙 <b>CA</b> <code>{esc(mint or '')}</code>"
 
 
 # The bar drawn between sections of the non-alert cards. One string, so a
@@ -3310,25 +3300,6 @@ def _pnl_verified(v: dict) -> bool:
 #: The coverage a recorded (not verified) PnL rests on, in the alert's words.
 _PNL_COVER_SHORT = {"tracked": "since tracking", "backfilled": "backfilled",
                     "alerted_buys_only": "alerted buys only"}
-
-
-def verdict_pnl_short(v: dict | None) -> str | None:
-    """'🏅 Verified PnL +$42.6k' for the alert's record line, or 'Recorded
-    PnL' with what it covers when the coverage does not earn the word --
-    the same rule as `verdict_pnl_line`. None when nothing was measured:
-    unknown is not zero, and never prints as $0."""
-    v = v or {}
-    r = v.get("realised_usd")
-    if r is None:
-        return None
-    amt = f"{'+' if r >= 0 else '−'}{money(abs(r))}"
-    if _pnl_verified(v):
-        return f"🏅 Verified PnL <b>{amt}</b>"
-    cover = [_PNL_COVER_SHORT.get(v.get("coverage_mode") or "",
-                                  "coverage not recorded")]
-    if v.get("realised_state") != "measured":
-        cover.append("some sells unpriced")
-    return f"🏅 Recorded PnL <b>{amt}</b> <i>({esc(', '.join(cover))})</i>"
 
 
 def verdict_why(v: dict | None, *, dormant: bool, action: str,
@@ -3742,24 +3713,6 @@ def _short_addr(a) -> str:
     return f"{a[:6]}…{a[-4:]}" if len(a) > 14 else a
 
 
-#: How many of the judge's reasons the why line carries. Two fit a phone
-#: line; the rest are on the dashboard.
-WHY_GLANCE_MAX = 2
-
-
-def _why_glance(hit: dict) -> str | None:
-    """The alert's top reasons as ONE line. The size reason ("wallet holds
-    $...") says what the worth line and the badge already said, so it goes
-    -- unless it is the ONLY reason, when dropping it would leave the card
-    not saying why it fired. None when there are none: never a made-up
-    reason."""
-    reasons = hit.get("reasons") or []
-    why = [r for r in reasons if not r.startswith("wallet holds $")] or reasons
-    if not why:
-        return None
-    return "💡 <b>Why</b> — " + esc(" · ".join(why[:WHY_GLANCE_MAX]))
-
-
 def followup(step: dict) -> str:
     """One checkpoint, saying what CHANGED rather than repeating a price.
 
@@ -3884,37 +3837,35 @@ def _worth_tail(read: dict) -> str:
 
 
 def worth_line(read: dict) -> str:
-    """The one statement about what the wallet is worth, short enough to share
-    the alert's wallet line (CARD STYLE v2). Always exactly one: an absent
-    worth is indistinguishable from a card that rendered wrong, and it is the
-    field a reader checks first. Five states, never fewer:
+    """The one statement about what the wallet is worth, as a CARD SYSTEM v3
+    panel row. Always exactly one: an absent worth is indistinguishable from
+    a card that rendered wrong, and it is the field a reader checks first.
+    Five states, never fewer:
 
       exact     'Worth $312k'
-      floor     'Worth at least $41 (SOL alone; rest unpriced)' -- a floor read
-                as a total is the mistake this wording exists to stop
-      unpriced  'Worth unknown — 6 tokens, none priced': NOT empty -- the
+      floor     'Worth at least $41 · SOL alone' -- a floor read as a total
+                is the mistake this wording exists to stop
+      unpriced  'Worth unknown, 6 tokens none priced': NOT empty -- the
                 explorer answered and has no rate; "empty" told the reader to
                 stop looking at a wallet holding six tokens
-      empty     'Wallet empty (nothing priced now)' -- a finding, not a failure
-      unknown   'Worth could not be priced', and when the index refused, that
-                it did: a rate limit is not a reading of zero
+      empty     'Worth empty · nothing priced now' -- a finding, not a failure
+      unknown   'Worth could not be read just now' -- a failed read, and a
+                rate limit is not a reading of zero
     """
     kind = read["kind"]
     if kind == "exact":
-        return f"Worth <b>{money(read['usd'])}</b>"
+        return cardkit.row("Worth", money(read["usd"]))
     if kind == "empty":
-        return "Wallet <b>empty</b> <i>(nothing priced now)</i>"
+        return cardkit.row("Worth", "empty", "nothing priced now")
     if kind == "unpriced":
         n = read.get("unpriced") or 0
-        return (f"Worth <i>unknown — {n} token{'' if n == 1 else 's'}, "
-                "none priced</i>")
+        return cardkit.row("Worth", missing=f"unknown, {n} token"
+                           f"{'' if n == 1 else 's'} none priced")
     if kind == "floor":
         held = " and ".join(read.get("parts") or []) or "what it holds"
-        return (f"Worth <b>at least {money(read['usd'])}</b> "
-                f"<i>({esc(held)} alone; rest unpriced)</i>")
-    return ("Worth <i>could not be priced"
-            + (" — the price index did not answer" if read.get("error") else "")
-            + "</i>")
+        return cardkit.row("Worth", f"at least {money(read['usd'])}",
+                           f"{esc(held)} alone")
+    return cardkit.row("Worth", missing="could not be read just now")
 
 
 def _link(chain, kind: str, value) -> str:
@@ -3992,73 +3943,6 @@ def _explorer_host(chain) -> str:
     host = chains.get(chain).address_url.split("//", 1)[-1].split("/", 1)[0]
     host = host.lower()
     return host[4:] if host.startswith("www.") else host
-
-
-def watch_alert(hit: dict) -> str:
-    """One buyer, worth interrupting a group for -- as a glance (CARD STYLE
-    v2, above watch_dca): who and how much, at what cap, what the wallet is
-    worth, and the one reason this buy passed the filter when the hundred
-    around it did not. An alert that does not say why it fired trains
-    people to ignore it; one that says everything is not read at all.
-    """
-    addr = hit.get("owner") or hit.get("address")
-    labels = list(hit.get("labels") or [])
-    # A whale badge is a claim about money, so it stands exactly as long as the
-    # card can show money. Not "as long as the index answered": a wallet whose
-    # index lookup failed but which demonstrably holds $92k is a whale, and the
-    # card can say so and show the $92k. What it may not do is wear the badge
-    # over a line that says nothing is known -- that is two statements with one
-    # of them false and no way for the reader to tell which.
-    read = _worth.reading(hit, hit.get("position"), hit.get("symbol"))
-    if "whale" in labels and not _worth.is_whale(hit, hit.get("position")):
-        labels.remove("whale")
-        if not labels:
-            labels = ["buyer"]
-    tiers = _badges(labels)
-
-    # The headline follows the EVIDENCE, not the label: a dormant label whose
-    # historical check says the gap is ordinary FOR THIS WALLET must not print
-    # DORMANT. The alert still fires and the judge is untouched -- only the
-    # name changes, to one the evidence supports.
-    intel = hit.get("intel") or {}
-    tiers = _reclassify(tiers, intel)
-
-    # "added" ONLY when the history says there was something to add to. This
-    # read `"bought" if priorTxs == 0 else "added to"`, so an unknown history
-    # -- every EVM alert, where it is not read -- was headed "DORMANT added to
-    # $ASTEROID", a top-up nobody could know. "bought" is the neutral of the
-    # two: true of a first buy and of a top-up, where "added" is FALSE of a
-    # first buy. The wallet line carries "first buy" when that is verified.
-    verb = "added" if (hit.get("priorTxs") or 0) > 0 else "bought"
-    # One icon per kind of buyer, so a scrolling reader can tell a whale from a
-    # dormant wallet before reading a word. First matching tier wins.
-    joined = " ".join(tiers).upper()
-    icon = ("💤" if any(k in joined for k in ("DORMANT", "RE-ENTRY", "INFREQUENT"))
-            else "🐋" if "WHALE" in joined
-            else "🟢" if "FRESH" in joined else "🚨")
-    # The stored quality verdict names the event when it is a good one
-    # (section 46). DORMANT is the badge that SURVIVED _reclassify, so a
-    # wallet the historical check called a re-entry is not "dormant" here.
-    verdict = intel.get("verdict") or None
-    dormant = any(t.upper() in _DORMANT_BADGES for t in tiers)
-    named = verdict_name(verdict, dormant=dormant, event="BUY")
-    if named:
-        rest = [t for t in tiers
-                if not ("DORMANT" in named and t.upper() in _DORMANT_BADGES)]
-        head = f"{icon} <b>{esc(' · '.join([named, *rest]))}</b> · {_size(hit)}"
-    else:
-        head = f"{icon} <b>{esc(' · '.join(tiers))}</b> {verb} {_size(hit)}"
-    L = [f"{head} · {_chart_link(hit)}",
-         _market_line(hit),
-         # Always a worth: an absent one is indistinguishable from a card
-         # that rendered wrong, and it is the field a reader checks first.
-         " · ".join([worth_line(read), *_history_bits(hit)]),
-         _why_line(hit, intel, verdict, dormant),
-         _record_line(intel, verdict),
-         _buyer_line(addr),
-         _ca_line(hit.get("mint")),
-         _links_line(hit, addr)]
-    return blocks(L)
 
 
 def _amount(n) -> str:
@@ -4676,101 +4560,42 @@ def tracking_line(state: dict | None) -> str:
             f"<i>expires in {esc(_expiry_words(raw))}</i>")
 
 
-def track_offer(state: dict | None = None) -> list[str]:
-    """The footer an ALERT carries. An offer, never a subscription.
-
-    SS17. The alert has already been sent by the time this renders and nothing
-    here creates anything -- pressing the button is what does, and the button
-    opens a form rather than switching something on.
-    """
-    st = state or {}
-    # One short line (CARD STYLE v2): the state, and "one-off" when off --
-    # the footer offers, it never promises anything is scheduled. How to
-    # turn it on is the button under the card, not a sentence on it.
-    if st.get("tracking"):
-        return [tracking_line(st)]
-    return [tracking_line(st) + " · <i>one-off</i>"]
-
-
 def track_keyboard(chain: str, token: str, state: dict | None = None) -> dict:
-    """Buttons for an alert card or a token detail.
+    """The tracking PANEL's buttons (`cardkit.track_controls`).
 
-    callback_data must stay under Telegram's 64 bytes. "a:tk:on:solana:" is
-    sixteen and a Solana mint is up to 44, which fits; the chain is spelled in
-    full rather than abbreviated because a one-letter code is the kind of thing
-    that means `base` in one file and `bnb` in another. Built through `cb()`
-    so a prefix that grows later drops the button rather than making Telegram
-    reject the whole card.
+    callback_data must stay under Telegram's 64 bytes, so every button goes
+    through `cb()`: a prefix that grows later drops the button rather than
+    making Telegram reject the whole card.
 
     Two buttons a row, and STOP on its own. Three controls across a phone puts
     "🛑 Stop" a thumb's width from "⏸ Pause", and those are not equivalent
     mistakes -- one is recoverable in a tap and the other ends the
     subscription. The same reason `Confirm` exists for unwatch-all.
+
+    Off, the first button is "Track this token" and it STARTS tracking
+    (`a:tk:on`), not the form. Reported: "It keeps on looping between images
+    I sent. It doesn't actually start the tracking for a token." -- the form's
+    commit sat at the bottom of thirty buttons. A button that says Track now
+    tracks; the form is for CHANGING a subscription that exists.
+
+    An ALERT does not carry these: it carries ONE `cardkit.track_button`
+    whose label is the room's state (CARD SYSTEM v3), and that button opens
+    this panel.
     """
-    st = state or {}
-
-    def row(*specs):
-        """A row of (text, *parts), dropping any button that will not fit."""
-        out = []
-        for text, *parts in specs:
-            data = cb(*parts)
-            if data:
-                out.append({"text": text, "callback_data": data})
-        return out
-
-    if st.get("tracking"):
-        rows = [row(("⚙️ Edit alerts", "a", "tk", "ed", chain, token),
-                    ("⏸ Pause", "a", "tk", "pa", chain, token)),
-                row(("🛑 Stop tracking", "a", "tk", "st", chain, token))]
-        return {"inline_keyboard": [r for r in rows if r]}
-    if (st.get("status") or "") in ("paused",):
-        return {"inline_keyboard": [row(
-            ("▶️ Resume", "a", "tk", "re", chain, token),
-            ("⚙️ Edit alerts", "a", "tk", "ed", chain, token))]}
-    # "on", NOT "ed". Reported: "It keeps on looping between images I sent.
-    # It doesn't actually start the tracking for a token."
-    #
-    # This button opened the FORM, whose commit is a "Save tracking" row at
-    # the bottom of about thirty buttons. So the sequence was: press Track,
-    # read a panel that still says TRACKING: OFF, configure, never reach the
-    # save, press Track again -- a loop between two screens, neither of
-    # which ever started anything.
-    #
-    # A button that says "Track this token" now tracks the token. The form
-    # is for CHANGING a subscription that already exists, which is the only
-    # thing a form should ever be doing.
-    return {"inline_keyboard": [
-        row(("🔔 Track this token", "a", "tk", "on", chain, token)),
-        row(("⚙️ Choose alerts first", "a", "tk", "ed", chain, token))]}
-
-
-def copy_row(wallet: str | None, token: str | None) -> list[dict]:
-    """'📋 Copy wallet' and '📋 Copy CA', as Telegram `copy_text` buttons.
-
-    Reported with a repeat-buy card: "if a wallet buys, at least let me copy
-    it". The buyer was a short link and its full address sat at the end of
-    the folded details, so copying a buyer meant expanding a quote and
-    long-pressing -- on the one card whose point is the buyer. A `copy_text`
-    button costs no callback and copies in one tap (.184)."""
-    out = []
-    if wallet:
-        out.append({"text": "📋 Copy wallet", "copy_text": {"text": str(wallet)}})
-    if token:
-        out.append({"text": "📋 Copy CA", "copy_text": {"text": str(token)}})
-    return out
+    return {"inline_keyboard": cardkit.track_controls(chain, token, state)}
 
 
 def alert_keyboard(chain: str, token: str, wallet: str | None,
                    state: dict | None = None) -> dict:
-    """A wallet alert's buttons: the copy row first, then this room's
-    tracking controls when there is a room state to show (`track_keyboard`).
-    With no state -- the home room's copy of an alert raised in another
-    room -- the copy row alone: tracking is a fact about a room, and a card
-    routed from elsewhere does not know this room's."""
-    rows = [r for r in [copy_row(wallet, token)] if r]
-    if state is not None:
-        rows += track_keyboard(chain, token, state).get("inline_keyboard") or []
-    return {"inline_keyboard": rows}
+    """A wallet alert's buttons (CARD SYSTEM v3): the copy row first --
+    "if a wallet buys, at least let me copy it" -- then ONE tracking button
+    whose label is this room's state ("🔔 Track token" / "⚙️ Tracking on" /
+    "▶️ Resume tracking"; SS9, tracking is never hidden). With no state --
+    the home room's copy of an alert raised in another room -- the copy row
+    alone: tracking is a fact about a room, and a card routed from elsewhere
+    does not know this room's."""
+    return cardkit.keyboard(cardkit.copy_buttons(wallet, token),
+                            cardkit.track_button(chain, token, state))
 
 
 def tracking_panel(state: dict, token: str, symbol=None,

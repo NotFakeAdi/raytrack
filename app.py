@@ -859,9 +859,15 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # ticked categories and USD bars decide in `alerts.deliver`.
     sigs = trackprefs.signals(side, qty=qty, held=held, pos=pos, usd=usd,
                               sol=sol, sol_px=px, change=change)
-    build = alerts.sell_card if side == "sell" else alerts.buy_card
-    text = build(wallet, tok, sol, usd, qty, vname, pos, held, None, px,
-                 change=change, sig=leg.get("sig"))
+    if side == "sell":
+        text = alerts.sell_card(wallet, tok, sol, usd, qty, vname, pos, held,
+                                None, px, change=change, sig=leg.get("sig"))
+    else:
+        # The category note ("heavy DCA: 4th buy in 7d") is a fact about the
+        # trade: the card's reason line, the same in every room (v3).
+        text = alerts.buy_card(wallet, tok, sol, usd, qty, vname, pos, held,
+                               None, px, change=change, sig=leg.get("sig"),
+                               note=alerts.trade_note(sigs))
     record = alerts.trade_record(tok, leg.get("sig"), usd, qty, vname, sol,
                                  held, change)
     landed = await alerts.deliver(
@@ -2589,14 +2595,12 @@ def _watch_card(hit: dict, chat_id: int, intel: dict | None = None) -> str:
                "dashboardUrl": audit_render.dashboard_wallet_url(
                    config.PUBLIC_URL, hit.get("chain") or "solana",
                    hit.get("owner"))}
-    text = audit_render.alert_card(payload)
-    # The tracking footer. An OFFER, not a subscription (SS17): saying whether
-    # tracking is on for this room and this token is the whole of it, and
-    # nothing here creates anything. It is appended rather than woven into the
-    # card because it is a fact about the ROOM, and watch_alert is a card about
-    # a wallet -- render.py cannot read a subscription and must not learn how.
-    return "\n".join([text.rstrip()]
-                     + audit_render.track_offer(_track_state(hit, chat_id)))
+    # No tracking footer (CARD SYSTEM v3, owner 2026-10-10): this room's
+    # tracking state is the label of the ONE button under the card
+    # (`render.alert_keyboard` -> `cardkit.track_button`, from the same
+    # `_track_state` in `_alert_send_kw`). Still an OFFER, never a
+    # subscription (SS17): nothing here creates anything.
+    return audit_render.alert_card(payload)
 
 
 def _track_state(hit: dict, chat_id: int) -> dict:

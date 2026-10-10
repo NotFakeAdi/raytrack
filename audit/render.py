@@ -11,6 +11,7 @@ characters escaped where HTML needs three, and addresses, dollar amounts and
 percentages contain most of the fifteen.
 """
 import html
+import math
 import re as _re
 import time
 
@@ -4357,6 +4358,32 @@ def _tt_coverage(cov: dict) -> list[str]:
     return rows
 
 
+def _tt_px(v) -> str:
+    """A per-token price to three significant figures, never in exponent
+    form: a memecoin's $0.0000123 is not "$1.23e-05"."""
+    v = float(v)
+    if v >= 1:
+        return f"${v:,.2f}"
+    if v <= 0:
+        return "$0"
+    d = min(12, max(2, 2 - math.floor(math.log10(v))))
+    return f"${v:.{d}f}"
+
+
+def _tt_mark_note(mk: dict) -> str:
+    """What the open bags were valued at, and when (the review: one dust
+    trade's implied price re-marked every bag, unsaid). A walk stored
+    before the median names its newest priced trade, as it did."""
+    if not mk or mk.get("usd") is None:
+        return "at the walk's price"
+    n = mk.get("trades")
+    floor = (f" of ${mk['min_usd']:,.0f}+" if mk.get("min_usd") else "")
+    how = (f"median of the newest {n} trades{floor}"
+           if n and n > 1 else f"the newest priced trade{floor}")
+    return (f"valued at {_tt_px(mk['usd'])}: {how}"
+            + (f", {_day(mk['ts'])}" if mk.get("ts") else ""))
+
+
 def _tt_total_rank(r: dict) -> bool:
     """Whether a row was ranked by TOTAL P&L (realised + the open bag at
     the walk's price). A walk stored before that carries no basis and was
@@ -4386,7 +4413,13 @@ def _tt_row(r: dict, chain: str) -> str:
         if rl is not None and ur is not None:
             line += f" <i>= {signed(rl)} realised, {signed(ur)} open</i>"
         elif ur is not None:
-            line += " <i>unrealised</i>"
+            # No realised figure is "never sold" or UNKNOWN (it sold, and
+            # no sale could be priced) -- the review: unknown is not zero.
+            line += (" <i>unrealised; realised unknown</i>"
+                     if (r.get("realised_state") == "unknown"
+                         or (r.get("realised_state") is None
+                             and (r.get("sells") or 0) > 0))
+                     else " <i>unrealised</i>")
         else:
             line += " <i>realised; open bag not marked</i>"
     if r.get("return_pct") is not None:
@@ -4408,12 +4441,17 @@ def _tt_row(r: dict, chain: str) -> str:
     if r.get("graded_sales"):
         bits.append(f"{r.get('profitable_sales') or 0}/{r['graded_sales']} "
                     f"sales in profit")
+    # Tokens it moved out without selling left the bag (`legs_of`): what
+    # they fetched happened in another wallet, so it is said, not priced.
+    gone = ("sold, sent the rest away" if r.get("transfers_out")
+            else "sold out")
     if r.get("still_holding"):
-        bits.append("still holding")
+        bits.append("still holding" + (", sent some away"
+                                       if r.get("transfers_out") else ""))
     elif r.get("hold_seconds") is not None:
-        bits.append(f"held {_hold(r['hold_seconds'])} · sold out")
+        bits.append(f"held {_hold(r['hold_seconds'])} · {gone}")
     elif r.get("status") == "sold_out":
-        bits.append("sold out")
+        bits.append(gone)
     if r.get("confidence") and r["confidence"] != "all_priced":
         bits.append(f"{r.get('priced_trades') or 0} of {r.get('trades') or 0} "
                     f"priced")
@@ -4483,26 +4521,28 @@ def top_traders_card(res: dict, page: int = 0) -> str:
         L += ["", sec("🏅", f"RANKED {a}–{a + len(part) - 1} OF {total}",
                       basis)]
         L += [_tt_row(r, chain) for r in part]
+    cap = res.get("candidate_cap") or 30
+    # Kept SHORT: the notes are one element, and a card of ten long rows
+    # leaves them about 800 characters before fit() drops the whole block.
     notes = [
         ("Ranked by total P&amp;L on <b>this token only</b> — realised + "
-         "open bag (unrealised, at the newest priced trade"
-         + (f", {_day(mk['ts'])}" if mk.get("ts") else "")
-         + ") — not the wallet's quality. The " if by_total else
-         "Ranked by realised P&amp;L on <b>this token only</b> — not the "
-         "wallet's quality. The ")
-        + f"{res.get('candidate_cap') or 30} are candidates for the wallet "
-          "pipeline, not that many good wallets; a quality word comes from "
-          "the wallet's own ledger.",
-        "A trade is credited to the transaction's fee payer. Exchanges, "
-        "routers and pool authorities are left out"
+         "open bag (unrealised, " + _tt_mark_note(mk) + ")"
+         # Only a walk ranked over the union says so (`by_total` stored).
+         + (f"; the top {cap} by realised stay in too."
+            if res.get("by_total") is not None else ".")
+         if by_total else
+         "Ranked by realised P&amp;L on <b>this token only</b>.")
+        + " Candidates, not good wallets: quality is the wallet's own "
+          "ledger's.",
+        "A trade is its fee payer's; exchanges, routers and pools are left "
+        "out"
         + (f" ({res['excluded_count']})" if res.get("excluded_count") else "")
         + ".",
-        "Realised P&amp;L counts priced trades only: a payment in a token "
-        "with no price is unpriced, never $0.",
-        "Holding or sold out is within the transactions read.",
-        "A strong play made money by a margin on a real size; it becomes a "
-        "candidate only if the wallet's own record is measured and not poor."
-        " Entry and exit are against the lowest and highest price read.",
+        "Realised counts priced trades only: an unpriced payment is never "
+        "$0. Holding or sold out is within what was read.",
+        "A strong play made money by a margin on a real size; it is proposed"
+        " only if the wallet's own record is measured and not poor. Entry "
+        "and exit are against the low and the high read.",
     ]
     cv = res.get("coverage") or {}
     if cv and not cv.get("complete"):

@@ -1070,14 +1070,26 @@ def _walk_counts(r: dict) -> dict:
         else {}
     ok = tt.get("state") == "OK"
     cov = tt.get("coverage") if isinstance(tt.get("coverage"), dict) else {}
+    with_pnl = tt.get("measured") if ok else None
+    ranked = len(tt.get("rows") or []) if ok else None
     return {
         "traders_seen": cov.get("traders") if ok else None,
-        "with_pnl": tt.get("measured") if ok else None,
-        "ranked": len(tt.get("rows") or []) if ok else None,
+        "with_pnl": with_pnl,
+        "ranked": ranked,
         "realised": tt.get("realised_count"),
         "marked": tt.get("marked"),
         "strong": tt.get("strong"),
+        # Traders with NO P&L at all (neither a priced result nor a priced
+        # open bag). Not "not ranked": the wallets with a P&L that fell
+        # below the cut are not ranked either, and are `below_cut` (the
+        # review: "Not ranked 1" beside 38 with a P&L and 30 ranked).
+        # `not_ranked` is the same count under its older name.
+        "no_pnl": tt.get("unmeasured"),
         "not_ranked": tt.get("unmeasured"),
+        "below_cut": (with_pnl - ranked
+                      if with_pnl is not None and ranked is not None
+                      else None),
+        "realised_extra": tt.get("realised_extra"),
         "excluded": tt.get("excluded_count"),
         "rank_basis": tt.get("rank_basis") or ("realised" if ok else None),
     }
@@ -1107,22 +1119,42 @@ def run_check(run_id: int, *, row: dict | None = None) -> dict | None:
       good_wallets  the first RUN_CHECK_NAMED good ones, holders first
 
     read + waiting + failed + not_queued == found. Waiting is never "not
-    good": a wallet with no verdict is unknown, not bad."""
-    r = row or engine.one("SELECT id, chain, token FROM discovery_runs "
-                          "WHERE id=?", (run_id,))
+    good": a wallet with no verdict is unknown, not bad.
+
+    A WALK'S OWN CHECK is its own ranked rows (the review): the token's
+    traders were read through `top_traders_requests`, which only a scan's
+    walk writes, so a walk typed with /toptraders read "0 found (0
+    holders, 0 traders)" directly above its 30 ranked traders. A walk that
+    has not finished (or failed) has no traders to check yet: None, and
+    the panel is not drawn -- never 0."""
+    r = row or engine.one("SELECT id, chain, token, source, stages FROM "
+                          "discovery_runs WHERE id=?", (run_id,))
     if not r:
         return None
     chain, token = r["chain"], r["token"]
-    holders = [h["wallet"] for h in engine.query(
-        "SELECT wallet FROM discovery_wallets WHERE run_id=? AND chain=? "
-        "AND excluded=0 ORDER BY COALESCE(rank, 999999), wallet",
-        (run_id, chain)) or []]
-    plays = _discovery_traders(chain, token)
+    if (r.get("source") or "").upper() == _WALK_SOURCE:
+        st = r.get("stages")
+        st = st if isinstance(st, dict) else (engine.decode(st) or {})
+        tt = st.get("top_traders") if isinstance(st, dict) else None
+        if not isinstance(tt, dict) or tt.get("state") != "OK":
+            return None
+        holders = []
+        ranked = sorted((x for x in tt.get("rows") or []
+                         if isinstance(x, dict) and x.get("wallet")),
+                        key=lambda x: (x.get("rank") is None,
+                                       x.get("rank") or 0, x["wallet"]))
+        traders = list(dict.fromkeys(x["wallet"] for x in ranked))
+    else:
+        holders = [h["wallet"] for h in engine.query(
+            "SELECT wallet FROM discovery_wallets WHERE run_id=? AND chain=? "
+            "AND excluded=0 ORDER BY COALESCE(rank, 999999), wallet",
+            (run_id, chain)) or []]
+        plays = _discovery_traders(chain, token)
+        traders = [k[1] for k, _ in sorted(
+            plays.items(), key=lambda kv: (kv[1].get("rank") is None,
+                                           kv[1].get("rank") or 0, kv[0][1]))
+            if k[1] not in set(holders)]
     held = set(holders)
-    traders = [k[1] for k, _ in sorted(
-        plays.items(), key=lambda kv: (kv[1].get("rank") is None,
-                                       kv[1].get("rank") or 0, kv[0][1]))
-        if k[1] not in held]
     found = list(dict.fromkeys(holders + traders))
     pairs = [(chain, w) for w in found]
     states = {b["wallet"]: b["state"] for b in _pairs_query(
@@ -1468,9 +1500,9 @@ def _discovery_traders(chain: str | None, token: str | None = None) -> dict:
         args.append(token)
     rows = engine.query(
         "SELECT p.chain, p.wallet, p.token, p.symbol, p.rank, p.realised_usd, "
-        "p.unrealised_usd, p.total_usd, p.pnl_basis, "
+        "p.unrealised_usd, p.total_usd, p.pnl_basis, p.still_holding, "
         "p.return_pct, p.invested_usd, p.strong, p.run_id, p.found_at, "
-        "p.updated_at FROM wallet_plays p JOIN (SELECT DISTINCT chain AS qc, "
+        "p.updated_at, p.evidence FROM wallet_plays p JOIN (SELECT DISTINCT chain AS qc, "
         "token AS qt FROM top_traders_requests WHERE walk_run_id IS NOT NULL) "
         "q ON q.qc = p.chain AND q.qt = p.token WHERE "
         + " AND ".join(where), tuple(args)) or []
@@ -1612,6 +1644,8 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
         # wallet's verdict (that is its own ledger's, a separate question).
         if not tp:
             return None
+        ev = engine.decode(tp.get("evidence"))
+        ev = ev if isinstance(ev, dict) else {}
         return {"token": tp["token"], "symbol": tp.get("symbol"),
                 "rank": tp.get("rank"), "run_id": tp.get("run_id"),
                 "realised_usd": tp.get("realised_usd"),
@@ -1620,6 +1654,19 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
                 "unrealised_usd": tp.get("unrealised_usd"),
                 "total_usd": tp.get("total_usd"),
                 "pnl_basis": tp.get("pnl_basis"),
+                # No realised figure is "it never sold" (sells 0) or
+                # "unknown" (it sold, no sale priced) -- never one word
+                # for both. None on a play recorded before sells were kept.
+                "sells": ev.get("sells"),
+                "realised_why": ev.get("realised_why"),
+                # What the open bag was valued at, and when; or why it
+                # carries no mark (never valued, or retired by a later
+                # walk that did not rank it).
+                "mark_usd": ev.get("mark_usd"), "mark_ts": ev.get("mark_ts"),
+                "still_holding": (bool(tp["still_holding"])
+                                  if tp.get("still_holding") is not None
+                                  else None),
+                "unrealised_why": ev.get("unrealised_why"),
                 "return_pct": tp.get("return_pct"),
                 "invested_usd": tp.get("invested_usd"),
                 "strong": bool(tp.get("strong")),
@@ -2434,6 +2481,8 @@ _WALK_STATE = {"done": "done", "failed": "failed", "running": "running",
 WALK_ROW_FIELDS = (
     "wallet", "rank", "realised_usd", "unrealised_usd", "total_usd",
     "pnl_basis", "open_unmarked", "unrealised_why", "held_qty",
+    "mark_usd", "mark_ts", "realised_state", "realised_why",
+    "unpriced_exits", "transfers_out", "kept_for",
     "return_pct", "invested_usd", "hold_seconds", "still_holding",
     "first_ts", "trades", "buys", "sells", "confidence", "strong",
     "strong_why")
@@ -2470,12 +2519,14 @@ def _walk_block(walk_id: int, r: dict, *, holders: set) -> dict:
             "realised_count": res.get("realised_count"),
             "marked": res.get("marked"), "mark": res.get("mark"),
             "rank_basis": res.get("rank_basis"),
+            "by_total": res.get("by_total"),
+            "realised_extra": res.get("realised_extra"),
             "walk_found_via": res.get("found_via"),
             "coverage": {k: cov.get(k) for k in (
                 "complete", "reached_start", "more_history",
                 "transactions_read", "signatures_seen",
                 "unread_transactions", "stopped", "trades",
-                "traders")} if cov else None}
+                "traders", "transfers_out")} if cov else None}
 
 
 @safe(None)

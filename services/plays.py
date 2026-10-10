@@ -179,10 +179,24 @@ def _shape(r: dict) -> dict:
     # as a zero: measured, an open bag marked at the walk's price with no
     # realised exit (never called realised), an early buy nobody priced, or
     # unpriced.
+    ev = r["evidence"] if isinstance(r["evidence"], dict) else {}
+    # A trader still holding whose bag carries no mark: never valued (an
+    # unpriced cost), or its old mark retired by a later walk that did not
+    # rank it (`data.plays.retire_marks`) -- `unrealised_why` says which.
+    # Before this, a retired holder with no exit read "unpriced".
+    r["open_unmarked"] = bool(r.get("role") == "trader"
+                              and r.get("still_holding")
+                              and r.get("unrealised_usd") is None)
+    r["unrealised_why"] = ev.get("unrealised_why")
+    # Why there is no realised figure (the walk's `realised_why`): it never
+    # sold, or it sold and no sale could be priced -- unknown, not zero.
+    r["sells"] = ev.get("sells")
+    r["realised_why"] = ev.get("realised_why")
     r["pnl_state"] = ("measured" if r.get("realised_usd") is not None
                       else "unrealised_only"
                       if r.get("unrealised_usd") is not None
                       else "entry_only" if r.get("role") == "early_buyer"
+                      else "open_unmarked" if r["open_unmarked"]
                       else "unpriced")
     return r
 

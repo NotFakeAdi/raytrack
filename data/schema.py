@@ -2322,7 +2322,8 @@ CREATE TABLE IF NOT EXISTS wallet_plays (
   exit_capture   REAL_,
   invested_usd   REAL_,
   realised_usd   REAL_,
-  -- the open bag at the walk's newest priced trade minus its cost; NULL
+  -- the open bag at the walk's mark (the median of its newest few
+  -- real-sized priced trades) minus its cost; NULL
   -- when it holds nothing, or any of the bag's cost was unpriced
   unrealised_usd REAL_,
   -- what the rank used: realised + unrealised, over the halves known;

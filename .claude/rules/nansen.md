@@ -100,7 +100,9 @@ docs/ARCHIVE_AUTONOMOUS_AND_LEARNING.md.)
 - **Nothing runs on the scan path.** `nansen/worker.py` buys facts on its
   own budget. A scan before its enrichment arrives has no Nansen evidence,
   which is UNKNOWN and not worth fixing by making a Telegram card wait on a
-  provider.
+  provider. `candidates()` reads HOLDER SCANS only (`source<>'TOPTRADERS'`):
+  a scan's top-30 walk finishes later with holders_read NULL, was refused
+  as "read 0 holders", and its marker blocked the scan for good.
 - **Every route is a free GET.** Opening a page must never cost a credit;
   the worker is the only thing that spends. (`POST /caselab/run`, the one
   spending route, went with the learning layer's case lab.)

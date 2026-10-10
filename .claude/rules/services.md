@@ -247,16 +247,44 @@ judged; good, with the first 20 named. Waiting is never "not good".
   page and live feed (`query_service._NOT_WALK`) count scans, not walks.
   `run(id)` says `kind`; a walk carries `asked_by_run` + `walk_counts`, and
   `top_traders_of(walk id)` returns the walk's OWN rows (it was None).
+  `run_check(walk id)` checks the walk's OWN ranked rows (a typed walk has
+  no `top_traders_requests` row: "0 found" sat above 30 traders); an
+  unfinished/failed walk has no check (None, no panel), never 0. The walk
+  tile is "No P&L" (`no_pnl`); `below_cut` = with a P&L - ranked.
+- **Every latest-run reader leaves walks out**, Nansen too: `nansen/worker.
+  candidates` has `COALESCE(source,'DASHBOARD')<>'TOPTRADERS'` (a walk's
+  NULL holders_read was refused as "read 0 holders" and the marker blocked
+  the real scan's enrichment for good).
 - **Top 30 by TOTAL P&L on the token (the same report: $QI's 68 traders
   ranked 2).** `rank` sorts by `total_usd` = realised + unrealised, where
-  unrealised is the open bag at `_token_facts`' `mark` (the NEWEST PRICED
-  TRADE the walk read, with its ts) minus its cost -- only when the WHOLE
-  bag carried a priced cost. Neither half known -> counted, not ranked.
-  Every row keeps `realised_usd`, `unrealised_usd`, `total_usd`,
-  `pnl_basis` apart; `strong_of` still needs a realised exit (a paper gain
-  is never strong). `wallet_plays` stores the three (`data/plays.MARKED`,
-  set from the NEWEST walk, never COALESCEd: a sold bag keeps no old mark).
-  A walk stored before has no basis and every surface says realised.
+  unrealised is the open bag at `_token_facts`' `mark` minus its cost --
+  only when the WHOLE bag carried a priced cost. Neither half known ->
+  counted, not ranked. Every row keeps `realised_usd`, `unrealised_usd`,
+  `total_usd`, `pnl_basis` apart; `strong_of` still needs a realised exit
+  (a paper gain is never strong). A walk stored before has no basis and
+  every surface says realised. The review's rules, each with its test:
+  - **The pool is top N by total UNION top N by realised** (`kept_for`),
+    shown in total order. Cut by total alone, 35 paper-gain holders pushed
+    out 10 real +100% sellers: "Strong plays: 0" on the winning tokens.
+  - **The mark is `_mark_of`**: the MEDIAN price of the newest
+    `MARK_TRADES` (5) priced trades of >= `TOPTRADERS_MARK_MIN_USD` ($5) by
+    non-infrastructure wallets, within `MARK_WINDOW_S` (1h) of the newest.
+    Never one trade: a trade's USD is the fee payer's lamport change, rent
+    and tips included (a 0.004 SOL buy implied 2x). Every surface says what
+    a bag was valued at and when (`mark_usd`/`mark_ts`, `_mark_words`).
+  - **Tokens sent out leave the bag** (`legs_of` keeps the fee payer's
+    outbound non-trade movements as `transfer_out` rows -> `replay`'s pro
+    rata branch). Never priced, never a trade, never a mark; a wallet seen
+    only sending is not a trader. LIMITATION: an unchecked SPL transfer
+    names no mint, so the walk never sees it.
+  - **No realised figure is two facts** (`realised_state`): "none" (never
+    sold) or "unknown" (sold, no sale priced; `realised_why`). Every
+    surface says "realised unknown" for the second, never "nothing".
+  - **`wallet_plays`**: `MARKED` is the newest walk's, never COALESCEd, and
+    a row carrying a total takes realised/return from the SAME walk
+    (`plays.WITH_TOTAL`). A finished walk retires the mark of every play of
+    the token it did not rank (`plays.retire_marks`: unrealised NULL, total
+    = realised, evidence says why; `pnl_state` `open_unmarked`).
 ### One Track (owner sections 39-43)
 
 `services/tracked_wallets.py` is THE Track: Telegram `/add`, the dashboard

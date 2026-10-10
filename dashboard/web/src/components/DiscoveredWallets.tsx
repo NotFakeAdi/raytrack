@@ -26,7 +26,7 @@ import { ExportMenu, WalletRowActions } from "./WalletActions";
 import { VerdictChip } from "./WalletQuality";
 import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Chain, DataState, Panel, TokenLink, WalletLink, ago, num, usd } from "../lib/ui";
+import { Badge, Body, Chain, DataState, Panel, TokenLink, WalletLink, ago, num, price, stamp, usd } from "../lib/ui";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 
 /** What the walk measured for the wallet ON the token it was found on. */
@@ -37,7 +37,24 @@ interface TraderSide {
    *  walk's price, and the total it ranked by. Absent/null on a play ranked
    *  by realised alone. */
   unrealised_usd?: number | null; total_usd?: number | null; pnl_basis?: string | null;
+  /** No realised figure is "never sold" (sells 0) or UNKNOWN (it sold, no
+   *  sale priced -- `realised_why`). Null on a play recorded before. */
+  sells?: number | null; realised_why?: string | null;
+  /** What the open bag was valued at, and when; or why it has no mark. */
+  mark_usd?: number | null; mark_ts?: number | null;
+  still_holding?: boolean | null; unrealised_why?: string | null;
   strong: boolean; found_at: number | null; tokens: number | null;
+}
+
+/** The trader's realised word when it has no figure: "unknown" when it
+ *  sold (never "nothing" -- unknown is not zero), "nothing" when it never
+ *  sold, "unpriced" when the play does not say (recorded before sells). */
+function noRealised(t: TraderSide | null | undefined): { word: string; why?: string } {
+  if ((t?.sells ?? 0) > 0) {
+    return { word: "unknown", why: t?.realised_why ?? "it sold, but no sale could be priced against a known cost" };
+  }
+  if (t?.sells === 0) return { word: "nothing", why: "it has not sold" };
+  return { word: "unpriced" };
 }
 
 interface Row {
@@ -195,14 +212,18 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
           ? <span className="small" title="Found by the token's top-30 walk; a holder scan never read its wallet worth">
               {r.trader?.realised_usd != null
                 ? <span className={r.trader.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.trader.realised_usd)}</span>
-                : <span className="muted">{r.trader?.unrealised_usd != null ? "nothing" : "unpriced"}</span>}
+                : <span className="muted" title={noRealised(r.trader).why}>{noRealised(r.trader).word}</span>}
               <span className="muted"> realised on the token{r.trader?.return_pct != null ? ` · ${r.trader.return_pct.toFixed(0)}%` : ""}</span>
               {/* The open bag, said as unrealised -- never folded into the
-                  realised figure beside it. */}
-              {r.trader?.unrealised_usd != null && (
-                <span> · <span className={r.trader.unrealised_usd >= 0 ? "ok" : "bad"}>{usd(r.trader.unrealised_usd)}</span>
+                  realised figure beside it -- with what it was valued at
+                  and when. */}
+              {r.trader?.unrealised_usd != null ? (
+                <span title={r.trader.mark_usd != null ? `valued at ${price(r.trader.mark_usd)} a token${r.trader.mark_ts ? ` (${stamp(r.trader.mark_ts)})` : ""}` : undefined}>
+                  {" · "}<span className={r.trader.unrealised_usd >= 0 ? "ok" : "bad"}>{usd(r.trader.unrealised_usd)}</span>
                   <span className="muted"> unrealised (open bag)</span></span>
-              )}
+              ) : r.trader?.still_holding && r.trader?.unrealised_why ? (
+                <span className="muted" title={r.trader.unrealised_why}> · open bag not marked</span>
+              ) : null}
             </span>
           : <span className="muted small" title="under $20K, and not dormant or fresh, by today's rule">not a top wallet</span> },
     { key: "found", label: "Found on",

@@ -78,6 +78,13 @@ def candidates(limit: int = 20, now: int | None = None) -> list[dict]:
     tokens every pass, and the ceiling would be spent re-buying answers
     already on disk -- which is the exact failure `nansen.enrich` exists to
     prevent, arriving from the other direction.
+
+    HOLDER SCANS ONLY. A top-traders walk records its own run row with
+    holders_read and notable NULL, and it finishes AFTER the scan that asked
+    for it -- so it came first here, was refused as "the scan read 0
+    holders", and the UNAVAILABLE marker it wrote then blocked the real
+    scan's enrichment for good (the anti-join below never offers it again).
+    A walk reads no holders; it is not a scan to enrich.
     """
     now = int(now or _now())
     rows = engine.query(
@@ -86,6 +93,7 @@ def candidates(limit: int = 20, now: int | None = None) -> list[dict]:
         "LEFT JOIN nansen_facts f ON f.chain = r.chain "
         "  AND f.subject = r.token AND f.name = ? "
         "WHERE r.finished_at IS NOT NULL AND r.finished_at >= ? "
+        "  AND COALESCE(r.source,'DASHBOARD')<>'TOPTRADERS' "
         "  AND f.id IS NULL "
         "ORDER BY r.finished_at DESC LIMIT ?",
         ("nansen_labeled_holder_share", now - LOOKBACK_S, int(limit))) or []

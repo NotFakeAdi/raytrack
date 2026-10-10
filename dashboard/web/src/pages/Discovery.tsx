@@ -30,7 +30,7 @@ import { Kpi, dur } from "../components/WalletIntel";
 import { StoredVerdictChips, type StoredVerdict } from "../components/StoredVerdict";
 import {
   Badge, Chain, Copy, DataState, Panel, Skeleton, StaleNote, Table, WalletLink,
-  num, stamp, usd,
+  num, price, stamp, usd,
 } from "../lib/ui";
 
 interface ChainOpt {
@@ -94,6 +94,9 @@ interface Run {
   walk_counts?: {
     traders_seen: number | null; with_pnl: number | null; ranked: number | null;
     realised?: number | null; marked?: number | null; strong?: number | null;
+    /** Traders with NO P&L at all (`not_ranked` is its older name): the
+     *  wallets with a P&L below the cut are `below_cut`, never in it. */
+    no_pnl?: number | null; below_cut?: number | null; realised_extra?: number | null;
     not_ranked?: number | null; excluded?: number | null; rank_basis?: string | null;
   } | null;
 }
@@ -140,6 +143,15 @@ interface TTRow {
   pnl_basis?: string | null;
   open_unmarked?: boolean;
   unrealised_why?: string | null;
+  /** No realised figure: "none" (never sold) or "unknown" (sold, no sale
+   *  priced -- `realised_why`). Absent on an older walk: `sells` decides. */
+  realised_state?: string | null;
+  realised_why?: string | null;
+  /** What the open bag was valued at, and when. */
+  mark_usd?: number | null;
+  mark_ts?: number | null;
+  /** "realised": a realised winner kept below the total cut. */
+  kept_for?: string | null;
   /** trader, or holder+trader when the scan also kept it as a holder. */
   found_as?: string;
   return_pct: number | null;
@@ -179,6 +191,13 @@ interface TTBlock {
   unmeasured?: number | null;
   realised_count?: number | null;
   marked?: number | null;
+  /** What open bags were valued at: the median of the walk's newest few
+   *  real-sized priced trades (`basis` says which), up to `ts`. */
+  mark?: { usd: number; ts: number | null; basis: string } | null;
+  /** The pool: the top `candidate_cap` by total, plus the realised
+   *  winners below that cut kept beside them (absent on an older walk). */
+  by_total?: number | null;
+  realised_extra?: number | null;
   /** "total" (realised + open bag) or "realised" (a walk stored before). */
   rank_basis?: string | null;
   /** The walk's own page: this block IS the run, not a walk it asked for. */
@@ -1087,9 +1106,13 @@ export default function Discovery() {
                      : "a realised result (walked before open bags were marked)"} />
               <Kpi label="Ranked"
                    value={run.walk_counts?.ranked != null ? num(run.walk_counts.ranked) : walkMissing}
-                   hint={`the top ${run.top_traders?.candidate_cap ?? 30} by ${run.walk_counts?.rank_basis === "total" ? "total P&L (realised + open bag)" : "realised P&L"} on this token`} />
-              <Kpi label="Not ranked"
-                   value={run.walk_counts?.not_ranked != null ? num(run.walk_counts.not_ranked) : walkMissing}
+                   hint={`the top ${run.top_traders?.candidate_cap ?? 30} by ${run.walk_counts?.rank_basis === "total" ? `total P&L (realised + open bag)${run.walk_counts?.realised_extra != null ? ", and the top ones by realised kept beside them" : ""}` : "realised P&L"} on this token${run.walk_counts?.below_cut != null ? ` · ${num(run.walk_counts.below_cut)} more with a P&L fell below the cut` : ""}`} />
+              {/* NAMED FOR WHAT IT COUNTS (the review: "Not ranked 1" beside
+                  38 with a P&L and 30 ranked). The 8 below the cut are not
+                  ranked either; this tile is the traders with no P&L at all. */}
+              <Kpi label="No P&L"
+                   value={(run.walk_counts?.no_pnl ?? run.walk_counts?.not_ranked) != null
+                     ? num((run.walk_counts?.no_pnl ?? run.walk_counts?.not_ranked) as number) : walkMissing}
                    hint="traded it with no priced result and no priced open bag — counted, never ranked as $0" />
               <Kpi label="Strong plays"
                    value={run.walk_counts?.strong != null ? num(run.walk_counts.strong) : walkMissing}
@@ -1432,11 +1455,19 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
   const cov = d.coverage;
   const byTotal = d.rank_basis === "total"
     || d.rows.some((r) => r.pnl_basis != null || r.total_usd != null);
+  // What the open bags were valued at, and when -- never just "the price".
+  const valued = d.mark
+    ? `${price(d.mark.usd)} a token (${d.mark.basis}${d.mark.ts ? `, to ${stamp(d.mark.ts)}` : ""})`
+    : "the walk's price";
   return (
     <Panel
-      title={`${d.is_walk ? "This walk's top traders" : "Top traders"}${d.rows.length ? ` — ${d.rows.length} of ${d.candidate_cap}` : ""}`}
+      title={`${d.is_walk ? "This walk's top traders" : "Top traders"}${d.rows.length
+        ? (d.realised_extra
+          ? ` — top ${num(d.by_total ?? null)} by total + ${num(d.realised_extra)} by realised`
+          : ` — ${d.rows.length} of ${d.candidate_cap}`)
+        : ""}`}
       note={byTotal
-        ? `The ${d.candidate_cap} wallets that made the most trading ${sym}, by total P&L on it — realised plus the open bag at the walk's newest priced trade, each shown apart; a paper gain is never counted as realised. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`
+        ? `The ${d.candidate_cap} wallets that made the most trading ${sym}, by total P&L on it — realised plus the open bag valued at ${valued}, each shown apart; a paper gain is never counted as realised${d.by_total != null ? `, and the top ${d.candidate_cap} by realised are kept beside them` : ""}. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`
         : `The ${d.candidate_cap} wallets that made the most trading ${sym}, by realised P&L on it — not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`}
       actions={
         <button onClick={() => nav(d.page)}
@@ -1517,9 +1548,14 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
                 : <span key="t" className="muted">not measured</span>,
               r.realised_usd != null
                 ? <span key="p" className={r.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.realised_usd)}</span>
-                : <span key="p" className="muted">nothing realised</span>,
+                // "Nothing realised" only for a wallet that never sold; one
+                // that sold with no priced result is UNKNOWN, never zero.
+                : (r.realised_state ? r.realised_state === "unknown" : (r.sells ?? 0) > 0)
+                  ? <span key="p" className="muted" title={r.realised_why ?? "it sold, but no sale could be priced against a known cost — realised is unknown, not zero"}>realised unknown</span>
+                  : <span key="p" className="muted">nothing realised</span>,
               r.unrealised_usd != null
-                ? <span key="u" className={r.unrealised_usd >= 0 ? "ok" : "bad"}>{usd(r.unrealised_usd)}</span>
+                ? <span key="u" className={r.unrealised_usd >= 0 ? "ok" : "bad"}
+                        title={r.mark_usd != null ? `open bag valued at ${price(r.mark_usd)} a token${r.mark_ts ? ` (${stamp(r.mark_ts)})` : ""}` : undefined}>{usd(r.unrealised_usd)}</span>
                 : r.open_unmarked
                   ? <span key="u" className="muted" title={r.unrealised_why ?? undefined}>not marked</span>
                   : <span key="u" className="muted">—</span>,

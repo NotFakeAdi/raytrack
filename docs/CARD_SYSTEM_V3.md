@@ -388,8 +388,10 @@ not dormant for it` with the WHO saying what it is ("Infrequent whale").
 Unverified history: no Worth tail; prior trades `· 36 earlier txs here`.
 Worth floor `Worth <b>at least $41</b> · ETH alone`; unreadable `Worth
 <i>could not be read just now</i>` (and no whale). Unpriced: `🟢 <b>BUY</b>`
-and `Got <b>1.2M $ASTEROID</b> · <i>unpriced</i>`. A floor of summed clips:
-`BUY AT LEAST $4.2k`. Base: meta `Tx · Dashboard · Base`, every link Base's.
+and `Got <b>1.2M $ASTEROID</b> · <i>unpriced</i>`. (A first buy is never a
+floor: only a top-up sums held clips, see M2.) Base: meta `Tx · Dashboard ·
+Base`, every link Base's. `/testalert` renders `audit.sample_alert`'s
+payload (the judge's own key set) through `render.alert_card`.
 
 **M2. Watch top-up** (`render.watch_dca`)
 ```
@@ -409,7 +411,18 @@ Keyboard: [📋 Copy wallet][📋 Copy CA] / [⚙️ Tracking on]. The convictio
 headline in words (`DCA / ADD` -> "DCA top-up", bare `ADD` -> "Top-up"), the
 band, "conviction" -- no number. Partial walk `Buys <b>at least 23</b>`;
 summed clips `Buys <b>37</b> · 2 summed here · 3 sells`; a good verdict's
-Record replaces Liq.
+Record replaces Liq. The payload is `watch._note`'s and carries the chain,
+the token snapshot (Liq / 24h), the summed clip quantity and the first
+buy's CACHED worth -- nothing else is re-read. No walked position (always
+off Solana): `Buys <b>at least 3</b>` (the watch's own count), and the
+worth row instead of Holds -- `Worth <i>not re-read for a top-up</i>` when
+the cache expired (no read was attempted, so never "could not be read").
+"whale" only beside a printed WORTH over the line: a Holds row is a bag,
+so `Dormant wallet` over `Holds <b>$12.9k</b>`. The WHO follows the first
+buy's stored dormancy check (`intel.first_buy_dormancy`: `Re-entry
+wallet`); a top-up is never re-assessed, so no 💤 line of its own. A held
+clip nobody priced: `➕ <b>ADD AT LEAST $548</b>`; all unpriced: `Got
+<b>1M $HIGGS</b> · <i>unpriced</i>`.
 
 **M3. Tracked wallet buy** (`alerts.buy_card` + `alerts.deliver`)
 ```

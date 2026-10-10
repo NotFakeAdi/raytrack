@@ -58,6 +58,7 @@ backticks exists.
 | `audit/render.py` | Every card and all user-facing wording. Always end a card with `render.fit()` |
 | `audit/cardkit.py` | CARD SYSTEM v3: the one skeleton, vocabulary, number words, budgets and keyboards every card is built from (`cardkit.card`); spec `docs/CARD_SYSTEM_V3.md` |
 | `tools/card_fixtures.py`, `tools/card_gallery.py` | Every card from fixture payloads + the S1-S10 skeleton checker; the offline HTML gallery that draws them as Telegram does |
+| `audit/sample_alert.py` | The /testalert payload in `watch.judge`'s key set; read by the command and the gallery |
 | `audit/command.py`, `audit/scan.py`, `audit/scan_evm.py`, `audit/quote.py` | `/scan` bridge, scan orchestration (Solana, EVM), quick quote |
 | `audit/wallet.py` | `/walletcheck` |
 | `broadcast.py` | Approval gate for anything sent unasked |

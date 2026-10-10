@@ -126,17 +126,47 @@ def watch_hit(**over) -> dict:
     return hit
 
 
-def dca_hit(**over) -> dict:
-    """M2: a dormant wallet's light top-up of $HIGGS."""
-    hit = {"kind": "dca", "chain": "solana", "mint": HIGGS, "owner": DORMANT,
-           "sig": SIG, "ts": int(time.time()), "symbol": "HIGGS",
-           "labels": ["dormant_10d"], "reasons": ["topped up"],
-           "buyUsd": 548.0, "buys": 1, "nth": 23, "clips": [548.0],
-           "qty": 512_000.0, "mcap": 1_100_000.0, "mcapAtWatch": 4_230_000.0,
-           "token": {"mcap": 1_100_000.0, "liquidity": 96_000.0,
-                     "change24h": -12.0},
-           "usdKnown": True, "usdTotal": 48_000.0, "positionCount": 4,
-           "positions": [], "position": None, "priorTxs": 22,
+def walked(buys: int, sells: int, open_usd: float, cost_usd: float,
+           partial: bool = False) -> dict:
+    """A position as `watch.token_position` returns it (the keys a card or
+    the conviction metrics read). Only Solana walks one."""
+    return {"buys": buys, "sells": sells, "boughtUsd": cost_usd,
+            "soldUsd": 0.0, "realisedUsd": 0.0, "heldTokens": 1.0,
+            "openUsd": open_usd, "openCostUsd": cost_usd,
+            "unrealisedUsd": open_usd - cost_usd,
+            "netUsd": open_usd - cost_usd, "txs": buys + sells,
+            "partial": partial, "legs": []}
+
+
+#: The wallet worth `watch._note` copies from the first buy's cache
+#: (`store.get_wallet`) while it is fresh. An expired cache sends NONE of
+#: these keys -- see `dca_hit(worth=None)`.
+DCA_WORTH = {"usdKnown": True, "usdTotal": 48_000.0, "positionCount": 4,
+             "solOnlyUsd": None, "priceError": None, "unpricedCount": 0,
+             "pricedTokensUsd": None, "nativeSymbol": "SOL"}
+
+
+def dca_hit(worth: dict | None = DCA_WORTH, **over) -> dict:
+    """M2: a dormant wallet's light top-up of $HIGGS, in `watch._note`'s
+    key set exactly, plus what `app._watch_card` adds (mcapAtWatch, intel,
+    dashboardUrl). No reasons, priorTxs or positions: a top-up carries
+    none, and a gallery card built from keys production never sends looks
+    finished where the real one does not. The conviction metrics come from
+    the walked position, so the two travel together."""
+    now = int(time.time())
+    hit = {"kind": "dca", "chain": "solana", "owner": DORMANT,
+           "labels": ["dormant_10d"],
+           "buyUsd": 548.0, "buys": 1, "clips": [{"usd": 548.0, "ts": now}],
+           "buyUsdIsFloor": False, "qty": 512_000.0,
+           "position": walked(23, 0, 12_900.0, 11_800.0),
+           "mcap": 1_100_000.0,
+           "token": {"mcap": 1_100_000.0, "price": 0.0011,
+                     "liquidity": 96_000.0, "volume24h": 210_000.0,
+                     "change24h": -12.0, "pairCreatedAt": None},
+           **(worth or {}),
+           "symbol": "HIGGS", "mint": HIGGS, "sig": SIG, "ts": now,
+           "nth": 23,
+           "mcapAtWatch": 4_230_000.0,
            "intel": {"conviction": {
                "score": 31.0, "band": "low", "headline": "➕ LIGHT TOP-UP",
                "metrics": {"position_usd": 12_900.0,
@@ -146,6 +176,48 @@ def dca_hit(**over) -> dict:
            "dashboardUrl": f"{DASH}/admin/wallets/solana/{DORMANT}"}
     hit.update(over)
     return hit
+
+
+#: A top-up whose position was not walked: off Solana always (no token
+#: account to walk), on Solana when the walk failed. conviction.analyse
+#: returns early -- no score, no metrics -- so nothing on the card can say
+#: what the add did to the bag.
+UNSCORED = {"conviction": {"classification": "unknown", "score": None,
+                           "band": None, "metrics": {}}}
+
+
+def evm_dca_hit(**over) -> dict:
+    """M2 on Base: `watch._note`'s key set for an 0x wallet -- the chain
+    rides along (every link is Base's), the position is None (never walked
+    off Solana), the worth is the first buy's cached EVM reading."""
+    now = int(time.time())
+    hit = dca_hit(
+        worth={"usdKnown": True, "usdTotal": 9_275.0, "positionCount": 3,
+               "solOnlyUsd": None, "priceError": None, "unpricedCount": 0,
+               "pricedTokensUsd": None, "nativeSymbol": "ETH"},
+        chain="base", owner=EVM_BUYER, mint=PEPE, sig=EVM_TX,
+        symbol="PEPE", labels=["dormant_7d"], buyUsd=1_900.0, buys=1,
+        clips=[{"usd": 1_900.0, "ts": now}], qty=152_000_000.0,
+        position=None, nth=2, mcap=5_400_000.0, mcapAtWatch=None,
+        token={"mcap": 5_400_000.0, "price": 0.0000124,
+               "liquidity": 410_000.0, "volume24h": 2_600_000.0,
+               "change24h": 8.0, "pairCreatedAt": None},
+        intel=UNSCORED,
+        dashboardUrl=f"{DASH}/admin/wallets/base/{EVM_BUYER}")
+    hit.update(over)
+    return hit
+
+
+_SAMPLE_OWNER = "7Ljp3RtYxnsBvS1xk9Yk7mqQPsK4jWPKk2w8rLqM9vTd"
+_SAMPLE_MINT = "So11111111111111111111111111111111111111112"
+
+
+def _testalert_hit() -> dict:
+    """/testalert's payload, from `audit.sample_alert` -- the module the
+    command itself reads -- with the gallery's dashboard host."""
+    from audit import sample_alert
+    return sample_alert.watch_alert_hit(
+        f"{DASH}/admin/wallets/solana/{sample_alert.OWNER}")
 
 
 BOCCA_TOK = {"mint": BOCCA, "symbol": "BOCCA", "name": "bocca",
@@ -428,11 +500,13 @@ ALERT_FIXTURES: list[Fixture] = [
        traits={"token", "single_wallet", "unsolicited", "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert", note="H1"),
-    _f("watch first buy · clips summed, one unpriced (a floor)",
-       lambda: watch_card(watch_hit(buyUsdIsFloor=True), OFF), kind="buy",
+    # The card /testalert sends (commands.py prefixes a SAMPLE line above
+    # it), from the one payload builder the command reads.
+    _f("watch first buy · /testalert sample",
+       lambda: watch_card(_testalert_hit(), OFF), kind="buy",
        traits={"token", "single_wallet", "unsolicited", "watching_room"},
-       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
-       renderer="render.watch_alert", note="H2"),
+       wallet=_SAMPLE_OWNER, mint=_SAMPLE_MINT, state=OFF,
+       group="5A Watch alerts", renderer="render.watch_alert"),
     _f("watch first buy · Base, history unread, worth a floor",
        lambda: watch_card(watch_hit(
            chain="base", mint=PEPE, owner=EVM_BUYER, sig=EVM_TX,
@@ -468,20 +542,98 @@ ALERT_FIXTURES: list[Fixture] = [
        wallet=DORMANT, mint=HIGGS, state=ON, group="5A Watch alerts",
        renderer="render.watch_dca",
        reply_to="🟢 BUY $9.1k · $HIGGS"),
+    # A whale's top-up with a walked position: the card's money is the BAG
+    # ("Holds $7.1k"), not the wallet's worth, so the WHO says "wallet" --
+    # "Proven dormant whale" over $7.1k claimed a $312k it never printed.
     _f("watch top-up · heavy accumulation, 2 clips summed, proven",
-       lambda: watch_card(watch_hit(
-           kind="dca", buys=2, nth=37, buyUsd=1000.0, intel={
-               **watch_hit()["intel"],
-               "conviction": {"score": 81.0, "band": "high",
-                              "headline": "🔥 HEAVY ACCUMULATION",
-                              "metrics": {"position_usd": 7100.0,
-                                          "previous_position_usd": 6100.0,
-                                          "position_change_pct": 16.4,
-                                          "buys": 37, "sells": 3}}}), OFF),
+       lambda: watch_card(dca_hit(
+           worth={**DCA_WORTH, "usdTotal": 312_000.0, "positionCount": 9},
+           owner=BUYER, mint=ASTEROID, symbol="ASTEROID",
+           labels=["dormant_10d", "whale"], buys=2, nth=37, buyUsd=1000.0,
+           clips=[{"usd": 500.0, "ts": int(time.time()) - 60},
+                  {"usd": 500.0, "ts": int(time.time())}],
+           qty=2_350_000.0, position=walked(37, 3, 7100.0, 6100.0),
+           mcap=4_900_000.0, mcapAtWatch=4_500_000.0,
+           token={"mcap": 4_900_000.0, "price": 0.0049,
+                  "liquidity": 332_000.0, "volume24h": 1_800_000.0,
+                  "change24h": 45.0, "pairCreatedAt": None},
+           intel={"verdict": watch_hit()["intel"]["verdict"],
+                  "first_buy_dormancy": {
+                      "classification": "dormant", "confidence": 93.0,
+                      "verdict": "verified", "gap_sec": 33 * 86400,
+                      "headline": "😴 DORMANT"},
+                  "conviction": {"score": 81.0, "band": "high",
+                                 "headline": "🔥 HEAVY ACCUMULATION",
+                                 "metrics": {"position_usd": 7100.0,
+                                             "previous_position_usd": 6100.0,
+                                             "position_change_pct": 16.4,
+                                             "buys": 37, "sells": 3}}},
+           dashboardUrl=f"{DASH}/admin/wallets/solana/{BUYER}"), OFF),
        kind="add", traits={"token", "single_wallet", "unsolicited",
                            "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
-       renderer="render.watch_dca", reply_to="🟢 BUY $4.2k · $ASTEROID"),
+       renderer="render.watch_dca", reply_to="🟢 BUY $4.2k · $ASTEROID",
+       note="whale only beside worth"),
+    # The first buy's check refuted dormancy (its card said Re-entry): the
+    # top-up in the same thread says the same, from what alert_intel stored.
+    _f("watch top-up · first buy's check said re-entry",
+       lambda: watch_card(dca_hit(intel={
+           **dca_hit()["intel"],
+           "first_buy_dormancy": {"classification": "re_entry",
+                                  "confidence": 64.0, "verdict": "likely",
+                                  "gap_sec": 11 * 86400,
+                                  "headline": "↩️ RE-ENTRY"}}), ON),
+       kind="add", traits={"token", "single_wallet", "unsolicited",
+                           "watching_room"},
+       wallet=DORMANT, mint=HIGGS, state=ON, group="5A Watch alerts",
+       renderer="render.watch_dca", reply_to="🟢 BUY $9.1k · $HIGGS"),
+    # Floors happen HERE: only `_note` sets buyUsdIsFloor (a held clip
+    # nobody could price), never a first buy.
+    _f("watch top-up · clips summed, one unpriced (a floor)",
+       lambda: watch_card(dca_hit(
+           buyUsdIsFloor=True, buys=2,
+           clips=[{"usd": 548.0, "ts": int(time.time()) - 120},
+                  {"usd": 0.0, "ts": int(time.time()), "unpriced": True}]),
+           OFF),
+       kind="add", traits={"token", "single_wallet", "unsolicited",
+                           "watching_room"},
+       wallet=DORMANT, mint=HIGGS, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_dca", reply_to="🟢 BUY $9.1k · $HIGGS",
+       note="H2"),
+    # Position unread (no walk, so no conviction metrics) and the first
+    # buy's worth cache expired: no worth was read for this add, and the
+    # card says so rather than "could not be read just now".
+    _f("watch top-up · position unread, worth not re-read",
+       lambda: watch_card(dca_hit(
+           worth=None, position=None, intel=UNSCORED, nth=3, buys=2,
+           buyUsd=1_640.0,
+           clips=[{"usd": 900.0, "ts": int(time.time()) - 300},
+                  {"usd": 740.0, "ts": int(time.time())}]), OFF),
+       kind="add", traits={"token", "single_wallet", "unsolicited",
+                           "watching_room"},
+       wallet=DORMANT, mint=HIGGS, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_dca", reply_to="🟢 BUY $9.1k · $HIGGS"),
+    # Fully unpriced: no figure, and the summed quantity of the clips.
+    _f("watch top-up · fully unpriced (Got row)",
+       lambda: watch_card(dca_hit(
+           buyUsd=0.0, buyUsdIsFloor=True, buys=2, qty=1_024_000.0,
+           clips=[{"usd": 0.0, "ts": int(time.time()) - 60,
+                   "unpriced": True},
+                  {"usd": 0.0, "ts": int(time.time()), "unpriced": True}]),
+           OFF),
+       kind="add", traits={"token", "single_wallet", "unsolicited",
+                           "watching_room"},
+       wallet=DORMANT, mint=HIGGS, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_dca", reply_to="🟢 BUY $9.1k · $HIGGS",
+       note="H1"),
+    # Base: the chain rides in `_note`'s payload, so every link is Base's.
+    _f("watch top-up · Base (chain carried, position not walked)",
+       lambda: watch_card(evm_dca_hit(), OFF),
+       kind="add", traits={"token", "single_wallet", "unsolicited",
+                           "watching_room"},
+       wallet=EVM_BUYER, mint=PEPE, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_dca", reply_to="🟢 BUY $4.1k · $PEPE",
+       note="EVM"),
     _f("watch top-up · home copy",
        lambda: home_copy(dca_hit()), kind="add",
        traits={"token", "single_wallet", "unsolicited", "home_copy"},

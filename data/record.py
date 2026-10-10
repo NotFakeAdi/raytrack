@@ -250,7 +250,10 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
     # because "MC at entry" and "the cap when we noticed" are the two figures
     # §25 forbids substituting for one another.
     if hit.get("sig") and wallet and hit.get("buyUsd"):
-        qty = hit.get("qty")
+        # Not beside a FLOOR. A top-up's qty sums every held clip, priced or
+        # not, while a floor's usd leaves the unpriced clips out: usd / qty
+        # would store a price, and a cost per token, below what was paid.
+        qty = None if hit.get("buyUsdIsFloor") else hit.get("qty")
         repo.ingest_trade(Trade(
             chain=chain, tx_hash=hit["sig"], wallet=wallet, token=token,
             side="buy", qty=qty, usd=hit.get("buyUsd"),
@@ -305,7 +308,10 @@ def _buy_evidence(hit: dict, price, mcap, liq) -> dict:
         "tx_hash": hit.get("sig"),
         "buy_ts": hit.get("buyTs") or hit.get("ts"),
         "qty": qty,
-        "exec_price_usd": (buy_usd / qty if buy_usd and qty else None),
+        # None over a floor (a top-up with an unpriced clip): its usd leaves
+        # that clip out and its qty does not, so the ratio understates.
+        "exec_price_usd": (buy_usd / qty if buy_usd and qty
+                           and not hit.get("buyUsdIsFloor") else None),
         "mcap_at_detection": mcap,
         "liquidity_at_detection": liq,
         "price_at_detection": price,

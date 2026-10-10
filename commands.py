@@ -2333,10 +2333,14 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # no way to do it: every card this bot sends is produced by a
         # real event, so the only way to see one was to wait for one.
         #
-        # It goes through `audit_render.watch_alert`, the SAME renderer
+        # It goes through `audit_render.alert_card`, the SAME dispatcher
         # the watcher uses. A second "preview" renderer would drift and
         # then the preview would be the one thing that never shows the
-        # bug.
+        # bug. The payload is `audit.sample_alert`'s, in the judge's own
+        # key set: the hand-written one here had a label no judge emits
+        # ("dormant_41d", so the WHO lost "dormant") and a reason the why
+        # line kept, restating the Worth row -- a preview unlike the cards
+        # it previews.
         #
         # Admin-only, and the card says SAMPLE on its first line --
         # anything in a room that looks like a signal and is not one is
@@ -2345,25 +2349,12 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             await reply(client, chat_id, "🔒 Admins only.", mid)
             return
         import time as _t
+        from audit import sample_alert as _sample
         now = int(_t.time())
-        hit = {
-            "chain": "solana",
-            "mint": "So11111111111111111111111111111111111111112",
-            "owner": "7Ljp3RtYxnsBvS1xk9Yk7mqQPsK4jWPKk2w8rLqM9vTd",
-            "symbol": "SAMPLE",
-            "labels": ["dormant_41d", "whale"],
-            "buyUsd": 18400.0,
-            "mcap": 2_340_000.0,
-            "usdKnown": True,
-            "usdTotal": 612_000.0,
-            "sig": "0" * 64,
-            "kind": "major",
-            "reasons": ["silent for 41 days before this",
-                        "holds $612K across 23 tokens",
-                        "bought 2 of our last 5 winners"],
-            "mcapAtWatch": 1_980_000.0,
-        }
-        card = audit_render.watch_alert(hit)
+        hit = _sample.watch_alert_hit(
+            audit_render.dashboard_wallet_url(config.PUBLIC_URL, "solana",
+                                              _sample.OWNER), now=now)
+        card = audit_render.alert_card(hit)
         text = ("🧪 <b>SAMPLE ALERT</b> — not a real signal. Nothing "
                 "was bought; this is the card format, rendered by the "
                 "same code a real alert uses." + NL2 + card)

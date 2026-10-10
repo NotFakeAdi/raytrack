@@ -18,7 +18,11 @@ interface Packet {
   facts: Record<string, string>; ids: Record<string, unknown>;
   trace: string | null; likely_module: string | null;
   suggested_test: string | null; unknown: string[];
-  last_healthy_release: string | null; note: string;
+  // The release RUNNING when it was detected. Packets written before the
+  // rename carry the same value as `last_healthy_release` (a mislabel: no
+  // healthy-release lookup exists), so that key is the fallback.
+  release_at_detection?: string | null;
+  last_healthy_release?: string | null; note: string;
 }
 
 interface Incident {
@@ -47,7 +51,7 @@ function PacketView({ p }: { p: Packet }) {
     `DETECTED    ${stamp(p.detected_at)}`,
     p.worker ? `WORKER      ${p.worker}` : null,
     p.route ? `ROUTE       ${p.route}` : null,
-    `RELEASE     ${p.last_healthy_release ?? "unknown"}`,
+    `RELEASE     ${p.release_at_detection ?? p.last_healthy_release ?? "unknown"}`,
     p.likely_module ? `LIKELY      ${p.likely_module}` : null,
     p.suggested_test ? `TEST        ${p.suggested_test}` : null,
     "",

@@ -57,19 +57,24 @@ def _money(v) -> str:
 
 
 def _page(topic: str, lead: str | None, commands: list, *sections,
-          close=(), top_extra: str | None = None) -> str:
+          close=(), top_extra: str | None = None,
+          extra_html: str | None = None) -> str:
     """One help page: `📖 HELP · {topic}`, the lead line, the commands in
-    one quote, then each (title, lines) note in its own titled quote."""
+    one quote, then each (title, lines) note in its own titled quote.
+    `extra_html` is one ready section (the group hint) placed last, before
+    the meta -- never appended after the card."""
     return kit.card(
         kit.head("help", slot_html=kit.esc(topic)),
         top=[kit.esc(lead) if lead else None, top_extra],
         panel_html=kit.panel(*commands),
-        sections=[kit.section(t, *lines) for t, lines in sections],
+        sections=[*(kit.section(t, *lines) for t, lines in sections),
+                  extra_html],
         foot=[kit.meta(bits=list(close))],
         budget=kit.PANEL, name=f"helpmenu {topic}")
 
 
-def _home() -> str:
+def _home(chat_type: str | None = None) -> str:
+    import intro
     # The Deployments line is gone: deployment tracking was retired, and a
     # help page naming a job the bot no longer does is a promise nobody can
     # collect on.
@@ -82,7 +87,11 @@ def _home() -> str:
          "buyers"],
         close=("Tap a topic", "type / in the message box for every command",
                "chat locked? /redeem <code> unlocks it"),
-        top_extra=_how_to_type())
+        top_extra=_how_to_type(),
+        # /start and /help in a group: the "addressed to me" hint, inside
+        # the card. It was `panel(...) + address_hint(...)`, a paragraph
+        # after the meta line.
+        extra_html=intro.hint_section(chat_type))
 
 
 def _flag_kinds() -> str:
@@ -298,14 +307,19 @@ def _admin() -> str:
             "/health → Group reach says which state you are in.</i>"]))
 
 
-def panel(which: str, *, is_admin: bool = False) -> str:
+def panel(which: str, *, is_admin: bool = False,
+          chat_type: str | None = None) -> str:
+    """`chat_type` only shapes the home page (the group hint); callers that
+    do not pass it get the page with no hint, as before."""
     if which == "admin" and not is_admin:
         which = "home"
     if which == "commands":
         return _commands(is_admin)
     build = {"track": _track, "wallets": _wallets, "audit": _audit,
              "watch": _watch, "admin": _admin}
-    return build.get(which, _home)()
+    if which not in build:
+        return _home(chat_type)
+    return build[which]()
 
 
 def keyboard(which: str, *, is_admin: bool = False) -> dict:

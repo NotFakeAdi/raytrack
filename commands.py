@@ -1217,8 +1217,12 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
     notify.fire(client, tg, "added", chat=chat, user=mcm.get("from"))
     if not access.is_allowed(cid):
         access.mark_greeted(cid)
-        await reply(client, cid, intro.GREETING.format(owner=OWNER)
-                    + intro.address_hint(chat.get("type")))
+        # Joined (or promoted) as ADMIN: plain commands DO arrive, so the
+        # greeting carries no "only commands addressed to me" hint. It did,
+        # straight after "Admin here now, so plain commands work" above --
+        # two consecutive messages saying opposite things.
+        await reply(client, cid, intro.greeting(
+            OWNER, chat.get("type"), is_admin=(status == "administrator")))
     elif not access.has_agreed(cid):
         await reply(client, cid, intro.page(0), None, markup=intro.keyboard(0))
     else:
@@ -1960,15 +1964,95 @@ async def _run_selftest(client: httpx.AsyncClient, chat_id, mid) -> None:
         await reply(client, chat_id, text)
 
 
-LOCKDOWN_NOTICE = ("🛑 <b>Temporarily stopped.</b>" + '\n\n'
-                   + "This bot has been paused everywhere by its owner. It "
-                     "will not answer any command until that is lifted." + '\n\n'
-                   + "<i>Nothing is lost — your access is intact and "
-                     "everything resumes when it comes back.</i>")
+def _lockdown_card(lifted: bool) -> str:
+    """What the rooms are told about a lockdown, once the owner approves it
+    (CARD SYSTEM v3, PANEL). Both were hand-built v2 strings with no
+    fixture, so the gallery never drew the one message every room gets."""
+    from audit import cardkit as kit
+    if lifted:
+        return kit.card(
+            kit.head("done", tag="BACK ON", slot_html="Phooka Wallets"),
+            top=["The pause has been lifted and everything works again."],
+            foot=[kit.meta(bits=["/help for what it does"])],
+            budget=kit.PANEL, name="commands.LOCKDOWN_LIFTED")
+    return kit.card(
+        kit.head("lockdown", tag="PAUSED", slot_html="Phooka Wallets"),
+        top=["This bot has been paused everywhere by its owner. It will not "
+             "answer any command until that is lifted."],
+        foot=[kit.meta(bits=["Nothing is lost — your access is intact and "
+                             "everything resumes when it comes back"])],
+        budget=kit.PANEL, name="commands.LOCKDOWN_NOTICE")
 
-LOCKDOWN_LIFTED = ("🟢 <b>Back on.</b>" + '\n\n'
-                   + "The pause has been lifted and everything works again. "
-                     "<code>/help</code> for what it does.")
+
+LOCKDOWN_NOTICE = _lockdown_card(False)
+LOCKDOWN_LIFTED = _lockdown_card(True)
+
+# What the owner is told. It said "Telling them now." -- but `_broadcast`
+# only PROPOSES (`propose_broadcast`): the notice waits in the owner's DMs
+# for the Send button, and with no reachable admin it stays queued. A reply
+# claiming the rooms were being told was a claim about a send that had not
+# happened and might never.
+_NOTICE_WAITS = ("The notice to them is in your DMs to approve; nothing is "
+                 "sent until you press Send.")
+
+
+def _notice_words(reach: int) -> str:
+    # No room outside the home ones means nothing is proposed at all
+    # (`propose_broadcast` returns early on an empty list).
+    return (_NOTICE_WAITS if reach else
+            "No other chat has access, so there is nobody to tell.")
+
+
+def lockdown_on_reply(reach: int) -> str:
+    return (f"🛑 <b>Lockdown on.</b> Every chat except the home rooms is "
+            f"closed — {reach} of them. {_notice_words(reach)}")
+
+
+def lockdown_lifted_reply(reach: int) -> str:
+    return ("🟢 <b>Lockdown lifted.</b> Everything is open again where it "
+            f"was before. {_notice_words(reach)}")
+
+
+def sample_alert_hit(now: int) -> dict:
+    """/testalert's hit: `audit.sample_alert`'s, in `watch.judge`'s own key
+    set (a label the judges write, reasons in the judge's words, a `token`
+    snapshot as `watch._token_snapshot` builds it so the market row has Liq
+    and 24h) -- the one builder the gallery reads too. Minus `mcapAtWatch`:
+    that is a fact about a watching room, and the home rooms watch
+    nothing."""
+    from audit import sample_alert as _sample
+    hit = _sample.watch_alert_hit(
+        audit_render.dashboard_wallet_url(config.PUBLIC_URL, "solana",
+                                          _sample.OWNER), now=now)
+    hit.pop("mcapAtWatch", None)
+    return hit
+
+
+def sample_alert_card(hit: dict) -> tuple[str, dict]:
+    """The SAMPLE banner over the card a home room gets for this hit
+    (`ops.cards.wallet_alert`), and the copy buttons a real one carries."""
+    from ops import cards as _ocards
+    card = (_ocards.wallet_alert(hit)
+            or "<i>The card could not be drawn for this sample.</i>")
+    text = ("🧪 <b>SAMPLE ALERT</b> — not a real signal. Nothing "
+            "was bought; this is the card format, rendered by the "
+            "same code a real alert uses." + NL2 + card)
+    kb = audit_render.alert_keyboard(hit.get("chain") or "solana",
+                                     hit.get("mint"), hit.get("owner"))
+    return text, kb
+
+
+def _lockdown_reach() -> int:
+    """The rooms `_broadcast` would propose to: every chat but the home ones."""
+    n = 0
+    for row in access.chats():
+        try:
+            cid = int(row["id"])
+        except (TypeError, ValueError):
+            continue
+        if not (config.CHAT_IDS and cid in config.CHAT_IDS):
+            n += 1
+    return n
 
 
 
@@ -2190,8 +2274,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                 access.mark_greeted(chat_id)
                 notify.fire(client, tg, "dm" if chat.get("type") == "private" else "blocked",
                             chat=chat, user=msg.get("from"))
-                await reply(client, chat_id, intro.GREETING.format(owner=OWNER)
-                            + intro.address_hint(chat.get("type")), mid)
+                await reply(client, chat_id,
+                            intro.greeting(OWNER, chat.get("type")), mid)
             return
         # An answer to the "flag a wallet" prompt. Before the paste handler,
         # which would see the address in it and offer to watch the token.
@@ -2259,11 +2343,13 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                 access.mark_greeted(chat_id)
                 notify.fire(client, tg, "dm" if chat.get("type") == "private" else "blocked",
                             chat=chat, user=msg.get("from"), detail=f"tried /{cmd}")
-                await reply(client, chat_id, intro.GREETING.format(owner=OWNER)
-                            + intro.address_hint(chat.get("type")), mid)
+                await reply(client, chat_id,
+                            intro.greeting(OWNER, chat.get("type")), mid)
             else:
-                await reply(client, chat_id, access.locked_message(chat, OWNER)
-                            + intro.address_hint(chat.get("type")), mid)
+                # The group hint is the card's own section now (built from
+                # the chat it is handed), never a paragraph after its meta.
+                await reply(client, chat_id, access.locked_message(chat, OWNER),
+                            mid)
         return
 
     # Unlocked is not the same as set up. Redeeming proves somebody was given
@@ -2291,8 +2377,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             return
     if cmd in ("start", "help"):
         await reply(client, chat_id,
-                    helpmenu.panel("home", is_admin=uid in ADMIN_IDS)
-                    + intro.address_hint(chat.get("type")), mid,
+                    helpmenu.panel("home", is_admin=uid in ADMIN_IDS,
+                                   chat_type=chat.get("type")), mid,
                     markup=helpmenu.keyboard("home", is_admin=uid in ADMIN_IDS))
 
     elif cmd in ("status", "stats"):
@@ -2363,14 +2449,19 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # no way to do it: every card this bot sends is produced by a
         # real event, so the only way to see one was to wait for one.
         #
-        # It goes through `audit_render.alert_card`, the SAME dispatcher
-        # the watcher uses. A second "preview" renderer would drift and
-        # then the preview would be the one thing that never shows the
-        # bug. The payload is `audit.sample_alert`'s, in the judge's own
-        # key set: the hand-written one here had a label no judge emits
-        # ("dormant_41d", so the WHO lost "dormant") and a reason the why
-        # line kept, restating the Worth row -- a preview unlike the cards
-        # it previews.
+        # It goes through `ops.cards.wallet_alert`, the SAME function the
+        # home rooms' copy of a real alert goes through (which draws it with
+        # `audit_render.alert_card`, the watcher's own dispatcher). A second
+        # "preview" renderer would drift and then the preview would be the
+        # one thing that never shows the bug -- and it did: this drew
+        # `audit_render.watch_alert` with an `mcapAtWatch`, so the home room
+        # saw "▲ 18% since you watched" about a token it never watched (the
+        # home copy strips that field), and no Liq or 24h because the
+        # sample carried no market snapshot. The payload is
+        # `audit.sample_alert`'s, in the judge's own key set: the
+        # hand-written one here had a label no judge emits (so the WHO lost
+        # "dormant") and a reason the why line kept, restating the Worth
+        # row -- a preview unlike the cards it previews.
         #
         # Admin-only, and the card says SAMPLE on its first line --
         # anything in a room that looks like a signal and is not one is
@@ -2379,15 +2470,9 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             await reply(client, chat_id, "🔒 Admins only.", mid)
             return
         import time as _t
-        from audit import sample_alert as _sample
         now = int(_t.time())
-        hit = _sample.watch_alert_hit(
-            audit_render.dashboard_wallet_url(config.PUBLIC_URL, "solana",
-                                              _sample.OWNER), now=now)
-        card = audit_render.alert_card(hit)
-        text = ("🧪 <b>SAMPLE ALERT</b> — not a real signal. Nothing "
-                "was bought; this is the card format, rendered by the "
-                "same code a real alert uses." + NL2 + card)
+        hit = sample_alert_hit(now)
+        text, sample_kb = sample_alert_card(hit)
         # THROUGH THE REAL DELIVERY PATH, not a reply. This used to answer
         # in the chat it was typed in, so it proved the card and nothing
         # else -- while every routed alert was failing in the sender. It
@@ -2403,9 +2488,11 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             # minute later was folded into the first and sent nothing --
             # right for a whale buying twice, wrong for a delivery check.
             tag = f"testalert:{uid}:{chat_id}:{now}"
+            # The copy buttons ride with it, as `producers.wallet_alert`
+            # sends them with a real alert.
             got = await _del.dispatch(
                 "WHALE_BUY", chain="solana", subject=tag, event=tag,
-                text=text, meta={"test": True})
+                text=text, meta={"test": True, "reply_markup": sample_kb})
             rows = got.get("rows") or []
             if got.get("state") != "RAN":
                 why = got.get("why") or got.get("state")
@@ -2444,7 +2531,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # which Telegram refuses outright.
         if not any(where.get(int(r["destination_id"])) == str(chat_id)
                    for r in sent):
-            await reply(client, chat_id, text, mid)
+            await reply(client, chat_id, text, mid, markup=sample_kb)
 
     elif cmd == "wallet":
         # REBUILT ON THE LEDGER. This read `store` -- the legacy registry
@@ -2629,8 +2716,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         want = (args[0].lower() if args else "")
         if want in ("off", "end", "lift", "resume"):
             access.set_lockdown(False)
-            await reply(client, chat_id, "🟢 <b>Lockdown lifted.</b> Everything is "
-                        "open again where it was before.", mid)
+            await reply(client, chat_id,
+                        lockdown_lifted_reply(_lockdown_reach()), mid)
             asyncio.create_task(_broadcast(client, LOCKDOWN_LIFTED))
             return
         if want not in ("on", "", "start"):
@@ -2638,11 +2725,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                         "<code>/lockdown off</code>", mid)
             return
         access.set_lockdown(True)
-        reach = len([c for c in access.chats()
-                     if int(c["id"]) not in config.CHAT_IDS])
-        await reply(client, chat_id,
-                    f"🛑 <b>Lockdown on.</b> Every chat except the home rooms is "
-                    f"closed — {reach} of them. Telling them now.", mid)
+        await reply(client, chat_id, lockdown_on_reply(_lockdown_reach()), mid)
         asyncio.create_task(_broadcast(client, LOCKDOWN_NOTICE))
 
     elif cmd in ("dmuser", "dmusers", "users"):

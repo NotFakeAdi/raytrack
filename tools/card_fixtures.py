@@ -555,12 +555,14 @@ ALERT_FIXTURES: list[Fixture] = [
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert", note="H1"),
     # The card /testalert sends (commands.py prefixes a SAMPLE line above
-    # it), from the one payload builder the command reads.
+    # it), from the one payload builder the command reads, as the home
+    # rooms get it (`commands.sample_alert_card` -> ops.cards.wallet_alert:
+    # no "since you watched", the copy row only).
     _f("watch first buy · /testalert sample",
-       lambda: watch_card(_testalert_hit(), OFF), kind="buy",
-       traits={"token", "single_wallet", "unsolicited", "watching_room"},
-       wallet=_SAMPLE_OWNER, mint=_SAMPLE_MINT, state=OFF,
-       group="5A Watch alerts", renderer="render.watch_alert"),
+       lambda: home_copy(_testalert_hit()), kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "home_copy"},
+       wallet=_SAMPLE_OWNER, mint=_SAMPLE_MINT,
+       group="5A Watch alerts", renderer="ops.cards.wallet_alert"),
     _f("watch first buy · Base, history unread, worth a floor",
        lambda: watch_card(watch_hit(
            chain="base", mint=PEPE, owner=EVM_BUYER, sig=EVM_TX,
@@ -1424,68 +1426,145 @@ def _coordinated(linked: bool = True, **over):
 
 
 def _ops(which: str):
+    """The ops cards from PRODUCTION-SHAPED inputs: the incident's packet
+    is built by `supervisor._packet_for` from a real finding, the repair
+    rows are the ones `playbooks.run` writes, and the generic card is
+    `producers.generic_text` on a real signal. Hand-written payloads drew
+    cards production never sends ("seen 4 times" 14 minutes after the
+    first sighting, "Now not recorded", a LARGE SELL nothing produces)."""
     from ops import cards, contract as c
     now = int(time.time())
     if which == "incident":
+        from ops import supervisor as SUP
+        f = SUP._observe_disk({"state": "LOW", "free_mb": 412,
+                               "total_mb": 5000, "used_pct": 91.8,
+                               "wal_mb": 38, "wal_limit_mb": 256})[0]
+        # First occurrence: the card goes out the pass it is detected
+        # (`incidents._should_notify`), so seen once, just now.
         return cards.incident_card({
-            "subsystem": "Base poller", "detected_at": now - 840,
-            "title": "Base poller stalled", "severity": "P1",
-            "occurrences": 4, "id": 182, "needs_human": True,
-            "repair_packet": {
-                "facts": {"last block": "21,404,113", "behind": "14m",
-                          "refusals": "9 of 10 Blockscout calls"},
-                "unknown": ["whether the RPC fallback ran"],
-                "likely_module": "audit/watch.py",
-                "last_healthy_release": ".406",
-                "suggested_test": "test_base_poller_resumes_after_a_refusal"}}), None
-    if which in ("repaired", "repair_degraded"):
-        ok = which == "repaired"
+            "id": 182, "subsystem": f["subsystem"], "kind": f["kind"],
+            "title": f["title"], "severity": f["severity"],
+            "occurrences": 1, "detected_at": now - 20, "needs_human": True,
+            "repair_packet": SUP._packet_for(f)}), None
+    rv = c.REPAIR_VERSION
+    if which == "repaired":
+        # settle_stranded_deliveries, verified: the one repair with a real
+        # state change to show.
         return cards.repaired({
-            "subsystem": "backfill_worker", "verified": ok,
-            "created_at": now - 120, "issue": "worker crashed",
-            "action": "restarted the worker",
-            "previous_state": "BLOCKED/CRASHED",
-            "new_state": "HEALTHY" if ok else "BLOCKED/CRASHED",
-            "verification_result": ("passes advancing" if ok else
-                                    "still CRASHED after the restart"),
-            "repair_version": 3, "attempts": 1 if ok else 2}), None
-    if which == "repair_failed":
+            "playbook": "settle_stranded_deliveries",
+            "subsystem": "notification_delivery", "verified": 1,
+            "status": c.VERIFIED, "created_at": now - 120,
+            "issue": "delivery rows were claimed and never settled",
+            "action": "settle the stranded rows so the keys are usable again",
+            "previous_state": "stranded=3", "new_state": "stranded=0",
+            "verification_result": "no delivery row is stranded",
+            "repair_version": rv, "attempts": 1}), None
+    if which == "repair_degraded":
+        # WORKER_STALLED -> restart_worker: the check passes, but
+        # last_pass_ts has not advanced yet, so nothing changed.
+        return cards.repaired({
+            "playbook": "restart_worker", "subsystem": "backfill_worker",
+            "verified": 0, "status": c.DEGRADED, "created_at": now - 120,
+            "issue": "a worker task is not running",
+            "action": "restart the worker task",
+            "previous_state": "DEGRADED/RUNNING",
+            "new_state": "DEGRADED/RUNNING",
+            "verification_result":
+                "nothing changed: DEGRADED/RUNNING before and after",
+            "repair_version": rv, "attempts": 1}), None
+    if which in ("repair_failed", "repair_failed_final"):
+        n = 1 if which == "repair_failed" else c.repair_max_attempts()
         return cards.repair_failed(
-            {"subsystem": "Helius webhook", "created_at": now - 300,
-             "action": "re-registered the webhook", "attempts": 3,
-             "repair_version": 3},
-            {"title": "webhook returns 401", "needs_human": True}), None
-    if which in ("qa", "qa_unavailable"):
-        if which == "qa_unavailable":
-            return cards.qa_card(
-                {"release": ".407", "state": c.QA_UNAVAILABLE,
-                 "kind": "browser", "trigger": "SCHEDULE",
-                 "why": "no browser runner has claimed the job",
-                 "finished_at": now - 60}, []), None
-        return cards.qa_card(
-            {"release": ".407", "routes_checked": 41, "passed": 38,
-             "warned": 1, "failed": 2, "kind": "semantic",
-             "trigger": "RELEASE", "finished_at": now - 60},
-            [{"route": "/admin/tokens", "severity": "P1",
-              "problem": "500 on load", "viewport": "390"},
-             {"route": "/admin/ops", "severity": "P2",
-              "problem": "blank panel"}]), None
-    if which == "sell_fallback":
-        # A sell has no wallet_alert card: the home room gets this one.
+            {"playbook": "restart_worker", "subsystem": "backfill_worker",
+             "status": c.FAILED, "created_at": now - 300,
+             "issue": "a worker task is not running",
+             "action": "restart the worker task",
+             "previous_state": "BLOCKED/CRASHED",
+             "new_state": "BLOCKED/CRASHED",
+             "verification_result":
+                 "the task is still CRASHED: RuntimeError: the loop raised",
+             "attempts": n, "repair_version": rv},
+            # The repair path raises its incident with needs_human False.
+            {"title": "backfill_worker is not running (CRASHED)",
+             "needs_human": 0}), None
+    if which in ("qa", "qa_reply"):
+        import changelog
+        run = {"id": 41, "kind": c.SEMANTIC,
+               "release": changelog.RELEASES[0]["version"],
+               "trigger": ("RELEASE" if which == "qa"
+                           else "TELEGRAM:5359526260"),
+               "state": c.QA_FAIL, "routes_total": 41, "routes_checked": 41,
+               "passed": 38, "warned": 1, "failed": 2,
+               "created_at": now - 70, "finished_at": now - 60}
+        # The run's OWN findings, as `qa.semantic` words them: two P1s (the
+        # head's "2 FAILED") and one warning.
+        findings = [
+            {"run_id": 41, "route": "/admin/tokens", "severity": "P1",
+             "kind": "API", "viewport": None,
+             "problem": "reads /tokens/top, which no mounted admin route "
+                        "serves"},
+            {"run_id": 41, "route": "/admin/ops/qa", "severity": "P1",
+             "kind": "ROUTING", "viewport": None,
+             "problem": "this page is in the navigation and the router will "
+                        "not render it: the link leads to the not-found page"},
+            {"run_id": 41, "route": "(navigation)", "severity": "P2",
+             "kind": "UI", "viewport": None,
+             "problem": 'two pages are both called "Wallets", so the palette '
+                        'and the breadcrumbs cannot tell them apart'}]
+        if which == "qa":
+            return cards.qa_card(run, findings), None
+        from ops import telegram as OT
+        return OT.qa_reply({"consistency": {"ok": True}, "resolved": 1},
+                           run, findings,
+                           {"available": False, "state": c.QA_UNAVAILABLE,
+                            "why": "OPS_QA_BROWSER_ENABLED is not 1"}), None
+    if which == "generic_fallback":
+        # What `producers.emit` sends when the wallet card cannot be drawn:
+        # the generic card from the REAL signal of a real `major` hit.
+        from ops import producers as P
+        hit = {"kind": "major", "chain": "solana", "mint": HIGGS,
+               "owner": UNCLE, "symbol": "HIGGS",
+               "labels": ["dormant_10d", "whale"], "buyUsd": 18_400.0,
+               "usdKnown": True, "usdTotal": 612_000.0, "positionCount": 23,
+               "sig": "5" * 64, "ts": now - 30,
+               "reasons": ["silent for 41 days before this",
+                           "holds $612K across 23 tokens"],
+               "token": {"mcap": 2_340_000.0, "price": 0.00234,
+                         "liquidity": 186_000.0, "volume24h": 912_000.0,
+                         "change24h": 18.0, "pairCreatedAt": None}}
         with public_url():
-            return cards.card(
-                c.LARGE_SELL, subject="$BOCCA", address=BOCCA,
-                address_label="CA", chain="solana", at=now - 30,
-                metrics={"size": "$11k", "share": "35%", "MC": None},
-                assessment="Sold 35% of the bag",
-                why=["realised: unknown, the sale was not priced"],
-                unknown=["the price at the sale"],
-                context={"wallet": UNCLE}, coverage="partially priced"), None
-    return cards.card("PROVIDER_COOLDOWN", subject="GeckoTerminal",
-                      chain="solana", at=now - 60,
-                      why=["429 on 6 of 10 calls", "cooling down 5m"],
-                      unknown=["whether the budget resets at 00:00"],
-                      coverage="market reads only"), None
+            return P.generic_text(P.wallet_alert(hit, 1)), None
+    raise KeyError(which)
+
+
+def _backlog(which: str):
+    """The digest of held signals, from rows shaped like `ops_deliveries`
+    (`delivery._claim`: category, subject, chain, thread, actor,
+    created_at)."""
+    from ops import digest
+    now = int(time.time())
+    rows = [
+        {"id": 1, "category": "WHALE_BUY", "subject": "HIGGS",
+         "chain": "solana", "thread": f"solana:{HIGGS}", "actor": UNCLE,
+         "mode": "DIGEST", "created_at": now - 3600},
+        {"id": 2, "category": "FRESHIE_BUY", "subject": "BOCCA",
+         "chain": "solana", "thread": f"solana:{BOCCA}", "actor": CALID,
+         "mode": "DIGEST", "created_at": now - 2400},
+        {"id": 3, "category": "CONVICTION", "subject": "HIGGS",
+         "chain": "solana", "thread": f"solana:{HIGGS}", "actor": UNCLE,
+         "mode": "DIGEST", "created_at": now - 1200},
+        {"id": 4, "category": "WHALE_BUY", "subject": "BOCCA",
+         "chain": "solana", "thread": f"solana:{BOCCA}", "actor": OTHER,
+         "mode": "DIGEST", "created_at": now - 600},
+        # wallet_alpha_alerts.volume_surge: the subject IS the token
+        # address, and there is no thread or actor.
+        {"id": 5, "category": "VOLUME_SURGE", "subject": HIGGS,
+         "chain": "solana", "thread": None, "actor": None,
+         "mode": "DIGEST", "created_at": now - 300},
+    ]
+    with public_url():
+        return digest.backlog_card({"name": "Alpha room",
+                                    "address": "-1001"}, rows), None
 
 
 def _notes(which: str):
@@ -1505,8 +1584,11 @@ def _notes(which: str):
             importlib.reload(config)
             importlib.reload(broadcast)
             import announce
+            # The note /announce passes (`announce.preview_note`), which
+            # the card prints as its SUB -- not a placeholder.
             bid = broadcast.propose("announcement", announce.post(),
-                                    [-1001, -1002, 5359526260], "note")
+                                    [-1001, -1002, 5359526260],
+                                    announce.preview_note(3))
             row = broadcast.get(bid)
             if which == "approve":
                 return broadcast.card(bid, row), broadcast.keyboard(bid, 3)
@@ -1522,6 +1604,10 @@ def _notes(which: str):
         import intro
         i = int(which.split(":", 1)[1])
         return intro.page(i), intro.keyboard(i)
+    if which in ("lockdown", "lockdown_lifted"):
+        import commands
+        return (commands.LOCKDOWN_NOTICE if which == "lockdown"
+                else commands.LOCKDOWN_LIFTED), None
     raise KeyError(which)
 
 
@@ -1931,7 +2017,9 @@ def _panel(which: str):
         import intro
         part = which.split(":", 1)[1]
         if part == "greeting":
-            return intro.GREETING.format(owner="owner"), None
+            # As a GROUP gets it: the "addressed to me" hint is a section
+            # of the card there, which the gallery never drew.
+            return intro.greeting("owner", "group"), None
         if part == "nudge":
             return intro.NUDGE, intro.nudge_keyboard()
         return intro.addressing_card(), None
@@ -1971,8 +2059,6 @@ PENDING: list[Fixture] = [
     _g("5E Announcements", "daily report (first message)",
        lambda: _panel("daily"), "render.daily_report", budget="panel",
        kind="daily_report"),
-    _g("5E Announcements", "locked room", lambda: _panel("locked"),
-       "access.locked_message", budget="panel", kind="locked"),
     # Pending, not in COMMAND_FIXTURES: `full_list` is still v2 (no cardkit
     # head), so the skeleton test would refuse it until it is ported. Drawn
     # here so the gallery shows the real a:L pages; its honesty is pinned
@@ -2037,15 +2123,26 @@ OPS_AND_NOTES: list[Fixture] = [
     _f("repair failed", lambda: _ops("repair_failed"), budget="ops",
        kind="repair_failed", group="5C Ops",
        renderer="ops.cards.repair_failed"),
+    _f("repair failed · last automatic attempt",
+       lambda: _ops("repair_failed_final"), budget="ops",
+       kind="repair_failed", group="5C Ops",
+       renderer="ops.cards.repair_failed"),
+    # No "QA unavailable" card: nothing sends one (worker.py notifies only
+    # on a FAILED run, and /qa answers with the reply below).
     _f("QA failed", lambda: _ops("qa"), budget="ops", kind="qa",
        group="5C Ops", renderer="ops.cards.qa_card"),
-    _f("QA unavailable", lambda: _ops("qa_unavailable"), budget="ops",
-       kind="qa", group="5C Ops", renderer="ops.cards.qa_card"),
-    _f("generic ops signal", lambda: _ops("generic"), budget="ops",
-       kind="ops_signal", group="5C Ops", renderer="ops.cards.card"),
-    _f("large sell · the generic card's fallback",
-       lambda: _ops("sell_fallback"), budget="ops", kind="sell",
+    _f("/qa reply", lambda: _ops("qa_reply"), budget="ops", kind="qa",
+       group="5C Ops", renderer="ops.telegram.qa_reply"),
+    # The generic card's ONE production use: `producers.emit`'s fallback
+    # when the wallet card cannot be drawn. (The LARGE SELL and the
+    # PROVIDER_COOLDOWN fixtures drew cards nothing sends: no judge makes a
+    # sell hit, and a cooldown is observe-only.)
+    _f("wallet alert · the generic card's fallback",
+       lambda: _ops("generic_fallback"), budget="ops", kind="buy",
        group="5C Ops", renderer="ops.cards.card"),
+    _f("digest of held signals", lambda: _backlog("backlog"),
+       budget="digest", kind="digest", group="5C Ops",
+       renderer="ops.digest.backlog_card"),
     _f("release card", lambda: _panel("release"), budget="panel",
        kind="release", group="5E Announcements", renderer="changelog.card"),
     _f("what's new (public note)", lambda: _notes("announce"),
@@ -2057,8 +2154,18 @@ OPS_AND_NOTES: list[Fixture] = [
     _f("where a broadcast goes", lambda: _notes("going_to"),
        budget="panel", kind="chats", group="5E Announcements",
        renderer="broadcast.recipients"),
-    _f("welcome", lambda: _panel("intro:greeting"), budget="panel",
-       kind="welcome", group="5E Announcements", renderer="intro.GREETING"),
+    _f("lockdown notice", lambda: _notes("lockdown"), budget="panel",
+       kind="lockdown", group="5E Announcements",
+       renderer="commands.LOCKDOWN_NOTICE"),
+    _f("lockdown lifted", lambda: _notes("lockdown_lifted"),
+       budget="panel", kind="done", group="5E Announcements",
+       renderer="commands.LOCKDOWN_LIFTED"),
+    _f("welcome (in a group)", lambda: _panel("intro:greeting"),
+       budget="panel", kind="welcome", group="5E Announcements",
+       renderer="intro.greeting"),
+    _f("locked room (in a group)", lambda: _panel("locked"),
+       budget="panel", kind="locked", group="5E Announcements",
+       renderer="access.locked_message"),
     *[_f(f"setup page {i + 1}/3", lambda i=i: _notes(f"setup:{i}"),
          budget="panel", kind="welcome", group="5E Announcements",
          renderer="intro.page") for i in range(3)],

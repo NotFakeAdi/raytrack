@@ -35,6 +35,7 @@ DECLARED and says why, and `NOT_WIRED` at the foot is that list.
 """
 from __future__ import annotations
 
+import html
 import time
 
 from data import engine
@@ -113,18 +114,8 @@ async def emit(sig: dict) -> dict:
     layer, which is the same rule `data/` follows for the store: an
     exception in here would cost the card that caused it.
     """
-    from . import cards
     try:
-        text = sig.get("text") or cards.card(
-            sig["category"], subject=sig.get("subject"),
-            address=sig.get("token") or sig.get("wallet"),
-            address_label=("CA" if sig.get("token") else
-                           "Wallet" if sig.get("wallet") else None),
-            chain=sig.get("chain"), at=sig.get("reference_ts"),
-            metrics=sig.get("metrics"), assessment=sig.get("assessment"),
-            why=sig.get("why"), counter=sig.get("counter"),
-            unknown=sig.get("unknown"), context=sig.get("context"),
-            coverage=sig.get("coverage"))
+        text = sig.get("text") or generic_text(sig)
         meta = {"source": sig.get("source"),
                 "reference_ts": sig.get("reference_ts"),
                 "sample": sig.get("sample"),
@@ -140,6 +131,24 @@ async def emit(sig: dict) -> dict:
         _STATE["errors"] += 1
         _STATE["last_error"] = f"{sig.get('category')}: {type(e).__name__}"
         return {"state": "FAILED", "why": _STATE["last_error"]}
+
+
+def generic_text(sig: dict) -> str:
+    """The generic card for a signal that carries no card of its own --
+    for a wallet alert, the card that goes out when `cards.wallet_alert`
+    could not draw one. Factored out of `emit` so the gallery draws exactly
+    this, from a real signal, instead of a hand-written payload."""
+    from . import cards
+    return cards.card(
+        sig["category"], subject=sig.get("subject"),
+        address=sig.get("token") or sig.get("wallet"),
+        address_label=("CA" if sig.get("token") else
+                       "Wallet" if sig.get("wallet") else None),
+        chain=sig.get("chain"), at=sig.get("reference_ts"),
+        metrics=sig.get("metrics"), assessment=sig.get("assessment"),
+        why=sig.get("why"), counter=sig.get("counter"),
+        unknown=sig.get("unknown"), context=sig.get("context"),
+        coverage=sig.get("coverage"))
 
 
 _STATE = {"emitted": 0, "errors": 0, "last_error": None, "by_category": {}}
@@ -209,8 +218,36 @@ def wallet_alert(hit: dict, alert_id: int | None = None) -> dict | None:
     usd = hit.get("buyUsd")
     known = bool(hit.get("usdKnown"))
     chain = (hit.get("chain") or "solana").lower()
+    from audit import cardkit as kit
     from audit import render
+    from audit import worth as _worth
     from . import cards
+    # THE WORTH, beside the claim. The generic card (what goes out when the
+    # wallet card cannot be drawn) was headed WHALE BUY with size, MC and
+    # liquidity and no worth -- and said "its worth here is a floor rather
+    # than a total" about a worth it never showed. `audit/worth.reading`
+    # decides the figure (the same call the wallet card makes); this only
+    # writes it down.
+    read = _worth.reading(hit, hit.get("position"), hit.get("symbol"))
+    kind_w = read.get("kind")
+
+    def dollars(v):
+        # The cards' own number words ("$612k"), as plain text: the card
+        # escapes metrics itself, and `money` returns escaped HTML.
+        return (html.unescape(kit.money(v)) if isinstance(v, (int, float))
+                else None)
+    worth = (dollars(read.get("usd")) if kind_w == "exact" else
+             f"at least {dollars(read.get('usd'))}" if kind_w == "floor"
+             else None)
+    if kind_w == "floor":
+        # A floor is not a total; said only beside the floor it explains.
+        unknown = ["the price index would not value all of its holdings, "
+                   "so its worth is a floor rather than a total"]
+    elif kind_w in ("unknown", "unpriced"):
+        # A failed read is not a finding, and unknown is not zero.
+        unknown = ["the wallet's worth could not be read"]
+    else:
+        unknown = []
     return signal(
         category,
         subject=hit.get("symbol") or token,
@@ -221,24 +258,19 @@ def wallet_alert(hit: dict, alert_id: int | None = None) -> dict | None:
         source="audit/watch.py via data.record.watch_alert",
         reference_ts=hit.get("ts"),
         token=token, wallet=wallet,
-        metrics={"size": (f"${usd:,.0f}" if isinstance(usd, (int, float))
-                          else None),
-                 "MC": (f"${snap['mcap']:,.0f}"
-                        if isinstance(snap.get("mcap"), (int, float))
-                        else None),
-                 "liquidity": (f"${snap['liquidity']:,.0f}"
-                               if isinstance(snap.get("liquidity"),
-                                             (int, float)) else None)},
-        assessment=", ".join(labels) or None,
+        metrics={"worth": worth, "size": dollars(usd),
+                 "MC": dollars(snap.get("mcap")),
+                 "liquidity": dollars(snap.get("liquidity"))},
+        # The wallet in the cards' own words ("Dormant whale"), never the
+        # raw label slugs ("dormant_41d, whale"); "whale" only while the
+        # worth above is shown.
+        assessment=(kit.subject(badges=labels, money_shown=bool(worth))
+                    if labels else None),
         # `alert_type`'s own word for this alert, so the notification and
         # the row the dashboard groups by cannot disagree.
         priority=None,
         why=list(hit.get("reasons") or [])[:4],
-        # `usdKnown` false means the wallet would not price. A floor is
-        # not a total, and the card must not imply one.
-        unknown=([] if known else
-                 ["the wallet's holdings would not price, so its worth "
-                  "here is a floor rather than a total"]),
+        unknown=unknown,
         context={"wallet": wallet},
         coverage=("priced" if known else "partially priced"),
         # The watching room's own card and the copy buttons beside it
@@ -326,8 +358,8 @@ WIRED: dict = {
                   "records it"),
     c.FRESHIE_BUY: ("wallet_alert", "as WHALE_BUY"),
     c.DORMANT_REENTRY: ("wallet_alert", "as WHALE_BUY"),
-    c.LARGE_SELL: ("wallet_alert",
-                   "a judged sell that earned a card (hit kind 'sell')"),
+    # LARGE_SELL was listed here ("a judged sell that earned a card") while
+    # no judge produces a 'sell' hit -- a false LIVE. It is in NOT_WIRED.
     c.CONVICTION: ("wallet_alert",
                    "a top-up on a position already held (hit kind 'dca')"),
     # The supervisor's own, unchanged by this pass.
@@ -416,6 +448,15 @@ NOT_WIRED: dict = {
     c.WALLET_RETIRED:
         "as WALLET_PROMOTED: the retirement is written to the wallet's "
         "lifecycle, with its why, and nothing announces it",
+    # Listed WIRED to `wallet_alert` ("a judged sell that earned a card")
+    # while nothing could reach it: `wallet_alert` maps a hit of kind
+    # 'sell' here, and no judge makes one.
+    c.LARGE_SELL:
+        "no producer: wallet_alert maps a hit of kind 'sell' here, but no "
+        "judge produces one -- audit/watch.py emits only 'major' and 'dca' "
+        "hits to data.record.watch_alert. A tracked wallet's sell reaches "
+        "its owner as the tracked sell card (alerts.sell_card), not through "
+        "this category",
     c.NEW_WALLET_CANDIDATE:
         "deliberate (.396). Candidates are reviewed on the dashboard's "
         "Candidates page -- Track or Reject -- and never sent to Telegram: "

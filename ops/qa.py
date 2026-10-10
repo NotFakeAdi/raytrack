@@ -625,12 +625,18 @@ def resolve_missing(run_id: int, seen: list, kind: str,
 
 
 @safe([])
-def open_findings(limit: int = 100) -> list:
+def open_findings(limit: int = 100, run_id: int | None = None) -> list:
+    """OPEN findings, worst first. With `run_id`, only the ones that run
+    saw: `record_findings` refreshes `run_id` on every re-sighting, so this
+    is exactly the run's own findings."""
+    where, args = "state='OPEN'", ()
+    if run_id is not None:
+        where, args = "state='OPEN' AND run_id=?", (int(run_id),)
     rows = engine.query(
-        "SELECT * FROM ops_qa_findings WHERE state='OPEN' "
+        f"SELECT * FROM ops_qa_findings WHERE {where} "
         "ORDER BY CASE severity WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 "
         "WHEN 'P2' THEN 2 ELSE 3 END, last_seen_at DESC LIMIT ?",
-        (int(limit),)) or []
+        args + (int(limit),)) or []
     for r in rows:
         try:
             r["evidence"] = json.loads(r.get("evidence") or "{}")
@@ -650,6 +656,49 @@ def recent_runs(limit: int = 20) -> list:
             except Exception:                                # noqa: BLE001
                 r[k] = None
     return rows
+
+
+@safe(None)
+def run_by_id(run_id) -> dict | None:
+    if not run_id:
+        return None
+    r = engine.one("SELECT * FROM ops_qa_runs WHERE id=?", (int(run_id),))
+    if r:
+        for k in ("detail", "viewports"):
+            try:
+                r[k] = json.loads(r.get(k) or "null")
+            except Exception:                                # noqa: BLE001
+                r[k] = None
+    return r
+
+
+def run_of(got: dict, trigger: str | None = None) -> dict:
+    """The run `run_semantic` just made, for its card: the stored row by
+    its OWN id, or -- if the store did not take it -- the result itself in
+    the row's shape.
+
+    Never `recent_runs(1)[0]`. With browser QA on, `browserqa.queue` runs
+    between the audit and the notify and inserts a PENDING browser run, so
+    the newest row was that one (failed NULL) and the QA_FAILED message was
+    headed "QA PASSED · Browser audit"."""
+    row = run_by_id((got or {}).get("run_id"))
+    if row:
+        return row
+    got = got or {}
+    return {"kind": got.get("kind"), "state": got.get("state"),
+            "failed": got.get("failed"), "warned": got.get("warned"),
+            "passed": got.get("passed"), "routes_checked": got.get("checked"),
+            "release": _release(), "trigger": trigger}
+
+
+def findings_of(got: dict) -> list:
+    """That run's own findings, worst first -- never the top open findings
+    of every run, kind and severity, which is what the card was handed
+    under a head counting only this run's failures."""
+    rid = (got or {}).get("run_id")
+    if rid:
+        return open_findings(run_id=int(rid))
+    return list((got or {}).get("findings") or [])
 
 
 # --------------------------------------------------------------- the pass --

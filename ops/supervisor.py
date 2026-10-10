@@ -337,11 +337,115 @@ def _packet_for(finding: dict) -> dict:
         finding["title"], subsystem=finding["subsystem"],
         worker=(finding["subsystem"] if finding["subsystem"]
                 in REG.WORKERS else None),
-        facts=dict(finding.get("detail") or {}),
+        facts=_facts(finding["kind"], finding.get("detail") or {}),
         likely_module=_LIKELY.get(finding["kind"]),
         suggested_test=_SUGGESTED.get(finding["kind"]),
         unknown=["whether this is the cause or a symptom: the supervisor "
                  "observes counters and does not read stack traces"])
+
+
+# ------------------------------------------------------------ the facts --
+#
+# The packet's facts are what the incident card prints, so they are named
+# and given units HERE, where the finding is made -- `cards.py` renders and
+# decides nothing. They were the raw detail dict, str()'d by the packet:
+# the card read "Last_error None", "Free_mb 412", "Fallback True",
+# "Families_unrouted ['WALLET']". The raw detail still goes to the
+# incident row's `detail` column for the dashboard; only the card's copy
+# is worded.
+
+def _mb(v) -> str:
+    return f"{float(v):,.0f} MB"
+
+
+def _pct(v) -> str:
+    return f"{float(v):.1f}%"
+
+
+def _count(v) -> str:
+    return f"{int(v):,}"
+
+
+def _yes(v) -> str:
+    return "yes" if v else "no"
+
+
+def _words(v) -> str | None:
+    items = [str(x) for x in (v or []) if x not in (None, "")]
+    return ", ".join(items) or None
+
+
+def _clock(v) -> str:
+    return time.strftime("%H:%M UTC", time.gmtime(int(v)))
+
+
+def _kind_word(v) -> str:
+    return str(v).replace("_", " ").lower()
+
+
+#: detail key -> (label, how its value is written).
+_FACT_WORDS = {
+    "free_mb": ("Free", _mb), "total_mb": ("Total", _mb),
+    "used_pct": ("Used", _pct), "wal_mb": ("Write-ahead log", _mb),
+    "wal_limit_mb": ("Log limit", _mb),
+    "stale_db_mb": ("Stale database files", _mb),
+    "task": ("Task", _kind_word), "why": ("Why", str),
+    "restarts": ("Restarts", _count), "last_pass_ts": ("Last pass", _clock),
+    "errors": ("Errors", _count), "last_error": ("Last error", str),
+    "depth": ("Queued", lambda v: f"{int(v):,} items"),
+    "stale": ("Abandoned QA jobs", _count),
+    "stranded": ("Stranded rows", _count), "stuck": ("Stuck scans", _count),
+    "kind": ("Room kind", _kind_word),
+    "config_errors": ("Malformed ids", _count),
+    "fallback": ("Fallback group in use", _yes),
+    "destinations": ("Destinations", _count),
+    "families_routed": ("Families routed", _words),
+    "families_unrouted": ("Families unrouted", _words),
+    "cooling": ("Cooling down", _words), "error": ("Error", str),
+}
+
+#: Keys a kind's title already says, or that another fact carries.
+_FACT_SKIP = {
+    # "alert destinations are not configured" IS configured=False and its
+    # `why`; `rules` rides in "Live rules 0 of 0".
+    "ROUTING_UNCONFIGURED": {"configured", "why", "rules"},
+}
+
+
+def _generic(v) -> str | None:
+    """An unmapped value, written without a repr: a bool is yes/no, a list
+    is joined, a nested dict is left to the dashboard's detail column."""
+    if isinstance(v, bool):
+        return _yes(v)
+    if isinstance(v, (list, tuple, set)):
+        return _words(v)
+    if isinstance(v, dict):
+        return None
+    return str(v)
+
+
+def _facts(kind: str, detail: dict) -> dict:
+    """The finding's detail as labelled, unit-carrying facts, in order.
+    A value nobody read (None) is left out, never written as "None"; an
+    unmapped key keeps its own name (the card capitalises it)."""
+    out: dict = {}
+    skip = _FACT_SKIP.get(kind, set())
+    for k, v in (detail or {}).items():
+        if v is None or k in skip:
+            continue
+        if k == "live_rules" and kind == "ROUTING_UNCONFIGURED":
+            rules = detail.get("rules")
+            out["Live rules"] = (f"{int(v)} of {int(rules)}"
+                                 if rules is not None else _count(v))
+            continue
+        label, fmt = _FACT_WORDS.get(k, (k, _generic))
+        try:
+            text = fmt(v)
+        except (TypeError, ValueError):
+            text = _generic(v)
+        if text not in (None, ""):
+            out[label] = text
+    return out
 
 
 # Where a person should start reading. Not a diagnosis -- a pointer, and

@@ -21,7 +21,7 @@ would replace an old one, parity is proved BEFORE the switch, never after.
 | `WHALE_BUY` | `audit/watch.py` judges → `app.py` card | Telegram alert rooms | **legacy wallet-alert** |
 | `FRESHIE_BUY` | as above | Telegram alert rooms | **legacy wallet-alert** |
 | `DORMANT_REENTRY` | as above | Telegram alert rooms | **legacy wallet-alert** |
-| `LARGE_SELL` | judged sell (`hit kind 'sell'`) | Telegram alert rooms | **legacy wallet-alert** |
+| `LARGE_SELL` | DECLARED, no producer: it needs a hit of kind `'sell'` and no judge makes one (`producers.NOT_WIRED`) | — | **legacy wallet-alert** |
 | `CONVICTION` | top-up on a held position | Telegram alert rooms | **legacy wallet-alert** |
 | system / self-heal / QA | `ops/` | ops destinations | **ops** |
 

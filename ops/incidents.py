@@ -302,23 +302,36 @@ def packet(symptom: str, *, subsystem: str, route: str | None = None,
     """
     from data.repo import redact
     now = int(now or _now())
-    return {
+    out = {
         "symptom": str(symptom)[:400],
         "subsystem": subsystem,
         "detected_at": now,
         "route": route,
         "worker": worker,
-        "facts": {k: str(v)[:200] for k, v in (facts or {}).items()},
+        # A fact nobody read is left out, never stored as the string
+        # "None": `str()` on every value printed "Last_error None" on the
+        # incident card (the "Issue: None" bug the cards module documents).
+        "facts": {k: str(v)[:200] for k, v in (facts or {}).items()
+                  if v is not None},
         "ids": ids or {},
         "trace": (redact(trace)[:2000] if trace else None),
         "likely_module": likely_module,
         "suggested_test": suggested_test,
         "unknown": list(unknown or []),
-        "last_healthy_release": last_healthy_release or _release(),
+        # The release RUNNING when this was detected -- which is all this
+        # function can know. It was stored as `last_healthy_release`,
+        # defaulted to the running release, and the card printed "Last
+        # healthy release: <the release with the problem>". No lookup of a
+        # healthy release exists, so that key is only written when a caller
+        # passes one.
+        "release_at_detection": _release(),
         "repair_version": c.REPAIR_VERSION,
         "note": "evidence for a person. Nothing here is executable, and "
                 "nothing in ops/ may generate, modify or run source.",
     }
+    if last_healthy_release:
+        out["last_healthy_release"] = last_healthy_release
+    return out
 
 
 def _release() -> str | None:

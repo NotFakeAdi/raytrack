@@ -109,10 +109,15 @@ async def pass_once(now: int | None = None, *, notify=None) -> dict:
             m["browser_job"] = BQ.queue(trigger, now=now)
         if notify is not None and (m["qa"] or {}).get("failed"):
             from . import cards
-            runs = QA.recent_runs(1)
+            # THIS run and ITS findings, by the run's own id. It read
+            # `recent_runs(1)` -- the browser run queued just above, when
+            # browser QA is on, so the card said "QA PASSED · Browser
+            # audit" -- and `open_findings(5)`, the top five open findings
+            # of any run, under a head counting only this run's failures.
+            # The whole list goes in so "and N more" counts all of it.
             await SUP._tell(notify, c.QA_FAILED,
-                            cards.qa_card(runs[0] if runs else {},
-                                          QA.open_findings(5)),
+                            cards.qa_card(QA.run_of(m["qa"], trigger),
+                                          QA.findings_of(m["qa"])),
                             {"qa": True}, m.setdefault("notify", {"notified": 0}))
 
     if (now - int(_STATE["last_digest_ts"] or 0)) >= c.digest_interval_s():

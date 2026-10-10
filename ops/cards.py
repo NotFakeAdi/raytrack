@@ -184,6 +184,29 @@ def _dashboard(page: str = "ops") -> str | None:
     return f"{base}/admin/{page}" if base else None
 
 
+def _subsystem(s) -> str:
+    """'notification_delivery' -> 'Notification delivery' for the head. The
+    raw name is the ledger's; a person reads words."""
+    return _cap(str(s or "").replace("_", " ")) if _given(s) else ""
+
+
+def _long(label: str, value, rows: list, spill: list,
+          missing: str | None = None) -> None:
+    """A row whose value may be a sentence: in the panel while it fits
+    LINE_MAX, otherwise WHOLE in the fold (`spill`) -- never a wrapped bold
+    paragraph in the panel, never clipped."""
+    if not _given(value):
+        if missing:
+            rows.append(kit.row(label, missing=missing))
+        return
+    s = " ".join(str(value).split())
+    row = kit.row(label, kit.esc(s))
+    if kit.width(row) <= kit.LINE_MAX:
+        rows.append(row)
+    else:
+        spill.append(f"{label}: {s}")
+
+
 def _when(ts) -> str | None:
     try:
         return kit.clock(int(ts)) if ts else None
@@ -327,25 +350,26 @@ def repaired(repair: dict) -> str:
     verified = bool(repair.get("verified"))
     kind, tag = (("repaired", "REPAIRED") if verified
                  else ("degraded", "REPAIR DEGRADED"))
-    head, spill_subject = _head(kind, tag, None, repair.get("subsystem"))
+    head, spill_subject = _head(kind, tag, None,
+                                _subsystem(repair.get("subsystem")))
     spill: list[str] = []
     top = [_sub(spill_subject, spill),
            kit.esc("Repaired and verified" if verified else
                    "Action ran; the check did not confirm it")]
-    before, after = repair.get("previous_state"), repair.get("new_state")
-    check = repair.get("verification_result")
     rows = [
         kit.row("Issue", kit.esc(repair.get("issue")))
         if _given(repair.get("issue")) else None,
         kit.row("Action", kit.esc(repair.get("action")))
         if _given(repair.get("action")) else None,
-        (kit.row("Check", kit.esc(check)) if _given(check) else
-         None if verified else kit.row("Check", missing="did not pass")),
-        kit.row("Now", kit.esc(after),
-                f"was {kit.esc(before)}" if _given(before)
-                and str(before) != str(after) else None)
-        if _given(after) else None,
     ]
+    # "Result", not "Check": the value is what the check FOUND ("nothing
+    # changed: DEGRADED/RUNNING before and after"), printed under the SUB
+    # that says the check did not confirm the repair. Labelled "Check" in
+    # bold it read as the check passing. A sentence longer than a row goes
+    # to the fold whole.
+    _long("Result", repair.get("verification_result"), rows, spill,
+          missing=None if verified else "the check did not pass")
+    rows.append(_now_row(repair))
     bits = [f"repair v{repair['repair_version']}"
             if _given(repair.get("repair_version")) else None,
             f"attempt {repair['attempts']}"
@@ -360,37 +384,89 @@ def repaired(repair: dict) -> str:
         budget=kit.OPS, name="ops.repaired")
 
 
+def _state_words(s) -> str | None:
+    """A ledger state token as words: "stranded=0" -> "0 stranded rows",
+    "store=sqlite/94" -> "sqlite, 94 tables". "UNMEASURED" is None -- the
+    row then says "not measured", never a bold UNMEASURED."""
+    if not _given(s):
+        return None
+    s = str(s).strip()
+    if s == "UNMEASURED":
+        return None
+    m = re.fullmatch(r"(stranded|abandoned|stuck_scans)=(\d+)", s)
+    if m:
+        noun = {"stranded": "stranded rows", "abandoned": "abandoned QA jobs",
+                "stuck_scans": "stuck scans"}[m.group(1)]
+        return f"{m.group(2)} {noun}"
+    m = re.fullmatch(r"store=([^/]+)/(\d+)", s)
+    if m:
+        return f"{m.group(1)}, {m.group(2)} tables"
+    if s == "store=UNREADABLE":
+        return "store unreadable"
+    return s
+
+
+def _now_row(repair: dict) -> str | None:
+    """`Now <b>after</b> · was before`. An after the ledger does not hold
+    is "not recorded", one that was read as UNMEASURED is "not measured"."""
+    if not _given(repair.get("new_state")):
+        return kit.row("Now", missing="not recorded")
+    after = _state_words(repair.get("new_state"))
+    before = _state_words(repair.get("previous_state"))
+    if after is None:
+        return kit.row("Now", missing="not measured")
+    # "unchanged" only when BOTH states were read and match -- the v2 card
+    # said it about a state nobody had read.
+    tail = (None if not before else
+            f"was {kit.esc(before)}" if before != after else "unchanged")
+    return kit.row("Now", kit.esc(after), tail)
+
+
 def repair_failed(repair: dict, incident: dict | None = None) -> str:
     """§18's other half. Never a stack trace: that goes to the packet. A
     state nobody recorded is "not recorded", never "unchanged" -- the v2
     card said unchanged about a state it had not read."""
     inc = incident or {}
     head, spill_subject = _head("repair_failed", "REPAIR FAILED", None,
-                                repair.get("subsystem"))
+                                _subsystem(repair.get("subsystem")))
     spill: list[str] = []
-    human = bool(inc.get("needs_human"))
+    try:
+        attempts = int(repair.get("attempts") or 0)
+    except (TypeError, ValueError):
+        attempts = 0
+    ceiling = c.repair_max_attempts()
+    # The LAST automatic attempt: `playbooks.run` refuses the next one
+    # (QUARANTINED, no ledger row, nothing sent), so this card is the last
+    # word -- it needs a person. It said "retried after the cooldown" on
+    # every failure, beside "attempt 3 of 3". The repair path raises its
+    # incident with needs_human False, so the incident flag alone never
+    # said so; it stays a second reason.
+    final = bool(attempts) and attempts >= ceiling
+    human = final or bool(inc.get("needs_human"))
     top = [_sub(spill_subject, spill),
            kit.esc("Automatic repair did not work"
                    + (" · needs a person" if human else ""))]
     issue, title = repair.get("issue"), inc.get("title")
-    attempts = repair.get("attempts")
     rows = [
         kit.row("Issue", kit.esc(issue)) if _given(issue) else None,
-        kit.row("Incident", kit.esc(title))
-        if _given(title) and str(title) != str(issue or "") else None,
         kit.row("Action", kit.esc(repair.get("action")),
-                f"attempt {attempts} of {c.repair_max_attempts()}"
-                if _given(attempts) else None)
+                f"attempt {attempts} of {ceiling}" if attempts else None)
         if _given(repair.get("action")) else None,
-        kit.row("Now", kit.esc(repair.get("new_state"))
-                if _given(repair.get("new_state")) else None,
-                missing="not recorded"),
     ]
-    # "needs a person" leads the card (SUB) when it is so; said once.
+    # WHY it failed -- the ledger's verification_result (the exception, or
+    # the check's own sentence) -- which this card never printed: the owner
+    # learned that a repair failed and not why. The incident title moved to
+    # the fold to keep the panel at four rows; on this path it restates
+    # the issue in other words.
+    _long("Result", repair.get("verification_result"), rows, spill)
+    rows.append(_now_row(repair))
+    if _given(title) and str(title) != str(issue or ""):
+        spill.append(f"Incident: {title}")
     bits = [f"repair v{repair['repair_version']}"
             if _given(repair.get("repair_version")) else None,
             _when(repair.get("created_at")),
-            None if human else "retried after the cooldown"]
+            "no further automatic attempt" if final
+            else "tried again after the cooldown if still seen"]
     return kit.card(
         head, top=[t for t in top if t], panel_html=kit.panel(*rows),
         fold_html=_fold("Details", [kit.esc(s) for s in spill]),
@@ -409,7 +485,7 @@ def incident_card(inc: dict) -> str:
     """
     packet = inc.get("repair_packet") or {}
     head, spill_subject = _head("incident", "INCIDENT", None,
-                                inc.get("subsystem"))
+                                _subsystem(inc.get("subsystem")))
     spill: list[str] = []
     sev = inc.get("severity")
     seen = inc.get("occurrences")
@@ -425,16 +501,28 @@ def incident_card(inc: dict) -> str:
         if seen else None,
         f"since {since}" if since else None)
     top = [_sub(spill_subject, spill), _sub(inc.get("title"), spill), how]
-    facts = [kit.row(_cap(k), kit.esc(v))
+    # The facts arrive labelled, with units (`supervisor._facts`). A key
+    # nobody labelled keeps its own name, spaced: "wal_mb" -> "Wal mb".
+    facts = [kit.row(_cap(str(k).replace("_", " ")), kit.esc(v))
              for k, v in (packet.get("facts") or {}).items() if _given(v)]
     fold_lines = [kit.esc(s) for s in spill] + facts[PANEL_FACTS:]
     fold_lines += [f"Not known: {kit.esc(x)}"
                    for x in (packet.get("unknown") or []) if _given(x)]
-    for key, label in (("likely_module", "Likely module"),
-                       ("last_healthy_release", "Last healthy release"),
-                       ("suggested_test", "Suggested test")):
-        if _given(packet.get(key)):
-            fold_lines.append(f"{label}: <code>{kit.esc(packet[key])}</code>")
+    # The release RUNNING when it was detected. The packet used to store
+    # that as `last_healthy_release` and this printed "Last healthy
+    # release" beside the release with the problem. A packet written
+    # before the rename has only the old key, holding the running
+    # release: read it as what it was.
+    release = packet.get("release_at_detection")
+    healthy = packet.get("last_healthy_release")
+    if "release_at_detection" not in packet:
+        release, healthy = healthy, None
+    for label, value in (("Likely module", packet.get("likely_module")),
+                         ("Release when detected", release),
+                         ("Last healthy release", healthy),
+                         ("Suggested test", packet.get("suggested_test"))):
+        if _given(value):
+            fold_lines.append(f"{label}: <code>{kit.esc(value)}</code>")
     bits = [f"incident #{inc['id']}" if _given(inc.get("id")) else None,
             "needs a person" if inc.get("needs_human")
             else "automatic repair was attempted"]
@@ -446,11 +534,17 @@ def incident_card(inc: dict) -> str:
         budget=kit.OPS, name="ops.incident_card")
 
 
-def qa_card(run: dict, findings: list) -> str:
+def qa_card(run: dict, findings: list, *, extra_rows=(),
+            extra_bits=()) -> str:
     """§45. The full-QA summary an operator can read in one glance: how many
     failed on line 1, what was checked, then the findings themselves, the
     route plain and the problem bold. An audit that could not run says
-    UNAVAILABLE and why -- §54 forbids reading "nobody looked" as a pass."""
+    UNAVAILABLE and why -- §54 forbids reading "nobody looked" as a pass.
+
+    `findings` is the run's WHOLE list (the card shows three and counts
+    the rest). `extra_rows` (ready `kit.row`s) and `extra_bits` are what
+    /qa adds -- the browser half, the navigation check, what this run
+    resolved -- so the reply and the routed card are one renderer."""
     unavailable = run.get("state") == c.QA_UNAVAILABLE
     failed, warned = run.get("failed") or 0, run.get("warned") or 0
     figure = (f"{failed} FAILED" if failed else
@@ -470,6 +564,7 @@ def qa_card(run: dict, findings: list) -> str:
     if unavailable:
         rows.append(kit.row("Not known", missing=run.get("why")
                             or "the browser audit could not run"))
+    rows += [r for r in (extra_rows or ()) if r]
     got = [f for f in (findings or []) if f]
     shown = got[:3]
     for f in shown:
@@ -481,7 +576,8 @@ def qa_card(run: dict, findings: list) -> str:
     rows.append(kit.more(len(got) - len(shown)))
     bits = [f"QA v{c.QA_VERSION}",
             str(run["trigger"]).lower() if _given(run.get("trigger")) else None,
-            _when(run.get("finished_at") or run.get("created_at"))]
+            _when(run.get("finished_at") or run.get("created_at")),
+            *[b for b in (extra_bits or ()) if b]]
     return kit.card(
         head, top=[t for t in top if t], panel_html=kit.panel(*rows),
         foot=[kit.meta(dashboard=_dashboard(), bits=bits)],

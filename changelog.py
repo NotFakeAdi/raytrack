@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.416",
+        "headline": "Wallet wins and losses: entry and exit that agree with the ROI, fewer empty cells",
+        "fixed": [
+            "<b>Entry and Exit market cap</b> on the wins/losses table are now "
+            "averages on one supply, so Exit ÷ Entry matches the ROI beside it "
+            "— no more a 17x move next to +7%.",
+            "<b>The peak</b> is never below a price the wallet actually traded at.",
+        ],
+        "changed": [
+            "<b>Entry timing, MFE 24h and Capture</b> are filled from stored "
+            "price candles for backfilled wallets, instead of a dash on every row. "
+            "A cell still says why when no candle covers it.",
+        ],
+    },
+    {
         "version": "2026.09.25.415",
         "headline": "Every card on the new design: commands, scans, help, ops, market signals",
         "fixed": [

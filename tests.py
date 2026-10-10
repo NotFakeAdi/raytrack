@@ -36767,12 +36767,15 @@ def test_wallet_buy_card_leads_with_the_event_and_its_record_from_the_ledger():
     check("then who: the linked short address and its quality",
           (render.cardkit.short(W) in lines[1],
            lines[1].endswith("<i>not assessed</i>")), (True, True))
+    # Found by content, not position: the quote box sits right under the
+    # who line now (no blank line beside a quote, owner 2026-10-10).
+    q = next(i for i, l in enumerate(lines) if l.startswith("<blockquote>"))
     check("then the market: the entry MC at the trade's own price",
-          lines[3].startswith("<blockquote>MC <b>$10.2k</b> at entry"), True)
+          lines[q].startswith("<blockquote>MC <b>$10.2k</b> at entry"), True)
     check("then what it holds now, in dollars",
-          lines[4], "Holds <b>$942</b> · 1.53% of supply")
+          lines[q + 1], "Holds <b>$942</b> · 1.53% of supply")
     check("then its record, from the LEDGER in USD",
-          lines[5].startswith("Record <b>+$30</b>"), True)
+          lines[q + 2].startswith("Record <b>+$30</b>"), True)
     check("and the token's full CA closes it",
           lines[-1] == f"CA <code>{M}</code>"
           or lines[-2] == f"CA <code>{M}</code>", True)

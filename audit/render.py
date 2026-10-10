@@ -3880,29 +3880,56 @@ def followup(step: dict) -> str:
             else "unknown, the sale was not priced"))
     if state == "holding":
         rows.append(cardkit.row("Sold", missing="no sell seen since the alert"))
+    # The position now against the alert -- the owner: "this is not the
+    # updated card" over a panel of two thin rows. Only what was measured.
+    pos, entry = step.get("position_usd"), step.get("entry_usd")
+    if pos is not None and state != "exited":
+        rows.insert(0, cardkit.row(
+            "Position", money(pos),
+            f"was {money(entry)} at the alert" if entry else None))
+    if state in ("added", "holding") and (sells or 0) > 0:
+        rows.append(cardkit.row("Sells", str(sells), qualifier="since the alert"))
     # The market, last and clearly separate. §23: a call that went +200%
     # while the buyer sold at +12% is not a good call for whoever followed
     # it, and one number cannot say that. A move nobody measured is said so,
-    # never printed flat.
+    # never printed flat. The cap now is the alert's cap moved by the same
+    # measured move -- never invented when either is missing.
     mp = step.get("market_pct")
-    rows.append(cardkit.row("Token", cardkit.move(mp),
-                            qualifier="since the alert") if mp is not None
-                else cardkit.row("Token",
-                                 missing="move not measured at this checkpoint"))
+    trig = step.get("trigger_mcap")
+    if mp is not None and trig:
+        rows.append(cardkit.row("MC", money(float(trig) * (1 + float(mp) / 100)),
+                                f"{cardkit.move(mp)} since the alert"))
+    else:
+        rows.append(cardkit.row("Token", cardkit.move(mp),
+                                qualifier="since the alert") if mp is not None
+                    else cardkit.row("Token",
+                                     missing="move not measured at this checkpoint"))
     if state == "unknown" and step.get("basis"):
         rows.append(cardkit.row("Basis", missing=cardkit.clip(
             step["basis"], cardkit.LINE_MAX - len("Basis "))))
 
     wallet = step.get("wallet")
+    # Who it is, in the alert's own word ("Whale"), not a bare "Wallet". A
+    # whale word only beside money the card shows (`money_shown`).
+    phrase = _FOLLOWUP_WHO.get(str(step.get("alert_type") or "").lower())
     return cardkit.card(
         cardkit.head("followup", figure, tag=f"{hz} · {tag}" if hz else tag,
                      slot_html=_token_slot(chain, step.get("token"),
                                            step.get("symbol"))),
-        top=[cardkit.who(chain=chain, wallet=wallet, name=nickname(wallet))],
+        top=[cardkit.who(chain=chain, wallet=wallet, name=nickname(wallet),
+                         phrase=phrase,
+                         money_shown=step.get("position_usd") is not None)],
         panel_html=cardkit.panel(*rows[:cardkit.PANEL_ROWS]),
         foot=[cardkit.ca(step.get("token")),
-              cardkit.meta(chain=chain, dashboard=step.get("dashboardUrl"))],
+              cardkit.meta(chain=chain, chart=step.get("token"),
+                           dashboard=step.get("dashboardUrl"))],
         budget=cardkit.ALERT, name="followup")
+
+
+#: The alert's own word for its buyer, on the follow-up's who line.
+_FOLLOWUP_WHO = {"whale": "Whale", "dormant_whale": "Dormant whale",
+                 "dormant": "Dormant wallet", "fresh": "Fresh wallet",
+                 "dormant_fresh": "Dormant fresh wallet"}
 
 
 def _worth_tail(read: dict) -> str:

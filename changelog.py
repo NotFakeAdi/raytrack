@@ -16,6 +16,49 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.414",
+        "headline": "Cards look finished: no gaps around boxes, fuller 1h/24h updates",
+        "changed": [
+            "<b>No more holes</b> above and below the box on every card — "
+            "Telegram already spaces a quote box, so the extra blank lines are gone.",
+            "<b>The 1h and 24h updates</b> say who it is (Whale, Dormant wallet), "
+            "the position now against the alert, buys/sells since, and the "
+            "market cap now with its move — plus a Chart link.",
+        ],
+    },
+    {
+        "version": "2026.09.25.413",
+        "headline": "New card design for updates: 1h/24h updates, tracking updates, 2x/3x replies, good-wallet changes",
+        "changed": [
+            "<b>The 1h and 24h updates</b> lead with what happened -- ADDED, SOLD, "
+            "EXITED, HOLDING -- then the token's move since the alert and the "
+            "position in one box; no signal score.",
+            "<b>Tracking updates</b> say how many trades and the net in one "
+            "line, list at most three wallets with their full addresses, and "
+            "keep Edit / Pause / Stop.",
+            "<b>2x/3x replies</b> and the <b>good-wallets update</b> are on the "
+            "same design.",
+        ],
+    },
+    {
+        "version": "2026.09.25.412",
+        "headline": "New card design for tracked wallets' sells, exits, moves and confluence",
+        "changed": [
+            "<b>Take profit, trim, full exit and sell cards</b> use the new "
+            "layout: the event and what it made lead, then who, then the "
+            "numbers in one box (sold share, cost, multiple, held for, market "
+            "cap at entry and at the sale), the contract tap-to-copy, links "
+            "last. The room and DYOR are one quiet line at the foot -- no "
+            "more pinned header.",
+            "<b>Moved out, tracked confluence and distribution, and tracked "
+            "follow-ups</b> are on the same design.",
+        ],
+        "notes": [
+            "The 1h/24h updates, tracking updates and the remaining cards "
+            "follow in the next release.",
+        ],
+    },
+    {
         "version": "2026.09.25.411",
         "headline": "New card design, starting with buy alerts",
         "changed": [

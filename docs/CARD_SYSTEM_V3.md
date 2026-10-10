@@ -99,7 +99,7 @@ owner's phone ("I dont think this is the updated card", 2026-10-10).
 | Constant | Value | Applies to |
 |---|---|---|
 | `HEAD_MAX` | 40 | line 1 |
-| `LINE_MAX` | 50 | TOP and PANEL lines (aim for 36). 50, not 48: the longest fixed honest phrase, "Record none yet, history before tracking not read", is 49 and is owed whole |
+| `LINE_MAX` | 50 | TOP and PANEL lines (aim for 36). 50, not 48: the longest fixed honest phrases, "Record none before this buy, older history unread" (49) and its sell form (50), are owed whole |
 | `WHO_MAX` | 44 | the WHO line; the phrase drops first, a long name is clipped, the short link never |
 | exempt | | `<code>` lines and the meta line (the meta may wrap) |
 
@@ -205,7 +205,8 @@ Labels allowed on ALERT/DIGEST rows (`cardkit.LABELS`): MC, Liq, Worth,
 Holds, Kept, Buys, Record, Got, Sold, Sent, Cost, Realised, Held, Token, Peak,
 Followed, Volume, Buyers, Funded, Basis, Not known, Last block, Refusals,
 Issue, Action, Check, In, Out, Now, Entry (the alert's own buy and cap, on a
-follow-up), FDV (a tracking card's cap when the index's cap was the FDV).
+follow-up), FDV (a tracking card's cap when the index's cap was the FDV),
+Before (a tracked ADD: the ledger's bag it added to).
 
 Row priority when there are more than 4: watch first buy MC, Got, Worth,
 Record, Liq; watch add MC, Got, Holds, Buys, Record, Liq. The market is one
@@ -261,17 +262,22 @@ crowd cards, once (`for_room` de-duplicates) -- this replaces TESTING_NOTICE.
 "at least" · "≈" · "unpriced" (`<i>unpriced, not counted</i>` for a crowd
 member) · "Realised <i>unknown, the sale was not priced</i>" · "Kept
 <i>balance unread</i>" (never FULL EXIT) · "≈$1.1k now, not proceeds" · "a
-transfer, not a sale" · "Record <i>none yet, history before tracking not
-read</i>" · "Record <i>could not be read just now</i>" · "Worth <i>could not
+transfer, not a sale" · "Record <i>none before this buy, older history
+unread</i>" (the card's own trade never counted; "whole history read" / no
+tail from the stored verdict's coverage) · "{w} of {n} graded sells won"
+(some sells ungraded) · "Record <i>could not be read just now</i>" · "Worth <i>could not
 be read just now</i>" · "Holds <i>balance unread</i>" · "Sold <i>no sell seen
 since its buy</i>" · "Basis <i>{observe basis}</i>" · "first buy" (priorTxs ==
 0 only) · "{n} earlier txs here" / "{n}+ earlier txs here" · "and {n} more on
 the dashboard" · "not assessed" · "Not known <i>…</i>" · "· not dormant for
 it" (a refuted dormancy, under 💡) · "Realised <i>unknown, the bag after it
 was not read</i>" / "<i>unknown, no cost on record for this bag</i>" /
-"<i>unknown, the ledger stored it unpriced</i>" · "Cost <i>not known, opened
-before tracking</i>" (a sell out of a bag RayTrack never saw: no P&L) · "Sold
+"<i>unknown, the ledger stored it unpriced</i>" · "Cost <i>not known, no open
+bag on record</i>" / "<i>not known, the ledger could not be read</i>" (a sell
+out of a bag RayTrack never saw open: no P&L) · "Cost <i>not read just
+now</i>" (moved out, the bag after unread) · "Sold
 <b>all RayTrack saw</b>" (flat ledger bag, balance unread) · "{m} on {$} cost"
+/ "{m} on priced part" (part of the sale had no cost on record)
 · "Kept <b>{n}%</b> after this sale" + "traded again since" (meta) · "sold /
 moved {dur} ago" (meta, 10+ minutes late) · "links are not proof of common
 ownership" (meta, with every 🔗 line) · "Basis <i>no price was recorded at
@@ -433,7 +439,7 @@ clip nobody priced: `➕ <b>ADD AT LEAST $548</b>`; all unpriced: `Got
 🟢 <b>BUY $1.1k</b> · <a href="{chart}">$BOCCA</a>
 UncleWhale · <a href="{wallet}">EhSeHY…o7Wt</a> · inconsistent
 
-<blockquote>MC <b>$109k</b> at entry · Liq $38.0k
+<blockquote>MC <b>$109k</b> at entry
 Holds <b>$1.1k</b> · 1.01% of supply
 Record <b>−$50.7k</b> · 9 of 55 sells won</blockquote>
 
@@ -443,12 +449,19 @@ CA <code>BoCCa7sW1pQm3n8FzD2yTqk9XvR4LcJhUe6GtYb5pump</code>
 Keyboard: [📋 Copy wallet][📋 Copy CA] / [⚡ Jupiter][🔫 Photon][🐂 BullX] /
 [🔔 Track token]. ADD: `➕ <b>ADD $1.1k</b>` and, when a category note fired,
 `💡 Heavy DCA · 4th buy in 7d` (`alerts.trade_note`: a fact about the trade,
-in the body every room reads; "new position" is never one). Record from the
-LEDGER: `Record <i>none yet, history before tracking not read</i>` /
-`Record <i>could not be read just now</i>`. Balance unread: `Holds
-<i>balance unread</i>`. Unpriced: no figure, `Got <b>10.1M $BOCCA</b> ·
-<i>unpriced</i> · paid 7.3 SOL`, `MC <b>$109k</b> now · entry not priced`.
-DO NOT FOLLOW: the ⛔ line, no Record row. Group list:
+in the body every room reads; "new position" is never one), and what it
+added to: `Before <b>30.3M $BOCCA</b> · $3.3k cost · held 2d` (the ledger's
+bag; the cost only when the whole bag was priced; the first row to go when
+the panel is full). `Liq` only when a reading the bot already took carried
+it (`enrich`'s index reading, else the market cache) -- never defaulted.
+Record from the LEDGER, never counting the card's own trade: `Record
+<i>none before this buy, older history unread</i>` / `Record <i>could not
+be read just now</i>`. Balance unread: `Holds <i>balance unread</i>`; a
+held share under 0.005% is `&lt;0.01% of supply`. Unpriced: no figure,
+`Got <b>10.1M $BOCCA</b> · <i>unpriced</i> · paid 7.3 SOL`, `MC <b>$109k</b>
+now · entry not priced` (a priced buy with no supply: `MC <b>$109k</b> now`
+alone). An unnamed token: `$?` and "N tokens", never the address's first
+characters. DO NOT FOLLOW: the ⛔ line, no Record row. Group list:
 `… · group list as my whale · DYOR`.
 
 M4 take profit, M5 full exit, M6 moved out, M8b the tracked follow-up and

@@ -176,7 +176,9 @@ LABELS: frozenset[str] = frozenset({
     "Sent", "Cost", "Realised", "Held", "Token", "Peak", "Followed",
     "Volume", "Buyers", "Funded", "Basis", "Not known", "Last block",
     "Refusals", "Issue", "Action", "Check", "In", "Out", "Now", "Entry",
-    "FDV"})
+    "FDV",
+    "Before",   # a tracked ADD's bag before it (alerts._added_to)
+})
 
 #: CAPS words that may appear below line 1 (units and acronyms).
 CAPS_OK = frozenset({"CA", "MC", "UTC", "DYOR", "KOL", "FDV", "SOL", "ETH",

@@ -85,7 +85,8 @@ async def main():
     pos2 = db.position(A, "OTHERMINT")
     card = alerts.sell_card(A, {**TOK, "mint": "OTHERMINT"}, 2.0, 200.0, 500.0,
                             "Jupiter", pos2, 0.0, None, SOLPX)
-    check("no false pnl claimed", "opened before tracking" in card, card)
+    check("no false pnl claimed", "not known, no open bag on record" in card,
+          card)
 
     print()
     # CARD STYLE v2 (the owner: "any card we get, I dont want too long info.

@@ -11,9 +11,7 @@ Formatting rules learned from live use:
 import html, sys, time, httpx
 import config as _config
 from config import TELEGRAM_TOKEN, CHAT_IDS
-from audit.render import (fit, money as _r_money, token_price as _r_price,
-                          _ticker, verdict_name, verdict_glance, nickname,
-                          who_tag, copy_row, fit_rows)
+from audit.render import money as _r_money, token_price as _r_price, nickname
 from audit import cardkit as kit
 from audit import render as _render
 import enrich, store
@@ -41,46 +39,7 @@ def fmt_usd(v: float) -> str:
     return _r_money(v)
 
 
-def fmt_price(v: float) -> str:
-    """A per-token PRICE. Memecoin prices run to 1e-9 and must never round
-    to "$0" or "<$1", so they go through `render.token_price`, not money()."""
-    return _r_price(v)
-
-
 _fmt_usd = fmt_usd          # kept for existing callers
-
-
-def fmt_qty(v: float) -> str:
-    """Token amounts run from 0.0001 to billions."""
-    if v >= 1_000_000_000:
-        return f"{v / 1_000_000_000:.2f}B"
-    if v >= 1_000_000:
-        return f"{v / 1_000_000:.2f}M"
-    if v >= 1_000:
-        return f"{v / 1_000:.1f}K"
-    if v >= 1:
-        return f"{v:,.2f}"
-    return f"{v:.4f}".rstrip("0").rstrip(".")
-
-
-def _ago(ts: int) -> str:
-    m = max(0, int((time.time() - ts) / 60))
-    if m < 1:
-        return "just now"
-    if m < 60:
-        return f"{m}m ago"
-    if m < 1440:
-        return f"{m // 60}h{m % 60:02d}m ago"
-    return f"{m // 1440}d ago"
-
-
-def _span(secs: float) -> str:
-    m = max(0, int(secs / 60))
-    if m < 60:
-        return f"{m}m"
-    if m < 1440:
-        return f"{m // 60}h{m % 60:02d}m"
-    return f"{m // 1440}d"
 
 
 def stats_line(w: dict) -> str:
@@ -174,29 +133,12 @@ async def send(client: httpx.AsyncClient, text: str, mint: str,
     return landed
 
 
-# What a wallet card may spend, leaving room for what `deliver` adds to it:
-# the per-recipient header (an escaped name of up to personal.NAME_MAX) and
-# TESTING_NOTICE. A card fitted to the full 4096 and THEN given both would be
-# over Telegram's limit, and an over-long message is refused whole.
+# What a wallet card may spend, leaving room for what `deliver` adds to its
+# meta line (`cardkit.for_room`: whose list, the person's own escaped name
+# for the wallet of up to personal.NAME_MAX, DYOR). A card fitted to the
+# full 4096 and THEN given that would be over Telegram's limit, and an
+# over-long message is refused whole.
 ALERT_CAP = 3700
-
-
-def with_header(card: str, head: str | None) -> str:
-    """The card with the recipient's header as its SECOND line, and the
-    notice at the foot.
-
-    The header ("📌 UncleWhale · your tracked wallet") used to go ABOVE the
-    card, so the first line of every tracked-wallet alert -- the one a phone
-    shows in the notification and the one a reader scans -- said whose list
-    it came from instead of what happened. The event line stays first; who
-    tracks it follows directly under it. No header (nothing to say beyond
-    "tracked") is no line: CARD STYLE v2 counts every one.
-    """
-    if not head:
-        return card.rstrip() + "\n\n" + TESTING_NOTICE
-    first, nl, rest = card.partition("\n")
-    return (first + "\n" + head + (nl + rest if nl else "")
-            + "\n\n" + TESTING_NOTICE)
 
 
 # ------------------------------------------------- the tracked-alert record --
@@ -299,31 +241,30 @@ def dashboard_url(wallet: str | None = None, token: str | None = None,
 
 def alert_buttons(chat_id: int, mint: str, wallet: str | None = None, *,
                   track: bool = True) -> dict:
-    """One room's keyboard for a tracked card (CARD SYSTEM v3): the copy row
-    FIRST ("at least let me copy the buyer"), then the trade venues --
-    Jupiter / Photon / BullX -- packed by `fit_rows` so no label truncates,
-    then ONE button with this room's tracking state (`cardkit.track_button`).
-    The chart and the dashboard are text links on the card (the ticker and
-    the meta line), never buttons that repeat them. A reply (`track=False`:
-    a sell, a take profit, an exit, a move) carries no tracking control --
-    the first card of the position does. Every piece wrapped: a footer is
-    never worth the card."""
-    rows: list = []
+    """One room's keyboard for a tracked card (CARD SYSTEM v3), built the
+    way `render.alert_keyboard` builds a watch alert's -- through
+    `cardkit.keyboard`, so no label truncates and no card grows a fourth
+    row: the copy row FIRST ("at least let me copy the buyer"; a crowd card
+    has no one wallet, so the CA alone), then the trade venues -- Jupiter /
+    Photon / BullX -- then ONE button with this room's tracking state
+    (`cardkit.track_button`). The chart and the dashboard are text links on
+    the card (the ticker and the meta line), never buttons that repeat them.
+    A reply (`track=False`: a sell, a take profit, an exit, a move) carries
+    no tracking control -- the first card of the position does. Wrapped: a
+    keyboard is never worth the card, so a piece that fails leaves the copy
+    row (a budget breach still raises under CARDKIT_STRICT, in the tests)."""
+    copy = kit.copy_buttons(wallet, mint)
     try:
-        cp = copy_row(wallet, mint)
-        if cp:
-            rows.append(cp)
+        venues = [b for row in enrich.links(mint) for b in row
+                  if "Chart" not in str(b.get("text"))]
+        # `_track_row` is a list of ROWS (one, or none on an unreadable
+        # store), each row a list of buttons.
+        return kit.keyboard(copy, venues,
+                            *(_track_row(chat_id, mint) if track else []))
+    except kit.CardBudgetError:
+        raise
     except Exception:                                        # noqa: BLE001
-        pass
-    venues = [b for row in enrich.links(mint) for b in row
-              if "Chart" not in str(b.get("text"))]
-    try:
-        rows += fit_rows(venues)
-    except Exception:                                        # noqa: BLE001
-        rows.append(venues)
-    if track:
-        rows += _track_row(chat_id, mint)
-    return {"inline_keyboard": [r for r in rows if r]}
+        return {"inline_keyboard": [copy] if copy else []}
 
 
 def room_bits(r: dict, wallet: str | None) -> list[str]:
@@ -338,36 +279,6 @@ def room_bits(r: dict, wallet: str | None) -> list[str]:
     if name and name != shown:
         room += f" as {name}"
     return [room]
-
-
-#: The tracked card kinds already on CARD SYSTEM v3: their room context goes
-#: into the meta line (`cardkit.for_room`, "your list · DYOR"); the rest keep
-#: the v2 header line and TESTING_NOTICE until they are ported (the porting
-#: order in docs/CARD_SYSTEM_V3.md).
-KIT_KINDS = ("buy",)
-
-
-def _header(r: dict, kind: str, fired: list, signals: dict | None) -> str | None:
-    """The recipient's line: whose list (by the name its person gave it),
-    where it was tracked, and which ticked categories made it worth a
-    message ("new position", "heavy DCA: 4th buy in 7d"). A group list
-    alerts the group (.176), so "your" is wrong there: it says "tracked in
-    this group". None when it would only say "tracked" -- and a crowd card
-    names its members on its own rows, so it gets none."""
-    if kind in CROWD_KINDS:
-        return None
-    name = html.escape(r.get("name") or "")
-    notes = [str(signals[k].get("note")) for k in fired
-             if signals and (signals.get(k) or {}).get("note")]
-    if not name and not notes:
-        return None
-    what = ("your tracked wallet" if r["chat_id"] == r["user_id"]
-            else "tracked in this group")
-    head = (f"📌 <b>{name}</b> · {what}" if name
-            else f"📌 <i>{what[0].upper() + what[1:]}</i>")
-    if notes:
-        head += " · " + html.escape(" · ".join(notes))
-    return head
 
 
 async def deliver(client: httpx.AsyncClient, text: str, mint: str,
@@ -575,14 +486,21 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                     reply_to = entries().get(int(to))
             except Exception:                                # noqa: BLE001
                 reply_to = None
-        text = (kit.for_room(body, *room_bits(r, wallet), dyor=True)
-                if kind in KIT_KINDS and not members
-                else with_header(body, _header(r, kind, fired, signals)))
+        # CARD SYSTEM v3, every tracked card: ONE body in every room, and
+        # this ROOM's context -- whose list, as what name -- with DYOR in
+        # the italic meta line (`cardkit.for_room`). The v2 "📌" header line
+        # pushed the event off the notification, and TESTING_NOTICE was a
+        # second footer. A crowd card names its members on its own rows, so
+        # it gets DYOR alone -- and keeps its tracking button: it is a
+        # first card, never a reply (a distribution's kind is "sell").
+        text = (kit.for_room(body, dyor=True)
+                if members or kind in CROWD_KINDS
+                else kit.for_room(body, *room_bits(r, wallet), dyor=True))
         payload = {"chat_id": to, "text": text,
                    "parse_mode": "HTML", "disable_web_page_preview": True,
                    "reply_markup": alert_buttons(
                        to, mint, None if members else wallet,
-                       track=ck_kind_tracks(ck))}
+                       track=bool(members) or ck_kind_tracks(ck))}
         if reply_to:
             payload.update(reply_to_message_id=int(reply_to),
                            allow_sending_without_reply=True)
@@ -613,36 +531,6 @@ def _mc_at(price: float, tok: dict) -> float | None:
         return None
 
 
-def _named(wallet: str) -> str:
-    """'Name · ' before a wallet's address when it has the ONE nickname
-    (section 38, `audit.render.nickname`: an in-process map, so the card
-    adds no query), else nothing. The recipient's own /add name is the
-    per-recipient header `deliver` adds; this is the name every room
-    reads."""
-    n = nickname(wallet)
-    return f"<b>{html.escape(n)}</b> · " if n else ""
-
-
-def _quoted(rows: list[str]) -> str:
-    rows = [r for r in rows if r]
-    return ("<blockquote>" + "\n".join(rows) + "</blockquote>") if rows else ""
-
-
-def _paid(usd, sol) -> str:
-    """A trade's size in USD, with the SOL it was paid in beside it.
-
-    `usd` is None (or 0) when the SOL price could not be read -- and "$0"
-    there is a claim about a real trade the data does not support. The SOL
-    figure is the measured one; say it, and that the dollar value is what
-    is missing.
-    """
-    if usd:
-        return f"<b>{fmt_usd(usd)}</b>" + (f" ({sol:.3g} SOL)" if sol else "")
-    if sol:
-        return f"<b>{sol:.3g} SOL</b> <i>(USD price unavailable)</i>"
-    return "<i>an unpriced amount</i>"
-
-
 def ledger_record(wallet: str, chain: str = "solana") -> dict | None:
     """The wallet's record from the ledger, for the WHY line of its card.
 
@@ -671,32 +559,6 @@ def ledger_record(wallet: str, chain: str = "solana") -> dict | None:
             "graded_sells": hz.get("graded_sells") or 0}
 
 
-def record_rows(rec: dict | None) -> list[str]:
-    """The WHY line for a tracked wallet with no verdict to name: what
-    RayTrack has recorded of it, in ONE line.
-
-    Three different statements, never merged: the record could not be read;
-    RayTrack has no trade on record (which is not "no history" -- nothing
-    before tracking is read); or the measured record, with its denominators.
-    """
-    if rec is None:
-        return ["📒 <i>Its record could not be read just now — not the same "
-                "as having none.</i>"]
-    if not rec.get("trades"):
-        return ["📒 <i>No trade on record yet — its history before tracking "
-                "is not read.</i>"]
-    bits = [f"{rec['trades']} trade{'' if rec['trades'] == 1 else 's'}"]
-    if rec.get("tokens"):
-        bits.append(f"{rec['tokens']} token{'' if rec['tokens'] == 1 else 's'}")
-    if rec.get("realised_usd") is not None:
-        r = rec["realised_usd"]
-        bits.append(f"realised <b>{'+' if r >= 0 else '−'}{fmt_usd(abs(r))}</b>")
-    if rec.get("win_rate") is not None:
-        bits.append(f"{rec['win_rate']:.0f}% wins of {rec['graded_sells']} "
-                    "graded")
-    return ["📒 " + " · ".join(bits)]
-
-
 def stored_verdict(wallet: str, chain: str = "solana") -> dict | None:
     """The wallet's STORED quality verdict, for the event headline (§46).
 
@@ -716,107 +578,16 @@ def stored_verdict(wallet: str, chain: str = "solana") -> dict | None:
         return None
 
 
-def _verdict_event(verdict: dict | None, event: str) -> str | None:
-    """'GOOD DORMANT BUY' / 'PROVEN WALLET SELL' when the verdict earns a
-    name, else None. A tracked wallet carries no dormancy badge, so DORMANT
-    here is the stored characteristic: the wallet was quiet against its own
-    rhythm when last assessed, and this trade is it waking."""
-    dormant = "DORMANT" in ((verdict or {}).get("characteristics") or [])
-    return verdict_name(verdict, dormant=dormant, event=event)
-
-
-def _verdict_rows(verdict: dict | None, action: str,
-                  dormant_action: str | None = None) -> list[str]:
-    # Dormancy is said only of an entry (the caller passes `dormant_action`
-    # for those alone), matching the headline verdict_name gives a sell.
-    dormant = dormant_action is not None and "DORMANT" in (
-        (verdict or {}).get("characteristics") or [])
-    return verdict_glance(verdict, dormant=dormant,
-                          action=dormant_action if dormant else action)
-
-
-# ------------------------------------------------------- CARD STYLE v2 --
+# ------------------------------------------------------- CARD SYSTEM v3 --
 #
-# Owner, about every alert card: "Everything has to be concise. Like if I
-# have to look at an alert, I won't read a one pager info right? Make it
-# precise, format it properly, at least let me copy the buyer" -- and "it's
-# not about just dormant card, any card we get". A tracked card is now:
-# the event (line 1), the market, the one position fact, the one WHY, the
-# wallet's full address and the CA as <code> (tap-to-copy works in every
-# client), and the links last. No section headings, no quotes stacked under
-# each other: what left (the 30-day record, the position history) is on the
-# dashboard's wallet page.
-
-def _tick(tok: dict, mint: str | None = None) -> str:
-    """`$TICKER` as its chart link."""
-    m = mint or tok.get("mint") or ""
-    sym = html.escape(_ticker(tok.get("symbol")))
-    return f'<a href="https://dexscreener.com/solana/{html.escape(m)}">{sym}</a>'
-
-
-def _link(url: str, label: str) -> str:
-    return f'<a href="{html.escape(url, quote=True)}">{html.escape(label)}</a>'
-
-
-def links_line(mint: str, *, sig: str | None = None,
-               wallet: str | None = None, token_dash: bool = False) -> str:
-    """The last line: Chart · Tx · Wallet (· Dashboard when PUBLIC_URL is
-    set). The dashboard link opens the tracked-alerts feed for the wallet --
-    for a crowd card, for the token."""
-    bits = [_link(f"https://dexscreener.com/solana/{mint}", "Chart")]
-    if sig:
-        bits.append(_link(f"https://solscan.io/tx/{sig}", "Tx"))
-    if wallet:
-        bits.append(_link(f"https://gmgn.ai/sol/address/{wallet}", "Wallet"))
-    dash = dashboard_url(wallet=None if token_dash else wallet,
-                         token=mint if (token_dash or not wallet) else None)
-    if dash:
-        bits.append(_link(dash, "Dashboard"))
-    return " · ".join(bits)
-
-
-def _who(label: str, wallet: str, verdict: dict | None, *,
-         entry: bool = True, named: bool = True) -> str:
-    """`👤 Buyer  Name · <code>FULL ADDRESS</code> · quality` -- the full
-    address always, its ONE nickname before it (unless the headline
-    already names it: `named=False`), and its stored quality ("not
-    assessed" when there is none, never "unproven": §47)."""
-    return (f"👤 <b>{label}</b>  {_named(wallet) if named else ''}"
-            f"<code>{wallet}</code> · {who_tag(None, verdict, entry=entry)}")
-
-
-def _ca(mint: str) -> str:
-    return f"🪙 <b>CA</b>  <code>{html.escape(mint or '')}</code>"
-
-
-def _mult(m) -> str:
-    """6.2x, 12x, 0.6x."""
-    m = float(m)
-    return f"{m:.0f}x" if m >= 10 else f"{m:.1f}x"
-
-
-def _signed(v: float) -> str:
-    return f"{'+' if v >= 0 else '−'}{fmt_usd(abs(v))}"
-
-
-def _market_line(tok: dict, price, venue: str, *, entry: bool) -> str:
-    """`MC $338k at entry · now $4.1M · PumpSwap`. The entry cap is the
-    trade's own price times supply; none is printed when supply is unknown
-    -- never the current cap passed off as the entry."""
-    word = "entry" if entry else "exit"
-    mc = _mc_at(price, tok) if price else None
-    if mc:
-        bits = [f"MC <b>{fmt_usd(mc)}</b> at {word}"]
-    elif price:
-        bits = [f"{word.capitalize()} {fmt_price(price)} <i>· MC unavailable</i>"]
-    else:
-        bits = [f"<i>{word} MC unavailable</i>"]
-    now = tok.get("mcap")
-    if now and (not mc or abs(float(now) / mc - 1) > 0.05):
-        bits.append(f"now {fmt_usd(now)}")
-    if venue:
-        bits.append(html.escape(venue))
-    return " · ".join(bits)
+# Owner, 2026-10-10, about every alert card: "all these alert cards aren't
+# looking good, unorganised, poor texting and formatting ... design it like
+# a pro". Every tracked card is `cardkit.card`: line 1 the event and its
+# figure, the WHO line (the short address linked, the stored quality word),
+# at most one reason, ONE quote of numbers, the CA, and the italic meta line
+# `deliver` adds this room's context to. The grammar, the number words and
+# the honest phrases are docs/CARD_SYSTEM_V3.md; what left a card (the
+# 30-day record, venues, quantities) is on the dashboard's wallet page.
 
 
 def _ledger_row(rec: dict | None) -> str:
@@ -957,262 +728,326 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
         budget=kit.ALERT, cap=ALERT_CAP, name="buy_card")
 
 
-def _span_words(secs) -> str | None:
+def _held_words(opened_ts, at) -> str | None:
+    """How long THIS bag was held: from when it opened (the ledger's
+    `opened_ts`) TO THE EVENT (`at`, chain time). Reported (review of the
+    position catch-up): "held" was measured to the moment the card was
+    built, so a 3-minute flip caught up two hours later read "held 2h"."""
+    if not opened_ts:
+        return None
     try:
-        return _span(float(secs)) if secs is not None and secs >= 0 else None
+        return kit.dur(int(at or time.time()) - int(opened_ts))
     except (TypeError, ValueError):
         return None
 
 
-def _money_line(ch: dict, usd, sol) -> str:
-    """Line 2 of a position update: what it realised, on what cost, and the
-    multiple on cost -- `realised +$100 on $64.90 · 2.5x on cost`. Never
-    "$0": a realised figure the ledger could not take is "realised unknown"
-    with which half is missing (the sale unpriced, no cost on record, or a
-    sale the ledger itself stored unpriced)."""
-    realised, mult, cost = ch.get("realised"), ch.get("multiple"), ch.get(
-        "cost_out")
-    if realised is not None:
-        s = f"realised <b>{_signed(realised)}</b>"
-        if cost:
-            s += f" on {fmt_usd(cost)}"
-        if mult:
-            s += f" · <b>{_mult(mult)}</b> on cost"
-        return s
-    if not usd:
-        why = "the sale could not be priced"
-    elif ch.get("after_unread"):
-        # Reported (review): a bag BEFORE with $168 of cost and no bag after
-        # (the sell row not written, the read still worked) printed "no cost
-        # on record" -- a failed read stated as a fact about the bag.
-        why = "the ledger's bag after this sale could not be read"
-    elif not cost:
-        why = "no cost on record for this bag"
-    else:
-        why = "the ledger stored this sale unpriced"
-    sold = f"sold for {_paid(usd, sol)} · " if usd else ""
-    return f"{sold}realised unknown — <i>{why}</i>"
-
-
-#: A position update this much older than its sale says how old it is, so
-#: a caught-up card is never read as live.
+#: A position update this much older than its event says how old it is in
+#: its meta line, so a caught-up card is never read as live.
 LATE_AFTER_S = 10 * 60
 
 
 def _late_words(at, verb: str) -> str | None:
     """"sold 2h ago" for a card built LATE_AFTER_S or more after the event
-    (`at`, chain time); None for a live one."""
+    (`at`, chain time) -- a meta-line bit (CARD SYSTEM v3: lateness is
+    context, never a row); None for a live card."""
     if not at:
         return None
-    age = time.time() - int(at)
-    words = _span_words(age) if age >= LATE_AFTER_S else None
-    return f"<i>{verb} {words} ago</i>" if words else None
+    try:
+        age = time.time() - int(at)
+    except (TypeError, ValueError):
+        return None
+    return f"{verb} {kit.dur(age)} ago" if age >= LATE_AFTER_S else None
 
 
-def _story_line(ch: dict, tok: dict, price) -> str:
-    """Line 3 of a position update: the bag after it (closed / the share
-    still held), how long it was held (from when THIS bag opened, the
-    ledger's `opened_ts`, TO THE SALE -- `ch["at"]`), and the average entry
-    MC -> the MC at the sale (and now, when the card is late enough for it
-    to differ). An MC is printed only from a price x supply -- never the
-    current cap passed off as the entry.
+def _realised_missing(ch: dict, usd) -> str:
+    """Why a sale's realised is UNKNOWN -- never "$0" -- naming the half
+    that is missing: the sale was not priced; the ledger's bag after it
+    could not be read (reported, review: a bag BEFORE with $168 of cost and
+    no bag after printed "no cost on record" -- a failed read stated as a
+    fact about the bag); no cost on record; or a sale the ledger itself
+    stored unpriced (its SOL price was too old) that this card could price."""
+    if not usd:
+        return "unknown, the sale was not priced"
+    if ch.get("after_unread"):
+        return "unknown, the bag after it was not read"
+    if not ch.get("cost_out"):
+        return "unknown, no cost on record for this bag"
+    return "unknown, the ledger stored it unpriced"
 
-    Reported (review of the position catch-up): "held" was measured to the
-    moment the card was built, so a 3-minute flip caught up two hours later
-    read "Bag closed · held 2h"; and a caught-up partial printed "Still
-    holds 70%" while the ledger already had a LATER row of the pair (the
-    wallet had sold the rest since). With `ch["traded_since"]` the share is
-    history -- "kept 70% after this sale · traded again since" -- and a
-    late card says how late it is."""
-    kind, share = ch.get("kind"), ch.get("share")
-    bits: list[str] = []
-    if kind == "exit":
-        bits.append("Bag closed")
-    elif ch.get("ledger_flat") and ch.get("balance_unread"):
-        # The bag RayTrack saw is gone, but the chain was not read: the
-        # wallet may still hold tokens from before tracking. Never "Bag
-        # closed" or "Still holds 0%" (release review: a failed read was a
-        # FULL EXIT).
-        bits.append("Sold all RayTrack saw it buy · <i>balance unread</i>")
-    elif share is not None and ch.get("traded_since"):
-        bits.append(f"kept <b>{100 * max(0.0, 1.0 - share):.0f}%</b> after "
-                    "this sale · <i>traded again since</i>")
-    elif share is not None:
-        bits.append(f"Still holds <b>{100 * max(0.0, 1.0 - share):.0f}%</b>")
-    if ch.get("opened_ts"):
-        end = int(ch.get("at") or time.time())
-        held_for = _span_words(end - int(ch["opened_ts"]))
-        if held_for:
-            bits.append(f"held {held_for}")
-    late = _late_words(ch.get("at"), "sold")
-    if late:
-        bits.append(late)
-    entry = _mc_at(ch["avg_entry_usd"], tok) if ch.get("avg_entry_usd") else None
+
+def _sale_mc_row(tok: dict, price, avg_entry=None) -> str | None:
+    """`MC $231k at sale · $109k avg entry · now $4.1M`. A cap only from a
+    price x supply -- the sale's own, the bag's average entry -- never
+    today's passed off as either: today's is a tail when it has moved, or
+    the value (with "sale not priced") when the sale had no price."""
+    entry = _mc_at(avg_entry, tok) if avg_entry else None
     sale = _mc_at(price, tok) if price else None
     now = tok.get("mcap") or None
-    if entry and sale:
-        mc = f"MC {fmt_usd(entry)} avg entry → <b>{fmt_usd(sale)}</b> at sale"
-    elif sale:
-        mc = f"sold at <b>{fmt_usd(sale)}</b> MC"
-    elif entry and now:
-        mc = f"MC {fmt_usd(entry)} avg entry → <b>{fmt_usd(now)}</b> now"
+    was = f"{_r_money(entry)} avg entry" if entry else None
+    if sale:
+        moved = (f"now {_r_money(now)}"
+                 if now and abs(float(now) / sale - 1) > 0.05 else None)
+        return _render._with_tails(
+            kit.row("MC", _r_money(sale), qualifier="at sale"), was, moved)
+    if now:
+        return _render._with_tails(
+            kit.row("MC", _r_money(now), qualifier="now"), was,
+            None if price else "sale not priced")
+    return None
+
+
+def _position_update(ch: dict, tok: dict, usd, qty, price) -> tuple:
+    """(line-1 kind, line-1 figure, rows, meta bits) of a POSITION UPDATE --
+    a sell out of a bag RayTrack's ledger saw open (owner, 2026-10-10: "send
+    the update where its being tracked as well in form of reply cards, well
+    formatted").
+
+    Line 1 says what it realised: TAKE PROFIT +$420 / TRIM −$20 / FULL EXIT
+    +$100. A sale whose realised is unknown carries no figure (FULL EXIT,
+    or SELL with its share) and a Realised row says which half is missing
+    -- never $0. Then what it sold (the share, for what, the multiple on
+    cost), the MC story, and what it kept. FULL EXIT only when the balance
+    was READ empty (`trackprefs.position_change`): a flat ledger bag with
+    an unread balance is "Kept balance unread" -- the wallet may hold
+    tokens from before tracking (release review: a failed read was a FULL
+    EXIT). A caught-up sale whose ledger already holds a LATER row of the
+    pair (`traded_since`) keeps its share as history -- "Kept 70% after
+    this sale", "traded again since" in the meta -- never "still holds"."""
+    kind, share = ch.get("kind"), ch.get("share")
+    r = ch.get("realised")
+    # A realised that rounds to the cent is still measured, not unknown.
+    fig = kit.usd_signed(r) or ("+&lt;$1" if r is not None else None)
+    priced_kind = kind in trackprefs.EXIT_CHANGES
+    whole = kind == "exit"
+    flat_unread = bool(ch.get("ledger_flat") and ch.get("balance_unread"))
+    if priced_kind:
+        head_kind, head_fig = kind, fig
     else:
-        mc = None
-    if mc:
-        if sale and now and abs(float(now) / sale - 1) > 0.05:
-            mc += f" · now {fmt_usd(now)}"
-        bits.append(mc)
-    return " · ".join(bits)
+        head_kind = "sell"
+        head_fig = kit.share(100 * share) if share is not None else None
+    if whole:
+        what = "all"
+    elif flat_unread:
+        what = "all RayTrack saw"
+    elif priced_kind and share is not None:
+        what = kit.share(100 * share)
+    else:
+        what = kit.qty(qty, tok.get("symbol")) if qty else None
+    sold = kit.row("Sold", what, missing="amount unknown",
+                   qualifier=f"for {_r_money(usd)}" if usd else None)
+    if not usd:
+        sold = _render._with_tails(sold, "<i>unpriced</i>")
+    elif ch.get("multiple"):
+        # The multiple ON WHAT COST (the owner's screenshot: an exit at
+        # 0.1x, -$146 on $168 -- the cost is what makes $22 of proceeds a
+        # big event); the shorter form when the row would wrap.
+        m = kit.mult(ch["multiple"])
+        cost = ch.get("cost_out")
+        sold = next((f"{sold} · {t}" for t in (
+            f"{m} on {_r_money(cost)} cost" if cost else None, f"{m} on cost")
+            if t and kit.width(f"{sold} · {t}") <= kit.LINE_MAX), sold)
+    realised = (None if fig is not None
+                else kit.row("Realised", missing=_realised_missing(ch, usd)))
+    held_for = _held_words(ch.get("opened_ts"), ch.get("at"))
+    held_tail = f"held {held_for}" if held_for else None
+    bits: list = []
+    if whole:
+        kept = (kit.row("Held", held_for, "bag closed") if held_for
+                else kit.row("Kept", "nothing", "bag closed"))
+    elif flat_unread:
+        kept = kit.row("Kept", None, held_tail, missing="balance unread")
+    elif share is not None:
+        later = bool(ch.get("traded_since"))
+        kept = kit.row("Kept", kit.share(100 * max(0.0, 1.0 - share)),
+                       held_tail,
+                       qualifier="after this sale" if later else None)
+        if later:
+            bits.append("traded again since")
+    else:
+        kept = kit.row("Held", held_for) if held_for else None
+    rows = [sold, realised,
+            _sale_mc_row(tok, price, ch.get("avg_entry_usd")), kept]
+    return head_kind, head_fig, rows, bits
+
+
+def _plain_sell(ch: dict, tok: dict, usd, qty, held, price, rec,
+                dnf: bool) -> tuple:
+    """(line-1 figure, rows) of a sell out of a bag RayTrack never saw
+    open: no cost, so no P&L is claimed -- the Cost row says why. Line 1
+    carries the share of what the chain held (`position_change`, from the
+    balance read after it) or, without one, the dollar size; unpriced
+    carries neither and the Sold row says so. What it kept is the balance
+    read after the sale: 0.0 is unread unless the ledger says the read
+    worked (`balance_unread` False) -- unknown is never "kept nothing". The
+    wallet's Record closes the panel unless a DO NOT FOLLOW finding took the
+    reason line; at most four rows, what it kept going first."""
+    share = ch.get("share")
+    sym = tok.get("symbol")
+    fig = (kit.share(100 * share) if share is not None
+           else _r_money(usd) if usd else None)
+    sold = kit.row("Sold", kit.qty(qty, sym) if qty else None,
+                   None if usd else "<i>unpriced</i>",
+                   qualifier=(f"for {_r_money(usd)}"
+                              if usd and share is not None else None),
+                   missing="amount unknown")
+    if held and held > 0:
+        kept = kit.row("Kept", kit.qty(held, sym))
+    elif ch.get("balance_unread"):
+        kept = kit.row("Kept", missing="balance unread")
+    elif ch.get("balance_unread") is False:
+        kept = kit.row("Kept", "nothing")
+    else:
+        kept = None
+    rows = _render._trim_rows(
+        [("sold", sold), ("mc", _sale_mc_row(tok, price)), ("kept", kept),
+         ("cost", kit.row("Cost", missing="not known, opened before tracking")),
+         ("record", None if dnf else _ledger_row(rec))],
+        ("kept", "mc"))
+    return fig, rows
 
 
 def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
               venue: str, pos: dict, held: float, seen_ts: int | None,
               sol_px: float, record: dict | None | bool = False,
               verdict: dict | None | bool = False, *,
-              change: dict | None = None, sig: str | None = None) -> str:
-    """A tracked wallet's sell, read from RayTrack's own LEDGER of the
-    position (`change` = `trackprefs.position_change`), CARD STYLE v2. The
-    ONE renderer of a sell: the live webhook (`app.evaluate`) and the
-    position catch-up (`services/tracked_outcomes.position_pass`) both
-    build it here, so a late card can never drift from a live one.
+              change: dict | None = None, sig: str | None = None,
+              note: str | None = None) -> str:
+    """A tracked wallet's sell, CARD SYSTEM v3 (owner 2026-10-10: "design it
+    like a pro"), read from RayTrack's own LEDGER of the position (`change`
+    = `trackprefs.position_change`). The ONE renderer of a sell: the live
+    webhook (`app.evaluate`) and the position catch-up (`services/
+    tracked_outcomes.position_pass`) both build it here, so a late card can
+    never drift from a live one.
 
-    A POSITION UPDATE -- a sell out of a bag the ledger saw open -- is
-    three lines and the copy lines (owner, 2026-10-10: "send the update
-    where its being tracked as well in form of reply cards, well
-    formatted"):
-
-      🚪 FULL EXIT · Name · $TICK   /  💰 TOOK PROFIT · sold 35% · $TICK
-      ✂️ TRIMMED at a loss · sold 20%  /  🔴 SOLD 40% (realised unknown)
-      realised +$100 on $64.90 · 2.5x on cost   (or "realised unknown")
-      Bag closed · held 1d · MC $40k avg entry → $100k at sale
-
-    It read the legacy `db.position`, which forgets a buy after seven days
-    and costs in SOL only (a USDC-paid buy read as profit at +0.0%). A sell
-    with no ledger bag before it says it was opened before tracking and
-    claims no P&L. `held` is the balance read after the sell, 0.0 when
-    unread (`change["balance_unread"]` says which). The record (`record`,
-    a ledger replay) is read only for that plain sell: a position update's
-    WHY is the position."""
-    sym = _ticker(tok.get("symbol"))
-    esym = html.escape(sym)
+    Line 1 the event and its figure, line 2 who (`_tracked_who`; a sell is
+    never "dormant"), at most one reason -- a DO NOT FOLLOW finding, else
+    the trade's category note (`trade_note`: "Sold 100% of the position"
+    when only the legacy view knew the share) -- ONE quote of numbers, the
+    CA; `alerts.deliver` adds this room's context to the meta line. A
+    POSITION UPDATE (a bag the ledger saw open) is `_position_update`; a
+    sell with no ledger bag before it claims no P&L (`_plain_sell`) and
+    carries the wallet's Record (`record`, a ledger replay read only for
+    it). The legacy `db.position` forgot a buy after seven days and costed
+    in SOL only (a USDC-paid buy read as profit at +0.0%): `pos`, `venue`,
+    `sol`, `seen_ts` and `sol_px` are no longer printed. `held` is the
+    balance read after the sell, 0.0 when unread (`change["balance_unread"]`
+    says which)."""
+    mint = tok.get("mint") or ""
     ch = change or {}
     kind = ch.get("kind") or "sell"
     share = ch.get("share")
     price = (float(usd) / qty) if (usd and qty) else None
-    tick = _tick(tok)
-    mint = tok.get("mint") or ""
     v = stored_verdict(wallet) if verdict is False else verdict
+    dnf = _render._follow_finding(v)
+    reason = _render._do_not_follow_line(v) if dnf else None
     if ch.get("held_before") and (kind in trackprefs.EXIT_CHANGES
                                   or share is not None):
-        nick = nickname(wallet)
-        who = f" · <b>{html.escape(nick)}</b>" if nick else ""
-        pct = f" · sold <b>{100 * share:.0f}%</b>" if share is not None else ""
-        if kind == "exit":
-            head = f"🚪 <b>FULL EXIT</b>{who} · {tick}"
-        elif kind == "take_profit":
-            head = f"💰 <b>TOOK PROFIT</b>{pct}{who} · {tick}"
-        elif kind == "trim":
-            head = f"✂️ <b>TRIMMED</b> at a loss{pct}{who} · {tick}"
-        else:
-            head = f"🔴 <b>SOLD {100 * share:.0f}%</b>{who} · {tick}"
-        out = [head, _money_line(ch, usd, sol), _story_line(ch, tok, price),
-               _who("Seller", wallet, v, entry=False, named=not nick),
-               _ca(mint), links_line(mint, sig=sig, wallet=wallet)]
-        return fit([x for x in out if x], cap=ALERT_CAP)
-    # A sell RayTrack never saw the bag of: no cost, no P&L claimed.
-    if share is not None:
-        head = (f"🔴 <b>SOLD {100 * share:.0f}%</b> {tick} · "
-                "realised unknown")
-        sized = False
+        head_kind, fig, rows, bits = _position_update(ch, tok, usd, qty,
+                                                      price)
     else:
-        named = _verdict_event(v, "SELL")
-        head = (f"🔴 <b>{html.escape(named or 'SELL')}</b> {_paid(usd, sol)}"
-                f" · {tick}")
-        sized = True
-    action = (f"Sold <b>{fmt_qty(qty)}</b> {esym}"
-              + ("" if sized else f" for {_paid(usd, sol)}")
-              + (f" at <b>{fmt_usd(_mc_at(price, tok))}</b> MC"
-                 if price and _mc_at(price, tok) else "")
-              + (f" · {html.escape(venue)}" if venue else ""))
-    if held > 0:
-        bag = (f"Still holds {fmt_qty(held)} {esym} · "
-               "<i>opened before tracking — no cost basis</i>")
+        rec = ledger_record(wallet) if record is False else record
+        head_kind, bits = "sell", []
+        fig, rows = _plain_sell(ch, tok, usd, qty, held, price, rec, dnf)
+        if not reason and note:
+            reason = kit.why("reason", kit.esc(kit.clip(note,
+                                                        kit.LINE_MAX - 3)))
+    return kit.card(
+        kit.head(head_kind, fig, chain="solana", mint=mint,
+                 symbol=tok.get("symbol")),
+        top=[_tracked_who(wallet, v, entry=False), reason],
+        panel_html=kit.panel(*rows),
+        foot=[kit.ca(mint),
+              kit.meta(chain="solana", tx=sig,
+                       dashboard=dashboard_url(wallet=wallet),
+                       bits=[_late_words(ch.get("at"), "sold"), *bits])],
+        budget=kit.ALERT, cap=ALERT_CAP, name="sell_card")
+
+
+def _destination(counterparty) -> str:
+    """The reason line of a MOVED OUT card: where it went, named only from
+    evidence -- a known exchange (likely a cash-out), the address's ONE
+    nickname, else its short form linked to its page -- and, unless it went
+    to an exchange, that a transfer is not a sale (no proceeds, nothing
+    realised). Reported: "...or transferred or anything like that"."""
+    if not counterparty:
+        return kit.why("reason", "A transfer, not a sale")
+    try:
+        from audit import known_services as _ks
+        service = _ks.is_service("solana", counterparty)
+    except Exception:                                        # noqa: BLE001
+        service = False
+    if service:
+        return kit.why("reason", "To a known exchange · likely a cash-out")
+    cnick = nickname(counterparty)
+    to = (kit.esc(kit.clip(cnick, 18)) if cnick
+          else kit.wallet_link("solana", counterparty))
+    return kit.why("reason", f"To {to} · a transfer, not a sale")
+
+
+def _value_words(price: dict | None, qty) -> list[str]:
+    """What the moved tokens were worth at the last STORED price (none is
+    read here), longest phrase first -- "≈$1.1k now, not proceeds" while
+    the price is fresh, "≈$1.1k 2h ago, …" when it is not -- and never a
+    value without "not proceeds": a transfer realises nothing."""
+    p = (price or {}).get("price_usd")
+    if not p:
+        return []
+    val = f"≈{_r_money(float(p) * float(qty or 0))}"
+    ts = (price or {}).get("ts")
+    if not ts:
+        when = "at last price"
     else:
-        bag = "<i>Bag opened before tracking — no cost basis</i>"
-    rec = ledger_record(wallet) if record is False else record
-    # A sell is never "GOOD DORMANT": verdict_name keeps that for an entry.
-    why = _verdict_rows(v, f"sold {sym}") or record_rows(rec)
-    out = [head, action, bag, *why[:2],
-           _who("Seller", wallet, v, entry=False),
-           _ca(mint),
-           links_line(mint, sig=sig, wallet=wallet)]
-    return fit([x for x in out if x], cap=ALERT_CAP)
+        age = max(0.0, time.time() - int(ts))
+        when = ("now" if age < LATE_AFTER_S
+                else f"{(kit.dur(age) or '').split(' ')[0]} ago")
+    return [f"{val} {when}, not proceeds", f"{val}, not proceeds"]
 
 
 def transfer_card(wallet: str, tok: dict, qty: float, share: float,
                   counterparty: str | None, *, price: dict | None = None,
                   sig: str | None = None, opened_ts: int | None = None,
-                  cost_out: float | None = None,
-                  at: int | None = None) -> str:
-    """📤 MOVED OUT: a tracked wallet sent a token it holds to another
-    address -- a position update, as a reply to the room's entry card when
-    it has one (`alerts.deliver`). The ONE renderer for the live transfer
-    feed and the position catch-up.
+                  cost_out: float | None = None, at: int | None = None,
+                  verdict: dict | None | bool = False) -> str:
+    """📤 MOVED OUT, CARD SYSTEM v3: a tracked wallet sent a token it holds
+    to another address -- a position update, a reply to the room's entry
+    card when it has one (`alerts.deliver`). The ONE renderer for the live
+    transfer feed and the position catch-up.
 
-    Reported: "...or transferred or anything like that". NOT a sale: no
-    proceeds, nothing realised. `share` is the QUANTITY share of the bag it
-    moved (the caller skips the card when that cannot be known). The
-    destination is named only from evidence: a known exchange (likely a
-    cash-out), its ONE nickname, else a short address linked to its page.
-    `cost_out` is what the moved part COST in the ledger's bag; a dollar
-    value only from a STORED price (`price` = the latest snapshot row),
-    with its age, said to be not proceeds. `at` is when the transfer
-    happened: "held" is measured to it (a caught-up card is built hours
-    later), and a late card says how late."""
+    NOT a sale: no proceeds, nothing realised. `share` is the QUANTITY share
+    of the bag it moved (the caller skips the card when that cannot be
+    known) -- line 1, and what it kept on the Sent row. The destination is
+    the reason line (`_destination`). `cost_out` is what the moved part
+    COST in the ledger's bag; a dollar value only from a STORED price
+    (`price` = the latest snapshot row), with its age, said to be not
+    proceeds. `at` is when the transfer happened: "held" is measured to it
+    (a caught-up card is built hours later), and a late card says how late
+    in its meta. `verdict` is `stored_verdict(wallet)`, read here when left
+    out: the WHO line's quality word."""
     mint = tok.get("mint") or ""
-    esym = html.escape(_ticker(tok.get("symbol")))
-    nick = nickname(wallet)
-    who = f" · <b>{html.escape(nick)}</b>" if nick else ""
-    head = (f"📤 <b>MOVED OUT</b> <b>{100 * share:.0f}%</b> of the bag{who}"
-            f" · {_tick(tok)}")
-    dest = None
-    if counterparty:
-        try:
-            from audit import known_services as _ks
-            service = _ks.is_service("solana", counterparty)
-        except Exception:                                    # noqa: BLE001
-            service = False
-        cnick = nickname(counterparty)
-        if service:
-            dest = "→ a known exchange <i>(likely a cash-out)</i>"
-        elif cnick:
-            dest = f"→ <b>{html.escape(cnick)}</b>"
-        else:
-            dest = ("→ " + _link(f"https://gmgn.ai/sol/address/{counterparty}",
-                                 f"{counterparty[:4]}…{counterparty[-4:]}"))
-    what = f"<b>{fmt_qty(qty)}</b> {esym} " + (dest or "moved — <i>not a sale</i>")
-    bits: list[str] = []
-    if opened_ts:
-        held_for = _span_words(int(at or time.time()) - int(opened_ts))
-        if held_for:
-            bits.append(f"held {held_for}")
-    late = _late_words(at, "moved")
-    if late:
-        bits.append(late)
-    if cost_out:
-        bits.append(f"cost {fmt_usd(cost_out)}")
-    p = (price or {}).get("price_usd")
-    if p:
-        age = _span_words(time.time() - int((price or {}).get("ts") or 0)) \
-            if (price or {}).get("ts") else None
-        bits.append(f"≈{fmt_usd(float(p) * qty)} at the last stored price"
-                    + (f" ({age} old)" if age else "")
-                    + " — <i>not proceeds</i>")
-    out = [head, what, " · ".join(bits),
-           f"👤 <b>Wallet</b>  <code>{wallet}</code>",
-           _ca(mint),
-           links_line(mint, sig=sig, wallet=wallet)]
-    return fit([x for x in out if x], cap=ALERT_CAP)
+    sym = tok.get("symbol")
+    v = stored_verdict(wallet) if verdict is False else verdict
+    kept = (None if share >= 0.999
+            else f"{kit.share(100 * max(0.0, 1.0 - share))} kept")
+    cost = None
+    phrases = _value_words(price, qty)
+    if cost_out or phrases:
+        cost = kit.row("Cost", _r_money(cost_out) if cost_out else None,
+                       missing="not on record")
+        cost = next((f"{cost} · {p}" for p in phrases
+                     if kit.width(f"{cost} · {p}") <= kit.LINE_MAX), cost)
+    held_for = _held_words(opened_ts, at)
+    return kit.card(
+        kit.head("transfer_out", kit.share(100 * share), chain="solana",
+                 mint=mint, symbol=sym),
+        top=[_tracked_who(wallet, v, entry=False),
+             _destination(counterparty)],
+        panel_html=kit.panel(kit.row("Sent", kit.qty(qty, sym), kept), cost,
+                             kit.row("Held", held_for) if held_for else None),
+        foot=[kit.ca(mint),
+              kit.meta(chain="solana", tx=sig,
+                       dashboard=dashboard_url(wallet=wallet),
+                       bits=[_late_words(at, "moved")])],
+        budget=kit.ALERT, cap=ALERT_CAP, name="transfer_card")
 
 
 def trade_record(tok: dict, sig: str | None, usd, qty, venue: str | None,
@@ -1338,164 +1173,222 @@ async def deliver_transfer(client, *, wallet: str, mint: str, sig: str,
 
 
 #: The alert kinds that are about SEVERAL tracked wallets at once
-#: (`services/confluence`). `deliver` gives them no per-recipient header.
+#: (`services/confluence`). `deliver` adds no room to their meta line: the
+#: members are named on their own rows.
 CROWD_KINDS = ("confluence", "distribution")
 
-#: Members a crowd card lists by name (each with its full address).
-CROWD_ROWS = 5
+#: Members a crowd card lists, each with its full address in <code> (a
+#: DIGEST holds `cardkit.ENTRIES`); the rest are counted.
+CROWD_ROWS = kit.ENTRIES
 
 
-def _window_words(span_s) -> str:
-    """'8 minute window', '1h05m window' -- the time the counted trades
-    actually span, never the configured window passed off as it."""
-    m = max(1, -(-int(span_s or 0) // 60))
-    return (f"{m} minute window" if m < 60
-            else f"{_span(m * 60)} window")
+def _crowd_who(a: str, names: dict | None) -> str:
+    """A member's name linked to its wallet page: the caller's names first
+    (canonical plus the delivering room's own list names -- a DM nickname
+    must never print in a group), then the ONE nickname store's in-process
+    map, else the short address -- never a query here."""
+    name = (names or {}).get(a) or nickname(a)
+    return kit.wallet_link("solana", a, kit.clip(name, 16) if name else None)
 
 
-def _crowd_name(a: str, names: dict | None) -> str:
-    """The caller's names first (canonical plus the delivering room's own
-    list names), then the ONE nickname store's in-process map, then a cut
-    address -- never a query here."""
-    return (names or {}).get(a) or nickname(a) or f"{a[:4]}…{a[-4:]}"
+def _crowd_linked(conf: dict) -> str | None:
+    """The 🔗 line when members are linked by funding: how many, in the
+    stored evidence's words ("share a funder" is a stored fact, "one
+    person" would be an accusation the evidence cannot carry), and that a
+    linked group counts once. The evidence's limit rides in the meta line
+    (`LINKED_LIMIT`)."""
+    groups = conf.get("linked_groups") or []
+    if not groups:
+        return None
+    k = int(conf.get("linked_wallets") or 0)
+    ev = (groups[0].get("evidence") if len(groups) == 1
+          else f"in {len(groups)} linked groups") or "are linked"
+    text = kit.clip(f"{k} {ev}", kit.LINE_MAX - 6 - len("counted once"))
+    return kit.why("linked", f"{kit.esc(text)} · counted once")
+
+
+#: The limit of a funding link's evidence (`operators.NOTE`: "Probably one
+#: operator ... Not proof of common ownership"), printed with the link every
+#: time -- in the meta line, which may wrap, so the 🔗 line stays one line.
+LINKED_LIMIT = "links are not proof of common ownership"
 
 
 def confluence_card(conf: dict, tok: dict, names: dict | None = None,
                     verdicts: dict | None = None) -> str:
-    """TRACKED CONFLUENCE (buys) or TRACKED DISTRIBUTION (sells): several
-    tracked wallets moving one token inside a window, as ONE card (owner
-    sections 44/45, `services/confluence`).
+    """🔥 CONFLUENCE (buys) or 🔻 DISTRIBUTION (sells), CARD SYSTEM v3 (a
+    DIGEST): several tracked wallets moving one token inside a window, as
+    ONE card (owner sections 44/45, `services/confluence`).
 
-    WHAT HAPPENED first (the headline: which side, which token), then the
-    count and the MC, then WHO -- one row per counted wallet (at most
-    CROWD_ROWS, the rest counted): its name, the quality its stored verdict
-    earns ("not assessed" when it has none, never "unproven"), its USD, its
-    trade count and how long ago, a distribution row adding the share of its
-    recorded bag sold (a QUANTITY ratio) -- with its FULL address under it as
-    <code> (CARD STYLE v2: the folded list of addresses is gone), then SIZE
-    (combined USD, trades, the window the trades actually span), the CA, the
-    ONE WHY naming the independent count, and the links. Wallets linked by
-    funding are marked 🔗 and counted once. An unpriced wallet is listed as
-    unpriced, never as $0, and does not count.
+    Line 1 the side, the combined USD and the token; then how many tracked
+    wallets inside the window the trades actually span (never the
+    configured window passed off as it), how many are independent when
+    funding links some, and the MC; the 🔗 line when they are linked (each
+    linked group counts once). Then ONE quote listing the members --
+    `cardkit.ENTRIES` of them, the rest counted -- each its name linked,
+    its USD ("at least" when some of its trades were unpriced), a
+    distribution member the share of its recorded bag sold (a QUANTITY
+    ratio), "linked", the quality its stored verdict earns ("not assessed"
+    with none, never "unproven"), its trade count when more than one, and
+    its FULL address alone in <code> so it copies whole. An unpriced wallet
+    is listed as "unpriced, not counted", never as $0 and never as
+    evidence. DYOR rides in the meta line here, so the home group's copy
+    (`services/wallet_alpha_alerts`) carries it too; `deliver` adds no room.
 
     `names` {address: label} are the canonical nicknames plus the
     delivering room's own list names, chosen by the caller: a DM nickname
     must never print in a group. `verdicts` is ONE
-    `data.wallet_verdicts.for_alert` read. Ends with `fit()`.
+    `data.wallet_verdicts.for_alert` read.
     """
     sell = conf.get("side") == "sell"
-    sym = html.escape(_ticker(tok.get("symbol")))
     mint = tok.get("mint") or conf.get("token") or ""
     members = list(conf.get("wallets") or [])
+    unpriced = list(conf.get("unpriced") or [])
     n, ind = len(members), int(conf.get("independent") or 0)
-    tier = int(conf.get("tier") or ind)
-    if sell:
-        icon = "🔻🔻" if tier >= 4 else "🔻"
-        head = f"{icon} <b>TRACKED DISTRIBUTION</b> · <b>{sym}</b>"
-        doing, noun = "reducing", "sell"
-    else:
-        icon = "🔥🔥" if tier >= 4 else "🔥"
-        head = f"{icon} <b>TRACKED CONFLUENCE</b> · <b>{sym}</b>"
-        doing, noun = "accumulating", "buy"
-    count = (f"<b>{n}</b> tracked wallets {doing}"
-             + (f" (<b>{ind}</b> independent)" if ind < n else ""))
-    if tok.get("mcap"):
-        count += f" · MC <b>{fmt_usd(tok['mcap'])}</b>"
-    rows = []
+    noun = "sell" if sell else "buy"
+    combined = conf.get("combined_usd")
+    # A member with some trades unpriced makes the total a floor: said as
+    # "AT LEAST", never passed off as the whole. Four independent wallets
+    # and up is the STRONG headline (owner section 68; it was a doubled
+    # icon, and line 1 carries one). Line 1 never wraps (a long ticker):
+    # the strength goes first, then the figure moves to the summary line.
+    floor = any(m.get("unpriced") for m in members)
+    ck = "distribution" if sell else "confluence"
+    total = (("at least " if floor else "") + _r_money(combined)
+             if combined else None)
+    big = (("AT LEAST " if floor else "") + _r_money(combined)
+           if combined else None)
+    strong = int(conf.get("tier") or ind) >= 4
+    for tag, fig in ((("STRONG " if strong else "") + kit.TAGS[ck], big),
+                     (kit.TAGS[ck], big), (kit.TAGS[ck], None)):
+        head = kit.head(ck, fig, tag=tag, chain="solana", mint=mint,
+                        symbol=tok.get("symbol"))
+        if kit.width(head) <= kit.HEAD_MAX:
+            break
+    trades = int(conf.get("trades") or 0)
+    span = max(60, -(-int(conf.get("span_s") or 0) // 60) * 60)
+    sub = _render._with_tails(
+        kit.esc(f"{n} tracked wallets {'sold' if sell else 'bought'} "
+                f"in {kit.dur(span)}"),
+        None if fig else total, f"{ind} independent" if ind < n else None,
+        f"{trades} {noun}s" if trades > n else None,
+        f"MC {_r_money(tok['mcap'])}" if tok.get("mcap") else None)
+    entries: list = []
     for i, m in enumerate(members[:CROWD_ROWS], 1):
-        a = m["wallet"]
-        bits = [who_tag(_crowd_name(a, names), (verdicts or {}).get(a),
-                        entry=not sell,
-                        href=f"https://gmgn.ai/sol/address/{a}"),
-                f"<b>{fmt_usd(m['usd'])}</b>"
-                + (" <i>+ unpriced</i>" if m.get("unpriced") else ""),
-                f"{m['n']} {noun}{'' if m['n'] == 1 else 's'}"]
+        a, usd = m["wallet"], m.get("usd")
+        val = kit.usd(usd, floor=bool(m.get("unpriced") and usd))
+        tails = []
         if sell:
-            share = m.get("share")
-            bits.append(f"{100 * share:.0f}% of its bag" if share is not None
-                        else "<i>share of bag unknown</i>")
-        bits.append(_ago(m["last_ts"]))
-        rows.append(f"{i}. {'🔗 ' if m.get('linked') else ''}" + " · ".join(bits))
-        rows.append(f"<code>{html.escape(a)}</code>")
-    if n > CROWD_ROWS:
-        rows.append(f"<i>…and {n - CROWD_ROWS} more</i>")
-    for m in (conf.get("unpriced") or [])[:2]:
+            sh = m.get("share")
+            tails.append(f"{kit.share(100 * sh)} of its bag" if sh is not None
+                         else "<i>share of bag unknown</i>")
+        if m.get("linked"):
+            tails.append("linked")
+        q = _quality((verdicts or {}).get(a))
+        tails.append(kit.esc(q) if q else "<i>not assessed</i>")
+        if int(m.get("n") or 0) > 1:
+            tails.append(f"{m['n']} {noun}s")
+        entries += [_render._with_tails(
+            f"{i}. {_crowd_who(a, names)} <b>{val}</b>", *tails),
+            f"<code>{kit.esc(a)}</code>"]
+    shown = min(n, CROWD_ROWS)
+    # An unpriced wallet is listed while there is room: its size is
+    # unknown, not small, so it is never $0 and never counted.
+    listed = unpriced[:max(0, CROWD_ROWS - shown)]
+    for j, m in enumerate(listed, shown + 1):
         a = m["wallet"]
-        rows.append(f"• {who_tag(_crowd_name(a, names), (verdicts or {}).get(a), entry=not sell)}"
-                    f" · <i>unpriced, not counted</i> · {_ago(m['last_ts'])}")
-    size = (f"{'Sold' if sell else 'Combined'} <b>{fmt_usd(conf.get('combined_usd'))}</b>"
-            + (" combined" if sell else "")
-            + f" · <b>{conf.get('trades')}</b> {noun}s"
-            + f" · <b>{_window_words(conf.get('span_s'))}</b>")
-    floor = fmt_usd(conf.get("min_usd") or 0)
-    if sell:
-        why = (f"💡 <b>Why:</b> {ind} independently tracked wallets cut "
-               f"their {sym} inside one window, each at least {floor} out.")
+        entries += [_render._with_tails(f"{j}. {_crowd_who(a, names)}",
+                                        "<i>unpriced, not counted</i>"),
+                    f"<code>{kit.esc(a)}</code>"]
+    rest, rest_u = n - shown, len(unpriced) - len(listed)
+    more = (kit.more(rest + rest_u) if rest
+            else f"<i>and {rest_u} more unpriced, not counted</i>"
+            if rest_u else None)
+    return kit.card(
+        head, top=[sub, _crowd_linked(conf)],
+        panel_html=kit.panel(*entries, more),
+        foot=[kit.ca(mint),
+              kit.meta(chain="solana", dashboard=dashboard_url(token=mint),
+                       bits=[LINKED_LIMIT if conf.get("linked_groups")
+                             else None], dyor=True)],
+        budget=kit.DIGEST, cap=ALERT_CAP, name="confluence_card")
+
+
+def followup_card(f: dict, tok: dict, sol_px: float,
+                  verdict: dict | None | bool = False) -> str:
+    """⏱ The tracked follow-up, CARD SYSTEM v3: posted as a reply to the
+    original alert an hour later (`app.followup_worker`). Line 1 the
+    horizon and the move since the alert ("1h · ▲ 23%", "RUGGED" from
+    ▼ 50%); the WHO line when the alert was about one wallet; ONE quote --
+    the MC then and now, what following that buy made on the SOL it spent
+    -- and the CA; DYOR rides in the meta line (this card does not go
+    through `deliver`), replacing the TESTING_NOTICE the worker appended.
+
+    Two different gaps, and only one of them means "no price": a token can
+    be priced now and simply have had no price recorded when it was
+    alerted on ("Basis no price was recorded at the alert"), or the price
+    could not be read now at all -- the lookup failed, not the token.
+    Without a SOL price the dollar figure is unknown and says so, never
+    "$0". `verdict` is `stored_verdict(wallet)`, read here when left out:
+    the WHO line's quality word."""
+    mint = tok.get("mint") or f.get("mint") or ""
+    wallet = f.get("wallet")
+    p0, p1 = f.get("price0") or 0, tok.get("price_usd") or 0
+    try:
+        age = max(0.0, time.time() - float(f.get("created_ts") or 0))
+    except (TypeError, ValueError):
+        age = 0.0
+    # One unit on line 1 ("1h", not "1h 2m"): the worker runs on a clock,
+    # and Telegram stamps the message with the exact time anyway.
+    hz = (kit.dur(age) or "0s").split(" ")[0]
+    pct = (p1 / p0 - 1) * 100 if (p0 and p1) else None
+    if pct is None:
+        tag = f"{hz} LATER"
     else:
-        why = (f"💡 <b>Why:</b> {ind} independently tracked wallets are "
-               f"increasing exposure to {sym}, each at least {floor} in.")
-    out = [head, count, _quoted(rows), size, _ca(mint), why]
-    groups = conf.get("linked_groups") or []
-    if groups:
-        k = int(conf.get("linked_wallets") or 0)
-        ev = (groups[0].get("evidence") if len(groups) == 1
-              else f"are in {len(groups)} linked groups")
-        # Evidence words only: "share a funder" is a stored fact, "one
-        # person" would be an accusation the evidence cannot carry.
-        out.append(f"🔗 <i>{k} of them {html.escape(ev or 'are linked')}, "
-                   "so each linked group counts once."
-                   + (f" {html.escape(conf['note'])}" if conf.get("note")
-                      else "") + "</i>")
-    out.append(links_line(mint, token_dash=True))
-    return fit([x for x in out if x], cap=ALERT_CAP)
-
-
-NL = chr(10)
-
-
-def followup_card(f: dict, tok: dict, sol_px: float) -> str:
-    """Posted as a reply to the original alert, one hour later. CARD STYLE
-    v2: the move on line 1, the market on line 2, what following that buy
-    made on line 3."""
-    sym = html.escape(_ticker(tok.get("symbol") or f.get("symbol")))
-    p0 = f.get("price0") or 0
-    p1 = tok.get("price_usd") or 0
-    mins = int((time.time() - f["created_ts"]) / 60)
-    # Two different gaps, and only one of them means "no price". Reporting
-    # both as "price unavailable" threw away a figure that was in hand: a
-    # token can be priced now and simply have had no price recorded when it
-    # was alerted on.
-    head = f"⏱ <b>{_span(time.time() - f['created_ts'])} later</b> · <b>{sym}</b>"
-    if p1 and not p0:
-        line = [f"now {fmt_price(p1)}"]
-        if tok.get('mcap'):
-            line.append(f"MC {fmt_usd(tok['mcap'])}")
-        return fit([head, " · ".join(line),
-                    "<i>No price was recorded when this was alerted, so "
-                    "there is nothing to compare it against.</i>"])
+        tag = f"{hz} · {'RUGGED ' if pct <= -50 else ''}{kit.move(pct)}"
+    mcap, mcap0 = tok.get("mcap") or None, f.get("mcap0") or None
+    mc = (kit.row("MC", _r_money(mcap),
+                  f"was {_r_money(mcap0)} at the alert" if mcap0 else None,
+                  qualifier=None if mcap0 else "now") if mcap else None)
     if not p1:
-        return fit([head, "<i>Could not get a price just now — both indexes "
-                          "declined. The token is fine; the lookup was not.</i>"])
-    pct = (p1 / p0 - 1) * 100
-    icon = "🟩" if pct >= 0 else "🟥"
-    verdict = ("mooned" if pct >= 100 else "up" if pct >= 5 else
-               "flat" if pct > -5 else "down" if pct > -50 else "rugged")
-    out = [f"⏱ <b>{mins}m later</b> · <b>{sym}</b> {icon} <b>{pct:+.1f}%</b>"
-           f" · <i>{verdict}</i>"]
-    mkt = [f"{fmt_price(p0)} → <b>{fmt_price(p1)}</b>"]
-    if f.get("mcap0") and tok.get("mcap"):
-        mkt.append(f"MC {fmt_usd(f['mcap0'])} → <b>{fmt_usd(tok['mcap'])}</b>")
-    out.append(" · ".join(mkt))
-    if f.get("sol_spent"):
-        pnl = f["sol_spent"] * (pct / 100)
-        # USD first, like every other card; without a SOL price the dollar
-        # figure is unknown and says so, never "$0".
-        out.append(f"Following that buy: <b>{'+' if pnl >= 0 else '−'}"
-                   f"{fmt_usd(abs(pnl * sol_px))}</b> ({pnl:+.3g} SOL) on "
-                   f"{f['sol_spent']:.3g} SOL" if sol_px else
-                   f"Following that buy: <b>{pnl:+.3g} SOL</b> on "
-                   f"{f['sol_spent']:.3g} SOL <i>· USD price unavailable</i>")
-    return fit(out)
+        token = kit.row("Token", missing="price could not be read just now")
+    elif not p0:
+        token = kit.row("Basis", missing="no price was recorded at the alert")
+    elif not mcap:
+        token = kit.row("Token", kit.esc(_r_price(p1)),
+                        f"was {kit.esc(_r_price(p0))}")
+    else:
+        token = None
+    followed = None
+    spent = float(f.get("sol_spent") or 0)
+    if spent and pct is not None:
+        pnl = spent * pct / 100
+        on = f"on {spent:.3g} SOL"
+        if sol_px:
+            followed = kit.row("Followed",
+                               kit.usd_signed(pnl * sol_px) or "flat", on)
+        else:
+            followed = kit.row(
+                "Followed", f"{'+' if pnl >= 0 else '−'}{abs(pnl):.3g} SOL",
+                on, "<i>USD unpriced</i>")
+    v = (stored_verdict(wallet) if verdict is False else verdict) \
+        if wallet else None
+    return kit.card(
+        kit.head("followup_tracked", tag=tag, chain="solana", mint=mint,
+                 symbol=tok.get("symbol") or f.get("symbol")),
+        top=[_tracked_who(wallet, v, entry=False) if wallet else None],
+        panel_html=kit.panel(mc, token, followed),
+        foot=[kit.ca(mint),
+              kit.meta(chain="solana", dyor=True,
+                       dashboard=(dashboard_url(wallet=wallet) if wallet
+                                  else dashboard_url(token=mint)))],
+        budget=kit.ALERT, cap=ALERT_CAP, name="followup_card")
+
+
+def followup_buttons(f: dict) -> dict:
+    """A follow-up's keyboard (CARD SYSTEM v3, section 3.9): the copy row
+    only -- the wallet when the alert was about one, and the CA. Never a
+    tracking control: the follow-up exists because the room tracks it."""
+    return kit.keyboard(kit.copy_buttons(f.get("wallet"), f.get("mint")))
 
 
 def _track_row(chat_id: int, mint: str) -> list:

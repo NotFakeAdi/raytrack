@@ -123,5 +123,8 @@ LINE_MAX is 50 because the longest fixed honest phrase is 49; a row tail is
 added only while it fits (`render._with_tails`), so a long one is dropped,
 never wrapped. Bash heredocs read by Python's `sys.stdin.read()` are decoded
 as cp1252 on Windows -- emoji arrive as mojibake; write such scripts with
-the Write tool.
+the Write tool. `alerts._track_row` returns ROWS (a list of button lists):
+splat it into `cardkit.keyboard`, or the keyboard falls back to the copy row
+alone. Every tracked card's room context is `deliver`'s `for_room` -- never
+add a header line or TESTING_NOTICE back (a crowd card: DYOR only).
 

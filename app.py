@@ -860,8 +860,11 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     sigs = trackprefs.signals(side, qty=qty, held=held, pos=pos, usd=usd,
                               sol=sol, sol_px=px, change=change)
     if side == "sell":
+        # "sold 100% of the position" was the 📌 header's tail: the card's
+        # reason line now, the same in every room (v3).
         text = alerts.sell_card(wallet, tok, sol, usd, qty, vname, pos, held,
-                                None, px, change=change, sig=leg.get("sig"))
+                                None, px, change=change, sig=leg.get("sig"),
+                                note=alerts.trade_note(sigs))
     else:
         # The category note ("heavy DCA: 4th buy in 7d") is a fact about the
         # trade: the card's reason line, the same in every room (v3).
@@ -1948,12 +1951,14 @@ async def followup_worker() -> None:
                 try:
                     tok = await enrich.token(client, f["mint"], fresh=True)
                     px = await enrich.sol_price(client)
-                    # Same caveat as the card this replies to.
-                    text = (alerts.followup_card(f, tok, px).rstrip()
-                            + '\n\n' + alerts.TESTING_NOTICE)
+                    # CARD SYSTEM v3: the caveat is the card's own meta line
+                    # (DYOR), not an appended TESTING_NOTICE, and the copy
+                    # row is its keyboard.
+                    text = alerts.followup_card(f, tok, px)
                     sent = await commands.tg(
                         client, "sendMessage", chat_id=f["chat_id"], text=text,
                         parse_mode="HTML", disable_web_page_preview=True,
+                        reply_markup=alerts.followup_buttons(f),
                         reply_to_message_id=f["message_id"],
                         allow_sending_without_reply=True)
                     # The ok flag, not merely the absence of an exception.

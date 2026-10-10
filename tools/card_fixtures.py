@@ -206,6 +206,156 @@ def home_copy(hit: dict) -> tuple[str, dict]:
                                        hit.get("mint"), hit.get("owner"))
 
 
+INCONSISTENT = {"trader_quality": "INCONSISTENT"}
+#: The BOCCA bag M3 opened: 10.09M tokens for $1.1k (entry MC $109k).
+BAG = {"qty": 10_090_000.0, "cost_usd": 1100.0, "realised_usd": 0.0,
+       "priced_qty": 10_090_000.0, "buys": 1}
+
+
+def tracked_reply(text: str, room=DM_ROOM, wallet=UNCLE) -> tuple[str, dict]:
+    """A tracked reply as `alerts.deliver` sends it: this room's meta
+    (`cardkit.for_room` + `alerts.room_bits`) and the reply keyboard
+    (`alerts.alert_buttons(track=False)`: copy row and venues)."""
+    import alerts
+    from audit import cardkit
+    with nicknames(NAMES):
+        text = cardkit.for_room(text, *alerts.room_bits(room, wallet),
+                                dyor=True)
+        kb = alerts.alert_buttons(room["deliver_to"], BOCCA, wallet,
+                                  track=False)
+    return text, kb
+
+
+def tracked_sell(kind: str, *, verdict=INCONSISTENT) -> tuple[str, dict]:
+    """M4/M5 and their honest variants through `alerts.sell_card`, the
+    change read by the real `trackprefs.position_change` off a ledger bag."""
+    import alerts
+    import trackprefs
+    now = int(time.time())
+    before = {**BAG, "opened_ts": now - 3 * 3600}
+    at, late = now, False
+    if kind == "take_profit":
+        qty, usd, held = 3_531_500.0, 805.0, 6_558_500.0
+        after = {"qty": held, "cost_usd": 715.0, "realised_usd": 420.0}
+    elif kind == "trim":
+        qty, usd, held = 2_018_000.0, 180.0, 8_072_000.0
+        after = {"qty": held, "cost_usd": 880.0, "realised_usd": -40.0}
+    elif kind == "exit":
+        before["opened_ts"] = now - 28 * 3600
+        qty, usd, held = 10_090_000.0, 2750.0, 0.0
+        after = {"qty": 0.0, "cost_usd": 0.0, "realised_usd": 1650.0,
+                 "closed_ts": now}
+    elif kind == "unpriced":
+        qty, usd, held = 4_036_000.0, None, 6_054_000.0
+        after = {"qty": held, "cost_usd": 660.0, "realised_usd": 0.0}
+    elif kind == "unread":
+        qty, usd, held = 10_090_000.0, 1500.0, None
+        after = {"qty": 0.0, "cost_usd": 0.0, "realised_usd": 400.0,
+                 "closed_ts": now}
+    elif kind == "late":
+        at, late = now - 2 * 3600, True
+        before["opened_ts"] = at - 3 * 60
+        qty, usd, held = 7_063_000.0, 1610.0, 3_027_000.0
+        after = {"qty": held, "cost_usd": 330.0, "realised_usd": 840.0}
+    else:                                   # a bag opened before tracking
+        before, after = None, None
+        qty, usd, held = 2_844_000.0, 310.0, 5_281_000.0
+    ch = trackprefs.position_change("sell", qty=qty, usd=usd, held=held,
+                                    before=before, after=after, at=at)
+    if late:
+        ch["traded_since"] = True
+    with nicknames(NAMES), public_url():
+        body = alerts.sell_card(UNCLE, BOCCA_TOK, 0.0, usd, qty, "PumpSwap",
+                                {}, held or 0.0, None, 150.0, record=RECORD,
+                                verdict=verdict, change=ch, sig=SIG)
+    return tracked_reply(body)
+
+
+def tracked_transfer(dest: str) -> tuple[str, dict]:
+    """M6 through `alerts.transfer_card`: to a known exchange with a fresh
+    stored price, to a plain wallet with no price, or the whole bag to a
+    nicknamed wallet, caught up late on a stale price and no cost."""
+    import alerts
+    now = int(time.time())
+    kw = dict(sig=SIG, opened_ts=now - 6 * 3600, cost_out=440.0,
+              verdict=INCONSISTENT)
+    if dest == "exchange":
+        to, qty, share = BUYER, 4_036_000.0, 0.4
+        kw["price"] = {"price_usd": 0.000273, "ts": now - 120}
+    elif dest == "wallet":
+        to, qty, share = OTHER, 4_036_000.0, 0.4
+    else:
+        to, qty, share = CALID, 10_090_000.0, 1.0
+        kw.update(cost_out=None, at=now - 2 * 3600,
+                  opened_ts=now - 30 * 3600,
+                  price={"price_usd": 0.000150, "ts": now - 3 * 3600})
+    with nicknames(NAMES), public_url():
+        body = alerts.transfer_card(UNCLE, BOCCA_TOK, qty, share, to, **kw)
+    return tracked_reply(body)
+
+
+def tracked_followup(state: str) -> tuple[str, dict]:
+    """M8b through `alerts.followup_card` and its copy row
+    (`alerts.followup_buttons`): up, rugged, no price at the alert, or no
+    price readable now."""
+    import alerts
+    f = {"created_ts": int(time.time()) - 3600, "price0": 0.000109,
+         "mcap0": 109_000.0, "sol_spent": 7.3, "symbol": "BOCCA",
+         "wallet": UNCLE, "mint": BOCCA, "kind": "buy"}
+    tok = {**BOCCA_TOK, "price_usd": 0.000134, "mcap": 134_000.0}
+    if state == "rugged":
+        tok.update(price_usd=0.000003, mcap=3_300.0)
+    elif state == "no baseline":
+        f.update(price0=None, mcap0=None)
+    elif state == "unread":
+        tok.update(price_usd=0, mcap=None)
+    with nicknames(NAMES), public_url():
+        text = alerts.followup_card(f, tok, 150.0, verdict=INCONSISTENT)
+    return text, alerts.followup_buttons(f)
+
+
+def crowd(side: str, *, many: bool = False,
+          state: dict | None = None) -> tuple[str, dict]:
+    """M12/M13 through `alerts.confluence_card` as `alerts.deliver` sends a
+    crowd card (DYOR alone in the meta; copy CA, venues, the track
+    button). `many`: five members, a funder-linked pair counted once, and
+    one unpriced wallet -- the "and N more" line."""
+    import alerts
+    from audit import cardkit
+    now = int(time.time())
+    sell = side == "sell"
+    ws = [{"wallet": UNCLE, "usd": 3100.0, "n": 1, "last_ts": now - 60,
+           "share": 0.6},
+          {"wallet": CALID, "usd": 2000.0, "n": 2, "last_ts": now - 200,
+           "share": 1.0},
+          {"wallet": OTHER, "usd": 1100.0, "n": 1, "last_ts": now - 400,
+           "share": None}]
+    conf = {"side": side, "token": BOCCA, "independent": 3, "tier": 3,
+            "trades": 4, "span_s": 480, "min_usd": 500,
+            "combined_usd": 6200.0, "wallets": ws, "unpriced": []}
+    if many:
+        ws += [{"wallet": WHALE2, "usd": 900.0, "n": 1, "last_ts": now - 30,
+                "linked": True, "unpriced": 1},
+               {"wallet": FUNDER, "usd": 700.0, "n": 1, "last_ts": now - 20,
+                "linked": True}]
+        conf.update(independent=4, combined_usd=7800.0, linked_wallets=2,
+                    linked_groups=[{"wallets": [WHALE2, FUNDER],
+                                    "evidence": "share a funder"}],
+                    note="Probably one operator, from observable evidence.",
+                    unpriced=[{"wallet": DORMANT, "n": 1,
+                               "last_ts": now - 10}])
+    if not sell:
+        for m in ws:
+            m.pop("share", None)
+    with nicknames(NAMES), public_url(), room_state(state or OFF):
+        body = alerts.confluence_card(
+            conf, BOCCA_TOK, verdicts={UNCLE: INCONSISTENT,
+                                       OTHER: {"trader_quality":
+                                               "CONSISTENT"}})
+        kb = alerts.alert_buttons(-100, BOCCA, None)
+    return cardkit.for_room(body, dyor=True), kb
+
+
 # ------------------------------------------------------------- registry ---
 
 @dataclass
@@ -239,6 +389,10 @@ DNF = {"trader_quality": "UNPROVEN", "concerns": ["DETERIORATING"],
        "follow_why": "deteriorating: lifetime expectancy +$149/position, "
                      "but the last 90 days realised -$2.0K",
        "lifetime_quality": "PROVEN", "recent_form": "WEAK"}
+#: A tracked card continuing a position (sell, move, follow-up): no track
+#: button. A crowd card: DYOR in its meta, the track button last.
+_REPLY = {"token", "single_wallet", "tracked", "reply"}
+_CROWD = {"token", "crowd", "tracked", "unsolicited"}
 
 ALERT_FIXTURES: list[Fixture] = [
     # 5A M1 -- watch first buy
@@ -365,6 +519,53 @@ ALERT_FIXTURES: list[Fixture] = [
        traits={"token", "single_wallet", "unsolicited", "tracked"},
        wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
        renderer="alerts.buy_card", note="H13"),
+    # 5A M4/M5 -- tracked sells (replies under the buy card)
+    *[_f(f"tracked {name} (reply)", (lambda k=k: tracked_sell(k)), kind=kind,
+         traits=_REPLY, wallet=UNCLE, mint=BOCCA, group="5A Tracked wallets",
+         renderer="alerts.sell_card", reply_to="🟢 BUY $1.1k · $BOCCA",
+         note=note)
+      for name, k, kind, note in (
+          ("take profit", "take_profit", "take_profit", ""),
+          ("trim", "trim", "trim", ""),
+          ("full exit", "exit", "exit", ""),
+          ("sell · unpriced, realised unknown", "unpriced", "sell", "H1"),
+          ("sale · balance unread, never a full exit", "unread",
+           "take_profit", "H12"),
+          ("take profit · caught up late, traded again since", "late",
+           "take_profit", ""),
+          ("sell · bag opened before tracking", "plain", "sell", ""))],
+    _f("tracked sell · bag opened before tracking · DO NOT FOLLOW (reply)",
+       lambda: tracked_sell("plain", verdict=DNF), kind="sell",
+       traits=_REPLY, wallet=UNCLE, mint=BOCCA, group="5A Tracked wallets",
+       renderer="alerts.sell_card", reply_to="🟢 BUY $1.1k · $BOCCA",
+       note="H13"),
+    # 5A M6 -- moved out
+    *[_f(f"moved out · {name} (reply)", (lambda d=d: tracked_transfer(d)),
+         kind="transfer_out", traits=_REPLY, wallet=UNCLE, mint=BOCCA,
+         group="5A Tracked wallets", renderer="alerts.transfer_card",
+         reply_to="🟢 BUY $1.1k · $BOCCA")
+      for name, d in (("to a known exchange", "exchange"),
+                      ("to a wallet, no stored price", "wallet"),
+                      ("whole bag to a named wallet, late, stale price",
+                       "named"))],
+    # 5A M8b -- the tracked follow-up
+    *[_f(f"tracked follow-up 1h · {s} (reply)",
+         (lambda s=s: tracked_followup(s)), kind="followup_tracked",
+         traits=_REPLY, wallet=UNCLE, mint=BOCCA, group="5A Follow-ups",
+         renderer="alerts.followup_card", reply_to="🟢 BUY $1.1k · $BOCCA")
+      for s in ("up", "rugged", "no baseline", "unread")],
+    # 5B M12/M13 -- tracked confluence and distribution
+    _f("tracked confluence · 3 wallets", lambda: crowd("buy"),
+       budget="digest", kind="confluence", traits=_CROWD, mint=BOCCA,
+       state=OFF, group="5B Digests", renderer="alerts.confluence_card"),
+    _f("tracked distribution · 3 wallets", lambda: crowd("sell"),
+       budget="digest", kind="distribution", traits=_CROWD, mint=BOCCA,
+       state=OFF, group="5B Digests", renderer="alerts.confluence_card"),
+    _f("tracked confluence · 5 wallets, a linked pair, one unpriced",
+       lambda: crowd("buy", many=True, state=ON), budget="digest",
+       kind="confluence", traits=_CROWD, mint=BOCCA, state=ON,
+       group="5B Digests", renderer="alerts.confluence_card",
+       note="H2, H1"),
 ]
 
 
@@ -547,53 +748,6 @@ def _chain_of(text: str) -> str:
 # stands. `v3=False`: the gallery measures them against the budget they
 # will have, and flags the gap rather than hiding it.
 
-def _sell(kind: str):
-    import alerts
-    import trackprefs
-    b = {"qty": 1000.0, "cost_usd": 400.0, "realised_usd": 0.0, "buys": 1,
-         "opened_ts": int(time.time()) - 3 * 3600}
-    if kind == "take_profit":
-        ch = trackprefs.position_change(
-            "sell", qty=350.0, usd=805.0, held=650.0, before=b,
-            after={"qty": 650.0, "cost_usd": 260.0, "realised_usd": 665.0})
-        args = (5.4, 805.0, 350.0, 650.0)
-    elif kind == "trim":
-        ch = trackprefs.position_change(
-            "sell", qty=200.0, usd=60.0, held=800.0, before=b,
-            after={"qty": 800.0, "cost_usd": 320.0, "realised_usd": -20.0})
-        args = (0.4, 60.0, 200.0, 800.0)
-    elif kind == "exit":
-        ch = trackprefs.position_change(
-            "sell", qty=1000.0, usd=1000.0, held=0.0, before=b,
-            after={"qty": 0.0, "cost_usd": 0.0, "realised_usd": 600.0})
-        args = (6.7, 1000.0, 1000.0, 0.0)
-    else:
-        ch = trackprefs.position_change(
-            "sell", qty=400.0, usd=None, held=600.0, before=b,
-            after={"qty": 600.0, "cost_usd": 240.0, "realised_usd": 0.0})
-        args = (0.0, None, 400.0, 600.0)
-    sol, usd, qty, held = args
-    with nicknames(NAMES), public_url():
-        text = alerts.sell_card(UNCLE, BOCCA_TOK, sol, usd, qty, "PumpSwap",
-                                {}, held, None, 150.0, record=RECORD,
-                                verdict={"trader_quality": "INCONSISTENT"},
-                                change=ch, sig=SIG)
-        kb = alerts.alert_buttons(11, BOCCA, UNCLE, track=False)
-    return alerts.with_header(text, None), kb
-
-
-def _transfer(exchange: bool):
-    import alerts
-    with nicknames(NAMES), public_url():
-        text = alerts.transfer_card(
-            UNCLE, BOCCA_TOK, 1_200_000.0, 0.4,
-            "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9" if not exchange
-            else "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1",
-            sig=SIG, opened_ts=int(time.time()) - 6 * 3600, cost_out=440.0)
-        kb = alerts.alert_buttons(11, BOCCA, UNCLE, track=False)
-    return alerts.with_header(text, None), kb
-
-
 def _multiple():
     from audit import render
     p = {"chain": "solana", "token": BOCCA, "wallet": UNCLE,
@@ -621,17 +775,6 @@ def _followup(state: str):
                             else 100.0, "realised_usd": 1400.0})
     return render.followup(step), {"inline_keyboard": [
         render.copy_row(HEEHAW_BUYER, HEEHAW)]}
-
-
-def _followup_tracked(rug: bool):
-    import alerts
-    f = {"created_ts": int(time.time()) - 3600, "price0": 0.000109,
-         "mcap0": 109_000.0, "sol_spent": 7.3, "symbol": "BOCCA"}
-    tok = {**BOCCA_TOK, "price_usd": 0.000003 if rug else 0.000134,
-           "mcap": 3_300.0 if rug else 134_000.0}
-    text = alerts.followup_card(f, tok, 150.0).rstrip() + "\n\n" + \
-        alerts.TESTING_NOTICE
-    return text, None
 
 
 def _tracking_update(kind: str):
@@ -674,28 +817,6 @@ def _wallet_update():
              {"kind": "sell", "token": HEEHAW, "symbol": "HeeHaw",
               "usd": 2300, "score": 51}])
     return text, None
-
-
-def _confluence(side: str):
-    import alerts
-    now = int(time.time())
-    conf = {"side": side, "token": BOCCA, "independent": 3, "tier": 3,
-            "trades": 3, "span_s": 480, "min_usd": 500,
-            "combined_usd": 6200.0 if side == "buy" else 5200.0,
-            "wallets": [{"wallet": UNCLE, "usd": 3100.0, "n": 1,
-                         "last_ts": now - 60},
-                        {"wallet": CALID, "usd": 2000.0, "n": 1,
-                         "last_ts": now - 200},
-                        {"wallet": OTHER, "usd": 1100.0, "n": 1,
-                         "last_ts": now - 400}]}
-    with nicknames(NAMES), public_url():
-        text = alerts.confluence_card(
-            conf, BOCCA_TOK, verdicts={UNCLE: {"trader_quality":
-                                               "INCONSISTENT"},
-                                       OTHER: {"trader_quality":
-                                               "CONSISTENT"}})
-        kb = alerts.alert_buttons(-100, BOCCA, None)
-    return text, kb
 
 
 def _roster():
@@ -1015,23 +1136,6 @@ def _g(group, name, build, renderer, *, budget="alert", kind=None,
 
 
 PENDING: list[Fixture] = [
-    _g("5A Tracked wallets", "tracked take profit (reply)",
-       lambda: _sell("take_profit"), "alerts.sell_card", kind="take_profit",
-       reply_to="🟢 BUY $1.1k · $BOCCA"),
-    _g("5A Tracked wallets", "tracked trim (reply)", lambda: _sell("trim"),
-       "alerts.sell_card", kind="trim", reply_to="🟢 BUY $1.1k · $BOCCA"),
-    _g("5A Tracked wallets", "tracked sell, realised unknown (reply)",
-       lambda: _sell("sell"), "alerts.sell_card", kind="sell",
-       reply_to="🟢 BUY $1.1k · $BOCCA"),
-    _g("5A Tracked wallets", "tracked full exit (reply)",
-       lambda: _sell("exit"), "alerts.sell_card", kind="exit",
-       reply_to="🟢 BUY $1.1k · $BOCCA"),
-    _g("5A Tracked wallets", "moved out to an exchange (reply)",
-       lambda: _transfer(True), "alerts.transfer_card", kind="transfer_out",
-       reply_to="🟢 BUY $1.1k · $BOCCA"),
-    _g("5A Tracked wallets", "moved out to a wallet (reply)",
-       lambda: _transfer(False), "alerts.transfer_card",
-       kind="transfer_out", reply_to="🟢 BUY $1.1k · $BOCCA"),
     _g("5A Follow-ups", "3x since buy (reply)", _multiple,
        "render.tracked_multiple", kind="multiple",
        reply_to="🟢 BUY $1.1k · $BOCCA"),
@@ -1050,12 +1154,6 @@ PENDING: list[Fixture] = [
     _g("5A Follow-ups", "watch follow-up 1h · nothing seen (reply)",
        lambda: _followup("unknown"), "render.followup", kind="followup",
        reply_to="🟢 BUY $4.2k · $HeeHaw"),
-    _g("5A Follow-ups", "tracked follow-up 1h · up (reply)",
-       lambda: _followup_tracked(False), "alerts.followup_card",
-       kind="followup_tracked", reply_to="🟢 BUY $1.1k · $BOCCA"),
-    _g("5A Follow-ups", "tracked follow-up 1h · rugged (reply)",
-       lambda: _followup_tracked(True), "alerts.followup_card",
-       kind="followup_tracked", reply_to="🟢 BUY $1.1k · $BOCCA"),
     _g("5A Market signals", "volume surge", _volume,
        "services.wallet_alpha_alerts.volume_surge", kind="volume"),
     _g("5A Market signals", "coordinated buy", _coordinated,
@@ -1071,12 +1169,6 @@ PENDING: list[Fixture] = [
        budget="digest", kind="tracking"),
     _g("5B Digests", "wallet tracking update", _wallet_update,
        "render.wallet_track_update", budget="digest", kind="tracking"),
-    _g("5B Digests", "tracked confluence · 3 wallets",
-       lambda: _confluence("buy"), "alerts.confluence_card",
-       budget="digest", kind="confluence"),
-    _g("5B Digests", "tracked distribution · 3 wallets",
-       lambda: _confluence("sell"), "alerts.confluence_card",
-       budget="digest", kind="distribution"),
     _g("5B Digests", "good wallets roster", _roster,
        "render.roster_update_card", budget="digest", kind="roster"),
     _g("5C Ops", "incident", lambda: _ops("incident"),

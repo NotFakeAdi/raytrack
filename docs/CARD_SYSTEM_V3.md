@@ -14,7 +14,7 @@ Status at the time of writing (branch `wt-card`):
 
 | | Cards |
 |---|---|
-| ON v3 | `render.watch_alert`, `render.watch_dca`, `render.alert_card`, `render.alert_keyboard`, `ops.cards.wallet_alert` (home copy), `alerts.buy_card` (buy and add), `alerts.deliver` room meta for buys, `alerts.alert_buttons` |
+| ON v3 | `render.watch_alert`, `render.watch_dca`, `render.alert_card`, `render.alert_keyboard`, `ops.cards.wallet_alert` (home copy), `alerts.buy_card` (buy and add), `alerts.sell_card` (sell / trim / take profit / full exit), `alerts.transfer_card` (moved out), `alerts.confluence_card` (confluence and distribution), `alerts.followup_card` (+ `followup_buttons`), `alerts.deliver` room meta for EVERY tracked card (no 📌 header, no TESTING_NOTICE), `alerts.alert_buttons` (through `cardkit.keyboard`) |
 | PENDING | everything else, in the porting order of section 8 |
 
 ---
@@ -131,12 +131,12 @@ The tag is bold CAPS; numbers inside keep their own format ($4.2k, 1h, 3x).
 | transfer_out | 📤 | `MOVED OUT {share}` |
 | multiple | 🚀 | `{rung}x SINCE BUY` |
 | followup | ⏱ | `{h} · ADDED {usd}` / `SOLD {share}` / `EXITED` / `HOLDING` / `NOTHING SEEN` |
-| followup_tracked | ⏱ | `1h · ▲ 23%` / `1h · RUGGED ▼ 97%` |
+| followup_tracked | ⏱ | `1h · ▲ 23%` / `1h · RUGGED ▼ 97%` (from ▼ 50%) / `1h LATER` (no price then, or none now) |
 | volume | 📊 | `VOLUME {ratio}x` |
 | coordinated | 🕸 | `{BUNDLE-LIKE / COORDINATED / POSSIBLE CLUSTER} · {n} WALLETS` (never VERIFIED) |
 | tracking | 🔔 | `{n} TRADES · NET {±usd}` / `{n} MILESTONES` / `MC ▲ 25%` |
-| confluence | 🔥 | `CONFLUENCE {usd}` |
-| distribution | 🔻 | `DISTRIBUTION {usd}` |
+| confluence | 🔥 | `CONFLUENCE {usd}` / `CONFLUENCE AT LEAST {usd}` (a member partly unpriced) / `STRONG CONFLUENCE {usd}` (4+ independent; dropped first when line 1 would pass 40) |
+| distribution | 🔻 | `DISTRIBUTION {usd}` (same three forms) |
 | roster | 🧭 | `GOOD WALLETS +{a} −{b}` |
 | incident / repaired / repair_failed / degraded | 🚨 / ✅ / ❌ / 🟡 | `INCIDENT` … · subject |
 | qa / ops_signal / digest / usage / notice | 🧪 / 📡 / 🧾 / 🔋 / ℹ️ | `QA 2 FAILED`, `{CATEGORY}`, `OPS DIGEST`, `USAGE 82%`, `{EVENT}` |
@@ -260,7 +260,15 @@ be read just now</i>" · "Holds <i>balance unread</i>" · "Sold <i>no sell seen
 since its buy</i>" · "Basis <i>{observe basis}</i>" · "first buy" (priorTxs ==
 0 only) · "{n} earlier txs here" / "{n}+ earlier txs here" · "and {n} more on
 the dashboard" · "not assessed" · "Not known <i>…</i>" · "· not dormant for
-it" (a refuted dormancy, under 💡).
+it" (a refuted dormancy, under 💡) · "Realised <i>unknown, the bag after it
+was not read</i>" / "<i>unknown, no cost on record for this bag</i>" /
+"<i>unknown, the ledger stored it unpriced</i>" · "Cost <i>not known, opened
+before tracking</i>" (a sell out of a bag RayTrack never saw: no P&L) · "Sold
+<b>all RayTrack saw</b>" (flat ledger bag, balance unread) · "{m} on {$} cost"
+· "Kept <b>{n}%</b> after this sale" + "traded again since" (meta) · "sold /
+moved {dur} ago" (meta, 10+ minutes late) · "links are not proof of common
+ownership" (meta, with every 🔗 line) · "Basis <i>no price was recorded at
+the alert</i>" · "Token <i>price could not be read just now</i>".
 
 ### 3.9 Buttons
 
@@ -422,10 +430,13 @@ LEDGER: `Record <i>none yet, history before tracking not read</i>` /
 DO NOT FOLLOW: the ⛔ line, no Record row. Group list:
 `… · group list as my whale · DYOR`.
 
-The rest of the mockups -- M4 take profit, M5 full exit, M6 moved out, M7 3x,
-M8/M8b follow-ups, M9 volume, M10 coordinated, M11-M15 digests, M16 ops,
-M17-M25 panels -- are the targets of the pending ports and follow the same
-grammar:
+M4 take profit, M5 full exit, M6 moved out, M8b the tracked follow-up and
+the confluence / distribution digests are LIVE as below (a tracked reply has
+the WHO line too, and the Sold row carries the cost: `Sold <b>35%</b> for
+$805 · 2.1x on $385 cost`); `tools/card_fixtures.ALERT_FIXTURES` renders
+every variant. The rest -- M7 3x, M8 watch follow-ups, M9 volume, M10
+coordinated, the other digests, M16 ops, M17-M25 panels -- are the targets
+of the pending ports and follow the same grammar:
 
 ```
 💰 <b>TAKE PROFIT +$420</b> · $BOCCA       🚪 <b>FULL EXIT +$100</b> · $Vent
@@ -533,14 +544,19 @@ Porting order, one family per commit, the full suite each time:
 1. DONE `audit/cardkit.py` and its tests; render re-exports.
 2. DONE `alert_card` (`watch_alert`, `watch_dca`), `app._watch_card` (no
    footer), `alert_keyboard`, `track_button`. `track_offer` deleted.
-3. PARTLY DONE `alerts.buy_card`, `deliver` room meta (`KIT_KINDS =
-   ("buy",)`), `alert_buttons`. PENDING `sell_card`, `transfer_card`,
-   `confluence_card` (add each to `KIT_KINDS` as it lands), `dcord/alerts.send`
-   (drop TESTING_NOTICE, add `cardkit.wallet_line` -- Discord has no copy
-   buttons).
-4. PENDING `render.followup`, `alerts.followup_card`, `tracked_multiple`; send
-   the copy row from `followup_worker` and `multiples_pass`; delete `app.py`'s
-   TESTING_NOTICE append.
+3. DONE `alerts.buy_card`, `sell_card`, `transfer_card`, `confluence_card`,
+   `alert_buttons` (`cardkit.keyboard`; `_track_row` is a list of ROWS), and
+   `deliver`: every tracked card gets this room's meta (`KIT_KINDS` and the
+   📌 `_header` / `with_header` are gone); a crowd card gets DYOR alone and
+   keeps its tracking button (a distribution's kind is "sell" but it is a
+   first card). A sell's category note ("sold 100% of the position") is its
+   💡 line (`trade_note`, passed by `app._on_leg`). PENDING
+   `dcord/alerts.send` (drop TESTING_NOTICE, add `cardkit.wallet_line` --
+   Discord has no copy buttons); `TESTING_NOTICE` stays defined for it.
+4. PARTLY DONE `alerts.followup_card` (DYOR in its own meta) and
+   `followup_buttons`, sent by `followup_worker` (its TESTING_NOTICE append
+   deleted). PENDING `render.followup`, `tracked_multiple`; send the copy row
+   from `multiples_pass`.
 5. PENDING `tracking_update`, `wallet_track_update`, `roster_update_card`
    (4 per section).
 6. PENDING `render.volume_surge_card`, `render.coordinated_card` (pure, called

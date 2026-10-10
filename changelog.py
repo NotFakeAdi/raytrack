@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.417",
+        "headline": "Every card checked against what the bot really sends: fuller, and no number under the wrong name",
+        "fixed": [
+            "<b>Tracked buys</b> show liquidity beside the entry MC, and an ADD "
+            "shows what the wallet held before. An unnamed token shows its short "
+            "address, never a made-up ticker.",
+            "<b>Follow-ups</b> size a USDC-paid buy in dollars (it read "
+            "\"+&lt;$1 on 0.002 SOL\"), and <b>2x/3x replies</b> say \"its first "
+            "buy\" when there were several buys.",
+            "<b>Tracking updates</b> call a wallet a whale only beside its worth, "
+            "and say \"at least\" when part of a buy was unpriced.",
+            "<b>Top-ups on Base</b> link to Base, not Solana, and show the wallet's worth.",
+            "<b>/scan, /price, /holders, /watchlist</b>: the holder count says when "
+            "it is a floor, the scan diff fires again, and a stale MC says how old it is.",
+            "<b>/walletcheck</b>: a failed read says it failed instead of showing 0, "
+            "and an empty or unpriced wallet reads \"Worth unknown\", not $0.",
+            "<b>Volume and coordinated-buy signals</b> say how long it held and "
+            "when it was found. <b>Ops cards</b> say why a repair failed.",
+        ],
+    },
+    {
         "version": "2026.09.25.416",
         "headline": "Wallet wins and losses: entry and exit that agree with the ROI, fewer empty cells",
         "fixed": [

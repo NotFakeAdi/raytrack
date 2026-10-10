@@ -544,9 +544,16 @@ def link(href: str, text=None, *, text_html: str | None = None) -> str:
 
 
 def ticker_link(chain, mint, symbol) -> str:
-    """$TICK linked to its chart; plain $TICK without a mint."""
+    """$TICK linked to its chart; plain $TICK without a mint. No symbol is
+    the short CA linked to the same chart: an address, never a made-up
+    ticker ("$BoCCa7") and never "$?". The tracked cards printed "$?" while
+    the crowd cards printed the short CA for the same unnamed token; one
+    style now, decided here, where every head's slot is drawn."""
+    named = symbol is not None and str(symbol).strip().lstrip("$")
     if not mint:
         return tick(symbol)
+    if not named:
+        return link(url(chain, "chart", mint), short(mint))
     return link(url(chain, "chart", mint), text_html=tick(symbol))
 
 

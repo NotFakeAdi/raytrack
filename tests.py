@@ -2809,7 +2809,7 @@ def test_an_unnamed_token_is_never_printed_as_its_address():
     tracked card as a ticker -- "$BoCCa7" -- a claim the data does not
     support. Through the CALL: an unnamed token is "" (still the str every
     caller reads), an index's name fills it only when nothing else named
-    it, the card reads "$?" and "N tokens" with the CA naming the mint, and
+    it, the card shows the short CA and "N tokens" with the CA naming the mint, and
     the stored row's symbol is NULL, never ""."""
     import asyncio
     import enrich
@@ -2860,11 +2860,15 @@ def test_an_unnamed_token_is_never_printed_as_its_address():
         rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"])
         t = _tracked_text(rig.trade(a, 750.0, qty=416_667.0))
         row = next(iter(TA.feed(chain="solana", wallet=a)), {})
-        check("the card says $?, the CA names the mint, the row stores NULL",
-              (t.split("\n")[0].endswith(">$?</a>"),
-               _CONF_T[:6] in _visible_row(t.split("\n")[0]),
+        # The short CA linked to its chart, as every card draws an unnamed
+        # token (cardkit.ticker_link) -- never "$?", never "$" + the prefix.
+        line1 = t.split("\n")[0]
+        check("the card shows the short CA, the CA names the mint, the row "
+              "stores NULL",
+              (line1.endswith(f">{_CONF_T[:6]}…{_CONF_T[-4:]}</a>"),
+               "$?" in line1, f"${_CONF_T[:6]}" in _visible_row(line1),
                f"CA <code>{_CONF_T}</code>" in t, row.get("symbol")),
-              (True, False, True, None))
+              (True, False, False, True, None))
     finally:
         rig.restore()
 

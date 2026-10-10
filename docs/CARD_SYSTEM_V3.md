@@ -16,9 +16,9 @@ Status at the time of writing (branch `wt-card`):
 |---|---|
 | ON v3 | `render.watch_alert`, `render.watch_dca`, `render.alert_card`, `render.alert_keyboard`, `ops.cards.wallet_alert` (home copy), `alerts.buy_card` (buy and add), `alerts.sell_card` (sell / trim / take profit / full exit), `alerts.transfer_card` (moved out), `alerts.confluence_card` (confluence and distribution), `alerts.followup_card` (+ `followup_buttons`), `alerts.deliver` room meta for EVERY tracked card (no 📌 header, no TESTING_NOTICE), `alerts.alert_buttons` (through `cardkit.keyboard`) |
 | ON v3 (follow-ups, digests) | `render.tracked_multiple`, `render.followup` (+ the copy row from `followup_worker`), `render.tracking_update` (+ `render.tracking_update_keyboard`), `render.wallet_track_update` (+ the copy row from `run_wallet_tracking`), `render.roster_update_card` (+ `wallet_roster._dashboard` for its Dashboard link); `render.outcome_card` deleted (never wired) |
-| ON v3 (ops and announcements) | `render.volume_surge_card`, `render.coordinated_card` + `coordinated_keyboard` (sent by `wallet_alpha_alerts`, with their copy buttons); `ops.cards.card`, `incident_card`, `repaired` (✅ / 🟡 REPAIR DEGRADED), `repair_failed`, `qa_card` (OPS); `changelog.card`, `announce.post`, `broadcast.card` + `recipients`, `intro.GREETING` / `page` / `NUDGE` / `addressing_card`, `helpmenu.panel` (all pages) (PANEL) |
+| ON v3 (ops and announcements) | `render.volume_surge_card`, `render.coordinated_card` + `coordinated_keyboard` (sent by `wallet_alpha_alerts`, with their copy buttons); `ops.cards.card` (its one production use is `producers.generic_text`, emit's fallback), `incident_card`, `repaired` (✅ / 🟡 REPAIR DEGRADED), `repair_failed`, `qa_card` (OPS; `ops.telegram.qa_reply` is /qa through it); `ops.digest.backlog_card` (DIGEST); `changelog.card`, `announce.post`, `broadcast.card` + `recipients`, `intro.greeting` / `page` / `NUDGE` / `addressing_card` (the group hint is `intro.hint_section`, a section INSIDE the card), `access.locked_message`, `commands.LOCKDOWN_NOTICE` / `LOCKDOWN_LIFTED`, `helpmenu.panel` (all pages) (PANEL) |
 | ON v3 (PANEL, family 8a: command replies) | `render.price_card` (+ `price_keyboard`, no Chart button), `render.holder_card` (+ `_holder_row`), `render.summary` (/scan, with `scan_changes` as one box and `scan_top_traders_line` as a row), `render.coordination_card` (bundle / cluster deep dive), `render.wallet` (scan holder), `render.wallet_check` (all four pages), `render.dormant_picker`, `render.dormant_card`, `render.watch_offer`, `render.watch_ask_custom`, `render.watch_started`, `render.watch_already` (+ keyboard: Stop alone, last), `render.watch_list` (+ `_engine_watches` as one box), `render.tracking_panel`, `commands._settings_card` -- registered in `tools/card_fixtures.COMMAND_FIXTURES` (measured with ALERT_FIXTURES) |
-| STILL ON v2 (ops family) | `ops/digest.py`, `ops/telegram.py` (/qa, /ops, /notifications replies), the usage alerts, `ops/notify`; `intro.address_hint` (a one-line notice appended under another card) |
+| STILL ON v2 (ops family) | `ops.digest.summary`, `ops/telegram.py` (/opsstatus, /notifications replies), the usage alerts, `ops/notify` |
 | PENDING | everything else, in the porting order of section 8 |
 
 ---
@@ -598,8 +598,8 @@ Porting order, one family per commit, the full suite each time:
    line showing nothing, an empty tag, a double or edge space.
    PENDING (8b) `top_traders_card` / `top_wallets_card`, `progress`,
    `scan_busy`, `scan_cancelled`, `wallet_chain_ask`, `wallet_offer`,
-   `watch_list_confirm` / `watch_list_stopped`, `daily_report`,
-   `access.locked_message`.
+   `watch_list_confirm` / `watch_list_stopped`, `daily_report`
+   (`access.locked_message` is on v3 now, with the group hint inside).
 
    Trap from this port: Telegram cannot nest a `<blockquote>`, and a v3
    card has quotes of its own -- so `broadcast.card` (which quotes the

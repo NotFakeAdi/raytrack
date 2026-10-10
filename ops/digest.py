@@ -33,11 +33,10 @@ from . import destinations as D
 from . import incidents as I
 from . import qa as QA
 
-# How many deferred items one digest message names before it says "and N
-# more". `render.fit` drops whole lines rather than cutting one, so a long
-# backlog loses its tail cleanly -- but a reader should be told the number
-# rather than discovering it from a card that stops.
-MAX_ROWS = 25
+# How many deferred items one digest names is the DIGEST budget's
+# `cardkit.ENTRIES`; the rest are counted ("and N more"), never cut -- a
+# reader is told the number rather than discovering it from a card that
+# stops.
 
 
 def _now() -> int:
@@ -142,31 +141,122 @@ def _layer_lines() -> list:
 
 # ---------------------------------------------------------- the backlog --
 
+def _ca_of(row: dict) -> str | None:
+    """The token a held row is about, from its thread -- `f"{chain}:{token}"`
+    for a wallet alert (producers.wallet_alert). Only a thread that starts
+    with the row's own chain is read as one; anything else is not a CA."""
+    chain, thread = row.get("chain"), str(row.get("thread") or "")
+    if chain and thread.startswith(f"{chain}:"):
+        return thread[len(chain) + 1:] or None
+    return None
+
+
+def _entry(n: int, row: dict) -> list[str]:
+    """One held item: `🟢 $SYMBOL · wallet · 14:02 UTC`, then its CA whole
+    in <code>. A part nobody recorded is left out -- never "—"."""
+    from audit import cardkit as kit
+    from . import cards
+    kind = cards.KIND.get(row.get("category"))
+    marker = kind if kind in kit.MARKER else f"{n}."
+    ca = _ca_of(row)
+    code = ca
+    subj = row.get("subject")
+    s = str(subj or "").strip()
+    if not s or (ca and s == ca):
+        subj_html = None
+    elif ca:
+        subj_html = kit.tick(s)
+    elif " " not in s and len(s) >= 32:
+        # The token-level signals (volume, coordinated, multi-wallet) carry
+        # the token ADDRESS as their subject and no thread: it is printed
+        # whole to copy, as stored -- not clipped on the entry line.
+        subj_html, code = None, s
+    else:
+        subj_html = kit.esc(kit.clip(s, 24))
+    actor = row.get("actor")
+    # A marker emoji already says buy / add / sell; a numbered entry says
+    # what it is in words.
+    lead = subj_html or (None if kind in kit.MARKER
+                         else kit.esc(_noun(row.get("category"))))
+    parts = [lead,
+             kit.wallet_link(row.get("chain"), actor) if _given(actor) else None,
+             kit.clock(row["created_at"]) if row.get("created_at") else None]
+    parts = [p for p in parts if p]
+    if not parts:
+        parts = [kit.esc(_noun(row.get("category")))]
+    # An entry stays inside LINE_MAX: the time goes first, then the wallet.
+    while len(parts) > 1 and kit.width(
+            f"{kit.MARKER.get(marker, marker)} " + " · ".join(parts)) > kit.LINE_MAX:
+        parts.pop()
+    return kit.entry(marker, " · ".join(parts), code)
+
+
+def _given(v) -> bool:
+    return v is not None and str(v).strip() != ""
+
+
+# What a held item IS, in a noun that claims nothing about money: the
+# category titles say "WHALE BUY", and a digest shows no worth to stand
+# beside that word (CARD SYSTEM v3: "whale" only beside the money).
+_NOUNS = {"buy": "buy", "add": "add", "sell": "sell",
+          "coordinated": "coordinated buy", "volume": "volume surge",
+          "confluence": "multi-wallet buy", "distribution": "distribution",
+          "roster": "roster change"}
+
+
+def _noun(category) -> str:
+    from . import cards
+    return _NOUNS.get(cards.KIND.get(category), "notice")
+
+
 def backlog_card(dest: dict, rows: list) -> str:
-    """Everything one destination had held, as one message."""
-    by_cat: dict = {}
+    """Everything one destination had held, as one message (CARD SYSTEM v3,
+    DIGEST budget): the count and the room on line 1, what kinds on the
+    SUB, the newest three as entries -- symbol, the buying wallet linked,
+    the time, then the CA whole to copy -- and the rest counted.
+
+    The v2 card was a bracketed "[DIGEST]" title and a bullet per item
+    printing the SYMBOL inside <code> (tap-to-copy copied a ticker, not an
+    address) and "—" for a missing subject, while the row's thread (the
+    CA), actor (the wallet) and time sat unread in the ledger."""
+    from audit import cardkit as kit
+    from . import cards
+    rows = list(rows or [])
+    room = str(dest.get("name") or dest.get("address") or "")
+    figure = f"×{len(rows)}"
+    head = kit.head("digest", figure, tag="DIGEST",
+                    slot_html=kit.esc(room) if room else None)
+    spill_room = None
+    if kit.width(head) > kit.HEAD_MAX:
+        head, spill_room = kit.head("digest", figure, tag="DIGEST"), room
+    counts: dict = {}
     for r in rows:
-        by_cat.setdefault(r["category"], []).append(r)
-    L = [f"<b>[DIGEST]</b> <i>×{len(rows)}</i>",
-         f"{_esc(dest.get('name') or dest.get('address'))}", ""]
-    shown = 0
-    for cat, items in sorted(by_cat.items(), key=lambda kv: -len(kv[1])):
-        from . import cards
-        L.append(f"<b>{_esc(cards.TITLES.get(cat, cat))}</b> · {len(items)}")
-        for r in items[:6]:
-            shown += 1
-            if shown > MAX_ROWS:
-                break
-            subj = r.get("subject") or "—"
-            L.append(f"• <code>{_esc(str(subj)[:44])}</code> "
-                     f"<i>{_esc(r.get('chain') or '')}</i>")
-        if len(items) > 6:
-            L.append(f"  <i>and {len(items) - 6} more</i>")
-    if len(rows) > shown:
-        L.append("")
-        L.append(f"<i>{len(rows) - shown} further item(s) not listed. The "
-                 f"dashboard has all of them.</i>")
-    return render.fit(L)
+        w = _noun(r.get("category"))
+        counts[w] = counts.get(w, 0) + 1
+    bits = [f"{n} {w if n == 1 else w + 's'}"
+            for w, n in sorted(counts.items(), key=lambda kv: -kv[1])]
+    kinds = None
+    while bits:
+        line = kit.sub(*bits)
+        if kit.width(line) <= kit.LINE_MAX:
+            kinds = line
+            break
+        bits.pop()
+    newest = sorted(rows, key=lambda r: -int(r.get("created_at") or 0))
+    shown = newest[:kit.ENTRIES]
+    entries = [_entry(i + 1, r) for i, r in enumerate(shown)]
+    since = min((int(r["created_at"]) for r in rows if r.get("created_at")),
+                default=None)
+    return kit.card(
+        head,
+        top=[kit.esc(kit.clip(spill_room, kit.LINE_MAX)) if spill_room
+             else None, kinds],
+        panel_html=kit.panel(*entries,
+                             kit.more(len(rows) - len(shown))),
+        foot=[kit.meta(dashboard=cards._dashboard(),
+                       bits=[f"held since {kit.clock(since)}" if since
+                             else "held for this digest"])],
+        budget=kit.DIGEST, name="ops.digest.backlog_card")
 
 
 @safe({})

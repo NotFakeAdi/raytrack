@@ -439,10 +439,18 @@ async def run(key: str, *, subsystem: str | None = None,
     try:
         got = await _maybe(pb["run"](context)) or {}
     except Exception as e:                                   # noqa: BLE001
+        # The state AFTER the action raised, read again -- never `before`
+        # copied across. It was, and the repair-failed card printed the
+        # pre-action reading as "Now". A re-read that fails is None, which
+        # the card says as "not recorded".
+        try:
+            after = _state_of(sub, context)
+        except Exception:                                    # noqa: BLE001
+            after = None
         row = I.record_repair(
             key, sub, pb["issue"], pb["action"], incident_id=inc_id,
             severity=pb["severity"], previous_state=before,
-            new_state=before, verified=False, status=c.FAILED,
+            new_state=after, verified=False, status=c.FAILED,
             verification_result=f"{type(e).__name__}: {str(e)[:160]}",
             attempts=attempts,
             duration_ms=int((time.monotonic() - t0) * 1000),
@@ -483,11 +491,13 @@ async def run(key: str, *, subsystem: str | None = None,
     moved = (before != after) or bool(got.get("freed"))
     if verified and not moved:
         verified = False
+        # Short, because it is the REPAIR DEGRADED card's Result. It was a
+        # paragraph ("the check passed but nothing changed: ... A repair
+        # that changed no state is not a repair") printed as a bold value
+        # under "the check did not confirm it" -- the two read as
+        # opposites. The state is the evidence; the rule is in the code.
         ver = {"ok": False,
-               "why": f"the check passed but nothing changed: the state was "
-                      f"{before} before and after, and the action freed "
-                      f"nothing. A repair that changed no state is not a "
-                      f"repair"}
+               "why": f"nothing changed: {before} before and after"}
     status = (c.VERIFIED if verified else
               c.DEGRADED if got.get("ok") else c.FAILED)
     row = I.record_repair(

@@ -147,45 +147,58 @@ def handle(args: list, operator: str) -> str:
 
 # ------------------------------------------------------------------ /qa --
 
+def qa_off_card(routes_known: int, open_findings: int) -> str:
+    """/qa with OPS_QA_ENABLED off: says so, starts nothing."""
+    from audit import cardkit as kit
+    return kit.card(
+        kit.head("qa", "OFF", tag="QA", slot_html="Dashboard"),
+        top=["<code>OPS_QA_ENABLED</code> is not 1",
+             "Nothing is audited, and /qa will not start one"],
+        foot=[kit.meta(bits=[f"{routes_known} routes known",
+                             f"{open_findings} open findings"])],
+        budget=kit.OPS, name="ops.telegram.qa_off_card")
+
+
+def qa_reply(got: dict, run: dict, findings: list, browser: dict) -> str:
+    """What /qa answers, drawn by `cards.qa_card` -- the card a routed
+    QA_FAILED notification is -- with the browser half and the navigation
+    check as rows. It was a v2 `render.fit` list ("FULL QA", bullets, an
+    "Open findings" count of every run's findings) that the gallery never
+    drew, beside a v3 QA card the owner only saw in a routed message."""
+    from audit import cardkit as kit
+    from . import cards
+    br = browser or {}
+    cons = (got or {}).get("consistency") or {}
+    ok = cons.get("ok")
+    rows = [
+        # §54, in the card rather than omitted. A QA report that left the
+        # browser out would read as a clean audit of something nothing
+        # looked at.
+        kit.row("Browser", kit.esc(_state_word(br.get("state")))
+                if br.get("available") else None,
+                missing=br.get("why") or "not available"),
+        # Unknown is not NO: a consistency read that did not come back is
+        # "not checked", never "disagrees".
+        kit.row("Navigation",
+                None if ok is None else
+                "agrees with the router" if ok else
+                "disagrees with the router", missing="not checked"),
+    ]
+    resolved = (got or {}).get("resolved")
+    return cards.qa_card(
+        run, findings, extra_rows=rows,
+        extra_bits=[f"{int(resolved)} resolved this run" if resolved
+                    else None])
+
+
 async def qa_card(operator: str) -> str:
     """§45. Run the semantic audit now and report it in one card."""
     if not c.qa_enabled():
-        return render.fit([
-            "<b>FULL QA</b>", "",
-            "<code>OPS_QA_ENABLED</code> is not 1, so nothing is audited "
-            "on a schedule and this command will not start one.", "",
-            f"<i>Routes known: {len(QA.RT.pages())}. "
-            f"Open findings: {len(QA.open_findings())}.</i>"])
-
-    got = await QA.run_semantic(trigger=f"TELEGRAM:{operator}")
-    br = QA.browser_state()
-    findings = QA.open_findings(6)
-    cons = got.get("consistency") or {}
-
-    L = ["<b>FULL QA</b>", "",
-         f"Routes checked: {got.get('routes', 0)}",
-         f"Semantic: {_state_word(got.get('state'))} · "
-         f"{got.get('failed', 0)} failing, {got.get('warned', 0)} warnings",
-         f"Browser: {_state_word(br.get('state'))}"]
-    if not br.get("available"):
-        # §54, in the card rather than omitted. A QA report that left this
-        # line out would read as a clean audit of something nothing looked
-        # at.
-        L.append(f"  <i>{_esc(br.get('why'))}</i>")
-    L += [f"Navigation agrees with the router: "
-          f"{'yes' if cons.get('ok') else 'NO'}",
-          f"Open findings: {len(QA.open_findings())}",
-          f"Resolved this run: {got.get('resolved', 0)}"]
-
-    if findings:
-        L += ["", "<b>OPEN</b>"]
-        for f in findings:
-            vp = f" @{f['viewport']}" if f.get("viewport") else ""
-            L.append(f"• [{f['severity']}] <code>{_esc(f['route'])}</code>"
-                     f"{vp} — {_esc(f['problem'])[:90]}")
-    else:
-        L += ["", "<i>Nothing is open.</i>"]
-    return render.fit(L)
+        return qa_off_card(len(QA.RT.pages()), len(QA.open_findings()))
+    trigger = f"TELEGRAM:{operator}"
+    got = await QA.run_semantic(trigger=trigger)
+    return qa_reply(got, QA.run_of(got, trigger), QA.findings_of(got),
+                    QA.browser_state())
 
 
 # ------------------------------------------------------------ /opsstatus --

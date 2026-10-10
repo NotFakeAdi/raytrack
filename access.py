@@ -389,19 +389,32 @@ def owner_link(owner: str) -> str:
 
 def locked_message(chat: dict, owner: str) -> str:
     """What a locked chat is told. Named after the owner rather than a generic
-    "ask for access", because the next question is always who to ask."""
+    "ask for access", because the next question is always who to ask.
+
+    CARD SYSTEM v3 (PANEL). It was a hand-built v2 string, and every caller
+    appended `intro.address_hint` after it -- a stray italic paragraph below
+    the card's own closing line. The hint is this card's own "In groups"
+    section now, from the chat it is handed (left out in a DM, on Discord,
+    and when the bot reads every message)."""
+    from audit import cardkit as kit
+    import intro
     group = chat.get("type") != "private"
     where = ("this channel" if config.IS_DISCORD else "this group") if group \
         else "your DMs"
-    cmd = f"{config.DISCORD_PREFIX}redeem" if config.IS_DISCORD else "/redeem"
-    return (
-        "\U0001f512 <b>Phooka Wallets</b> is locked in " + where + ".\n\n"
-        "Tracked-wallet alerts, and holder audits for any Solana token.\n\n"
-        f"<b>To unlock {where}</b>\n"
-        f"1. Ask {owner_link(owner)} for a code\n"
-        f"2. Send <code>{cmd} YOUR-CODE</code> "
-        + ("right here" if group else "here")
-        + "\n\n<i>A code unlocks the chat it is redeemed in"
-        + (", so one code covers everyone here." if group else ".")
-        + "</i>"
-    )
+    cmd = kit.esc(f"{config.DISCORD_PREFIX}redeem" if config.IS_DISCORD
+                  else "/redeem")
+    return kit.card(
+        kit.head("locked", slot_html="Phooka Wallets"),
+        top=[f"The bot is locked in {where}. Tracked-wallet alerts, and "
+             "holder audits for any Solana token."],
+        sections=[
+            kit.section(f"To unlock {where}",
+                        f"1. Ask {owner_link(owner)} for a code",
+                        f"2. Send <code>{cmd} YOUR-CODE</code> "
+                        + ("right here" if group else "here")),
+            intro.hint_section(chat.get("type")),
+        ],
+        foot=[kit.meta(bits=["A code unlocks the chat it is redeemed in"
+                             + (", so one code covers everyone here"
+                                if group else "")])],
+        budget=kit.PANEL, name="access.locked_message")

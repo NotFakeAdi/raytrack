@@ -485,6 +485,85 @@ def test_first_buy_is_decided_by_transaction_history():
           True)
 
 
+def test_lockdown_says_the_notice_waits_for_approval_not_that_rooms_are_told():
+    """/lockdown replied "... closed -- N of them. Telling them now." But
+    `_broadcast` only PROPOSES (`propose_broadcast`): the notice waits in the
+    owner's DMs for the Send button, and with no reachable admin it stays
+    queued. The reply claimed a send that had not happened. The lift reply
+    calls `_broadcast` too, and the notices themselves were v2 strings with
+    no fixture."""
+    import asyncio
+    import importlib
+    import inspect
+    keep = {k: os.environ.get(k) for k in ("DATA_DIR", "TELEGRAM_CHAT_IDS",
+                                           "TELEGRAM_ADMIN_IDS")}
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["TELEGRAM_CHAT_IDS"] = "-100777"
+    os.environ["TELEGRAM_ADMIN_IDS"] = "42"
+    import config
+    importlib.reload(config)
+    import access
+    importlib.reload(access)
+    import commands
+    said, proposed = [], []
+
+    async def fake_reply(client, chat_id, text, reply_to=None, markup=None):
+        said.append(text)
+        return {"ok": True}
+
+    async def fake_broadcast(client, text):
+        proposed.append(text)
+    real_reply, real_bc = commands.reply, commands._broadcast
+    commands.reply, commands._broadcast = fake_reply, fake_broadcast
+
+    def run(text):
+        said.clear()
+
+        async def go():
+            await commands.handle(None, {
+                "chat": {"id": -100777, "type": "supergroup"},
+                "from": {"id": 42}, "text": text, "message_id": 1})
+            await asyncio.sleep(0)      # let the detached proposal start
+        asyncio.run(go())
+        return said[-1] if said else ""
+    try:
+        access.redeem(access.SEED_CODES[1],
+                      {"id": -100555, "type": "group", "title": "Other"})
+        on = run("/lockdown")
+        check("the lockdown reply says the notice waits for approval",
+              ("in your DMs to approve" in on, "nothing is sent until you "
+               "press Send" in on, "Telling them now" in on),
+              (True, True, False))
+        check("and the notice was PROPOSED through the gate",
+              proposed[-1:], [commands.LOCKDOWN_NOTICE])
+        off = run("/lockdown off")
+        check("the lift reply says the same, not that rooms were told",
+              ("in your DMs to approve" in off, "Telling" in off),
+              (True, False))
+        check("and the lift notice is proposed too",
+              proposed[-1:], [commands.LOCKDOWN_LIFTED])
+        check("with no other room, it says there is nobody to tell",
+              "nobody to tell" in commands.lockdown_on_reply(0), True)
+    finally:
+        commands.reply, commands._broadcast = real_reply, real_bc
+        access.set_lockdown(False)
+        for k, v in keep.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        importlib.reload(config)
+        importlib.reload(access)
+    src = inspect.getsource(commands._lockdown_card)
+    check("the notices are cards (cardkit), not hand-built strings",
+          ("kit.card(" in src, commands.LOCKDOWN_NOTICE.startswith("🔐 <b>"),
+           commands.LOCKDOWN_LIFTED.startswith("✅ <b>")), (True, True, True))
+    from tools import card_fixtures as cf
+    check("and both are in the gallery registry",
+          {"commands.LOCKDOWN_NOTICE", "commands.LOCKDOWN_LIFTED"}
+          <= {fx.renderer for fx in cf.ALERT_FIXTURES}, True)
+
+
 # --- stopping everything without stopping the home rooms -------------------
 def test_lockdown_closes_everywhere_but_home():
     import importlib
@@ -1035,6 +1114,179 @@ def test_a_card_does_not_wait_on_work_it_does_not_need():
           hasattr(chart, "render_market"), True)
 
 
+def test_the_setup_pages_describe_a_list_that_starts_empty_not_inherited_wallets():
+    """The three setup pages described the retired shared registry: page 1
+    "a set of wallets is watched continuously", page 2 "they were picked on
+    past performance ... some will turn out not to be worth following",
+    page 3 "you will be asked whether to keep the tracked wallets". A new
+    chat gets none of that (`personal.py`: per person, everything starts
+    empty, tracking and alerts both off), and the su|ok handler asks no keep
+    question. New chats read page 1 from the membership handler and /start."""
+    import inspect
+    import re as _re
+    import commands
+    import intro
+    pages = [_re.sub(r"<[^>]+>", "", intro.page(i))
+             for i in range(len(intro.PAGES))]
+    for i, text in enumerate(pages):
+        check(f"page {i + 1} mentions no kept, inherited or picked wallets",
+              bool(_re.search(r"(?i)\bkeep the tracked|\binherit|\bpicked\b"
+                              r"|set of wallets", text)), False)
+    check("page 1 says the list starts empty and both switches start off",
+          ("starts empty" in pages[0], "both switches start off" in pages[0]),
+          (True, True))
+    check("page 3 says how to switch alerts on", "/trackedwallets" in pages[2],
+          True)
+    check("page 2 keeps the warning that matters",
+          "A wallet buying is not a reason to buy" in pages[1], True)
+    ok = inspect.getsource(commands.handle_callback)
+    check("and the button that ends setup asks no keep question",
+          "keep" in ok.split('if parts[1] == "ok":', 1)[1].split("return", 1)[0]
+          .split("#", 1)[0], False)
+    check("the welcome card no longer promises a preset list",
+          "set of wallets" in intro.greeting("owner", "private"), False)
+
+
+def test_the_setup_page_caps_are_the_limits_quota_enforces():
+    """Page 3 said "Twenty of each per day", a copy of the default. The
+    enforced ceilings are `quota.LIMITS` (DAILY_SCANS, DAILY_WALLETCHECKS),
+    so setting either on the host changed the limit and not the page."""
+    import importlib
+    import intro
+    import quota
+    keep = {k: os.environ.get(k) for k in ("DAILY_SCANS",
+                                           "DAILY_WALLETCHECKS")}
+    try:
+        os.environ["DAILY_SCANS"] = "7"
+        os.environ["DAILY_WALLETCHECKS"] = "1"
+        importlib.reload(quota)
+        text = intro.page(2)
+        check("the page reads the enforced ceilings",
+              ("7 scans" in text, "1 wallet check per day" in text,
+               "Twenty" in text), (True, True, False))
+    finally:
+        for k, v in keep.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        importlib.reload(quota)
+    check("and the default reads 20", "20 scans" in intro.page(2), True)
+
+
+def test_the_group_hint_is_inside_the_card_not_after_its_meta():
+    """In a group every greeting, lock notice and /start or /help was
+    `card + intro.address_hint(...)`: a stray "ℹ️ <i>In groups I only
+    receive commands addressed to me...</i>" paragraph AFTER the card's own
+    meta line. The gallery drew the cards alone, so it never showed what a
+    group receives. The hint is a titled section inside each card now."""
+    import importlib
+    import inspect
+    import access
+    import commands
+    import config
+    import helpmenu
+    import intro
+    me = config.BOT_USERNAME
+    config.BOT_USERNAME = "phookabot"
+    try:
+        for name, text in (
+                ("the greeting", intro.greeting("owner", "group")),
+                ("the lock notice", access.locked_message(
+                    {"id": -1, "type": "group", "title": "Room"}, "owner")),
+                ("the /help home page",
+                 helpmenu.panel("home", chat_type="supergroup"))):
+            lines = text.split("\n")
+            check(f"{name} carries the hint as a section",
+                  "<blockquote><b>In groups</b>" in text
+                  and "<code>/help@phookabot</code>" in text, True)
+            check(f"and still ends on its meta line",
+                  (lines[-1].startswith("<i>"), "ℹ️" in text), (True, False))
+        check("never in a DM",
+              ("In groups" in intro.greeting("owner", "private"),
+               "In groups" in access.locked_message({"id": 5, "type":
+                                                      "private"}, "owner"),
+               "In groups" in helpmenu.panel("home", chat_type="private")),
+              (False, False, False))
+        reads = config.BOT_READS_ALL
+        config.BOT_READS_ALL = True
+        try:
+            check("nor when the bot reads every message",
+                  "In groups" in intro.greeting("owner", "group"), False)
+        finally:
+            config.BOT_READS_ALL = reads
+    finally:
+        config.BOT_USERNAME = me
+    src = inspect.getsource(commands)
+    check("no caller appends the hint after a card any more",
+          "+ intro.address_hint(" in src, False)
+    check("the callers hand the chat type to the card",
+          ('intro.greeting(OWNER, chat.get("type"))' in src,
+           'chat_type=chat.get("type")' in src), (True, True))
+    from tools import card_fixtures as cf
+    drawn = {fx.renderer: fx for fx in cf.ALERT_FIXTURES}
+    check("the gallery draws the group variant of both",
+          ("In groups" in drawn["intro.greeting"].build()[0],
+           "In groups" in drawn["access.locked_message"].build()[0]),
+          (True, True))
+
+
+def test_a_bot_added_as_admin_is_not_told_plain_commands_never_reach_it():
+    """Joined as ADMIN, the bot still sent the greeting with "In groups I
+    only receive commands addressed to me" -- false for an admin, which
+    receives plain commands. Promoted from member, it said "Admin here now,
+    so plain commands work" and then, in the next message, the opposite."""
+    import asyncio
+    import importlib
+    keep = {k: os.environ.get(k) for k in ("DATA_DIR", "TELEGRAM_CHAT_IDS")}
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ.pop("TELEGRAM_CHAT_IDS", None)
+    import config
+    importlib.reload(config)
+    import access
+    importlib.reload(access)
+    import commands
+    said = []
+
+    async def fake_reply(client, chat_id, text, reply_to=None, markup=None):
+        said.append(text)
+        return {"ok": True}
+    real_reply, real_fire = commands.reply, commands.notify.fire
+    commands.reply = fake_reply
+    commands.notify.fire = lambda *a, **k: None
+    hint = "only receive commands addressed to me"
+
+    def join(cid, new, old):
+        said.clear()
+        asyncio.run(commands.handle_membership(None, {
+            "chat": {"id": cid, "type": "supergroup", "title": "Room"},
+            "new_chat_member": {"status": new},
+            "old_chat_member": {"status": old}}))
+        return list(said)
+    try:
+        got = join(-100901, "administrator", "left")
+        check("added as admin: greeted, with no 'addressed to me' hint",
+              (len(got), any("WELCOME" in t for t in got),
+               any(hint in t for t in got)), (1, True, False))
+        got = join(-100902, "administrator", "member")
+        check("promoted from member: told plain commands work, and nothing "
+              "after it says the opposite",
+              ("plain commands work" in got[0], any(hint in t for t in got)),
+              (True, False))
+        got = join(-100903, "member", "left")
+        check("added as a member: the hint is there, inside the card",
+              any(hint in t and "<b>In groups</b>" in t for t in got), True)
+    finally:
+        commands.reply, commands.notify.fire = real_reply, real_fire
+        for k, v in keep.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        importlib.reload(config)
+        importlib.reload(access)
+
+
 def test_a_group_that_cannot_hear_is_told_so():
     """Reported: commands silent in every group but the home one, and then:
     "if there's the privacy thing ... make sure to get a popup to copypaste and
@@ -1109,6 +1361,23 @@ def test_health_is_a_command_not_only_a_url():
     # broken, and /selftest is the one allowed to hang.
     src = inspect.getsource(selftest.state_card)
     check("nothing in it awaits anything", "await" in src, False)
+
+def test_the_approval_card_in_the_gallery_carries_the_note_production_passes():
+    """The gallery's approval card was proposed with the note "note", and
+    `broadcast.card` prints the note as its SUB -- so the gallery showed a
+    placeholder where the owner reads "public note about what's new, to 3
+    chats" (/announce passes `announce.preview_note`)."""
+    import inspect
+    import announce
+    import commands
+    from tools import card_fixtures as cf
+    fx = next(f for f in cf.ALERT_FIXTURES if f.renderer == "broadcast.card")
+    check("the fixture's SUB is the note /announce passes",
+          fx.build()[0].split("\n")[1], announce.preview_note(3))
+    check("which is what the command hands the gate",
+          "note=announce.preview_note(len(targets))"
+          in inspect.getsource(commands.handle), True)
+
 
 def test_nothing_reaches_other_peoples_chats_unasked():
     """Reported, after the addressing notice went out to thirteen groups on
@@ -2678,7 +2947,7 @@ def test_every_alert_card_follows_the_one_skeleton():
               "ops.cards.incident_card", "ops.cards.repaired",
               "ops.cards.repair_failed", "ops.cards.qa_card",
               "ops.cards.card", "changelog.card", "announce.post",
-              "broadcast.card", "broadcast.recipients", "intro.GREETING",
+              "broadcast.card", "broadcast.recipients", "intro.greeting",
               "intro.page", "intro.NUDGE", "intro.addressing_card",
               "helpmenu.panel"}, True)
     import inspect
@@ -31372,6 +31641,56 @@ def test_a_room_is_not_told_about_one_token_twice_inside_its_cooldown():
 
 @_restores_ops_env
 @_restores_admin_env
+def test_a_digest_entry_copies_the_ca_and_names_the_wallet_not_a_ticker():
+    """The digest of held signals was v2: "[DIGEST]" and a bullet per item
+    printing the SYMBOL inside <code> -- tap-to-copy copied a ticker, not an
+    address -- and "—" for a missing subject, while each row's thread (the
+    CA), actor (the buying wallet) and time sat unread in the ledger."""
+    import asyncio
+    from audit import cardkit as kit
+    from ops import contract as c, delivery as DEL, digest, routing as R
+    ids = _ops_store("ops-digest-v3.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    R.set_route(group, c.WALLET, c.DIGEST, "tester")
+    send = _sink()
+    DEL.SENDER = send
+    mint, wallet = "TOK" + "a" * 40, "W" + "b" * 40
+    asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana", subject="QATOK",
+                             event="e1", text="x",
+                             meta={"thread": f"solana:{mint}",
+                                   "actor": wallet}))
+    asyncio.run(DEL.dispatch(c.FRESHIE_BUY, chain="solana", subject=None,
+                             event="e2", text="y", meta={}))
+
+    async def notify(cat, text, meta):
+        return "mid"
+    asyncio.run(digest.send(notify=notify))
+    body = send.sent[0]["text"] if send.sent else ""
+    check("the CA is whole in <code>, the symbol is a ticker, not code",
+          (f"<code>{mint}</code>" in body, "<code>QATOK</code>" in body,
+           "$QATOK" in body), (True, False, True))
+    check("the buying wallet is linked by its short address",
+          kit.short(wallet) in body, True)
+    check("a missing subject is left out, never a dash, never [DIGEST]",
+          ("—" in body, "[DIGEST]" in body), (False, False))
+    check("and the card keeps the DIGEST budget",
+          kit.violations(body, kit.DIGEST), [])
+    many = [{"category": c.WHALE_BUY, "subject": f"T{i}", "chain": "solana",
+             "thread": f"solana:MINT{i}" + "x" * 36, "actor": None,
+             "created_at": 1_700_000_000 + i} for i in range(9)]
+    big = digest.backlog_card({"name": "Room"}, many)
+    check("three entries, the rest counted",
+          (big.count("<code>"), "and 6 more on the dashboard" in big),
+          (3, True))
+    check("a thread that is not chain:token is not read as a CA",
+          "<code>" in digest.backlog_card(
+              {"name": "Room"}, [{"category": c.WHALE_BUY, "subject": "X",
+                                  "chain": "solana", "thread": "other:1",
+                                  "created_at": 1}]), False)
+
+
+@_restores_ops_env
+@_restores_admin_env
 def test_digest_holds_a_signal_and_the_digest_delivers_it_once():
     """§8's third choice. A held signal is DEFERRED, not dropped, and the
     digest that carries it goes to the room that deferred it rather than
@@ -31642,6 +31961,52 @@ def test_candidates_are_triaged_on_the_dashboard_and_never_sent_to_telegram():
 
 
 @_restores_ops_env
+def test_the_testalert_sample_is_the_home_rooms_card_not_a_watching_rooms():
+    """/testalert drew its sample with `audit_render.watch_alert` and an
+    `mcapAtWatch`, so the home room was shown "▲ 18% since you watched"
+    about a token it never watched -- the home copy of a real alert goes
+    through `ops.cards.wallet_alert`, which strips that field -- and no Liq
+    or 24h, because the sample carried no market snapshot, nor the copy
+    buttons a real one rides with."""
+    import asyncio
+    import commands
+    from ops import contract as c, delivery as DEL, routing as R
+    ids = _ops_store("ops-testalert.db")
+    R.set_route(ids["TELEGRAM_GROUP:-100111"], c.WALLET, c.IMMEDIATE, "t")
+    send = _sink()
+    DEL.SENDER = send
+
+    async def fake_reply(client, chat_id, text, reply_to=None, markup=None):
+        return {"ok": True}
+    real_reply = commands.reply
+    commands.reply = fake_reply
+    try:
+        asyncio.run(commands.handle(None, {
+            "chat": {"id": -100111, "type": "supergroup"},
+            "from": {"id": 5550001}, "text": "/testalert",
+            "message_id": 1}))
+    finally:
+        commands.reply = real_reply
+    got = send.sent[-1] if send.sent else {"text": "", "meta": {}}
+    text = got["text"]
+    check("the sample went out through the delivery layer",
+          ("SAMPLE ALERT" in text, len(send.sent)), (True, 1))
+    check("with no 'since you watched' figure in a room that watches nothing",
+          "since you watched" in text, False)
+    check("and the market row a real alert has",
+          ("Liq $186k" in text, "24h" in text), (True, True))
+    row = ((got["meta"].get("reply_markup") or {}).get("inline_keyboard")
+           or [[]])[0]
+    check("with the copy buttons a real alert carries",
+          [b.get("text") for b in row], ["📋 Copy wallet", "📋 Copy CA"])
+    hit = commands.sample_alert_hit(1)
+    check("the sample hit has no watching room's field, and a snapshot",
+          ("mcapAtWatch" in hit, sorted(hit["token"])),
+          (False, ["change24h", "liquidity", "mcap", "pairCreatedAt",
+                   "price", "volume24h"]))
+
+
+@_restores_ops_env
 def test_a_routed_alert_reaches_telegram_through_the_real_sender():
     """.392 on production: 1,045 routed, 0 sent, 110 FAILED -- every send to
     the two home rooms -- while /health said "the path is open".
@@ -31760,6 +32125,55 @@ def test_a_routed_alert_reaches_telegram_through_the_real_sender():
 
 @_restores_ops_env
 @_restores_admin_env
+def test_a_repair_whose_action_raised_does_not_record_its_before_as_after():
+    """When a playbook's action RAISED, `playbooks.run` wrote
+    `new_state=before` -- the reading taken before the action ran -- and the
+    REPAIR FAILED card printed it as "Now". The state after the exception is
+    read again; a re-read that fails is None ("not recorded")."""
+    import asyncio
+    from ops import cards, contract as c, playbooks as PB
+    _ops_store("ops-raised.db")
+    state = {"n": 0}
+
+    def boom(ctx):
+        state["n"] = 1
+        raise RuntimeError("the action blew up")
+    real_state = PB._state_of
+    PB._state_of = lambda sub, ctx: f"stranded={state['n']}"
+    PB.PLAYBOOKS["_test_raises"] = {
+        "kind": c.REPAIR, "automatic": "cache invalidation",
+        "issue": "a made-up problem", "action": "raise",
+        "run": boom, "verify": None, "severity": c.SEV_LOW,
+        "subsystem": "providers"}
+    try:
+        got = asyncio.run(PB.run("_test_raises"))
+        rep = got.get("repair") or {}
+        check("the action raised and the repair FAILED", got["status"],
+              c.FAILED)
+        check("before is the reading before, after is read again",
+              (rep.get("previous_state"), rep.get("new_state")),
+              ("stranded=0", "stranded=1"))
+        state["n"] = 0
+
+        def unreadable(sub, ctx):
+            if state["n"]:
+                raise RuntimeError("unreadable")
+            return "stranded=0"
+        PB._state_of = unreadable
+        got = asyncio.run(PB.run("_test_raises"))
+        rep = got.get("repair") or {}
+        check("a re-read that fails is None, never the before copied across",
+              (rep.get("previous_state"), rep.get("new_state")),
+              ("stranded=0", None))
+        check("and the card says so",
+              "Now <i>not recorded</i>" in cards.repair_failed(rep), True)
+    finally:
+        PB._state_of = real_state
+        PB.PLAYBOOKS.pop("_test_raises", None)
+
+
+@_restores_ops_env
+@_restores_admin_env
 def test_a_dead_worker_is_restarted_and_an_unproven_restart_is_not_a_repair():
     """§15 and §68's first bullet. The action ran; the check decides
     whether it was a repair. Found while writing this: a restart callable
@@ -31837,7 +32251,8 @@ def test_a_repair_that_changed_nothing_is_not_a_repair():
               c.DEGRADED)
         check("but it is not verified", got["verified"], False)
         check("and the reason says the state did not move",
-              "changed no state" in (got["why"] or ""), True)
+              "nothing changed:" in (got["why"] or "")
+              and "before and after" in (got["why"] or ""), True)
     finally:
         PB.PLAYBOOKS.pop("_test_noop", None)
 
@@ -31987,6 +32402,127 @@ def test_a_critical_problem_is_preserved_and_reported_never_repaired():
 
 @_restores_ops_env
 @_restores_admin_env
+def test_an_incident_card_prints_labelled_facts_never_none_true_or_a_repr():
+    """`supervisor._packet_for` passed the finding's RAW detail as the
+    packet's facts and `incidents.packet` str()'d every value, so the
+    incident card read "Last_error <b>None</b>" (the "Issue: None" bug the
+    cards module says it prevents), "Free_mb 412" with no unit, "Fallback
+    True", "Configured False" and "Families_unrouted ['WALLET']". The facts
+    are labelled, with units, where the finding is made."""
+    import asyncio
+    from ops import cards, supervisor as SUP
+    _ops_store("ops-facts.db")
+
+    def card_for(f):
+        return cards.incident_card({
+            "id": 1, "subsystem": f["subsystem"], "title": f["title"],
+            "severity": f["severity"], "occurrences": 1,
+            "detected_at": 1_700_000_000, "needs_human": True,
+            "repair_packet": SUP._packet_for(f)})
+    disk = SUP._observe_disk({"state": "LOW", "free_mb": 412,
+                              "total_mb": 5000, "used_pct": 91.8,
+                              "wal_mb": 38, "wal_limit_mb": 256})[0]
+    findings = {
+        "disk": disk,
+        "delivery": SUP._find("DELIVERY_FAILURE", "notification_delivery",
+                              "P2", "Alpha room has refused 3 message(s) in "
+                              "a row", detail={"last_error": None,
+                                               "kind": "TELEGRAM_GROUP"}),
+        "home": SUP._find("HOME_CONFIG_INVALID", "notification_delivery",
+                          "P2", "TELEGRAM_CHAT_IDS names no room",
+                          detail={"config_errors": 0, "fallback": True}),
+        "routing": SUP._find("ROUTING_UNCONFIGURED", "notification_delivery",
+                             "P2", "alert destinations are not configured",
+                             detail={"configured": False, "destinations": 2,
+                                     "rules": 0, "live_rules": 0,
+                                     "families_routed": [],
+                                     "families_unrouted": ["WALLET",
+                                                           "SYSTEM"],
+                                     "why": "alert destinations are not "
+                                            "configured"})}
+    texts = {k: card_for(f) for k, f in findings.items()}
+    for k, t in texts.items():
+        plain = _re_plain(t)
+        check(f"{k}: no None, True, False or list repr on the card",
+              [w for w in ("None", "True", "False", "['") if w in plain], [])
+    check("the disk facts carry their units",
+          ("Free <b>412 MB</b>" in texts["disk"],
+           "Used <b>91.8%</b>" in texts["disk"],
+           "Free_mb" in texts["disk"]), (True, True, False))
+    check("an unread last error is left out, the room kind is words",
+          ("Last error" in texts["delivery"],
+           "Room kind <b>telegram group</b>" in texts["delivery"]),
+          (False, True))
+    check("a flag is yes/no",
+          "Fallback group in use <b>yes</b>" in texts["home"], True)
+    check("routing: live rules of rules, families joined, the title's "
+          "own facts not repeated",
+          ("Live rules <b>0 of 0</b>" in texts["routing"],
+           "WALLET, SYSTEM" in texts["routing"],
+           "Configured" in texts["routing"]), (True, True, False))
+    check("the head names the subsystem in words",
+          texts["routing"].split("\n")[0].endswith("· Notification delivery"),
+          True)
+    check("an unmapped key keeps its name, spaced, never a repr",
+          SUP._facts("X", {"some_count": 3, "flag": False, "nested": {}}),
+          {"some_count": "3", "flag": "no"})
+
+    # THE PRODUCTION CALL: a real pass escalates the unrouted rooms and the
+    # card it sends is worded.
+    sent = []
+    asyncio.run(SUP.pass_once(notify=lambda cat, text, meta:
+                              sent.append(text)))
+    routed = [t for t in sent if "not configured" in t]
+    check("the pass sends the routing incident with worded facts",
+          (bool(routed), any("Live rules" in t for t in routed),
+           any("Configured" in t or "['" in t for t in routed)),
+          (True, True, False))
+
+
+def _re_plain(text):
+    import re as _re
+    return _re.sub(r"<[^>]+>", "", text)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_an_incident_names_the_release_running_at_detection_not_a_healthy_one():
+    """No caller passes `last_healthy_release`, so `incidents.packet`
+    filled it with the RUNNING release and the card printed "Last healthy
+    release: <the release with the problem>". The packet stores what it can
+    know -- the release at detection -- and the healthy one only when a
+    caller hands it one."""
+    import changelog
+    from ops import cards, incidents as I
+    _ops_store("ops-release.db")
+    p = I.packet("boom", subsystem="database")
+    check("the packet stores the release at detection, not a healthy one",
+          (p.get("release_at_detection"), "last_healthy_release" in p),
+          (changelog.RELEASES[0]["version"], False))
+    inc = {"id": 1, "subsystem": "database", "title": "boom",
+           "needs_human": True, "repair_packet": p}
+    t = cards.incident_card(inc)
+    check("the card says 'when detected', never 'last healthy'",
+          ("Release when detected: <code>" in t, "Last healthy" in t),
+          (True, False))
+    old = {**p, "last_healthy_release": ".406"}
+    old.pop("release_at_detection")
+    t = cards.incident_card({**inc, "repair_packet": old})
+    check("an old packet's key is read as what it held: the running release",
+          ("Release when detected: <code>.406</code>" in t,
+           "Last healthy" in t), (True, False))
+    q = I.packet("boom", subsystem="database", last_healthy_release=".401")
+    check("a caller that knows a healthy release still gets it printed",
+          "Last healthy release: <code>.401</code>"
+          in cards.incident_card({**inc, "repair_packet": q}), True)
+    tsx = open("dashboard/web/src/pages/OpsIncidents.tsx",
+               encoding="utf-8").read()
+    check("the dashboard reads the new key first",
+          "p.release_at_detection ?? p.last_healthy_release" in tsx, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
 def test_an_unknown_defect_becomes_an_incident_with_a_packet_and_no_patch():
     """§17, and the boundary the whole package is built around. For a
     problem with no safe playbook the system writes down evidence and
@@ -32004,7 +32540,7 @@ def test_an_unknown_defect_becomes_an_incident_with_a_packet_and_no_patch():
     p = inc[0]["repair_packet"]
     check("a packet was written", bool(p), True)
     for field in ("symptom", "subsystem", "detected_at", "facts",
-                  "likely_module", "last_healthy_release", "note"):
+                  "likely_module", "release_at_detection", "note"):
         check(f"the packet carries {field}", field in p, True)
     for forbidden in ("patch", "diff", "command", "script", "fix", "code"):
         check(f"and carries no {forbidden}", forbidden in p, False)
@@ -32573,6 +33109,56 @@ def test_ten_events_at_once_become_a_small_number_of_messages():
 
 @_restores_ops_env
 @_restores_admin_env
+def test_the_generic_fallback_shows_the_worth_its_whale_head_claims():
+    """The generic card's one production use is `producers.emit`'s fallback
+    when the wallet card cannot be drawn. It was headed WHALE BUY with
+    size, MC and liquidity and NO worth, printed the raw label slugs as its
+    assessment ("dormant_41d, whale"), and said "its worth here is a floor
+    rather than a total" about a worth it never showed. The gallery drew a
+    hand-written LARGE SELL (which nothing produces) instead."""
+    import asyncio
+    from ops import contract as c, delivery as DEL, producers as P
+    from ops import routing as R
+    ids = _ops_store("prod-fallback.db")
+    R.set_route(ids["TELEGRAM_GROUP:-100111"], c.WALLET, c.IMMEDIATE, "t")
+    send = _sink()
+    DEL.SENDER = send
+    hit = {**_producer_fixture(), "kind": "major",
+           "labels": ["dormant_10d", "whale"], "usdTotal": 612_000.0,
+           "positionCount": 23}
+    sig = P.wallet_alert(hit, 1)
+    t = P.generic_text(sig)
+    check("the worth is on the card, first, beside the whale claim",
+          (sig["metrics"].get("worth"), "<blockquote>Worth <b>$612k</b>" in t),
+          ("$612k", True))
+    check("the assessment is the cards' own words, not label slugs",
+          (sig["assessment"], "dormant_10d" in t), ("Dormant whale", False))
+    check("a priced wallet carries no floor sentence",
+          "floor" in t, False)
+    floor = P.wallet_alert({**hit, "usdKnown": False, "usdTotal": None,
+                            "solOnlyUsd": 2400.0}, 2)
+    check("a floor is printed as one, and only then explained",
+          ("at least $2.4k" in P.generic_text(floor),
+           "floor rather than a total" in P.generic_text(floor)), (True, True))
+    blind = P.wallet_alert({**hit, "usdKnown": False, "usdTotal": None,
+                            "labels": ["dormant_10d", "whale"]}, 3)
+    bt = P.generic_text(blind)
+    check("an unread worth withdraws the whale and says it was not read",
+          ("whale" in bt.split("\n")[1].lower(),
+           "worth could not be read" in bt, "floor" in bt),
+          (False, True, False))
+
+    # THE PRODUCTION CALL: emit sends exactly generic_text when the signal
+    # carries no card of its own.
+    asyncio.run(P.emit({**sig, "text": None}))
+    check("emit's fallback is generic_text, sent as is",
+          send.sent[-1]["text"] if send.sent else None, t)
+    check("LARGE_SELL is not LIVE: nothing produces a sell hit",
+          P.registry()[c.LARGE_SELL]["state"], c.DECLARED)
+
+
+@_restores_ops_env
+@_restores_admin_env
 def test_an_operations_card_never_promises_and_never_pads():
     """§10 and the oldest rule in this repository. A section with nothing
     in it is omitted rather than filled with a dash, and the words this
@@ -32628,6 +33214,201 @@ def test_an_operations_card_never_promises_and_never_pads():
 
 @_restores_ops_env
 @_restores_admin_env
+def test_a_failed_repair_says_why_and_whether_it_will_be_tried_again():
+    """REPAIR FAILED never printed the ledger's `verification_result`, so
+    the owner learned a repair failed and not why; and its meta said
+    "retried after the cooldown" on every failure -- beside "attempt 3 of
+    3", after which `playbooks.run` refuses (QUARANTINED, nothing sent).
+    The repair path raises its incident with needs_human False, so that
+    flag never said "needs a person" either."""
+    import asyncio
+    from ops import cards, contract as c, registry as REG
+    from ops import supervisor as SUP
+    _ops_store("ops-failed-why.db")
+    row = {"playbook": "restart_worker", "subsystem": "backfill_worker",
+           "status": c.FAILED, "issue": "a worker task is not running",
+           "action": "restart the worker task",
+           "previous_state": "BLOCKED/CRASHED", "new_state": "BLOCKED/CRASHED",
+           "verification_result": "RuntimeError: boom", "attempts": 1,
+           "repair_version": c.REPAIR_VERSION}
+    inc = {"title": "backfill_worker is not running (CRASHED)",
+           "needs_human": 0}
+    first = cards.repair_failed(row, inc)
+    check("it says why, in the panel when it fits",
+          "Result <b>RuntimeError: boom</b>" in first, True)
+    check("and that it will be tried again -- not that it was",
+          ("tried again after the cooldown if still seen" in first,
+           "retried after" in first, "needs a person" in first),
+          (True, False, False))
+    long = "the task is still CRASHED: RuntimeError: " + "x" * 60
+    t = cards.repair_failed({**row, "verification_result": long}, inc)
+    check("a long reason is whole in the fold, never a wrapped bold row",
+          (f"Result: {long}" in t, f"<b>{long}</b>" in t), (True, False))
+    check("the panel stays at four rows; the incident title is in the fold",
+          (len(t.split("<blockquote>")[1].split("</blockquote>")[0]
+               .split("\n")) <= 4, "Incident: backfill_worker" in t),
+          (True, True))
+    last = cards.repair_failed({**row, "attempts": c.repair_max_attempts()},
+                               inc)
+    check("the last attempt says no further attempt, and needs a person",
+          ("no further automatic attempt" in last,
+           "Automatic repair did not work · needs a person" in last,
+           "tried again" in last), (True, True, False))
+
+    # THE PRODUCTION CALL: a worker whose restart raises, through a pass.
+    class Dead:
+        def done(self): return True
+        def cancelled(self): return False
+        def exception(self): return RuntimeError("the loop raised")
+
+    def restart():
+        raise RuntimeError("cannot restart")
+    REG.register("backfill_worker", task=lambda: Dead(), restart=restart,
+                 health=lambda: {"enabled": True}, critical=True)
+    sent = []
+    asyncio.run(SUP.pass_once(notify=lambda cat, text, meta:
+                              sent.append((cat, text))))
+    failed = [t for cat, t in sent if cat == c.REPAIR_FAILED]
+    check("the pass sends REPAIR FAILED with the reason it failed",
+          (len(failed), any("the task is still CRASHED" in t
+                            for t in failed)), (1, True))
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_degraded_repair_reads_result_not_a_passing_check():
+    """REPAIR DEGRADED printed `verification_result` as a bold "Check"
+    value under "Action ran; the check did not confirm it" -- and for a
+    repair that changed nothing that value began "the check passed", so
+    the two lines read as opposites. It is "Result" now, a short sentence
+    ("nothing changed: X before and after"), and a state nobody measured
+    is said as such, never a bold UNMEASURED."""
+    import asyncio
+    from ops import cards, contract as c, playbooks as PB
+    _ops_store("ops-degraded-result.db")
+    PB.PLAYBOOKS["_test_noop"] = {
+        "kind": c.REPAIR, "automatic": "cache invalidation",
+        "issue": "a made-up problem", "action": "do nothing at all",
+        "run": lambda ctx: {"ok": True, "why": "did nothing"},
+        "verify": lambda ctx: {"ok": True, "why": "nothing was wrong"},
+        "severity": c.SEV_LOW, "subsystem": "providers"}
+    try:
+        got = asyncio.run(PB.run("_test_noop"))
+    finally:
+        PB.PLAYBOOKS.pop("_test_noop", None)
+    rep = got["repair"]
+    check("the ledger's sentence is short and names the state",
+          rep["verification_result"],
+          "nothing changed: UNMEASURED before and after")
+    t = cards.repaired(rep)
+    check("the card labels it Result, never Check, and claims no pass",
+          ("Result: nothing changed: UNMEASURED before and after" in t
+           or "Result <b>nothing changed" in t, "Check" in t,
+           "check passed" in t), (True, False, False))
+    check("an unmeasured state is not measured, not a bold token",
+          ("Now <i>not measured</i>" in t, "<b>UNMEASURED</b>" in t),
+          (True, False))
+    worker = cards.repaired({**rep, "previous_state": "DEGRADED/RUNNING",
+                             "new_state": "DEGRADED/RUNNING"})
+    check("two readings that match are 'unchanged'",
+          "Now <b>DEGRADED/RUNNING</b> · unchanged" in worker, True)
+    moved = cards.repaired({**rep, "verified": 1, "previous_state":
+                            "stranded=3", "new_state": "stranded=0"})
+    check("a ledger token is words",
+          "Now <b>0 stranded rows</b> · was 3 stranded rows" in moved, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_qa_failed_card_is_this_runs_card_with_this_runs_findings():
+    """The QA_FAILED card was handed `recent_runs(1)[0]` and
+    `open_findings(5)`. With browser QA on, `browserqa.queue` runs between
+    the audit and the notify and inserts a PENDING browser run -- so the
+    newest row was THAT one, and the failure was announced as "QA PASSED ·
+    Browser audit". And the five findings were the top open ones of any
+    run, kind or severity, under a head counting only this run's."""
+    import asyncio
+    from ops import contract as c, qa as QA, worker as W
+    import time as _time
+    _ops_store("ops-qa-card.db", OPS_QA_BROWSER_ENABLED="1")
+    other = QA.start_run(c.BROWSER, "SCHEDULE", now=int(_time.time()) - 3600)
+    QA.record_findings(other, [{"route": "/admin/elsewhere",
+                                "kind": c.QA_LAYOUT, "severity": "P0",
+                                "problem": "an overflow another run saw"}])
+    real = QA.semantic
+    QA.semantic = lambda: {
+        "kind": c.SEMANTIC, "checked": 5, "routes": 5,
+        "version": c.QA_VERSION, "consistency": {"ok": True},
+        "findings": [
+            {"route": "/admin/tokens", "kind": c.QA_API, "severity": "P1",
+             "problem": "reads /tokens/top, which no mounted admin route "
+                        "serves", "viewport": None, "evidence": {}},
+            {"route": "/admin/x", "kind": c.QA_ROUTING, "severity": "P2",
+             "problem": "this page is in no workspace", "viewport": None,
+             "evidence": {}}],
+        "failed": 1, "warned": 1, "passed": 3, "state": c.QA_FAIL}
+    sent = []
+    try:
+        asyncio.run(W.pass_once(notify=lambda cat, text, meta:
+                                sent.append((cat, text))))
+    finally:
+        QA.semantic = real
+    cards_ = [t for cat, t in sent if cat == c.QA_FAILED]
+    t = cards_[0] if cards_ else ""
+    check("a browser run was queued between the audit and the notify",
+          QA.recent_runs(1)[0]["kind"], c.BROWSER)
+    check("and the card is still the SEMANTIC run's: FAILED, not PASSED",
+          (len(cards_), t.startswith("🧪 <b>QA 1 FAILED</b>"),
+           "Semantic audit" in t, "PASSED" in t), (1, True, True, False))
+    check("with that run's findings only",
+          ("/admin/tokens" in t, "/admin/x" in t,
+           "another run saw" in t), (True, True, False))
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_qa_command_answers_with_the_same_card_the_room_gets():
+    """/qa answered with a v2 `render.fit` list ("FULL QA", bullets, an
+    "Open findings" count of every run) that the gallery never drew, while
+    the gallery's QA card was one only a routed QA_FAILED message used.
+    /qa is `cards.qa_card` now, with the browser half and the navigation
+    check as rows -- and an unread consistency check is "not checked",
+    never NO."""
+    import asyncio
+    from ops import contract as c, qa as QA, telegram as OT
+    _ops_store("ops-qa-reply.db")
+    real = QA.semantic
+    QA.semantic = lambda: {
+        "kind": c.SEMANTIC, "checked": 4, "routes": 4,
+        "version": c.QA_VERSION, "consistency": {"ok": True},
+        "findings": [{"route": "/admin/tokens", "kind": c.QA_API,
+                      "severity": "P1", "problem": "reads /nowhere",
+                      "viewport": None, "evidence": {}}],
+        "failed": 1, "warned": 0, "passed": 3, "state": c.QA_FAIL}
+    try:
+        t = asyncio.run(OT.qa_card("tester"))
+    finally:
+        QA.semantic = real
+    check("the reply is the QA card",
+          (t.startswith("🧪 <b>QA 1 FAILED</b> · Dashboard"),
+           "FULL QA" in t), (True, False))
+    check("with the browser half said, and the navigation check",
+          ("Browser <i>OPS_QA_BROWSER_ENABLED is not 1</i>" in t,
+           "Navigation <b>agrees with the router</b>" in t), (True, True))
+    check("and this run's finding", "reads /nowhere" in t, True)
+    unread = OT.qa_reply({}, {"failed": 0, "kind": "semantic"}, [],
+                         {"available": True, "state": c.QA_PENDING})
+    check("an unread consistency check is not checked, never NO",
+          ("Navigation <i>not checked</i>" in unread, "NO" in unread),
+          (True, False))
+    from tools import card_fixtures as cf
+    check("and the gallery draws the reply",
+          "ops.telegram.qa_reply" in {fx.renderer
+                                      for fx in cf.ALERT_FIXTURES}, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
 def test_an_ops_card_never_prints_a_gap_as_a_finding():
     """CARD SYSTEM v3 on the ops cards (owner 2026-10-10: "all these alert
     cards aren't looking good ... design it like a pro"). The v2 repair
@@ -32646,7 +33427,7 @@ def test_an_ops_card_never_prints_a_gap_as_a_finding():
     check("and nothing unrecorded prints as None",
           ("None" in rep, "Issue" in rep), (False, False))
     check("its failed check is said as such",
-          "Check <i>did not pass</i>" in rep, True)
+          "Result <i>the check did not pass</i>" in rep, True)
     failed = cards.repair_failed({"subsystem": "Helius webhook",
                                   "action": "re-registered the webhook"})
     check("a failed repair's unread state is not recorded, never unchanged",
@@ -33571,12 +34352,19 @@ def test_the_wallet_producer_does_not_re_decide_what_an_alert_is():
         check(f"{labels} routes nothing",
               P.wallet_alert({**base, "labels": labels}), None)
 
-    # A wallet that would not price is a FLOOR, and the card says so.
+    # A wallet that would not price is UNKNOWN, and the card says so -- a
+    # floor sentence only beside a floor figure (below).
     poor = P.wallet_alert({**base, "usdKnown": False})
     check("an unpriced wallet is declared unknown, not zero",
-          any("floor" in u for u in poor["unknown"]), True)
+          (poor["unknown"], "worth" in poor["metrics"]),
+          (["the wallet's worth could not be read"], False))
     check("and the coverage says partial", poor["coverage"],
           "partially priced")
+    floor = P.wallet_alert({**base, "usdKnown": False, "solOnlyUsd": 2400.0})
+    check("a floor is printed as one, with its sentence",
+          (floor["metrics"].get("worth"),
+           any("floor" in u for u in floor["unknown"])),
+          ("at least $2.4k", True))
     rich = P.wallet_alert(base)
     check("a priced one claims nothing extra", rich["unknown"], [])
 
@@ -33785,9 +34573,11 @@ def test_a_repeat_buy_in_the_home_room_replies_to_the_first_card_and_copies():
     check("with one-tap Copy wallet and Copy CA buttons",
           [(b["text"], b["copy_text"]["text"]) for b in row],
           [("📋 Copy wallet", base["owner"]), ("📋 Copy CA", base["mint"])])
+    # An unread worth is said as unread; the floor sentence went with no
+    # floor figure beside it (it explained a worth the card never showed).
     check("the ledger fields stay (the generic card's fallback)",
-          (any("floor" in u for u in sig["unknown"]), sig["coverage"]),
-          (True, "partially priced"))
+          (sig["unknown"], sig["coverage"]),
+          (["the wallet's worth could not be read"], "partially priced"))
     check("a room-relative figure never reaches another room",
           cards.wallet_alert({**dca, "mcapAtWatch": 100_000})
           == cards.wallet_alert(dca), True)
@@ -33989,8 +34779,15 @@ def test_no_live_category_disappeared_and_the_screen_matches_the_backend():
         check(f"{cat} is still live", reg[cat]["state"], c.LIVE)
     # And the ones this pass wired.
     for cat in (c.WHALE_BUY, c.FRESHIE_BUY, c.DORMANT_REENTRY,
-                c.LARGE_SELL, c.CONVICTION, c.BUNDLE_LIKE):
+                c.CONVICTION, c.BUNDLE_LIKE):
         check(f"{cat} is live now", reg[cat]["state"], c.LIVE)
+    # Changed on purpose: LARGE_SELL was LIVE on paper and could never
+    # fire -- it needs a hit of kind 'sell' and no judge makes one. Not a
+    # LIVE category losing its producer; a false LIVE corrected.
+    check("LARGE_SELL is DECLARED, naming why nothing can send it",
+          (reg[c.LARGE_SELL]["state"],
+           "no judge produces one" in reg[c.LARGE_SELL]["why"]),
+          (c.DECLARED, True))
     # INVESTIGATION_RESULT and ALERT_CANDIDATE were in this list. The
     # investigation agent was the only thing that could emit either, and
     # it was deleted -- so they went too rather than being left routeable
@@ -36692,7 +37489,9 @@ def test_help_names_no_retired_system_and_no_false_dm_promise():
           "/topwallets" in " ".join(helpmenu.panel(w, is_admin=False)
                                     for w in helpmenu.PAGES), False)
     check("the setup intro names no retired system either",
-          bool(retired.search(re.sub(r"<[^>]+>", "", intro.GREETING))), False)
+          bool(retired.search(re.sub(r"<[^>]+>", "",
+                                     intro.greeting("owner", "group")))),
+          False)
     check("the published bot description no longer describes A/B tiers",
           "A-tier" in open(st.__file__, encoding="utf-8").read().split(
               "setMyDescription")[1][:600], False)

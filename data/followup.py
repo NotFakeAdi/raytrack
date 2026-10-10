@@ -209,9 +209,13 @@ def due(limit: int = 10) -> list[dict]:
     """
     return engine.query(
         "SELECT f.*, a.chat_id, a.message_id, a.symbol, a.alert_type, "
-        "a.trigger_mcap AS trigger_mcap, "
+        "a.trigger_mcap AS trigger_mcap, aw.worth_usd AS worth_usd, "
         "i.signal_score FROM alert_followups f "
         "JOIN alerts a ON a.id=f.alert_id "
+        # The buyer's worth AT the alert, exact only (record.py stores NULL
+        # for a floor): a follow-up calling it "Whale" must show the money.
+        "LEFT JOIN alert_wallets aw ON aw.alert_id=f.alert_id "
+        "  AND aw.chain=f.chain AND aw.wallet=f.wallet "
         "JOIN tracking t ON t.chat_id=a.chat_id AND t.chain=f.chain "
         "  AND t.token=f.token AND t.status='active' AND t.expires_at>? "
         "LEFT JOIN alert_intel i ON i.alert_id=f.alert_id AND i.chain=f.chain "

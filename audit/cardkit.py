@@ -173,7 +173,7 @@ LABELS: frozenset[str] = frozenset({
     "MC", "Liq", "Worth", "Holds", "Kept", "Buys", "Record", "Got", "Sold",
     "Sent", "Cost", "Realised", "Held", "Token", "Peak", "Followed",
     "Volume", "Buyers", "Funded", "Basis", "Not known", "Last block",
-    "Refusals", "Issue", "Action", "Check", "In", "Out", "Now"})
+    "Refusals", "Issue", "Action", "Check", "In", "Out", "Now", "Entry"})
 
 #: CAPS words that may appear below line 1 (units and acronyms).
 CAPS_OK = frozenset({"CA", "MC", "UTC", "DYOR", "KOL", "FDV", "SOL", "ETH",
@@ -778,8 +778,11 @@ def card(head_html: str, *, top=(), panel_html: str | None = None,
         if i:
             prev = blocks[i - 1][-1]
             nxt = blk[0]
+            # Text against a box needs no blank line (the box's margin is
+            # the gap); two boxes keep one, or Telegram stacks them into
+            # what reads as one long box.
             beside_quote = (prev.endswith("</blockquote>")
-                            or nxt.startswith("<blockquote"))
+                            != nxt.startswith("<blockquote"))
             if not (beside_quote and QUOTE_GAP == "\n"):
                 elements.append("")
         elements.extend(blk)

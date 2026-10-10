@@ -899,9 +899,11 @@ def _followup(state: str, **over):
             "wallet": HEEHAW_BUYER, "token": HEEHAW, "chain": "solana",
             "market_pct": -10.0, "signal_score": 72.0, "buys_since": 0,
             "sells_since": 0, "basis": "trades recorded by the watcher",
+            "alert_type": "whale", "entry_usd": 1100.0, "worth_usd": 2_300_000.0,
+            "trigger_mcap": 4_100_000.0, "position_usd": 551.0,
             "dashboardUrl": f"{DASH}/admin/wallets/solana/{HEEHAW_BUYER}"}
     if state == "added":
-        step.update(added_usd=2300.0, buys_since=1)
+        step.update(added_usd=25_800.0, buys_since=23)
     if state in ("reduced", "exited"):
         step.update(sold_usd=2400.0, market_pct=84.0, sells_since=2,
                     detail={"sold_share_pct": 93.0 if state == "reduced"

@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.415",
+        "headline": "Every card on the new design: commands, scans, help, ops, market signals",
+        "fixed": [
+            "<b>1h and 24h updates</b> no longer show a \"Position\" figure that "
+            "contradicted what the wallet added. They show the alert's own buy "
+            "and market cap, what the wallet did since, and the market cap now.",
+        ],
+        "changed": [
+            "<b>/scan, /price, /holders, /walletcheck, /watchlist, /settings "
+            "and /help</b> use the same boxed layout as the alerts.",
+            "<b>Ops cards, volume and coordinated-buy signals, announcements "
+            "and the welcome pages</b> are on it too.",
+            "Two boxes in a row keep a line between them, so they don't read "
+            "as one long box.",
+        ],
+    },
+    {
         "version": "2026.09.25.414",
         "headline": "Cards look finished: no gaps around boxes, fuller 1h/24h updates",
         "changed": [

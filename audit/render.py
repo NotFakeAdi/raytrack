@@ -3858,6 +3858,13 @@ def followup(step: dict) -> str:
         state, (str(state).upper(), None))
 
     rows = []
+    # What the alert was, first: the reply can land without its alert, and
+    # "ADDED $25.8k" means nothing without the buy it is measured from. The
+    # alert's own buy and its cap, both stored on the alert.
+    entry, trig = step.get("entry_usd"), step.get("trigger_mcap")
+    if entry:
+        rows.append(cardkit.row("Entry", money(entry),
+                                f"at {money(trig)} MC" if trig else None))
     if state == "added":
         if not added:
             rows.append(cardkit.row("Buys", str(buys), "<i>unpriced</i>",
@@ -3880,22 +3887,17 @@ def followup(step: dict) -> str:
             else "unknown, the sale was not priced"))
     if state == "holding":
         rows.append(cardkit.row("Sold", missing="no sell seen since the alert"))
-    # The position now against the alert -- the owner: "this is not the
-    # updated card" over a panel of two thin rows. Only what was measured.
-    pos, entry = step.get("position_usd"), step.get("entry_usd")
-    if pos is not None and state != "exited":
-        rows.insert(0, cardkit.row(
-            "Position", money(pos),
-            f"was {money(entry)} at the alert" if entry else None))
-    if state in ("added", "holding") and (sells or 0) > 0:
-        rows.append(cardkit.row("Sells", str(sells), qualifier="since the alert"))
+    # No "Position" row. .414 printed the stored `positions.cost_usd` as
+    # "Position $551 · was $1.1k at the alert" under "ADDED $25.8k" (owner,
+    # 2026-10-10, "mehh"): a cost basis read as a value, beside the alert's
+    # ONE buy read as the position then -- three numbers that cannot all be
+    # true. The card shows what the trades since the alert say, nothing else.
     # The market, last and clearly separate. §23: a call that went +200%
     # while the buyer sold at +12% is not a good call for whoever followed
     # it, and one number cannot say that. A move nobody measured is said so,
     # never printed flat. The cap now is the alert's cap moved by the same
     # measured move -- never invented when either is missing.
     mp = step.get("market_pct")
-    trig = step.get("trigger_mcap")
     if mp is not None and trig:
         rows.append(cardkit.row("MC", money(float(trig) * (1 + float(mp) / 100)),
                                 f"{cardkit.move(mp)} since the alert"))
@@ -3910,15 +3912,22 @@ def followup(step: dict) -> str:
 
     wallet = step.get("wallet")
     # Who it is, in the alert's own word ("Whale"), not a bare "Wallet". A
-    # whale word only beside money the card shows (`money_shown`).
+    # whale is a claim about the WALLET's worth (H4), so the word stays only
+    # beside the worth the alert measured, and only while the panel has room
+    # for it; otherwise `who` drops the money noun ("Dormant wallet").
     phrase = _FOLLOWUP_WHO.get(str(step.get("alert_type") or "").lower())
+    worth = step.get("worth_usd")
+    worth_shown = False
+    if worth and len(rows) < cardkit.PANEL_ROWS:
+        rows.insert(1 if entry else 0, cardkit.row(
+            "Worth", money(worth), qualifier="at the alert"))
+        worth_shown = True
     return cardkit.card(
         cardkit.head("followup", figure, tag=f"{hz} · {tag}" if hz else tag,
                      slot_html=_token_slot(chain, step.get("token"),
                                            step.get("symbol"))),
         top=[cardkit.who(chain=chain, wallet=wallet, name=nickname(wallet),
-                         phrase=phrase,
-                         money_shown=step.get("position_usd") is not None)],
+                         phrase=phrase, money_shown=worth_shown)],
         panel_html=cardkit.panel(*rows[:cardkit.PANEL_ROWS]),
         foot=[cardkit.ca(step.get("token")),
               cardkit.meta(chain=chain, chart=step.get("token"),

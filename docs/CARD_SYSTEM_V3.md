@@ -201,7 +201,8 @@ beside an italic value.
 Labels allowed on ALERT/DIGEST rows (`cardkit.LABELS`): MC, Liq, Worth,
 Holds, Kept, Buys, Record, Got, Sold, Sent, Cost, Realised, Held, Token, Peak,
 Followed, Volume, Buyers, Funded, Basis, Not known, Last block, Refusals,
-Issue, Action, Check, In, Out, Now.
+Issue, Action, Check, In, Out, Now, Entry (the alert's own buy and cap, on a
+follow-up).
 
 Row priority when there are more than 4: watch first buy MC, Got, Worth,
 Record, Liq; watch add MC, Got, Holds, Buys, Record, Liq. The market is one

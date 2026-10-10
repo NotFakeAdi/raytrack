@@ -1752,7 +1752,13 @@ def test_the_public_note_needs_a_signature():
     check("it sits pending until pressed", row["state"], "pending")
     check("direct messages are included in the reach",
           any(c > 0 for c in row["chats"]), True)
-    check("the preview carries the whole text", post[:40] in broadcast.card(bid, row), True)
+    # Compared with the note's quotes opened up, as the preview shows it
+    # (Telegram cannot nest a quote); the note's box now sits right under its
+    # head line, so its first 40 characters run into a <blockquote> tag.
+    import re
+    opened = re.sub(r"</?blockquote(?: expandable)?>", "", post)
+    check("the preview carries the whole text",
+          opened[:40] in broadcast.card(bid, row), True)
 
 def test_a_v3_card_through_the_approval_gate_is_never_a_nested_quote():
     """CARD SYSTEM v3 put the public note's news in quotes (owner
@@ -13183,14 +13189,59 @@ def test_the_tracking_update_carries_the_button_that_stops_it():
             return Resp()
 
     stop_data = next(d for d in datas if str(d).startswith("a:tk:st:"))
-    asyncio.run(commands.handle_callback(Client(), {
-        "id": "cb", "data": stop_data, "from": {"id": 42},
-        "message": {"chat": {"id": CHAT, "type": "supergroup"},
-                    "message_id": 5}}))
+    # The room is allowed, as a real tracking room is: a press in a locked
+    # room does nothing (handle_callback's access gate), and this test only
+    # passed in the serial run because an earlier test left access open.
+    import access
+    real_allowed = access.is_allowed
+    access.is_allowed = lambda chat_id: True
+    try:
+        asyncio.run(commands.handle_callback(Client(), {
+            "id": "cb", "data": stop_data, "from": {"id": 42},
+            "message": {"chat": {"id": CHAT, "type": "supergroup"},
+                        "message_id": 5}}))
+    finally:
+        access.is_allowed = real_allowed
     check("the subscription is stopped",
           dt.get(CHAT, "solana", TOK)["status"], ts.STOPPED)
     check("and the worker will not pick it up again",
           [s for s in ts.due(limit=50) if s["chat_id"] == CHAT], [])
+
+
+def test_the_24h_update_never_sets_a_stored_cost_beside_what_was_added():
+    """Reported 2026-10-10 with a live 24h card, "mehh": "ADDED $25.8k" over
+    "Position $551 · was $1.1k at the alert". The $551 was the stored
+    `positions.cost_usd` read as what the wallet holds, and the $1.1k the
+    alert's ONE buy read as the position then -- three figures that cannot
+    all be true on one card. The card now says what the alert was (its buy
+    and cap) and what the trades since then say, and nothing it cannot."""
+    import re
+    from audit import render
+    step = {"symbol": "HeeHaw", "horizon": "24h", "state": "added",
+            "wallet": "922M9fJrq8pUbPGd2kZ1sJmTrQ6qW4kpS1YdJ3XGtZpk",
+            "token": "EEpng77ZPn9FbgbT4xsRjwuxNCcMBYq3HTwEscyTpump",
+            "chain": "solana", "alert_type": "whale", "market_pct": -66.0,
+            "trigger_mcap": 4_100_000.0, "entry_usd": 1100.0,
+            "position_usd": 551.0, "added_usd": 25_800.0, "buys_since": 23,
+            "sells_since": 0, "basis": "trades recorded by the watcher",
+            "worth_usd": 2_300_000.0}
+    card = render.followup(step)
+    plain = re.sub(r"<[^>]+>", "", card)
+    check("no Position row from a stored cost", "Position" in plain, False)
+    check("the $551 cost is nowhere on the card", "$551" in plain, False)
+    check("the alert's buy is called the entry, with its cap",
+          "Entry $1.1k · at $4.1M MC" in plain, True)
+    check("the buys since the alert are counted",
+          "Buys 23 since the alert" in plain, True)
+    check("the cap now is the alert's cap moved by the measured move",
+          "MC $1.4M" in plain, True)
+    check("the buyer keeps the alert's word", "Whale ·" in plain, True)
+    check("beside the worth the alert measured",
+          "Worth $2.3M at the alert" in plain, True)
+    no_worth = re.sub(r"<[^>]+>", "", render.followup(
+        {**step, "worth_usd": None}))
+    check("with no measured worth there is no whale",
+          "whale" in no_worth.lower(), False)
 
 
 def test_a_position_crossing_is_not_a_purchase_and_every_wallet_links_out():

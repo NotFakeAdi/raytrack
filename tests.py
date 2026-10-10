@@ -856,8 +856,11 @@ def test_the_quote_never_invents_a_number():
     check("the price survives being under a cent", "0.000172" in good, True)
     check("the market cap is there", "$168k" in good, True)
     check("liquidity too", "$37.0k" in good, True)
-    check("the hour's buys and sells are split out", "🟢 43" in good, True)
-    check("the holder count is exact when it was counted", "962 holders" in good, True)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): words, not
+    # 🟢/🔴, inside a row; the count is a `Holders <b>n</b>` row.
+    check("the hour's buys and sells are split out", "43 buys · 39 sells" in good, True)
+    check("the holder count is exact when it was counted",
+          "Holders <b>962</b>" in good, True)
     check("pools are named rather than folded in", "pools and vaults hold 18% more" in good, True)
     check("and the age is readable", "1d old" in good, True)
 
@@ -878,7 +881,7 @@ def test_the_quote_never_invents_a_number():
 
     missing = render.price_card({"mint": "M" * 43, "found": False})
     check("an address with nothing behind it is not a crash",
-          "Nothing found" in missing, True)
+          "NOTHING FOUND" in missing, True)
 
     # A quote must not quietly spend the scan allowance.
     import inspect
@@ -891,9 +894,14 @@ def test_the_quote_never_invents_a_number():
 
     kb = render.price_keyboard("M" * 43, base["market"])
     btns = [b for row in kb["inline_keyboard"] for b in row]
+    # No Chart button (CARD SYSTEM v3, P5): the ticker on line 1 IS the
+    # chart link, and a button that repeats a link is noise.
     check("the next steps are offered",
           sorted(b["text"].split()[-1] for b in btns),
-          ["Chart", "Refresh", "Watch", "scan"])
+          ["Refresh", "Watch", "scan"])
+    check("and the chart is the ticker's own link",
+          'href="' in good.split(chr(10))[0]
+          and "$TEST</a>" in good.split(chr(10))[0], True)
     check("callback data fits Telegram's 64 bytes",
           max(len(b.get("callback_data", "").encode()) for b in btns) <= 64, True)
 
@@ -1400,14 +1408,16 @@ def test_a_price_move_cannot_be_misread():
         "token": {}, "ageSeconds": 90_000, "liqRatio": 4.6,
         "holders": {"owners": 957, "capped": False, "top": [2.5, 2.4, 2.3, 2.3, 2.1],
                     "top10Pct": 21.0, "pooledPct": 17.0}})
-    check("the card shows the arrow", "▼ 28% in 24h" in card, True)
+    # CARD SYSTEM v3: the market row's move is "24h ▼ 28%", as on every
+    # alert -- the arrow still before the digits.
+    check("the card shows the arrow", "24h ▼ 28%" in card, True)
     check("the hour does not repeat its own window", "17% in 1h" in card, False)
     check("each holder carries its own per cent sign",
           "2.5%" in card and "2.4%" in card, True)
     check("and they are not run together as one number",
           "2.5·2.4" in card, False)
     check("the row says what those numbers are",
-          "biggest wallets" in card, True)
+          "Biggest wallets" in card, True)
 
 def test_the_card_leads_with_what_it_is_opened_for():
     """Reported: "when someone does this, what do they wanna know? the mc,
@@ -1427,20 +1437,27 @@ def test_the_card_leads_with_what_it_is_opened_for():
                     "top10Pct": 21.0, "pooledPct": 17.0}})
 
     marked = card.split("<blockquote>")[1].split("</blockquote>")[0]
-    check("there is exactly one marked block", card.count("<blockquote>"), 1)
-    check("the market cap is in it", "mcap" in marked, True)
-    check("so is the day's move", "in 24h" in marked, True)
-    check("and what is happening right now", "1h" in marked and "🟢" in marked, True)
+    # CARD SYSTEM v3 (owner 2026-10-10: "all these alert cards aren't
+    # looking good, unorganised, poor texting and formatting ... design it
+    # like a pro"): ONE untitled box of numbers leads -- the cap and the
+    # day's move first, then the hour -- and the holders and the contract
+    # follow in titled boxes of their own.
+    check("the first box is the untitled one",
+          marked.startswith("<b>"), False)
+    check("the market cap leads it", marked.startswith("MC <b>$173k</b>"), True)
+    check("with the day's move", "24h ▼ 27%" in marked, True)
+    check("and what is happening right now",
+          "1h <b>" in marked and "29 buys" in marked, True)
 
-    # The supporting numbers must be outside it, or the mark means nothing.
-    for detail in ("Liquidity", "holders", "biggest wallets", "Volume"):
-        check(f"{detail} is not competing for the mark", detail in marked, False)
+    # The holder detail is its own box, after the numbers.
+    for detail in ("Holders", "Biggest wallets"):
+        check(f"{detail} is not competing for the first box",
+              detail in marked, False)
         check(f"but {detail} is still on the card", detail in card, True)
-
-    # Order: the block comes before the detail, not after.
-    check("the mark comes before the detail",
-          card.index("</blockquote>") < card.index("Liquidity"), True)
-    check("and the ticker still leads the card", card.index("<b>T</b>") < card.index("<blockquote>"), True)
+    check("the numbers come before the detail",
+          card.index("</blockquote>") < card.index("Biggest wallets"), True)
+    check("and the ticker still leads the card",
+          card.split(chr(10))[0].endswith("$T</a>"), True)
 
 def test_every_address_on_a_card_says_what_it_is():
     """Reported: "mention as ca- and buyer - to avoid confusion". A tracked
@@ -1489,7 +1506,7 @@ def test_every_address_on_a_card_says_what_it_is():
     quote = render.price_card({"mint": M, "found": True, "symbol": "P",
                                "market": {"priceUsd": 1.0, "marketCap": 1000},
                                "token": {}, "holders": {}})
-    check("so does the price card", "<b>CA</b>" in quote, True)
+    check("so does the price card", f"CA <code>{M}</code>" in quote, True)
 
 def test_the_market_cap_is_where_the_eye_lands():
     """Reported: "when a user watches for the first time, its hard to see the
@@ -1616,7 +1633,9 @@ def test_holder_count_over_a_window():
                               span="14h")
     check("the count now leads the card", "949" in card, True)
     check("the asked-for window is answered", "Over the last 14h" in card, True)
-    check("with the direction and the size", "▼" in card and "-191" in card, True)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the arrow
+    # carries the sign, so no ASCII minus is left to read as a hyphen.
+    check("with the direction and the size", "▼ 191" in card, True)
     check("the index windows are named as its own",
           "Jupiter's own windows" in card, True)
 
@@ -1651,8 +1670,10 @@ def test_watching_something_already_watched_asks_first():
 
     until = int(_t.time()) + 5 * 86400
     card = render.watch_already("M" * 43, "POGGERS", until, 205_000, 190_000)
-    check("it says it is already running", "Already watching" in card, True)
-    check("with how long is left", "left" in card, True)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the state
+    # is line 1's bold CAPS tag, the time left the box's first row.
+    check("it says it is already running", "ALREADY WATCHING" in card, True)
+    check("with how long is left", "Left <b>" in card, True)
     check("and when it ends", "until" in card, True)
     check("the cap now is there", "$205k" in card, True)
     check("and the cap it began at", "$190k" in card, True)
@@ -2253,15 +2274,16 @@ def test_a_notable_wallet_shows_what_it_actually_paid():
     check("and how many buys it averages", "over 34 buys" in card, True)
     check("measured against what it still holds",
           "on what it still holds" in card, True)
-    # .181: labels plain, values bold (the card is sectioned like every card).
+    # .181: labels plain, values bold; CARD SYSTEM v3 (owner 2026-10-10,
+    # "design it like a pro"): the v3 row, `Label <b>value</b>`.
     check("the first entry is marked as the first",
-          "First entry — <b>" in card, True)
+          "First entry <b>" in card, True)
 
     # One buy: the average IS the entry, and saying it twice is noise.
     once = render.wallet({**row, "buys": 1, "sells": 0}, 0, 1)
     check("a single buy shows one entry", "Avg entry" in once, False)
     check("and does not call it the first", "<i>first</i>" in once, False)
-    check("and reads properly", "Bought once, never sold" in once, True)
+    check("and reads properly", "bought once, never sold" in once, True)
     check("a single sale reads properly too",
           "sold once" in render.wallet({**row, "sells": 1}, 0, 1), True)
 
@@ -2697,6 +2719,10 @@ def test_every_alert_card_follows_the_one_skeleton():
            "· first buy" in card("watch first buy · proven dormant"),
            "· 36 earlier txs here" in card("watch first buy · 36 earlier")),
           (False, False, True, True))
+    # H4 reads an alert's WHO line. A PANEL's line 2 is a sentence or a
+    # nickname ("I post when a whale ... buys", "UncleWhale"), not a claim
+    # about money: its wallet phrase is built with `money_shown` instead.
+    panels = {fx.name for fx in cf.ALERT_FIXTURES if fx.budget == "panel"}
     for name, t in built.items():
         # A nickname is the room's own word ("UncleWhale"), not a claim
         # about money: only the card's words are held to H4 -- the nicknames
@@ -2704,7 +2730,8 @@ def test_every_alert_card_follows_the_one_skeleton():
         who = t.split("\n")[1]
         for nick in cf.NAMES.values():
             who = who.replace(nick, "")
-        if _re.search(r"\bwhale\b", cardkit.visible(who).lower()):
+        if _re.search(r"\bwhale\b", cardkit.visible(who).lower()) \
+                and name not in panels:
             check(f"H4 {name}: a whale only beside the money it claims",
                   any(l.startswith(("Worth <b>", "Holds <b>",
                                     "<blockquote>Worth <b>"))
@@ -2787,6 +2814,71 @@ def test_every_alert_card_follows_the_one_skeleton():
               cardkit.head("buy", "$1"), panel_html=cardkit.panel(
                   *[cardkit.row("MC", f"${i}") for i in range(9)]),
               budget=cardkit.ALERT), strict=True), True)
+
+
+def test_every_command_reply_is_a_cardkit_panel_with_no_empty_space():
+    """Owner, 2026-10-10: "all these alert cards aren't looking good,
+    unorganised, poor texting and formatting ... design it like a pro" --
+    and, with the port, "also see empty spaces". The replies a person asks
+    for (/price, /holders, /scan and its deep dives, a holder, the four
+    /walletcheck pages, the watch and dormant screens, the tracking panel,
+    /settings) are assembled by `cardkit.card` on the PANEL budget, each is
+    in the registry the skeleton test measures, and none carries a line
+    that shows nothing, an empty tag or a stray space. Then the two traps of
+    the port: a list box is ONE `fit()` element, so it is bounded before it
+    is boxed and counts what it left out against every row; and a box with
+    nothing in it is no box at all."""
+    import inspect
+    import re as _re
+    import time as _t
+    import commands
+    from audit import render
+    from tools import card_fixtures as cf
+    family = (render.price_card, render.holder_card, render.summary,
+              render.coordination_card, render.wallet, render._check_main,
+              render._check_verdict, render._check_record,
+              render._check_performance, render.dormant_picker,
+              render.dormant_card, render.watch_offer, render.watch_ask_custom,
+              render.watch_started, render.watch_already, render.watch_list,
+              render.tracking_panel, commands._settings_card)
+    for fn in family:
+        src = inspect.getsource(fn)
+        check(f"{fn.__name__} is assembled by cardkit on the PANEL budget",
+              (bool(_re.search(r"\b(cardkit|kit)\.card\(", src)),
+               "PANEL" in src, bool(_re.search(r"\[:4096\]|\[:CAP\]", src))),
+              (True, True, False))
+    names = {fx.renderer for fx in cf.ALERT_FIXTURES if fx.budget == "panel"}
+    check("every one is in the registry the skeleton test measures",
+          names >= {"render.price_card", "render.holder_card", "render.summary",
+                    "render.coordination_card", "render.wallet",
+                    "render.wallet_check", "render.dormant_picker",
+                    "render.dormant_card", "render.watch_offer",
+                    "render.watch_ask_custom", "render.watch_started",
+                    "render.watch_already", "render.watch_list",
+                    "render.tracking_panel", "commands._settings_card"}, True)
+    for fx in cf.COMMAND_FIXTURES:
+        check(f"{fx.name}: no empty space", cf.empty_space(fx.build()[0]), [])
+    check("the checker sees a gap when there is one",
+          (bool(cf.empty_space("A\n<i> </i>")), bool(cf.empty_space("A  B")),
+           bool(cf.empty_space("A <b></b>"))), (True, True, True))
+
+    now = int(_t.time())
+    rows = [{"wallet": f"Wa11et{i:04d}" + "y" * 34, "gapSec": 86400 * (90 - i),
+             "wokeSec": 900, "at": now - 60, "buyUsd": 4820, "buys": 3,
+             "checked": 1, "posAt": now, "costUsd": 4820,
+             "why": ["silent for 3 months before this, last active Jul 15"]}
+            for i in range(60)]
+    text, _ = render.dormant_card("ZCAT", "Mint" + "z" * 40, rows)
+    shown = len(_re.findall(r"(?m)^(?:<blockquote>)?\d+\. ", text))
+    check("a list that outgrows the card is bounded, never dropped whole",
+          (len(text) <= render.CAP, 0 < shown < 60, "<blockquote>" in text),
+          (True, True, True))
+    check("and counts what it left out against EVERY row, not the 30 built",
+          f"and {60 - shown} more" in text, True)
+    check("a box with nothing in it is no box",
+          (render._kit_section("Empty", ["", None]),
+           render._kit_section("One", ["a"])),
+          (None, "<blockquote><b>One</b>" + chr(10) + "a</blockquote>"))
 
 
 def test_the_card_gallery_draws_every_card_and_flags_a_refusal():
@@ -3470,19 +3562,23 @@ def test_every_card_reports_worth_the_same_way():
          "usdTotal": 0, "stableUsd": 0, "positionCount": 0, "positions": [],
          "txCount": 5, "txExact": True, "firstTxTs": 0, "lastTxTs": 0}
 
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the card's
+    # worth row IS the alert's -- `worth_line`, the one statement -- so the
+    # two cannot word the same reading differently.
     def worth(extra):
         card = render.wallet_check({**r, **extra})
-        return next(l for l in card.splitlines() if "Net worth" in l)
+        return next(l for l in card.splitlines()
+                    if l.removeprefix("<blockquote>").startswith("Worth"))
 
     check("/walletcheck says empty when it means empty",
-          "nothing" in worth({"usdKnown": True}), True)
+          "empty" in worth({"usdKnown": True}), True)
     check("and does not call that unreadable",
-          "could not be priced" in worth({"usdKnown": True}), False)
+          "could not be read" in worth({"usdKnown": True}), False)
     check("a chain floor is printed there too",
           "at least $31.0k" in worth({"usdKnown": False, "solOnlyUsd": 31_046}),
           True)
     check("and only a real blank says so",
-          "could not be priced"
+          "could not be read"
           in worth({"usdKnown": False, "priceError": "timed out"}), True)
 
     import inspect
@@ -10285,10 +10381,12 @@ def test_tracking_an_evm_token_survives_being_read_back():
     # THE SCREEN, not the row. The row was always right; the screenshot
     # that was reported showed "Tracking: off" beside a live one.
     panel = chr(10).join(shown)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the state
+    # is the panel's line-1 tag.
     check("and the panel it draws says active, not off",
-          "<b>Tracking:</b> active" in panel, True)
+          "⚙️ <b>TRACKING ON</b>" in panel, True)
     check("rather than the line the screenshot showed",
-          "<b>Tracking:</b> <i>off</i>" in panel, False)
+          "TRACKING OFF" in panel, False)
 
 
 def test_track_this_token_actually_tracks_the_token():
@@ -12597,8 +12695,10 @@ def test_a_tracking_line_never_says_expires_in_expired():
     check("it says expiring now", "expiring now" in text, True)
 
     text = plain(render.watch_list(row({"tracking": True}), 10))
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the row is
+    # the label-value "Tracking on".
     check("an unrecorded expiry claims nothing in the list",
-          "left" in text.split("tracking")[1].split("\n")[0], False)
+          "left" in text.split("Tracking")[1].split("\n")[0], False)
 
     text = plain(render.watch_list(row({"tracking": True,
                                         "expires_in": 5400}), 10))
@@ -16330,8 +16430,11 @@ def test_the_scan_card_renders_the_diff_and_nothing_without_one():
     A, B = "WalletA" + "x" * 30, "WalletB" + "x" * 30
     result = _scan_result([_holder(A, 2240), _holder(B, 1100)])
 
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the
+    # section is a titled box, "<b>Since your last scan</b>", and each
+    # change a row opening on its kind word.
     plain = render.summary(result)
-    check("no diff, no section", "SINCE YOUR LAST SCAN" in plain, False)
+    check("no diff, no section", "Since your last scan" in plain, False)
 
     diff = {"available": True, "gap_seconds": 1800,
             "changes": [{"kind": "upsized", "owner": A, "usd": 2240,
@@ -16343,11 +16446,11 @@ def test_the_scan_card_renders_the_diff_and_nothing_without_one():
                        "holders_now": 412, "holders_then": 400},
             "note": "..."}
     card = render.summary({**result, "diff": diff})
-    check("the section appears", "SINCE YOUR LAST SCAN" in card, True)
-    check("an upsize is shown", "UPSIZED" in card, True)
-    check("a departure is shown", "GONE" in card, True)
+    check("the section appears", "<b>Since your last scan</b>" in card, True)
+    check("an upsize is shown", chr(10) + "Added to " in card, True)
+    check("a departure is shown", chr(10) + "Gone " in card, True)
     check("the token's own move leads it",
-          card.index("token") < card.index("UPSIZED"), True)
+          card.index("Token ▲") < card.index(chr(10) + "Added to "), True)
     check("the card still ends through fit()", len(card) <= render.CAP, True)
 
     # A first scan says so instead of implying nothing changed.
@@ -24068,12 +24171,14 @@ def test_walletcheck_shows_what_raytrack_already_holds():
     base = {"address": addr, "chain": "solana", "positions": [],
             "usdTotal": 0, "positionCount": 0}
     card = render.wallet_check({**base, "raytrack": rec}, "o")
-    check("the card has a RayTrack section", "IN RAYTRACK" in card, True)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): a titled
+    # box, "<b>In RayTrack</b>".
+    check("the card has a RayTrack section", "<b>In RayTrack</b>" in card, True)
     check("REVIEWED reads as the dashboard's word", "APPROVED" in card, True)
     unmet = render.wallet_check({**base, "raytrack": {"known": False}}, "o")
     check("an unmet wallet says so", "Not in RayTrack" in unmet, True)
     blind = render.wallet_check({**base, "raytrack": None}, "o")
-    check("an unreadable store says nothing at all", "IN RAYTRACK" in blind, False)
+    check("an unreadable store says nothing at all", "In RayTrack" in blind, False)
 
     real = audit_cmd.stored_record
     try:
@@ -26774,8 +26879,10 @@ def test_scan_shows_coordination_and_deep_dives_fit_telegram():
         check(f"{which} callbacks fit", all(len(d.encode()) <= 64 for d in datas),
               True)
         check(f"{which} carries the disclaimer", "Heuristic" in text, True)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): one "and N
+    # more" form on every card.
     check("a 14-wallet group lists 8 and says how many more",
-          "…and 6 more" in ac.coordination_view(sid, result, "B", 0)[0], True)
+          "and 6 more" in ac.coordination_view(sid, result, "B", 0)[0], True)
     check("the newest scan of a contract is found",
           (ac.latest_scan(result["token"]["mint"].upper()) or ("",))[0], sid)
     kb = ac.tier_keyboard(result, sid)
@@ -27376,8 +27483,10 @@ def test_an_early_buy_is_priced_from_itself_and_an_airdrop_is_named():
     card = render.wallet({"rank": 3, "owner": A, "chain": "solana", "labels": ["fresh"],
                           "entryHow": "airdrop", "entryFrom": "SENDER",
                           "entryPriceMiss": "airdropped, not bought", "positionUsd": 10.0}, 0, 1)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the v3 row,
+    # no emoji inside it.
     check("the holder card names the airdrop and the sender",
-          "Entry 🪂 <b>airdropped</b> <i>— not bought, from SENDER</i>" in card, True)
+          "Entry <b>airdropped</b> · not bought, from SENDER" in card, True)
     page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
     check("the page names an airdrop and a transfer, and never 'no $20K+ seen'",
           ('"🪂 airdropped"' in page and "received, not bought" in page
@@ -27760,8 +27869,10 @@ def test_scan_delta_leads_with_counts_and_a_first_scan_is_a_baseline():
         "available": True, "gap_seconds": 3600, "changes": changes,
         "market": {}}))
     check("the counts lead", "+2 new · −1 gone" in text, True)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): each change
+    # is one row of the one box, opening on its kind word ("New ...").
     check("before the detail",
-          text.index("+2 new") < text.index("NEW</b>"), True)
+          text.index("+2 new") < text.index(chr(10) + "New "), True)
     first = "\n".join(render.scan_changes({
         "available": False,
         "reason": "this is the first scan of this token in this chat"}))
@@ -29005,22 +29116,23 @@ def test_telegram_cards_read_at_a_glance():
          "positions": [{"symbol": "SOL", "usd": 1580}],
          "rating": {"band": "thin", "score": 34, "notes": []}}
     card = render.wallet(h, 0, 4)
+    # CARD SYSTEM v3 (owner 2026-10-10: "all these alert cards aren't
+    # looking good, unorganised, poor texting and formatting ... design it
+    # like a pro"): each section is a titled box, and every fact is the one
+    # v3 row -- `Label <b>value</b> · tail` -- on every card the bot sends.
+    # The em dash that once separated label from value ("layout and
+    # formatting is also the problem") is gone: the label is plain and the
+    # value bold, one fact per line inside the box, which is the separation.
     check("the holder card is four labelled sections",
-          all(x in card for x in ("📍 <b>ON THIS TOKEN</b>", "📊 <b>LAST 30 DAYS</b>",
-                                  "💰 <b>WALLET</b>")), True)
-    # The SEPARATOR is the assertion now, not an accident of the wording.
-    # Reported three times on this card, most recently "layout and
-    # formatting is also the problem apart from the numbers": rows rendered
-    # as `Label <b>value</b>` with one space, so the label and the number
-    # arrived as a single run-on line and the longer ones wrapped into a
-    # paragraph. Every label-value row carries an em dash.
+          all(x in card for x in ("<blockquote><b>On this token</b>",
+                                  "<blockquote><b>Last 30 days</b>",
+                                  "<blockquote><b>Wallet</b>")), True)
     check("values are bold, labels plain",
           ("<b>1.81%</b> of float" in card
-           and "Net worth — <b>$1.6k</b>" in card
-           and "Idle — <b>" in card and "Net — <b>−$327</b>" in card), True)
-    check("no label is left touching its value",
-          "Holds <b>" in card or "Trades <b>" in card
-          or "Avg hold <b>" in card, False)
+           and "Worth <b>$1.6k</b>" in card
+           and "Idle <b>" in card and "Net <b>−$327</b>" in card), True)
+    check("one row grammar: no em dash left between a label and its value",
+          " — <b>" in card, False)
     check("a missing value is its reason, in italic", "<i>no indexed pool for this token</i>" in card, True)
     check("and no label is bold any more", "<b>Holds</b>" in card or "<b>Entry</b>" in card, False)
     row = {"wallet": "W" * 44, "gapSec": 47 * 86400, "buyUsd": 4200.0, "at": now}
@@ -29080,11 +29192,17 @@ def test_the_scan_card_is_telegram_sections_with_a_chart_above():
                       "sinceAvgPct": 37},
             "holders": []}
     card = render.summary(data)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the numbers
+    # in one untitled box, then titled boxes; the caveats in ONE fold; the
+    # CA closes the card, tap to copy.
     check("each section is a quote",
-          all(f"<blockquote>{x}" in card for x in ("🪙 <b>TOKEN</b>", "👥 <b>TOP HOLDERS</b>")), True)
+          all(f"<blockquote>{x}" in card for x in ("MC <b>$380k</b>",
+                                                   "<b>Top holders</b>")), True)
     check("the caveats fold into one expandable Notes quote at the foot",
-          card.rstrip().endswith("</blockquote>") and "<blockquote expandable>ℹ️ <b>Notes</b>" in card
-          and "10 of 11 notable holders" in card.split("expandable>")[-1], True)
+          card.count("<blockquote expandable>") == 1
+          and "<blockquote expandable><b>Notes</b>" in card
+          and "10 of 11 notable holders" in card.split("expandable>")[-1]
+          and card.rstrip().split(chr(10))[-1].startswith("CA <code>"), True)
     check("the symbol opens its chart and the address is tap-to-copy",
           ('href="https://dexscreener.com/solana/' in card.split("\n")[0]
            and "<code>Scan" in card), True)
@@ -29142,12 +29260,17 @@ def test_a_cluster_card_shows_its_share_and_common_funding_source():
     result = {"token": {"mint": "Mint" + "m" * 40, "symbol": "GO", "deployer": F},
               "holders": holders}
     text, kb = ac.coordination_view(ac.keep(result), result, "K", 0)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): titled
+    # boxes ("<b>Common funding source</b>") and ONE fold for the addresses.
     check("the card has the share and the common funding source",
-          all(x in text for x in ("hold <b>4.50%</b> of supply", "🏦 <b>COMMON FUNDING SOURCE</b>",
+          all(x in text for x in ("hold <b>4.50%</b> of supply",
+                                  "<b>Common funding source</b>",
                                   "Sent <b>9.00 SOL</b>", "The token's deployer",
                                   "Holds this token itself: #2")), True)
     check("addresses are short links, the full ones folded and copyable",
-          ("W0wwww…wwww</a>" in text and "<blockquote expandable>📋 <b>Addresses</b>" in text), True)
+          ("W0wwww…wwww</a>" in text
+           and "<blockquote expandable><b>Addresses · tap to copy</b>" in text),
+          True)
     check("with a Copy funder button",
           any(b.get("copy_text") == {"text": F} for r in kb["inline_keyboard"] for b in r), True)
     check("and it is HTML Telegram accepts", _tg_html_errors(text), [])
@@ -41714,8 +41837,10 @@ def test_wallet_and_walletcheck_show_the_stored_verdict():
     wc = render.wallet_check({"address": good, "chain": "solana",
                               "positions": [], "usdTotal": 0,
                               "positionCount": 0, "raytrack": rec}, "o")
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the same
+    # `wallet_verdict_section` rows, under the v3 box title.
     check("and its card prints it",
-          ("RAYTRACK VERDICT" in wc, "Trader quality — <b>PROVEN</b>" in wc),
+          ("<b>RayTrack verdict</b>" in wc, "Trader quality — <b>PROVEN</b>" in wc),
           (True, True))
 
     check("an unassessed wallet says it has not been assessed",
@@ -45968,9 +46093,13 @@ def test_scan_and_top_traders_cards_name_the_wallets_they_list():
     N.set(W, "Scanned Whale", by="test")
     holder = render.wallet({"owner": W, "rank": 3, "labels": ["whale"],
                             "positionUsd": 1000.0, "pct": 1.2}, 0, 1)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the name
+    # leads the WHO line, beside the short address linked to the wallet;
+    # the full address is the FOOT's `Wallet <code>`, tap to copy.
+    holder_who = holder.split(chr(10))[1]
     check("/scan's holder card names it on its own line",
-          "🏷 <b>Scanned Whale</b>" in holder
-          and f"<code>{W}</code>" in holder, True)
+          holder_who.startswith("Scanned Whale · ")
+          and "Nick" in holder_who and f"Wallet <code>{W}</code>" in holder, True)
     tt = render.top_traders_card({
         "chain": "solana", "token": "T" * 44, "symbol": "TOK",
         "state": "COMPLETE", "status": "done",
@@ -45987,12 +46116,12 @@ def test_scan_and_top_traders_cards_name_the_wallets_they_list():
     check("/topwallets names it", "<b>Scanned Whale</b>" in tw, True)
     head = render._check_head({"address": W, "labels": []})
     check("/walletcheck's head names it",
-          head[:3], ["🪪 <b>WALLET</b>", "🏷 <b>Scanned Whale</b>",
-                     f"<code>{W}</code>"])
+          (head[0], head[1].startswith("Scanned Whale · <a href=")),
+          ("🪪 <b>WALLET</b>", True))
     N.clear(W)
     check("cleared, /scan is back to the bare address",
-          "🏷" in render.wallet({"owner": W, "rank": 3, "labels": []}, 0, 1),
-          False)
+          "Scanned Whale" in render.wallet({"owner": W, "rank": 3,
+                                            "labels": []}, 0, 1), False)
 
 
 @_restores_admin_env
@@ -50011,12 +50140,16 @@ def test_owner_scan_also_finds_the_top_30_traders_and_logs_them_with_discovery()
          ac._scan_chart) = saved
         wd.request_top_traders = real_req
     card = edits[-1]
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the line
+    # is a row of the Top holders box (no emoji inside a row), and the card
+    # ends on its FOOT -- the CA to copy -- not on the Notes fold.
     check("the /scan card says, in one line, its top 30 traders are being read",
-          ("🏆 Its <b>top 30 traders</b> are being read in the background" in card,
+          ("Its <b>top 30 traders</b> are being read in the background" in card,
            "reported in the home group" in card,
            card.count("top 30 traders")), (True, True, 1))
-    check("and stays HTML Telegram accepts, ending on its Notes",
-          (_tg_html_errors(card), card.rstrip().endswith("</blockquote>")),
+    check("and stays HTML Telegram accepts, ending on its CA",
+          (_tg_html_errors(card),
+           card.rstrip().split(chr(10))[-1].startswith("CA <code>")),
           ([], True))
     run_id = engine.scalar("SELECT id FROM discovery_runs WHERE source='TELEGRAM' "
                            "ORDER BY id DESC LIMIT 1")
@@ -50079,7 +50212,7 @@ def test_owner_scan_also_finds_the_top_30_traders_and_logs_them_with_discovery()
           {r["evidence"].get("found_via") for r in plays}, {"/scan"})
     check("a second scan inside the half hour says the read is recent",
           render.scan_top_traders_line(wd.scan_top_traders("solana", _TT_MINT)),
-          "🏆 Its <b>top 30 traders</b> were read in the last half hour · "
+          "Its <b>top 30 traders</b> were read in the last half hour · "
           "good wallets are reported in the home group")
     check("no line without the hook's answer (tests, no store)",
           "top 30 traders" in render.summary(_st_scan_result(_TT_MINT, now)),

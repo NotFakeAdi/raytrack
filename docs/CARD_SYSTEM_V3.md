@@ -17,6 +17,7 @@ Status at the time of writing (branch `wt-card`):
 | ON v3 | `render.watch_alert`, `render.watch_dca`, `render.alert_card`, `render.alert_keyboard`, `ops.cards.wallet_alert` (home copy), `alerts.buy_card` (buy and add), `alerts.sell_card` (sell / trim / take profit / full exit), `alerts.transfer_card` (moved out), `alerts.confluence_card` (confluence and distribution), `alerts.followup_card` (+ `followup_buttons`), `alerts.deliver` room meta for EVERY tracked card (no 📌 header, no TESTING_NOTICE), `alerts.alert_buttons` (through `cardkit.keyboard`) |
 | ON v3 (follow-ups, digests) | `render.tracked_multiple`, `render.followup` (+ the copy row from `followup_worker`), `render.tracking_update` (+ `render.tracking_update_keyboard`), `render.wallet_track_update` (+ the copy row from `run_wallet_tracking`), `render.roster_update_card` (+ `wallet_roster._dashboard` for its Dashboard link); `render.outcome_card` deleted (never wired) |
 | ON v3 (ops and announcements) | `render.volume_surge_card`, `render.coordinated_card` + `coordinated_keyboard` (sent by `wallet_alpha_alerts`, with their copy buttons); `ops.cards.card`, `incident_card`, `repaired` (✅ / 🟡 REPAIR DEGRADED), `repair_failed`, `qa_card` (OPS); `changelog.card`, `announce.post`, `broadcast.card` + `recipients`, `intro.GREETING` / `page` / `NUDGE` / `addressing_card`, `helpmenu.panel` (all pages) (PANEL) |
+| ON v3 (PANEL, family 8a: command replies) | `render.price_card` (+ `price_keyboard`, no Chart button), `render.holder_card` (+ `_holder_row`), `render.summary` (/scan, with `scan_changes` as one box and `scan_top_traders_line` as a row), `render.coordination_card` (bundle / cluster deep dive), `render.wallet` (scan holder), `render.wallet_check` (all four pages), `render.dormant_picker`, `render.dormant_card`, `render.watch_offer`, `render.watch_ask_custom`, `render.watch_started`, `render.watch_already` (+ keyboard: Stop alone, last), `render.watch_list` (+ `_engine_watches` as one box), `render.tracking_panel`, `commands._settings_card` -- registered in `tools/card_fixtures.COMMAND_FIXTURES` (measured with ALERT_FIXTURES) |
 | STILL ON v2 (ops family) | `ops/digest.py`, `ops/telegram.py` (/qa, /ops, /notifications replies), the usage alerts, `ops/notify`; `intro.address_hint` (a one-line notice appended under another card) |
 | PENDING | everything else, in the porting order of section 8 |
 
@@ -577,10 +578,28 @@ Porting order, one family per commit, the full suite each time:
    has no `wallet_alert` card -- a wallet category borrows its kind's icon
    (🔴 LARGE SELL). PENDING `ops/digest`, usage alerts, `notify`,
    `ops/telegram` replies. (`outcome_card`: DONE, deleted with step 5.)
-8. DONE the announcements and screens: `changelog.card`, `announce.post`,
+8. PARTLY DONE panels and command replies (`render.sec` -> titled boxes).
+   DONE the announcements and screens: `changelog.card`, `announce.post`,
    `broadcast.card` / `recipients`, `intro` (greeting, setup pages, nudge,
-   addressing card), `helpmenu.panel`. PENDING the command replies and
-   panels (`render.sec` -> `cardkit.section`).
+   addressing card), `helpmenu.panel`.
+   DONE (8a) the command replies in the table above. The PANEL grammar they
+   share: line 1 `{icon} <b>{TAG}[ figure]</b> · {ticker | scope}`; TOP at
+   most 4 lines (the WHO line on wallet panels); the numbers in ONE untitled
+   box; then titled boxes, `render._kit_section(title, rows, scope)` =
+   `<blockquote><b>Title</b> · <i>scope</i>` then the rows, at most six
+   quotes in all; one fold for caveats or full addresses; FOOT `CA <code>` (token panels)
+   or `Wallet <code>` (wallet panels) + the italic meta (`render._kit_meta`,
+   trusted parts: links, `<code>/command</code>`). A LIST (watchlist,
+   dormant buyers) is one box of numbered entries -- `1. …` / detail /
+   `<code>{full}</code>` -- bounded by `render._bounded(entries, room,
+   total=)` BEFORE it is boxed (one quote is one `fit()` element) and
+   counted against every row, "and N more". A destructive button sits alone
+   on the last row of a panel. `card_fixtures.empty_space` (S3) rejects a
+   line showing nothing, an empty tag, a double or edge space.
+   PENDING (8b) `top_traders_card` / `top_wallets_card`, `progress`,
+   `scan_busy`, `scan_cancelled`, `wallet_chain_ask`, `wallet_offer`,
+   `watch_list_confirm` / `watch_list_stopped`, `daily_report`,
+   `access.locked_message`.
 
    Trap from this port: Telegram cannot nest a `<blockquote>`, and a v3
    card has quotes of its own -- so `broadcast.card` (which quotes the

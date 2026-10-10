@@ -207,6 +207,12 @@ def _winrate(g: dict) -> str:
     it is an absent one.
     """
     wr, tokens = g.get("winRate"), g.get("tokens") or 0
+    # The chain-built EVM record (`evm_record.build`) counts `tokens` as
+    # every token BOUGHT and takes its win rate over the CLOSED ones, so
+    # "80% over 12 tokens" was 4 of 5 closed, and "only 12 tokens traded,
+    # too few" was 3 closed. When the record says how many closed, that is
+    # the denominator. GMGN's records carry no `closed` and read as before.
+    closed = g.get("closed")
 
     if wr is None and not g.get("statsKnown"):
         return "Win rate <i>— not enough data</i>"
@@ -215,10 +221,17 @@ def _winrate(g: dict) -> str:
         return (f"Win rate <b>N/A</b> <i>— no closed trades yet"
                 + (f" across {tokens} tokens" if tokens else "") + "</i>")
 
+    if wr is None and closed is not None:
+        return (f"Win rate <b>N/A</b> <i>— only {closed} of {tokens} "
+                f"token{'' if tokens == 1 else 's'} closed, too few to score</i>")
+
     if wr is None:
         return (f"Win rate <b>N/A</b> <i>— only {tokens} "
                 f"token{'' if tokens == 1 else 's'} traded, too few to score</i>")
 
+    if closed is not None:
+        return (f"Win rate <b>{round(wr)}%</b> over {closed} closed "
+                f"token{'' if closed == 1 else 's'}")
     return f"Win rate <b>{round(wr)}%</b> over {tokens} tokens"
 
 
@@ -251,12 +264,27 @@ def verdict(rating: dict | None, wide: bool = False) -> list[str]:
 
     return [
         f"<b>{band}</b>",
-        f"<code>{_meter(score)}</code>  <b>{score}</b><i>/100</i>",
+        # One space: two showed as a gap on the phone (`empty_space`), and
+        # the gallery never caught it because its score page had no rating.
+        f"<code>{_meter(score)}</code> <b>{score}</b><i>/100</i>",
         "",
         "<i>Every wallet starts at 50. Each finding below moves it.</i>",
         "<i>65 and up worth weighing · 38 to 64 read with care · "
         "under 38 do not lean on it</i>",
     ]
+
+
+def _score_row(rating: dict) -> str:
+    """/walletcheck's heuristic rating (`rate_holder`, from THIS read's age,
+    spread and stables) as a LABELLED row. It was the panel's first line
+    with no label at all -- "🟡 Read with care · 52/100" -- on the same card
+    as the stored "RayTrack verdict" box, so a reader saw two verdicts and
+    nothing saying they were different things. "Verdict" means the stored
+    row only; this is a score, and it says where it came from."""
+    band = BAND.get(rating.get("band"), rating.get("band") or "No band")
+    score = int(rating.get("score") or 0)
+    return cardkit.row("Wallet score", f"{esc(band)} · {score}/100",
+                       "<i>from this read</i>")
 
 
 def _badges(labels) -> list[str]:
@@ -1005,6 +1033,12 @@ def _ledger_lines(lg) -> list:
     out = []
     bf = lg.get("backfill") or {}
     state = str(bf.get("state") or "")
+    # What the store can see of this wallet (`coverage_mode`), in the words
+    # /wallet prints (COVERAGE_WORDS). On `alerted_buys_only` the trades
+    # table holds the buys RayTrack alerted on and nothing else, so a
+    # horizon with 0 sells is not "no sells": sells are not visible.
+    mode = lg.get("mode")
+    blind_sells = mode == "alerted_buys_only"
     if lg.get("trades"):
         head = [f"{lg['trades']} trades"]
         if lg.get("realised_usd") is not None:
@@ -1022,6 +1056,7 @@ def _ledger_lines(lg) -> list:
             elif h.get("state") == "measured":
                 bits = [f"{name} realised " + (
                     money(h["realised_usd"]) if h.get("realised_usd") is not None
+                    else "<i>sells not visible</i>" if blind_sells
                     else "— no sells" if h.get("sells") == 0 else "unknown")]
                 if h.get("win_rate") is not None:
                     bits.append(f"win {h['win_rate']:.0f}%")
@@ -1037,6 +1072,9 @@ def _ledger_lines(lg) -> list:
     said = [x for x in lg.get("statements") or [] if x]
     if (tops or said) and not lg.get("trades"):
         out += ["", "<b>💰 LEDGER</b>"]
+    if mode in COVERAGE_WORDS and (lg.get("trades") or tops or said):
+        word, why = COVERAGE_WORDS[mode]
+        out.append(cardkit.row("Coverage", esc(word), f"<i>{esc(why)}</i>"))
     if tops:
         out.append("Top: " + ", ".join(
             esc(str(t["symbol"])) + (f" {money(t['value_usd'])}"
@@ -1877,7 +1915,10 @@ def full_list(data: dict) -> list[str]:
 # button still says who it is about. That costs three lines and saves paging
 # back to find out.
 
-CHECK_PAGES = (("o", "🪪 Wallet"), ("v", "⚖️ Verdict"),
+# "Score", not "Verdict": the page shows `rate_holder`'s heuristic, and
+# "verdict" is the STORED wallet_verdicts row the overview boxes as
+# "RayTrack verdict" -- one word for two different things read as one.
+CHECK_PAGES = (("o", "🪪 Wallet"), ("v", "⚖️ Score"),
                ("r", "📊 Record"), ("p", "🎯 Performance"))
 
 
@@ -1929,8 +1970,13 @@ def _check_head(r: dict, brief: bool = True, tag: str = "WALLET") -> list[str]:
     # The owner's category first, because it is the answer to "what kind of
     # wallet is this" -- and evidenced below (the money, the silence).
     L = [cardkit.head("wallet", tag=tag, slot_html=esc(cat) if cat else None)]
+    # ONE reading of the worth for the whole card (`worth.reading`, as the
+    # overview's Worth row): the head printed `usdTotal` whenever usdKnown,
+    # so a wallet of six unpriced tokens read "Worth $0" on three pages and
+    # "Worth unknown" on the fourth, and a floor was dropped from the head.
+    _w = _worth.reading(r)
     phrase = cardkit.subject(badges=_badges(r.get("labels") or []),
-                             money_shown=bool(r.get("usdKnown")))
+                             money_shown=_w["kind"] in ("exact", "floor"))
     L.append(cardkit.who(chain=chain, wallet=addr, name=nickname(addr),
                          phrase=None if (phrase == "Wallet" and nickname(addr))
                          else phrase) if addr
@@ -1942,8 +1988,12 @@ def _check_head(r: dict, brief: bool = True, tag: str = "WALLET") -> list[str]:
     # Only the parts that exist: `style` comes from a trading record, which
     # covers Solana wallets, so on an EVM one a bare separator was printed.
     bits = [esc(r["style"])] if r.get("style") else []
-    if r.get("usdKnown"):
-        bits.append(f"worth {money(r.get('usdTotal') or 0)}")
+    if _w["kind"] == "exact":
+        bits.append(f"worth {money(_w['usd'])}")
+    elif _w["kind"] == "floor":
+        bits.append(f"worth at least {money(_w['usd'])}")
+    elif _w["kind"] == "unpriced":
+        bits.append("worth unknown")
     if bits:
         line = " · ".join(bits)
         L.append(line[:1].upper() + line[1:])
@@ -1958,7 +2008,23 @@ def _explorer_line(r: dict, gmgn_on_solana: bool = False) -> str:
     url = cardkit.url(_chain, "address", r.get("address") or "")
     if gmgn_on_solana and chains.get(_chain).key == "solana":
         return cardkit.link(url, "Open in GMGN")
-    return cardkit.link(url, f"Open in {chains.get(_chain).name} explorer")
+    # Named from the host the link opens (`_explorer_host`, the same string
+    # the url comes from): Solana's address page IS gmgn.ai, and "Open in
+    # Solana explorer" sent the tap somewhere the label did not say.
+    return cardkit.link(url, f"Open on {_explorer_host(_chain)}")
+
+
+_EXC_REASON = _re.compile(r"^([A-Z][A-Za-z]*(?:Error|Exception|Timeout|Refused))\b")
+
+
+def _clip_reason(why) -> str:
+    """A read's miss text, said for a phone: an exception recorded as
+    "ReadTimeout: <90 chars of url>" (`check_wallet_evm._took`) becomes
+    "the read failed (ReadTimeout)"; a sentence the wallet path wrote is
+    kept as it is."""
+    s = str(why or "").strip()
+    m = _EXC_REASON.match(s)
+    return f"the read failed ({m.group(1)})" if m else s
 
 
 def wallet_check(r: dict, page: str = "o") -> str:
@@ -1979,12 +2045,24 @@ def _check_foot(r: dict, *extra, gmgn: bool = False) -> list:
 
 
 def _kit_verdict_section(v: dict | None) -> str | None:
-    """`wallet_verdict_section` -- the ONE place the stored verdict is worded
-    -- with its title in the v3 form (bold Title, no icon)."""
-    sec_ = wallet_verdict_section(v)
-    if not sec_:
-        return None
-    return sec_.replace("🧾 <b>RAYTRACK VERDICT</b>", "<b>RayTrack verdict</b>", 1)
+    """The stored verdict as a v3 box: the facts `_verdict_parts` decides for
+    /wallet too, spelled as `cardkit.row`s (`Label <b>VALUE</b>`). This was
+    a string replace of the v2 section's title, which left every row in the
+    v2 `Label — VALUE` form inside a v3 card."""
+    v = v or {}
+    if not v.get("trader_quality"):
+        return _kit_section("RayTrack verdict", [miss(NOT_ASSESSED)])
+    p = _verdict_parts(v)
+    rows = [*p["lead"],
+            *(cardkit.row(label, value, f"<i>{tail}</i>" if tail else None)
+              for label, value, tail in p["rows"])]
+    if p["why_line"]:
+        rows.append(p["why_line"])
+    elif p["why_text"]:
+        rows.append(f"<i>{esc(p['why_text'])}</i>")
+    if p["assessed"]:
+        rows.append(p["assessed"])
+    return _kit_section("RayTrack verdict", rows)
 
 
 def _check_main(r: dict) -> str:
@@ -2004,7 +2082,7 @@ def _check_main(r: dict) -> str:
 
     M: list[str] = []
     if r.get("rating"):
-        M += verdict(r["rating"])
+        M.append(_score_row(r["rating"]))
     _w = _worth.reading(r)
     if _w["kind"] == "exact":
         n = r.get("positionCount") or 0
@@ -2044,6 +2122,16 @@ def _check_main(r: dict) -> str:
                              "<i>why it reads as dormant</i>"))
     elif _cat.get("fresh") and "freshie" in (_cat.get("groups") or []):
         A.append("<i>Whole history is this short: why it reads as a freshie</i>")
+    # Why a figure above is missing, said where it would have been. A
+    # history read that raised used to arrive as txCount 0 / exact and print
+    # "Transactions 0" -- a failed read worded as a finding. The wallet
+    # paths now send None plus the reason in `misses`.
+    _miss = r.get("misses") if isinstance(r.get("misses"), dict) else {}
+    _why = _miss.get("history") or _miss.get("age")
+    if _why:
+        A.append(cardkit.row("History", missing=_clip_reason(_why)))
+    elif not A:
+        A.append(cardkit.row("History", missing="not read on this check"))
 
     sections = [_kit_section("Activity", A)]
     # Part 41: what RayTrack itself holds. Absent (None) when the store could
@@ -2103,7 +2191,8 @@ def _check_verdict(r: dict) -> str:
     (a PANEL card may show a score); against and in favour each a titled box;
     the scale and the method in the fold.
     """
-    top = _check_head(r, tag="VERDICT")
+    # SCORE, the button's word: "verdict" is the stored row (overview box).
+    top = _check_head(r, tag="SCORE")
     rating = r.get("rating") or {}
     wide = verdict(rating, wide=True)
     plus = [n for n in rating.get("notes", []) if n["points"] >= 0]
@@ -2115,9 +2204,22 @@ def _check_verdict(r: dict) -> str:
         box.append("<i>Nothing found that moves it either way, so it sits at "
                    "the starting 50.</i>")
     notes = [x for x in wide if x.startswith("<i>") and x.endswith("</i>")]
-    notes.append("<i>A verdict on the wallet, not on any one token. It weighs "
-                 "age, what the money is spread across, and the cross-token "
-                 "record.</i>")
+    # Say what was weighed, per chain. The rating is handed a record only on
+    # Solana, and only when GMGN answered (`check_wallet` passes gmgn=gmgn;
+    # `check_wallet_evm` passes None), so "and the cross-token record" was
+    # false on every EVM wallet, whose chain-built record is on page three.
+    if (r.get("chain") or "solana") == "solana" and r.get("gmgn"):
+        notes.append("<i>A score of the wallet, not of any one token. It weighs "
+                     "age, what the money is spread across, and the "
+                     "cross-token record.</i>")
+    elif (r.get("chain") or "solana") == "solana":
+        notes.append("<i>A score of the wallet, not of any one token. It weighs "
+                     "age and what the money is spread across; no cross-token "
+                     "record was read, so none is weighed.</i>")
+    else:
+        notes.append("<i>A score of the wallet, not of any one token. It weighs "
+                     "age and what the money is spread across; the chain-built "
+                     "record on the Record page is not part of this score.</i>")
     return cardkit.card(
         top[0], top=top[1:4], panel_html=cardkit.panel(*box),
         sections=[_kit_section("Against", [f"− {esc(n['text'])}" for n in minus]),
@@ -2151,8 +2253,22 @@ def _check_record(r: dict) -> str:
             parts.append(f"unrealised <b>{signed(g['unrealisedUsd'])}</b>")
         if parts:
             Q.append(" · ".join(parts))
-        if g.get("netUsd") is not None:
+        # Net is realised + unrealised, so it says something only beside an
+        # unrealised figure. The chain-built EVM record has none and sets
+        # netUsd = realised, which printed "Realised +$1.2k" then "Net +$1.2k"
+        # -- the same number twice, the second implying an open book of $0.
+        if g.get("netUsd") is not None and g.get("unrealisedUsd") is not None:
             Q.append(cardkit.row("Net", signed(g["netUsd"])))
+        # What the chain-built record (`evm_record.build`) was made from:
+        # every field it passes and the card never read until now.
+        if g.get("closed") is not None and g.get("tokens") is not None:
+            bit = (f"{g['closed']} of {g['tokens']} tokens closed · "
+                   f"{g.get('openCount') or 0} still open")
+            if g.get("skipped"):
+                bit += f" · {g['skipped']} swaps left out"
+            if g.get("approximate"):
+                bit += f" · priced at today's {esc(r.get('nativeSymbol') or 'native coin')}"
+            Q.append(f"<i>{bit}</i>")
     sections = [_kit_section("Track record", Q, scope="last 30 days, every token")]
     # Its own box, because the one above is headed "last 30 days" and this
     # is not.
@@ -2202,12 +2318,26 @@ def _check_performance(r: dict) -> str:
     top = _check_head(r, tag="PERFORMANCE")
     seen = r.get("tradesSeen") or 0
     if not (r.get("wins") or r.get("losses")):
+        # Three different facts, told apart. `tradesSeen` None means the
+        # recent activity was never read -- no free source rebuilds it on an
+        # EVM chain, or GMGN had no key / refused the first page on Solana
+        # (`tradesWhy`). "No closed trades in the recent activity read" is a
+        # finding, and it was printed for wallets nobody read at all.
+        if r.get("tradesSeen") is None:
+            if r.get("tradesWhy"):
+                said = (f"<i>Recent trades could not be read: "
+                        f"{esc(r['tradesWhy'])}.</i>")
+            else:
+                name = r.get("chainName") or chains.get(r.get("chain")).name
+                said = (f"<i>Recent trades are not read on {esc(name)}: no free "
+                        "source rebuilds them.</i>")
+        else:
+            said = ("<i>No closed trades in the recent activity read. A wallet "
+                    "that has only been buying has nothing realised to show.</i>")
         return cardkit.card(
             top[0], top=top[1:4],
-            sections=[_kit_section("Recent trades", [
-                "<i>No closed trades in the recent activity read. A wallet "
-                "that has only been buying has nothing realised to show.</i>"],
-                scope="profit actually taken")],
+            sections=[_kit_section("Recent trades", [said],
+                                   scope="profit actually taken")],
             foot=_check_foot(r), budget=cardkit.PANEL, name="wallet_check")
 
     sections = [
@@ -2229,10 +2359,18 @@ def _check_performance(r: dict) -> str:
             "<i>Buys once and sells once: a repeating cycle</i>" if c.get("cycling")
             else "<i>Adds to positions, so it is not running a fixed cycle</i>",
         ]))
+    # `tradesSeen` counts the tokens it SOLD (the trades are grouped from
+    # sell events only), and `cycle["tokens"]` the tokens it BOUGHT in the
+    # same read: "the 3 tokens in its recent activity" implied the read held
+    # three tokens when it held thirty.
+    bought = c.get("tokens")
+    foot_note = (f"from the {seen} token{'' if seen == 1 else 's'} it sold in "
+                 "its recent activity"
+                 + (f" (it bought {bought})" if bought else "")
+                 + ", not its whole history")
     return cardkit.card(
         top[0], top=top[1:4], sections=sections,
-        foot=_check_foot(r, f"from the {seen} token{'' if seen == 1 else 's'} "
-                            "in its recent activity, not its whole history"),
+        foot=_check_foot(r, foot_note),
         budget=cardkit.PANEL, name="wallet_check")
 
 
@@ -3483,36 +3621,55 @@ def wallet_verdict_section(v: dict | None) -> str:
     v = v or {}
     if not v.get("trader_quality"):
         return section("🧾", "RAYTRACK VERDICT", [miss(NOT_ASSESSED)])
+    p = _verdict_parts(v)
+    rows = [*p["lead"], *(kv(label, value, tail) for label, value, tail in p["rows"])]
+    if p["why_line"]:
+        rows.append(p["why_line"])
+    elif p["why_text"]:
+        rows.append(f"Why — <i>{esc(p['why_text'])}</i>")
+    if p["assessed"]:
+        rows.append(p["assessed"])
+    return section("🧾", "RAYTRACK VERDICT", rows)
+
+
+def _verdict_parts(v: dict) -> dict:
+    """The stored verdict's facts, decided ONCE for both spellings: /wallet's
+    v2 section (`wallet_verdict_section`, `kv` rows) and /walletcheck's v3
+    box (`_kit_verdict_section`, `cardkit.row` rows). The v3 box used to be
+    a string replace over the v2 section's output, so it kept the v2 rows
+    ("Label — VALUE") under a v3 title; two copies of the row list would
+    drift instead, which is why the facts live here and only the spelling
+    differs. Rows are (label, value_html, tail_html)."""
     chars = list(v.get("characteristics") or [])
     dormant = "DORMANT" in chars
-    rows = []
+    lead = []
     name = verdict_name(v, dormant=dormant, event="RECORD")
     if name:
-        rows.append(f"<b>{esc(name)}</b>")
-    rows.append(kv("Trader quality", esc(v["trader_quality"]),
-                   f"evidence {esc(v.get('evidence_state') or 'not recorded')}"))
+        lead.append(f"<b>{esc(name)}</b>")
+    rows = [("Trader quality", esc(v["trader_quality"]),
+             f"evidence {esc(v.get('evidence_state') or 'not recorded')}")]
     if v.get("lifetime_quality"):
-        rows.append(kv("Lifetime", esc(v["lifetime_quality"]),
-                       f"recent form {esc(v['recent_form'])}"
-                       if v.get("recent_form") else ""))
+        rows.append(("Lifetime", esc(v["lifetime_quality"]),
+                     f"recent form {esc(v['recent_form'])}"
+                     if v.get("recent_form") else ""))
     if v.get("follow_state"):
         # The thin-data kind is worded "not yet", never as a bad record.
         word = ("NOT YET" if v["follow_state"] == "DO_NOT_FOLLOW"
                 and not _follow_finding(v)
                 else v["follow_state"].replace("_", " "))
-        rows.append(kv("Follow?", esc(word), esc(v.get("follow_why") or "")))
+        rows.append(("Follow?", esc(word), esc(v.get("follow_why") or "")))
     if v.get("activity_state"):
-        rows.append(kv("Activity", esc(v["activity_state"])))
+        rows.append(("Activity", esc(v["activity_state"]), ""))
     if v.get("signal_quality"):
-        rows.append(kv("Signal quality", esc(v["signal_quality"]),
-                       "how its alerts went on"))
+        rows.append(("Signal quality", esc(v["signal_quality"]),
+                     "how its alerts went on"))
     if v.get("data_confidence"):
-        rows.append(kv("Data confidence", esc(v["data_confidence"])))
+        rows.append(("Data confidence", esc(v["data_confidence"]), ""))
     if v.get("concerns"):
-        rows.append(kv("Concerns", esc(", ".join(v["concerns"]))))
+        rows.append(("Concerns", esc(", ".join(v["concerns"])), ""))
     if chars:
-        rows.append(kv("Characteristics", esc(", ".join(chars)),
-                       "what the wallet is, not how good"))
+        rows.append(("Characteristics", esc(", ".join(chars)),
+                     "what the wallet is, not how good"))
     # No PnL line here, unlike the alert glance: both cards already print the
     # ledger's realised figure, read now, and the verdict's copy is up to a
     # TTL old -- two numbers for one fact on one card is the drift CLAUDE.md
@@ -3520,14 +3677,13 @@ def wallet_verdict_section(v: dict | None) -> str:
     why = verdict_why(v, dormant=dormant,
                       action="— judged on its recorded trades",
                       with_form=False)
-    if why:
-        rows.append(why)
-    elif v.get("why"):
-        rows.append(f"Why — <i>{esc(v['why'])}</i>")
+    assessed = None
     if v.get("assessed_at"):
         age = max(0, time.time() - int(v["assessed_at"]))
-        rows.append(f"<i>Assessed {_left(age)} ago</i>")
-    return section("🧾", "RAYTRACK VERDICT", rows)
+        assessed = f"<i>Assessed {_left(age)} ago</i>"
+    return {"lead": lead, "rows": rows, "why_line": why or None,
+            "why_text": None if why else (v.get("why") or None),
+            "assessed": assessed}
 
 
 # ---------------------------------------------------------------------------
@@ -4223,7 +4379,20 @@ def _quality_word(r: dict) -> str | None:
     written before it existed and matched none of them, so every row
     printed no verdict at all. Quality leads when it has been earned;
     an UNPROVEN wallet says how far its evidence got instead, because
-    "unproven" alone does not tell a new wallet from a measured one."""
+    "unproven" alone does not tell a new wallet from a measured one.
+
+    POOR IS A CONCERN, NOT A QUALITY (`wallet_quality`), so the word above
+    never showed it: a POOR wallet's /toptraders row read "strong play ·
+    measured" while the card's own fold says a play is proposed only when
+    the record is "measured and not poor". It is said beside the word --
+    POOR only, the one concern the card's own rule names."""
+    word = _quality_base_word(r)
+    if "POOR" in (r.get("concerns") or []):
+        return f"{word} · poor" if word else "poor"
+    return word
+
+
+def _quality_base_word(r: dict) -> str | None:
     tq = r.get("trader_quality")
     ev = r.get("evidence_state")
     if isinstance(tq, str) and tq and tq != "UNPROVEN":
@@ -4254,8 +4423,15 @@ def top_wallets_card(res: dict) -> str:
     res = res or {}
     period = str(res.get("period") or "30d")
     rows = res.get("rows") or []
+    # THE ORDER IS SAID AS IT IS. `top_wallets` stable-sorts the wallets
+    # past the evidence gate first (`evidence_gate` applied by default), so
+    # "Ranked by measured P&L" sat over a list that was not in P&L order.
+    gate = res.get("evidence_gate") if isinstance(res.get("evidence_gate"),
+                                                 dict) else {}
     L = [f"🏆 <b>TOP WALLETS</b> · {esc(period.upper())}",
-         "<i>Ranked by measured P&amp;L from trades RayTrack recorded, USD</i>"]
+         ("<i>Tested wallets first, then by total P&amp;L from trades "
+          "RayTrack recorded, USD</i>" if gate.get("applied") else
+          "<i>Ranked by total P&amp;L from trades RayTrack recorded, USD</i>")]
     if not rows:
         L += ["", miss("No wallet has a measured result for this period yet.")]
     for i, r in enumerate(rows, 1):
@@ -4264,6 +4440,22 @@ def top_wallets_card(res: dict) -> str:
         line = (f"{i}. {_addr_link(chain, r.get('wallet') or '')} · "
                 + (f"<b>{signed(pnl)}</b>" if pnl is not None
                    else miss("P&L not measured")))
+        # The total is realised + the open bag (`wallet_ledger`), said apart
+        # as `_tt_row` does: on `alerted_buys_only` the open half is value
+        # IF STILL HELD -- RayTrack cannot see the sells.
+        # Only when there is an open half to say: a total that IS its
+        # realised figure needs no "= the same number realised" beside it.
+        if pnl is not None and r.get("unrealised_usd") is not None:
+            held_word = (" if still held"
+                         if r.get("coverage_mode") == "alerted_buys_only"
+                         else "")
+            first = (f"{signed(r['realised_usd'])} realised"
+                     if r.get("realised_usd") is not None
+                     else "realised unknown"
+                     if r.get("realised_state") == "unknown" else None)
+            line += (" <i>= " + ", ".join(
+                x for x in (first, f"{signed(r['unrealised_usd'])} open"
+                                   f"{held_word}") if x) + "</i>")
         bits = []
         if r.get("win_rate") is not None:
             gs = r.get("graded_sells")
@@ -4278,11 +4470,17 @@ def top_wallets_card(res: dict) -> str:
         word = _quality_word(r)
         if word:
             bits.append(word)
+        # A DO NOT FOLLOW found on the record or the address is said; the
+        # thin-data kind stays unsaid here (missing history is not a bad
+        # record), as on the alerts (`_follow_finding`).
+        if _follow_finding(r):
+            bits.append("do not follow")
         # One element per wallet, so fit() drops a whole entry, never half.
         L.append(line + ("\n    <i>" + " · ".join(bits) + "</i>" if bits else ""))
-    note = (res.get("universe") or {}).get("note")
-    if note:
-        L.append(folded([esc(note)], "Which wallets"))
+    notes = [esc(n) for n in (gate.get("note"),
+                              (res.get("universe") or {}).get("note")) if n]
+    if notes:
+        L.append(folded(notes, "How this is ranked"))
     return fit(L)
 
 
@@ -4397,6 +4595,10 @@ def _tt_total_rank(r: dict) -> bool:
     return r.get("pnl_basis") is not None or r.get("total_usd") is not None
 
 
+#: The longest `unrealised_why` said inline on a /toptraders row.
+_TT_WHY_MAX = 40
+
+
 def _tt_row(r: dict, chain: str) -> str:
     """One trader: P&L on this token leads, then return, then the facts.
     One element, so fit() drops a whole trader and never half of one.
@@ -4427,7 +4629,14 @@ def _tt_row(r: dict, chain: str) -> str:
                              and (r.get("sells") or 0) > 0))
                      else " <i>unrealised</i>")
         else:
-            line += " <i>realised; open bag not marked</i>"
+            # WHY it is not marked, when the walk said and it is short: a
+            # bare "open bag not marked" left the reader guessing whether
+            # the price, the cost or the read was missing. A long reason
+            # goes to the card's fold instead (`top_traders_card`).
+            why = r.get("unrealised_why")
+            line += (f" <i>realised; open bag not marked: {esc(why)}</i>"
+                     if why and len(str(why)) <= _TT_WHY_MAX
+                     else " <i>realised; open bag not marked</i>")
     if r.get("return_pct") is not None:
         line += f" · {moved(r['return_pct'])}" + (" realised" if split
                                                   else "")
@@ -4557,6 +4766,12 @@ def top_traders_card(res: dict, page: int = 0) -> str:
     if res.get("queued") is not None and total:
         notes.append(f"{res['queued']} of {total} queued for a full history "
                      "read.")
+    # The reasons too long for a row (`_tt_row`), once each.
+    long_why = list(dict.fromkeys(
+        str(r["unrealised_why"]) for r in part
+        if r.get("open_unmarked") and r.get("unrealised_why")
+        and len(str(r["unrealised_why"])) > _TT_WHY_MAX))[:2]
+    notes += [f"An open bag not marked: {esc(w)}." for w in long_why]
     L.append(folded(notes, "How this is ranked"))
     return fit(L)
 

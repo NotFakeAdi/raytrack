@@ -195,6 +195,81 @@ def test_age_is_not_docked_twice():
           any("days old" in n for n in notes), False)
 
 
+def test_an_evm_win_rate_is_over_the_tokens_that_closed_not_every_token_bought():
+    """The /walletcheck Record page on Base/Ethereum printed "Win rate 80%
+    over 12 tokens" where 80% was 4 of 5 CLOSED, "only 12 tokens traded, too
+    few to score" for 3 closed of 12, and "Realised +$1.2k" then "Net
+    +$1.2k" -- the chain-built record has no unrealised half and sets
+    netUsd = realised. Built through `evm_record.build`, the shape
+    `check_wallet_evm` hands the card as `gmgn`."""
+    import inspect
+    import time as _t
+
+    from audit import chains, evm_record, render, wallet
+    now = int(_t.time())
+    USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+    ME = "0xme"
+
+    def leg(token, sym, qty, dec, to_me, tx, ts, addr=None):
+        who = {"hash": ME if to_me else "0xpool"}
+        other = {"hash": "0xpool" if to_me else ME}
+        return {"transaction_hash": tx, "_ts": ts, "to": who, "from": other,
+                "total": {"value": str(int(qty * 10 ** dec)),
+                          "decimals": str(dec)},
+                "token": {"address_hash": addr or token, "symbol": sym,
+                          "decimals": str(dec)}}
+
+    def book(closed_wins, closed_losses, open_n):
+        moves, n = [], 0
+        for pnl_out in [200] * closed_wins + [50] * closed_losses:
+            t = f"0xt{n}"
+            moves += [leg(t, f"T{n}", 100, 18, True, f"b{n}", now - 9 * 86400),
+                      leg(USDC, "USDC", 100, 6, False, f"b{n}", now - 9 * 86400,
+                          addr=USDC),
+                      leg(t, f"T{n}", 100, 18, False, f"s{n}", now - 3 * 86400),
+                      leg(USDC, "USDC", pnl_out, 6, True, f"s{n}",
+                          now - 3 * 86400, addr=USDC)]
+            n += 1
+        for _ in range(open_n):
+            t = f"0xt{n}"
+            moves += [leg(t, f"T{n}", 100, 18, True, f"b{n}", now - 2 * 86400),
+                      leg(USDC, "USDC", 100, 6, False, f"b{n}", now - 2 * 86400,
+                          addr=USDC)]
+            n += 1
+        return evm_record.build(moves, ME, chains.ETHEREUM, 2500.0, now=now)[0]
+
+    rec = book(4, 1, 7)
+    check("the record counts every token bought and the closed ones apart",
+          (rec["tokens"], rec["closed"], rec["openCount"]), (12, 5, 7))
+    check("and the card's win rate is over the closed tokens",
+          render._winrate(rec), "Win rate <b>80%</b> over 5 closed tokens")
+    few = book(2, 1, 9)
+    check("too few closed says how many closed, not how many were bought",
+          "only 3 of 12 tokens closed, too few to score" in render._winrate(few),
+          True)
+    gm = {"winRate": 41.0, "tokens": 22, "statsKnown": True}
+    check("a GMGN record (no `closed`) reads exactly as before",
+          render._winrate(gm), "Win rate <b>41%</b> over 22 tokens")
+
+    page = render.wallet_check({"address": "0x" + "ab" * 20, "chain": "ethereum",
+                                "chainName": "Ethereum", "nativeSymbol": "ETH",
+                                "labels": [], "usdKnown": False, "gmgn": rec,
+                                "positions": [], "positionCount": 0}, "r")
+    check("no Net row repeating the realised figure",
+          ("Realised <b>" in page, "Net <b>" in page), (True, False))
+    check("and the record says what it was built from",
+          "5 of 12 tokens closed · 7 still open" in page, True)
+    gm_page = render.wallet_check({"address": "A" * 44, "chain": "solana",
+                                   "labels": [], "gmgn": {
+                                       **gm, "realisedUsd": 900.0,
+                                       "unrealisedUsd": 300.0,
+                                       "netUsd": 1200.0}}, "r")
+    check("a record with an unrealised half still prints its Net",
+          "Net <b>+$1.2k</b>" in gm_page, True)
+    check("and the production call is what hands the chain record to the card",
+          '"gmgn": record,' in inspect.getsource(wallet.check_wallet_evm), True)
+
+
 # --- "0% win rate" on a wallet that never sold ------------------------------
 def test_no_closed_trades_is_not_a_losing_record():
     from audit.render import _winrate
@@ -1152,6 +1227,108 @@ def test_nothing_reaches_other_peoples_chats_unasked():
     check("an unreachable owner is not consent",
           "queued but no admin could be reached"
           in inspect.getsource(commands.propose_broadcast), True)
+
+
+def test_a_solana_walletcheck_never_words_an_unread_history_or_activity_as_a_finding():
+    """Two failed reads printed as findings on /walletcheck (Solana):
+    the history read raising arrived as txCount 0 / exact and the card said
+    "Transactions 0"; and recent trades never read (no GMGN key, or GMGN
+    refusing the first page) said "No closed trades in the recent activity
+    read". Driven through `check_wallet` itself, every provider stubbed."""
+    import asyncio
+    from audit import render, store, wallet
+
+    addr = "Hist" + "x" * 40
+
+    class H:
+        calls = 0
+
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get_balance(self, a):
+            return None
+
+    class Sol:
+        def __init__(self, h):
+            pass
+
+        async def enrich(self, a):
+            raise RuntimeError("helius refused the signatures read")
+
+        async def portfolio(self, a):
+            return {"usdKnown": True, "usdTotal": 1500.0, "positionCount": 1,
+                    "positions": [{"symbol": "BOCCA", "usd": 1500.0}],
+                    "stableUsd": 0.0}
+
+    real = (wallet.Helius, wallet.SolanaAdapter, wallet.gmgn_configured,
+            store.get_wallet, store.get_gmgn, store.put_wallet, store.put_gmgn)
+    wallet.Helius, wallet.SolanaAdapter = H, Sol
+    wallet.gmgn_configured = lambda: False
+    store.get_wallet = lambda *a, **kw: None
+    store.get_gmgn = lambda *a, **kw: None
+    store.put_wallet = store.put_gmgn = lambda *a, **kw: None
+    try:
+        r = asyncio.run(wallet.check_wallet(addr))
+    finally:
+        (wallet.Helius, wallet.SolanaAdapter, wallet.gmgn_configured,
+         store.get_wallet, store.get_gmgn, store.put_wallet,
+         store.put_gmgn) = real
+    check("a history read that raised is unread, not zero",
+          (r["txCount"], r["txExact"], r["firstTxTs"], r["lastTxTs"]),
+          (None, None, None, None))
+    check("and says which read and why",
+          r["misses"].get("history", "").startswith("RuntimeError"), True)
+    check("recent trades never read are None with the reason",
+          (r["tradesSeen"], r["tradesWhy"]), (None, "no GMGN key"))
+    check("the score is still built (rate_holder runs on the 0 defaults)",
+          isinstance(r.get("rating"), dict), True)
+    o = render.wallet_check(r, "o")
+    check("the overview names the failed read instead of 'Transactions 0'",
+          ("History <i>the read failed (RuntimeError)</i>" in o,
+           "Transactions" in o), (True, False))
+    p = render.wallet_check(r, "p")
+    check("the performance page says the activity was not read",
+          ("could not be read: no GMGN key" in p, "No closed trades" in p),
+          (True, False))
+
+    # GMGN configured but refusing the FIRST page: not read, and why.
+    class Resp:
+        def __init__(self, code, body=None):
+            self.status_code, self._b = code, body or {}
+
+        def json(self):
+            return self._b
+
+    class Client:
+        def __init__(self, code, body=None):
+            self.code, self.body = code, body
+
+        async def get(self, url, **kw):
+            return Resp(self.code, self.body)
+
+    wallet.gmgn_configured = lambda: True
+    try:
+        refused = asyncio.run(wallet._recent_trades(Client(503), addr))
+        empty = asyncio.run(wallet._recent_trades(
+            Client(200, {"data": {"activities": [], "next": None}}), addr))
+    finally:
+        wallet.gmgn_configured = real[2]
+    check("a refused first page is a read that did not happen",
+          (refused[0], refused[1].get("read"),
+           "HTTP 503" in refused[1].get("why", "")), ([], False, True))
+    check("an answered read with no sells is still a read",
+          (empty[0], empty[1].get("read")), ([], None))
+    answered = render.wallet_check({**r, "tradesSeen": 0, "tradesWhy": None},
+                                   "p")
+    check("and only that case says it found no closed trades",
+          "No closed trades in the recent activity read" in answered, True)
 
 
 def test_a_wallet_check_asks_everything_at_once():
@@ -2631,6 +2808,37 @@ def test_any_alert_card_is_short_precise_and_lets_you_copy_the_buyer():
           (render.TRACK_ROWS, True))
 
 
+def test_the_group_replies_still_on_v2_are_in_the_gallery():
+    """/trackedwallets, /add, /wallet and /status post in groups (.176) and
+    were in neither the gallery nor CARD_SYSTEM_V3.md's v2 row, so the gap
+    was invisible. They are drawn through the real functions (a sandboxed
+    personal list), marked pending, and listed."""
+    import pathlib
+
+    from tools import card_fixtures as cf
+    want = {"tracked.panel", "tracked.detail", "tracked.added_card",
+            "render.wallet_record_card", "commands._status_lines"}
+    import personal
+    pending = {fx.renderer: fx for fx in cf.PENDING}
+    check("each is registered as a pending card", want <= set(pending), True)
+    before = (personal.FILE, personal._db)
+    built = {}
+    for fx in cf.PENDING:
+        if fx.renderer in want:
+            out = fx.build()
+            built[fx.name] = out[0] if isinstance(out, tuple) else out
+    check("each renders, and Telegram would accept it",
+          [n for n, t in built.items() if not t or cf.tg_html_errors(t)], [])
+    check("the real personal store is never touched",
+          (personal.FILE, personal._db) == before
+          and personal._db is before[1], True)
+    doc = pathlib.Path("docs/CARD_SYSTEM_V3.md").read_text(encoding="utf-8")
+    check("and the doc's v2 row names them",
+          all(f"`{n}`" in doc for n in ("tracked.panel",
+                                         "render.wallet_record_card",
+                                         "commands._status_lines")), True)
+
+
 def test_every_alert_card_follows_the_one_skeleton():
     """Owner, 2026-10-10: "all these alert cards aren't looking good,
     unorganised, poor texting and formatting ... I want every one of them to
@@ -2820,6 +3028,85 @@ def test_every_alert_card_follows_the_one_skeleton():
               cardkit.head("buy", "$1"), panel_html=cardkit.panel(
                   *[cardkit.row("MC", f"${i}") for i in range(9)]),
               budget=cardkit.ALERT), strict=True), True)
+
+
+def test_settings_says_the_exit_bar_holds_back_standalone_cards_only():
+    """/settings said a take profit / trim / exit "alerts when it is worth
+    at least this". `trackprefs.clears_position` posts one under the room's
+    entry card at ANY size unless min_exit_usd was SET (wallet or room);
+    only a standalone card is held to the bar. And a wallet's own
+    `thresholds` beat every value on the screen, which it never said."""
+    import commands
+    import trackprefs
+    chat = -880011
+    real = trackprefs._db
+    trackprefs._db = {}
+    try:
+        main = commands._settings_card(chat)
+        adv = commands._settings_card(chat, advanced=True)
+        reply_small = trackprefs.clears_position(
+            chat, "exit", {"usd": 5.0}, entry_card=True, alerts_on=["exit"])
+        alone_small = trackprefs.clears_position(
+            chat, "exit", {"usd": 5.0}, entry_card=False, alerts_on=["exit"])
+        trackprefs._db = {str(chat): {"settings": {"min_exit_usd": 250.0}}}
+        mine = commands._settings_card(chat)
+    finally:
+        trackprefs._db = real
+    check("the rule the words describe: a $5 exit replies under the entry card",
+          (reply_small, alone_small), (True, False))
+    check("the default bar is said to hold back standalone cards",
+          "Take profit / exit <b>$100</b> · standalone cards" in main, True)
+    check("the help says replies go at any size until a bar is set",
+          ("at any size unless this is set here" in adv,
+           "alerts when it is worth at least this. Read from" in adv),
+          (True, False))
+    check("a wallet's own bars are said to come first",
+          "A wallet tracked with its own bars uses those first." in main, True)
+    check("a bar this chat set reads as its own",
+          ("Take profit / exit <b>$250</b> · <i>yours</i>" in mine,
+           "standalone cards" in mine), (True, False))
+
+
+def test_the_tracking_panel_fixtures_pass_the_vocabulary_production_passes():
+    """Every production `tracking_panel` call passes `_track_vocab()`; the
+    gallery's did not, so it drew "Sell", "Exit" where Telegram says
+    "Partial sell", "Full exit" -- and seeded a `min_usd` threshold no
+    event uses, on states with no chain."""
+    import inspect
+
+    import commands
+    from tools import card_fixtures as cf
+    src = inspect.getsource(commands)
+    check("production passes the vocabulary at every panel call",
+          src.count("_track_vocab())") >= 4, True)
+    text, _ = cf._panel("tracking_panel")
+    check("the fixture shows the service's names",
+          ("Partial sell" in text, "Full exit" in text), (True, True))
+    check("and a threshold an event it selects uses",
+          "adds over $500" in text, True)
+    many, _ = cf._command("tracking_many")
+    check("the five-event fixture is named by the service too",
+          ("Whale buy" in many, "Whale buys" in many), (True, False))
+    from audit import render
+    from services import tracking_service
+    seen, real = [], render.tracking_panel
+
+    def spy(state, token, symbol=None, vocab=None):
+        seen.append((state, vocab))
+        return real(state, token, symbol, vocab)
+    render.tracking_panel = spy
+    try:
+        cf._panel("tracking_panel")
+        cf._command("tracking_off")
+        cf._command("tracking_many")
+    finally:
+        render.tracking_panel = real
+    check("every fixture state carries its chain and the vocabulary",
+          [(s.get("chain"), bool((v or {}).get("events"))) for s, v in seen],
+          [("solana", True)] * 3)
+    check("and only thresholds the service defines",
+          all(set(s.get("thresholds") or {}) <= set(tracking_service.THRESHOLDS)
+              for s, _ in seen), True)
 
 
 def test_every_command_reply_is_a_cardkit_panel_with_no_empty_space():
@@ -3588,6 +3875,191 @@ def test_a_card_never_says_unpriced_about_money_it_is_showing():
     check("a floor over it keeps the badge",
           "whale" in big.split(chr(10))[1].lower(), True)
     check("and says it is a floor", "at least $127k" in big, True)
+
+
+def test_walletcheck_labels_its_score_apart_from_the_stored_verdict():
+    """The overview printed `rate_holder`'s band as its first row with no
+    label ("🟡 Read with care · 52/100") on the same card as the stored
+    "RayTrack verdict" box, and the button to that score's page read
+    "⚖️ Verdict": two verdicts, nothing saying they differ. And the
+    verdict box was a string replace of /wallet's v2 section, so its rows
+    stayed "Label — VALUE" inside a v3 card."""
+    from audit import render
+    v = {"trader_quality": "PROMISING", "evidence_state": "MEASURED",
+         "concerns": ["INCONSISTENT"], "data_confidence": "PARTIAL"}
+    r = {"address": "A" * 44, "chain": "solana", "labels": [],
+         "usdKnown": True, "usdTotal": 5000, "positionCount": 2,
+         "positions": [], "txCount": 10, "txExact": True,
+         "rating": {"band": "mixed", "score": 52, "notes": []},
+         "raytrack": {"known": True, "status": "OBSERVED", "verdict": v}}
+    o = render.wallet_check(r, "o")
+    check("the score is a labelled row that says where it came from",
+          "Wallet score <b>🟡 Read with care · 52/100</b> · <i>from this read</i>"
+          in o, True)
+    check("and is never the panel's unlabelled first line",
+          "<blockquote><b>🟡 Read with care</b>" in o, False)
+    check("'verdict' is the stored row's word only: the page is Score",
+          dict(render.CHECK_PAGES)["v"], "⚖️ Score")
+    check("the score page's tag agrees",
+          render.wallet_check(r, "v").split("\n")[0].startswith(
+              "🪪 <b>SCORE</b>"), True)
+    check("the stored verdict box is v3 rows",
+          ("<b>RayTrack verdict</b>" in o, "Trader quality <b>PROMISING</b>" in o,
+           "Trader quality — " in o), (True, True, False))
+    sec = render.wallet_verdict_section(v)
+    check("while /wallet's v2 section words the same facts its own way",
+          ("Trader quality — <b>PROMISING</b>" in sec,
+           "Concerns — <b>INCONSISTENT</b>" in sec), (True, True))
+    check("an unassessed wallet's box still says so",
+          "not assessed yet" in render._kit_verdict_section(None), True)
+
+
+def test_walletcheck_heads_read_the_worth_the_overview_reads():
+    """The Score / Record / Performance heads printed `usdTotal` whenever
+    `usdKnown`: a wallet of six tokens nobody prices read "Worth $0" on
+    three pages and "Worth unknown, 6 tokens none priced" on the overview,
+    and a floor (usdKnown False plus a priced half) was dropped from the
+    head. One reading now (`worth.reading`), and the whale word follows it."""
+    from audit import render
+    base = {"address": "0x" + "ab" * 20, "chain": "ethereum", "labels": [],
+            "positions": [], "positionCount": 0, "gmgn": None}
+    unpriced = {**base, "usdKnown": True, "usdTotal": 0, "unpricedCount": 6}
+    for page in "vrp":
+        head = "\n".join(render.wallet_check(unpriced, page).split("\n")[:3])
+        check(f"page {page}: six unpriced tokens are worth unknown, not $0",
+              ("worth unknown" in head.lower(), "$0" in head), (True, False))
+    floor = {**base, "usdKnown": False, "pricedTokensUsd": 9300.0,
+             "nativeSymbol": "ETH"}
+    check("a floor reaches the head as a floor",
+          "Worth at least $9.3k" in render.wallet_check(floor, "r"), True)
+    empty = {**base, "usdKnown": True, "usdTotal": 0}
+    check("an empty wallet's head claims no worth at all",
+          "orth" in "\n".join(render.wallet_check(empty, "r").split("\n")[:3]),
+          False)
+    whale = {"address": "W" * 44, "chain": "solana", "labels": ["whale"],
+             "usdKnown": True, "usdTotal": 0, "unpricedCount": 4,
+             "positions": [], "positionCount": 0}
+    check("and no whale word beside a worth nobody could read",
+          "hale" in render.wallet_check(whale, "r").split("\n")[1], False)
+
+
+def test_walletcheck_ledger_says_sells_are_not_visible_on_alerted_buys_only():
+    """`stored_record` passes the ledger's coverage mode and the box never
+    read it: on `alerted_buys_only` the trades table holds alerted buys and
+    nothing else, so a measured 30D with 0 sells printed "30D realised —
+    no sells", a claim the store cannot support. The box now uses /wallet's
+    coverage words (COVERAGE_WORDS)."""
+    import inspect
+    from audit import render
+    from services import wallet_intel
+    check("the stored record carries the coverage mode",
+          '"mode": mode,' in inspect.getsource(wallet_intel._ledger_summary),
+          True)
+    lg = {"mode": "alerted_buys_only", "trades": 4, "holding_verified": False,
+          "unrealised_usd": 800.0,
+          "h30": {"state": "measured", "realised_usd": None, "sells": 0,
+                  "trades": 4},
+          "h60": {"state": "insufficient", "days_covered": 31}}
+    out = "\n".join(render._ledger_lines(lg))
+    check("blind sells are said as not visible, never as none",
+          ("sells not visible" in out, "no sells" in out), (True, False))
+    check("with the coverage /wallet prints for the same ledger",
+          "Coverage <b>alerted buys only</b>" in out, True)
+    tracked = "\n".join(render._ledger_lines({**lg, "mode": "tracked"}))
+    check("a streamed wallet with no sells still says no sells",
+          ("— no sells" in tracked, "Coverage <b>tracked</b>" in tracked),
+          (True, True))
+
+
+def test_walletcheck_performance_foot_counts_tokens_sold_not_tokens_seen():
+    """`tradesSeen` is the number of tokens the wallet SOLD in the read (the
+    trades are grouped from sell events), and the foot said "from the 3
+    tokens in its recent activity" -- as if the read held three tokens.
+    `cycle["tokens"]` (tokens bought in the same read) is said beside it."""
+    import inspect
+    from audit import render, wallet
+    check("the trades are grouped from sells only",
+          'if a.get("event_type") != "sell":' in inspect.getsource(
+              wallet._recent_trades), True)
+    r = {"address": "A" * 44, "chain": "solana", "labels": [],
+         "wins": [{"symbol": "X", "pnl": 50.0}], "losses": [],
+         "tradesSeen": 3, "cycle": {"known": False, "tokens": 30}}
+    p = render.wallet_check(r, "p")
+    check("the foot says sold, and how many it bought",
+          "from the 3 tokens it sold in its recent activity (it bought 30)" in p,
+          True)
+
+
+def test_walletcheck_links_say_where_the_tap_goes():
+    """Solana's address page is gmgn.ai (`chains.py`), and every page but
+    Record labelled it "Open in Solana explorer". The label is the host the
+    link opens, from the same string."""
+    from audit import render
+    sol = render.wallet_check({"address": "A" * 44, "chain": "solana",
+                               "labels": []}, "o")
+    check("Solana's link says gmgn.ai",
+          ("Open on gmgn.ai</a>" in sol, "Solana explorer" in sol),
+          (True, False))
+    eth = render.wallet_check({"address": "0x" + "ab" * 20,
+                               "chain": "ethereum", "labels": []}, "p")
+    check("Ethereum's says etherscan.io", "Open on etherscan.io</a>" in eth,
+          True)
+
+
+def test_the_evm_score_page_does_not_claim_the_record_was_weighed():
+    """The Score page's fold said it weighs "the cross-token record" on
+    every chain. `check_wallet_evm` hands rate_holder no record
+    (gmgn=None), so on Base and Ethereum that was false; the chain-built
+    record is on the Record page and not part of the score."""
+    import inspect
+    from audit import render, wallet
+    check("the EVM path scores without a record",
+          "gmgn=None)" in inspect.getsource(wallet.check_wallet_evm), True)
+    rating = {"band": "mixed", "score": 50, "notes": []}
+    evm = render.wallet_check({"address": "0x" + "ab" * 20, "chain": "base",
+                               "labels": [], "rating": rating,
+                               "gmgn": {"tokens": 3}}, "v")
+    check("on EVM it says the record is not part of the score",
+          ("not part of this score" in evm, "cross-token record." in evm),
+          (True, False))
+    sol = render.wallet_check({"address": "A" * 44, "chain": "solana",
+                               "labels": [], "rating": rating,
+                               "gmgn": {"tokens": 3}}, "v")
+    check("on Solana with a record it says the record is weighed",
+          "and the cross-token record." in sol, True)
+    bare = render.wallet_check({"address": "A" * 44, "chain": "solana",
+                                "labels": [], "rating": rating,
+                                "gmgn": None}, "v")
+    check("and without one, that none was weighed",
+          "no cross-token record was read" in bare, True)
+
+
+def test_walletcheck_fixtures_carry_what_production_sends():
+    """The gallery looked richer than Telegram on one card and poorer on
+    these: no `rating` (production always sends rate_holder's), no GMGN
+    record, the stored-record block on the pages that never render it, and
+    a "whale" label Solana's tagger never produces (`apply_trader_tags`)."""
+    from tools import card_fixtures as cf
+    o, _ = cf._panel("walletcheck")
+    check("the overview shows the score and the stored verdict together",
+          ("Wallet score <b>" in o, "<b>RayTrack verdict</b>" in o,
+           "<b>Ledger</b>" in o), (True, True, True))
+    cat, _ = cf._command("walletcheck_category")
+    check("an unknown wallet shows the real stack: queued history, no verdict",
+          ("Reading this wallet's history now" in cat,
+           "not assessed yet" in cat), (True, True))
+    check("and wears no whale label production never gives it",
+          cat.split("\n")[1].startswith("Wallet · "), True)
+    v, _ = cf._panel("walletcheck:v")
+    check("the score page has findings on both sides",
+          ("<b>Against</b>" in v, "<b>In favour</b>" in v), (True, True))
+    r, _ = cf._panel("walletcheck:r")
+    check("the record page has a record",
+          ("Win rate <b>41%</b>" in r, "No cross-token record" in r),
+          (True, False))
+    p, _ = cf._panel("walletcheck:p")
+    check("the performance page has trades and a pattern",
+          ("<b>Best</b>" in p, "<b>Trading pattern</b>" in p), (True, True))
 
 
 def test_every_card_reports_worth_the_same_way():
@@ -4966,6 +5438,83 @@ def test_an_evm_wallet_has_a_trading_record_of_its_own():
     rec4, _ = evm_record.build(moves, ME, chains.ETHEREUM, None, now=now)
     check("stablecoin trades are exact without an ETH price",
           round(rec4["realisedUsd"]), 300)
+
+
+def test_an_evm_walletcheck_keeps_its_token_floor_and_never_counts_a_failed_history_as_zero():
+    """Two reads `check_wallet_evm` had and the card never got:
+    `pricedTokensUsd` (the token half when the native half would not read)
+    was copied onto the subject and not returned, so the card said "Worth
+    could not be read just now" above its own "Holds USDC $9.3k"; and a
+    history read that RAISED defaulted to txCount 0 / exact, printed as
+    "Transactions 0". A `historyUnknown` answer keeps its txCount -- that is
+    the chain nonce, a real exact count -- and says the page failed."""
+    import asyncio
+    from audit import chains, evm, render, wallet
+
+    def fake(enrich):
+        class X:
+            calls = 3
+
+            def __init__(self, web, chain):
+                pass
+
+            async def enrich(self, a):
+                return enrich()
+
+            async def portfolio_priced(self, a):
+                return {"usdKnown": False, "usdTotal": 0, "solOnlyUsd": None,
+                        "pricedTokensUsd": 9300.0, "positionCount": 1,
+                        "positions": [{"symbol": "USDC", "usd": 9300.0}],
+                        "unpricedCount": 0,
+                        "priceError": "native balance unread"}
+
+            async def transfers(self, a, since=None):
+                return []
+
+            async def coin_price(self):
+                return 2500.0
+        return X
+
+    def raises():
+        raise RuntimeError("explorer down")
+
+    def page_failed():
+        return {"address": "0xa", "chain": "ethereum", "txCount": 812,
+                "txCountExact": True, "recentTs": [], "historyUnknown": True,
+                "historyFailed": True}
+
+    real = evm.EvmChain
+    try:
+        evm.EvmChain = fake(raises)
+        r = asyncio.run(wallet.check_wallet_evm("0x" + "ab" * 20,
+                                                chains.ETHEREUM))
+        evm.EvmChain = fake(page_failed)
+        n = asyncio.run(wallet.check_wallet_evm("0x" + "ab" * 20,
+                                                chains.ETHEREUM))
+    finally:
+        evm.EvmChain = real
+    check("the token floor reaches the report",
+          r.get("pricedTokensUsd"), 9300.0)
+    o = render.wallet_check(r, "o")
+    check("and the card prints it as a floor above the holdings",
+          ("Worth <b>at least $9.3k</b>" in o, "could not be read" in o),
+          (True, False))
+    check("a history read that raised is unread, not zero",
+          (r["txCount"], r["txExact"], r["firstTxTs"]), (None, None, None))
+    check("the card says so where the count would be",
+          ("History <i>the read failed (RuntimeError)</i>" in o,
+           "Transactions" in o), (True, False))
+    check("a failed explorer page keeps the nonce as an exact count",
+          (n["txCount"], n["txExact"]), (812, True))
+    check("and says the page failed, not that it was undated",
+          n["misses"].get("history"), "the explorer's history page failed")
+    check("and claims no 'more than one page of history' it never read",
+          "age" in n["misses"], False)
+    on = render.wallet_check(n, "o")
+    check("both appear on the card",
+          ("Transactions <b>812</b>" in on,
+           "History <i>the explorer's history page failed</i>" in on),
+          (True, True))
 
 
 def test_a_wallet_card_says_which_read_failed():
@@ -26434,6 +26983,58 @@ def _personal_restore(saved):
     personal.FILE, personal._db = saved
 
 
+def test_a_tracked_list_says_what_it_really_sends():
+    """/trackedwallets printed "Alerts ON" from the switch alone and counted
+    it, while the detail said "No alert category is ticked, so nothing is
+    sent" for `alerts_on == []` -- false when the entry was never SHOWN the
+    follow-ups (`trackprefs.kinds_on` adds them, so position updates still
+    go out). It said each category is "behind its dollar bar (/settings)"
+    when the wallet's own `thresholds` come first (`clears`), and never
+    showed `tracked_since`. /status counted the same switch."""
+    import commands
+    import trackprefs
+    import tracked
+    personal, saved = _personal_sandbox()
+    G, U = -100777, 31
+    A, B, C = ("TrkA" + "1" * 40, "TrkB" + "2" * 40, "TrkC" + "3" * 40)
+    try:
+        for addr, name in ((A, "bars"), (B, "legacy-unticked"), (C, "muted")):
+            personal.add(G, U, addr, name)
+            personal.set_state(G, U, addr, alerts=True)
+        personal.set_prefs(G, U, A, alerts_on=["buy"],
+                           alerts_offered=list(trackprefs.ALERT_KINDS),
+                           thresholds={"min_buy_usd": 1000.0})
+        personal.set_prefs(G, U, B, alerts_on=[],
+                           alerts_offered=list(trackprefs.LEGACY_OFFERED))
+        personal.set_prefs(G, U, C, alerts_on=[],
+                           alerts_offered=list(trackprefs.ALERT_KINDS))
+        rows = personal.listing(G, U)
+        idx = {a: i for i, (a, _) in enumerate(rows)}
+        text, _ = tracked.panel(G, U)
+        d_a, _ = tracked.detail(G, U, idx[A], A[:6])
+        d_b, _ = tracked.detail(G, U, idx[B], B[:6])
+        d_c, _ = tracked.detail(G, U, idx[C], C[:6])
+        status = commands._my_list_line(G, U)
+        kinds_b = trackprefs.kinds_on(G, [], list(trackprefs.LEGACY_OFFERED))
+    finally:
+        _personal_restore(saved)
+    check("kinds_on sends the follow-ups to a list never shown them",
+          kinds_b, list(trackprefs.FOLLOWUP_KINDS))
+    check("so that entry names them instead of 'nothing is sent'",
+          ("Take profit / exit" in d_b, "nothing is sent" in d_b), (True, False))
+    check("a list with nothing ticked out of everything says so",
+          "nothing is sent" in d_c, True)
+    check("and is not counted as alerting, here or on /status",
+          ("3 saved · 2 with alerts on" in text,
+           "2 with alerts on" in status), (True, True))
+    check("its state line says nothing is ticked",
+          "Alerts <b>ON · nothing ticked</b>" in text, True)
+    check("a wallet's own bar is named before /settings",
+          "this wallet's own bar where set (buy $1,000)" in d_a, True)
+    check("and the detail says since when its trades are complete",
+          "its trades are recorded since " in d_a, True)
+
+
 def test_tracked_wallets_belong_to_one_person_in_one_chat():
     """Reported: a new member of a group saw -- and was alerted by -- wallets
     somebody else had added, the list started from a default of eighty-nine
@@ -36533,6 +37134,52 @@ def _tg_room(admins=()):
     return say, press, sent, restore
 
 
+def test_status_names_its_counter_and_the_bars_that_govern():
+    """/status labelled `db.stats()['alerts']` "alerts sent" -- its only
+    writer is app.py's `db.log_alert`, once per LANDED tracked-wallet BUY,
+    every room together; printed `min_buy_sol` as "min buy here" when the
+    USD bar governs (`trackprefs.clears`); and printed the global
+    confluence size where app.py enforces this chat's."""
+    import inspect
+
+    import app
+    import commands
+    import db
+    import trackprefs
+    chat = -880022
+    check("the counter's only writer is the landed tracked BUY",
+          "if landed and side == \"buy\":\n        db.log_alert(" in
+          inspect.getsource(app), True)
+    check("and app enforces this chat's confluence size",
+          'trackprefs.setting(chat, "cluster_min_wallets")' in
+          inspect.getsource(app), True)
+    real_db, real_stats = trackprefs._db, db.stats
+    db.stats = lambda hours=24: {"events": 40, "alerts": 3, "hours": hours}
+    try:
+        trackprefs._db = {}
+        plain = "\n".join(commands._status_lines(chat, None))
+        trackprefs._db = {str(chat): {"settings": {"min_buy_usd": 750.0,
+                                                   "cluster_min_wallets": 4}}}
+        usd = "\n".join(commands._status_lines(chat, None))
+        trackprefs._db = {str(chat): {"settings": {"min_buy_sol": 3.0}}}
+        sol = "\n".join(commands._status_lines(chat, None))
+        default_usd = trackprefs.setting(chat, "min_buy_usd")
+    finally:
+        trackprefs._db, db.stats = real_db, real_stats
+    check("the counter says what it counts",
+          ("3 tracked-wallet buy cards (all rooms)" in plain,
+           "alerts sent" in plain), (True, False))
+    check("by default the USD bar governs and the SOL floor is the unpriced one",
+          f"buy bar here: <b>${default_usd:,.0f}</b> <i>· unpriced:" in plain,
+          True)
+    check("a USD bar this chat set is the one shown",
+          "buy bar here: <b>$750</b> <i>(yours)</i>" in usd, True)
+    check("a SOL bar this chat chose governs and is shown",
+          "buy bar here: <b>3 SOL</b> <i>(yours)</i>" in sol, True)
+    check("and the confluence size is this chat's",
+          "confluence here: 4+ wallets" in usd, True)
+
+
 def test_status_shows_the_invokers_own_list_not_every_users_wallets():
     """Reported (privacy): /status printed "Your list: N wallet(s)" from
     `personal.tracked_addresses()` -- the Helius webhook set, every wallet
@@ -41925,10 +42572,12 @@ def test_wallet_and_walletcheck_show_the_stored_verdict():
                               "positions": [], "usdTotal": 0,
                               "positionCount": 0, "raytrack": rec}, "o")
     # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the same
-    # `wallet_verdict_section` rows, under the v3 box title.
-    check("and its card prints it",
-          ("<b>RayTrack verdict</b>" in wc, "Trader quality — <b>PROVEN</b>" in wc),
-          (True, True))
+    # facts (`_verdict_parts`), as v3 rows under the v3 box title -- the
+    # box was a string replace of the v2 section and kept "Label — VALUE".
+    check("and its card prints it, in v3 rows",
+          ("<b>RayTrack verdict</b>" in wc, "Trader quality <b>PROVEN</b>" in wc,
+           "Trader quality — " in wc),
+          (True, True, False))
 
     check("an unassessed wallet says it has not been assessed",
           ("not assessed yet" in plain_card,
@@ -46164,6 +46813,129 @@ def test_a_nickname_shows_on_every_alert_card_through_the_installed_hook():
               render._addr_link("solana", "y" * 44), bare)
     finally:
         render.NICKNAME = saved
+
+
+def test_topwallets_says_its_order_and_what_its_total_is_made_of():
+    """/topwallets said "Ranked by measured P&L" over a list the evidence
+    gate had stable-sorted tested-first (`top_wallets`, on by default from
+    `commands._topwallets_card`), never printed the gate's note, and led
+    each row with total_pnl_usd -- realised + the open bag, which on
+    `alerted_buys_only` is value IF STILL HELD -- without saying so. The
+    rows carry every field; the gallery fixture passed only the total."""
+    import inspect
+
+    import commands
+    from audit import render
+    from services import top_wallets as tw
+    src = inspect.getsource(tw.top_wallets)
+    check("the service orders tested wallets first and says so in its result",
+          ('ordered.sort(key=lambda r: 0 if r.get("ranking_gate_passed")' in src,
+           '"evidence_gate": {' in src), (True, True))
+    check("each row carries both halves and the coverage mode",
+          all(k in inspect.getsource(tw) for k in
+              ('"realised_usd": h.get("realised_usd")',
+               '"unrealised_usd": h.get("unrealised_usd")',
+               '"coverage_mode": cov.get("coverage_mode")')), True)
+    check("and /topwallets renders the service's whole result",
+          "audit_render.top_wallets_card(res)" in
+          inspect.getsource(commands._topwallets_card), True)
+    res = {"period": "30d",
+           "evidence_gate": {"applied": True, "note": "Wallets at evidence "
+                             "MEASURED or above are listed first."},
+           "rows": [{"chain": "solana", "wallet": "A" * 44,
+                     "total_pnl_usd": 8100.0, "realised_usd": 1100.0,
+                     "unrealised_usd": 7000.0,
+                     "coverage_mode": "alerted_buys_only",
+                     "trader_quality": "UNPROVEN", "evidence_state": "MEASURED",
+                     "concerns": ["POOR"], "follow_state": "DO_NOT_FOLLOW",
+                     "follow_basis": "bad_record"},
+                    {"chain": "solana", "wallet": "B" * 44,
+                     "total_pnl_usd": 900.0, "realised_usd": 900.0,
+                     "unrealised_usd": None, "coverage_mode": "tracked",
+                     "follow_state": "DO_NOT_FOLLOW",
+                     "follow_basis": "insufficient_evidence"}]}
+    card = render.top_wallets_card(res)
+    check("the subtitle says the order it is in",
+          ("Tested wallets first, then by total P&amp;L" in card,
+           "Ranked by measured" in card), (True, False))
+    check("the total is said apart, the open half if still held",
+          "= +$1.1k realised, +$7.0k open if still held" in card, True)
+    check("a total that is its realised figure gets no echo",
+          "= +$900 realised" in card, False)
+    check("the gate's note is in the fold", "listed first." in card, True)
+    check("a POOR wallet says poor; a bad-record DO NOT FOLLOW says so",
+          ("measured · poor · do not follow" in card), True)
+    check("the thin-data DO NOT FOLLOW stays unsaid",
+          card.count("do not follow"), 1)
+    raw = render.top_wallets_card({**res, "evidence_gate": {"applied": False}})
+    check("a raw sort says it is by total", "Ranked by total P&amp;L" in raw, True)
+    from tools import card_fixtures as cf
+    seen, real = [], render.top_wallets_card
+    render.top_wallets_card = lambda r: seen.append(r) or real(r)
+    try:
+        cf._panel("top_wallets")
+    finally:
+        render.top_wallets_card = real
+    keys = {"realised_usd", "unrealised_usd", "unrealised_state",
+            "coverage_mode", "trader_quality", "evidence_state",
+            "ranking_gate_passed", "concerns", "total_pnl_usd"}
+    check("the gallery fixture is the production row shape, gate included",
+          (seen[0]["evidence_gate"]["applied"],
+           all(keys <= set(r) for r in seen[0]["rows"])), (True, True))
+
+
+def test_toptraders_rows_say_poor_and_why_a_bag_is_not_marked():
+    """POOR is a CONCERN (`wallet_quality`), and `_quality_word` showed only
+    trader_quality, so a POOR wallet's /toptraders row read "strong play ·
+    measured" beside a fold saying plays are proposed only when the record
+    is "measured and not poor". And "open bag not marked" never said why,
+    though every row carries `unrealised_why`."""
+    import inspect
+    from audit import render
+    from services import top_traders as tt
+    check("the row's quality block carries the concerns",
+          '"concerns"' in inspect.getsource(tt._quality), True)
+    row = {"rank": 1, "wallet": "A" * 44, "total_usd": 8100.0,
+           "realised_usd": 8100.0, "unrealised_usd": None,
+           "pnl_basis": "realised", "open_unmarked": True,
+           "unrealised_why": "no buy of it carried a price", "trades": 4,
+           "buys": 2, "sells": 2, "strong": True, "in_ledger": True,
+           "trader_quality": "UNPROVEN", "evidence_state": "MEASURED",
+           "concerns": ["POOR", "LOW_CONFIDENCE"]}
+    line = render._tt_row(row, "solana")
+    check("POOR is said beside the evidence word, and only POOR",
+          ("measured · poor" in line, "low confidence" in line.lower()),
+          (True, False))
+    check("a short reason rides on the row",
+          "open bag not marked: no buy of it carried a price" in line, True)
+    long_why = ("it traded before the part of the history the walk did not "
+                "read, so what it holds now is not known")
+    res = {"chain": "solana", "token": "T" * 44, "symbol": "TOK",
+           "state": tt.OK, "status": "done", "rank_basis": "total",
+           "rows": [{**row, "unrealised_why": long_why}]}
+    card = render.top_traders_card(res)
+    check("a long one goes to the fold, once",
+          (f"An open bag not marked: {long_why}." in card,
+           card.count(long_why)), (True, 1))
+    # The gallery fixture in result()'s shape: "COMPLETE" is no state of
+    # top_traders, and rows without total/rank basis hid the split.
+    from tools import card_fixtures as cf
+    seen, real = [], render.top_traders_card
+    render.top_traders_card = lambda r, page=0: seen.append(r) or real(r, page)
+    try:
+        cf._panel("top_traders")
+    finally:
+        render.top_traders_card = real
+    fx = seen[0]
+    check("the fixture speaks the module's states and basis",
+          (fx["state"] in (tt.OK, "UNSUPPORTED", "UNAVAILABLE", "FAILED",
+                           "BUSY"), fx["rank_basis"],
+           bool((fx.get("coverage") or {}).get("mark"))),
+          (True, "total", True))
+    check("with rows split into realised and open, one unmarked with its why",
+          (all("total_usd" in r and "pnl_basis" in r for r in fx["rows"]),
+           any(r.get("open_unmarked") and r.get("unrealised_why")
+               for r in fx["rows"])), (True, True))
 
 
 def test_scan_and_top_traders_cards_name_the_wallets_they_list():

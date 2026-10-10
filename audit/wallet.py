@@ -65,12 +65,16 @@ async def _recent_trades(client: httpx.AsyncClient, address: str) -> tuple[list[
     """
     import uuid
 
+    # A read that never happened says so (`read` False and why), apart from
+    # a read that answered with no sells. Both used to come back as
+    # ([], {"known": False}) and the card printed "No closed trades in the
+    # recent activity read" for a wallet whose activity nobody read.
     if not gmgn_configured():
-        return [], {"known": False}
+        return [], {"known": False, "read": False, "why": "no GMGN key"}
 
     acts: list[dict] = []
     cursor = None
-    for _ in range(ACTIVITY_PAGES):
+    for page in range(ACTIVITY_PAGES):
         params = {
             "chain": "sol", "wallet_address": address, "limit": ACTIVITY_LIMIT,
             "timestamp": int(time.time()), "client_id": str(uuid.uuid4()),
@@ -83,9 +87,17 @@ async def _recent_trades(client: httpx.AsyncClient, address: str) -> tuple[list[
                 headers={"X-APIKEY": os.getenv("GMGN_API_KEY", ""), "User-Agent": "raytrack"},
                 timeout=15)
             if r.status_code != 200:
+                if page == 0:
+                    return [], {"known": False, "read": False,
+                                "why": "GMGN refused the activity read "
+                                       f"(HTTP {r.status_code})"}
                 break
             data = (r.json() or {}).get("data") or {}
-        except Exception:
+        except Exception as e:
+            if page == 0:
+                return [], {"known": False, "read": False,
+                            "why": "GMGN's activity read failed "
+                                   f"({type(e).__name__})"}
             break
         acts += data.get("activities") or []
         cursor = data.get("next")
@@ -300,6 +312,16 @@ async def check_wallet(address: str, on_progress=None) -> dict:
             return_exceptions=True)
 
         w = got_hist if isinstance(got_hist, dict) else (cached or {"owner": address})
+        # The history read raised and nothing was cached: the wallet's age,
+        # last activity and transaction count were never read. The subject
+        # keeps its 0 defaults (the rating's arithmetic expects numbers); the
+        # REPORT says None and why, or the card printed "Transactions 0" --
+        # a failed read worded as an exact count.
+        misses: dict = {}
+        hist_failed = not isinstance(got_hist, dict) and not cached
+        if hist_failed:
+            misses["history"] = (f"{type(got_hist).__name__}: "
+                                 f"{str(got_hist)[:90]}")
         if isinstance(got_hold, dict):
             w.update(got_hold)
 
@@ -324,7 +346,11 @@ async def check_wallet(address: str, on_progress=None) -> dict:
             if fetched and not gmgn:
                 store.put_gmgn(address, fetched)
             gmgn = fetched or gmgn
-        trades, cycle = got_trades if isinstance(got_trades, tuple) else ([], {})
+        trades, cycle = (got_trades if isinstance(got_trades, tuple)
+                         else ([], {"known": False, "read": False,
+                                    "why": "the activity read failed "
+                                           f"({type(got_trades).__name__})"}))
+        trades_read = cycle.get("read") is not False
 
         # Shaped like a holder so the rating and the tag pass work unchanged.
         # There is no token position here, so the fields describing one are None
@@ -355,13 +381,14 @@ async def check_wallet(address: str, on_progress=None) -> dict:
             "elapsed": round(time.time() - started),
             "apiCalls": h.calls,
             "gmgnStatus": gmgn_status,
+            "misses": misses,
             "style": style,
             "styleWhy": why,
             "labels": subject["labels"],
-            "firstTxTs": subject["firstTxTs"],
-            "lastTxTs": subject["lastTxTs"],
-            "txCount": subject["txCount"],
-            "txExact": subject["txCountExact"],
+            "firstTxTs": None if hist_failed else subject["firstTxTs"],
+            "lastTxTs": None if hist_failed else subject["lastTxTs"],
+            "txCount": None if hist_failed else subject["txCount"],
+            "txExact": None if hist_failed else subject["txCountExact"],
             "usdKnown": subject["usdKnown"],
             "usdTotal": round(subject["usdTotal"]),
             # Carried so the card can print a floor rather than a shrug.
@@ -373,7 +400,11 @@ async def check_wallet(address: str, on_progress=None) -> dict:
                           for p in subject["positions"]],
             "wins": [t for t in trades if t["pnl"] > 0][:5],
             "losses": [t for t in trades if t["pnl"] < 0][-5:][::-1],
-            "tradesSeen": len(trades),
+            # None when the activity was never read (no key, the first page
+            # refused or failed), with the reason: the card tells that apart
+            # from a read that answered with no sells.
+            "tradesSeen": len(trades) if trades_read else None,
+            "tradesWhy": None if trades_read else cycle.get("why"),
             "cycle": cycle,
             "gmgn": gmgn,
             "rating": rate_holder(subject, record=None, params=params, gmgn=gmgn),
@@ -433,21 +464,34 @@ async def check_wallet_evm(address: str, chain, on_progress=None) -> dict:
             return value
 
         history = _took("history", history, {}) or {}
+        # The history read RAISED (nothing came back at all, not even the
+        # nonce): every activity figure is unread. They used to default to
+        # txCount 0 with txCountExact True, and the card printed
+        # "Transactions 0" as an exact count. A `historyUnknown` answer is
+        # different and keeps its txCount: that is the chain nonce from
+        # eth_getTransactionCount, a real exact count.
+        history_raised = "history" in misses and not history
         priced = _took("worth", priced, {}) or {}
         moves = _took("transfers", moves, []) or []
         coin = _took("coin price", coin, None)
 
-        if history and not history.get("firstTxTs"):
+        if history.get("historyUnknown"):
+            misses["history"] = (
+                "the explorer's history page failed"
+                if history.get("historyFailed") else
+                "the explorer returned transactions with no timestamps on them")
+        elif history and not history.get("firstTxTs") \
+                and max(len(history.get("recentTs") or []),
+                        int(history.get("txCount") or 0)) >= 50:
             # Not a failure, and worth saying which. The explorer pages fifty
             # transactions at a time and enrich only claims an age when the
             # page it read was NOT full -- otherwise the oldest row it saw is
             # just where it stopped looking, and dating a wallet from that
-            # turns a two-year-old wallet into a fresh one.
+            # turns a two-year-old wallet into a fresh one. Only a FULL page
+            # says that: a failed page or a wallet that has sent nothing
+            # read "more than one page of history" too.
             misses["age"] = ("the wallet has more than one page of history, so "
                              "its first transaction was not read back")
-        if history.get("historyUnknown"):
-            misses["history"] = ("the explorer returned transactions with no "
-                                 "timestamps on them")
         if priced.get("priceError"):
             misses["worth"] = f"the explorer would not price it: {priced['priceError']}"
 
@@ -507,13 +551,18 @@ async def check_wallet_evm(address: str, chain, on_progress=None) -> dict:
             "style": None,
             "styleWhy": None,
             "labels": subject["labels"],
-            "firstTxTs": subject["firstTxTs"],
-            "lastTxTs": subject["lastTxTs"],
-            "txCount": subject["txCount"],
-            "txExact": subject["txCountExact"],
+            "firstTxTs": None if history_raised else subject["firstTxTs"],
+            "lastTxTs": None if history_raised else subject["lastTxTs"],
+            "txCount": None if history_raised else subject["txCount"],
+            "txExact": None if history_raised else subject["txCountExact"],
             "usdKnown": subject["usdKnown"],
             "usdTotal": round(subject["usdTotal"]),
             "solOnlyUsd": subject.get("solOnlyUsd"),
+            # The token half when the native half would not read: copied onto
+            # the subject and never returned, so `worth.reading` found no
+            # floor and the card said "Worth could not be read just now"
+            # above its own "Holds USDC $9.3k" row.
+            "pricedTokensUsd": subject.get("pricedTokensUsd"),
             "nativeSymbol": chain.native,
             "priceError": subject.get("priceError"),
             "stableUsd": 0,

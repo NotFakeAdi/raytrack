@@ -1394,9 +1394,56 @@ def _my_list_line(chat_id, me) -> str:
         return ("Your list here — <b>empty</b> "
                 "<i>· /add &lt;wallet&gt; &lt;name&gt; starts one</i>")
     tracking = sum(1 for _, e in rows if e.get("tracking"))
-    alerting = sum(1 for _, e in rows if e.get("alerts"))
+    # The list's own rule (`tracked._alerting`): switched on AND a category
+    # that can fire. Counting the switch alone counted an entry with every
+    # box unticked, which /trackedwallets says sends nothing.
+    alerting = sum(1 for _, e in rows if tracked._alerting(chat_id, e))
     return (f"Your list here — <b>{len(rows)}</b> saved · {tracking} tracking "
             f"· {alerting} with alerts on")
+
+
+def _status_lines(chat_id, me, registry=()) -> list[str]:
+    """/status's body down to the routing line, each figure what it is.
+
+    * The counter is `db.stats()['alerts']`, whose only writer is
+      `app.py`'s `db.log_alert` -- once per LANDED tracked-wallet BUY, in
+      every room together. It was labelled "alerts sent", which read as this
+      room's every card (sells, exits, watches, confluence, follow-ups).
+    * The buy bar shown is the one `trackprefs.clears` applies: this room's
+      USD bar, else a SOL bar it set itself, else the USD default with the
+      SOL floor named as what it is (the bar for an UNPRICED buy). It
+      printed `min_buy_sol` as "min buy here", beside /settings showing the
+      dollar bar that actually governs.
+    * Confluence size is per chat (`PER_CHAT_KEYS`, enforced by `app.py`
+      through `trackprefs.setting`); it printed the global. The window is
+      global (worked out once before any room is considered) and says so.
+    """
+    try:
+        s = db.stats(24)
+        day = (f"last 24h: {s['events']} swaps seen · {s['alerts']} "
+               "tracked-wallet buy cards (all rooms)")
+    except Exception:                                        # noqa: BLE001
+        # An unreadable counter is not "0 swaps": say it failed.
+        day = "last 24h: <i>the counters could not be read just now</i>"
+    try:
+        own = trackprefs.overrides(chat_id)
+        if "min_buy_usd" in own:
+            bar = f"<b>{_setting_words('min_buy_usd', own['min_buy_usd'])}</b> <i>(yours)</i>"
+        elif "min_buy_sol" in own:
+            bar = f"<b>{_setting_words('min_buy_sol', own['min_buy_sol'])}</b> <i>(yours)</i>"
+        else:
+            bar = (f"<b>{_setting_words('min_buy_usd', trackprefs.setting(chat_id, 'min_buy_usd'))}</b>"
+                   f" <i>· unpriced: {_setting_words('min_buy_sol', trackprefs.setting(chat_id, 'min_buy_sol'))}</i>")
+        size = trackprefs.setting(chat_id, "cluster_min_wallets")
+    except Exception:                                        # noqa: BLE001
+        bar = "<i>could not be read just now</i>"
+        size = config.CLUSTER_MIN_WALLETS
+    return (["📊 <b>STATUS</b>", "", _my_list_line(chat_id, me), *registry,
+             "", day,
+             f"buy bar here: {bar}",
+             f"confluence here: {size}+ wallets in "
+             f"{config.CONFLUENCE_WINDOW_MIN}m (window shared by every chat)",
+             f"routing to {len(CHAT_IDS)} chat(s)"])
 
 
 def _wallet_card(chat_id, me, args: list) -> str:
@@ -2267,32 +2314,15 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         #
         # The legacy registry count is the SYSTEM's, chosen by nobody in the
         # room: admins only, labelled as what it is.
-        try:
-            s = db.stats(24)
-            day = f"last 24h: {s['events']} swaps seen · {s['alerts']} alerts sent"
-        except Exception:                                    # noqa: BLE001
-            # An unreadable counter is not "0 swaps": say it failed.
-            day = "last 24h: <i>the counters could not be read just now</i>"
-        try:
-            min_buy = trackprefs.setting(chat_id, "min_buy_sol")
-        except Exception:                                    # noqa: BLE001
-            min_buy = config.MIN_BUY_SOL
-        own = (f"<b>{min_buy} SOL</b>"
-               if float(min_buy) != float(config.MIN_BUY_SOL)
-               else f"<b>{min_buy} SOL</b> <i>(the default)</i>")
-        lines = ["📊 <b>STATUS</b>", "", _my_list_line(chat_id, me)]
+        registry = []
         if access.is_admin(uid):
             try:
                 a, b = store.counts()
-                lines.append(f"System registry — <b>{a + b}</b> "
-                             f"<i>({a} A-tier · {b} B-tier, admin view)</i>")
+                registry.append(f"System registry — <b>{a + b}</b> "
+                                f"<i>({a} A-tier · {b} B-tier, admin view)</i>")
             except Exception:                                # noqa: BLE001
                 pass
-        lines += ["", day,
-                  f"min buy here: {own} · "
-                  f"confluence: {config.CLUSTER_MIN_WALLETS}+ wallets in "
-                  f"{config.CONFLUENCE_WINDOW_MIN}m",
-                  f"routing to {len(CHAT_IDS)} chat(s)"]
+        lines = _status_lines(chat_id, me, registry)
         if not ADMIN_IDS:
             lines += ["", "⚠️ TELEGRAM_ADMIN_IDS unset — anyone here can edit the list"]
         # Ephemeral storage is why "0 swaps seen" can follow a day of real
@@ -3269,10 +3299,17 @@ SETTING_HELP = {
     "min_change_usd": ("Large position change",
                        "A trade that moves a position by half or more alerts when it "
                        "is worth at least this."),
+    # What `trackprefs.clears_position` does, not what a bar usually does: a
+    # position update under the room's entry card goes at ANY size unless
+    # this was SET here (or on the wallet); only a standalone card is held
+    # to it -- and a defaulted exit standing alone answers to a sell bar you
+    # set first (`_exit_bar_kind`). "Alerts when it is worth at least this"
+    # was false for every reply.
     "min_exit_usd": ("Take profit / exit",
-                     "A sell that takes profit, trims at a loss or closes the position "
-                     "alerts when it is worth at least this. Read from RayTrack's own "
-                     "ledger of the position."),
+                     "A take profit, trim or exit is posted under the room's entry "
+                     "card at any size unless this is set here. A standalone card "
+                     "needs at least this (or, where the wallet's list never chose "
+                     "this category, a sell bar you set)."),
     # Tracked-wallet confluence (services/confluence): ONE card when
     # several tracked wallets move one token together, again only when more
     # independent wallets join.
@@ -3353,10 +3390,18 @@ def _settings_card(chat_id, advanced: bool = False) -> str:
         for k in rows:
             label, why = SETTING_HELP.get(k, (k, ""))
             mark = " · <i>yours</i>" if k in own else ""
+            # The default exit bar holds back STANDALONE cards only: a reply
+            # under the room's entry card goes at any size until a bar is set.
+            if k == "min_exit_usd" and k not in own:
+                mark = " · standalone cards"
             Q.append(f"{audit_render.esc(label)} "
                      f"<b>{_setting_words(k, trackprefs.setting(chat_id, k))}</b>{mark}")
             if why and advanced:
                 Q.append(f"<i>{audit_render.esc(why)}</i>")
+        if heading == "When one wallet alerts on its own" and Q:
+            # `trackprefs.clears` reads a wallet's own `thresholds` before
+            # any value here, and nothing on this screen said so.
+            Q.append("<i>A wallet tracked with its own bars uses those first.</i>")
         sections.append(audit_render._kit_section(
             titles.get(heading, heading), Q))
 

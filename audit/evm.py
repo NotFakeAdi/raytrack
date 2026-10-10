@@ -682,9 +682,12 @@ class EvmChain:
             rows = (page or {}).get("items") or []
         except Exception as e:
             print(f"[{self.chain.key} enrich]", owner[:10], type(e).__name__, redact(e)[:90])
+            # `historyFailed`: the explorer's page itself failed, which
+            # /walletcheck words apart from rows that came back undated.
             return {"address": owner, "chain": self.chain.key,
                     "txCount": count, "txCountExact": exact,
                     "recentTs": [], "historyUnknown": True,
+                    "historyFailed": True,
                     "enrichedAt": int(time.time())}
 
         ts = sorted((_when(r.get("timestamp")) for r in rows), reverse=True)

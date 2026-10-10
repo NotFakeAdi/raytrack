@@ -3327,58 +3327,62 @@ def _settings_card(chat_id, advanced: bool = False) -> str:
     The main view is values only; what each one means, and the values shared
     by every chat, are behind Advanced. The one screen with an explanation
     under every row was most of a phone before the first number.
+
+    CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): line 1 the
+    screen and its scope, the notification state under it, each group one
+    titled box of `Label <b>value</b>` rows -- every value in words, "1.0
+    SOL", "On", "30 min" -- and how to change one in the meta.
     """
+    kit = audit_render.cardkit
     own = trackprefs.overrides(chat_id)
-    # The one card format (.190): each group is a quote, every value bold and
-    # in words -- "1.0 SOL", "On", "30 min" -- where it was a monospace
-    # `1.0` and a Python `False`.
-    L = ["⚙️ <b>SETTINGS</b> <i>· this chat</i>",
-         "<i>When a tracked wallet's trade is worth a message.</i>"]
     try:
         until = alertprefs.paused_until(chat_id)
     except Exception:                                        # noqa: BLE001
         until = None
-    L.append("🔔 Notifications " + (
-        "<b>paused</b>" + (f" <i>until {time.strftime('%b %d %H:%M UTC', time.gmtime(until))}</i>"
-                           if until and until < 4e9 else "")
-        if until else "<b>on</b>"))
-    titles = {"When one wallet alerts on its own": ("👛", "WALLET ALERTS"),
-              "When several wallets together alert": ("👥", "CONFLUENCE ALERTS"),
-              "Noise control": ("🔕", "COOLDOWNS")}
+    notif = ("Notifications <b>paused</b>"
+             + (f" · until {time.strftime('%b %d %H:%M UTC', time.gmtime(until))}"
+                if until and until < 4e9 else "")
+             if until else "Notifications <b>on</b>")
+    titles = {"When one wallet alerts on its own": "Wallet alerts",
+              "When several wallets together alert": "Confluence alerts",
+              "Noise control": "Cooldowns"}
+    sections = []
     for heading, keys in SETTING_GROUPS:
         rows = [k for k in keys if k in trackprefs.PER_CHAT_KEYS]
-        if not rows:
-            continue
-        icon, title = titles.get(heading, ("•", heading.upper()))
-        Q = [f"{icon} <b>{title}</b>"]
+        Q = []
         for k in rows:
             label, why = SETTING_HELP.get(k, (k, ""))
-            mark = " <i>← yours</i>" if k in own else ""
-            Q.append(f"{label} <b>{_setting_words(k, trackprefs.setting(chat_id, k))}</b>{mark}")
+            mark = " · <i>yours</i>" if k in own else ""
+            Q.append(f"{audit_render.esc(label)} "
+                     f"<b>{_setting_words(k, trackprefs.setting(chat_id, k))}</b>{mark}")
             if why and advanced:
-                Q.append(f"<i>{why}</i>")
-        L.append("<blockquote>" + chr(10).join(Q) + "</blockquote>")
+                Q.append(f"<i>{audit_render.esc(why)}</i>")
+        sections.append(audit_render._kit_section(
+            titles.get(heading, heading), Q))
 
-    if not advanced:
-        L.append("<code>/set &lt;key&gt; &lt;value&gt;</code> <i>changes one "
-                 "here;</i> <code>default</code> <i>puts it back.</i>")
-        return chr(10).join(L)
-
-    shared = [k for _, keys in SETTING_GROUPS for k in keys
-              if k not in trackprefs.PER_CHAT_KEYS and k in config.TUNABLE]
-    if shared:
-        Q = ["🌐 <b>SHARED BY EVERY CHAT</b>",
-             "<i>Worked out once before any chat is considered, so they cannot "
-             "differ per room.</i>"]
+    if advanced:
+        shared = [k for _, keys in SETTING_GROUPS for k in keys
+                  if k not in trackprefs.PER_CHAT_KEYS and k in config.TUNABLE]
+        Q = []
         for k in shared:
             label, _why = SETTING_HELP.get(k, (k, ""))
             attr, _cast = config.TUNABLE[k]
-            Q.append(f"{label} <b>{_setting_words(k, getattr(config, attr))}</b>")
-        L.append("<blockquote>" + chr(10).join(Q) + "</blockquote>")
-
-    L += ["<code>/set min_buy_sol 2.5</code> <i>changes one here.</i>",
-          "<code>/set min_buy_sol default</code> <i>puts it back.</i>"]
-    return chr(10).join(L)
+            Q.append(f"{audit_render.esc(label)} "
+                     f"<b>{_setting_words(k, getattr(config, attr))}</b>")
+        if Q:
+            Q.append("<i>Worked out once before any chat is considered, so "
+                     "they cannot differ per room.</i>")
+        sections.append(audit_render._kit_section("Shared by every chat", Q))
+        how = ("<code>/set min_buy_sol 2.5</code> changes one here · "
+               "<code>/set min_buy_sol default</code> puts it back")
+    else:
+        how = ("<code>/set &lt;key&gt; &lt;value&gt;</code> changes one here · "
+               "<code>default</code> puts it back")
+    return kit.card(
+        kit.head("settings", tag="SETTINGS", slot_html="this chat"),
+        top=["When a tracked wallet's trade is worth a message", notif],
+        sections=sections, foot=[audit_render._kit_meta(how)],
+        budget=kit.PANEL, name="settings")
 
 
 def _setting_words(key: str, value) -> str:

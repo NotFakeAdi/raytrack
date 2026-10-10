@@ -125,3 +125,13 @@ never wrapped. Bash heredocs read by Python's `sys.stdin.read()` are decoded
 as cp1252 on Windows -- emoji arrive as mojibake; write such scripts with
 the Write tool.
 
+PANEL cards (command replies, family 8a): titled boxes are
+`render._kit_section` (an empty one is None, never an empty quote), the
+meta from trusted parts is `render._kit_meta`. A LIST box is ONE `fit()`
+element -- bound it with `render._bounded(entries, room, total=)` before
+boxing, or an over-long list is dropped whole along with everything after
+it. A token slot with no known chain on an 0x address stays unlinked
+(`_token_slot(None, …)`): a Solana chart for a Base token is a dead link.
+`card_fixtures.empty_space` (in S3) rejects a line showing nothing, an
+empty tag, a double or edge space ("also see empty spaces").
+

@@ -1,7 +1,11 @@
 ---
 paths:
+  - "audit/cardkit.py"
   - "audit/render.py"
   - "audit/command.py"
+  - "ops/cards.py"
+  - "services/wallet_alpha_alerts.py"
+  - "tools/card_*.py"
   - "commands.py"
   - "alerts.py"
   - "broadcast.py"
@@ -94,20 +98,30 @@ The /scan chart is the message's LINK PREVIEW (`link_preview_options` url,
 anyone could make the server call GeckoTerminal. Needs `PUBLIC_URL`; a
 refused preview is retried without it (`_safe_edit`).
 
-**An alert is a glance (CARD STYLE v2; the owner: "I wont read a one pager
-... at least let me copy the buyer", "any card we get").** At most ~8 short
-lines, one fact a line, NO fold, no headings, no stacked quotes: (1) event --
-icon, WHO bold (badge or good verdict name), verb, size bold, `$TICKER` chart
-link; (2) market -- entry MC bold, Liq, 24h, "since you watched" only with
-`mcapAtWatch`; (3) the wallet fact -- `worth_line` (exact / at least /
-unknown) + "held before" / "N earlier txs" / "first buy" only when verified;
-(4) the ONE strongest why (`_why_line`: DO NOT FOLLOW > dormancy > a top-up's
-conviction > the judge's reasons); (5) record + scores, one line; then
-`👤 <b>Buyer</b> <code>FULL</code>`, `🪙 <b>CA</b> <code>FULL</code>`,
-Chart · Tx · Wallet (· Dashboard via the payload's `dashboardUrl`).
-Intel breakdowns, the 30-day record, legs and holdings live on the dashboard
-wallet page -- never in another fold. The same rules for tracking updates,
-follow-ups, the roster card and ops cards. `track_offer` is one line.
-`test_any_alert_card_is_short_precise_and_lets_you_copy_the_buyer` measures
-the worst case (<= 9 lines, <= 900 visible chars).
+**CARD STYLE v3 (owner 2026-10-10, "design it like a pro").** Every card
+is `cardkit.card` (`audit/cardkit.py`) -- HEAD (icon, bold CAPS tag +
+figure, ticker link; at most 40 wide) / WHO or SUB / one WHY; ONE blockquote
+panel of label-value rows (at most 4; digests at most 3 entries of row +
+`<code>`); FOOT `CA <code>` + italic meta (Tx · Dashboard · room · DYOR).
+One blank line between blocks, none inside. Budgets ALERT 9/700, DIGEST
+12/1100, OPS 10/1200 + 1 fold, PANEL 3600; over budget raises under
+`CARDKIT_STRICT=1` (the tests) and only logs in production. Copy = 📋
+buttons for one wallet, `<code>` for several. No scores on alerts. The room
+(whose list, lateness, DYOR) goes into the meta via `cardkit.for_room`; the
+body is the same in every room. The full system -- vocabulary, number
+words, honest phrases, buttons, the S1-S10 contract, the porting order and
+what is still on v2 -- is `docs/CARD_SYSTEM_V3.md`.
+`test_every_alert_card_follows_the_one_skeleton` measures every card in
+`tools/card_fixtures.ALERT_FIXTURES` with the shared `skeleton_problems`;
+`python tools/card_gallery.py` draws every card as Telegram does and flags
+refusals in red. A new card goes in the registry or it has not shipped.
+
+Traps from the v3 port: `cardkit.url()` is RAW and `cardkit.link()` escapes
+the href (one escaping point -- never pre-escape a dashboard URL). A local
+named `ck` in `alerts.deliver` is the card KIND: the module is `kit` there.
+LINE_MAX is 50 because the longest fixed honest phrase is 49; a row tail is
+added only while it fits (`render._with_tails`), so a long one is dropped,
+never wrapped. Bash heredocs read by Python's `sys.stdin.read()` are decoded
+as cp1252 on Windows -- emoji arrive as mojibake; write such scripts with
+the Write tool.
 

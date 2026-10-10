@@ -23,7 +23,7 @@ One blank line between blocks and none inside one. Telegram has no font
 sizes, so the hierarchy is built from what it does have: bold CAPS for the one
 event tag (it never wraps at 40 wide), a quote for the one box of numbers,
 `<code>` for what is meant to be copied, italic for context. The full spec and
-the test contract are in `.claude/rules/cards.md` and
+the test contract are in `docs/CARD_SYSTEM_V3.md` and
 `test_every_alert_card_follows_the_one_skeleton`.
 
 IMPORTS: only the standard library and `audit.chains`, so `audit/` still

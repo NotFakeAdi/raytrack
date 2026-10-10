@@ -438,7 +438,7 @@ def tg_html_errors(text: str) -> list[str]:
 
 def skeleton_problems(text: str, keyboard: dict | None, fx: Fixture) -> list:
     """Every way one card breaks the v3 contract (S1-S10 in
-    .claude/rules/cards.md); [] when it keeps it."""
+    docs/CARD_SYSTEM_V3.md); [] when it keeps it."""
     from audit import cardkit as ck
     from audit import chains
     budget = {"alert": ck.ALERT, "digest": ck.DIGEST, "ops": ck.OPS,
@@ -542,7 +542,7 @@ def _chain_of(text: str) -> str:
 
 
 # ------------------------------------------- the rest of the inventory ---
-# Cards not yet on cardkit (the porting order in .claude/rules/cards.md):
+# Cards not yet on cardkit (the porting order in docs/CARD_SYSTEM_V3.md):
 # rendered by their CURRENT functions so the gallery shows where each
 # stands. `v3=False`: the gallery measures them against the budget they
 # will have, and flags the gap rather than hiding it.
@@ -890,16 +890,121 @@ def _panel(which: str):
                 {"chain": "solana", "wallet": WHALE2, "total_pnl_usd": 8_100.0},
                 {"chain": "base", "wallet": EVM_BUYER,
                  "total_pnl_usd": 4_400.0}]}), None
-    if which == "help":
+    if which.startswith("help"):
         import helpmenu
-        out = helpmenu.panel("home") if hasattr(helpmenu, "panel") else None
-        if isinstance(out, tuple):
-            return out
-        return out, None
+        topic = which.split(":", 1)[1] if ":" in which else "home"
+        return helpmenu.panel(topic), helpmenu.keyboard(topic)
     if which == "release":
         import changelog
-        out = changelog.card() if hasattr(changelog, "card") else None
-        return (out[0], None) if isinstance(out, tuple) else (out, None)
+        entries = [v for v in vars(changelog).values()
+                   if isinstance(v, list) and v and isinstance(v[0], dict)
+                   and "version" in v[0]]
+        return changelog.card(entries[0][0]), None
+    if which.startswith("walletcheck:"):
+        page = which.split(":", 1)[1]
+        r = {"address": UNCLE, "labels": ["smart_money"], "style": "momentum",
+             "styleWhy": "buys strength", "usdKnown": True, "usdTotal": 29_800,
+             "stableUsd": 300, "positionCount": 7,
+             "positions": [{"symbol": "holyshit", "usd": 1800}],
+             "txCount": 1284, "txExact": True, "firstTxTs": now - 210 * 86400,
+             "lastTxTs": now - 540,
+             "raytrack": {"known": True, "status": "OBSERVED", "tokens": 21,
+                          "last_observed_ts": now,
+                          "ledger": {"trades": 55, "realised_usd": -50_700.0,
+                                     "h30": {"state": "measured",
+                                             "realised_usd": -1200.0,
+                                             "trades": 9},
+                                     "h60": {"state": "insufficient",
+                                             "days_covered": 41},
+                                     "top": [{"symbol": "BOCCA",
+                                              "value_usd": 1100}],
+                                     "statements": ["9 of 55 sells won"]}}}
+        return render.wallet_check(r, page), render.check_keyboard("s1", page)
+    if which == "deep_dive":
+        h = {"owner": BUYER, "rank": 3, "labels": ["dormant_10d", "whale"],
+             "pct": 1.2, "positionUsd": 25_400.0, "entryMcap": 6_700_000,
+             "buys": 26, "sells": 14, "usdKnown": True, "usdTotal": 312_000,
+             "positionCount": 9, "positions": [{"symbol": "HIGGS",
+                                                 "usd": 25_400}],
+             "chain": "solana", "symbol": "HIGGS", "idleSec": 33 * 86400,
+             "gmgn": {"statsKnown": True, "winRate": 41.0, "tokens": 22,
+                      "realisedUsd": 11_900, "netUsd": 23_200,
+                      "avgHoldSec": 86400}}
+        return render.wallet(h, 2, 50), None
+    if which == "progress":
+        return render.progress(HIGGS, "wallets", 31, 50, 42), None
+    if which == "scan_busy":
+        return (render.scan_busy(HIGGS, BOCCA, 95),
+                render.scan_busy_keyboard(BOCCA))
+    if which == "scan_cancelled":
+        return render.scan_cancelled(HIGGS), None
+    if which == "chain_ask":
+        return (render.wallet_chain_ask(EVM_BUYER),
+                render.wallet_chain_keyboard(EVM_BUYER))
+    if which == "wallet_offer":
+        return render.wallet_offer(UNCLE), render.wallet_offer_keyboard(UNCLE)
+    if which == "watch_offer":
+        return (render.watch_offer(HIGGS, "HIGGS"),
+                render.watch_offer_keyboard(
+                    HIGGS, [("1h", 3600), ("6h", 21600), ("24h", 86400),
+                            ("3d", 259200)]))
+    if which == "watch_already":
+        return (render.watch_already(HIGGS, "HIGGS", now + 32100,
+                                     mcap_now=1_100_000, mcap_at=4_230_000),
+                render.watch_already_keyboard(HIGGS))
+    if which == "unwatch_confirm":
+        rows = [{"mint": HIGGS, "chain": "solana", "symbol": "HIGGS"},
+                {"mint": BOCCA, "chain": "solana", "symbol": "BOCCA"}]
+        return render.watch_list_confirm(rows, "this chat")
+    if which == "unwatch_done":
+        return render.watch_list_stopped(["HIGGS", "BOCCA"], "this chat"), None
+    if which == "dormant_picker":
+        rows = [{"mint": HIGGS, "chain": "solana", "symbol": "HIGGS"},
+                {"mint": HEEHAW, "chain": "solana", "symbol": "HeeHaw"},
+                {"mint": BOCCA, "chain": "solana", "symbol": "BOCCA"}]
+        return render.dormant_picker(rows, {HIGGS: 12, HEEHAW: 3, BOCCA: 0})
+    if which == "daily":
+        def tok(i, sym):
+            return {"chain": "solana", "token": f"Token{i}" + "t" * 38,
+                    "symbol": sym,
+                    "tally": {"adds": {"fresh": 9, "whale": 3}, "wallets": 12,
+                              "adds_primary": {"fresh": 9, "whale": 3},
+                              "add_usd": 81000,
+                              "add_usd_by_class": {"fresh": 21000,
+                                                   "whale": 60000},
+                              "new_entries": {"fresh": 9}, "fresh_whales": 1,
+                              "exits_known": False, "full_exits": 0,
+                              "reductions": {}, "small_reductions": 0,
+                              "biggest_reduction": None, "net_usd": None},
+                    "verdict": {"decision": "hold_accumulation",
+                                "icon": "\U0001F7E2",
+                                "label": "HOLD / ACCUMULATION",
+                                "confidence": "MEDIUM",
+                                "reasons": ["12 wallets added, 3 whale, "
+                                            "9 fresh",
+                                            "$81,000 of adds recorded"],
+                                "missing": ["reductions"], "net": 40.0}}
+        snap = {"ready": True, "tracked": 2, "since": now - 86400,
+                "until": now, "tokens": [tok(1, "HIGGS"), tok(2, "BOCCA")],
+                "summary": {"tokens": 2, "accumulating": 2, "mixed": 0,
+                            "distributing": 0, "quiet": 0,
+                            "classes": {"fresh": 18, "whale": 6},
+                            "add_usd": 162000, "reductions": 0,
+                            "full_exits": 0, "exit_blind_tokens": 2},
+                "leaderboards": {}}
+        return render.daily_report(snap)[0], None
+    if which.startswith("intro:"):
+        import intro
+        part = which.split(":", 1)[1]
+        if part == "greeting":
+            return intro.GREETING, intro.keyboard(0)
+        if part == "nudge":
+            return intro.NUDGE, intro.nudge_keyboard()
+        return intro.addressing_card(), None
+    if which == "locked":
+        import access
+        return access.locked_message({"id": -100, "type": "group",
+                                      "title": "Alpha room"}, "owner"), None
     raise KeyError(which)
 
 
@@ -1004,10 +1109,55 @@ PENDING: list[Fixture] = [
        "render.top_traders_card", budget="panel", kind="top_traders"),
     _g("5E Commands", "/topwallets", lambda: _panel("top_wallets"),
        "render.top_wallets_card", budget="panel", kind="top_wallets"),
-    _g("5E Commands", "/help", lambda: _panel("help"), "helpmenu.panel",
+    _g("5D Commands", "/walletcheck verdict", lambda: _panel("walletcheck:v"),
+       "render.wallet_check", budget="panel", kind="wallet"),
+    _g("5D Commands", "/walletcheck record", lambda: _panel("walletcheck:r"),
+       "render.wallet_check", budget="panel", kind="wallet"),
+    _g("5D Commands", "/walletcheck performance",
+       lambda: _panel("walletcheck:p"), "render.wallet_check",
+       budget="panel", kind="wallet"),
+    _g("5D Commands", "dormant picker", lambda: _panel("dormant_picker"),
+       "render.dormant_picker", budget="panel", kind="dormant"),
+    _g("5D Commands", "/help home", lambda: _panel("help"), "helpmenu.panel",
        budget="panel", kind="help"),
+    _g("5D Commands", "/help track", lambda: _panel("help:track"),
+       "helpmenu.panel", budget="panel", kind="help"),
+    _g("5E Commands", "scan deep dive (one holder)",
+       lambda: _panel("deep_dive"), "render.wallet", budget="panel",
+       kind="wallet"),
+    _g("5E Commands", "scan progress", lambda: _panel("progress"),
+       "render.progress", budget="panel", kind="progress"),
+    _g("5E Commands", "scan busy", lambda: _panel("scan_busy"),
+       "render.scan_busy", budget="panel", kind="progress"),
+    _g("5E Commands", "scan cancelled", lambda: _panel("scan_cancelled"),
+       "render.scan_cancelled", budget="panel", kind="error"),
+    _g("5E Commands", "which chain?", lambda: _panel("chain_ask"),
+       "render.wallet_chain_ask", budget="panel", kind="wallet"),
+    _g("5E Commands", "wallet offer", lambda: _panel("wallet_offer"),
+       "render.wallet_offer", budget="panel", kind="wallet"),
+    _g("5E Commands", "watch offer", lambda: _panel("watch_offer"),
+       "render.watch_offer", budget="panel", kind="watching"),
+    _g("5E Commands", "already watching", lambda: _panel("watch_already"),
+       "render.watch_already", budget="panel", kind="watching"),
+    _g("5E Commands", "unwatch all? (confirm)",
+       lambda: _panel("unwatch_confirm"), "render.watch_list_confirm",
+       budget="panel", kind="done"),
+    _g("5E Commands", "unwatched", lambda: _panel("unwatch_done"),
+       "render.watch_list_stopped", budget="panel", kind="done"),
+    _g("5E Announcements", "daily report (first message)",
+       lambda: _panel("daily"), "render.daily_report", budget="panel",
+       kind="daily_report"),
     _g("5E Announcements", "release card", lambda: _panel("release"),
        "changelog.card", budget="panel", kind="release"),
+    _g("5E Announcements", "welcome", lambda: _panel("intro:greeting"),
+       "intro.GREETING", budget="panel", kind="welcome"),
+    _g("5E Announcements", "nudge", lambda: _panel("intro:nudge"),
+       "intro.NUDGE", budget="panel", kind="welcome"),
+    _g("5E Announcements", "how to reach me",
+       lambda: _panel("intro:addressing"), "intro.addressing_card",
+       budget="panel", kind="notice"),
+    _g("5E Announcements", "locked room", lambda: _panel("locked"),
+       "access.locked_message", budget="panel", kind="locked"),
 ]
 
 GALLERY: list[Fixture] = ALERT_FIXTURES + PENDING

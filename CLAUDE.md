@@ -139,7 +139,7 @@ sends. **Destructive buttons ask first** and name what will go.
   that way.
 - **Cards** (`cards.md`): never slice a card to fit. `[:CAP]` can cut inside an
   HTML tag, and then Telegram drops the WHOLE message. End cards with
-  `render.fit()`.
+  `cardkit.card` (CARD SYSTEM v3; it calls `render.fit`).
 - **Sizing** (`solana-buys.md`): size a payment from where the wallet ENDED UP
   (net `tokenBalanceChanges`), never from its native balance change or gross
   transfers. Counting wSOL beside lamports charged 2.00x. Store an unpriceable

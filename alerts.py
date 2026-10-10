@@ -343,7 +343,7 @@ def room_bits(r: dict, wallet: str | None) -> list[str]:
 #: The tracked card kinds already on CARD SYSTEM v3: their room context goes
 #: into the meta line (`cardkit.for_room`, "your list · DYOR"); the rest keep
 #: the v2 header line and TESTING_NOTICE until they are ported (the porting
-#: order in .claude/rules/cards.md).
+#: order in docs/CARD_SYSTEM_V3.md).
 KIT_KINDS = ("buy",)
 
 

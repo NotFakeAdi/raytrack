@@ -2443,7 +2443,7 @@ def test_any_alert_card_is_short_precise_and_lets_you_copy_the_buyer():
     a pro". CARD SYSTEM v3, measured on the WORST case: every watch alert
     card -- the first buy, the top-up, a DO NOT FOLLOW, the home room's copy,
     the watching room's -- keeps the one skeleton (S1-S10 in
-    .claude/rules/cards.md: at most nine lines and 700 visible characters,
+    docs/CARD_SYSTEM_V3.md: at most nine lines and 700 visible characters,
     line 1 the event in CAPS, ONE quote of numbers, the CA whole in the foot,
     the italic meta last) and hands the buyer over in one tap: row 0 of its
     keyboard is 📋 Copy wallet with the FULL address."""
@@ -2525,7 +2525,7 @@ def test_any_alert_card_is_short_precise_and_lets_you_copy_the_buyer():
                        "/100", "🎯", "◆")
            if any(x in c for c, _, _ in shown.values())], [])
 
-    # Not yet on v3 (the porting order in .claude/rules/cards.md): the
+    # Not yet on v3 (the porting order in docs/CARD_SYSTEM_V3.md): the
     # follow-up and the tracking update keep v2's glance until they move.
     fu = render.followup({
         "symbol": "ASTEROID", "horizon": "1h", "state": "reduced",
@@ -2568,7 +2568,7 @@ def test_every_alert_card_follows_the_one_skeleton():
     look perfect not scattered ... design it like a pro". CARD SYSTEM v3:
     every card on `audit/cardkit.py` is in `tools/card_fixtures.
     ALERT_FIXTURES`, built through its real renderer and keyboard, and each
-    keeps the skeleton contract (S1-S10, .claude/rules/cards.md) with
+    keeps the skeleton contract (S1-S10, docs/CARD_SYSTEM_V3.md) with
     CARDKIT_STRICT=1 -- so a card that breaks its budget raises here instead
     of shipping. Then the honesty variants (H1-H13): the design never buys
     its neatness with a claim the data does not support."""
@@ -2598,6 +2598,16 @@ def test_every_alert_card_follows_the_one_skeleton():
           {fx.renderer for fx in cf.ALERT_FIXTURES} >= {
               "render.watch_alert", "render.watch_dca",
               "ops.cards.wallet_alert", "alerts.buy_card"}, True)
+    import inspect
+    import re as _re
+    import alerts
+    from audit import render
+    for fn in (render.watch_alert, render.watch_dca, alerts.buy_card):
+        src = inspect.getsource(fn)
+        check(f"{fn.__name__} is assembled by cardkit, not by hand",
+              (bool(_re.search(r"\b(cardkit|kit)\.card\(", src)),
+               bool(_re.search(r"\.join\([^)]*\)\s*\[:", src))),
+              (True, False))
 
     def card(prefix):
         return next(t for n, t in built.items() if n.startswith(prefix))
@@ -2646,6 +2656,39 @@ def test_every_alert_card_follows_the_one_skeleton():
               cardkit.head("buy", "$1"), panel_html=cardkit.panel(
                   *[cardkit.row("MC", f"${i}") for i in range(9)]),
               budget=cardkit.ALERT), strict=True), True)
+
+
+def test_the_card_gallery_draws_every_card_and_flags_a_refusal():
+    """Owner, 2026-10-10: "I want every one of them to look perfect not
+    scattered". A card's design is a visual question, so
+    `tools/card_gallery.py` draws every card in the registry as Telegram's
+    dark theme does -- and it is only worth trusting if it renders all of
+    them, spaces a quote the way the clients do, and shows a card Telegram
+    would refuse in red instead of drawing it as if it were fine."""
+    from tools import card_fixtures as cf
+    from tools import card_gallery as cg
+    page, tally = cg.build()
+    check("every card in the registry is drawn",
+          (tally["cards"], tally["errors"]), (len(cf.GALLERY), 0))
+    check("none of them would be refused by Telegram", tally["refused"], 0)
+    check("every v3 card keeps its contract in the gallery too",
+          tally["bad"], 0)
+    check("the page is self-contained: no remote script, font or style",
+          [x for x in ("<script src", "<link ", "@import", "http://fonts")
+           if x in page], [])
+    html = cg.telegram_to_html("A\n\n<blockquote>MC <b>$1</b>\nLiq $2"
+                               "</blockquote>\n\nCA <code>X</code>")
+    check("a quote is a block, and the newline that ends it is its edge",
+          html, 'A<br><br><div class="tg-quote">MC <strong>$1</strong><br>'
+                'Liq $2</div><br>CA <code class="tg-code">X</code>')
+    check("an expandable quote folds behind show more",
+          "tg-exp" in cg.telegram_to_html(
+              "<blockquote expandable>a\nb</blockquote>"), True)
+    fx = cf.Fixture("broken", None, budget="alert", kind="buy", v3=False)
+    piece, st = cg.card_html(fx, ("🟢 <b>BUY <x>oops</b>", None), None)
+    check("a card Telegram would refuse is flagged red, not drawn as fine",
+          ("TELEGRAM WOULD REFUSE" in piece, 'class="tg-bad"' in piece,
+           st["bad"]), (True, True, True))
 
 
 def _raises(fn, strict: bool = False) -> bool:

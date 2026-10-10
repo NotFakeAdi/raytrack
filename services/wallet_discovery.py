@@ -1440,7 +1440,27 @@ RESULT_ORDERS = {"rank": "rank ASC", "alpha": "alpha_quality DESC",
 #: walked, or both. The filter is inclusive: "holder" lists every wallet
 #: found as a holder, those also found as a trader included.
 HOLDER, TRADER, BOTH = "holder", "trader", "holder+trader"
-FOUND_AS = ("all", HOLDER, TRADER)
+#: A wallet a /watch alert named on a watched token (the 2026-10-10 report:
+#: "no list of wallets which were found from /watchlist ca's which were put
+#: under /watch"). Read from the permanent sightings `record.watch_alert`
+#: writes (`wallet_observations`, source WATCH_ALERT) -- an alert row is
+#: pruned, the sighting never is. `found_as` joins every way a wallet was
+#: found with "+" in this order (holder, trader, watch): "holder+watch",
+#: "trader+watch", "holder+trader+watch", "watch".
+WATCH = "watch"
+WATCH_SOURCE = "WATCH_ALERT"
+#: Tokens named per watch row (newest first); the rest are counted.
+WATCH_TOKENS_MAX = 5
+FOUND_AS = ("all", HOLDER, TRADER, WATCH)
+#: The ways a wallet can be found, in `found_as` order.
+FOUND_PARTS = (HOLDER, TRADER, WATCH)
+
+
+def found_as_of(*, holder: bool, trader: bool, watch: bool) -> str:
+    """The `found_as` word for a row: its ways, in FOUND_PARTS order."""
+    parts = [p for p, on in ((HOLDER, holder), (TRADER, trader),
+                             (WATCH, watch)) if on]
+    return "+".join(parts) or HOLDER
 
 #: Whether a found wallet is GOOD, on ONE rule (the 2026-10-09 brief: "find
 #: the wallets which are good"). GOOD is membership of the good-wallet
@@ -1517,6 +1537,44 @@ def _discovery_traders(chain: str | None, token: str | None = None) -> dict:
             out[key] = r
     for key, r in out.items():
         r["tokens"] = len(tokens.get(key) or ())
+    return out
+
+
+def _watch_wallets(chain: str | None) -> dict:
+    """{(chain, wallet): {tokens, token_count, alerts, first_ts, last_ts}}
+    for every wallet a /watch alert named -- one GROUP BY over the alert
+    sightings (`ix_obs_source`), never a second wallet list. `tokens` is
+    the newest WATCH_TOKENS_MAX, each with its symbol, alert count and when
+    it was last seen there."""
+    where, args = ["source = ?", "token IS NOT NULL"], [WATCH_SOURCE]
+    if chain:
+        where.append("chain = ?")
+        args.append(chain)
+    rows = engine.query(
+        "SELECT chain, wallet, token, MAX(symbol) AS symbol, "
+        "COUNT(*) AS alerts, MIN(observed_at) AS first_ts, "
+        "MAX(observed_at) AS last_ts FROM wallet_observations WHERE "
+        + " AND ".join(where) + " GROUP BY chain, wallet, token",
+        tuple(args)) or []
+    out: dict = {}
+    for r in rows:
+        key = (r["chain"], r["wallet"])
+        x = out.setdefault(key, {"tokens": [], "alerts": 0,
+                                 "first_ts": None, "last_ts": None})
+        n = int(r.get("alerts") or 0)
+        x["tokens"].append({"token": r["token"], "symbol": r.get("symbol"),
+                            "alerts": n, "last_ts": r.get("last_ts")})
+        x["alerts"] += n
+        if r.get("first_ts") is not None and (
+                x["first_ts"] is None or r["first_ts"] < x["first_ts"]):
+            x["first_ts"] = r["first_ts"]
+        if r.get("last_ts") is not None and (
+                x["last_ts"] is None or r["last_ts"] > x["last_ts"]):
+            x["last_ts"] = r["last_ts"]
+    for x in out.values():
+        x["tokens"].sort(key=lambda t: t.get("last_ts") or 0, reverse=True)
+        x["token_count"] = len(x["tokens"])
+        x["tokens"] = x["tokens"][:WATCH_TOKENS_MAX]
     return out
 
 
@@ -1602,10 +1660,13 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     # The top 30 traders of every token Discovery walked (.399), merged in
     # below: one row per wallet, never a second list beside this one.
     traders = _discovery_traders(chain)
-    if not rows and not traders:
+    # And every wallet a /watch alert named (the 2026-10-10 report), merged
+    # the same way: one row per wallet, `found_as` saying every way.
+    watched = _watch_wallets(chain)
+    if not rows and not traders and not watched:
         return _discovered_page([], fa, limit, offset, vf, gf)
     pairs = list(dict.fromkeys([(r["chain"], r["wallet"]) for r in rows]
-                               + list(traders)))
+                               + list(traders) + list(watched)))
     trades = {(t["chain"], t["wallet"]): t for t in _pairs_query(
         "SELECT chain, wallet, COUNT(*) AS n, MAX(ts) AS last_ts FROM trades "
         "WHERE (chain, wallet) IN ({marks}) GROUP BY chain, wallet", pairs)}
@@ -1672,6 +1733,10 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
                 "strong": bool(tp.get("strong")),
                 "found_at": tp.get("found_at"), "tokens": tp.get("tokens")}
 
+    def watch_of(key) -> dict | None:
+        # The tokens it was seen on by a /watch alert, newest first.
+        return watched.get(key)
+
     out = []
     seen: set = set()
     for r in rows:
@@ -1687,9 +1752,11 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
             "chain": r["chain"], "wallet": r["wallet"], "run_id": r["run_id"],
             "found_on": {"token": r["token"], "symbol": r["symbol"]},
             "found_at": r["observed_at"], "runs": r["runs"],
-            "found_as": BOTH if tp else HOLDER,
+            "found_as": found_as_of(holder=True, trader=bool(tp),
+                                    watch=key in watched),
             "holder_rank": tm.get("rank"),
             "trader": trader_of(tp),
+            "watch": watch_of(key),
             "categories": tm.get("categories") or [],
             # The owner's category, by the one rule, whatever the run stored.
             "category": cat,
@@ -1704,6 +1771,7 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     for key, tp in traders.items():
         if key in seen:
             continue
+        seen.add(key)
         # A trader no scan kept as a holder: what the holder scan reads
         # (worth, holding, stables, category) was never read for it, so
         # those are None -- not read, never $0.
@@ -1711,11 +1779,36 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
             "chain": key[0], "wallet": key[1], "run_id": None,
             "found_on": {"token": tp["token"], "symbol": tp.get("symbol")},
             "found_at": tp.get("found_at"), "runs": 0,
-            "found_as": TRADER, "holder_rank": None,
+            "found_as": found_as_of(holder=False, trader=True,
+                                    watch=key in watched),
+            "holder_rank": None,
             "trader": trader_of(tp),
+            "watch": watch_of(key),
             "categories": [], "category": None, "group": [],
             "because": (f"top trader #{tp['rank']} on this token"
                         if tp.get("rank") is not None else "top trader"),
+            "worth_usd": None, "position_usd": None, "stable_usd": None,
+            **ledger(key),
+            "evidence": None,
+        })
+    for key, wk in watched.items():
+        if key in seen:
+            continue
+        # Found ONLY by a /watch alert: no holder scan read its worth and no
+        # walk ranked it, so those are None -- not read, never $0. Its
+        # "found on" is the token it was most recently alerted on.
+        newest = (wk.get("tokens") or [{}])[0]
+        n, k = wk.get("alerts") or 0, wk.get("token_count") or 0
+        out.append({
+            "chain": key[0], "wallet": key[1], "run_id": None,
+            "found_on": {"token": newest.get("token"),
+                         "symbol": newest.get("symbol")},
+            "found_at": wk.get("last_ts"), "runs": 0,
+            "found_as": WATCH, "holder_rank": None,
+            "trader": None, "watch": wk,
+            "categories": [], "category": None, "group": [],
+            "because": (f"named by {n} /watch alert{'s' if n != 1 else ''}"
+                        f" on {k} watched token{'s' if k != 1 else ''}"),
             "worth_usd": None, "position_usd": None, "stable_usd": None,
             **ledger(key),
             "evidence": None,
@@ -1747,18 +1840,25 @@ def _discovered_page(ordered: list, found_as: str, limit: int,
     filters. The cache holds the whole ordered set per (chain, order); the
     filters are applied here, so a filter change costs no rebuild and the
     total is the filtered set's. `counts` and `verdict_counts` are the
-    whole set's."""
+    whole set's. `counts` is per exact `found_as`; `found_counts` per way
+    found, inclusive (a holder+watch wallet counts once under each) -- the
+    numbers the Found as chips show, the rows each filter lists."""
     counts = {HOLDER: 0, TRADER: 0, BOTH: 0}
+    found_counts = {p: 0 for p in FOUND_PARTS}
     verdict_counts = {GOOD: 0, NOT_GOOD: 0, NOT_JUDGED: 0}
     for x in ordered:
-        counts[x.get("found_as") or HOLDER] = counts.get(
-            x.get("found_as") or HOLDER, 0) + 1
+        fa = x.get("found_as") or HOLDER
+        counts[fa] = counts.get(fa, 0) + 1
+        for p in fa.split("+"):
+            if p in found_counts:
+                found_counts[p] += 1
         st = x.get("verdict_state") or NOT_JUDGED
         verdict_counts[st] = verdict_counts.get(st, 0) + 1
-    if found_as == HOLDER:
-        rows = [x for x in ordered if x.get("found_as") in (HOLDER, BOTH)]
-    elif found_as == TRADER:
-        rows = [x for x in ordered if x.get("found_as") in (TRADER, BOTH)]
+    if found_as in FOUND_PARTS:
+        # Inclusive: "holder" lists every wallet found as a holder, those
+        # also found as a trader or by a /watch alert included.
+        rows = [x for x in ordered
+                if found_as in (x.get("found_as") or HOLDER).split("+")]
     else:
         rows = ordered
     if verdict in VERDICT_FILTERS:
@@ -1769,6 +1869,7 @@ def _discovered_page(ordered: list, found_as: str, limit: int,
     return {"rows": rows[offset:offset + limit], "total": len(rows),
             "orders": list(DISCOVERED_ORDERS), "found_as": found_as,
             "found_as_options": list(FOUND_AS), "counts": counts,
+            "found_counts": found_counts,
             "verdict": verdict, "verdict_options": ["all", *VERDICT_FILTERS],
             "group": group, "group_options": ["all", *GROUP_FILTERS],
             "verdict_counts": verdict_counts}

@@ -232,26 +232,44 @@ tokens, costed share, ages in words), never by moving, merging, hiding or
 restyling them. `test_the_wallet_page_keeps_the_layout_the_owner_chose`
 pins it.
 
-**The Wallets workspace is three tabs (the 2026-10-09 brief: "dont make
-the system look too complex").** All wallets (`wallets`) | Good wallets
-(`good-wallets`) | Tracked; More holds the P&L leaderboard (`top-wallets`,
-renamed so "top traders" means only a play's top 30) and Candidates. Every
-other wallet page is `hidden: true` -- off the strip AND the More menu,
-still in `WORKSPACES.wallets.pages` (ops/qa.py reads it), still routed and
-in Ctrl+K, because Compare `?w=`, From Plays `?run=` and the Operators links
-still land there. Hide first; delete only once the owner has not missed one.
-- **Good has ONE meaning: the roster.** Good wallets lists
-  `wallet_overview.members("GOOD")` (roster rows joined to their verdicts),
-  so its total is `wallet_roster.good_count()`; its header and the moved
-  "recent changes" panel share ONE read of `/wallets/roster`. The Wallets
-  page's tiles and "Who is good" (a MEASURED-based second meaning) are gone,
-  and so are its `/intel/top-wallets/overview` and rankings reads.
+**The Wallets workspace is four tabs.** All wallets (`wallets`) | Good
+wallets (`good-wallets`) | Top traders (`top-traders`, the top 30 traders of
+every scanned token) | Tracked; More holds the P&L leaderboard
+(`top-wallets`, renamed so "top traders" means only a play's top 30) and
+Candidates. The 2026-10-09 brief cut it to three and HID Top traders as
+"From Plays"; the owner then asked "I can't even see top traders list?
+where is it" (2026-10-10) -- a page the owner reads is never hidden to
+simplify. Every other wallet page is `hidden: true` -- off the strip AND
+the More menu, still in `WORKSPACES.wallets.pages` (ops/qa.py reads it),
+still routed and in Ctrl+K, because Compare `?w=`, `?run=` and the
+Operators links still land there.
+- **Good has ONE meaning: the roster** (`members("GOOD")`, total =
+  `wallet_roster.good_count()`, the only set announced). The same report
+  ("out of 2.4k wallets ... it shows only one? earlier it was showing 50
+  ish") added **Worth watching** beside it (`members("WATCH")`), and the
+  page's Show filter is All (`GOOD_OR_WATCH`, the default) / Good / Worth
+  watching, URL key `tier`. The chips count from the LIST's own payload
+  (`tiers`, `not_tracked`, via WalletSetTable's `controls` render prop), so
+  a chip never promises rows its list cannot show; every row has a Tier
+  cell (`tier`, `tier_why`).
+- **ONE roster clock.** The header, "recent changes" and "How wallets get
+  checked" (`WalletCheck.tsx`) all draw `/wallets/roster`, which carries
+  `check` = `wallet_check.status()`. A panel that wants data rides that read.
+  Its text names only the server's constants (`rules`), never a typed 150
+  or 40 -- a test greps for bare numbers.
+- **Run check now** (`CheckNowButton`, Good wallets AND All wallets) POSTs
+  the check route, toasts the result and calls `useRefresh().refreshNow()`
+  so every list re-reads. A pass still running says so, never "0 assessed";
+  a press in the 10-minute cooldown is a 429 whose detail says when.
 - **"Not tracked yet" is a filter, not a list** (`tracked=no`, page and
   export). An unreadable tracking store is an error there, never "nobody
   tracks anything" -- that would list tracked wallets under the filter.
 - **All wallets' Verdict and Type filter on the server** and reach the
   export (`/discovery/wallets(/export)?verdict=&group=`); only a SET filter
-  is sent. A row with no `verdict_state` is unknown, never "not good", and
+  is sent. Found as has a "from watches" chip (`found_as=watch`, the
+  wallets a /watch alert named); its counts are `found_counts` (inclusive
+  per way), never the exact-combo `counts`, and a row's ways are
+  `found_as.split("+")` -- never compare it to one literal. A row with no `verdict_state` is unknown, never "not good", and
   "not judged yet" always says why. The scan page's Wallet check panel is
   drawn only when `run.wallet_check` is there; waiting is never "not good".
 - **A run page reads `run.kind` first (the 2026-10-10 "empty" report).** A

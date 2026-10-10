@@ -2149,6 +2149,9 @@ def gather_inbox(*, view: str = "qualified", chain=None,
 
 CHARACTERISTIC_COLUMNS = [
     ("chain", "chain"), ("wallet", "address"), ("nickname", "nickname"),
+    # Good wallets' two tiers (the 2026-10-10 report): good or worth
+    # watching, and why. Blank on a characteristic list, which has no tier.
+    ("tier", "tier"), ("tier_why", "why this tier"),
     ("characteristics", "category"), ("evidence_state", "evidence"),
     ("trader_quality", "trader quality"), ("behaviour", "behaviour"),
     ("signal_quality", "signal quality"), ("data_confidence", "confidence"),
@@ -2169,7 +2172,8 @@ def gather_characteristic(*, label: str, chain=None, order: str = "evidence",
                           limit: int = MAX_ROWS, tracked: str = "all",
                           **_ignored) -> dict:
     """One characteristic list (FRESHIE, WHALE, RICH, DORMANT, or GOOD --
-    the good-wallet roster), through `wallet_overview.members` -- the rows
+    the good-wallet roster -- WATCH or GOOD_OR_WATCH, its two tiers),
+    through `wallet_overview.members` -- the rows
     the page lists -- in the page's order and Tracked filter, with the
     verdicts beside each."""
     from services import wallet_overview as _wo
@@ -2272,6 +2276,10 @@ DISCOVERED_COLUMNS = [
     # top 30 traders of a token Discovery walked, or both -- with the token
     # and rank of each side.
     ("found_as", "found as"),
+    # The 2026-10-10 report: the wallets a /watch alert named, with the
+    # watched tokens each was seen on (newest first) and how many alerts.
+    ("watch_tokens", "seen by /watch on"), ("watch_alerts", "/watch alerts"),
+    ("watch_last_ts", "last /watch alert"),
     ("category", "discovery category"), ("because", "kept because"), ("found_on_token", "found on token"),
     ("found_on_symbol", "found on symbol"), ("found_ts", "found"),
     ("holder_rank", "holder rank"),
@@ -2340,6 +2348,11 @@ def gather_discovered(*, chain=None, order: str = "recent",
         x["trader_pnl_basis"] = tr.get("pnl_basis")
         x["trader_return_pct"] = tr.get("return_pct")
         x["trader_strong"] = tr.get("strong") if tr else None
+        wk = x.pop("watch", None) or {}
+        x["watch_tokens"] = _joined([t.get("symbol") or t.get("token")
+                                     for t in wk.get("tokens") or []])
+        x["watch_alerts"] = wk.get("alerts")
+        x["watch_last_ts"] = wk.get("last_ts")
         rows.append(x)
     rows = _attach_verdicts(rows)
     total = got.get("total")

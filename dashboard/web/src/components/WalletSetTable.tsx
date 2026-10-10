@@ -1,5 +1,7 @@
 // One characteristic list: Freshies, Whales, Rich, classified Dormant --
-// and (the 2026-10-09 brief) GOOD, the good-wallet roster, on Good wallets.
+// and (the 2026-10-09 brief) GOOD, the good-wallet roster, on Good wallets;
+// since the 2026-10-10 report also WATCH (worth watching) and GOOD_OR_WATCH
+// (both tiers), each row saying which tier and why.
 //
 // Section 69. The overview's characteristic tiles counted wallets no page
 // could list -- the count was decided live over the registry and the lists
@@ -13,6 +15,7 @@
 // good it is, so the evidence and the trader verdict sit beside the label
 // with their reasons -- never a single score.
 
+import type { ReactNode } from "react";
 import ChainTabs from "./ChainTabs";
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
@@ -65,9 +68,13 @@ export interface SetRow {
   good_since?: number | null;
   good_why?: string | null;
   tracked?: boolean | null;
+  // GOOD / WATCH / GOOD_OR_WATCH: which tier the row is in, and why (the
+  // roster's reason, or the verdict's evidence and realised P&L).
+  tier?: "good" | "watch" | null;
+  tier_why?: string | null;
 }
 
-interface SetPayload {
+export interface SetPayload {
   ok?: boolean;
   rows: SetRow[];
   total: number;
@@ -76,6 +83,11 @@ interface SetPayload {
   source?: string;
   note?: string;
   error?: string;
+  /** GOOD / WATCH / GOOD_OR_WATCH: each tier's count under the list's own
+   *  chain and Tracked filter -- the numbers its tier chips show. */
+  tiers?: { good: number; watch: number; all: number } | null;
+  /** This list's wallets nobody tracks yet; null when unreadable. */
+  not_tracked?: number | null;
 }
 
 const ORDER_WORDS: Record<string, string> = {
@@ -86,7 +98,7 @@ const word = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLo
 
 export default function WalletSetTable({ label, title, defaultOrder = "evidence",
                                          blurb, from, tracked, track, empty,
-                                         tableNote }: {
+                                         tableNote, controls }: {
   /** DORMANT, FRESHIE, WHALE or RICH: the stored characteristic. GOOD: the
    *  good-wallet roster (the 2026-10-09 brief). */
   label: string;
@@ -106,6 +118,9 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
   empty?: string;
   /** The line under the table, when the generic one is wrong for the list. */
   tableNote?: string;
+  /** More filters beside chain and order, drawn from THIS list's payload,
+   *  so a chip's count is the list's own (Good wallets' tier chips). */
+  controls?: (d: SetPayload | null) => ReactNode;
 }) {
   const [, peek] = usePeek();
   const [f, setF] = useUrlFilters({ chain: "", order: defaultOrder });
@@ -125,6 +140,18 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
           <Chain chain={r.chain} />
         </span>
       ) },
+    // Good wallets' two tiers: which one, and why, on every row.
+    ...(d?.rows?.some((r) => r.tier) ? [{
+      key: "tier", label: "Tier",
+      hint: "Good: on the good-wallet roster (announced to the Home group). Worth watching: measured, profitable, not vetoed, not good yet (never announced).",
+      cell: (r: SetRow) => (r.tier ? (
+        <span className="stack">
+          <Badge tone={r.tier === "good" ? "ok" : "info"}>
+            {r.tier === "good" ? "good" : "worth watching"}</Badge>
+          {r.tier_why && <span className="muted small">{r.tier_why}</span>}
+        </span>
+      ) : <span className="muted">—</span>),
+    }] : []),
     { key: "evidence", label: "Evidence",
       hint: "How much the record can bear, from the stored verdict. Hover for what earned it.",
       cell: (r) => (
@@ -209,6 +236,7 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
         <Segmented label="Order" value={String(f.order)}
                    onChange={(v) => setF((o) => ({ ...o, order: v }))}
                    options={orders.map((o) => [o, ORDER_WORDS[o] ?? o] as [string, string])} />
+        {controls?.(d ?? null)}
       </div>
       <Panel
         title={`${num(d?.total ?? null)} ${title.toLowerCase()}`}

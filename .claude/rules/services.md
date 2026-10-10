@@ -213,8 +213,9 @@ link is both ways: the run's `stages.top_traders` + the request row, and
 the walk's token context (`set_token` MERGES it -- a bare context erased
 who asked). `discovered_wallets` merges the linked tokens' trader plays
 (by TOKEN, not walk id) into ONE row per wallet, `found_as` holder |
-trader | holder+trader; the filter is inclusive and is applied after the
-cached (chain, order) list, so it never multiplies the cache.
+trader | holder+trader (+watch, see the roster section); the filter is
+inclusive and is applied after the cached (chain, order) list, so it never
+multiplies the cache.
 
 **Scan -> good wallets is ONE path (the 2026-10-09 brief).** A scan's kept
 holders and walked traders are read in the backfill's scan line (see
@@ -356,6 +357,29 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
 - One card per `ROSTER_DIGEST_MIN`, netted (added and removed inside the
   window is nothing), ten rows a section, the two sections sharing the
   card's room so neither is pushed off.
+- **Worth watching is the second tier, never a second "good"** (owner,
+  2026-10-10: "it shows only one? earlier it was showing 50 ish").
+  `wallet_roster.watch_sql()`: evidence >= `WATCH_FLOOR` (MEASURED), stored
+  `realised_usd > 0` (unknown is not a profit), `VETO_SQL` (judge's vetoes,
+  NULL-safe) and NOT on the roster -- the tiers never overlap. Never
+  announced, never counted as good. A veto added to `judge` goes in
+  `VETO_SQL` too; the tier test holds them together.
+- **Run check now** (`services/wallet_check.py`, POST `/wallets/check`):
+  never-read observed SOLANA wallets, newest sighting first, up to
+  `QUEUE_MAX` and only into the scan line's FREE room (never via
+  `_make_scan_room`'s drop), then one `sweep_verdicts(by="check")` in a
+  thread, waited `WAIT_S`. Cooldown in `schema_meta` (`wallet_check`),
+  claimed BEFORE the work. `sweep_verdicts` holds `_sweep_lock` (a second
+  caller gets `busy`, no work) and records itself (`wallet_verdict_sweep`,
+  with the CLOCK's last time carried across a press); the alpha loop sleeps
+  `wallet_evaluator.SWEEP_EVERY`, the number the page prints. `status()`
+  is stored reads + config only, also served on the roster read.
+- **All wallets lists /watch wallets** (`discovered_wallets`, `found_as`
+  "watch"): `_watch_wallets` groups the permanent WATCH_ALERT sightings
+  (alert rows are pruned, sightings never), merged into the holder/trader
+  row ("holder+watch", "trader+watch") or alone ("watch", worth NOT read,
+  never $0). `found_as` is "+"-joined in `FOUND_PARTS` order; the filter is
+  part membership; `found_counts` is inclusive.
 
 ### Tracked-wallet cards: the record, the thread, exits, transfers
 

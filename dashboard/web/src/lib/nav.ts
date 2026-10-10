@@ -45,7 +45,7 @@ export interface PageDef {
    * A tab that lives behind the strip's "More" menu instead of on it.
    * The Wallets More menu holds the P&L leaderboard and Candidates (the
    * 2026-10-09 brief) -- routed, searchable, listed in the workspace (QA
-   * reads `pages:`), just not on the three-tab strip.
+   * reads `pages:`), just not on the four-tab strip.
    */
   secondary?: boolean;
   /** The workspace this page is a tab of, by key. */
@@ -99,11 +99,13 @@ export interface WorkspaceDef {
 export const WORKSPACES: WorkspaceDef[] = [
   { key: "tokens", home: "tokens", title: "Tokens",
     pages: ["tokens", "live-tokens", "live", "watches"] },
-  // The 2026-10-09 brief: three tabs -- All wallets, Good wallets, Tracked
-  // -- and a More menu of the P&L leaderboard and Candidates. Everything
-  // else here is `hidden` (still routed, still in Ctrl+K), and every page
-  // stays in this list: ops/qa.py reads `pages:` to find a page's
-  // workspace.
+  // Four tabs -- All wallets, Good wallets, Top traders, Tracked -- and a
+  // More menu of the P&L leaderboard and Candidates. The 2026-10-09 brief
+  // cut the strip to three; the owner then asked (2026-10-10) "I can't even
+  // see top traders list? where is it", so the top 30 traders of every
+  // scanned token are back on it. Everything else here is `hidden` (still
+  // routed, still in Ctrl+K), and every page stays in this list: ops/qa.py
+  // reads `pages:` to find a page's workspace.
   { key: "wallets", home: "wallets", title: "Wallets",
     pages: ["wallets", "good-wallets", "top-wallets", "top-traders",
             "dormant", "freshies", "whales", "watchers",
@@ -183,14 +185,17 @@ export const PAGES: PageDef[] = [
     keywords: ["top traders", "top wallets", "best", "pnl", "profit",
                "performance", "30d", "60d", "winners", "behaviour",
                "rankings", "proven", "notable", "consistent", "leaderboard"] },
-  // A token's best HISTORICAL traders (section 6), sold out or holding --
-  // not its holders. Its runs are also in Scan History, as TOPTRADERS, and
-  // Scan History's `?run=` links still open it.
-  { path: "top-traders", title: "Top Traders from Plays", icon: "trophy",
-    group: "Monitor", workspace: "wallets", tabLabel: "From Plays",
-    hidden: true,
-    keywords: ["toptraders", "best traders", "historical", "pnl", "token",
-               "sold", "early buyers", "winners", "plays"] },
+  // TOP TRADERS: the top 30 traders of every scanned token (section 6),
+  // ranked by total P&L on the token (.408), sold out or holding -- not its
+  // holders. Back on the strip (owner, 2026-10-10: "I can't even see top
+  // traders list? where is it"); it was hidden as "From Plays" by .406.
+  // Its runs are also in Scan History, as TOPTRADERS, and `?run=` links
+  // still open it. The old names stay search words.
+  { path: "top-traders", title: "Top Traders", icon: "trophy",
+    group: "Monitor", workspace: "wallets", tabLabel: "Top traders",
+    keywords: ["toptraders", "top traders", "best traders", "historical",
+               "pnl", "token", "sold", "early buyers", "winners", "plays",
+               "from plays", "top 30"] },
   { path: "dormant", title: "Dormant", icon: "moon", group: "Monitor",
     workspace: "wallets", hidden: true,
     keywords: ["woke", "sleeper", "gap", "re-entry"] },

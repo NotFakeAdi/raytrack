@@ -48077,28 +48077,29 @@ def _wui_seed():
     return W
 
 
-def test_the_wallet_strip_is_three_tabs_and_the_rest_is_hidden_but_routed():
-    """Rewritten on purpose (the 2026-10-09 brief: "I dont need 100
-    categories to watch 200 wallets" and "dont make the system look too
-    complex"). Was section 35's eight-tab strip. The Wallets strip is ALL
-    WALLETS, GOOD WALLETS, TRACKED; More holds the P&L leaderboard (was
-    "Top Traders" -- "top traders" now means only a play's top 30) and
-    Candidates (the Command Centre links there). Every other wallet page is
-    `hidden`: off the strip and the More menu, still in the workspace
-    (ops/qa.py reads it), still routed and still in Ctrl+K, so Compare
-    `?w=`, From Plays `?run=` and the Operators links keep working."""
+def test_the_wallet_strip_is_four_tabs_with_top_traders_back_and_the_rest_hidden():
+    """Rewritten on purpose twice. The 2026-10-09 brief ("dont make the
+    system look too complex") cut section 35's eight-tab strip to three;
+    then the owner (2026-10-10): "Like I can't even see top traders list?
+    where is it". The Wallets strip is ALL WALLETS, GOOD WALLETS, TOP
+    TRADERS (the top 30 traders of every scanned token, the page .406 hid
+    as "From Plays"), TRACKED; More holds the P&L leaderboard (was "Top
+    Traders" -- "top traders" means only a play's top 30) and Candidates.
+    Every other wallet page is `hidden`: off the strip and the More menu,
+    still in the workspace (ops/qa.py reads it), still routed and still in
+    Ctrl+K, so Compare `?w=`, `?run=` and the Operators links keep working."""
     import io
     from ops import qa, routes as R
     R.reset_for_tests()
     nav = {p["path"]: p for p in R.pages()}
     wallets = next(ws for ws in qa._workspaces() if ws and ws[0] == "wallets")
     shown = [p for p in wallets if not nav[p]["hidden"]]
-    check("the strip is the three tabs, in order",
+    check("the strip is the four tabs, in order",
           [p for p in shown if not nav[p]["secondary"]],
-          ["wallets", "good-wallets", "tracked"])
+          ["wallets", "good-wallets", "top-traders", "tracked"])
     check("More is the P&L leaderboard and Candidates",
           [p for p in shown if nav[p]["secondary"]], ["top-wallets", "candidates"])
-    hidden = ["top-traders", "dormant", "freshies", "whales", "watchers",
+    hidden = ["dormant", "freshies", "whales", "watchers",
               "compare", "rankings", "intelligence", "operators",
               "wallet-cleanup", "discovery-effectiveness"]
     check("everything else is hidden, and still in the workspace",
@@ -48111,20 +48112,24 @@ def test_the_wallet_strip_is_three_tabs_and_the_rest_is_hidden_but_routed():
     check("the names say what they are",
           (nav["wallets"]["title"], nav["good-wallets"]["title"],
            nav["top-wallets"]["title"], nav["top-traders"]["title"]),
-          ("Wallets", "Good Wallets", "P&L Leaderboard", "Top Traders from Plays"))
+          ("Wallets", "Good Wallets", "P&L Leaderboard", "Top Traders"))
     src = io.open("dashboard/web/src/lib/nav.ts", encoding="utf-8").read()
     entry = lambda p: src.split(f'path: "{p}"', 1)[1].split("},", 1)[0]
-    check("the tabs read All wallets, Good wallets, P&L leaderboard",
+    check("the tabs read All wallets, Good wallets, Top traders, P&L leaderboard",
           ('tabLabel: "All wallets"' in entry("wallets"),
            'tabLabel: "Good wallets"' in entry("good-wallets"),
+           'tabLabel: "Top traders"' in entry("top-traders"),
            'tabLabel: "P&L leaderboard"' in entry("top-wallets")),
-          (True, True, True))
+          (True, True, True, True))
+    check("the old From Plays name still finds Top traders",
+          '"from plays"' in entry("top-traders"), True)
     check("the old names still find the leaderboard",
           ('"top traders"' in entry("top-wallets"), '"top wallets"' in entry("top-wallets")),
           (True, True))
     check("Whales carries its Rich tab", nav["whales"]["tabs"],
           {"whale": "Whales", "rich": "Rich"})
-    check("From Plays is in no sidebar", nav["top-traders"]["primary"], False)
+    check("Top traders is a tab, not a sidebar entry",
+          nav["top-traders"]["primary"], False)
     check("the strip and the More list both drop hidden pages",
           (src.count("!p!.hidden && !p!.secondary"),
            src.count("!p!.hidden && !!p!.secondary")), (1, 1))
@@ -48201,7 +48206,9 @@ def test_the_wallets_overview_names_who_is_good_and_each_tile_opens_what_it_coun
                        "awaiting your call", '"/intel/counts"', 'title="Top discovery"')
            if x in page], [])
     good = io.open("dashboard/web/src/pages/GoodWallets.tsx", encoding="utf-8").read()
-    check("good is the roster, listed on Good wallets", 'label="GOOD"' in good, True)
+    # The 2026-10-10 report added Worth watching beside it: the list's label
+    # comes from the tier map, GOOD still meaning the roster.
+    check("good is the roster, listed on Good wallets", 'good: "GOOD"' in good, True)
     dormant = io.open("dashboard/web/src/pages/Dormant.tsx", encoding="utf-8").read()
     check("the Dormant tile's view is the same stored-verdict list",
           '"classified"' in dormant and 'label="DORMANT"' in dormant, True)
@@ -51002,7 +51009,7 @@ def test_the_good_wallets_page_reads_the_roster_and_offers_track():
     src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
     page = src("pages/GoodWallets.tsx")
     check("the list is the roster, through the one shared list",
-          ('<WalletSetTable' in page, 'label="GOOD"' in page,
+          ('<WalletSetTable' in page, 'good: "GOOD"' in page,
            "tracked={tracked}" in page, "\n        track\n" in page),
           (True, True, True, True))
     check("with the recent-changes panel moved here", "<RosterChanges" in page, True)
@@ -51125,6 +51132,334 @@ def test_a_token_quoted_in_its_deepest_pool_is_priced_from_its_own_side():
     src = io.open("enrich.py", encoding="utf-8").read()
     check("the enrichment fallback filters to base pools too",
           '(p.get("baseToken") or {}).get("address") == mint' in src, True)
+
+
+# ---------------------------------------------------- the 2026-10-10 asks --
+#
+# Owner, after .406 cut the Wallets workspace to three tabs: "out of 2.4k
+# wallets from discovery it shows only one? earlier it was showing 50 ish
+# what happened now fix it", then: "Like I can't even see top traders list?
+# where is it, also no button to run a quick check from all the wallets we
+# have to get more good wallets, also no writeup on the web when is the auto
+# check runs to find good wallets that can be potentially watched or
+# tracked. also no list of wallets which were found from /watchlist ca's
+# which were put under /watch. you haven't shipped anything I said".
+
+def _tier_q(evidence, tq="PROMISING", **k):
+    q = _roster_q(tq, **k)
+    q["evidence_state"] = evidence
+    return q
+
+
+@_restores_admin_env
+def test_good_wallets_lists_worth_watching_beside_the_one_good_wallet():
+    """"out of 2.4k wallets from discovery it shows only one? earlier it was
+    showing 50 ish". The roster is strict (production: 1 good wallet of
+    2,649 judged), and .406 had removed the MEASURED-based table the owner
+    read. Good wallets now has two tiers from ONE reader: Good (the roster,
+    unchanged) and Worth watching -- MEASURED+ evidence, a POSITIVE realised
+    P&L, not vetoed by DO_NOT_FOLLOW / POOR / not-a-trader (the SAME vetoes
+    `judge` applies), not on the roster -- and All, both. Each tier's count
+    is its list's total, every row says which tier and why, and the routes
+    and the export serve the same sets. Verdicts written by the real writer."""
+    import personal
+    import time as _t
+    from services import wallet_overview as WO, wallet_roster as R
+    client, h = _admin_client("tiers.db")
+    now = int(_t.time())
+    W = lambda k: _roster_wallet("Tier", k)
+    R.build(now=now - 10)
+    R.observe("solana", W(1), _roster_put(W(1), _roster_q("PROVEN")))
+    _roster_put(W(2), _tier_q("MEASURED"), realised=2_300.0)
+    _roster_put(W(3), _tier_q("CONSISTENT"), realised=500.0)
+    _roster_put(W(4), _tier_q("MEASURED"), realised=-100.0)
+    _roster_put(W(5), _tier_q("MEASURED"), realised=None)
+    _roster_put(W(6), _tier_q("EARLY_EVIDENCE"), realised=5_000.0)
+    vetoed = {
+        7: _tier_q("MEASURED", concerns=["POOR"]),
+        8: _tier_q("MEASURED", follow=("DO_NOT_FOLLOW", "insufficient_evidence",
+                                       "not yet: data confidence PARTIAL")),
+        9: _tier_q("MEASURED", follow=("DO_NOT_FOLLOW", "not_a_trader",
+                                       "not a trader: exchange hot wallet")),
+    }
+    rows = {k: _roster_put(W(k), q, realised=900.0) for k, q in vetoed.items()}
+    real_tracked = personal.tracked_addresses
+    personal.tracked_addresses = lambda chain="solana": {W(2)}
+    try:
+        good, watch = WO.members("GOOD", limit=50), WO.members("WATCH", limit=50)
+        both = WO.members("GOOD_OR_WATCH", limit=50)
+        check("Good is still exactly the roster",
+              ([r["wallet"] for r in good["rows"]], good["total"], R.good_count()),
+              ([W(1)], 1, 1))
+        check("worth watching: measured or better, profitable, not good",
+              sorted(r["wallet"] for r in watch["rows"]), sorted([W(2), W(3)]))
+        check("a loss, an unknown realised and thin evidence are not in it",
+              {W(4), W(5), W(6)} & {r["wallet"] for r in both["rows"]}, set())
+        check("the vetoed are not in it -- and `judge` vetoes the same rows",
+              ({W(k) for k in vetoed} & {r["wallet"] for r in both["rows"]},
+               [(R.judge(rows[k])["state"], R.judge(rows[k])["label"])
+                for k in sorted(vetoed)]),
+              (set(), [(R.NOT_GOOD, "POOR"), (R.NOT_GOOD, "NOT YET"),
+                       (R.NOT_GOOD, "NOT A TRADER")]))
+        check("All is both tiers, good first",
+              [r["wallet"] for r in both["rows"]][:1] + sorted(
+                  r["wallet"] for r in both["rows"][1:]),
+              [W(1)] + sorted([W(2), W(3)]))
+        check("each tier's count is its own list's total, on every list",
+              [x["tiers"] for x in (good, watch, both)]
+              + [(good["total"], watch["total"], both["total"])],
+              [{"good": 1, "watch": 2, "all": 3}] * 3 + [(1, 2, 3)])
+        tier = {r["wallet"]: (r["tier"], r["tier_why"]) for r in both["rows"]}
+        check("every row says which tier and why",
+              (tier[W(1)], tier[W(2)]),
+              (("good", "44 closed positions; profit factor 2.1"),
+               ("watch", "MEASURED evidence · +$2.3K realised · trader PROMISING")))
+        check("and whether somebody tracks it; not-tracked counts per tier",
+              ({r["wallet"]: r["tracked"] for r in watch["rows"]},
+               watch["not_tracked"], both["not_tracked"]),
+              ({W(2): True, W(3): False}, 1, 2))
+        mine = WO.members("WATCH", tracked="no")
+        check("Not tracked yet filters the tier and its chips alike",
+              ([r["wallet"] for r in mine["rows"]], mine["tiers"]),
+              ([W(3)], {"good": 1, "watch": 1, "all": 2}))
+        r = client.get("/admin/api/intel/characteristic/GOOD_OR_WATCH",
+                       headers=h).json()
+        check("the route serves both tiers with their counts",
+              (r["total"], r["tiers"], [x["tier"] for x in r["rows"]]),
+              (3, {"good": 1, "watch": 2, "all": 3}, ["good", "watch", "watch"]))
+        f = client.get("/admin/api/intel/characteristic/WATCH/export?fmt=csv",
+                       headers=h)
+        check("the export is the worth-watching list, with its tier and why",
+              (f.status_code, f.headers.get("X-RayTrack-Rows"), W(2) in f.text,
+               W(1) in f.text, "why this tier" in f.text,
+               "MEASURED evidence" in f.text), (200, "2", True, False, True, True))
+        # A wallet that turns good leaves the second tier: never in both.
+        R.observe("solana", W(2), _roster_put(W(2), _roster_q("PROVEN")))
+        check("a wallet that turns good moves tier, it is never in both",
+              (sorted(x["wallet"] for x in WO.members("WATCH")["rows"]),
+               WO.members("GOOD_OR_WATCH")["tiers"]),
+              ([W(3)], {"good": 2, "watch": 1, "all": 3}))
+    finally:
+        personal.tracked_addresses = real_tracked
+
+
+def test_the_good_wallets_page_answers_the_owners_asks_on_screen():
+    """The page half of the 2026-10-10 report. Good wallets: a Show filter
+    All / Good / Worth watching (URL state, All by default) whose counts
+    come from the LIST's own payload; a Tier column; Run check now; the
+    "how wallets get checked" panel, drawn from the roster read (the page
+    keeps its one roster clock) with every number from the server's real
+    constants. All wallets has the same Run check now."""
+    import io
+    import re
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    page = src("pages/GoodWallets.tsx")
+    check("All / Good / Worth watching, bound to the URL, All by default",
+          ('useUrlState<string>("tier", "all", ["all", "good", "watch"])' in page,
+           'all: "GOOD_OR_WATCH", good: "GOOD", watch: "WATCH"' in page,
+           'label={TIER_LABEL[tier] ?? "GOOD_OR_WATCH"}' in page),
+          (True, True, True))
+    check("the chips count from the list's own payload",
+          ("controls={(d) =>" in page, "d.tiers.all" in page,
+           "d.tiers.watch" in page, "d?.not_tracked != null" in page),
+          (True, True, True, True))
+    check("one roster clock still: the panel rides that read",
+          (page.count("useLive<"), "<HowWalletsGetChecked check={roster.data?.check} />" in page,
+           "<CheckNowButton nextAllowedAt=" in page), (1, True, True))
+    table = src("components/WalletSetTable.tsx")
+    check("the shared list draws the tier and its why, and the controls",
+          ('key: "tier", label: "Tier"' in table, "r.tier_why" in table,
+           "{controls?.(d ?? null)}" in table), (True, True, True))
+    wc = src("components/WalletCheck.tsx")
+    check("Run check now posts, says the result, and re-reads the lists",
+          ('api.post<CheckResult>("/wallets/check", {})' in wc,
+           "toast.ok(summary(r))" in wc, "refreshNow()" in wc,
+           "toast.err(m)" in wc), (True, True, True, True))
+    panel = wc.split("export function HowWalletsGetChecked", 1)[1]
+    check("the panel's numbers are the server's constants, never typed",
+          [k for k in ("r.holders", "r.traders", "r.sweep_limit", "r.pages_per_hour",
+                       "r.first_reads_per_hour", "r.digest_min", "r.dedicated_key_env",
+                       "r.watch_floor", "check.check.queue_max")
+           if k not in panel], [])
+    check("no cadence or allowance typed as a bare number in its text",
+          re.findall(r"\b(?:150|40|50|60|600|200) (?:pages|wallets|minutes|holders)\b",
+                     panel), [])
+    check("a pass still running is said, never 0 assessed",
+          'r.state === "RUNNING"' in wc, True)
+    check("All wallets has the same button",
+          "<CheckNowButton />" in src("pages/Wallets.tsx"), True)
+
+
+@_restores_admin_env
+def test_run_check_now_queues_never_read_wallets_and_judges_once_per_ten_minutes():
+    """"no button to run a quick check from all the wallets we have to get
+    more good wallets". POST /wallets/check: observed Solana wallets never
+    read go into the backfill's scan line (newest sighting first, only into
+    its free room -- a press never pushes a scan's wallet out), one verdict
+    pass runs now, and the answer says what it queued, what was already
+    waiting, what it assessed, good before and after and worth watching. A
+    second press inside 10 minutes is refused saying when the next is
+    allowed. One sweep at a time: a press while the clock sweeps starts no
+    second pass. And the clock sleeps the constant the page names."""
+    import time as _t
+    from data import engine, registry
+    from services import (wallet_backfill as WB, wallet_check as WC,
+                          wallet_evaluator as WE)
+    client, h = _admin_client("check-now.db")
+    now = int(_t.time())
+    old, new, waiting, judged = (f"Chk{k}" + "c" * 40 for k in "ONWJ")
+    for i, w in enumerate((old, waiting, judged, new)):
+        registry.observe("solana", w, source="WALLET_DISCOVERY",
+                         token="ChkTok" + "t" * 38, observed_at=now - 400 + i * 100)
+    WB.request("solana", waiting, priority=3, reason="discovery run #1",
+               requested_by="discovery", scan=True)
+    WB.request("solana", judged, priority=3, reason="discovery run #1",
+               requested_by="discovery", scan=True)
+    engine.execute("UPDATE wallet_backfills SET state='COMPLETE', finished_ts=? "
+                   "WHERE wallet=?", (now, judged), write=True)
+    _verdict_wallet_trades(judged, now)
+    first = WC.queue_never_read(limit=1)
+    row = WB.get("solana", new) or {}
+    check("newest sighting first, into the scan line, saying who asked",
+          (first["queued"], row.get("state"), row.get("priority"),
+           row.get("requested_by"), row.get("reason"), WB.get("solana", old)),
+          (1, WB.QUEUED, 3, "discovery", WC.CHECK_REASON, None))
+    check("refused without the token",
+          client.post("/admin/api/wallets/check").status_code, 401)
+    r = client.post("/admin/api/wallets/check", headers=h)
+    got = r.json()
+    check("a press queues the rest and counts what was already waiting",
+          (r.status_code, got["queued"], got["already_queued"],
+           (WB.get("solana", old) or {}).get("state")),
+          (200, 1, 2, WB.QUEUED))
+    check("and judged the wallet with trades now",
+          (got["state"], got["assessed"] >= 1, got["good_before"],
+           got["good_after"], got["worth_watching"]),
+          ("DONE", True, 0, 0, 0))
+    check("it says when the next is allowed", got["next_allowed_at"],
+          got["at"] + WC.COOLDOWN_S)
+    again = client.post("/admin/api/wallets/check", headers=h)
+    check("a second press inside 10 minutes is refused, saying when",
+          (again.status_code, "next is allowed in" in again.json()["detail"]),
+          (429, True))
+    st = client.get("/admin/api/wallets/check", headers=h).json()
+    check("the status: the last sweep was this press, with what it assessed",
+          (st["sweep"]["by"], st["sweep"]["assessed"], st["check"]["next_allowed_at"]),
+          ("check", got["assessed"], got["next_allowed_at"]))
+    check("never-read is counted now, not from a cache older than the press",
+          (st["history"]["observed_never_read"], st["history"]["scan_line_waiting"]),
+          (0, 3))
+    check("its rules are the real constants",
+          (st["rules"]["holders"], st["rules"]["traders"],
+           st["rules"]["sweep_every_s"], st["rules"]["sweep_limit"],
+           st["rules"]["pages_per_hour"], st["rules"]["digest_min"]),
+          (50, 30, WE.SWEEP_EVERY, WE.SWEEP_VERDICTS,
+           WB.solana_background_pages_per_hour(), 60))
+    roster = client.get("/admin/api/wallets/roster", headers=h).json()
+    check("the Good wallets page's one roster read carries the same status",
+          (roster["check"]["rules"], roster["check"]["sweep"]["by"]),
+          (st["rules"], "check"))
+    import socket
+    real = socket.socket
+
+    def refuse(*a, **k):
+        raise AssertionError("the check status opened a network socket")
+    socket.socket = refuse
+    try:
+        quiet = WC.status()
+    finally:
+        socket.socket = real
+    check("the status needs no network at all", quiet["ok"], True)
+    # A FULL scan line takes nothing from a press and loses nothing to it.
+    extra = "ChkX" + "x" * 40
+    registry.observe("solana", extra, source="WALLET_DISCOVERY",
+                     token="ChkTok" + "t" * 38, observed_at=now)
+    line = WB.scan_line_waiting()
+    saved = WB.SCAN_LINE_MAX
+    WB.SCAN_LINE_MAX = line
+    try:
+        full = WC.queue_never_read()
+    finally:
+        WB.SCAN_LINE_MAX = saved
+    check("a full scan line: nothing queued, nothing dropped",
+          (full["queued"], full["line_room"], WB.scan_line_waiting(),
+           WB.get("solana", extra)), (0, 0, line, None))
+    # One sweep at a time.
+    WE._sweep_lock.acquire()
+    try:
+        busy = WC.check_now(now=now + 2 * WC.COOLDOWN_S, wait=5)
+    finally:
+        WE._sweep_lock.release()
+    check("a press while a sweep runs starts no second one",
+          (busy["state"], busy["assessed"], busy["good_after"]), ("BUSY", None, None))
+    loop = _alpha_loop_src()
+    check("the clock sleeps the constant the page names",
+          ("SWEEP_EVERY as _alpha_every" in loop,
+           "await asyncio.sleep(_alpha_every)" in loop,
+           "await asyncio.sleep(600)" in loop), (True, True, False))
+
+
+def test_all_wallets_lists_the_wallets_found_from_watch_alerts():
+    """"no list of wallets which were found from /watchlist ca's which were
+    put under /watch". Every wallet a /watch alert named -- the permanent
+    WATCH_ALERT sightings `record.watch_alert` writes -- is on All wallets,
+    ONE row per wallet: merged with its holder/trader row ("holder+watch",
+    "trader+watch") or alone ("watch"), with the watched tokens it was seen
+    on and its verdict. "From watches" is a server filter with its own
+    inclusive count, and the export follows it."""
+    import csv
+    import io
+    from services import wallet_discovery as wd, wallet_export as WX
+    rid, wid, w = _good_scan_fixture()
+    X = "WatchOnly" + "w" * 35
+    t1, t2 = "WatTokA" + "a" * 37, "WatTokB" + "b" * 37
+    _w388_alert(w["B"], t1, ["whale"], worth=90_000.0)
+    _w388_alert(w["T"], t1, ["fresh"])
+    _w388_alert(X, t1, ["whale"], worth=150_000.0)
+    _w388_alert(X, t2, ["whale"], worth=150_000.0)
+    wd._DISCOVERED_CACHE.clear()
+    allp = wd.discovered_wallets(chain="solana", limit=200)
+    by = {r["wallet"]: r for r in allp["rows"]}
+    check("one row per wallet, the /watch-only one added",
+          (allp["total"], len(by)), (8, 8))
+    check("found_as says every way, in order",
+          (by[w["B"]]["found_as"], by[w["T"]]["found_as"], by[X]["found_as"],
+           by[w["G"]]["found_as"]),
+          ("holder+watch", "trader+watch", "watch", "holder+trader"))
+    xw = by[X]["watch"]
+    check("with the watched tokens it was seen on and how often",
+          (xw["alerts"], xw["token_count"], sorted(t["token"] for t in xw["tokens"])),
+          (2, 2, sorted([t1, t2])))
+    check("a /watch-only row: why it is here, nothing read is $0, its verdict",
+          (by[X]["because"], by[X]["worth_usd"], by[X]["position_usd"],
+           by[X]["verdict_state"], bool(by[X]["verdict_why"])),
+          ("named by 2 /watch alerts on 2 watched tokens", None, None,
+           wd.NOT_JUDGED, True))
+    check("inclusive counts per way found",
+          allp["found_counts"], {"holder": 6, "trader": 2, "watch": 3})
+    page = wd.discovered_wallets(chain="solana", limit=200, found_as="watch")
+    check("From watches lists exactly them, its total its count",
+          (page["total"], sorted(r["wallet"] for r in page["rows"])),
+          (3, sorted([w["B"], w["T"], X])))
+    check("holder still lists the holder a /watch alert also named",
+          w["B"] in {r["wallet"] for r in wd.discovered_wallets(
+              chain="solana", limit=200, found_as="holder")["rows"]}, True)
+    bundle = WX.gather_discovered(chain="solana", found_as="watch")
+    body = WX.render("discovered", "csv", bundle)[0]
+    text = body.decode("utf-8-sig") if isinstance(body, bytes) else body
+    out = list(csv.reader(io.StringIO(text)))
+    head = out[0]
+    rows = {r[head.index("wallet")]: r for r in out[1:] if len(r) == len(head)}
+    check("the export follows the filter, with the tokens and alerts",
+          (sorted(rows), rows[X][head.index("/watch alerts")],
+           "WatT" in rows[X][head.index("seen by /watch on")]),
+          (sorted([w["B"], w["T"], X]), "2", True))
+    dw = io.open("dashboard/web/src/components/DiscoveredWallets.tsx",
+                 encoding="utf-8").read()
+    check("the page offers From watches with its count, and the badge",
+          ('["all", "holder", "trader", "watch"]' in dw,
+           "`from watches · ${num(fc.watch)}`" in dw, "/watch{r.watch?.alerts" in dw),
+          (True, True, True))
 
 
 if __name__ == "__main__":

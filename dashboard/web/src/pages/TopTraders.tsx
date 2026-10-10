@@ -709,12 +709,14 @@ export default function TopTraders() {
   return (
     <>
       <div className="page-head">
-        <h1>Top Traders from Plays</h1>
+        {/* "Top traders" on the Wallets strip again (owner, 2026-10-10: "I
+            can't even see top traders list? where is it"). */}
+        <h1>Top traders</h1>
         <span className="sub">
-          Wallets found because of how they did on a specific token — a /toptraders walk's best
-          historical traders (sold out or still holding, not its holders) and a winner's first
-          buyers. Why a wallet was found is kept apart from whether it is good: that comes from
-          its own record.
+          The top 30 traders of every token a /scan, a Discovery run or /toptraders walked, ranked
+          by total P&amp;L on that token (realised plus the open bag, each shown apart) — sold out or
+          still holding, not its holders — and a winner's first buyers. Why a wallet was found is
+          kept apart from whether it is good: that comes from its own record (Good wallets).
         </span>
         <span className="spacer" />
         {runId ? <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} /> : null}

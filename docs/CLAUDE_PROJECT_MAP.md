@@ -48,6 +48,7 @@ backticks exists.
 | `services/tracked_wallets.py` | THE Track: `/add`, the dashboard Track modal and Candidates all call `track()`; rooms are Home + Godfather only (`personal.tracking_rooms`); `performance()` feeds Tracked Wallet Performance |
 | `services/confluence.py` | Tracked-wallet confluence (2+ independent wallets buying one token in a window) and distribution (3+ selling): one detector over live `trades`, one card per tier |
 | `services/wallet_roster.py` | THE definition of a good wallet (`is_good`, stored verdict columns), the `wallet_roster` category, its change log, the silent baseline, and the Home-group "Good wallets update" (`digest_pass`) |
+| `services/wallet_check.py` | Run check now (POST `/wallets/check`: never-read observed Solana wallets into the scan line's free room + one verdict sweep, 10-min cooldown) and the "how wallets get checked" status (GET, also on `/wallets/roster`) |
 
 ## Telegram, Discord and other output
 
@@ -87,7 +88,7 @@ backticks exists.
 | `services/top_traders.py` | `/toptraders <CA>`: the best historical traders of one token from a bounded mint-history walk; the 30 candidates enter the discovery pipeline as `TOP_TRADERS`, with entry/exit quality, consistency and a STRONG flag; `promote_pass` (wallet-alpha loop) turns strong, measured, not-poor ones into Candidates |
 | `services/top_traders_queue.py` | Every /scan and Discovery run's top-30 walk (`wallet_discovery.request_top_traders`): `top_traders_requests` is the durable queue AND the link run <-> walk; one walk at a time, drained when a walk ends and from the wallet-alpha loop; `/health` `top_traders_queue` |
 | `data/plays.py`, `services/plays.py` | Top Traders from Plays: `wallet_plays` (one row per wallet x token x source; the ONE writer is `record` in `data/plays.py`), the per-play page, repeat traders across plays, the export, the one-time backfill |
-| `services/wallet_overview.py` | Server-side counts (evidence states, characteristics) and `members(label)`: the Freshies/Whales/Dormant lists and, for `GOOD`, the good-wallet roster the Good wallets tab lists (`tracked="no"` = the not-tracked-yet shortlist) |
+| `services/wallet_overview.py` | Server-side counts (evidence states, characteristics) and `members(label)`: the Freshies/Whales/Dormant lists and, for `GOOD`, the good-wallet roster the Good wallets tab lists (`tracked="no"` = the not-tracked-yet shortlist); `WATCH` (worth watching, `wallet_roster.watch_sql`) and `GOOD_OR_WATCH`, each row with `tier`/`tier_why` and `tiers` counts |
 | `services/query_service.py` | Read-only questions both front ends ask |
 | `services/top_wallets.py` | Top Wallets: ledger P&L per period, sorted server-side over the whole set; one row per operator group |
 | `services/operators.py` | Wallets that are probably one operator (shared private funder, recurring funding, relationships, repeated coordinated buys): POSSIBLE / LIKELY, `wallet_operators` |

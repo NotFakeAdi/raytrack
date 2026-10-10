@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.411",
+        "headline": "New card design, starting with buy alerts",
+        "changed": [
+            "<b>Buy alerts have a new layout.</b> The event and size lead "
+            "(🟢 BUY $4.2k · $TICKER), then who bought, then the "
+            "one reason it fired; the numbers sit in one box (market cap, "
+            "liquidity, worth, record); the contract is tap-to-copy; links "
+            "last. Copy wallet / Copy CA buttons, and one tracking button "
+            "that shows this group's state.",
+            "This covers watch alerts (first buy and top-up) and tracked "
+            "wallets' buys. Sells, follow-ups, updates and the other cards "
+            "move to the same design next.",
+        ],
+    },
+    {
         "version": "2026.09.25.410",
         "headline": "Good wallets: a Worth watching list, Top traders back, Run check now",
         "added": [

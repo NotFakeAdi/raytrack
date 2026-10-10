@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS followups (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   mint TEXT NOT NULL, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
   kind TEXT NOT NULL, symbol TEXT, wallet TEXT,
-  price0 REAL, mcap0 REAL, sol_spent REAL,
+  price0 REAL, mcap0 REAL, sol_spent REAL, usd_spent REAL,
   created_ts INTEGER NOT NULL, due_ts INTEGER NOT NULL,
   done INTEGER NOT NULL DEFAULT 0
 );
@@ -60,6 +60,13 @@ MIGRATIONS = [
     "ALTER TABLE followups ADD COLUMN next_try_ts INTEGER",
     "ALTER TABLE followups ADD COLUMN last_error TEXT",
     "ALTER TABLE followups ADD COLUMN sent_ts INTEGER",
+    # The buy's DOLLAR size (`flows.value_leg`), beside `sol_spent`. The
+    # follow-up's "Followed" row sized itself from `sol_spent` alone, which
+    # is the leg's NATIVE side: a USDC-paid buy stored the fee plus ATA rent
+    # (~0.002 SOL) and printed "Followed +<$1 · on 0.00205 SOL" for a
+    # $14,000 position. NULL = not measured (rows from before this column).
+    # In SCHEMA too, so a store built from SCHEMA alone can still insert.
+    "ALTER TABLE followups ADD COLUMN usd_spent REAL",
 ]
 
 
@@ -221,14 +228,17 @@ def log_alert(mint: str, kind: str, wallets: int = 0):
 # --- follow-ups -------------------------------------------------------------
 
 def schedule_followup(mint, chat_id, message_id, kind, symbol, wallet,
-                      price0, mcap0, sol_spent, delay_min):
+                      price0, mcap0, sol_spent, delay_min, usd_spent=None):
+    """`usd_spent` is the buy's dollar size, or None when nobody could price
+    it -- never 0 for unknown (the card then says "buy size unpriced")."""
     now = int(time.time())
     with _lock, conn() as c:
         c.execute(
             "INSERT INTO followups(mint,chat_id,message_id,kind,symbol,wallet,"
-            "price0,mcap0,sol_spent,created_ts,due_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "price0,mcap0,sol_spent,usd_spent,created_ts,due_ts) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (mint, chat_id, message_id, kind, symbol, wallet, price0, mcap0,
-             sol_spent, now, now + delay_min * 60))
+             sol_spent, usd_spent, now, now + delay_min * 60))
 
 
 # How many times a follow-up may be attempted, and how long to wait between

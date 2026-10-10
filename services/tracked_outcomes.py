@@ -684,17 +684,45 @@ def _who(wallet: str, rcp: dict | None) -> str | None:
 
 def payload(r: dict, rung: int, who: str | None,
             dashboard_url: str | None = None) -> dict:
-    """What `render.tracked_multiple` needs from one entry row."""
+    """What `render.tracked_multiple` needs from one entry row.
+
+    The cap "at its buy" is put on the SAME supply as the cap now when the
+    row can (`entry_mcap_derived`: the last reading's cap x entry price /
+    last price, both prices from this row): the recorded entry cap came
+    from the judge's index or a nearby snapshot, the cap now from the
+    newest snapshot, and "MC $327k · $109k at its buy" could imply a
+    different multiple from the "Token 3x" row beside it. The recorded cap
+    is kept only when there is no cap now to put it beside.
+
+    `buys` and `cost_usd`: every multiple is against the FIRST fill, so a
+    position of several buys says "its first buy", and its Realised (on
+    average cost) says what it is over -- a cheap first buy and a big add
+    near the top read "exited at 8.2x" beside a negative Realised."""
     unknown = r.get("unknown") or {}
     bought = _num(r.get("qty_bought"))
     moved = _num(r.get("qty_transferred_out"))
     cap_note = unknown.get("last_mcap")
+    now_mcap = (_num(r.get("last_mcap_usd"))
+                if cap_note in (None, FDV_NOTE) else None)
+    entry_px, last_px = _num(r.get("entry_price_usd")), \
+        _num(r.get("last_price_usd"))
+    if now_mcap and entry_px and last_px:
+        entry_mcap, derived = now_mcap * entry_px / last_px, True
+    elif now_mcap is None:
+        entry_mcap, derived = _num(r.get("entry_mcap_usd")), False
+    else:
+        # A cap now but no price pair to scale it by: the recorded entry cap
+        # is another supply, and is not printed beside it.
+        entry_mcap, derived = None, False
     return {"chain": r.get("chain") or CHAIN, "token": r["token"],
             "wallet": r["wallet"], "symbol": r.get("symbol"), "rung": rung,
-            "who": who, "entry_mcap": _num(r.get("entry_mcap_usd")),
-            "now_mcap": (_num(r.get("last_mcap_usd"))
-                         if cap_note in (None, FDV_NOTE) else None),
+            "who": who, "entry_mcap": entry_mcap,
+            "entry_mcap_derived": derived,
+            "now_mcap": now_mcap,
             "now_is_fdv": cap_note == FDV_NOTE,
+            "buys": int(r.get("buys") or 0) or None,
+            "cost_usd": _num(r.get("cost_usd")),
+            "cost_partial": "cost" in unknown,
             "multiple_now": _num(r.get("multiple_now")),
             "peak_multiple": _num(r.get("peak_multiple")),
             "state": r.get("state"), "sold_share": _num(r.get("sold_share")),

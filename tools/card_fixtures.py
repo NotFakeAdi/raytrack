@@ -297,11 +297,17 @@ def tracked_transfer(dest: str) -> tuple[str, dict]:
 def tracked_followup(state: str) -> tuple[str, dict]:
     """M8b through `alerts.followup_card` and its copy row
     (`alerts.followup_buttons`): up, rugged, no price at the alert, or no
-    price readable now."""
+    price readable now; a USDC-paid buy, a buy nobody could size, and the
+    follow-up of a confluence card.
+
+    The row is the one `app._schedule` writes from `app.evaluate`
+    (`app._followup_sizes`): a SOL-paid buy stores its SOL AND its dollar
+    size; a USDC buy stores sol_spent 0 and the dollars; an unpriced buy
+    neither; a confluence no wallet and no size (`app._confluence`)."""
     import alerts
     f = {"created_ts": int(time.time()) - 3600, "price0": 0.000109,
-         "mcap0": 109_000.0, "sol_spent": 7.3, "symbol": "BOCCA",
-         "wallet": UNCLE, "mint": BOCCA, "kind": "buy"}
+         "mcap0": 109_000.0, "sol_spent": 7.3, "usd_spent": 7.3 * 150.0,
+         "symbol": "BOCCA", "wallet": UNCLE, "mint": BOCCA, "kind": "buy"}
     tok = {**BOCCA_TOK, "price_usd": 0.000134, "mcap": 134_000.0}
     if state == "rugged":
         tok.update(price_usd=0.000003, mcap=3_300.0)
@@ -309,6 +315,13 @@ def tracked_followup(state: str) -> tuple[str, dict]:
         f.update(price0=None, mcap0=None)
     elif state == "unread":
         tok.update(price_usd=0, mcap=None)
+    elif state == "usdc":
+        f.update(sol_spent=0.0, usd_spent=14_000.0)
+    elif state == "unpriced":
+        f.update(sol_spent=0.0, usd_spent=None)
+    elif state == "confluence":
+        f.update(wallet=None, sol_spent=0.0, usd_spent=None,
+                 kind="confluence")
     with nicknames(NAMES), public_url():
         text = alerts.followup_card(f, tok, 150.0, verdict=INCONSISTENT)
     return text, alerts.followup_buttons(f)
@@ -553,7 +566,18 @@ ALERT_FIXTURES: list[Fixture] = [
          (lambda s=s: tracked_followup(s)), kind="followup_tracked",
          traits=_REPLY, wallet=UNCLE, mint=BOCCA, group="5A Follow-ups",
          renderer="alerts.followup_card", reply_to="🟢 BUY $1.1k · $BOCCA")
-      for s in ("up", "rugged", "no baseline", "unread")],
+      for s in ("up", "rugged", "no baseline", "unread", "unpriced")],
+    _f("tracked follow-up 1h · usdc (reply)",
+       lambda: tracked_followup("usdc"), kind="followup_tracked",
+       traits=_REPLY, wallet=UNCLE, mint=BOCCA, group="5A Follow-ups",
+       renderer="alerts.followup_card", reply_to="🟢 BUY $14.0k · $BOCCA",
+       note="sized in dollars, never the fee"),
+    _f("tracked follow-up 1h · confluence (reply)",
+       lambda: tracked_followup("confluence"), kind="followup_tracked",
+       traits={"token", "tracked", "reply"}, mint=BOCCA,
+       group="5A Follow-ups", renderer="alerts.followup_card",
+       reply_to="🔥 CONFLUENCE $6.2k · $BOCCA",
+       note="no single buy followed"),
     # 5B M12/M13 -- tracked confluence and distribution
     _f("tracked confluence · 3 wallets", lambda: crowd("buy"),
        budget="digest", kind="confluence", traits=_CROWD, mint=BOCCA,
@@ -584,10 +608,20 @@ ALERT_FIXTURES += [
        kind="multiple", traits=_REPLY, wallet=UNCLE,
        mint=BOCCA, group="5A Follow-ups", renderer="render.tracked_multiple",
        reply_to="🟢 BUY $1.1k · $BOCCA"),
+    _f("10x since first buy · 3 buys, exited at a loss (reply)",
+       lambda: _multiple(rung=10, buys=3, cost_usd=21_500.0,
+                         now_mcap=708_500.0, multiple_now=6.5,
+                         peak_multiple=10.4, state="EXITED", sold_share=1.0,
+                         realised_usd=-500.0, exit_multiple=7.0),
+       kind="multiple", traits=_REPLY, wallet=UNCLE,
+       mint=BOCCA, group="5A Follow-ups", renderer="render.tracked_multiple",
+       reply_to="➕ ADD $20.0k · $BOCCA",
+       note="every multiple on the first fill; realised on average cost"),
     _f("2x since buy · sold 40%, realised unknown, FDV (reply)",
-       lambda: _multiple(rung=2, now_is_fdv=True, multiple_now=2.1,
-                         peak_multiple=2.1, sold_share=0.4, moved_share=0.1,
-                         realised_usd=None, who=None, symbol=None),
+       lambda: _multiple(rung=2, now_is_fdv=True, now_mcap=228_900.0,
+                         multiple_now=2.1, peak_multiple=2.1, sold_share=0.4,
+                         moved_share=0.1, realised_usd=None, who=None,
+                         symbol=None),
        kind="multiple", traits=_REPLY, wallet=UNCLE,
        mint=BOCCA, group="5A Follow-ups", renderer="render.tracked_multiple",
        reply_to="🟢 BUY $1.1k · $BOCCA", note="H1, no symbol"),
@@ -633,10 +667,20 @@ ALERT_FIXTURES += [
     _f("token tracking update · 2 trades", lambda: _tracking_update("trades"),
        budget="digest", kind="tracking", traits={"token"}, mint=HIGGS,
        group="5B Digests", renderer="render.tracking_update"),
+    _f("token tracking update · a whale buy with no stored worth",
+       lambda: _tracking_update("no worth"), budget="digest",
+       kind="tracking", traits={"token"}, mint=HIGGS, group="5B Digests",
+       renderer="render.tracking_update",
+       note="default subscription: no market read; Wallet, not Whale"),
     _f("token tracking update · 5 adds (3 shown)",
        lambda: _tracking_update("many"), budget="digest", kind="tracking",
        traits={"token"}, mint=HIGGS, group="5B Digests",
-       renderer="render.tracking_update"),
+       renderer="render.tracking_update",
+       note="default subscription: no market read"),
+    _f("token tracking update · an add partly unpriced, one unpriced",
+       lambda: _tracking_update("unpriced"), budget="digest",
+       kind="tracking", traits={"token"}, mint=HIGGS, group="5B Digests",
+       renderer="render.tracking_update", note="H1, H2"),
     _f("token tracking update · a wallet over the line",
        lambda: _tracking_update("milestone"), budget="digest",
        kind="tracking", traits={"token"}, mint=HIGGS, group="5B Digests",
@@ -645,6 +689,11 @@ ALERT_FIXTURES += [
        lambda: _tracking_update("market"), budget="digest", kind="tracking",
        traits={"token"}, mint=HIGGS, group="5B Digests",
        renderer="render.tracking_update"),
+    _f("token tracking update · market only, the index changed (FDV)",
+       lambda: _tracking_update("switched"), budget="digest",
+       kind="tracking", traits={"token"}, mint=HIGGS, group="5B Digests",
+       renderer="render.tracking_update",
+       note="cap move on the baseline's supply; no liquidity move"),
     _f("wallet tracking update", lambda: _wallet_update(), budget="digest",
        kind="tracking", traits={"single_wallet"}, wallet=UNCLE,
        group="5B Digests", renderer="render.wallet_track_update"),
@@ -873,19 +922,48 @@ def _chain_of(text: str) -> str:
 
 def _multiple(**over):
     """M7 through the real sender's pieces: `render.tracked_multiple` on
-    `tracked_outcomes.payload`'s shape, and the copy row `multiples_pass`
-    attaches."""
+    what `tracked_outcomes.payload` builds from a `tracked_entry_outcomes`
+    row, and the copy row `multiples_pass` attaches.
+
+    `over` speaks the card's words (now_mcap, multiple_now, moved_share,
+    realised_partial ...); they are written back into the ROW the way the
+    passes store them, so the payload -- the cap at its buy put on the cap
+    now's supply, the buys, the cost -- is production's, not hand-made."""
     from audit import render
-    p = {"chain": "solana", "token": BOCCA, "wallet": UNCLE,
-         "symbol": "BOCCA", "rung": 3, "who": "UncleWhale",
-         "entry_mcap": 109_000.0, "now_mcap": 327_000.0,
-         "now_is_fdv": False, "multiple_now": 3.0, "peak_multiple": 3.4,
-         "state": "HOLDING", "sold_share": 0, "moved_share": None,
-         "realised_usd": None, "realised_partial": False,
-         "exit_multiple": None, "entry_tx": SIG,
-         "dashboard_url": f"{DASH}/admin/tracked-alerts?chain=solana"
-                          f"&wallet={UNCLE}&token={BOCCA}"}
-    p.update(over)
+    from services import tracked_outcomes as TO
+    o = {"rung": 3, "who": "UncleWhale", "symbol": "BOCCA",
+         "entry_mcap": 109_000.0, "now_mcap": 327_000.0, "now_is_fdv": False,
+         "multiple_now": 3.0, "peak_multiple": 3.4, "state": "HOLDING",
+         "sold_share": 0, "moved_share": None, "realised_usd": None,
+         "realised_partial": False, "exit_multiple": None, "buys": 1,
+         "cost_usd": 1100.0}
+    o.update(over)
+    entry_px, bought = 0.000109, 10_000_000.0
+    unknown = {}
+    if o["now_mcap"] is None:
+        unknown["last_mcap"] = "the last reading carried no market cap"
+    elif o["now_is_fdv"]:
+        unknown["last_mcap"] = TO.FDV_NOTE
+    if o["realised_partial"]:
+        unknown["realised"] = "1 of 2 sells could not be valued"
+    row = {"chain": "solana", "token": BOCCA, "wallet": UNCLE,
+           "symbol": o["symbol"], "entry_tx": SIG, "entry_price_usd": entry_px,
+           "entry_mcap_usd": o["entry_mcap"],
+           "last_price_usd": (entry_px * o["multiple_now"]
+                              if o["multiple_now"] else None),
+           # An older reading's cap stays stored when the newest had none;
+           # the `unknown` note is what keeps it off the card.
+           "last_mcap_usd": o["now_mcap"] or 300_000.0,
+           "multiple_now": o["multiple_now"],
+           "peak_multiple": o["peak_multiple"], "state": o["state"],
+           "sold_share": o["sold_share"], "qty_bought": bought,
+           "qty_transferred_out": bought * (o["moved_share"] or 0),
+           "realised_usd": o["realised_usd"],
+           "exit_multiple": o["exit_multiple"], "buys": o["buys"],
+           "cost_usd": o["cost_usd"], "unknown": unknown}
+    p = TO.payload(row, o["rung"], o["who"],
+                   dashboard_url=f"{DASH}/admin/tracked-alerts?chain=solana"
+                                 f"&wallet={UNCLE}&token={BOCCA}")
     return render.tracked_multiple(p), {"inline_keyboard": render.fit_rows(
         render.copy_row(p["wallet"], p["token"]))}
 
@@ -918,37 +996,86 @@ def _tracking_update(kind: str):
     events `tracking_service.evaluate` returns (labels attached), and the
     keyboard `app.run_tracking` sends (`render.tracking_update_keyboard`)."""
     from audit import render
+    from services import tracking_service as ts
     now = int(time.time())
+    # The DEFAULT subscription selects wallet events only, so
+    # `app.run_tracking` reads NO market for it and the card gets
+    # market=None (`wants_token_data`): no line of the market under the
+    # title. Only a subscription with a market event (or a crossing, which
+    # prices the bag) carries a reading.
     sub = {"token": HIGGS, "symbol": "HIGGS", "chain": "solana",
            "expires_at": now + 32340, "starts_at": now - 3 * 3600,
-           "last_check_ts": now - 900}
+           "last_check_ts": now - 900,
+           "events": list(ts.DEFAULTS["events"])}
+    mk = None
     if kind == "trades":
+        # A custom subscription with a market event. The whale buy as
+        # `_wallet_events` builds it: the RECORDED cap (alerts.trigger_mcap,
+        # no `mcap_derived`), the exact worth the alert row stored, and the
+        # reason about being a whale.
+        sub["events"] = sub["events"] + ["mcap_move"]
         ev = [{"event": "whale_buy", "label": "Whale buy", "wallet": WHALE2,
                "usd": 586.0, "ts": now - 600, "side": "buy",
-               "mcap": 1_200_000.0, "mcap_derived": True, "sig": SIG},
+               "mcap": 1_200_000.0, "worth_usd": 2_300_000.0,
+               "worth_kind": "exact",
+               "why": "wallet holds $2,300,000 across everything",
+               "sig": SIG},
               {"event": "sell", "label": "Partial sell", "wallet": OTHER,
                "usd": 420.0, "ts": now - 300, "side": "sell", "share": 30.0,
                "sig": SIG},
               {"event": "mcap_move", "label": "Market cap move",
                "pct": -12.0, "was": 1.25e6, "now": 1.1e6}]
-        mk = {"marketCap": 1.1e6, "liquidityUsd": 96_000.0}
+        mk = {"marketCap": 1.1e6, "liquidityUsd": 96_000.0,
+              "source": "dexscreener"}
+    elif kind == "no worth":
+        # A whale buy whose alert stored no worth it can print (a floor
+        # reading the reason did not keep): "Wallet", never "Whale".
+        ev = [{"event": "whale_buy", "label": "Whale buy", "wallet": WHALE2,
+               "usd": 586.0, "ts": now - 600, "side": "buy",
+               "mcap": 1_200_000.0, "worth_usd": None, "worth_kind": None,
+               "why": None, "sig": SIG}]
     elif kind == "many":
         ev = [{"event": "dca", "label": "DCA / add", "wallet": w,
                "usd": 1500.0 + 100 * i, "ts": now - 600 + i, "side": "buy",
-               "qty_before": 1e6, "sig": SIG}
+               "qty_before": 1e6, "mcap": 1_100_000.0, "mcap_derived": True,
+               "sig": SIG}
               for i, w in enumerate((WHALE2, OTHER, DORMANT, CALID, UNCLE))]
-        mk = {"marketCap": 1.1e6, "liquidityUsd": 96_000.0}
+    elif kind == "unpriced":
+        # `_trade_events` over a window where one wallet's buys were partly
+        # unpriced (a floor, "at least") and another's all were (no figure).
+        ev = [{"event": "dca", "label": "DCA / add", "wallet": OTHER,
+               "usd": 1500.0, "usd_floor": True, "ts": now - 600,
+               "side": "buy", "qty_before": 1e6, "sig": None},
+              {"event": "dca", "label": "DCA / add", "wallet": CALID,
+               "usd": None, "ts": now - 500, "side": "buy",
+               "qty_before": 1e6, "sig": SIG}]
     elif kind == "milestone":
+        # A crossing prices the bag, so this subscription reads a market.
+        sub["events"] = ["position_cross"]
         ev = [{"event": "position_cross", "label": "Position crosses",
                "wallet": DORMANT, "position_usd": 25_000.0,
-               "limit": 20_000.0}]
-        mk = {"marketCap": 1.1e6}
+               "limit": 20_000.0, "basis": "seen_trades"}]
+        mk = {"marketCap": 1.1e6, "priceUsd": 0.0011,
+              "source": "dexscreener"}
+    elif kind == "switched":
+        # The baseline was read on DexScreener, this check on GeckoTerminal
+        # whose cap is the FDV: the cap move is put on the BASELINE's supply
+        # (`_market_events`, derived, ≈) and liquidity is not compared.
+        sub["events"] = ["mcap_move", "price_move", "liquidity_move"]
+        ev = [{"event": "mcap_move", "label": "Market cap move", "pct": 25.0,
+               "was": 1.12e6, "now": 1.4e6, "derived": True},
+              {"event": "price_move", "label": "Price move", "pct": 25.0,
+               "was": 0.0011, "now": 0.001375}]
+        mk = {"marketCap": 1.9e6, "capIsFdv": True, "priceUsd": 0.001375,
+              "liquidityUsd": 180_000.0, "source": "geckoterminal"}
     else:
+        sub["events"] = ["mcap_move", "price_move"]
         ev = [{"event": "mcap_move", "label": "Market cap move", "pct": 25.0,
                "was": 1.12e6, "now": 1.4e6},
-              {"event": "price_move", "label": "Price move", "pct": 18.0,
-               "was": 0.0011, "now": 0.0013}]
-        mk = {"marketCap": 1.4e6, "liquidityUsd": 210_000.0}
+              {"event": "price_move", "label": "Price move", "pct": 25.0,
+               "was": 0.0011, "now": 0.001375}]
+        mk = {"marketCap": 1.4e6, "liquidityUsd": 210_000.0,
+              "source": "dexscreener"}
     text = render.tracking_update(
         sub, ev, mk, dashboard=render.dashboard_token_url(DASH, "solana",
                                                           HIGGS))

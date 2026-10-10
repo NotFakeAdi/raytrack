@@ -3652,11 +3652,17 @@ def _multiple_market_rows(p: dict) -> list:
     multiple: the peak is "at least" what a sample SAW, and "at the last
     reading" is exactly that reading, never "now"."""
     em, nm = p.get("entry_mcap"), p.get("now_mcap")
-    at_buy = f"{money(em)} at its buy" if em is not None else None
+    # On the cap now's own supply when the payload could put it there
+    # (`entry_mcap_derived`, "≈"): then it is on the same basis as the cap
+    # now, FDV included. A recorded cap beside an FDV is said to be an MC.
+    derived = bool(p.get("entry_mcap_derived"))
+    basis = _multiple_basis(p)
+    em_txt = cardkit.usd(em, approx=derived) if em is not None else None
+    at_buy = f"{em_txt} at {basis}" if em is not None else None
     if nm is not None and p.get("now_is_fdv"):
         cap = cardkit.row("Now", money(nm),
-                          f"{money(em)} MC at its buy" if em is not None
-                          else None, qualifier="FDV")
+                          (at_buy if derived else f"{em_txt} MC at {basis}")
+                          if em is not None else None, qualifier="FDV")
     elif nm is not None:
         cap = cardkit.row("MC", money(nm), at_buy)
     elif em is not None:
@@ -3685,6 +3691,7 @@ def _multiple_wallet_rows(p: dict) -> list:
     is "unknown", never $0; a figure covering only the priced sells says so."""
     state = p.get("state")
     sold = (p.get("sold_share") or 0) > 0
+    several = (p.get("buys") or 0) > 1
     money_row = None
     if sold or state == "EXITED":
         amt = cardkit.usd_signed(p.get("realised_usd"))
@@ -3692,11 +3699,22 @@ def _multiple_wallet_rows(p: dict) -> list:
                      else cardkit.row("Realised", amt,
                                       "priced sells only"
                                       if p.get("realised_partial") else None))
+        if amt is not None and several:
+            # Realised is on the AVERAGE cost of every buy, the multiples on
+            # the first fill: say what it is over, as a tail (dropped, never
+            # wrapped -- the EXITED panel has no room for a Cost row).
+            cost = p.get("cost_usd")
+            over = f"over {int(p['buys'])} buys"
+            money_row = _with_tails(
+                money_row, f"on {money(cost)} {over}"
+                if cost and not p.get("cost_partial") else over)
     if state == "EXITED":
         ex = p.get("exit_multiple")
         return [cardkit.row("Sold", "all",
-                            f"exited at {cardkit.mult(ex)}" if ex is not None
-                            else "exit price unknown"), money_row]
+                            f"exited at {cardkit.mult(ex)}"
+                            + (f" {_multiple_basis(p)}" if several else "")
+                            if ex is not None else "exit price unknown"),
+                money_row]
     if state == "TRANSFERRED":
         return [cardkit.row("Sent", "all", "a transfer, not a sale")]
     moved = (p.get("moved_share") or 0) > 0
@@ -3709,7 +3727,17 @@ def _multiple_wallet_rows(p: dict) -> list:
                 money_row]
     if moved:
         return [cardkit.row("Sent", moved_pct, "a transfer, not a sale")]
-    return [cardkit.row("Sold", missing="no sell seen since its buy")]
+    return [cardkit.row("Sold",
+                        missing=f"no sell seen since {_multiple_basis(p)}")]
+
+
+def _multiple_basis(p: dict) -> str:
+    """What every multiple on a rung reply is measured against: the
+    wallet's FIRST fill (`tracked_outcomes._entry_row`). "its buy" when it
+    bought once; "its first buy" when it bought more -- the reply can
+    thread under an ADD card (`rooms_for` keeps the newest entry card), and
+    "at its buy" there named the wrong buy."""
+    return "its first buy" if (p.get("buys") or 0) > 1 else "its buy"
 
 
 def tracked_multiple(p: dict) -> str:
@@ -5106,9 +5134,11 @@ def _wallet_entry_lines(e: dict, chain: str) -> list[str]:
 
 def _net_figure(entries: list, side_of) -> str | None:
     """The net flow of the trades shown, "+$166" / "−$1.2k" -- or None when
-    any one of them is unpriced (a sum that skips one is neither a total nor
-    a floor) or it nets to nothing (never "$0")."""
-    if not entries or any(not e.get("usd") for e in entries):
+    any one of them is unpriced or only a floor (`usd_floor`: a sum over a
+    floor is neither a total nor, across a buy and a sell, a floor) or it
+    nets to nothing (never "$0")."""
+    if not entries or any(not e.get("usd") or e.get("usd_floor")
+                          for e in entries):
         return None
     return cardkit.usd_signed(sum(float(e["usd"]) * (1 if side_of(e) == "buy"
                                                       else -1)
@@ -5217,19 +5247,38 @@ def _move_bits(moves: list) -> dict:
     return out
 
 
-def _tracking_market_rows(moves: dict, market: dict) -> list:
+def _cap_shown(market: dict, cap_event: dict | None) -> tuple:
+    """(cap, label, approx) for a tracking card's cap: the live reading's
+    own cap -- "FDV" when that index's cap was the FDV (`capIsFdv`) -- or,
+    when the move was measured on the BASELINE's supply because the index
+    changed (`_market_events`, `derived`), that derived cap, "≈" and on the
+    baseline's basis, so the figure and its move are one measurement."""
+    ce = cap_event or {}
+    if ce.get("derived") and ce.get("now"):
+        return ce["now"], "FDV" if ce.get("capIsFdv") else "MC", True
+    if market.get("marketCap"):
+        return (market["marketCap"],
+                "FDV" if market.get("capIsFdv") else "MC", False)
+    if ce.get("now"):
+        return ce["now"], "FDV" if ce.get("capIsFdv") else "MC", False
+    return None, "MC", False
+
+
+def _tracking_market_rows(moves: dict, market: dict,
+                          cap_event: dict | None = None) -> list:
     """A market-only update's panel: the cap, the token, the pool and the
     volume, each with its move since tracking began. A reading that was not
     taken is not printed -- a failed lookup is not a finding, and this card
     must not show a flat price it never read."""
     since = "since tracking began"
-    mc = market.get("marketCap") or (moves.get("mcap_move") or (None, None))[1]
+    mc, label, approx = _cap_shown(market, cap_event)
     liq = market.get("liquidityUsd")
     if liq is None:
         liq = (moves.get("liquidity_move") or (None, None))[1]
     rows = []
     if mc or "mcap_move" in moves:
-        rows.append(cardkit.row("MC", money(mc) if mc else None,
+        rows.append(cardkit.row(label, cardkit.usd(mc, approx=approx)
+                                if mc else None,
                                 f"{moves['mcap_move'][0]} {since}"
                                 if "mcap_move" in moves else None,
                                 missing="not read"))
@@ -5255,23 +5304,31 @@ def _entry_lines(e: dict, chain) -> list[str]:
     (reported: "I can't click on the wallets and see on etherscan") --
     Telegram cannot make one element both, so each has its own. The tx only
     where ONE transaction is what happened: `_tracking_entries` blanks the
-    hash when a row merged two, and a crossing never had one."""
+    hash when a row merged two, and a crossing never had one.
+
+    "Whale" only beside the money it claims (CARD_SYSTEM_V3 3.3): the
+    worth the alert stood behind is the FIRST tail ("worth $2.3M", or
+    "worth at least $X" for a floor), and the noun is "Whale" only when
+    that tail made it onto the line -- `_with_tails` drops a tail that does
+    not fit, and "Whale bought $586" with no worth anywhere was the bug."""
     kind = e["kind"]
     w = e.get("wallet")
-    noun = nickname(w) or next((n for k, n in _ENTRY_NOUN
-                                if k in e["events"]), "Wallet")
-    who = (cardkit.wallet_link(chain, w, cardkit.clip(noun, 16)) if w
-           else esc(noun))
-    # HOLDS, not bought. A crossing has no purchase behind it and
-    # `position_usd` is what the bag is worth, so it gets its own verb and
-    # its own number rather than borrowing the buy row's.
-    verb, amount = {"cross": ("now holds", e.get("position_usd")),
-                    "exit": ("exited for", e.get("usd")),
+    nick = nickname(w)
+    noun = nick or next((n for k, n in _ENTRY_NOUN
+                         if k in e["events"]), "Wallet")
+    worth = None
+    if e.get("worth_usd") and e.get("worth_kind") in ("exact", "floor"):
+        worth = "worth " + cardkit.usd(e["worth_usd"],
+                                       floor=e["worth_kind"] == "floor")
+    # NOT "holds". A crossing has no purchase behind it, and `position_usd`
+    # is the stored `positions` row -- the trades RayTrack SAW, no transfer
+    # out, and for an untracked wallet its alerted buys only -- at this
+    # reading's price. A wallet that sold or moved everything still crossed
+    # by it, so the card says what the figure is: a bag by its seen trades.
+    verb, amount = {"exit": ("exited for", e.get("usd")),
                     "sell": ("sold", e.get("usd")),
                     "add": ("added", e.get("usd"))}.get(
         kind, ("bought", e.get("usd")))
-    line = (f"{who} {verb} <b>{money(amount)}</b>" if amount
-            else f"{who} {verb.replace(' for', '')} · <i>unpriced</i>")
     tails = []
     if kind == "cross" and e.get("limit"):
         tails.append(f"over {money(e['limit'])}")
@@ -5283,7 +5340,28 @@ def _entry_lines(e: dict, chain) -> list[str]:
         tails.append(cardkit.link(cardkit.url(chain, "tx", e["sig"]), "tx"))
     marker = "milestone" if kind == "cross" else kind
     prefix = f"{cardkit.MARKER[marker]} "
-    line = _with_tails(prefix + line, *tails)[len(prefix):]
+
+    def build(name: str) -> str:
+        who = (cardkit.wallet_link(chain, w, cardkit.clip(name, 16)) if w
+               else esc(name))
+        if kind == "cross":
+            pos = e.get("position_usd")
+            line = (f"{who} bag <b>{cardkit.usd(pos, approx=True)}</b> by its "
+                    f"seen trades" if pos else f"{who} bag · <i>unpriced</i>")
+        elif amount:
+            # A floor -- some of the trades summed were unpriced -- is "at
+            # least", never the total (`_trade_events`, `usd_floor`).
+            line = (f"{who} {verb} <b>"
+                    f"{cardkit.usd(amount, floor=bool(e.get('usd_floor')))}</b>")
+        else:
+            line = f"{who} {verb.replace(' for', '')} · <i>unpriced</i>"
+        return _with_tails(prefix + line, worth, *tails)[len(prefix):]
+
+    line = build(noun)
+    if noun == "Whale" and not nick and (worth is None or worth not in line):
+        line = build(next((n for k, n in _ENTRY_NOUN
+                           if k in e["events"] and k != "whale_buy"),
+                          "Wallet"))
     return cardkit.entry(marker, line, w)
 
 
@@ -5297,7 +5375,7 @@ def tracking_update(sub: dict, events: list, market: dict | None = None,
     renders at all, something below is a real event.
 
     Line 1 counts what happened -- '🔔 2 TRADES · NET +$166 · $HIGGS', '1
-    WALLET OVER $10k', or the market move itself, 'MC ▲ 25%' -- then one line
+    BAG OVER $10k', or the market move itself, 'MC ▲ 25%' -- then one line
     of the market now; the panel holds each wallet event as its line and its
     FULL address (at most TRACK_ROWS, the rest counted), or, when only the
     market moved, the market rows. The CA closes it, and the meta says the
@@ -5323,6 +5401,8 @@ def tracking_update(sub: dict, events: list, market: dict | None = None,
     name = m.get("name")
     moves = _move_bits([e for e in events or []
                         if e.get("event") in _MARKET_KINDS])
+    cap_event = next((e for e in events or []
+                      if e.get("event") == "mcap_move"), None)
     entries = _tracking_entries([e for e in events or []
                                  if e.get("event") not in _MARKET_KINDS])
     # A CROSSING IS NOT MONEY MOVING, so it is neither counted as a trade
@@ -5336,14 +5416,16 @@ def tracking_update(sub: dict, events: list, market: dict | None = None,
         tag = _count_tag(len(trades), "TRADE") + (" · NET" if net else "")
         figure = net
     elif crosses:
+        # BAGS, not wallets holding: the figure is the bag by the trades
+        # RayTrack saw (`_entry_lines`), not a balance anybody read.
         limit = crosses[0].get("limit")
-        tag = (_count_tag(len(crosses), "WALLET") + " OVER" if limit
+        tag = (_count_tag(len(crosses), "BAG") + " OVER" if limit
                else _count_tag(len(crosses), "MILESTONE"))
         figure = money(limit) if limit else None
     else:
         key = next((k for k in ("mcap_move", "price_move", "liquidity_move",
                                 "volume_spike") if k in moves), None)
-        tag = {"mcap_move": "MC", "price_move": "PRICE",
+        tag = {"mcap_move": _cap_shown(m, cap_event)[1], "price_move": "PRICE",
                "liquidity_move": "LIQUIDITY", "volume_spike": "VOLUME",
                None: "TRACKING"}[key]
         figure = moves[key][0] if key else None
@@ -5367,8 +5449,9 @@ def tracking_update(sub: dict, events: list, market: dict | None = None,
     if net_below:
         bits.append(f"net {net_below}")
     if entries:
-        if m.get("marketCap"):
-            bits.append(f"MC {money(m['marketCap'])}")
+        cap, cap_label, approx = _cap_shown(m, cap_event)
+        if cap and (m.get("marketCap") or approx):
+            bits.append(f"{cap_label} {cardkit.usd(cap, approx=approx)}")
         first = next(((k, v) for k, v in moves.items()), None)
         if first:
             word = {"mcap_move": "", "price_move": "price ",
@@ -5387,7 +5470,7 @@ def tracking_update(sub: dict, events: list, market: dict | None = None,
             lines += _entry_lines(e, chain)
         lines.append(cardkit.more(len(entries) - TRACK_ROWS))
     else:
-        lines = _tracking_market_rows(moves, m)
+        lines = _tracking_market_rows(moves, m, cap_event)
     return cardkit.card(
         head, top=[sub_line], panel_html=cardkit.panel(*lines),
         foot=[cardkit.ca(ca),
@@ -5418,7 +5501,7 @@ def _tracking_entries(events: list) -> list[dict]:
         m["events"].add(e.get("event"))
         for k in ("mcap", "mcap_derived", "why", "qty_before", "qty_after",
                   "value_before", "value_after", "share", "position_usd",
-                  "limit"):
+                  "limit", "worth_usd", "worth_kind", "basis"):
             if m.get(k) is None and e.get(k) is not None:
                 m[k] = e[k]
         # The transaction, only while there is exactly ONE of them. Two
@@ -5429,7 +5512,16 @@ def _tracking_entries(events: list) -> list[dict]:
             m["sig"] = e["sig"] if m.get("sig") in (None, e["sig"]) else ""
         if e.get("mcap") is not None and not e.get("mcap_derived"):
             m["mcap"], m["mcap_derived"] = e["mcap"], False   # recorded wins
-        m["usd"] = max(m.get("usd") or 0, e.get("usd") or 0) or None
+        # The larger reading, and whether THAT reading was a floor
+        # (`usd_floor`, some of its trades unpriced): a max taken without
+        # the flag printed a floor as the total. An exact reading of the
+        # same amount is not a floor.
+        u, cur = float(e.get("usd") or 0), float(m.get("usd") or 0)
+        if u > cur:
+            m["usd"], m["usd_floor"] = u, bool(e.get("usd_floor"))
+        elif u and u == cur and not e.get("usd_floor"):
+            m["usd_floor"] = False
+        m["usd"] = m.get("usd") or None
         m["ts"] = max(m.get("ts") or 0, e.get("ts") or 0) or None
     out = []
     for m in merged.values():

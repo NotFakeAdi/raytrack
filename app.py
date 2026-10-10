@@ -507,8 +507,12 @@ def cooling(mint: str) -> bool:
     return bool(la and time.time() - la["ts"] < config.TOKEN_COOLDOWN_MIN * 60)
 
 
-def _schedule(landed, mint, kind, tok, wallet, sol_spent):
+def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None):
     """Queue the outcome check, but only for rooms that asked to be told.
+
+    `usd_spent` is the buy's dollar size (`flows.value_leg`) or None when it
+    could not be priced; `sol_spent` is kept for a purely SOL-paid leg only
+    (`_followup_sizes`), so a USDC buy's fee can never be sized as the buy.
 
     This used to queue one unconditionally for every chat the card reached,
     which meant an automatic re-price and an automatic Telegram reply per alert
@@ -530,7 +534,26 @@ def _schedule(landed, mint, kind, tok, wallet, sol_spent):
         if mid and tracking_service.wants(chat_id, chain, mint):
             db.schedule_followup(mint, chat_id, mid, kind, tok.get("symbol"),
                                  wallet, tok.get("price_usd"), tok.get("mcap"),
-                                 sol_spent, config.FOLLOWUP_MIN)
+                                 sol_spent, config.FOLLOWUP_MIN,
+                                 usd_spent=usd_spent)
+
+
+def _followup_sizes(leg: dict, usd, basis) -> tuple[float, float | None]:
+    """(sol_spent, usd_spent) for a buy's follow-up row.
+
+    `leg["sol"]` is the leg's NATIVE side, fee and rent included
+    (`flows._quote_side`), and stablecoins ride apart in `usd_quote`. The
+    follow-up used to store `sol` alone: a USDC-paid buy became ~0.002 SOL
+    and its card read "Followed +<$1 · on 0.00205 SOL" beside a $14,000 buy;
+    a SOL+USDC buy kept only its SOL part. So the SOL figure is kept only for
+    a purely SOL-paid leg (it is the fallback when no SOL price was read),
+    and the dollar figure is the one valuation rule's (`flows.value_leg`) --
+    except where that rule had to leave a real SOL side unpriced and summed
+    the stables alone, which is a floor, not the buy: then None (unpriced)."""
+    sol = float(leg.get("sol") or 0.0)
+    pure_sol = not leg.get("usd_quote") and not leg.get("unpriced")
+    floor = basis == "stablecoin" and sol >= flows.MIN_TRADE_SOL
+    return (sol if pure_sol else 0.0), (None if floor else usd)
 
 
 def _warm_sol_price_needed() -> bool:
@@ -848,7 +871,7 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # One valuation rule for the card, the gate and the ledger
     # (`flows.value_leg`): SOL at its price plus stables at a dollar, and
     # None -- never $0 -- for a leg nobody can price.
-    usd, _basis = flows.value_leg(leg, px)
+    usd, basis = flows.value_leg(leg, px)
     # What the leg did to the position, from the ledger's own bag before and
     # after it (`_on_leg`): a full exit, a take profit, a trim at a loss, a
     # sell of unknown cost, an add. Replaces the legacy `db.position` view,
@@ -892,7 +915,9 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # not buy noise, and must not silence the next buy either.
     if landed and side == "buy":
         db.log_alert(mint, side, 1)
-        _schedule(landed, mint, "buy", tok, wallet, sol)
+        sol_spent, usd_spent = _followup_sizes(leg, usd, basis)
+        _schedule(landed, mint, "buy", tok, wallet, sol_spent,
+                  usd_spent=usd_spent)
 
 
 async def _transfer_alerts(read: dict) -> None:

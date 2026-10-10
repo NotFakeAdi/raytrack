@@ -40,6 +40,7 @@ room can spend.
 from __future__ import annotations
 
 import math
+import re
 import time
 
 from data import store as datastore
@@ -582,30 +583,86 @@ def _wallet_events(sub: dict, since: int) -> list[dict]:
         "FROM watch_events "
         "WHERE chain=? AND token=? AND ts>? ORDER BY ts LIMIT 40",
         (sub["chain"], sub["token"], since)) or []
-    # The cap each buy was made at, from the alert row the alert path wrote
-    # (trigger_mcap). One batched read; a buy with no alert row has none.
+    # The cap each buy was made at (alerts.trigger_mcap) and the wallet's
+    # worth as the alert read it (alert_wallets, EXACT readings only --
+    # data/record.py stores worth_usd NULL for a floor). One batched read; a
+    # buy with no alert row has neither. The card names a wallet "Whale"
+    # only beside a worth it can print (CARD_SYSTEM_V3 3.3): it printed
+    # "Whale bought $586" with no worth anywhere on the card.
     caps: dict = {}
     ids = [r["id"] for r in rows if r.get("id") is not None]
     if ids:
         marks = ",".join("?" for _ in ids)
         for a in datastore.engine.query(
-                f"SELECT watch_event_id, MAX(trigger_mcap) AS m FROM alerts "
-                f"WHERE watch_event_id IN ({marks}) GROUP BY watch_event_id",
-                tuple(ids)) or []:
-            caps[a["watch_event_id"]] = a.get("m")
+                f"SELECT a.watch_event_id AS watch_event_id, "
+                f"MAX(a.trigger_mcap) AS m, "
+                f"MAX(CASE WHEN aw.worth_kind = 'exact' THEN aw.worth_usd "
+                f"END) AS worth "
+                f"FROM alerts a JOIN watch_events w ON w.id = a.watch_event_id "
+                f"LEFT JOIN alert_wallets aw ON aw.alert_id = a.id "
+                f"AND aw.chain = a.chain AND aw.wallet = w.wallet "
+                f"WHERE a.watch_event_id IN ({marks}) "
+                f"GROUP BY a.watch_event_id", tuple(ids)) or []:
+            caps[a["watch_event_id"]] = a
     out = []
     for r in rows:
         labels = datastore.engine.decode(r.get("labels")) or []
         hits = {_LABEL_EVENTS[l] for l in labels if l in _LABEL_EVENTS}
-        why = ((datastore.engine.decode(r.get("payload")) or {})
-               .get("reasons") or [None])[0]
+        reasons = [str(x) for x in ((datastore.engine.decode(r.get("payload"))
+                                     or {}).get("reasons") or []) if x]
+        alert = caps.get(r.get("id")) or {}
         for name in sorted(hits & wanted):
+            # The reason that is ABOUT this event, never reasons[0]: a
+            # dormant whale's first reason is its silence, which is not why
+            # it is a whale.
+            why = _reason_for(name, reasons)
+            worth, kind = _worth_for(name, alert.get("worth"), why)
             # One watch_event is one transaction, so the card can link it.
             out.append({"event": name, "wallet": r["wallet"],
                         "usd": r.get("buy_usd"), "ts": r["ts"],
-                        "side": "buy", "mcap": caps.get(r.get("id")),
+                        "side": "buy", "mcap": alert.get("m"),
+                        "worth_usd": worth, "worth_kind": kind,
                         "why": why, "sig": r.get("tx_hash")})
     return out
+
+
+#: The judge's reason sentence for each label event (audit/watch.py words
+#: them: "silent for …", "wallet is N days old, …", "wallet holds …").
+_REASON_PREFIX = {"dormant": ("silent for",), "fresh": ("wallet is ",),
+                  "whale_buy": ("wallet holds ",)}
+
+#: A whale reason's FLOOR figure, "wallet holds at least $12,345 — in SOL
+#: alone, with the rest unpriced" (audit/watch.py). The only place a floor
+#: reading is stored: alert_wallets keeps exact worth only.
+_FLOOR_REASON = re.compile(r"^wallet holds at least \$([0-9][0-9,]*)\b")
+
+
+def _reason_for(event: str, reasons: list) -> str | None:
+    """The stored reason sentence about `event`, or None -- never a reason
+    about some other label."""
+    pre = _REASON_PREFIX.get(event)
+    if not pre:
+        return None
+    return next((x for x in reasons if x.startswith(pre)), None)
+
+
+def _worth_for(event: str, exact, why: str | None) -> tuple:
+    """(worth_usd, worth_kind) the alert stood behind, for a whale event:
+    the exact reading the alert row stored, else the floor its own reason
+    printed, else (None, None) -- unknown, and the card says "Wallet"."""
+    if event != "whale_buy":
+        return None, None
+    try:
+        if exact is not None and float(exact) > 0:
+            return float(exact), "exact"
+    except (TypeError, ValueError):
+        pass
+    m = _FLOOR_REASON.match(why or "")
+    if m:
+        v = float(m.group(1).replace(",", ""))
+        if v > 0:
+            return v, "floor"
+    return None, None
 
 
 def _trade_events(sub: dict, since: int) -> list[dict]:
@@ -637,6 +694,9 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
     for r in rows:
         w = by_wallet.setdefault(r["wallet"], {"bought": 0.0, "sold": 0.0,
                                                "sold_qty": 0.0, "bought_qty": 0.0,
+                                               "buys": 0, "sells": 0,
+                                               "bought_unpriced": 0,
+                                               "sold_unpriced": 0,
                                                "price": None, "ts": r["ts"],
                                                "buy_sigs": set(),
                                                "sell_sigs": set()})
@@ -644,16 +704,21 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
         # row, and "the transaction" for a row that is six of them does not
         # exist -- linking one of the six would be a claim the data does
         # not support. One hash survives only where there was one trade.
-        if r["side"] == "buy":
-            w["bought"] += float(r.get("usd") or 0)
-            w["bought_qty"] += float(r.get("qty") or 0)
-            if r.get("tx_hash"):
-                w["buy_sigs"].add(r["tx_hash"])
+        #
+        # And the UNPRICED rows are counted, not summed as $0: trades.usd is
+        # NULL for a trade nobody priced, so one priced plus one unpriced
+        # buy printed "added $1.5k" -- a floor shown as a total -- and a
+        # window of unpriced buys emitted nothing at all.
+        side = "buy" if r["side"] == "buy" else "sell"
+        pre = "bought" if side == "buy" else "sold"
+        w[f"{side}s"] += 1
+        if not r.get("usd"):
+            w[f"{pre}_unpriced"] += 1
         else:
-            w["sold"] += float(r.get("usd") or 0)
-            w["sold_qty"] += float(r.get("qty") or 0)
-            if r.get("tx_hash"):
-                w["sell_sigs"].add(r["tx_hash"])
+            w[pre] += float(r["usd"])
+        w[f"{pre}_qty"] += float(r.get("qty") or 0)
+        if r.get("tx_hash"):
+            w[f"{side}_sigs"].add(r["tx_hash"])
         px = r.get("price_usd") or ((float(r["usd"]) / float(r["qty"]))
                                     if r.get("usd") and r.get("qty") else None)
         if px:
@@ -681,17 +746,22 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
                "mcap": (w["price"] * supply) if (w["price"] and supply) else None,
                "mcap_derived": True}
 
-        if w["bought"] > 0:
+        buy_money = _side_money(w["bought"], w["bought_unpriced"], w["buys"])
+        sell_money = _side_money(w["sold"], w["sold_unpriced"], w["sells"])
+
+        if w["bought_qty"] > 0 or w["bought"] > 0:
             # A DCA is an add by a wallet that was already in. `buys` counts
             # every buy the position ever recorded, so more than one means this
             # was not the entry -- the same test conviction scoring uses.
             if "dca" in wanted and (pos.get("buys") or 0) > 1:
                 out.append({"event": "dca", "wallet": wallet, "side": "buy",
-                            "usd": w["bought"], "ts": w["ts"],
+                            **buy_money, "ts": w["ts"],
                             "sig": buy_sig, **ctx})
+            # Over the bar on its PRICED part alone: a floor over the bar is
+            # over it; an unpriced add cannot be said to be.
             if "wallet_add" in wanted and w["bought"] >= add_usd:
                 out.append({"event": "wallet_add", "wallet": wallet, "side": "buy",
-                            "usd": w["bought"], "ts": w["ts"],
+                            **buy_money, "ts": w["ts"],
                             "sig": buy_sig, **ctx})
 
         if w["sold"] > 0 or w["sold_qty"] > 0:
@@ -699,7 +769,7 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
                 for name in ("exit", "wallet_exit"):
                     if name in wanted:
                         out.append({"event": name, "wallet": wallet, "side": "sell",
-                                    "usd": w["sold"] or None, "ts": w["ts"],
+                                    **sell_money, "ts": w["ts"],
                                     "share": 100.0, "sig": sell_sig,
                                     **ctx})
             else:
@@ -710,15 +780,24 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
                 share = (100.0 * w["sold_qty"] / held) if held else None
                 if "sell" in wanted:
                     out.append({"event": "sell", "wallet": wallet, "side": "sell",
-                                "usd": w["sold"] or None, "share": share,
+                                **sell_money, "share": share,
                                 "ts": w["ts"], "sig": sell_sig, **ctx})
                 if ("wallet_reduce" in wanted and share is not None
                         and share >= reduce_pct):
                     out.append({"event": "wallet_reduce", "wallet": wallet,
-                                "side": "sell", "usd": w["sold"] or None,
+                                "side": "sell", **sell_money,
                                 "share": share, "ts": w["ts"],
                                 "sig": sell_sig, **ctx})
     return out
+
+
+def _side_money(priced_sum: float, unpriced: int, n: int) -> dict:
+    """The money one side of a window moved: the priced sum when every
+    trade was priced; a FLOOR when some were not (`usd_floor`: the card says
+    "at least"); None when none was -- unpriced, never $0."""
+    if unpriced >= n or priced_sum <= 0:
+        return {"usd": None}
+    return {"usd": priced_sum, **({"usd_floor": True} if unpriced else {})}
 
 
 def _supply(sub: dict) -> float | None:
@@ -761,6 +840,20 @@ def _market_events(sub: dict, market: dict | None) -> list[dict]:
     # announced twice. See `crossed_after` for the card this shipped on.
     said = base.get("said") or {}
     out = []
+    # ONE INDEX, ONE BASIS. `market_for` answers from DexScreener, else
+    # Jupiter, else GeckoTerminal, and DexScreener refuses most calls -- so
+    # the baseline and this check can come from different indexes. Their
+    # caps are different numbers (GeckoTerminal's falls back to the FDV,
+    # `capIsFdv`) and so is their liquidity (deepest pool, one pool's
+    # reserve, Jupiter's total): "MC ▲ 25%" across two indexes was a change
+    # of source, not of market. Across a switch the cap is measured on the
+    # BASELINE's supply (its cap x the price ratio, which any index agrees
+    # on), and liquidity is not compared at all. A baseline from before
+    # `source` was stored is treated as a switch.
+    same_index = bool(base.get("source")) and \
+        base.get("source") == market.get("source")
+    same_cap = same_index and \
+        bool(base.get("capIsFdv")) == bool(market.get("capIsFdv"))
 
     for event, field, key in (("price_move", "priceUsd", "price_pct"),
                               ("mcap_move", "marketCap", "mcap_pct"),
@@ -769,6 +862,15 @@ def _market_events(sub: dict, market: dict | None) -> list[dict]:
         if event not in wanted:
             continue
         was, now_v = base.get(field), market.get(field)
+        derived = False
+        if event == "liquidity_move" and not same_index:
+            continue
+        if event == "mcap_move" and not same_cap:
+            bp, np_ = base.get("priceUsd"), market.get("priceUsd")
+            if not (was and bp and np_):
+                continue
+            now_v = float(was) * float(np_) / float(bp)
+            derived = True
         if not was or now_v is None:
             continue
         pct = 100.0 * (float(now_v) - float(was)) / float(was)
@@ -782,8 +884,16 @@ def _market_events(sub: dict, market: dict | None) -> list[dict]:
         before = said.get(event)
         if before is not None and abs(pct - float(before)) < limit:
             continue
-        out.append({"event": event, "pct": pct, "was": was, "now": now_v,
-                    "said_before": before})
+        ev = {"event": event, "pct": pct, "was": was, "now": now_v,
+              "said_before": before}
+        if event == "mcap_move":
+            # The cap's basis travels with it: the card writes FDV for an
+            # FDV, and "≈" for a cap put on the baseline's supply.
+            if base.get("capIsFdv"):
+                ev["capIsFdv"] = True
+            if derived:
+                ev["derived"] = True
+        out.append(ev)
 
     if "volume_spike" in wanted:
         was, now_v = base.get("volume24h"), market.get("volume24h")
@@ -839,8 +949,16 @@ def _position_cross(sub: dict, market: dict | None) -> list[dict]:
             # "0x838c…4ab9 bought $146k" about a holding. Two different
             # facts sharing one key is what let that happen, so they do not
             # share one any more.
+            #
+            # `basis`: the bag is the stored `positions` row, which folds
+            # the TRADES RayTrack saw and nothing else -- for an untracked
+            # wallet its alerted buys only, and for any wallet no transfer
+            # out. A wallet that sold or moved everything still "now holds
+            # $25k" by it, so the card says "by its seen trades", never
+            # "holds".
             out.append({"event": "position_cross", "wallet": r["wallet"],
-                        "position_usd": usd, "limit": limit})
+                        "position_usd": usd, "limit": limit,
+                        "basis": "seen_trades"})
     return out
 
 
@@ -949,5 +1067,12 @@ def baseline_from(market: dict | None) -> dict | None:
            if market.get(k) is not None}
     if not out:
         return None
+    # Which index answered and whether its cap was an FDV: a later reading
+    # from another index is not compared against this one as if it were
+    # the same measurement (`_market_events`).
+    if market.get("source"):
+        out["source"] = market["source"]
+    if market.get("capIsFdv"):
+        out["capIsFdv"] = True
     out["ts"] = _now()
     return out

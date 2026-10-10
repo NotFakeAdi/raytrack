@@ -173,7 +173,8 @@ LABELS: frozenset[str] = frozenset({
     "MC", "Liq", "Worth", "Holds", "Kept", "Buys", "Record", "Got", "Sold",
     "Sent", "Cost", "Realised", "Held", "Token", "Peak", "Followed",
     "Volume", "Buyers", "Funded", "Basis", "Not known", "Last block",
-    "Refusals", "Issue", "Action", "Check", "In", "Out", "Now", "Entry"})
+    "Refusals", "Issue", "Action", "Check", "In", "Out", "Now", "Entry",
+    "FDV"})
 
 #: CAPS words that may appear below line 1 (units and acronyms).
 CAPS_OK = frozenset({"CA", "MC", "UTC", "DYOR", "KOL", "FDV", "SOL", "ETH",

@@ -1329,7 +1329,14 @@ def followup_card(f: dict, tok: dict, sol_px: float,
     could not be read now at all -- the lookup failed, not the token.
     Without a SOL price the dollar figure is unknown and says so, never
     "$0". `verdict` is `stored_verdict(wallet)`, read here when left out:
-    the WHO line's quality word."""
+    the WHO line's quality word.
+
+    "Followed" is sized from the buy's DOLLAR size (`usd_spent`, stored by
+    `app._followup_sizes`), else from a purely SOL-paid leg's SOL; a buy
+    nobody could size says "buy size unpriced" -- never the fee a USDC buy
+    left on its native side. A confluence follow-up (no one wallet) says
+    what it follows and has no Followed row: no single buy was followed."""
+    import flows
     mint = tok.get("mint") or f.get("mint") or ""
     wallet = f.get("wallet")
     p0, p1 = f.get("price0") or 0, tok.get("price_usd") or 0
@@ -1346,36 +1353,70 @@ def followup_card(f: dict, tok: dict, sol_px: float,
     else:
         tag = f"{hz} · {'RUGGED ' if pct <= -50 else ''}{kit.move(pct)}"
     mcap, mcap0 = tok.get("mcap") or None, f.get("mcap0") or None
-    mc = (kit.row("MC", _r_money(mcap),
-                  f"was {_r_money(mcap0)} at the alert" if mcap0 else None,
-                  qualifier=None if mcap0 else "now") if mcap else None)
+    # The cap NOW on the ALERT's supply (mcap0 x the price ratio), so the MC
+    # pair agrees with line 1 by construction. The two readings can come
+    # from different sources (Helius price x supply, Jupiter's mcap,
+    # DexScreener's marketCap or FDV), and "MC $134k · was $109k" beside
+    # "▲ 23%" was two supplies on one row. Derived, so it says ≈; the
+    # "was" figure stays the parent card's. The fresh reading's own cap
+    # stands alone ("now") only when the alert recorded no price or cap.
+    if p0 and p1 and mcap0:
+        mc = kit.row("MC", kit.usd(mcap0 * p1 / p0, approx=True),
+                     f"was {_r_money(mcap0)} at the alert")
+    elif mcap and not (p0 and mcap0):
+        mc = kit.row("MC", _r_money(mcap), qualifier="now")
+    else:
+        mc = None
     if not p1:
         token = kit.row("Token", missing="price could not be read just now")
     elif not p0:
         token = kit.row("Basis", missing="no price was recorded at the alert")
-    elif not mcap:
+    elif mc is None:
         token = kit.row("Token", kit.esc(_r_price(p1)),
                         f"was {kit.esc(_r_price(p0))}")
     else:
         token = None
     followed = None
+    confluence = f.get("kind") == "confluence"
+    try:
+        usd_spent = float(f["usd_spent"]) if f.get("usd_spent") else None
+    except (TypeError, ValueError):
+        usd_spent = None
     spent = float(f.get("sol_spent") or 0)
-    if spent and pct is not None:
-        pnl = spent * pct / 100
-        on = f"on {spent:.3g} SOL"
-        if sol_px:
+    if spent < flows.MIN_TRADE_SOL:
+        # A row from before `usd_spent` stored a USDC buy's native side --
+        # the fee and ATA rent -- as its SOL. Under the trade floor it is
+        # not a payment, and it is never the size of the buy.
+        spent = 0.0
+    if pct is not None and not confluence:
+        if usd_spent:
             followed = kit.row("Followed",
-                               kit.usd_signed(pnl * sol_px) or "flat", on)
-        else:
-            followed = kit.row(
-                "Followed", f"{'+' if pnl >= 0 else '−'}{abs(pnl):.3g} SOL",
-                on, "<i>USD unpriced</i>")
+                               kit.usd_signed(usd_spent * pct / 100) or "flat",
+                               f"on {kit.usd(usd_spent)}")
+        elif spent:
+            pnl = spent * pct / 100
+            on = f"on {spent:.3g} SOL"
+            if sol_px:
+                followed = kit.row("Followed",
+                                   kit.usd_signed(pnl * sol_px) or "flat", on)
+            else:
+                followed = kit.row(
+                    "Followed",
+                    f"{'+' if pnl >= 0 else '−'}{abs(pnl):.3g} SOL",
+                    on, "<i>USD unpriced</i>")
+        elif wallet:
+            followed = kit.row("Followed", missing="buy size unpriced")
     v = (stored_verdict(wallet) if verdict is False else verdict) \
         if wallet else None
     return kit.card(
         kit.head("followup_tracked", tag=tag, chain="solana", mint=mint,
                  symbol=tok.get("symbol") or f.get("symbol")),
-        top=[_tracked_who(wallet, v, entry=False) if wallet else None],
+        # A confluence follow-up replies to the confluence card: say so,
+        # or the card is a head and a cap with nothing saying what it
+        # follows.
+        top=[_tracked_who(wallet, v, entry=False) if wallet
+             else kit.sub("after the tracked confluence") if confluence
+             else None],
         panel_html=kit.panel(mc, token, followed),
         foot=[kit.ca(mint),
               kit.meta(chain="solana", dyor=True,

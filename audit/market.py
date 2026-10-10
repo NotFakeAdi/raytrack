@@ -572,7 +572,7 @@ async def gecko_market(client: httpx.AsyncClient, mint: str, chain=None) -> dict
     ours_is_base = (token_of("base_token") or "").lower() == mint.lower()
     name = a.get("name") or ""
     halves = [h.strip() for h in name.split("/")]
-    return {
+    out = {
         "symbol": (halves[0] if ours_is_base else
                    (halves[1] if len(halves) > 1 else halves[0])) or None,
         "name": name,
@@ -597,6 +597,13 @@ async def gecko_market(client: httpx.AsyncClient, mint: str, chain=None) -> dict
         "pairCreatedAt": None,
         "source": "geckoterminal",
     }
+    # Say when "marketCap" is the FDV standing in for a cap GeckoTerminal
+    # did not report: a card labels it FDV, and a tracking baseline is not
+    # compared against a real cap as if the two were one measurement.
+    if ours_is_base and not num(a.get("market_cap_usd")) \
+            and num(a.get("fdv_usd")):
+        out["capIsFdv"] = True
+    return out
 
 
 # One entry per token, up to thirty, per network.

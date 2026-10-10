@@ -2491,6 +2491,273 @@ def _glance_fixture(**over):
     return hit
 
 
+def test_a_tracking_whale_is_named_only_beside_the_worth_its_alert_stored():
+    """Found comparing the gallery with production: a tracking update read
+    "🟢 Whale bought $586 · at $1.2M MC" with no worth anywhere on the card
+    (CARD_SYSTEM_V3 3.3: "whale" stands only beside a Worth or Holds value),
+    and the event's `why` was reasons[0] -- for a dormant whale, its silence.
+    `_wallet_events` now reads the worth the alert row stored (alert_wallets,
+    EXACT only -- data/record.py keeps NULL for a floor) or the floor its own
+    reason printed, and the reason ABOUT each event; the entry puts the worth
+    first and says "Whale" only when that tail made it onto the line.
+    Asserted from the real writer (`record.watch_alert`) through the real
+    reader."""
+    from audit import render
+    from data import record
+    from data import tracking as dt
+    from services import tracking_service as ts
+    _tracking_store("tk_whale_worth.db")
+    CHAT, TOK = -1031, "WhaleW" + "t" * 38
+    ts.enable(CHAT, "solana", TOK, duration="7d", intervals=["1h"])
+    sub = dt.get(CHAT, "solana", TOK)
+    W1, W2, W3 = ("Exact" + "1" * 39, "Floor" + "2" * 39, "Blank" + "3" * 39)
+    silent = "silent for 40 days before this — last active Aug 01 2026"
+    base = {"chain": "solana", "mint": TOK, "labels": ["dormant_10d", "whale"],
+            "buyUsd": 586.0, "mcap": 1_200_000.0, "symbol": "HIGGS"}
+    ids = [record.watch_alert({**base, "owner": W1, "sig": "ww1",
+                               "usdKnown": True, "usdTotal": 2_300_000.0,
+                               "reasons": [silent, "wallet holds $2,300,000 "
+                                                   "across everything"]}),
+           record.watch_alert({**base, "owner": W2, "sig": "ww2",
+                               "usdKnown": False, "solOnlyUsd": 1_000_000.0,
+                               "reasons": [silent, "wallet holds at least "
+                                           "$1,000,000 — in SOL alone, with "
+                                           "the rest unpriced"]}),
+           record.watch_alert({**base, "owner": W3, "sig": "ww3",
+                               "usdKnown": False, "reasons": [silent]})]
+    check("the writer stored three alerts", all(ids), True)
+    evs = ts._wallet_events(sub, int(time.time()) - 3600)
+    whale = {e["wallet"]: e for e in evs if e["event"] == "whale_buy"}
+    dorm = {e["wallet"]: e for e in evs if e["event"] == "dormant"}
+    check("the exact worth the alert row stored rides on the whale event",
+          (whale[W1]["worth_usd"], whale[W1]["worth_kind"],
+           whale[W1]["mcap"]), (2_300_000.0, "exact", 1_200_000.0))
+    check("a floor comes from the reason the alert printed",
+          (whale[W2]["worth_usd"], whale[W2]["worth_kind"]),
+          (1_000_000.0, "floor"))
+    check("no reading: unknown, never 0",
+          (whale[W3]["worth_usd"], whale[W3]["worth_kind"]), (None, None))
+    check("each event carries the reason ABOUT it, not reasons[0]",
+          (whale[W1]["why"].startswith("wallet holds $2,300,000"),
+           dorm[W1]["why"].startswith("silent for"),
+           dorm[W1].get("worth_usd")), (True, True, None))
+    for e in evs:
+        e["label"] = ts.EVENTS.get(e["event"], {}).get("label")
+    card = render.tracking_update(sub, evs, None)
+    lines = card.split("\n")
+
+    def entry(w):
+        i = next(k for k, l in enumerate(lines) if f"<code>{w}</code>" in l)
+        return lines[i - 1]
+    check("an exact worth: Whale, the worth first",
+          ("Whale</a> bought <b>$586</b> · worth $2.3M" in entry(W1)), True)
+    check("a floor: Whale, worth at least",
+          "Whale</a> bought <b>$586</b> · worth at least $1.0M" in entry(W2),
+          True)
+    check("no worth: never Whale -- its other kind, or Wallet",
+          ("Whale" in entry(W3), "Dormant wallet</a> bought" in entry(W3)),
+          (False, True))
+
+
+def test_a_default_tracking_card_has_no_market_line_and_its_fixture_matches():
+    """The gallery's "5 adds" card had a market line under its title; in
+    production the DEFAULT subscription (whale_buy, dormant, dca, sell,
+    exit) selects no market event, `wants_token_data` is False and
+    `app.run_tracking` hands the card market=None -- no line at all. And the
+    "2 trades" fixture's whale buy carried `mcap_derived`, a "≈" production
+    never prints: its cap is the recorded alerts.trigger_mcap. The fixtures
+    now say what production sends."""
+    import inspect
+    import app
+    from audit import cardkit
+    from services import tracking_service as ts
+    from tools import card_fixtures as cf
+    check("the default subscription reads no market",
+          ts.wants_token_data({"events": list(ts.DEFAULTS["events"])}), False)
+    check("and the pass hands its card what it read: nothing",
+          ("market = prices.get(key)" in inspect.getsource(app.run_tracking),
+           "sub, events, market, dashboard=" in inspect.getsource(
+               app.run_tracking)), (True, True))
+    built = {fx.name: fx.build()[0] for fx in cf.ALERT_FIXTURES
+             if fx.renderer == "render.tracking_update"}
+    many = built["token tracking update · 5 adds (3 shown)"]
+    check("the default card's fixture has no line under its title",
+          cardkit.shape(many)["blocks"][0], [many.split("\n")[0]])
+    trades = built["token tracking update · 2 trades"]
+    check("a whale buy's cap is the recorded one, never ≈",
+          ("at $1.2M MC" in trades, "≈$1.2M" in trades), (True, False))
+
+
+def test_a_tracking_crossing_is_a_bag_by_its_seen_trades_never_a_holding():
+    """`_position_cross` values the stored `positions` row -- which folds
+    the trades RayTrack SAW: alerted buys only for an untracked wallet, and
+    no transfer out for anyone -- and the card said "now holds $25k" and
+    "1 WALLET OVER". A wallet that sold or moved everything still crossed.
+    The event says its basis and the card says what the figure is."""
+    from audit import render
+    from data import engine
+    from data import tracking as dt
+    from services import tracking_service as ts
+    _tracking_store("tk_cross_basis.db")
+    CHAT, TOK, W = -1032, "CrossB" + "t" * 38, "CrossW" + "w" * 38
+    ts.enable(CHAT, "solana", TOK, duration="7d", intervals=["1h"],
+              events=["position_cross"], thresholds={"position_usd": 20_000})
+    sub = dt.get(CHAT, "solana", TOK)
+    engine.execute("INSERT INTO positions(chain, wallet, token, qty, buys) "
+                   "VALUES(?,?,?,?,?)", ("solana", W, TOK, 25_000.0, 1),
+                   write=True)
+    evs = ts._position_cross(sub, {"priceUsd": 1.0})
+    check("the crossing says what its figure is built from",
+          [(e.get("basis"), e.get("position_usd")) for e in evs],
+          [("seen_trades", 25_000.0)])
+    for e in evs:
+        e["label"] = ts.EVENTS.get(e["event"], {}).get("label")
+    card = render.tracking_update(sub, evs, {"marketCap": 1.1e6})
+    check("a bag by its seen trades, never a holding",
+          ("bag <b>≈$25.0k</b> by its seen trades" in card, "holds" in card,
+           "<b>1 BAG OVER $20.0k</b>" in card.split("\n")[0]),
+          (True, False, True))
+
+
+def test_a_tracking_add_partly_unpriced_is_a_floor_and_an_unpriced_one_still_shows():
+    """`_trade_events` summed `trades.usd or 0`: one priced and one
+    unpriced buy printed "added $1.5k" -- a floor shown as a total -- and a
+    window of unpriced buys failed `bought > 0` and emitted nothing, though
+    the card has an honest "unpriced" line. Now a partly priced side is a
+    floor (`usd_floor`, "at least"), an all-unpriced one is usd None and
+    still an entry, the floor survives `_tracking_entries`' max-merge, and
+    no NET is summed over either."""
+    from audit import render
+    from data import engine
+    from data import tracking as dt
+    from services import tracking_service as ts
+    _tracking_store("tk_unpriced_adds.db")
+    CHAT, TOK = -1033, "Unpric" + "t" * 38
+    W1, W2, W3 = "Floor" + "1" * 39, "NoUsd" + "2" * 39, "Sells" + "3" * 39
+    ts.enable(CHAT, "solana", TOK, duration="7d", intervals=["1h"],
+              events=["dca", "sell"])
+    sub = dt.get(CHAT, "solana", TOK)
+    now = int(time.time())
+    for i, (w, side, qty, usd) in enumerate((
+            (W1, "buy", 1000.0, 1500.0), (W1, "buy", 800.0, None),
+            (W2, "buy", 500.0, None), (W2, "buy", 700.0, None),
+            (W3, "sell", 300.0, 400.0), (W3, "sell", 200.0, None))):
+        engine.execute(
+            "INSERT INTO trades(chain, tx_hash, wallet, token, side, qty, usd, "
+            "ts) VALUES(?,?,?,?,?,?,?,?)",
+            ("solana", f"up{i}", w, TOK, side, qty, usd, now - 60 + i),
+            write=True)
+    for w, qty in ((W1, 5000.0), (W2, 4000.0), (W3, 1000.0)):
+        engine.execute("INSERT INTO positions(chain, wallet, token, qty, buys) "
+                       "VALUES(?,?,?,?,?)", ("solana", w, TOK, qty, 3),
+                       write=True)
+    evs = {(e["wallet"], e["event"]): e
+           for e in ts._trade_events(sub, now - 3600)}
+    check("a partly priced add is a floor",
+          (evs[(W1, "dca")]["usd"], evs[(W1, "dca")].get("usd_floor")),
+          (1500.0, True))
+    check("an all-unpriced add is still an event, its money unknown",
+          ((W2, "dca") in evs, (evs.get((W2, "dca")) or {}).get("usd", 0)),
+          (True, None))
+    check("a partly priced sell is a floor too",
+          (evs[(W3, "sell")]["usd"], evs[(W3, "sell")].get("usd_floor")),
+          (400.0, True))
+    events = list(evs.values())
+    for e in events:
+        e["label"] = ts.EVENTS.get(e["event"], {}).get("label")
+    card = render.tracking_update(sub, events, None)
+    check("the card says at least, and unpriced, and sums no net",
+          ("added <b>at least $1.5k</b>" in card,
+           "added · <i>unpriced</i>" in card,
+           "sold <b>at least $400</b>" in card,
+           "NET" in card.split("\n")[0]), (True, True, True, False))
+    merged = render._tracking_entries([
+        {"event": "dca", "wallet": W1, "side": "buy", "usd": 2000.0,
+         "usd_floor": True},
+        {"event": "whale_buy", "wallet": W1, "side": "buy", "usd": 1500.0}])
+    check("the floor survives the merge when it is the larger reading",
+          (merged[0]["usd"], merged[0].get("usd_floor")), (2000.0, True))
+    exact = render._tracking_entries([
+        {"event": "dca", "wallet": W1, "side": "buy", "usd": 1500.0,
+         "usd_floor": True},
+        {"event": "whale_buy", "wallet": W1, "side": "buy", "usd": 1500.0}])
+    check("an exact reading of the same amount is not a floor",
+          exact[0].get("usd_floor"), False)
+
+
+def test_a_tracking_cap_move_across_two_indexes_is_measured_on_one_supply():
+    """`_market_events` compared the baseline's cap and liquidity with a
+    fresh `market_for` reading -- DexScreener, else Jupiter, else
+    GeckoTerminal, whose cap falls back to the FDV -- so "MC ▲ 25%" could be
+    a change of INDEX. The baseline now keeps its `source` and `capIsFdv`;
+    across a switch the cap is put on the baseline's supply (its cap x the
+    price ratio, "≈") and liquidity is not compared; an FDV is labelled FDV."""
+    import asyncio
+    from audit import market, render
+    from services import tracking_service as ts
+    MINT = "GeckoF" + "m" * 38
+
+    class R:
+        status_code = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def json(self):
+            return self.body
+
+    class C:
+        async def get(self, url, **kw):
+            return R({"data": [{"attributes": {
+                "name": "ABC / SOL", "address": "pool1",
+                "base_token_price_usd": "0.001", "reserve_in_usd": "90000",
+                "market_cap_usd": None, "fdv_usd": "1000000",
+                "volume_usd": {"h24": "5000"}},
+                "relationships": {
+                    "base_token": {"data": {"id": f"solana_{MINT}"}},
+                    "quote_token": {"data": {"id": "solana_So1"}},
+                    "dex": {"data": {"id": "raydium"}}}}]})
+    g = asyncio.run(market.gecko_market(C(), MINT))
+    check("GeckoTerminal says when its cap is the FDV",
+          (g["marketCap"], g.get("capIsFdv"), g["source"]),
+          (1_000_000.0, True, "geckoterminal"))
+    base = ts.baseline_from({"priceUsd": 0.0008, "marketCap": 1_120_000.0,
+                             "liquidityUsd": 300_000.0,
+                             "source": "dexscreener"})
+    check("the baseline keeps which index answered",
+          (base.get("source"), base.get("capIsFdv")), ("dexscreener", None))
+    sub = {"events": ["mcap_move", "liquidity_move", "price_move"],
+           "baseline": base, "thresholds": {}}
+    evs = {e["event"]: e for e in ts._market_events(sub, g)}
+    check("across a switch the cap is on the baseline's supply, derived",
+          (round(evs["mcap_move"]["now"]), round(evs["mcap_move"]["pct"]),
+           evs["mcap_move"].get("derived")), (1_400_000, 25, True))
+    check("and liquidity across two indexes is not a move",
+          "liquidity_move" in evs, False)
+    same = {e["event"]: e for e in ts._market_events(
+        sub, {"priceUsd": 0.0010, "marketCap": 1_400_000.0,
+              "liquidityUsd": 150_000.0, "source": "dexscreener"})}
+    check("one index: the cap as read, liquidity compared",
+          (same["mcap_move"].get("derived"), "liquidity_move" in same),
+          (None, True))
+    card = render.tracking_update(
+        {"token": MINT, "symbol": "ABC"},
+        [{**evs["mcap_move"], "label": "Market cap move"}], g)
+    check("the derived cap says ≈ and keeps the baseline's word",
+          ("MC <b>≈$1.4M</b>" in card, "$1.0M" in card), (True, False))
+    fdv_base = ts.baseline_from({**g, "priceUsd": 0.0008,
+                                 "marketCap": 800_000.0})
+    fdv = {e["event"]: e for e in ts._market_events(
+        {**sub, "baseline": fdv_base}, g)}
+    fcard = render.tracking_update(
+        {"token": MINT, "symbol": "ABC"},
+        [{**fdv["mcap_move"], "label": "Market cap move"}], g)
+    check("an FDV on both sides is compared, and labelled FDV",
+          (fdv["mcap_move"].get("derived"), "FDV <b>$1.0M</b>" in fcard,
+           fcard.split("\n")[0].startswith("🔔 <b>FDV ▲ 25%</b>")),
+          (None, True, True))
+
+
 def test_any_alert_card_is_short_precise_and_lets_you_copy_the_buyer():
     """Reported with a screenshot of a DORMANT add that ran a phone screen and
     a half -- event, banner, glance quote and a "Details" fold of nine headed
@@ -2800,7 +3067,8 @@ def test_every_alert_card_follows_the_one_skeleton():
     fdv = card("2x since buy · sold 40%")
     check("a rung: the peak a floor, an FDV labelled, realised unknown",
           ("Peak <b>at least 3.4x</b>" in card("3x since buy · no sell"),
-           "Now <b>$327k</b> FDV" in fdv, "Realised <i>unknown</i>" in fdv,
+           "Now <b>$229k</b> FDV · ≈$109k at its buy" in fdv,
+           "Realised <i>unknown</i>" in fdv,
            "10% moved out, not a sale" in fdv,
            "Sold <i>no sell seen since its buy</i>"
            in card("3x since buy · no sell"),
@@ -2808,9 +3076,14 @@ def test_every_alert_card_follows_the_one_skeleton():
            in card("3x since buy · bag moved")),
           (True, True, True, True, True, True))
     cross = card("token tracking update · a wallet over the line")
-    check("a crossing is a holding: never bought, never a net",
-          ("now holds <b>$25.0k</b>" in cross, "bought" in cross,
-           "NET" in cross), (True, False, False))
+    # A crossing is the bag by the trades RayTrack SAW (the stored
+    # positions row: no transfer out, alerted buys only for an untracked
+    # wallet) -- never "holds", never bought, never a net.
+    check("a crossing is a bag by its seen trades: never holds, bought or net",
+          ("bag <b>≈$25.0k</b> by its seen trades" in cross,
+           "holds" in cross, "bought" in cross, "NET" in cross,
+           "<b>1 BAG OVER $20.0k</b>" in line1(cross)),
+          (True, False, False, False, True))
     check("a count that could not be read is said, never 0",
           ("could not be read" in card("good wallets roster · count unread"),
            "0 good" in card("good wallets roster · count unread")),
@@ -13297,12 +13570,16 @@ def test_a_position_crossing_is_not_a_purchase_and_every_wallet_links_out():
     for e in evs:
         e["label"] = ts.EVENTS.get(e["event"], {}).get("label") or e["event"]
     card = render.tracking_update(sub, evs, {"marketCap": 3_500_000})
-    check("the card says what it means", "now holds <b>$146k</b>" in card, True)
+    # The figure is the stored positions row -- the trades RayTrack saw,
+    # no transfer out -- at this price: a bag by its seen trades, never
+    # "now holds" (a wallet that moved its bag away still crossed by it).
+    check("the card says what it means",
+          "bag <b>≈$146k</b> by its seen trades" in card, True)
     check("and never calls it a purchase", "bought" in card, False)
     # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): line 1
-    # counts the crossing in the card's words, "1 WALLET OVER $10.0k".
+    # counts the crossing in the card's words, "1 BAG OVER $10.0k".
     check("the summary counts a crossing as a crossing",
-          "<b>1 WALLET OVER $10.0k</b>" in card.split(chr(10))[0], True)
+          "<b>1 BAG OVER $10.0k</b>" in card.split(chr(10))[0], True)
     check("and never as a trade", ("new buy" in card, "TRADE" in card),
           (False, False))
     # A card of nothing but crossings has no flow to report, and "net +$0"
@@ -13317,7 +13594,7 @@ def test_a_position_crossing_is_not_a_purchase_and_every_wallet_links_out():
     # the explorer is where the tap goes, on the wallet's own chain.
     check("the link is the wallet's word, right above its address",
           bool(re.search(r'href="https://etherscan\.io/address/' + W1
-                         + r'">Wallet</a> now holds', card)), True)
+                         + r'">Wallet</a> bag', card)), True)
     # The link is the canonical explorer; the keyless API stays Blockscout.
     # They are different choices and were sharing an answer.
     check("the API is not the link",
@@ -13387,8 +13664,11 @@ def test_a_tracking_card_names_the_token_the_reading_already_identified():
           engine.one("SELECT symbol FROM tokens WHERE address=?", (TOK,)),
           None)
 
+    # `source` as `market_for` returns it: liquidity is compared only within
+    # one index (`_market_events`).
     ts.set_baseline(row["id"], ts.baseline_from(
-        {"priceUsd": 1.0, "marketCap": 826_000.0, "liquidityUsd": 98_600.0}))
+        {"priceUsd": 1.0, "marketCap": 826_000.0, "liquidityUsd": 98_600.0,
+         "source": "dexscreener"}))
     engine.execute("UPDATE tracking SET next_check_ts=? WHERE id=?",
                    (int(time.time()) - 5, row["id"]), write=True)
 
@@ -13400,7 +13680,8 @@ def test_a_tracking_card_names_the_token_the_reading_already_identified():
 
     async def market(client, token):
         return {"symbol": "PUMP", "name": "Pump Science", "priceUsd": 0.5,
-                "marketCap": 413_000.0, "liquidityUsd": 49_300.0}
+                "marketCap": 413_000.0, "liquidityUsd": 49_300.0,
+                "source": "dexscreener"}
 
     out = asyncio.run(appmod.run_tracking(None, market, send))
     check("the pass sent the update", out["sent"], 1)
@@ -18376,8 +18657,12 @@ def test_no_change_sends_nothing_and_an_event_sends_once():
     out = asyncio.run(app.run_tracking(None, _no_market, send))
     check("the event was found", out["events"], 1)
     check("and told exactly once", len(sent), 1)
+    # v3 says the wallet's kind and the verb -- and "Whale" only beside a
+    # worth the card can print: this watch event has no alert row, so no
+    # stored worth, and the wallet is "Wallet" (CARD_SYSTEM_V3 3.3).
     check("naming what happened (v3: the wallet's kind, the verb)",
-          "Whale</a> bought" in sent[0]["text"], True)
+          ("Wallet</a> bought" in sent[0]["text"],
+           "Whale" in sent[0]["text"]), (True, False))
 
     # Idempotency of the scheduler: running the pass again immediately must
     # not re-send. The check moved next_check_ts, so nothing is due.
@@ -18706,9 +18991,12 @@ def test_the_tracking_card_never_renders_a_no_change():
     sub = {"symbol": "POGGERS", "expires_at": int(time.time()) + 3600}
     card = render.tracking_update(
         sub, [{"event": "whale_buy", "label": "Whale buy",
-               "wallet": "0x" + "a" * 40, "usd": 42_000.0}], {})
-    # v3 says the event in the card's words: the wallet's kind, the verb.
-    check("the event is named", "Whale</a> bought" in card, True)
+               "wallet": "0x" + "a" * 40, "usd": 42_000.0,
+               "worth_usd": 2_300_000.0, "worth_kind": "exact"}], {})
+    # v3 says the event in the card's words: the wallet's kind, the verb --
+    # "Whale" beside the worth the alert stood behind.
+    check("the event is named",
+          ("Whale</a> bought" in card, "worth $2.3M" in card), (True, True))
     check("the wallet is shown", "0xaa" in card, True)
     check("the money is shown", "$42.0k" in card, True)
     check("and it fits Telegram", len(card) <= render.CAP, True)
@@ -18847,8 +19135,10 @@ def test_the_whole_acceptance_scenario_end_to_end():
     check("the event fired", out["events"], 1)
     check("ONE meaningful message", len(sent), 1)
     check("addressed to the room that asked", sent[0]["chat_id"], CHAT)
+    # "Whale" only beside a worth it can print; this watch event has no
+    # alert row (no stored worth), so the wallet is "Wallet".
     check("naming the event (v3: the wallet's kind, the verb)",
-          "Whale</a> bought" in sent[0]["text"], True)
+          "Wallet</a> bought" in sent[0]["text"], True)
     check("and still no provider call", out["calls"], 0)
 
     # The follow-up half is unlocked by the same subscription.
@@ -27672,8 +27962,11 @@ def test_tracking_that_stops_mid_check_sends_nothing():
         ts.enable(CHAT, "solana", TOK, duration="7d", intervals=["15m"],
                   events=["liquidity_move"], thresholds={"liquidity_pct": 25.0})
         row = dt.get(CHAT, "solana", TOK)
+        # `source` as `market_for` returns it: liquidity is compared only
+        # within one index (`_market_events`).
         ts.set_baseline(row["id"], ts.baseline_from(
-            {"priceUsd": 1.0, "marketCap": 826_000.0, "liquidityUsd": 98_600.0}))
+            {"priceUsd": 1.0, "marketCap": 826_000.0, "liquidityUsd": 98_600.0,
+             "source": "dexscreener"}))
         engine.execute("UPDATE tracking SET next_check_ts=? WHERE id=?",
                        (int(time.time()) - 5, row["id"]), write=True)
         sent = []
@@ -27686,7 +27979,7 @@ def test_tracking_that_stops_mid_check_sends_nothing():
             # The room presses Stop while the market read is in flight.
             ts.stop_for(CHAT, "solana", TOK)
             return {"priceUsd": 0.5, "marketCap": 413_000.0,
-                    "liquidityUsd": 49_300.0}
+                    "liquidityUsd": 49_300.0, "source": "dexscreener"}
 
         out = asyncio.run(appmod.run_tracking(None, market, send))
         check("a subscription stopped mid-check sends nothing", sent, [])
@@ -28851,7 +29144,8 @@ def test_tracking_updates_are_self_contained_events():
     W1, W2 = "Wha1e" + "1" * 39, "Se11er" + "2" * 38
     ev = [
         {"event": "whale_buy", "label": "Whale buy", "wallet": W1, "usd": 2500.0,
-         "ts": now - 600, "side": "buy", "mcap": 754_000.0, "why": "holds $312k"},
+         "ts": now - 600, "side": "buy", "mcap": 754_000.0, "why": "holds $312k",
+         "worth_usd": 312_000.0, "worth_kind": "exact"},
         {"event": "wallet_add", "label": "Wallet adds", "wallet": W1, "usd": 2500.0,
          "ts": now - 600, "side": "buy", "qty_before": 0.0, "qty_after": 3_300_000.0,
          "value_after": 2500.0, "mcap": 750_000.0, "mcap_derived": True},
@@ -28871,8 +29165,10 @@ def test_tracking_updates_are_self_contained_events():
           plain.split(chr(10))[0].startswith("🔔 2 TRADES · NET +$1.4k"), True)
     check("one trade from two feeds is one entry",
           (plain.count("Whale bought $2.5k"), plain.count("bought")), (1, 1))
+    # The worth first (the whale stands beside the money it claims), then
+    # the recorded entry MC, not the derived one.
     check("with the recorded entry MC, not the derived one",
-          "Whale bought $2.5k · at $754k MC" in plain, True)
+          "Whale bought $2.5k · worth $312k · at $754k MC" in plain, True)
     check("a sell says what share went",
           "Wallet sold $1.1k · 40% of the bag" in plain, True)
     check("each wallet's full address is there to copy",
@@ -39500,6 +39796,90 @@ def test_a_personal_list_wallets_token_is_sampled_every_5_minutes_while_young_an
         _personal_restore(saved)
 
 
+def _rung_row(**over) -> dict:
+    """A `tracked_entry_outcomes` row as the passes store it, for
+    `tracked_outcomes.payload` -- the function `multiples_pass` renders."""
+    row = {"chain": "solana", "token": "Rung" + "t" * 40,
+           "wallet": "Rung" + "w" * 40, "symbol": "RUNG", "entry_tx": "sigR",
+           "entry_price_usd": 0.000109, "entry_mcap_usd": 109_000.0,
+           "last_price_usd": 0.000327, "last_mcap_usd": 327_000.0,
+           "multiple_now": 3.0, "peak_multiple": 3.4, "state": "HOLDING",
+           "sold_share": 0, "qty_bought": 1e7, "qty_transferred_out": 0,
+           "realised_usd": None, "exit_multiple": None, "buys": 1,
+           "cost_usd": 1100.0, "unknown": {}}
+    row.update(over)
+    return row
+
+
+def test_a_rung_reply_over_several_buys_says_first_buy_and_what_realised_is_over():
+    """Every multiple on a rung reply is against the wallet's FIRST fill
+    (`_entry_row`: entry_price_usd is buys[0]'s; exit_multiple is the average
+    priced sell over that price), while Realised is the ledger's, on AVERAGE
+    cost. A cheap first buy and a big add near the top read "Sold all ·
+    exited at 7.0x" beside "Realised −$500", and the reply -- threaded under
+    the room's NEWEST entry card, which can be the ADD -- said "at its buy".
+    The payload now carries `buys` and `cost_usd`: several buys say "its
+    first buy" everywhere, and Realised says what it is over (a tail: the
+    EXITED panel has no room for a Cost row)."""
+    from audit import render
+    from services import tracked_outcomes as TO
+    row = _rung_row(buys=3, cost_usd=21_500.0, state="EXITED", sold_share=1.0,
+                    realised_usd=-500.0, exit_multiple=7.0, multiple_now=6.5,
+                    peak_multiple=10.4, last_price_usd=0.000109 * 6.5,
+                    last_mcap_usd=708_500.0)
+    p = TO.payload(row, 10, "calid")
+    check("the payload carries the buys and the cost",
+          (p.get("buys"), p.get("cost_usd"), p.get("cost_partial")),
+          (3, 21_500.0, False))
+    t = render.tracked_multiple(p)
+    check("every multiple names the first buy",
+          ("≈$109k at its first buy" in t,
+           "Sold <b>all</b> · exited at 7.0x its first buy" in t), (True, True))
+    check("and Realised says what it is over",
+          "Realised <b>−$500</b> · on $21.5k over 3 buys" in t, True)
+    partial = render.tracked_multiple(TO.payload(
+        {**row, "unknown": {"cost": "1 of 3 buys could not be priced"}}, 10,
+        "calid"))
+    check("a cost that is only the priced part is not printed as the cost",
+          ("over 3 buys" in partial, "$21.5k" in partial), (True, False))
+    one = render.tracked_multiple(TO.payload({**row, "buys": 1}, 10, "calid"))
+    check("one buy: 'its buy', no basis words on the exit, no tail",
+          ("first buy" in one, "≈$109k at its buy" in one,
+           "Sold <b>all</b> · exited at 7.0x" in one, "over 1 buy" in one),
+          (False, True, True, False))
+    check("the sender renders exactly this payload",
+          "render.tracked_multiple(payload(" in __import__("inspect")
+          .getsource(TO.multiples_pass), True)
+
+
+def test_a_rung_replys_cap_at_its_buy_is_on_the_same_supply_as_the_cap_now():
+    """`entry_mcap` came from the trade's recorded cap (the judge's index)
+    or a nearby snapshot, `now_mcap` from the newest snapshot -- two indexes
+    and two supplies, so "MC $327k · $150k at its buy" implied 2.2x beside
+    a "Token 3.0x" row. The payload puts the cap at its buy on the cap
+    now's supply (last cap x entry price / last price, "≈"), FDV included;
+    the recorded cap is shown only when there is no cap now beside it."""
+    from audit import render
+    from services import tracked_outcomes as TO
+    row = _rung_row(entry_mcap_usd=150_000.0)
+    p = TO.payload(row, 3, None)
+    check("derived on the cap now's supply",
+          (round(p["entry_mcap"]), p["entry_mcap_derived"]), (109_000, True))
+    t = render.tracked_multiple(p)
+    check("the MC pair agrees with the multiple",
+          ("MC <b>$327k</b> · ≈$109k at its buy" in t, "$150k" in t),
+          (True, False))
+    fdv = render.tracked_multiple(TO.payload(
+        {**row, "unknown": {"last_mcap": TO.FDV_NOTE}}, 3, None))
+    check("on an FDV it stays on the FDV basis",
+          "Now <b>$327k</b> FDV · ≈$109k at its buy" in fdv, True)
+    nocap = render.tracked_multiple(TO.payload(
+        {**row, "unknown": {"last_mcap": "the last reading carried no "
+                                         "market cap"}}, 3, None))
+    check("no cap now: the recorded cap, not derived",
+          "MC <i>not read now</i> · $150k at its buy" in nocap, True)
+
+
 def test_a_rung_reply_is_a_glance_and_never_claims_more_than_it_sampled():
     """CARD STYLE v2 ("I won't read a one pager") made the rung reply a few
     short lines; CARD SYSTEM v3 (owner 2026-10-10: "unorganised, poor
@@ -45351,6 +45731,157 @@ def test_the_track_modal_prefills_what_an_old_list_actually_fires_on():
     finally:
         _personal_restore(saved)
         restore_env()
+
+
+def test_a_usdc_paid_buys_followup_is_sized_in_dollars_never_by_the_fee_it_left_in_sol():
+    """Found comparing the gallery with production: the tracked follow-up's
+    "Followed" row was sized from `followups.sol_spent`, which `app.evaluate`
+    filled from `leg["sol"]` -- the leg's NATIVE side, fee and ATA rent
+    included (`flows._quote_side`), with stablecoins riding apart in
+    `usd_quote`. A $14,000 USDC buy stored ~0.00205 SOL and its follow-up
+    read "Followed +<$1 · on 0.00205 SOL"; a SOL+USDC buy kept its SOL part
+    only. The fixture used 7.3 SOL, so the gallery never showed it.
+
+    Now the row stores the buy's DOLLAR size (`usd_spent`, `flows.value_leg`)
+    and keeps a SOL figure only for a purely SOL-paid leg; a buy nobody could
+    size says "buy size unpriced"; a legacy row's fee-sized SOL is no
+    payment. Asserted on the webhook's own path (`app._on_leg` ->
+    `evaluate` -> `_schedule` -> `db.schedule_followup`)."""
+    import asyncio
+    import inspect
+    import alerts
+    import app
+    import config
+    import db
+    import flows
+    from services import tracking_service as ts
+
+    # The sizes, from the leg shapes `flows.read` produces.
+    usdc = {"sol": 0.00205, "usd_quote": 14_000.0, "unpriced": False}
+    sol_leg = {"sol": 7.3, "usd_quote": 0.0, "unpriced": False}
+    mixed = {"sol": 2.0, "usd_quote": 500.0, "unpriced": False}
+    token_paid = {"sol": 0.0, "usd_quote": 0.0, "unpriced": True}
+
+    def sizes(leg, px):
+        usd, basis = flows.value_leg(leg, px)
+        return app._followup_sizes(leg, usd, basis)
+    check("a USDC buy: no SOL figure, its dollars",
+          sizes(usdc, 150.0), (0.0, round(14_000.0 + 0.00205 * 150.0, 2)))
+    check("a SOL buy: its SOL and its dollars", sizes(sol_leg, 150.0),
+          (7.3, 1095.0))
+    check("a SOL buy with no SOL price: its SOL, the dollars unknown",
+          sizes(sol_leg, None), (7.3, None))
+    check("a SOL+USDC buy with no SOL price: the stables are a floor, not "
+          "the buy -- unpriced, and no part-SOL figure", sizes(mixed, None),
+          (0.0, None))
+    check("a token-paid buy: neither", sizes(token_paid, 150.0), (0.0, None))
+
+    # The real path. A room tracking the token, so `_schedule` writes a row.
+    rig = _conf_rig()
+    saved_min = config.FOLLOWUP_MIN
+    config.FOLLOWUP_MIN = 60
+    try:
+        w = _conf_wallet(31)
+        rig.track(w)
+        mint_usdc, mint_sol = "FuUsdc" + "u" * 38, "FuSoll" + "s" * 38
+        for m in (mint_usdc, mint_sol):
+            ts.enable(_CONF_G, "solana", m, duration="7d", intervals=["1h"])
+        leg = {"sig": "fu-usdc-sig", "wallet": w, "mint": mint_usdc,
+               "side": "buy", "qty": 1000.0, "venue": "jupiter",
+               "ts": int(time.time()), "slot": None, "type": "SWAP",
+               **usdc}
+        before = len(rig.posts)
+        asyncio.run(app._on_leg(leg))
+        check("the USDC buy card went out", len(rig.posts) > before, True)
+        rig.trade(w, usd=1095.0, mint=mint_sol)
+        with db.conn() as c:
+            c.execute("UPDATE followups SET due_ts=?", (int(time.time()) - 1,))
+        rows = {r["mint"]: dict(r) for r in db.due_followups()}
+        check("both buys queued a follow-up", sorted(rows),
+              sorted([mint_usdc, mint_sol]))
+        u, s = rows.get(mint_usdc) or {}, rows.get(mint_sol) or {}
+        check("the USDC buy's row: its dollars, no fee-sized SOL",
+              (round(u.get("usd_spent") or 0), u.get("sol_spent")),
+              (14_000, 0.0))
+        check("the SOL buy's row: its SOL and its dollars",
+              (s.get("sol_spent"), s.get("usd_spent")), (7.3, 1095.0))
+        tok = {"mint": mint_usdc, "symbol": "ABC", "price_usd": 0.0018 * 1.23,
+               "mcap": 1_800_000.0 * 1.23}
+        card = alerts.followup_card(u, tok, 150.0, verdict=None)
+        followed = next((l for l in card.split("\n")
+                         if l.startswith("Followed")), "")
+        check("its card follows the $14.0k buy, never the fee",
+              (followed.startswith("Followed <b>+$3.2k</b> · on $14.0k"),
+               "SOL" in followed), (True, False))
+    finally:
+        config.FOLLOWUP_MIN = saved_min
+        rig.restore()
+
+    # A row from before `usd_spent`: the fee-sized SOL is no payment.
+    f = {"created_ts": int(time.time()) - 3600, "price0": 0.002,
+         "mcap0": 2_000_000.0, "sol_spent": 0.00205, "symbol": "TOK",
+         "wallet": "Legacy" + "w" * 38, "kind": "buy"}
+    tok = {"mint": "Legacy" + "m" * 38, "symbol": "TOK", "price_usd": 0.004,
+           "mcap": 4_000_000.0}
+    legacy = alerts.followup_card(f, tok, 150.0, verdict=None)
+    check("a legacy fee-sized row says the size is unknown, never 0.00205 SOL",
+          ("Followed <i>buy size unpriced</i>" in legacy, "0.00205" in legacy),
+          (True, False))
+    check("the buy call site schedules both sizes",
+          ("_followup_sizes(leg, usd, basis)" in inspect.getsource(app.evaluate),
+           "usd_spent=usd_spent" in inspect.getsource(app.evaluate)),
+          (True, True))
+
+
+def test_a_confluence_followup_says_what_it_follows_and_claims_no_followed_buy():
+    """`app._confluence` queues `_schedule(landed, mint, "confluence", tok,
+    None, 0.0)`: no wallet and no size. Its follow-up rendered a head, one MC
+    row and the CA -- nothing saying what it followed -- and `f["kind"]` was
+    never read. It now says it follows the tracked confluence (it replies to
+    that card), and has no Followed row: no single buy was followed, and a
+    "Followed … on $X combined" would be a copy-trade of N wallets' buys that
+    nobody made."""
+    import inspect
+    import alerts
+    import app
+    f = {"created_ts": int(time.time()) - 3600, "price0": 0.002,
+         "mcap0": 2_000_000.0, "sol_spent": 0.0, "symbol": "TOK",
+         "wallet": None, "kind": "confluence"}
+    tok = {"mint": "Conflu" + "m" * 38, "symbol": "TOK", "price_usd": 0.0025,
+           "mcap": 2_500_000.0}
+    card = alerts.followup_card(f, tok, 150.0)
+    lines = card.split("\n")
+    check("line 2 says what it follows",
+          lines[1] if len(lines) > 1 else None, "after the tracked confluence")
+    check("and no single buy is claimed as followed", "Followed" in card, False)
+    check("the confluence call site queues it with no wallet and no size",
+          '_schedule(landed, mint, "confluence", tok, None, 0.0)'
+          in inspect.getsource(app._confluence), True)
+
+
+def test_a_followups_mc_is_put_on_the_alerts_supply_so_it_agrees_with_its_move():
+    """The follow-up's head is a PRICE ratio ("1h · ▲ 23%"), its MC row two
+    readings from possibly different sources (Helius price x supply at the
+    alert, Jupiter's mcap or DexScreener's marketCap/FDV now): "MC $150k ·
+    was $109k at the alert" beside "▲ 23%" was two supplies on one row. The
+    cap now is the alert's cap x the price ratio, said "≈"; the fresh
+    reading's own cap stands alone ("now") only when the alert recorded no
+    price or cap."""
+    import alerts
+    W = "Supply" + "w" * 38
+    f = {"created_ts": int(time.time()) - 3600, "price0": 0.000109,
+         "mcap0": 109_000.0, "sol_spent": 7.3, "usd_spent": 1095.0,
+         "symbol": "TOK", "wallet": W, "kind": "buy"}
+    tok = {"mint": "Supply" + "m" * 38, "symbol": "TOK",
+           "price_usd": 0.000134, "mcap": 150_000.0}
+    card = alerts.followup_card(f, tok, 150.0, verdict=None)
+    check("the cap now is on the alert's supply, derived",
+          ("MC <b>≈$134k</b> · was $109k at the alert" in card,
+           "$150k" in card), (True, False))
+    bare = alerts.followup_card({**f, "price0": None, "mcap0": None}, tok,
+                                150.0, verdict=None)
+    check("with no price at the alert, the reading's own cap, 'now'",
+          "MC <b>$150k</b> now" in bare, True)
 
 
 def test_every_tracked_card_is_a_glance_not_a_report():

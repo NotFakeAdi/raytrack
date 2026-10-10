@@ -1707,7 +1707,9 @@ async def run_tracking(client, market_for, send, limit: int = 25) -> dict:
         nid = db.notify_claim(sub["chat_id"], eid, "tracking", **ledger)
         if not nid:
             continue
-        text = audit_render.tracking_update(sub, events, market)
+        text = audit_render.tracking_update(
+            sub, events, market, dashboard=audit_render.dashboard_token_url(
+                config.PUBLIC_URL, sub["chain"], sub["token"]))
         ok = False
         try:
             # WITH the controls, which it did not have.
@@ -1716,11 +1718,12 @@ async def run_tracking(client, market_for, send, limit: int = 25) -> dict:
             # no buttons, so stopping an update you did not want meant going
             # and finding the token first. Reported as "need something to cut
             # it manually" -- the instruction was there and the means was not.
-            # `track_keyboard` is the same one the token panel uses, so Stop
-            # here is the identical action rather than a second path to it.
+            # The controls are the token panel's own (`track_controls`), so
+            # Stop here is the identical action rather than a second path to
+            # it; 📋 Copy CA leads (CARD SYSTEM v3).
             sent = await send(
                 chat_id=sub["chat_id"], text=text,
-                reply_markup=audit_render.track_keyboard(
+                reply_markup=audit_render.tracking_update_keyboard(
                     sub["chain"], sub["token"],
                     {"tracking": True, "status": sub.get("status")}))
             ok = bool((sent or {}).get("ok"))
@@ -1796,8 +1799,16 @@ async def run_wallet_tracking(send, limit: int = 25) -> dict:
         elif w.get("chat_id"):
             sub = wallet_tracking.describe(w)
             try:
-                got = await send(chat_id=w["chat_id"],
-                                 text=audit_render.wallet_track_update(sub, events))
+                # 📋 Copy wallet: the one wallet the card is about, in a tap.
+                got = await send(
+                    chat_id=w["chat_id"],
+                    text=audit_render.wallet_track_update(
+                        sub, events,
+                        dashboard=audit_render.dashboard_wallet_url(
+                            config.PUBLIC_URL, sub.get("chain"),
+                            sub.get("wallet"))),
+                    reply_markup={"inline_keyboard": audit_render.fit_rows(
+                        audit_render.copy_row(sub.get("wallet")))})
                 if (got or {}).get("ok"):
                     out["sent"] += 1
             except Exception as e:
@@ -2215,12 +2226,20 @@ async def followup_worker() -> None:
                 for step in datafollowup.due():
                     try:
                         step["detail"] = datastore.engine.decode(step.get("detail"))
+                        step["dashboardUrl"] = audit_render.dashboard_wallet_url(
+                            config.PUBLIC_URL, step.get("chain"),
+                            step.get("wallet"))
+                        # The buyer and the CA as 📋 copy buttons (CARD
+                        # SYSTEM v3): the reply may land without its alert.
                         sent = await commands.tg(
                             client, "sendMessage", chat_id=step["chat_id"],
                             text=audit_render.followup(step), parse_mode="HTML",
                             disable_web_page_preview=True,
                             reply_to_message_id=step.get("message_id"),
-                            allow_sending_without_reply=True)
+                            allow_sending_without_reply=True,
+                            reply_markup={"inline_keyboard": audit_render.fit_rows(
+                                audit_render.copy_row(step.get("wallet"),
+                                                      step.get("token")))})
                         # Marked only when Telegram ACCEPTED it, so a refused
                         # update is retried rather than silently lost.
                         if (sent or {}).get("ok"):

@@ -15,6 +15,7 @@ Status at the time of writing (branch `wt-card`):
 | | Cards |
 |---|---|
 | ON v3 | `render.watch_alert`, `render.watch_dca`, `render.alert_card`, `render.alert_keyboard`, `ops.cards.wallet_alert` (home copy), `alerts.buy_card` (buy and add), `alerts.deliver` room meta for buys, `alerts.alert_buttons` |
+| ON v3 (follow-ups, digests) | `render.tracked_multiple`, `render.followup` (+ the copy row from `followup_worker`), `render.tracking_update` (+ `render.tracking_update_keyboard`), `render.wallet_track_update` (+ the copy row from `run_wallet_tracking`), `render.roster_update_card`; `render.outcome_card` deleted (never wired) |
 | PENDING | everything else, in the porting order of section 8 |
 
 ---
@@ -134,7 +135,7 @@ The tag is bold CAPS; numbers inside keep their own format ($4.2k, 1h, 3x).
 | followup_tracked | ⏱ | `1h · ▲ 23%` / `1h · RUGGED ▼ 97%` |
 | volume | 📊 | `VOLUME {ratio}x` |
 | coordinated | 🕸 | `{BUNDLE-LIKE / COORDINATED / POSSIBLE CLUSTER} · {n} WALLETS` (never VERIFIED) |
-| tracking | 🔔 | `{n} TRADES · NET {±usd}` / `{n} MILESTONES` / `MC ▲ 25%` |
+| tracking | 🔔 | `{n} TRADES · NET {±usd}` (NET only when every trade is priced and it is not zero) / `{n} WALLETS OVER {usd}` (a position crossing; `{n} MILESTONES` without a line) / `MC ▲ 25%` · `PRICE ▲ 18%` · `LIQUIDITY ▼ 50%` · `VOLUME 7.1x` / wallet card: `{n} SCORES MOVED` |
 | confluence | 🔥 | `CONFLUENCE {usd}` |
 | distribution | 🔻 | `DISTRIBUTION {usd}` |
 | roster | 🧭 | `GOOD WALLETS +{a} −{b}` |
@@ -538,16 +539,22 @@ Porting order, one family per commit, the full suite each time:
    `confluence_card` (add each to `KIT_KINDS` as it lands), `dcord/alerts.send`
    (drop TESTING_NOTICE, add `cardkit.wallet_line` -- Discord has no copy
    buttons).
-4. PENDING `render.followup`, `alerts.followup_card`, `tracked_multiple`; send
-   the copy row from `followup_worker` and `multiples_pass`; delete `app.py`'s
-   TESTING_NOTICE append.
-5. PENDING `tracking_update`, `wallet_track_update`, `roster_update_card`
-   (4 per section).
+4. DONE `render.followup` (the copy row and the wallet's Dashboard link
+   from `followup_worker`), `tracked_multiple` (`multiples_pass` already sent
+   the copy row). PENDING `alerts.followup_card` and `app.py`'s
+   TESTING_NOTICE append (the tracked follow-up, `alerts.py`'s family).
+5. DONE `tracking_update` (copy CA + the panel's controls,
+   `render.tracking_update_keyboard`; the token page as Dashboard),
+   `wallet_track_update` (copy wallet; `Wallet <code>` in the foot),
+   `roster_update_card` (three wallets between both sides, a removal always
+   keeps one; the count and "removed wallets keep their record" in the
+   meta; the good-wallets page as Dashboard).
 6. PENDING `render.volume_surge_card`, `render.coordinated_card` (pure, called
    from `wallet_alpha_alerts`).
 7. PENDING `ops/cards` (card, incident, repaired, repair_failed, qa),
    `ops/digest`, usage alerts, `notify`; `ops.cards.card` refuses wallet-event
-   categories; delete `outcome_card` and `setup_needed`.
+   categories; delete `setup_needed` (`outcome_card`: DONE, deleted with
+   step 5).
 8. PENDING panels and command replies (`render.sec` -> `cardkit.section`).
 
 Before rollout: /testalert on the owner's phone (iOS, Android, Desktop) to

@@ -506,7 +506,17 @@ def prepare(now: int | None = None) -> dict:
         return {"state": "NETTED", "netted": len(ids),
                 "baseline": b["state"], "built": built}
     added, removed = _card_rows(changes)
-    text = render.roster_update_card(added, removed, good=good_count())
+    try:
+        import config
+        base = (getattr(config, "PUBLIC_URL", "") or "").rstrip("/")
+    except Exception:                                        # noqa: BLE001
+        base = ""
+    # The card's Dashboard link (CARD SYSTEM v3 meta): the good-wallets
+    # page, where every wallet past the card's three is listed. None
+    # without a PUBLIC_URL -- never a link to nowhere.
+    text = render.roster_update_card(
+        added, removed, good=good_count(),
+        dashboard=f"{base}/admin/good-wallets" if base else None)
     return {"state": "READY", "baseline": b["state"], "built": built,
             "ids": ids, "added": len(added), "removed": len(removed),
             "netted": len(ids) - len(changes), "text": text,

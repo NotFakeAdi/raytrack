@@ -3139,20 +3139,6 @@ def alert_card(hit: dict) -> str:
     return watch_dca(hit) if hit.get("kind") == "dca" else watch_alert(hit)
 
 
-def _buyer_line(addr) -> str:
-    """'👤 Buyer <code>FULL</code>' for the follow-up card, until it is
-    ported to CARD SYSTEM v3 (the watch alerts hand the buyer over with the
-    📋 Copy wallet button instead). The nickname, when there is one, before
-    it (section 38)."""
-    name = nickname(addr)
-    named = f"<b>{esc(name)}</b> · " if name else ""
-    return f"👤 <b>Buyer</b> {named}<code>{esc(addr or '')}</code>"
-
-
-def _ca_line(mint) -> str:
-    return f"🪙 <b>CA</b> <code>{esc(mint or '')}</code>"
-
-
 # The bar drawn between sections of the non-alert cards. One string, so a
 # card cannot end up with three different rules in it.
 RULE = "━━━━━━━━━━━━━━"
@@ -3416,188 +3402,194 @@ def wallet_verdict_section(v: dict | None) -> str:
 # a new vocabulary.
 # ---------------------------------------------------------------------------
 
-#: Rows per side before "+N more on the dashboard". Five: the card is a
-#: glance (CARD STYLE v2), and the dashboard has the rest.
-ROSTER_CARD_ROWS = 5
-
-#: Characters BOTH sides' rows may use together. Split so neither can push
-#: the other off the card (each keeps at least half when both need it);
-#: rows past a side's share are counted, never cut.
-ROSTER_ROOM = 1400
-
-#: A row's reason keeps whole "; "-separated bullets up to this length --
-#: the first bullet always, whole: a half-sentence is a claim nobody made.
-ROSTER_WHY_ROOM = 80
+#: Wallets the card names before "and N more on the dashboard": the DIGEST
+#: budget's entries, each a line and its address to copy (CARD SYSTEM v3).
+#: Both sides share them, and a side with changes always keeps one -- a
+#: removal nobody sees is the half of the update that matters most.
+ROSTER_CARD_ROWS = cardkit.ENTRIES
 
 
 def _roster_who(r: dict) -> str:
+    """The wallet's nickname (or its short form), linked to its page on its
+    own chain."""
     chain = r.get("chain") or "solana"
-    a = str(r.get("wallet") or "")
-    link = f'<a href="{_link(chain, "address", a)}">{esc(_short_addr(a))}</a>'
-    who = f"<b>{esc(r['name'])}</b> ({link})" if r.get("name") else link
-    return who + (f" <i>{esc(chain)}</i>" if chain != "solana" else "")
+    name = cardkit.clip(r["name"], 16) if r.get("name") else None
+    return cardkit.wallet_link(chain, str(r.get("wallet") or ""), name)
 
 
 def _roster_word(label) -> str:
-    return esc(str(label or "").replace("_", " ")) if label else ""
+    """The verdict's own word in card case ("PROVEN" -> "proven"), escaped;
+    never a new vocabulary."""
+    return esc(str(label or "").replace("_", " ").lower()) if label else ""
 
 
 def _roster_realised(r: dict) -> str | None:
     """The verdict's lifetime realised P&L, or None when none was measured:
-    unknown is not zero. Partial ledgers say so rather than imply a total."""
-    v = r.get("realised_usd")
-    if v is None:
+    unknown is not zero. A partial ledger says what it covers ("on priced
+    sells") rather than imply a total."""
+    amt = cardkit.usd_signed(r.get("realised_usd"))
+    if amt is None:
         return None
-    amt = f"{'+' if v >= 0 else '−'}{money(abs(v))}"
     if r.get("realised_state") == "measured":
-        return f"realised <b>{amt}</b>"
-    return f"recorded <b>{amt}</b> <i>(some sells unpriced)</i>"
+        return f"{amt} realised"
+    return f"{amt} on priced sells"
 
 
-def _roster_why(why) -> str:
-    """Whole bullets of the stored reason, never a cut one (plain text;
-    escaped where it is placed)."""
+def _roster_why(why, word: str = "") -> str:
+    """The stored reason's first whole bullet -- never a cut one: a
+    half-sentence is a claim nobody made -- without a leading label that
+    repeats the quality word beside it ("inconsistent: 9 losses in a row"
+    beside "inconsistent"). Plain text, escaped where placed."""
     bits = [b.strip() for b in str(why or "").split("; ") if b.strip()]
-    out = bits[:1]
-    for b in bits[1:]:
-        if len("; ".join(out + [b])) > ROSTER_WHY_ROOM:
-            break
-        out.append(b)
-    return "; ".join(out)
+    first = bits[0] if bits else ""
+    if word and first.lower().startswith(word.lower() + ": "):
+        first = first[len(word) + 2:]
+    return first
 
 
-def _roster_rows(lines: list[str], total: int, room: int) -> list[str]:
-    """At most ROSTER_CARD_ROWS whole rows inside `room` characters, then
-    how many of `total` were left for the dashboard."""
-    rows, used = [], 0
-    for line in lines[:ROSTER_CARD_ROWS]:
-        if used + len(line) + 1 > room:
-            break
-        rows.append(line)
-        used += len(line) + 1
-    if total > len(rows):
-        rows.append(f"<i>+{total - len(rows)} more on the dashboard</i>")
-    return rows
-
-
-def _roster_rooms(need_a: int, need_r: int) -> tuple[int, int]:
-    """Each section's share of ROSTER_ROOM: what it needs when both fit,
-    otherwise the smaller keeps what it needs (up to half) and the other
-    has the rest."""
-    if need_a + need_r <= ROSTER_ROOM:
-        return need_a, need_r
-    half = ROSTER_ROOM // 2
-    if need_a <= half:
-        return need_a, ROSTER_ROOM - need_a
-    if need_r <= half:
-        return ROSTER_ROOM - need_r, need_r
-    return half, half
+def _roster_entry(r: dict, added: bool) -> list[str]:
+    """One wallet: 🟢 `{name} proven · +$12.0k realised` or 🔴 `{name} now
+    inconsistent · 9 losses in a row`, then its address whole. A tail (the
+    chain, then the money or the reason) is added only while the line fits
+    a phone (`_with_tails`); the rest is on the dashboard page. An added
+    wallet's realised P&L is its strongest reason; a removed one's is the
+    stored why, and "was" follows when there is room."""
+    chain = r.get("chain") or "solana"
+    where = esc(_chain_name(chain)) if chain != "solana" else None
+    word = _roster_word(r.get("after"))
+    why = esc(_roster_why(r.get("why"), str(r.get("after") or "")
+                          .replace("_", " "))) or None
+    if added:
+        marker = "buy"
+        line = f"{_roster_who(r)} <b>{word or 'good'}</b>"
+        tails = (where, _roster_realised(r), why)
+    else:
+        marker = "sell"
+        line = f"{_roster_who(r)} now <b>{word or 'not good'}</b>"
+        tails = (where, why,
+                 f"was {_roster_word(r.get('before')) or 'good'}")
+    prefix = f"{cardkit.MARKER[marker]} "
+    line = _with_tails(prefix + line, *tails)[len(prefix):]
+    return cardkit.entry(marker, line, r.get("wallet"))
 
 
 def roster_update_card(added: list, removed: list, *,
-                       good: int | None) -> str:
-    """'🧭 GOOD WALLETS UPDATE · 57 good now': the wallets that entered the
-    good category (🟢) and the ones that left it (🔴) since the last update,
-    one line each -- its nickname (or short address, linked), the quality
-    word, and why: an added wallet with its realised P&L when one was
-    measured, a removed one as 'was X → now Y'. At most ROSTER_CARD_ROWS a
-    side, the rest counted for the dashboard. `good` None means the count
-    could not be read, and is said so rather than printed as 0."""
-    def add_row(r):
-        bits = ["🟢 " + _roster_who(r)]
-        if r.get("after"):
-            bits.append(f"<b>{_roster_word(r['after'])}</b>")
-        if (pnl := _roster_realised(r)):
-            bits.append(pnl)
-        if (why := _roster_why(r.get("why"))):
-            bits.append(f"<i>{esc(why)}</i>")
-        return " · ".join(bits)
-
-    def rm_row(r):
-        was = _roster_word(r.get("before")) or "good"
-        now = _roster_word(r.get("after")) or "not good"
-        bits = ["🔴 " + _roster_who(r), f"was <b>{was}</b> → now <b>{now}</b>"]
-        if (why := _roster_why(r.get("why"))):
-            bits.append(f"<i>{esc(why)}</i>")
-        return " · ".join(bits)
-
-    add_lines = [add_row(r) for r in (added or [])[:ROSTER_CARD_ROWS]]
-    rm_lines = [rm_row(r) for r in (removed or [])[:ROSTER_CARD_ROWS]]
-    room_a, room_r = _roster_rooms(sum(len(x) + 1 for x in add_lines),
-                                   sum(len(x) + 1 for x in rm_lines))
-    count = (f"<b>{esc(f'{good:,}')}</b> good now" if good is not None
-             else "<i>the good-wallet count could not be read</i>")
-    tally = " · ".join(t for t in (f"🟢 {len(added)} in" if added else "",
-                                   f"🔴 {len(removed)} out" if removed else "")
-                       if t)
-    parts = ["🧭 <b>GOOD WALLETS UPDATE</b> · "
-             + (f"{tally} · " if tally else "") + count]
-    if added:
-        parts += _roster_rows(add_lines, len(added), room_a)
-    if removed:
-        parts += _roster_rows(rm_lines, len(removed), room_r)
-        # A removal is not a deletion, and the reader of a red row should
-        # not have to wonder whether the wallet is gone.
-        parts.append("<i>Removed wallets keep their record.</i>")
-    return fit(parts)
+                       good: int | None, dashboard: str | None = None) -> str:
+    """'🧭 GOOD WALLETS +2 −1' (CARD SYSTEM v3, DIGEST): the wallets that
+    entered the good category (🟢) and the ones that left it (🔴) since the
+    last card, each its linked name, the verdict's own word and the one fact
+    that says why, then its address whole to copy. At most ROSTER_CARD_ROWS
+    between both sides, the rest counted for the dashboard. The meta says
+    how many are good now -- `good` None is "could not be read", never 0 --
+    and that a removed wallet keeps its record (it is not deleted)."""
+    added, removed = list(added or []), list(removed or [])
+    n_rm = min(len(removed), 1 if added else ROSTER_CARD_ROWS)
+    n_add = min(len(added), ROSTER_CARD_ROWS - n_rm)
+    n_rm = min(len(removed), ROSTER_CARD_ROWS - n_add)
+    entries = ([_roster_entry(r, True) for r in added[:n_add]]
+               + [_roster_entry(r, False) for r in removed[:n_rm]])
+    left = len(added) + len(removed) - n_add - n_rm
+    figure = " ".join(x for x in (f"+{len(added)}" if added else "",
+                                  f"−{len(removed)}" if removed else "") if x)
+    count = (f"{good:,} good now" if good is not None
+             else "the good-wallet count could not be read")
+    return cardkit.card(
+        cardkit.head("roster", figure or None),
+        panel_html=cardkit.panel(*entries, cardkit.more(left)),
+        foot=[cardkit.meta(dashboard=dashboard, bits=(
+            count, "removed wallets keep their record" if removed else None))],
+        budget=cardkit.DIGEST, name="roster_update_card")
 
 
 # ---------------------------------------------------------------------------
 # "3x since calid good's buy": the reply under a tracked buy card when the
 # token crosses a rung (services/tracked_outcomes). Reported with a tracked
 # buy at $338k that went ~12x with no word at any multiple, nor about what
-# the wallet itself did. CARD STYLE v2: a glance, one fact per line.
+# the wallet itself did. CARD SYSTEM v3: the event, who, one box.
 # ---------------------------------------------------------------------------
 
-def _times(m) -> str:
-    m = float(m)
-    return f"{m:,.0f}x" if m >= 100 else f"{m:.1f}x"
+def _token_slot(chain, token, symbol) -> str | None:
+    """Line 1's token: `$TICKER` linked to its chart, or -- with no symbol --
+    the short contract linked there. Never "$?": the CA line below still
+    says exactly which token it is."""
+    if symbol and str(symbol).strip().lstrip("$"):
+        return cardkit.ticker_link(chain, token, symbol)
+    if token:
+        return cardkit.link(cardkit.url(chain, "chart", token),
+                            cardkit.short(token))
+    return None
 
 
-def _share(s) -> str:
-    """A share of the bag as a percentage -- "<1%" rather than "0%" for a
-    sliver: something is not nothing."""
-    p = 100.0 * float(s)
-    return "<1%" if 0 < p < 1 else f"{min(100.0, p):.0f}%"
+def _multiple_market_rows(p: dict) -> list:
+    """The market against the wallet's own buy, two rows at most:
+    `MC $327k · $109k at its buy` -- an FDV labelled FDV, a cap the last
+    reading did not carry left unprinted (`MC not read now`) -- then the
+    multiple: the peak is "at least" what a sample SAW, and "at the last
+    reading" is exactly that reading, never "now"."""
+    em, nm = p.get("entry_mcap"), p.get("now_mcap")
+    at_buy = f"{money(em)} at its buy" if em is not None else None
+    if nm is not None and p.get("now_is_fdv"):
+        cap = cardkit.row("Now", money(nm),
+                          f"{money(em)} MC at its buy" if em is not None
+                          else None, qualifier="FDV")
+    elif nm is not None:
+        cap = cardkit.row("MC", money(nm), at_buy)
+    elif em is not None:
+        cap = cardkit.row("MC", None, at_buy, missing="not read now")
+    else:
+        cap = None
+    mult, peak = p.get("multiple_now"), p.get("peak_multiple")
+    last = (f"{cardkit.mult(mult)} at the last reading" if mult is not None
+            else None)
+    if peak is not None and (mult is None or peak > mult * 1.005):
+        times = _with_tails(cardkit.row("Peak", f"at least {cardkit.mult(peak)}"),
+                            last)
+    elif mult is not None:
+        times = cardkit.row("Token", cardkit.mult(mult),
+                            qualifier="at the last reading")
+    else:
+        times = None
+    return [cap, times]
 
 
-def _multiple_wallet_line(p: dict) -> str:
-    """What the wallet itself did since its buy, in one line. RayTrack's
-    ledger of the trades it saw: no sell seen is said as exactly that --
-    transfers are not streamed for every wallet, so "still holds all of it"
-    would be a claim. Realised money unknown is "realised unknown", never
-    $0; a figure covering only the priced sells says so."""
+def _multiple_wallet_rows(p: dict) -> list:
+    """What the wallet itself did since its buy, from RayTrack's ledger of
+    the trades it saw. No sell seen is said as exactly that -- transfers are
+    not streamed for every wallet, so "still holds all of it" would be a
+    claim. A bag moved out is a transfer, not a sale. Realised money unknown
+    is "unknown", never $0; a figure covering only the priced sells says so."""
     state = p.get("state")
-    realised = p.get("realised_usd")
-    money_bit = None
-    if (p.get("sold_share") or 0) > 0 or state == "EXITED":
-        if realised is None:
-            money_bit = "realised unknown"
-        else:
-            money_bit = (f"realised <b>{signed(realised)}</b>"
-                         + (" (priced sells only)"
-                            if p.get("realised_partial") else ""))
+    sold = (p.get("sold_share") or 0) > 0
+    money_row = None
+    if sold or state == "EXITED":
+        amt = cardkit.usd_signed(p.get("realised_usd"))
+        money_row = (cardkit.row("Realised", missing="unknown") if amt is None
+                     else cardkit.row("Realised", amt,
+                                      "priced sells only"
+                                      if p.get("realised_partial") else None))
     if state == "EXITED":
-        head = (f"Wallet exited at <b>{_times(p['exit_multiple'])}</b>"
-                if p.get("exit_multiple") is not None
-                else "Wallet exited (its exit price is unknown)")
-        return " · ".join(x for x in (head, money_bit) if x)
+        ex = p.get("exit_multiple")
+        return [cardkit.row("Sold", "all",
+                            f"exited at {cardkit.mult(ex)}" if ex is not None
+                            else "exit price unknown"), money_row]
     if state == "TRANSFERRED":
-        return "Wallet moved the bag to another address — not a sale"
-    bits = []
-    if (p.get("sold_share") or 0) > 0:
-        bits.append(f"Wallet sold <b>{_share(p['sold_share'])}</b>")
-    if (p.get("moved_share") or 0) > 0:
-        bits.append(f"moved {_share(p['moved_share'])} out (not a sale)")
-    if not bits:
-        return "Wallet: no sell seen since its buy"
-    if money_bit:
-        bits.append(money_bit)
-    return " · ".join(bits)
+        return [cardkit.row("Sent", "all", "a transfer, not a sale")]
+    moved = (p.get("moved_share") or 0) > 0
+    moved_pct = (cardkit.share(min(100.0, 100.0 * float(p["moved_share"])))
+                 if moved else None)
+    if sold:
+        return [cardkit.row("Sold", cardkit.share(
+                    min(100.0, 100.0 * float(p["sold_share"]))),
+                    f"{moved_pct} moved out, not a sale" if moved else None),
+                money_row]
+    if moved:
+        return [cardkit.row("Sent", moved_pct, "a transfer, not a sale")]
+    return [cardkit.row("Sold", missing="no sell seen since its buy")]
 
 
 def tracked_multiple(p: dict) -> str:
-    """'🚀 10x since calid good's buy · $HeeHaw', as a reply to that buy.
+    """'🚀 3x SINCE BUY · $BOCCA' (CARD SYSTEM v3), as a reply to that buy:
+    who, then the market against its buy, the peak, and what the wallet did.
 
     Every multiple is a PRICE ratio against the wallet's own fill, read
     from stored samples: the rung is the highest one a sample SAW (a spike
@@ -3605,41 +3597,25 @@ def tracked_multiple(p: dict) -> str:
     that reading, and the peak is "at least" what was sampled. The caps
     beside it are shown only when the reading carried one; an FDV is
     labelled FDV. `p` comes from `tracked_outcomes.payload`; the dashboard
-    link is passed in (`audit/` never reads config)."""
+    link is passed in (`audit/` never reads config). The buyer and the CA
+    are the 📋 copy row the sender attaches (`multiples_pass`)."""
     chain = p.get("chain") or "solana"
     token, wallet = p.get("token") or "", p.get("wallet") or ""
-    who = p.get("who") or _short_addr(wallet)
-    sym = _ticker(p.get("symbol")) if p.get("symbol") else _short_addr(token)
-    L = [f"🚀 <b>{esc(p.get('rung'))}x</b> since <b>{esc(who)}</b>'s buy · "
-         f'<a href="{_link(chain, "chart", token)}">{esc(sym)}</a>']
-    em, nm = p.get("entry_mcap"), p.get("now_mcap")
-    label = "FDV" if p.get("now_is_fdv") else "MC"
-    bits = []
-    if em is not None and nm is not None:
-        bits.append(f"Entry MC {money(em)} → {label} <b>{money(nm)}</b>")
-    elif em is not None:
-        bits.append(f"Entry MC {money(em)}")
-    elif nm is not None:
-        bits.append(f"{label} now <b>{money(nm)}</b>")
-    mult, peak = p.get("multiple_now"), p.get("peak_multiple")
-    if mult is not None:
-        bits.append(f"{_times(mult)} at the last reading")
-    if peak is not None and (mult is None or peak > mult * 1.005):
-        bits.append(f"peak at least {_times(peak)}")
-    if bits:
-        L.append(" · ".join(bits))
-    L.append(_multiple_wallet_line(p))
-    L.append(f"👤 {esc(p['who'])} <code>{esc(wallet)}</code>" if p.get("who")
-             else f"👤 <code>{esc(wallet)}</code>")
-    L.append(f"🪙 <code>{esc(token)}</code>")
-    links = [f'<a href="{_link(chain, "chart", token)}">Chart</a>']
-    if p.get("entry_tx"):
-        links.append(f'<a href="{_link(chain, "tx", p["entry_tx"])}">Buy tx</a>')
-    links.append(f'<a href="{_link(chain, "address", wallet)}">Wallet</a>')
-    if p.get("dashboard_url"):
-        links.append(f'<a href="{esc(p["dashboard_url"])}">Dashboard</a>')
-    L.append(" · ".join(links))
-    return fit(L)
+    rung = p.get("rung")
+    rows = [r for r in (*_multiple_market_rows(p), *_multiple_wallet_rows(p))
+            if r]
+    return cardkit.card(
+        cardkit.head("multiple", tag=f"{rung}x SINCE BUY" if rung
+                     else "SINCE BUY",
+                     slot_html=_token_slot(chain, token, p.get("symbol"))),
+        top=[cardkit.who(chain=chain, wallet=wallet,
+                         name=p.get("who") or nickname(wallet))],
+        panel_html=cardkit.panel(*rows[:cardkit.PANEL_ROWS]),
+        foot=[cardkit.ca(token),
+              cardkit.meta(chain=chain, tx=p.get("entry_tx"),
+                           tx_label="Buy tx", dashboard=p.get("dashboard_url"),
+                           dyor=True)],
+        budget=cardkit.ALERT, name="tracked_multiple")
 
 
 # The badge text a dormant label produces today. Swapped for the assessment's
@@ -3715,108 +3691,93 @@ def _short_addr(a) -> str:
 
 
 def followup(step: dict) -> str:
-    """One checkpoint, saying what CHANGED rather than repeating a price.
+    """One checkpoint (CARD SYSTEM v3: '⏱ 1h · SOLD 93% · $HeeHaw'), saying
+    what CHANGED rather than repeating a price.
 
     "Token +23%" is a fact about a chart that anybody can read off a chart.
-    "The wallet sold 72% of its position while the token was +84%" is a fact
+    "The wallet sold 93% of its position while the token was +84%" is a fact
     about the buyer the alert was about, and it is the only reason to send a
-    second message at all.
+    second message at all. So line 1 is what the wallet did, the panel the
+    money behind it, and the token's move comes last, tied to the alert it
+    grades.
 
     Reads what data/followup.observe recorded and invents nothing: a state of
-    "unknown" is printed as unknown, with the reason, rather than as holding.
-    A glance (CARD STYLE v2): what the wallet did, the market second, then
-    the wallet and the CA whole to copy -- it replies to the alert, but may
-    land without it.
+    "unknown" is NOTHING SEEN with its basis, never holding; a sale nobody
+    could price is "unpriced" and its realised "unknown", never $0. It
+    replies to the alert but may land without it, so the buyer and the CA
+    are the 📋 copy row (`followup_worker`) and the CA line below.
     """
-    sym = _ticker(step.get("symbol") or "")
-    hz = esc(step.get("horizon") or "")
+    chain = step.get("chain") or "solana"
+    hz = str(step.get("horizon") or "").strip()
     state = step.get("state") or "unknown"
-
-    icon, headline = {
-        "added": ("🟢", "added to the position"),
-        "reduced": ("🟠", "sold part of the position"),
-        "exited": ("🔴", "exited"),
-        "holding": ("⚪", "still holding"),
-        "unknown": ("⚫", "no further activity seen"),
-    }.get(state, ("⚪", state))
-
-    L = [f"{icon} <b>{hz} UPDATE</b> · <b>{esc(sym)}</b> — {headline}"]
-
     detail = step.get("detail") if isinstance(step.get("detail"), dict) else None
-    did = []
-    if step.get("added_usd"):
-        did.append(f"Added <b>{money(step['added_usd'])}</b>"
-                   + (f" over {step['buys_since']} buys"
-                      if (step.get("buys_since") or 0) > 1 else ""))
-    if step.get("sold_usd"):
-        # The SHARE sold, by quantity. Proceeds over cost is a return, not a
-        # share, and printing it as one produced "sold 240% of what it put in"
-        # about a wallet that sold most of a position after the token tripled.
-        pctq = (detail.get("sold_share_pct") if detail is not None
-                else step.get("sold_share_pct"))
-        share = f" — <b>{pctq:.0f}%</b> of what it held" if pctq is not None else ""
-        did.append(f"Sold <b>{money(step['sold_usd'])}</b>{share}")
-    realised = (detail.get("realised_usd") if detail is not None
-                else step.get("realised_usd"))
-    if realised:
-        did.append(f"realised <b>{signed(realised)}</b>")
-    if did:
-        L.append(" · ".join(did))
 
-    # The market, second and clearly separate. §23: a call that went +200%
-    # while the buyer sold at +12% is not a good call for whoever followed it,
-    # and one number cannot say that. Tied back to the call it is grading,
-    # which is the whole point of keeping the alert-time snapshot.
-    market = (f"Token <b>{_delta(step['market_pct'])}</b> since the alert"
-              if step.get("market_pct") is not None
-              else "<i>Token move not measurable at this checkpoint</i>")
-    if step.get("signal_score") is not None:
-        market += f" · <i>Original signal: {step['signal_score']:.0f}/100</i>"
-    L.append(market)
+    def fact(key):
+        return detail.get(key) if detail is not None else step.get(key)
 
-    if state == "unknown" and step.get("basis"):
-        L.append(f"<i>{esc(step['basis'])}</i>")
-    if step.get("wallet"):
-        L.append(_buyer_line(step["wallet"]))
-    if step.get("token"):
-        L.append(_ca_line(step["token"]))
-    return fit(L)
+    share_pct = fact("sold_share_pct")
+    sold, added = step.get("sold_usd"), step.get("added_usd")
+    buys = step.get("buys_since") or fact("buys_since")
+    sells = step.get("sells_since") or fact("sells_since")
 
-
-def outcome_card(alert_id: int, out: dict, symbol: str | None = None) -> str:
-    """The final word on one alert: market outcome and wallet outcome, apart."""
-    m, w = out.get("market") or {}, out.get("wallet") or {}
-    L = [f"📊 <b>OUTCOME</b> · <b>{esc(_ticker(symbol or ''))}</b>", ""]
+    # Line 1's event. The SHARE sold is by quantity: proceeds over cost is a
+    # return, not a share, and printing it as one produced "sold 240% of
+    # what it put in" about a wallet that sold most of a position after the
+    # token tripled.
+    tag, figure = {"added": ("ADDED", money(added) if added else None),
+                   "reduced": ("SOLD", cardkit.share(share_pct)
+                               if share_pct is not None
+                               else money(sold) if sold else None),
+                   "exited": ("EXITED", None), "holding": ("HOLDING", None),
+                   "unknown": ("NOTHING SEEN", None)}.get(
+        state, (str(state).upper(), None))
 
     rows = []
-    for hz in ("5m", "15m", "30m", "1h", "6h", "24h"):
-        v = (m.get("by_horizon") or {}).get(hz)
-        # A horizon nobody could read prints as unavailable, never as flat.
-        rows.append(f"{hz:>4}  " + (_delta(v) if v is not None else "<i>n/a</i>"))
-    L += ["<b>MARKET</b>", quoted(rows)]
+    if state == "added":
+        if not added:
+            rows.append(cardkit.row("Buys", str(buys), "<i>unpriced</i>",
+                                    qualifier="since the alert") if buys
+                        else cardkit.row("Buys", missing="unpriced"))
+        elif (buys or 0) > 1:
+            rows.append(cardkit.row("Buys", str(buys),
+                                    qualifier="since the alert"))
+    if state in ("reduced", "exited"):
+        n = f"{sells} sells" if (sells or 0) > 1 else None
+        if not sold:
+            rows.append(cardkit.row("Sold", None, n, missing="unpriced"))
+        elif state == "reduced" and share_pct is None:
+            rows.append(cardkit.row("Sold", money(sold), "share unknown", n))
+        else:
+            rows.append(cardkit.row("Sold", money(sold), n))
+        amt = cardkit.usd_signed(fact("realised_usd"))
+        rows.append(cardkit.row("Realised", amt) if amt else cardkit.row(
+            "Realised", missing="unknown" if sold
+            else "unknown, the sale was not priced"))
+    if state == "holding":
+        rows.append(cardkit.row("Sold", missing="no sell seen since the alert"))
+    # The market, last and clearly separate. §23: a call that went +200%
+    # while the buyer sold at +12% is not a good call for whoever followed
+    # it, and one number cannot say that. A move nobody measured is said so,
+    # never printed flat.
+    mp = step.get("market_pct")
+    rows.append(cardkit.row("Token", cardkit.move(mp),
+                            qualifier="since the alert") if mp is not None
+                else cardkit.row("Token",
+                                 missing="move not measured at this checkpoint"))
+    if state == "unknown" and step.get("basis"):
+        rows.append(cardkit.row("Basis", missing=cardkit.clip(
+            step["basis"], cardkit.LINE_MAX - len("Basis "))))
 
-    extremes = []
-    if m.get("peak_sampled_roi") is not None:
-        extremes.append(f"Peak sampled <b>{_delta(m['peak_sampled_roi'])}</b>")
-    if m.get("max_drawdown") is not None:
-        extremes.append(f"Max drawdown <b>{_delta(m['max_drawdown'])}</b>")
-    if extremes:
-        L.append(quoted(extremes + [f"<i>{esc(m.get('basis') or '')}</i>"]))
-
-    wl = []
-    if w.get("final_state"):
-        wl.append(f"Final state <b>{esc(w['final_state'])}</b>")
-    if w.get("added_usd"):
-        wl.append(f"Added {money(w['added_usd'])}")
-    if w.get("sold_usd"):
-        wl.append(f"Sold {money(w['sold_usd'])}")
-    if w.get("realised_usd"):
-        wl.append(f"Realised {signed(w['realised_usd'])}")
-    if w.get("basis") and w.get("final_state") == "unknown":
-        wl.append(f"<i>{esc(w['basis'])}</i>")
-    if wl:
-        L += ["", "<b>WALLET</b>", quoted(wl)]
-    return fit(L)
+    wallet = step.get("wallet")
+    return cardkit.card(
+        cardkit.head("followup", figure, tag=f"{hz} · {tag}" if hz else tag,
+                     slot_html=_token_slot(chain, step.get("token"),
+                                           step.get("symbol"))),
+        top=[cardkit.who(chain=chain, wallet=wallet, name=nickname(wallet))],
+        panel_html=cardkit.panel(*rows[:cardkit.PANEL_ROWS]),
+        foot=[cardkit.ca(step.get("token")),
+              cardkit.meta(chain=chain, dashboard=step.get("dashboardUrl"))],
+        budget=cardkit.ALERT, name="followup")
 
 
 def _worth_tail(read: dict) -> str:
@@ -4775,250 +4736,371 @@ def tracking_panel(state: dict, token: str, symbol=None,
     return fit(L)
 
 
-# What each wallet-tracking event is called on a card. Written here rather than
-# taken from the service so `audit/` keeps importing nothing from `services/` --
-# the architectural rule this package exists under. A key with no entry prints
-# the key, which is ugly and honest, rather than being dropped silently.
-_WALLET_EVENT_LABELS = {
-    "buy": "Bought",
-    "sell": "Sold",
-    "dca": "Added to a position",
-    "new_token": "New token",
-    "large_position": "Large position",
-    "score_change": "Score moved",
-    "alert": "Named on an alert",
-}
+# The wallet events a tracking card can show, in the card's words. Written
+# here rather than taken from the service so `audit/` keeps importing nothing
+# from `services/` -- the architectural rule this package exists under. A
+# score is never one of them: a digest says scores moved, in words, and the
+# numbers are on the dashboard (CARD SYSTEM v3, P7).
+_WALLET_BUY_KINDS = ("buy", "dca", "new_token", "alert", "large_position")
 
 
-def wallet_track_update(sub: dict, events: list) -> str:
-    """What a WALLET tracking check found. Sent only when something happened.
+def _ends_bit(expires_at) -> str | None:
+    """"ends in 8h 59m" / "ending now" -- never "expires in expired", which
+    the three-state `_expiry_words` once produced -- or None with no end."""
+    if not expires_at:
+        return None
+    secs = int(expires_at) - int(time.time())
+    return f"ends in {cardkit.dur(secs)}" if secs > 0 else "ending now"
+
+
+def _since_window(sub: dict, keys=("last_check_ts", "starts_at")) -> list:
+    """A digest's window for its meta line: "since 00:52 UTC" (what this
+    check covered) and when tracking ends."""
+    since = max(int(sub.get(k) or 0) for k in keys)
+    return [f"since {cardkit.clock(since)}" if since else None,
+            _ends_bit(sub.get("expires_at"))]
+
+
+def _wallet_entries(events: list) -> list[dict]:
+    """The wallet's events as ONE entry per trade.
+
+    One observation satisfies several ticked events at once -- a buy, a new
+    token, a DCA, a named alert, a large position -- and three lines about
+    one buy is noise wearing a checkbox. So they merge on (token, side, ts):
+    the side says what happened, the extras become words beside it, and a
+    large position's figure (what the WALLET is worth) never stands in for
+    what the trade cost."""
+    merged: dict = {}
+    for e in events or []:
+        kind = e.get("kind") or "?"
+        if kind not in _WALLET_BUY_KINDS and kind != "sell":
+            continue
+        side = "sell" if kind == "sell" else "buy"
+        m = merged.setdefault((e.get("token"), side, e.get("ts")),
+                              {"token": e.get("token"), "side": side,
+                               "symbol": e.get("symbol"), "kinds": set(),
+                               "ts": e.get("ts")})
+        m["kinds"].add(kind)
+        m["symbol"] = m.get("symbol") or e.get("symbol")
+        if kind == "large_position":
+            m["worth"] = e.get("usd")
+        elif e.get("usd"):
+            m["usd"] = max(m.get("usd") or 0, float(e["usd"]))
+        if e.get("tx_hash"):
+            m["sig"] = e["tx_hash"]
+    return sorted(merged.values(), key=lambda x: x.get("ts") or 0)
+
+
+def _wallet_entry_lines(e: dict, chain: str) -> list[str]:
+    """🟢 `Bought $BOCCA $1.1k · first time on it`, then the CA whole."""
+    marker = ("sell" if e["side"] == "sell"
+              else "add" if "dca" in e["kinds"] else "buy")
+    verb = {"sell": "Sold", "add": "Added", "buy": "Bought"}[marker]
+    line = f"{verb} {_token_slot(chain, e.get('token'), e.get('symbol')) or 'a token'}"
+    line += (f" <b>{money(e['usd'])}</b>" if e.get("usd")
+             else " · <i>unpriced</i>")
+    tails = []
+    if "new_token" in e["kinds"]:
+        tails.append("first time on it")
+    if e.get("worth"):
+        tails.append(f"wallet worth {money(e['worth'])}")
+    if e.get("sig"):
+        tails.append(cardkit.link(cardkit.url(chain, "tx", e["sig"]), "tx"))
+    prefix = f"{cardkit.MARKER[marker]} "
+    line = _with_tails(prefix + line, *tails)[len(prefix):]
+    return cardkit.entry(marker, line, e.get("token"))
+
+
+def _net_figure(entries: list, side_of) -> str | None:
+    """The net flow of the trades shown, "+$166" / "−$1.2k" -- or None when
+    any one of them is unpriced (a sum that skips one is neither a total nor
+    a floor) or it nets to nothing (never "$0")."""
+    if not entries or any(not e.get("usd") for e in entries):
+        return None
+    return cardkit.usd_signed(sum(float(e["usd"]) * (1 if side_of(e) == "buy"
+                                                      else -1)
+                                  for e in entries))
+
+
+def _count_tag(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 'S'}"
+
+
+def wallet_track_update(sub: dict, events: list,
+                        dashboard: str | None = None) -> str:
+    """What a WALLET tracking check found (CARD SYSTEM v3, DIGEST): '🔔 2
+    TRADES · NET −$1.2k', the wallet, then each trade as its line and the
+    token's address whole. Sent only when something happened.
 
     Same rule as `tracking_update` and for the same reason: there is no
     "nothing changed" version of this card. A quiet check is recorded and stays
     quiet, because a subscription that speaks every hour to say nothing is one
     somebody mutes, and a muted subscription reports nothing at all.
 
-    The coverage line is not decoration. This tracker reads stored rows, so it
-    sees the wallet on tokens RayTrack watches and nowhere else -- and a card
-    that let somebody believe otherwise would make the bot look broken exactly
-    when it was working as built.
+    The coverage words in the meta are not decoration. This tracker reads
+    stored rows, so it sees the wallet on tokens RayTrack watches and nowhere
+    else -- and a card that let somebody believe otherwise would make the bot
+    look broken exactly when it was working as built.
     """
     addr = str(sub.get("wallet") or "")
-    name = nickname(addr)
-    L = [(f"👤 <b>{esc(name)}</b> ({esc(_short_addr(addr))})" if name
-          else f"👤 <b>{esc(_short_addr(addr))}</b>") + " — wallet update"]
-    if addr:
-        L.append(f"<code>{esc(addr)}</code>")
-    L.append(RULE)
-
-    by_kind: dict = {}
-    for e in events or []:
-        by_kind.setdefault(e.get("kind") or "?", []).append(e)
-
-    for kind, rows in by_kind.items():
-        label = esc(_WALLET_EVENT_LABELS.get(kind, kind.replace("_", " ")))
-        for r in rows[:4]:
-            bits = [f"<b>{label}</b>"]
-            sym = r.get("symbol")
-            if sym:
-                bits.append(f"<b>${esc(sym)}</b>")
-            if r.get("usd"):
-                bits.append(money(r["usd"]))
-            if r.get("score") is not None and kind != "score_change":
-                bits.append(f"<i>signal {float(r['score']):.0f}</i>")
-            if r.get("detail") and kind in ("score_change", "new_token"):
-                bits.append(f"<i>{esc(r['detail'])}</i>")
-            L.append("• " + " ".join(bits))
-            # Same rule as the token card: the whole contract, copyable. A
-            # shortened address in a code tag is a paste that fails silently.
-            if r.get("token"):
-                L.append(f"  <code>{esc(r['token'])}</code>")
-        if len(rows) > 4:
-            L.append(f"<i>and {len(rows) - 4} more</i>")
-
-    left = sub.get("expires_at")
-    tail = []
-    if left:
-        tail.append(f"Tracking expires in "
-                    f"{_expiry_words(int(left) - int(time.time()))}.")
-    tail.append(sub.get("coverage") or "")
-    L += ["", RULE, f"<i>{esc(' '.join(t for t in tail if t))}</i>"]
-    return fit(L)
+    chain = sub.get("chain") or "solana"
+    entries = _wallet_entries(events)
+    scores = [e for e in events or [] if e.get("kind") == "score_change"]
+    if entries:
+        net = _net_figure(entries, lambda e: e["side"])
+        tag = _count_tag(len(entries), "TRADE") + (" · NET" if net else "")
+    elif scores:
+        net, tag = None, _count_tag(len(scores), "SCORE") + " MOVED"
+    else:
+        net, tag = None, "NOTHING NEW"
+    lines: list = []
+    for e in entries[:cardkit.ENTRIES]:
+        lines += _wallet_entry_lines(e, chain)
+    if len(entries) > cardkit.ENTRIES:
+        lines.append(cardkit.more(len(entries) - cardkit.ENTRIES))
+    elif scores:
+        # The score in words, never the number: P7.
+        lines.append(cardkit.row("Check", _count_tag(len(scores), "score")
+                                 .lower() + " moved", "on the dashboard"))
+    if not lines:
+        lines.append(cardkit.row("Check", missing="nothing new since the last check"))
+    return cardkit.card(
+        cardkit.head("tracking", net, tag=tag),
+        top=[cardkit.who(chain=chain, wallet=addr, name=nickname(addr))],
+        panel_html=cardkit.panel(*lines),
+        foot=[cardkit.wallet_line(addr),
+              cardkit.meta(chain=chain, dashboard=dashboard, bits=(
+                  *_since_window(sub, ("last_checked", "starts_at")),
+                  "watched tokens only" if sub.get("coverage") else None))],
+        budget=cardkit.DIGEST, name="wallet_track_update")
 
 
-#: Wallet events a tracking update shows before "and N more on the token
-#: page". Each is two lines (what it did; its address to copy), so three
-#: keep the card a glance (CARD STYLE v2).
-TRACK_ROWS = 3
+def dashboard_token_url(base, chain, token) -> str | None:
+    """The dashboard token page for a tracking update, or None. `base` is
+    `config.PUBLIC_URL`, handed in by the caller: audit/ does not import
+    config."""
+    if not (base and token):
+        return None
+    return f"{str(base).rstrip('/')}/admin/tokens/{chain or 'solana'}/{token}"
 
 
-def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
-    """What a tracking check found. Sent ONLY when something happened.
+def tracking_update_keyboard(chain: str, token: str,
+                             state: dict | None) -> dict:
+    """A tracking update's buttons (CARD SYSTEM v3): 📋 Copy CA first, then
+    the tracking panel's own controls -- Edit and Pause together, 🛑 Stop
+    alone on its own row ("need something to cut it manually"). The same
+    `track_controls` the panel uses, so Stop here is the identical action
+    rather than a second path to it."""
+    return cardkit.keyboard(cardkit.copy_buttons(None, token),
+                            *cardkit.track_controls(chain, token, state),
+                            max_rows=4)
+
+
+#: Wallet events a tracking update shows before "and N more on the
+#: dashboard": the DIGEST budget's entries, each two lines (what it did; its
+#: address to copy).
+TRACK_ROWS = cardkit.ENTRIES
+
+_MARKET_KINDS = ("price_move", "mcap_move", "liquidity_move", "volume_spike")
+
+# What a tracked wallet is called on its entry when it has no nickname: the
+# first event that says what kind of wallet it is. A wallet nobody has
+# classified is "Wallet" -- never a guess.
+_ENTRY_NOUN = (("whale_buy", "Whale"), ("smart_money", "Smart money"),
+               ("dormant", "Dormant wallet"), ("fresh", "Fresh wallet"))
+
+
+def _move_bits(moves: list) -> dict:
+    """Each market move since tracking began, keyed by what it measured,
+    with the reading it moved to (the event's own `now` when this check's
+    reading did not carry the field)."""
+    out = {}
+    for e in moves:
+        kind = e.get("event")
+        if kind == "volume_spike" and e.get("ratio") is not None:
+            out[kind] = (cardkit.mult(e["ratio"]), None)
+        elif e.get("pct") is not None:
+            out[kind] = (cardkit.move(e["pct"]), e.get("now"))
+    return out
+
+
+def _tracking_market_rows(moves: dict, market: dict) -> list:
+    """A market-only update's panel: the cap, the token, the pool and the
+    volume, each with its move since tracking began. A reading that was not
+    taken is not printed -- a failed lookup is not a finding, and this card
+    must not show a flat price it never read."""
+    since = "since tracking began"
+    mc = market.get("marketCap") or (moves.get("mcap_move") or (None, None))[1]
+    liq = market.get("liquidityUsd")
+    if liq is None:
+        liq = (moves.get("liquidity_move") or (None, None))[1]
+    rows = []
+    if mc or "mcap_move" in moves:
+        rows.append(cardkit.row("MC", money(mc) if mc else None,
+                                f"{moves['mcap_move'][0]} {since}"
+                                if "mcap_move" in moves else None,
+                                missing="not read"))
+    if "price_move" in moves:
+        rows.append(cardkit.row("Token", moves["price_move"][0], qualifier=since))
+    if liq is not None or "liquidity_move" in moves:
+        rows.append(cardkit.row("Liq", money(liq) if liq is not None else None,
+                                f"{moves['liquidity_move'][0]} {since}"
+                                if "liquidity_move" in moves else None,
+                                missing="not read"))
+    if "volume_spike" in moves:
+        rows.append(cardkit.row("Volume", moves["volume_spike"][0],
+                                qualifier=since))
+    return rows
+
+
+def _entry_lines(e: dict, chain) -> list[str]:
+    """One wallet event: `➕ Whale added $586 · at ≈$1.2M MC · tx`, then its
+    FULL address in <code>.
+
+    The address stays copyable (reported: "when I click on the wallets I can
+    copy") and the wallet's word links to its page on its own chain
+    (reported: "I can't click on the wallets and see on etherscan") --
+    Telegram cannot make one element both, so each has its own. The tx only
+    where ONE transaction is what happened: `_tracking_entries` blanks the
+    hash when a row merged two, and a crossing never had one."""
+    kind = e["kind"]
+    w = e.get("wallet")
+    noun = nickname(w) or next((n for k, n in _ENTRY_NOUN
+                                if k in e["events"]), "Wallet")
+    who = (cardkit.wallet_link(chain, w, cardkit.clip(noun, 16)) if w
+           else esc(noun))
+    # HOLDS, not bought. A crossing has no purchase behind it and
+    # `position_usd` is what the bag is worth, so it gets its own verb and
+    # its own number rather than borrowing the buy row's.
+    verb, amount = {"cross": ("now holds", e.get("position_usd")),
+                    "exit": ("exited for", e.get("usd")),
+                    "sell": ("sold", e.get("usd")),
+                    "add": ("added", e.get("usd"))}.get(
+        kind, ("bought", e.get("usd")))
+    line = (f"{who} {verb} <b>{money(amount)}</b>" if amount
+            else f"{who} {verb.replace(' for', '')} · <i>unpriced</i>")
+    tails = []
+    if kind == "cross" and e.get("limit"):
+        tails.append(f"over {money(e['limit'])}")
+    if kind == "sell" and e.get("share") is not None:
+        tails.append(f"{cardkit.share(e['share'])} of the bag")
+    if e.get("mcap"):
+        tails.append(f"at {cardkit.usd(e['mcap'], approx=bool(e.get('mcap_derived')))} MC")
+    if e.get("sig"):
+        tails.append(cardkit.link(cardkit.url(chain, "tx", e["sig"]), "tx"))
+    marker = "milestone" if kind == "cross" else kind
+    prefix = f"{cardkit.MARKER[marker]} "
+    line = _with_tails(prefix + line, *tails)[len(prefix):]
+    return cardkit.entry(marker, line, w)
+
+
+def tracking_update(sub: dict, events: list, market: dict | None = None,
+                    dashboard: str | None = None) -> str:
+    """What a tracking check found (CARD SYSTEM v3, DIGEST). Sent ONLY when
+    something happened.
 
     There is no "nothing changed" version of this card and there must not be:
     a NO_CHANGE check is recorded and stays silent (SS22, SS23). If this
-    renders at all, something in the list below is a real event.
+    renders at all, something below is a real event.
 
-    A glance (CARD STYLE v2): the token and its CA, one summary line, one
-    line of market moves and one of the market now, then each wallet event
-    in two lines -- what it did (amount, cap, share, the position before and
-    after, when) and its FULL address to copy with the explorer and the tx
-    beside it -- at most TRACK_ROWS of them, and the expiry. Events are
-    grouped by wallet and side so one trade from two feeds is one entry.
+    Line 1 counts what happened -- '🔔 2 TRADES · NET +$166 · $HIGGS', '1
+    WALLET OVER $10k', or the market move itself, 'MC ▲ 25%' -- then one line
+    of the market now; the panel holds each wallet event as its line and its
+    FULL address (at most TRACK_ROWS, the rest counted), or, when only the
+    market moved, the market rows. The CA closes it, and the meta says the
+    window and when tracking ends; the buttons (Copy CA, Edit, Pause, Stop)
+    are the sender's. Events are grouped by wallet and side so one trade
+    from two feeds is one entry.
     """
     # WHICH token. The old fallback was the literal word "token", so a
     # subscription saved without a symbol produced "token — tracking update"
     # and the card never said what it was about. The contract address is
     # always known -- it is the key the subscription is stored under -- so it
-    # is the honest fallback and it goes on the card either way, because the
-    # address is the thing somebody pastes somewhere else.
+    # is the honest fallback and the CA line carries it either way, because
+    # the address is the thing somebody pastes somewhere else.
     ca = str(sub.get("token") or "")
-    _chain = sub.get("chain")
+    chain = sub.get("chain") or "solana"
+    m = market or {}
     # The MARKET reading this check already took is the third place to look.
     # Reported live: a card headed "EygStH…pump — tracking update" for a token
     # the reading in the same function knew was called PUMP -- the
     # subscription and the `tokens` table can both be empty for a token
     # somebody pasted, which is most of them.
-    sym = sub.get("symbol") or (market or {}).get("symbol")
-    name = (market or {}).get("name")
-    title = f"${esc(sym)}" if sym else (esc(_short_addr(ca)) or "a token")
-    head = f"🔔 <b>{title}</b> — tracking update"
-    # The full name beside it when it adds something. "$PUMP" and "Pump" say
-    # the same thing twice; "$PUMP · Pump Science" does not.
-    if name and str(name).strip().lower() not in (str(sym or "").lower(),
-                                                  str(ca).lower()):
-        head += f" · <i>{esc(str(name)[:48])}</i>"
-    L = [head]
-    if ca:
-        L.append(f"🪙 <b>CA</b> <code>{esc(ca)}</code>")
-
-    market_kinds = ("price_move", "mcap_move", "liquidity_move", "volume_spike")
-    moves = [e for e in events or [] if e.get("event") in market_kinds]
+    sym = sub.get("symbol") or m.get("symbol")
+    name = m.get("name")
+    moves = _move_bits([e for e in events or []
+                        if e.get("event") in _MARKET_KINDS])
     entries = _tracking_entries([e for e in events or []
-                                 if e.get("event") not in market_kinds])
-
-    # The summary first: what happened, counted, before any one wallet.
-    if entries:
-        n = {"buy": 0, "add": 0, "sell": 0, "exit": 0, "cross": 0}
-        flow = 0.0
-        for e in entries:
-            n[e["kind"]] += 1
-            # A CROSSING IS NOT MONEY MOVING, so it is neither counted as a
-            # buy nor added to the flow. Reported live: "12 new buys · net
-            # +$606k" over twelve position crossings, where +$606k was the
-            # total value of twelve bags rather than anything anybody spent.
-            if e["kind"] == "cross":
-                continue
-            flow += (e.get("usd") or 0) * (1 if e["side"] == "buy" else -1)
-        said = [f"{v} {k}{'s' if v != 1 else ''}" for k, v in
-                (("new buy", n["buy"]), ("add", n["add"]), ("sell", n["sell"]),
-                 ("exit", n["exit"]), ("position crossing", n["cross"])) if v]
-        # `net` only where something actually moved. A card of nothing but
-        # crossings would otherwise end "net +$0", which reads as a day of
-        # balanced trading rather than as no trade seen at all.
-        moved = n["buy"] + n["add"] + n["sell"] + n["exit"]
-        L.append(" · ".join(said)
-                 + (f" · net <b>{signed(flow)}</b>" if moved else ""))
-
-    # The market, ONE line: what moved since tracking started, then the
-    # reading this check took. The reading is absent rather than zero when
-    # it was not taken -- a failed lookup is not a finding, and this card
-    # must not print a flat price it never read.
+                                 if e.get("event") not in _MARKET_KINDS])
+    # A CROSSING IS NOT MONEY MOVING, so it is neither counted as a trade
+    # nor added to the flow. Reported live: "12 new buys · net +$606k" over
+    # twelve position crossings, where +$606k was the total value of twelve
+    # bags rather than anything anybody spent.
+    trades = [e for e in entries if e["kind"] != "cross"]
+    crosses = [e for e in entries if e["kind"] == "cross"]
+    net = _net_figure(trades, lambda e: e["side"])
+    if trades:
+        tag = _count_tag(len(trades), "TRADE") + (" · NET" if net else "")
+        figure = net
+    elif crosses:
+        limit = crosses[0].get("limit")
+        tag = (_count_tag(len(crosses), "WALLET") + " OVER" if limit
+               else _count_tag(len(crosses), "MILESTONE"))
+        figure = money(limit) if limit else None
+    else:
+        key = next((k for k in ("mcap_move", "price_move", "liquidity_move",
+                                "volume_spike") if k in moves), None)
+        tag = {"mcap_move": "MC", "price_move": "PRICE",
+               "liquidity_move": "LIQUIDITY", "volume_spike": "VOLUME",
+               None: "TRACKING"}[key]
+        figure = moves[key][0] if key else None
+    slot = _token_slot(chain, ca, sym)
+    head = cardkit.head("tracking", figure, tag=tag, slot_html=slot)
+    net_below = None
+    if net and cardkit.width(head) > cardkit.HEAD_MAX:
+        # A long ticker would wrap line 1: the net moves to the line below.
+        head = cardkit.head("tracking", tag=_count_tag(len(trades), "TRADE"),
+                            slot_html=slot)
+        net_below = net
+    # The line below line 1: the full name when it adds something ("$PUMP"
+    # and "Pump" say the same thing twice; "$PUMP · Pump Science" does not),
+    # then -- when wallets moved -- the market now and its biggest move. No
+    # esc() on money(): it escapes itself ('&lt;$1'), and escaping again
+    # showed a drained pool as the literal text "&lt;$1".
     bits = []
-    for r in moves:
-        label = esc(r.get("label") or r.get("event"))
-        if r.get("event") == "volume_spike":
-            bits.append(f"📊 <b>{label}</b> {r.get('ratio', 0):.1f}×")
-            continue
-        pct = r.get("pct") or 0
-        bits.append(f"{'📈' if pct > 0 else '📉'} <b>{label}</b> {pct:+.1f}%")
-    market_line = (" · ".join(bits) + " <i>since tracking started</i>"
-                   if bits else "")
-    m = market or {}
-    now = []
-    if m.get("marketCap") or m.get("priceUsd"):
+    if name and str(name).strip().lower() not in (str(sym or "").lower(),
+                                                  ca.lower()):
+        bits.append(esc(cardkit.clip(name, 24)))
+    if net_below:
+        bits.append(f"net {net_below}")
+    if entries:
         if m.get("marketCap"):
-            now.append(f"{money(m['marketCap'])} mc")
-        if m.get("liquidityUsd"):
-            now.append(f"{money(m['liquidityUsd'])} liq")
-    if now:
-        # No esc(): money() escapes itself ('&lt;$1'), so escaping again
-        # showed a drained pool as the literal text "&lt;$1 liq" (reviewed).
-        market_line += ((" · " if market_line else "")
-                        + f"<i>now {' · '.join(now)}</i>")
-    if market_line:
-        L.append(market_line)
-
-    # Each wallet event: what kind, what it did and for how much, at what
-    # cap, the position before and after and when -- on ONE line -- then the
-    # wallet. It was "• Whale buy $2.5k" over a bare address, which left the
-    # reader to work out what $2.5k was.
-    for e in entries[:TRACK_ROWS]:
-        icon = {"buy": "🟢", "add": "➕", "sell": "🟠", "exit": "🔴",
-                "cross": "🔵"}[e["kind"]]
-        # HOLDS, not bought. The crossing row has no purchase behind it and
-        # `position_usd` is what the bag is worth, so it gets its own verb
-        # and its own number rather than borrowing the buy row's.
-        if e["kind"] == "cross":
-            verb, amount = "now holds", e.get("position_usd")
-        else:
-            verb = "bought" if e["side"] == "buy" else (
-                "exited" if e["kind"] == "exit" else "sold")
-            amount = e.get("usd")
-        act = f"{icon} <b>{esc(' · '.join(e['labels']))}</b> — {verb}"
-        if amount:
-            act += f" <b>{money(amount)}</b>"
-        if e["kind"] == "cross" and e.get("limit"):
-            act += f" <i>(over {money(e['limit'])})</i>"
-        if e["side"] == "sell" and e.get("share") is not None and e["kind"] != "exit":
-            act += f" ({e['share']:.0f}% of the position)"
-        if e.get("mcap"):
-            act += (f" at <b>{'~' if e.get('mcap_derived') else ''}"
-                    f"{money(e['mcap'])}</b> MC")
-        if e.get("qty_after") is not None and e.get("qty_before") is not None:
-            act += (f" · position {_amount(e['qty_before'])} → "
-                    f"{_amount(e['qty_after'])}")
-        if e.get("ts"):
-            act += f" <i>· {_clock_utc(e['ts'])}</i>"
-        L.append(act)
-        # The FULL address in <code>, and somewhere to GO beside it.
-        #
-        # Reported: "I can't click on the wallets and see on etherscan...
-        # when I click on the wallets I can copy". Exactly right -- the copy
-        # worked and there was nowhere to go. Telegram cannot make one
-        # element both tap-to-copy and tappable-as-a-link, so the address
-        # stays in <code> for the copy and the link sits next to it.
-        if e.get("wallet"):
-            who = nickname(e["wallet"])
-            bits = [(f"<b>{esc(who)}</b> " if who else "")
-                    + f"<code>{esc(e['wallet'])}</code>",
-                    f'<a href="{_link(_chain, "address", e["wallet"])}">'
-                    f'{esc(_explorer_host(_chain))}</a>']
-            # The transaction, ONLY where one transaction is what happened.
-            # `_tracking_entries` blanks the hash when a row merged two, and
-            # a crossing never had one to begin with.
-            if e.get("sig"):
-                bits.append(
-                    f'<a href="{_link(_chain, "tx", e["sig"])}">tx</a>')
-            L.append("👤 " + " · ".join(bits))
-    if len(entries) > TRACK_ROWS:
-        L.append(f"<i>and {len(entries) - TRACK_ROWS} more on the token page</i>")
-
-    # The expiry, and nothing about how to change it -- the card carries the
-    # buttons ("need something to cut it manually"). The same three states
-    # `tracking_line` distinguishes: "expires in expired" was this
-    # function's helper too.
-    left = sub.get("expires_at")
-    if left:
-        secs = int(left) - int(time.time())
-        L.append(f"<i>Tracking expires in {esc(_expiry_words(secs))}.</i>"
-                 if secs > 0 else "<i>Tracking is expiring now.</i>")
-    return fit(L)
-
-
-def _clock_utc(ts) -> str:
-    t = time.gmtime(int(ts))
-    return f"{t.tm_hour:02d}:{t.tm_min:02d} UTC"
+            bits.append(f"MC {money(m['marketCap'])}")
+        first = next(((k, v) for k, v in moves.items()), None)
+        if first:
+            word = {"mcap_move": "", "price_move": "price ",
+                    "liquidity_move": "liq ", "volume_spike": "volume "}[first[0]]
+            bits.append(f"{word}{first[1][0]} since tracking began")
+        if m.get("liquidityUsd") is not None:
+            bits.append(f"Liq {money(m['liquidityUsd'])}")
+    sub_line = None
+    for b in bits:
+        nxt = f"{sub_line} · {b}" if sub_line else b
+        if cardkit.width(nxt) <= cardkit.LINE_MAX:
+            sub_line = nxt
+    if entries:
+        lines: list = []
+        for e in entries[:TRACK_ROWS]:
+            lines += _entry_lines(e, chain)
+        lines.append(cardkit.more(len(entries) - TRACK_ROWS))
+    else:
+        lines = _tracking_market_rows(moves, m)
+    return cardkit.card(
+        head, top=[sub_line], panel_html=cardkit.panel(*lines),
+        foot=[cardkit.ca(ca),
+              cardkit.meta(chain=chain, dashboard=dashboard,
+                           bits=_since_window(sub))],
+        budget=cardkit.DIGEST, name="tracking_update")
 
 
 def _tracking_entries(events: list) -> list[dict]:

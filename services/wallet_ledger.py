@@ -344,6 +344,119 @@ def _trade_market(trade: dict, market: dict) -> dict:
             "kind": "derived"}
 
 
+def _supply_for(token: str, events: list, market: dict) -> tuple:
+    """ONE supply for every market cap a position prints -- its average
+    entry, its average exit, its peak and the highest cap it traded at --
+    and where that supply came from.
+
+    Reported (owner, 2026-10-10, "eeeh"): STONK's row read Entry $9.74M,
+    Exit $169.16M -- seventeen times -- beside an ROI of +7%. The two caps
+    were the FIRST buy and the LAST sell, each put on whatever basis that one
+    trade happened to have (a recorded reading, or price x a supply), so
+    they described two moments on possibly two scales, and neither was the
+    average price the ROI is made of. With one supply, Exit / Entry is the
+    price ratio behind the ROI and the columns cannot contradict it.
+
+    The token's supply on record first (a fact about the token), then the
+    supply the latest stored reading implies, then the supply the readings
+    recorded AT its trades imply (cap / that trade's price, the median) --
+    so a token never sampled still gets one basis from its own trades.
+    """
+    m = market.get(token) or {}
+    if m.get("supply_onchain"):
+        return float(m["supply_onchain"]), "the token's supply on record"
+    if m.get("supply_implied"):
+        return (float(m["supply_implied"]),
+                "the supply the latest stored reading implies")
+    implied = []
+    for e in events:
+        t = e.get("trade") or {}
+        px = _price_of(t) if t.get("mcap_usd") else None
+        if px:
+            implied.append(float(t["mcap_usd"]) / px)
+    if implied:
+        return (_median(implied),
+                "the supply the readings recorded at its trades imply")
+    return None, None
+
+
+def _avg_market(events: list, side: str, supply, source) -> dict:
+    """A position's AVERAGE market cap on one side, on ONE supply.
+
+    Buys: the COST-weighted average -- every dollar spent counts once, which
+    is total cost / tokens bought (the average price the ROI is built on)
+    times the supply. Sells: the same with proceeds. Unpriced trades carry
+    no weight (they have no dollars), and the basis counts them.
+
+    A reading recorded at a trade is NOT mixed in when a supply exists: a
+    recorded cap may sit on another supply basis (circulating vs total), and
+    one of those beside a derived one was half of the STONK contradiction.
+    With no supply anywhere, the readings recorded at its trades are
+    averaged (quantity-weighted) and the basis says it is that and why.
+    """
+    rows = [e for e in events if e.get("side") == side]
+    if not rows:
+        return {}
+    word = "buy" if side == "buy" else "sell"
+    of = len(rows)
+    priced = [e for e in rows if e.get("usd") is not None and e.get("qty")]
+    recorded = [e for e in rows
+                if (e.get("trade") or {}).get("mcap_usd") is not None]
+    qty = sum(float(e["qty"]) for e in priced)
+    usd = sum(float(e["usd"]) for e in priced)
+    avg_px = (usd / qty) if (qty > 0 and usd > 0) else None
+    if supply and avg_px:
+        n = len(priced)
+        weight = "cost" if side == "buy" else "proceeds"
+        basis = (f"derived: avg of {n} {word}{'' if n == 1 else 's'} — the "
+                 f"{weight}-weighted price ({weight} ÷ tokens) times {source}")
+        if n < of:
+            basis += f"; {of - n} unpriced {word}{'' if of - n == 1 else 's'} carry no weight"
+        if recorded:
+            basis += (f"; {len(recorded)} also carried a reading recorded at "
+                      f"the time, not mixed in, so entry, exit and peak "
+                      f"share one supply")
+        return {"mcap_usd": avg_px * supply, "price_usd": avg_px,
+                "liq_usd": None, "at": None, "basis": basis,
+                "kind": "derived", "n": n, "of": of}
+    weighted = [(float(e["qty"]), float(e["trade"]["mcap_usd"]))
+                for e in recorded if e.get("qty")]
+    wq = sum(q for q, _ in weighted)
+    if weighted and wq > 0:
+        k = len(weighted)
+        return {"mcap_usd": sum(q * c for q, c in weighted) / wq,
+                "price_usd": avg_px, "liq_usd": None, "at": None,
+                "basis": (f"recorded: avg of the readings recorded at {k} of "
+                          f"{of} {word}s (quantity-weighted) — no supply on "
+                          f"record to put every trade on one basis"),
+                "kind": "recorded", "n": k, "of": of}
+    return {"mcap_usd": None, "price_usd": avg_px, "liq_usd": None,
+            "at": None, "kind": "unknown", "n": 0, "of": of,
+            "basis": ("no priced trade" if not avg_px
+                      else "no supply on record for this token yet")}
+
+
+def _traded_high(events: list, supply) -> dict:
+    """The highest market cap this wallet itself traded at, on the same
+    supply: a floor no peak may sit below, because the token demonstrably
+    traded there (the Agency row printed a peak under both its entry and
+    its exit)."""
+    best = None
+    for e in events:
+        if e.get("side") not in ("buy", "sell"):
+            continue
+        px = e.get("price_usd")
+        if supply and px:
+            mc = float(px) * supply
+        else:
+            mc = (e.get("trade") or {}).get("mcap_usd")
+            mc = float(mc) if mc is not None else None
+        if mc is not None and (best is None or mc > best["mcap_usd"]):
+            best = {"mcap_usd": mc, "price_usd": px, "ts": e.get("ts"),
+                    "side": e.get("side")}
+    return best or {}
+
+
 
 # How many wallets one batched ledger covers. A run's table lists up to 500
 # and the whole point is to answer all of them in a handful of reads.
@@ -781,8 +894,17 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None,
                                                   p.priced_buys) else 0)
                              + (unrealised or 0)) / traded_cost)
                    if (known and traded_cost > 1e-9) else None)
-        entry_market = _trade_market(first_buy["trade"], market) if first_buy else {}
-        exit_market = _trade_market(last_sell["trade"], market) if last_sell else {}
+        # The position's Entry / Exit MC are AVERAGES on one supply (see
+        # `_supply_for`); the first buy's and last sell's own caps are kept
+        # under their own names for the readers that mean exactly those
+        # moments (how the wallet ENTERS, the first-buy record).
+        supply, supply_src = _supply_for(token, replay, market)
+        entry_market = _avg_market(replay, "buy", supply, supply_src)
+        exit_market = _avg_market(replay, "sell", supply, supply_src)
+        first_buy_market = (_trade_market(first_buy["trade"], market)
+                            if first_buy else {})
+        last_sell_market = (_trade_market(last_sell["trade"], market)
+                            if last_sell else {})
 
         # Realised against WHAT? A bag whose cost was never known cannot
         # produce a realised result: selling it for $900 is $900 of proceeds
@@ -830,6 +952,12 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None,
             "liq_usd": m.get("liq_usd"),
             "entry_market": entry_market,
             "exit_market": exit_market,
+            "first_buy_market": first_buy_market,
+            "last_sell_market": last_sell_market,
+            "mcap_supply": supply,
+            "mcap_supply_source": supply_src,
+            "traded_high": _traded_high(replay, supply),
+            "last_event_ts": max((e.get("ts") or 0) for e in replay) or None,
             "buys": p.buys, "sells": p.sells,
             "priced_buys": p.priced_buys, "priced_sells": p.priced_sells,
             "cost_coverage": p.cost_coverage,
@@ -1473,12 +1601,22 @@ def outcomes(book: dict, *, order_by: str = "pnl", limit: int = 10,
             # buy of the token happened to be measured.
             "first_buy_tx": ((first_buy.get("trade") or {}).get("tx_hash")
                              if first_buy else None),
+            # AVERAGES on one supply (`_avg_market`): Exit / Entry is the
+            # price ratio the ROI beside them is made of.
             "entry_mcap": b["entry_market"].get("mcap_usd"),
             "entry_mcap_basis": b["entry_market"].get("basis"),
+            "entry_mcap_kind": b["entry_market"].get("kind"),
             "exit_mcap": b["exit_market"].get("mcap_usd"),
             "exit_mcap_basis": b["exit_market"].get("basis"),
+            "exit_mcap_kind": b["exit_market"].get("kind"),
+            "avg_entry_usd": b.get("avg_entry_usd"),
+            "avg_exit_usd": b.get("avg_exit_usd"),
+            # Filled by `peak_caps` (wallet_terminal.outcomes_for): the
+            # highest reading over THIS position's holding window, never
+            # below a cap it traded at.
             "peak_mcap": b.get("peak_mcap"),
             "peak_mcap_note": b.get("peak_mcap_note"),
+            "peak_mcap_kind": b.get("peak_mcap_kind"),
             "hold_seconds": b["hold_seconds"],
             "first_buy_ts": b["first_buy_ts"],
             "last_sell_ts": b["last_sell_ts"],
@@ -1558,28 +1696,96 @@ def window(book: dict, since: int | None, until: int | None = None) -> dict:
 
 
 @safe({})
-def peak_caps(chain: str, book: dict) -> dict:
-    """The highest market cap SAMPLED for each token since this wallet's first
-    buy of it. One grouped query, never one per token.
+def peak_caps(chain: str, book: dict, tokens: list | None = None, *,
+              candles: dict | None = None, now: int | None = None) -> dict:
+    """Each position's PEAK market cap: the highest reading over ITS holding
+    window (first buy -> last event, or now while open), on the position's
+    one supply, and never below a cap the wallet itself traded at.
 
-    Sampled, and it says so everywhere it is printed: the bot stores a reading
-    when something causes one -- a scan, an alert horizon, a sweep -- so the
-    real high between two readings is invisible. A "peak" presented as the
-    token's actual high would be a claim about a chart nobody drew.
+    {token: {mcap_usd, kind, note}}, `kind` one of:
+        candles   the highest stored candle high in the window (`candles`,
+                  from `token_candles.read`) x the supply
+        sampled   the highest stored snapshot in the window -- readings are
+                  taken when something causes one, so the true high between
+                  two of them is invisible, and the note says so
+        at_least  the readings were lower or missing, so the peak is the
+                  highest cap the wallet traded at -- the token demonstrably
+                  got there, and the true high is at least that
+
+    Reported (owner, 2026-10-10): Agency's row printed Peak $5.62M under an
+    entry of $12.73M and an exit of $14.70M. The peak was the max snapshot
+    cap since the EARLIEST first buy of ANY token in the book, with no end,
+    on the snapshots' own supply -- three ways to disagree with the entry
+    and exit beside it. One grouped read for every token.
     """
     books = book.get("books") or {}
-    if not books:
+    want = [t for t in (tokens if tokens is not None else list(books))
+            if t in books][:MAX_TOKENS]
+    if not want:
         return {}
-    since = min((b["first_buy_ts"] or 0) for b in books.values()) or 0
-    tokens = list(books)[:MAX_TOKENS]
-    marks = ",".join("?" for _ in tokens)
+    t_now = int(now or book.get("now") or _now())
+    wins = {}
+    for t in want:
+        b = books[t]
+        a = b.get("first_buy_ts")
+        if not a:
+            continue
+        z = t_now if b.get("open") else (b.get("last_event_ts")
+                                         or b.get("last_sell_ts") or a)
+        wins[t] = (int(a), int(max(a, z)))
+    snaps: dict = {}
+    items = list(wins.items())
+    for i in range(0, len(items), 200):
+        part = items[i:i + 200]
+        where = " OR ".join("(token=? AND ts>=? AND ts<=?)" for _ in part)
+        params = [x for t, (a, z) in part for x in (t, a, z)]
+        for r in engine.query(
+                f"SELECT token, MAX(price_usd) AS px, MAX(mcap_usd) AS mc, "
+                f"COUNT(*) AS n FROM token_performance_snapshots WHERE "
+                f"chain=? AND ({where}) GROUP BY token",
+                (chain, *params)) or []:
+            snaps[r["token"]] = r
+    candles = candles or {}
     out = {}
-    for r in engine.query(
-            f"SELECT token, MAX(mcap_usd) AS peak FROM "
-            f"token_performance_snapshots WHERE chain=? AND token IN ({marks}) "
-            f"AND ts >= ? AND mcap_usd IS NOT NULL GROUP BY token",
-            (chain, *tokens, since)) or []:
-        out[r["token"]] = r["peak"]
+    for t in want:
+        b = books[t]
+        supply, src = b.get("mcap_supply"), b.get("mcap_supply_source")
+        end = "now" if b.get("open") else "its last sell"
+        s = snaps.get(t) or {}
+        sampled = ((float(s["px"]) * supply) if (supply and s.get("px"))
+                   else (float(s["mc"]) if s.get("mc") is not None else None))
+        c = candles.get(t) or {}
+        candle = (float(c["high"]) * supply
+                  if (supply and c.get("high")) else None)
+        floor_row = b.get("traded_high") or {}
+        floor = floor_row.get("mcap_usd")
+        best = max([v for v in (sampled, candle, floor) if v is not None]
+                   or [None], key=lambda v: v or 0)
+        if best is None:
+            out[t] = {"mcap_usd": None, "kind": None,
+                      "note": ("no reading and no priced trade in this "
+                               "position's window")}
+            continue
+        on = f" times {src}" if supply and src else ""
+        if candle is not None and best == candle:
+            note = (f"the highest {c.get('tf')} candle high between this "
+                    f"wallet's first buy and {end} (GeckoTerminal){on}")
+            kind = "candles"
+        elif sampled is not None and best == sampled and (
+                floor is None or sampled >= floor):
+            note = (f"highest SAMPLED reading between this wallet's first buy "
+                    f"and {end}{on} — readings are taken when something "
+                    f"causes one, so the true high may be higher")
+            kind = "sampled"
+        else:
+            had = ("the readings in the window were lower"
+                   if (sampled is not None or candle is not None)
+                   else "no reading was stored in the window")
+            note = (f"at least: the highest price this wallet itself traded "
+                    f"at ({floor_row.get('side') or 'a trade'}){on}; {had}, "
+                    f"so the true high is at least this")
+            kind = "at_least"
+        out[t] = {"mcap_usd": best, "kind": kind, "note": note}
     return out
 
 
@@ -1598,11 +1804,16 @@ def behaviour(book: dict) -> dict:
     full_exits = partial_exits = 0
 
     for b in books:
-        em = b["entry_market"].get("mcap_usd")
+        # HOW it enters: the first buy's own market, not the position's
+        # average (which the outcome rows print) -- a distribution of where
+        # this wallet gets in. A hand-built book may carry only the average.
+        first = b.get("first_buy_market") or b["entry_market"]
+        last = b.get("last_sell_market") or b["exit_market"]
+        em = first.get("mcap_usd")
         if em:
             entries.append(em)
-        if b["entry_market"].get("liq_usd"):
-            liquidity.append(b["entry_market"]["liq_usd"])
+        if first.get("liq_usd"):
+            liquidity.append(first["liq_usd"])
         if b["invested_usd"]:
             sizes.append(b["invested_usd"])
         if b["sells"]:
@@ -1612,7 +1823,7 @@ def behaviour(book: dict) -> dict:
                 partial_exits += 1
             else:
                 full_exits += 1
-            xm = b["exit_market"].get("mcap_usd")
+            xm = last.get("mcap_usd")
             if xm:
                 exits.append(xm)
             if b["hold_seconds"] and not b["open"]:

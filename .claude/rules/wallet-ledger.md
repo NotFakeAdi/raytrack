@@ -1,6 +1,8 @@
 ---
 paths:
   - "services/wallet_*.py"
+  - "services/token_candles.py"
+  - "data/candles.py"
   - "services/query_service.py"
   - "services/coverage.py"
   - "services/position_service.py"
@@ -77,6 +79,61 @@ Do not "fix" a blank column by defaulting it. Check the Coverage page first.
   carries its age. No dashboard GET calls a provider.
 - A trade's market cap is `recorded` or `derived` (price x implied
   supply) or unknown, and says which.
+- **A position's Entry / Exit MC are AVERAGES on ONE supply**
+  (`_supply_for` -> `_avg_market`): cost-weighted over the priced buys
+  (cost / tokens x supply), proceeds-weighted over the sells. STONK read
+  Entry $9.74M / Exit $169M (17x) beside ROI +7%: they were the FIRST buy
+  and LAST sell, each on its own basis. Supply order: on record -> latest
+  reading's implied -> the median implied by readings recorded AT its
+  trades. A recorded reading is not mixed in when a supply exists (it may
+  be circulating vs total); with none, recorded readings are averaged and
+  the basis says so. `first_buy_market` / `last_sell_market` keep the
+  single-trade caps for readers that mean one moment (`behaviour`, the
+  first-buy record, the discovery sighting).
+- **Peak MC never sits below a traded price** (`peak_caps`, decided per
+  outcome row in `wallet_terminal.outcomes_for`, so the cached-book custom
+  query gets it too): the highest reading over THAT position's holding
+  window (first buy -> last event, or now) on the same supply -- candle
+  high, else sampled snapshot `price x supply` -- floored at the highest
+  cap the wallet itself traded at (`traded_high`), `kind` `at_least` and
+  "at least" in the note when the readings are lower or missing. Agency
+  printed a $5.62M peak under a $12.73M entry: the old read took snapshots
+  since the earliest first buy of ANY token, with no end, on their own cap.
+
+### Stored candles (`token_candles`, `services/token_candles.py`)
+
+The empty Entry timing / MFE 24h / Capture cells ("also see empty spaces"):
+they read post-buy snapshots, and only tokens watched live have any.
+
+- **The page queues, the worker fetches, nobody waits.** `outcomes_for`
+  calls `token_candles.read` (store reads only); a row a snapshot left a
+  gap in, whose window is not covered (`data.candles.covering`, the
+  state's fetched `ranges`), is put on the in-memory want-list and its
+  cells read `fetching`. The `candle_worker` (app.py, supervised, on
+  /health `state.token_candles`) takes at most `CALLS_PER_PASS` (3)
+  GeckoTerminal calls every `PASS_EVERY` (20s) -- 9/min of the ~30/min
+  free tier the sampler, scans and charts share -- page asks first, then a
+  15-minute sweep of traded tokens with no candles and no snapshot.
+- **Per token:** `audit.chart.pools` once (deepest pool that existed at
+  the window start; cached in the state row), then `audit.prices._candles`
+  `full=True` with the token's side named, at the finest step spanning the
+  window (first buy - 1 day -> last event / now) in <=500 candles, plus 26
+  1h candles after the opening buy when that step is coarser. A fetched
+  window is recorded even when empty, or every page open re-queues it.
+- **A refusal is not a finding.** `_candles(full=True)` and `chart.pools`
+  return None on a refusal, [] on an answer: None is `FAILED` (retried
+  after 30 min, the pass cools 5 min, the cell still reads `fetching`);
+  [] is `NO_POOL` / `NO_CANDLES` with the reason on the cell, retried after
+  7 days. A position older than the free history (~190 days) says so.
+- **Cells** (`token_candles.cells`; snapshot values WIN, candles fill):
+  MFE 24h = highest <=1h high in the 24h after the opening buy / that buy's
+  price - 1; Capture = (avg exit - avg entry) / (peak - avg entry), closed
+  positions only, peak never below a traded price; Entry timing = where the
+  avg entry sits between the low (a day before the first buy) and the peak:
+  <1/3 EARLY, <2/3 MID, else LATE. Each cell is {value, basis, source,
+  state, why}; the page prints value / `fetching` / a dash with the why.
+- **Bounded:** `retention.prune_token_candles` keeps the newest-fetched
+  1500 tokens; a pruned token loses its state row too, so it is re-queued.
 - `coverage_mode` is `tracked` (exits visible), `backfilled` (exits
   visible inside the read window; `history_complete` when the read reached
   the wallet's first transaction) or `alerted_buys_only` (holding

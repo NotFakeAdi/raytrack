@@ -51477,6 +51477,397 @@ def test_all_wallets_lists_the_wallets_found_from_watch_alerts():
           (True, True, True))
 
 
+def test_stonk_entry_and_exit_mc_are_averages_that_agree_with_the_roi():
+    """Reported (owner, 2026-10-10, "eeeh", a screenshot of Top wins and
+    losses): STONK read Entry MC $9.74M~ and Exit MC $169.16M~ -- seventeen
+    times -- beside an ROI of +7.0%, on 82 buys and 88 sells. Entry was the
+    FIRST buy and Exit the LAST sell, each on whatever basis that one trade
+    had, so neither was the price the ROI is made of. Now Entry is the
+    cost-weighted average of the buys' caps and Exit the proceeds-weighted
+    average of the sells', on ONE supply, so Exit / Entry is the price move
+    behind the ROI -- in the outcome rows and the closed positions alike."""
+    import io
+    import time
+    from data import engine, repo
+    from services import wallet_ledger as wl, wallet_terminal as wt
+    from services import token_candles as tc
+    _fresh_store()
+    tc._want.clear()
+    now = int(time.time())
+    W = "StonkW" + "w" * 38
+    T, U = "StonkT" + "t" * 38, "NoSupU" + "u" * 38
+    repo.upsert_token("solana", T, symbol="STONK", supply="1000000000")
+    n = [0]
+
+    def trade(tok, side, qty, usd, ago, mcap=None):
+        n[0] += 1
+        engine.execute(
+            "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,"
+            "price_usd,ts,source,mcap_usd) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            ("solana", f"st{n[0]}", W, tok, side, qty, usd,
+             (usd / qty) if usd else None, now - ago, "t", mcap), write=True)
+
+    # The first buy: small, at a $9.74M cap, with a reading recorded at the
+    # time on ANOTHER supply basis ($7M, circulating). Then 81 buys climbing
+    # from a $100M cap to $180M, and 88 sells: 87 near the average and the
+    # last at $169.16M.
+    start = 57 * 86400
+    trade(T, "buy", 100 / 0.00974, 100.0, start, mcap=7_000_000.0)
+    qty_total, cost = 100 / 0.00974, 100.0
+    for i in range(81):
+        px = 0.10 + 0.001 * i
+        trade(T, "buy", 10_000 / px, 10_000.0, start - 3600 * (i + 1))
+        qty_total += 10_000 / px
+        cost += 10_000.0
+    last_px = 0.16916
+    p = (1.07 * cost - qty_total / 88 * last_px) * 88 / (87 * qty_total)
+    for i in range(87):
+        trade(T, "sell", qty_total / 88, qty_total / 88 * p,
+              start - 86400 * 4 - 3600 * i)
+    trade(T, "sell", qty_total / 88, qty_total / 88 * last_px, 3600)
+
+    book = wl.ledger("solana", W)
+    got = wt.outcomes_for("solana", W, book)
+    row = next(r for r in got["wins"] if r["token"] == T)
+    check("the STONK shape: 82 buys, 88 sells, a small ROI",
+          (row["buys"], row["sells"], round(row["roi_pct"], 1)), (82, 88, 7.0))
+    b = book["books"][T]
+    check("its first buy and last sell alone read seventeen times apart",
+          round(b["last_sell_market"]["mcap_usd"]
+                / b["first_buy_market"]["mcap_usd"], 1) > 15, True)
+    check("Exit / Entry is the price move behind the ROI",
+          round(row["exit_mcap"] / row["entry_mcap"], 6),
+          round(1 + row["roi_pct"] / 100, 6))
+    check("Entry is the cost-weighted average price times the one supply",
+          round(row["entry_mcap"]), round(cost / qty_total * 1e9))
+    check("and says it is an average, on which supply, and that the reading "
+          "recorded at the first buy was not mixed in",
+          ("avg of 82 buys" in row["entry_mcap_basis"],
+           "supply on record" in row["entry_mcap_basis"],
+           "not mixed in" in row["entry_mcap_basis"],
+           "avg of 88 sells" in row["exit_mcap_basis"],
+           row["entry_mcap_kind"], row["exit_mcap_kind"]),
+          (True, True, True, True, "derived", "derived"))
+    doc = wt.intelligence("solana", W)
+    closed = next(c for c in doc["positions"]["closed"] if c["token"] == T)
+    check("the closed-positions table prints the same averages",
+          (round(closed["entry_mcap"]), round(closed["exit_mcap"])),
+          (round(row["entry_mcap"]), round(row["exit_mcap"])))
+    check("how it ENTERS still reads the first buy's own reading",
+          doc["behaviour"]["entry"]["median_mcap"], 7_000_000.0)
+
+    # No supply anywhere, but readings recorded at two of its trades: the
+    # supply those readings imply puts EVERY priced trade on one basis.
+    trade(U, "buy", 1000, 10.0, 10 * 86400, mcap=50_000.0)     # 0.01
+    trade(U, "buy", 1000, 20.0, 9 * 86400, mcap=100_000.0)     # 0.02
+    trade(U, "sell", 2000, 45.0, 8 * 86400)                    # 0.0225
+    got = wt.outcomes_for("solana", W, wl.ledger("solana", W))
+    u = next(r for r in got["wins"] if r["token"] == U)
+    check("a token with only recorded readings gets one implied supply",
+          (round(u["entry_mcap"]), round(u["exit_mcap"]),
+           "readings recorded at its trades imply" in u["entry_mcap_basis"]),
+          (75_000, 112_500, True))
+    check("and its ratio is its ROI too",
+          round(u["exit_mcap"] / u["entry_mcap"], 6),
+          round(1 + u["roi_pct"] / 100, 6))
+    page = io.open("dashboard/web/src/components/WalletIntel.tsx",
+                   encoding="utf-8").read()
+    check("the page heads both columns as averages",
+          ('"Avg entry MC", "Peak MC",' in page,
+           '"Avg exit MC", "Held", "Buys", "Sells", "Entry timing"' in page),
+          (True, True))
+    tc._want.clear()
+
+
+def test_agency_peak_mc_is_never_below_a_price_the_wallet_traded_at():
+    """Reported (owner, 2026-10-10): Agency's row read Entry $12.73M~, PEAK
+    $5.62M, Exit $14.70M~ -- a peak below both prices the wallet traded at.
+    The peak was the highest snapshot cap since the earliest first buy of
+    ANY token in the book, with no end, on the snapshots' own supply. Now it
+    is the highest reading over THIS position's holding window, on the
+    position's one supply, and never below the highest cap it traded at --
+    "at least" that, said so, when the readings are lower or missing. The
+    custom-query route (the cached book) gets the same peak; it printed
+    none, because only the page's own build stamped one."""
+    import time
+    from data import engine, repo
+    from services import wallet_ledger as wl, wallet_terminal as wt
+    from services import token_candles as tc
+    _fresh_store()
+    tc._want.clear()
+    now = int(time.time())
+    W = "AgencyW" + "w" * 37
+    A, X = "AgencyT" + "t" * 37, "OlderX" + "x" * 38
+    repo.upsert_token("solana", A, symbol="AGENCY", supply="1000000000")
+    n = [0]
+
+    def trade(tok, side, qty, usd, ago):
+        n[0] += 1
+        engine.execute(
+            "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,"
+            "price_usd,ts,source) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", f"ag{n[0]}", W, tok, side, qty, usd, usd / qty,
+             now - ago, "t"), write=True)
+
+    def snap(tok, ago, price, mcap):
+        engine.execute(
+            "INSERT INTO token_performance_snapshots(chain,token,ts,price_usd,"
+            "mcap_usd,source) VALUES(?,?,?,?,?,?)",
+            ("solana", tok, now - ago, price, mcap, "t"), write=True)
+
+    trade(X, "buy", 100, 1.0, 30 * 86400)          # an older position
+    trade(A, "buy", 1_000_000, 12_730.0, 10 * 86400)   # $12.73M cap
+    trade(A, "sell", 500_000, 7_350.0, 8 * 86400)      # $14.70M cap
+    trade(A, "sell", 500_000, 7_000.0, 7 * 86400)      # $14.00M cap
+    # In the window: a reading on another supply basis ($5.62M "cap" at a
+    # $0.013 price). Before the first buy and after the exit: higher ones
+    # the old read swept in.
+    snap(A, 9 * 86400, 0.013, 5_620_000.0)
+    snap(A, 20 * 86400, 0.05, 50_000_000.0)
+    snap(A, 2 * 86400, 0.08, 80_000_000.0)
+
+    got = wt.outcomes_for("solana", W, wl.ledger("solana", W))
+    row = next(r for r in got["wins"] + got["losses"] if r["token"] == A)
+    check("the peak is never below the entry or the exit",
+          row["peak_mcap"] >= max(row["entry_mcap"], row["exit_mcap"]), True)
+    check("with the readings lower, it is the highest cap it traded at",
+          (round(row["peak_mcap"]), row["peak_mcap_kind"]),
+          (14_700_000, "at_least"))
+    check("and says so",
+          (row["peak_mcap_note"].startswith("at least"),
+           "readings in the window were lower" in row["peak_mcap_note"]),
+          (True, True))
+    doc = wt.intelligence("solana", W)
+    pg = next(r for r in doc["outcomes"]["wins"] + doc["outcomes"]["losses"]
+              if r["token"] == A)
+    check("the page's own build agrees",
+          (round(pg["peak_mcap"]), pg["peak_mcap_kind"]),
+          (14_700_000, "at_least"))
+
+    # A higher reading INSIDE the holding window is the peak -- on the
+    # position's supply (price x supply), not the snapshot's own cap.
+    snap(A, int(7.5 * 86400), 0.02, 9_000_000.0)
+    got = wt.outcomes_for("solana", W, wl.ledger("solana", W))
+    row = next(r for r in got["wins"] + got["losses"] if r["token"] == A)
+    check("a higher sampled reading while held is the peak, on one supply",
+          (round(row["peak_mcap"]), row["peak_mcap_kind"],
+           "SAMPLED" in row["peak_mcap_note"]),
+          (20_000_000, "sampled", True))
+    tc._want.clear()
+
+
+def test_empty_outcome_cells_fill_from_stored_candles():
+    """Reported (owner, 2026-10-10, "also see empty spaces"): Entry timing,
+    MFE 24h and Capture were dashes on every row of a backfilled wallet --
+    the columns read post-buy snapshots, and RayTrack only samples tokens it
+    watched live. Now the page's reader queues the row's window (no provider
+    call) and says "fetching"; a bounded background pass reads GeckoTerminal
+    candles into `token_candles`; the next read fills Peak MC, MFE 24h,
+    Capture and Entry timing from them, each saying its basis. Snapshot
+    values still win; a token the index has no pool for says why; a refusal
+    is retried, never recorded as "no pool"."""
+    import asyncio
+    import io
+    import time
+    from data import candles as DC, engine, repo, retention
+    from services import forward_returns as fr
+    from services import token_candles as tc
+    from services import wallet_ledger as wl, wallet_terminal as wt
+    _fresh_store()
+    tc._want.clear()
+    tc._STATE["cool_until"] = 0
+    tc._STATE["last_sweep"] = 10 ** 12          # no background sweep here
+    now = int(time.time())
+    a = (now // 3600) * 3600 - 10 * 86400
+    W = "CandleW" + "w" * 37
+    C, D, E = ("CandleC" + "c" * 37, "NoPoolD" + "d" * 37,
+               "RefuseE" + "e" * 37)
+    for tok in (C, D, E):
+        repo.upsert_token("solana", tok, symbol=tok[:6], supply="1000000000")
+    n = [0]
+
+    def trade(tok, side, qty, usd, ts):
+        n[0] += 1
+        engine.execute(
+            "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,"
+            "price_usd,ts,source) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", f"cd{n[0]}", W, tok, side, qty, usd, usd / qty, ts,
+             "t"), write=True)
+
+    # Bought at 0.001 and 0.002, sold at 0.004 and 0.003: avg entry
+    # 0.0013333, avg exit 0.0035.
+    trade(C, "buy", 1_000_000, 1000.0, a)
+    trade(C, "buy", 500_000, 1000.0, a + 2 * 86400)
+    trade(C, "sell", 750_000, 3000.0, a + 5 * 86400)
+    trade(C, "sell", 750_000, 2250.0, a + 6 * 86400)
+    for tok in (D, E):
+        trade(tok, "buy", 1000, 10.0, a)
+        trade(tok, "sell", 1000, 12.0, a + 86400)
+
+    def price(ts):
+        h = (ts - a) // 3600
+        if ts < a:
+            return 0.0008, 0.00085, 0.0008
+        if h < 24:
+            return 0.001, (0.0015 if h == 10 else 0.0011), 0.0009
+        if h < 96:
+            return 0.002, 0.0021, 0.0019
+        if h < 100:
+            return 0.004, (0.005 if h == 97 else 0.0041), 0.0039
+        return 0.0035, 0.0036, 0.0030
+
+    calls = []
+
+    class Resp:
+        def __init__(self, code, body):
+            self.status_code, self._body = code, body
+
+        def json(self):
+            return self._body
+
+    class Client:
+        async def get(self, url, params=None, headers=None, timeout=None):
+            calls.append(url)
+            if url.endswith(f"/tokens/{C}/pools"):
+                return Resp(200, {"data": [{"attributes": {
+                    "address": "POOLC", "reserve_in_usd": "50000",
+                    "pool_created_at": "2020-01-01T00:00:00Z"}}]})
+            if url.endswith(f"/tokens/{D}/pools"):
+                return Resp(200, {"data": []})
+            if url.endswith(f"/tokens/{E}/pools"):
+                return Resp(429, {})
+            if "/pools/POOLC/ohlcv/" in url:
+                step = {"minute": 60, "hour": 3600, "day": 86400}[
+                    url.rsplit("/", 1)[1]] * int(params["aggregate"])
+                before = int(params["before_timestamp"])
+                top = (before // step) * step
+                if top >= before:
+                    top -= step
+                rows = []
+                for i in range(int(params["limit"])):
+                    ts = top - i * step
+                    o, hi, lo = price(ts)
+                    rows.append([ts, o, hi, lo, o, 100.0])
+                return Resp(200, {"data": {"attributes": {"ohlcv_list": rows}}})
+            return Resp(404, {})
+
+    def outcome_rows():
+        got = wt.outcomes_for("solana", W, wl.ledger("solana", W))
+        return {r["token"]: r for r in got["wins"] + got["losses"]}
+
+    rows = outcome_rows()
+    c = rows[C]
+    check("before any candle: the cells say fetching, not a dash",
+          (c["mfe_24h"]["state"], c["capture"]["state"], c["timing"]["state"],
+           c["candles"]["state"]),
+          ("fetching", "fetching", "fetching", "fetching"))
+    check("the page's read queued the window and called nothing",
+          (tc.queued("solana", C), calls), (True, []))
+    check("while fetching, the peak is at least the highest cap it traded at",
+          (round(rows[C]["peak_mcap"]), rows[C]["peak_mcap_kind"]),
+          (4_000_000, "at_least"))
+
+    # ONE bounded pass: the pool, then the window's candles -- at most the
+    # pass's budget, and 1h candles cover the opening buy's 24h, so no third.
+    tc._want.pop(("solana", D), None)
+    tc._want.pop(("solana", E), None)
+    out = asyncio.run(tc.run_pass(Client(), now=now))
+    check("one pass stays inside its budget",
+          (out["calls"], out["calls"] <= tc.CALLS_PER_PASS), (2, True))
+    st = DC.states("solana", [C])[C]
+    check("the candles and the window fetched are stored",
+          (st["state"], st["pool"], [r["tf"] for r in st["ranges"]],
+           engine.scalar("SELECT COUNT(*) FROM token_candles WHERE token=?",
+                         (C,)) > 100),
+          (DC.OK, "POOLC", ["1h"], True))
+
+    rows = outcome_rows()
+    c = rows[C]
+    check("Peak MC is the highest candle high while held, times the supply",
+          (round(c["peak_mcap"]), c["peak_mcap_kind"],
+           "1h candle high" in c["peak_mcap_note"]),
+          (5_000_000, "candles", True))
+    check("MFE 24h: the best 1h high in the opening buy's first day",
+          (c["mfe_24h"]["value"], c["mfe_24h"]["source"],
+           c["mfe_24h"]["basis"].startswith("candles:")),
+          (50.0, "candles", True))
+    check("Capture: the share of the move to the peak the average exit kept",
+          (c["capture"]["value"], c["capture"]["source"]),
+          (round((0.0035 - 2000 / 1.5e6) / (0.005 - 2000 / 1.5e6), 3),
+           "candles"))
+    check("Entry timing: where the average entry sat between low and peak",
+          (c["timing"]["value"], c["timing"]["source"],
+           "of the way from the low" in c["timing"]["basis"]),
+          ("EARLY", "candles", True))
+    check("and the row's candles say they are in",
+          (c["candles"]["state"], tc.queued("solana", C)), ("ok", False))
+
+    # Snapshot measurements WIN where they exist.
+    first_tx = c["first_buy_tx"]
+    real = fr.rows_for_txs
+    fr.rows_for_txs = lambda chain, wallet, txs: {first_tx: {
+        "mfe_pct": 12.5, "peak_capture": 0.2, "entry_timing": "LATE",
+        "timing_basis": "move: sampled"}}
+    try:
+        c = outcome_rows()[C]
+    finally:
+        fr.rows_for_txs = real
+    check("a stored snapshot value beats the candles",
+          ((c["mfe_24h"]["value"], c["mfe_24h"]["source"]),
+           (c["capture"]["value"], c["capture"]["source"]),
+           (c["timing"]["value"], c["timing"]["source"])),
+          ((12.5, "snapshots"), (0.2, "snapshots"), ("LATE", "snapshots")))
+
+    # No pool on the index: said, not fetched for ever and not a dash.
+    tc._want.clear()
+    outcome_rows()
+    tc._want.pop(("solana", E), None)
+    asyncio.run(tc.run_pass(Client(), budget=10, now=now))
+    d = outcome_rows()[D]
+    check("a token the index has no pool for says why",
+          (DC.states("solana", [D])[D]["state"], d["mfe_24h"]["state"],
+           "no pool" in (d["mfe_24h"]["why"] or ""),
+           tc.queued("solana", D)),
+          (DC.NO_POOL, "missing", True, False))
+
+    # A refusal is retried and cools the pass -- never "no pool".
+    tc._want.clear()
+    outcome_rows()
+    tc._want.pop(("solana", D), None)
+    asyncio.run(tc.run_pass(Client(), budget=10, now=now))
+    e = outcome_rows()[E]
+    check("a refused lookup is FAILED, cools the pass, and still reads "
+          "fetching",
+          (DC.states("solana", [E])[E]["state"],
+           tc._STATE["cool_until"] > now, e["mfe_24h"]["state"],
+           "refused" in (e["mfe_24h"]["why"] or "")),
+          (DC.FAILED, True, "fetching", True))
+    tc._STATE["cool_until"] = 0
+
+    # The table is bounded: the newest-fetched tokens are kept.
+    check("retention keeps the newest-fetched tokens' candles",
+          (retention.prune_token_candles(keep=2) > 0,
+           DC.states("solana", [C]), "token_candles" in retention.run_all()),
+          (True, {}, True))
+
+    page = io.open("dashboard/web/src/components/WalletIntel.tsx",
+                   encoding="utf-8").read()
+    check("the page prints the server's cells, fetching, and the at-least "
+          "peak",
+          ("r.mfe_24h?.value" in page, "r.capture?.value" in page,
+           "r.timing?.value" in page, ">fetching</span>" in page,
+           'r.peak_mcap_kind === "at_least"' in page),
+          (True, True, True, True, True))
+    app = io.open("app.py", encoding="utf-8").read()
+    check("the worker runs, is supervised, and is on /health",
+          ("_candle_worker = asyncio.create_task(candle_worker())" in app,
+           '("candle_worker", "_candle_worker", candle_worker' in app,
+           'state["token_candles"]' in app),
+          (True, True, True))
+    tc._want.clear()
+    tc._STATE["last_sweep"] = 0
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

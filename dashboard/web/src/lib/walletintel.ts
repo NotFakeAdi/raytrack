@@ -478,6 +478,17 @@ export interface TokenRow {
   cost_coverage: number | null;
 }
 
+/** One outcome cell filled by the server (`token_candles.cells`): the
+ *  stored snapshot measurement where there is one, else stored candles.
+ *  `state` "fetching" while the row's candles are queued. */
+export interface OutcomeCell {
+  value: number | string | null;
+  basis: string | null;
+  source: "snapshots" | "candles" | null;
+  state: "measured" | "missing" | "fetching";
+  why: string | null;
+}
+
 export interface OutcomeRow {
   token: string;
   symbol: string | null;
@@ -485,12 +496,25 @@ export interface OutcomeRow {
   realised_usd: number | null;
   realised_state: string;
   roi_pct: number | null;
+  /** AVERAGES on one supply: cost-weighted entry, proceeds-weighted exit. */
   entry_mcap: number | null;
   entry_mcap_basis: string | null;
+  entry_mcap_kind?: string | null;
   exit_mcap: number | null;
   exit_mcap_basis?: string | null;
+  exit_mcap_kind?: string | null;
+  avg_entry_usd?: number | null;
+  avg_exit_usd?: number | null;
+  /** The highest reading while held; "at_least" when only the highest
+   *  price the wallet traded at is known. */
   peak_mcap: number | null;
   peak_mcap_note: string | null;
+  peak_mcap_kind?: "candles" | "sampled" | "at_least" | null;
+  timing?: (OutcomeCell & { value: string | null }) | null;
+  mfe_24h?: (OutcomeCell & { value: number | null }) | null;
+  capture?: (OutcomeCell & { value: number | null }) | null;
+  candles?: { state: string; why: string | null; tf: string | null;
+              pool: string | null } | null;
   hold_seconds: number | null;
   first_buy_ts: number | null;
   last_sell_ts: number | null;

@@ -68,6 +68,9 @@ async def _nothing():
 
 app.followup_worker = _idle
 app.backfill_worker = _idle
+# The stored-candle pass calls GeckoTerminal (keyless, so removing the keys
+# does not stop it): a QA page must leave its windows queued, never fetched.
+app.candle_worker = _idle
 # The operations loop too. It is harmless with OPS_ENABLED unset, but a QA
 # seed switches it ON so the new pages have something to show -- and a
 # supervisor writing incidents underneath a page being read makes every

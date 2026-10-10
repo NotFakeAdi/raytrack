@@ -61,9 +61,15 @@ def _pick_step(span: int):
 
 async def _candles(client: httpx.AsyncClient, pool: str, step, before: int | None,
                    attempt: int = 0, net: str = "solana",
-                   token: str | None = None):
+                   token: str | None = None, *, full: bool = False,
+                   limit: int = LIMIT):
     """One page of candles, oldest first. The API returns newest first, which is
     the wrong order for a binary search.
+
+    `full` is the stored-candle pass (`services/token_candles.py`): whole
+    (ts, o, h, l, c, v) rows, and None -- not [] -- when the index REFUSED
+    (a 429 that outlasted the retries, a 5xx), because an empty answer is a
+    finding about the pool and a refusal is not.
 
     The free tier allows 30 calls a minute. A scan spends two or three, so the
     only way to meet a 429 is to land on someone else's — one short wait clears
@@ -71,7 +77,8 @@ async def _candles(client: httpx.AsyncClient, pool: str, step, before: int | Non
     for the whole scan.
     """
     tf, aggregate, _ = step
-    params = {"aggregate": aggregate, "limit": LIMIT, "currency": "usd"}
+    params = {"aggregate": aggregate, "limit": max(1, min(int(limit), LIMIT)),
+              "currency": "usd"}
     # WHICH SIDE OF THE POOL. Without this GeckoTerminal prices the pool's
     # BASE token, and when the token being scanned is the QUOTE the candles
     # describe the other side entirely -- silently, with a plausible-looking
@@ -93,11 +100,26 @@ async def _candles(client: httpx.AsyncClient, pool: str, step, before: int | Non
     if r.status_code in (429, 500, 502, 503) and attempt < 2:
         await asyncio.sleep(2 * (attempt + 1))
         return await _candles(client, pool, step, before, attempt + 1,
-                              net, token)
+                              net, token, full=full, limit=limit)
     if r.status_code != 200:
-        return []
+        # A 404 is the index saying it has no such pool: a finding. Anything
+        # else is a refusal, which the stored pass must not record as one.
+        return None if (full and r.status_code != 404) else []
 
     rows = (((r.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+    if full:
+        whole = []
+        for c in rows:
+            try:
+                ts, o, hi, lo, close = (int(c[0]), float(c[1]), float(c[2]),
+                                        float(c[3]), float(c[4]))
+                vol = float(c[5]) if len(c) > 5 and c[5] is not None else None
+            except (TypeError, ValueError, IndexError):
+                continue
+            if o > 0 and hi > 0 and lo > 0 and close > 0:
+                whole.append((ts, o, hi, lo, close, vol))
+        whole.sort()
+        return whole
     out = []
     for c in rows:
         try:

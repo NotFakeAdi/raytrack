@@ -259,6 +259,39 @@ def prune_wallet_plays(max_rows: int | None = None) -> int:
     return len(ids)
 
 
+#: Tokens whose stored candles are kept (`token_candles`), the most recently
+#: fetched first. ~500 candles a fetch, so this bounds the table near a
+#: million small rows. A pruned token loses its state row with its candles,
+#: so a page still showing it queues it again -- the bound never leaves a
+#: reader with a state that claims candles it no longer has.
+CANDLE_TOKENS_KEEP = 1500
+
+
+@safe(0)
+def prune_token_candles(keep: int | None = None) -> int:
+    """Keep the candles of the newest CANDLE_TOKENS_KEEP tokens. Returns the
+    candle rows removed."""
+    cap = CANDLE_TOKENS_KEEP if keep is None else int(keep)
+    n = int(engine.scalar("SELECT COUNT(*) AS n FROM token_candle_state",
+                          default=0) or 0)
+    if n <= cap:
+        return 0
+    rows = engine.query(
+        "SELECT chain, token FROM token_candle_state ORDER BY "
+        "COALESCE(fetched_at, tried_at, 0) ASC, token ASC LIMIT ?",
+        (min(n - cap, 2000),)) or []
+    gone = 0
+    for r in rows:
+        gone += int(engine.scalar(
+            "SELECT COUNT(*) AS n FROM token_candles WHERE chain=? AND "
+            "token=?", (r["chain"], r["token"]), default=0) or 0)
+        engine.execute("DELETE FROM token_candles WHERE chain=? AND token=?",
+                       (r["chain"], r["token"]), write=True)
+        engine.execute("DELETE FROM token_candle_state WHERE chain=? AND "
+                       "token=?", (r["chain"], r["token"]), write=True)
+    return gone
+
+
 #: How long a good-wallet roster change is kept. The roster itself is one
 #: row per good wallet and needs no bound; its event log grows per change.
 ROSTER_EVENTS_KEEP_S = 180 * 86400
@@ -443,6 +476,9 @@ def run_all() -> dict:
             # grows wallets x days, never per event.
             "entry_outcomes": prune_entry_outcomes(),
             "tracked_alerts": prune_tracked_alerts(),
+            # Stored candles for wallets' positions: the newest-fetched
+            # CANDLE_TOKENS_KEEP tokens.
+            "token_candles": prune_token_candles(),
             # LAST, AND IT IS THE ONLY STEP THAT RETURNS BYTES TO THE
             # VOLUME. Everything above frees PAGES, which SQLite keeps for
             # its own reuse; the file itself never shrinks by a single

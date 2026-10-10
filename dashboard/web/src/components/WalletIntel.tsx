@@ -21,7 +21,7 @@ import { LineChart } from "../lib/charts";
 import {
   ACTIVITY_KINDS, HEADLINE_HORIZONS, HORIZONS, stateOf,
   type ActivityRow, type FoundContext, type Holding, type HorizonRow,
-  type Intel, type OutcomeRow, type TokenRow, type TradeRow,
+  type Intel, type OutcomeCell, type OutcomeRow, type TokenRow, type TradeRow,
 } from "../lib/walletintel";
 
 /** Seconds as something a person reads: "3d 4h", "22m". */
@@ -645,8 +645,8 @@ export function Positions({ chain, p, onReplay }: {
              note="Fully exited, so the result is realised rather than marked.">
         <Table
           dense
-          head={["Token", "Capital", "Realised", "ROI", "Held", "Entry MC",
-                 "Exit MC", "Buys", "Sells"]}
+          head={["Token", "Capital", "Realised", "ROI", "Held", "Avg entry MC",
+                 "Avg exit MC", "Buys", "Sells"]}
           onRow={(i) => onReplay(p.closed[i].token)}
           rows={(p.closed ?? []).map((r) => [
             <TokenLink chain={chain} token={r.token} symbol={r.symbol} />,
@@ -713,11 +713,20 @@ export function Outcomes({ chain, o: stored, order, onOrder, address }: {
       .then(setQ).catch(() => setQ(null));
   }, [custom, period, minCap, limit, order, chain, address]);
   const o = (custom && q) ? q : stored;
+  // A cell the server filled from snapshots or stored candles
+  // (`token_candles.cells`): its value with the basis on hover, "fetching"
+  // while its candles are queued for the background pass, else a dash that
+  // says why -- never a bare dash (owner, 2026-10-10: "also see empty spaces").
+  const fetching = (why?: string | null) => (
+    <span className="muted small" title={why ?? "candles queued for the background pass"}>fetching</span>);
+  const missing = (c?: OutcomeCell | null, why?: string | null) =>
+    c?.state === "fetching" ? fetching(c.why)
+      : <span className="muted" title={c?.why ?? why ?? undefined}>—</span>;
   const table = (rows: OutcomeRow[], empty: string) => (
     <Table
       dense
-      head={["Token", "Capital", "Realised", "ROI", "Entry MC", "Peak MC",
-             "Exit MC", "Held", "Buys", "Sells", "Entry timing", "MFE 24h",
+      head={["Token", "Capital", "Realised", "ROI", "Avg entry MC", "Peak MC",
+             "Avg exit MC", "Held", "Buys", "Sells", "Entry timing", "MFE 24h",
              "Capture"]}
       rows={rows.map((r) => [
         <span>
@@ -735,20 +744,30 @@ export function Outcomes({ chain, o: stored, order, onOrder, address }: {
           {r.realised_state === "partial" && <i className="muted"> ~</i>}
         </span>,
         r.roi_pct != null ? pct(r.roi_pct) : "—",
-        <Cap value={r.entry_mcap} basis={r.entry_mcap_basis} />,
-        <Cap value={r.peak_mcap} basis={r.peak_mcap_note ?? undefined} />,
-        <Cap value={r.exit_mcap} basis={r.exit_mcap_basis ?? "reading recorded at the sell"} />,
+        // Averages on one supply (cost-/proceeds-weighted): their ratio is
+        // the price move behind the ROI beside them.
+        <Cap value={r.entry_mcap} basis={r.entry_mcap_basis} kind={r.entry_mcap_kind ?? undefined} />,
+        // The highest reading while held, never below a price it traded
+        // at; "≥" when that floor is all there is.
+        r.peak_mcap != null
+          ? <span>{r.peak_mcap_kind === "at_least" && <span className="muted" title={r.peak_mcap_note ?? undefined}>≥ </span>}
+              <Cap value={r.peak_mcap} basis={r.peak_mcap_note ?? undefined} /></span>
+          : r.candles?.state === "fetching" ? fetching(r.candles.why)
+            : <Cap value={null} basis={r.peak_mcap_note ?? undefined} />,
+        <Cap value={r.exit_mcap} basis={r.exit_mcap_basis ?? "reading recorded at the sell"} kind={r.exit_mcap_kind ?? undefined} />,
         dur(r.hold_seconds), num(r.buys), num(r.sells),
-        // Entry quality of the buy that OPENED this position, joined by its
-        // transaction (metrics). Sampled, and a missing one says why.
-        <TimingBadge timing={r.entry?.entry_timing} basis={r.entry?.timing_basis}
-                     why={r.entry_why} />,
-        r.entry?.mfe_pct != null
-          ? <span title="best sampled price in the 24h after the opening buy">{pct(r.entry.mfe_pct)}</span>
-          : <span className="muted" title={r.entry ? (r.entry.capture_state ?? "no snapshot in the 24h after the buy") : r.entry_why ?? undefined}>—</span>,
-        r.entry?.peak_capture != null
-          ? <span title="share of the sampled move its exit kept">{`${Math.round(r.entry.peak_capture * 100)}%`}</span>
-          : <span className="muted" title={r.entry ? `capture ${(r.entry.capture_state ?? "unknown").toLowerCase().replace(/_/g, " ")}` : r.entry_why ?? undefined}>—</span>,
+        // Entry quality: the stored snapshot measurement of the opening buy
+        // where there is one, else stored candles -- each says its basis.
+        r.timing?.value
+          ? <TimingBadge timing={r.timing.value} basis={r.timing.basis} />
+          : r.timing ? missing(r.timing, r.entry_why)
+            : <TimingBadge timing={r.entry?.entry_timing} basis={r.entry?.timing_basis} why={r.entry_why} />,
+        r.mfe_24h?.value != null
+          ? <span title={r.mfe_24h.basis ?? undefined}>{pct(r.mfe_24h.value)}</span>
+          : missing(r.mfe_24h, r.entry_why),
+        r.capture?.value != null
+          ? <span title={r.capture.basis ?? undefined}>{`${Math.round(r.capture.value * 100)}%`}</span>
+          : missing(r.capture, r.entry_why),
       ])}
       empty={empty}
     />

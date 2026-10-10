@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 55
+SCHEMA_VERSION = 56
 
 # Tables a deleted subsystem left behind.
 #
@@ -976,6 +976,46 @@ CREATE TABLE IF NOT EXISTS wallet_perf_daily (
   detail             JSON_,
   computed_at        INT_ NOT NULL,
   PRIMARY KEY (chain, wallet, day)
+)"""
+
+# Stored OHLCV candles (GeckoTerminal) for the tokens in wallets' positions,
+# written ONLY by `data/candles.py`. Reported (owner, 2026-10-10, "also see
+# empty spaces"): Entry timing, MFE 24h and Capture were dashes on every row
+# of a backfilled wallet, because RayTrack only samples tokens it watched
+# live and a backfilled trade never has a post-buy snapshot. A background
+# pass fetches each position's window once; the wallet page reads them and
+# never calls the provider. Every key column is NOT NULL (a NULL in a unique
+# key turns the dedup off). Bounded by `retention.prune_token_candles`.
+TABLES["token_candles"] = """
+CREATE TABLE IF NOT EXISTS token_candles (
+  chain   TEXT_ NOT NULL,
+  token   TEXT_ NOT NULL,
+  tf      TEXT_ NOT NULL,
+  ts      INT_ NOT NULL,
+  pool    TEXT_,
+  o       REAL_,
+  h       REAL_,
+  l       REAL_,
+  c       REAL_,
+  v       REAL_,
+  PRIMARY KEY (chain, token, tf, ts)
+)"""
+
+# What the candle pass knows about each token: the pool it read, the windows
+# it has fetched (`ranges`, [{tf, step, from, to}]), and -- when the provider
+# had nothing -- why, so the page says it instead of a dash.
+TABLES["token_candle_state"] = """
+CREATE TABLE IF NOT EXISTS token_candle_state (
+  chain       TEXT_ NOT NULL,
+  token       TEXT_ NOT NULL,
+  pool        TEXT_,
+  state       TEXT_ NOT NULL,
+  why         TEXT_,
+  ranges      JSON_,
+  attempts    INT_ NOT NULL DEFAULT 0,
+  tried_at    INT_,
+  fetched_at  INT_,
+  PRIMARY KEY (chain, token)
 )"""
 
 # ---------------------------------------------------- users and analytics --
@@ -2495,6 +2535,8 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_entryout_token ON tracked_entry_outcomes(chain, token, entry_ts)",
     "CREATE INDEX IF NOT EXISTS ix_entryout_state ON tracked_entry_outcomes(state, updated_at)",
     "CREATE INDEX IF NOT EXISTS ix_perfday_day ON wallet_perf_daily(day)",
+    # The candle retention keeps the most recently fetched tokens.
+    "CREATE INDEX IF NOT EXISTS ix_candlestate_fetched ON token_candle_state(fetched_at)",
     "CREATE INDEX IF NOT EXISTS ix_dqueue_state ON discovery_queue(state, requested_at)",
     # ---- scantraders ---- the drain's "oldest waiting", and the Discovery
     # list's "tokens a discovery request walked".

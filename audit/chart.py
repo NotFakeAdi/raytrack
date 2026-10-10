@@ -90,25 +90,52 @@ async def top_pool(client: httpx.AsyncClient, mint: str,
     request 404s and a brand new token, the kind most likely to be pasted, gets
     no chart at all.
     """
+    got = await pools(client, mint, network)
+    return got[0]["address"] if got else None
+
+
+async def pools(client: httpx.AsyncClient, mint: str,
+                network: str = "solana") -> list | None:
+    """The token's pools, deepest first: [{address, liq_usd, created_ts}].
+
+    [] when the index answered and lists none (a finding), None when it
+    refused or the call failed (not one) -- the stored-candle pass records
+    the first and retries the second. `top_pool` is the first of these.
+    """
     try:
         r = await client.get(
             f"{GT}/{network}/tokens/{mint}/pools", params={"page": 1},
             headers={"accept": "application/json"}, timeout=TIMEOUT)
+        if r.status_code == 404:
+            return []
         if r.status_code != 200:
             return None
         rows = (r.json() or {}).get("data") or []
     except Exception:
         return None
-    best, best_liq = None, -1.0
+    out = []
     for row in rows:
         attrs = row.get("attributes") or {}
+        if not attrs.get("address"):
+            continue
         try:
             liq = float(attrs.get("reserve_in_usd") or 0)
         except (TypeError, ValueError):
             liq = 0.0
-        if attrs.get("address") and liq > best_liq:
-            best, best_liq = attrs["address"], liq
-    return best
+        created = None
+        try:
+            from datetime import datetime
+            raw = attrs.get("pool_created_at")
+            if raw:
+                created = int(datetime.fromisoformat(
+                    str(raw).replace("Z", "+00:00")).timestamp())
+        except (TypeError, ValueError):
+            created = None
+        out.append({"address": attrs["address"], "liq_usd": liq,
+                    "created_ts": created})
+    # Stable on ties, deepest first -- the order `top_pool` always picked.
+    out.sort(key=lambda p: -p["liq_usd"])
+    return out
 
 
 def _compact(v, _=None) -> str:

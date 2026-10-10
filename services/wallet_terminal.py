@@ -609,7 +609,10 @@ def _fill_found(disc: dict, book: dict) -> None:
                 f["entry_price_usd"] = near["price_usd"]
                 filled.append("entry price")
         b = books.get(tok)
-        em = (b or {}).get("entry_market") or {}
+        # The wallet's own buy, not the position's average: the sighting is
+        # about one moment.
+        em = ((b or {}).get("first_buy_market")
+              or (b or {}).get("entry_market") or {})
         if f.get("entry_mcap") is None and em.get("mcap_usd") is not None:
             f["entry_mcap"] = em["mcap_usd"]
             f["entry_mcap_basis"] = (f"the position's entry, "
@@ -937,6 +940,7 @@ def outcomes_for(chain: str, addr: str, book: dict, **kw) -> dict:
     capture. One read for the whole table. A row whose first buy was never
     measured forward carries `entry` None with the reason -- never a zero."""
     from services import forward_returns as fr
+    from services import token_candles as tc
     got = ledger.outcomes(book, **kw)
     rows = [*(got.get("wins") or []), *(got.get("losses") or [])]
     found = fr.rows_for_txs(chain, addr,
@@ -953,6 +957,29 @@ def outcomes_for(chain: str, addr: str, book: dict, **kw) -> dict:
                           "this position's first buy has no forward "
                           "measurement stored — unpriced, under a day old, "
                           "or bought before measuring began")
+    # THE EMPTY CELLS (owner, 2026-10-10, "also see empty spaces"): a row
+    # whose snapshot measurement left a cell empty gets it from STORED
+    # candles; one whose candles are not stored yet is queued for the
+    # background pass (no provider call here) and reads "fetching".
+    books = book.get("books") or {}
+    now = int(book.get("now") or _now())
+    need = {}
+    for r in rows:
+        e = r.get("entry") or {}
+        need[r["token"]] = (e.get("mfe_pct") is None
+                            or e.get("peak_capture") is None
+                            or e.get("entry_timing") in (None, "UNKNOWN"))
+    mine = {r["token"]: books[r["token"]] for r in rows if r["token"] in books}
+    cs = tc.read(chain, mine, need=need, now=now) if mine else {}
+    peaks = ledger.peak_caps(chain, book, list(mine), candles=cs, now=now)
+    for r in rows:
+        p = peaks.get(r["token"]) or {}
+        r["peak_mcap"] = p.get("mcap_usd")
+        r["peak_mcap_kind"] = p.get("kind")
+        r["peak_mcap_note"] = p.get("note")
+        b = books.get(r["token"])
+        if b is not None:
+            tc.cells(r, b, cs.get(r["token"]), now=now)
     return got
 
 
@@ -1300,9 +1327,11 @@ def freshie(chain: str, addr: str, book: dict, prof: dict, disc: dict) -> dict:
                        "symbol": first_trade.get("symbol"),
                        "usd": first_trade["usd"], "qty": first_trade["qty"],
                        "price_usd": first_trade["price_usd"],
-                       "mcap_usd": (first_book.get("entry_market") or {})
+                       "mcap_usd": (first_book.get("first_buy_market")
+                                    or first_book.get("entry_market") or {})
                        .get("mcap_usd"),
-                       "mcap_basis": (first_book.get("entry_market") or {})
+                       "mcap_basis": (first_book.get("first_buy_market")
+                                      or first_book.get("entry_market") or {})
                        .get("basis")}
                       if first_trade else None),
         "after_first_buy": {
@@ -1934,12 +1963,10 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
     # read by financials, holdings, positions and the reconciliation alike.
     canon = ledger.holdings(book, limit=5, **balances_of(port))
 
-    peaks = ledger.peak_caps(chain, book)
-    for token, b in (book.get("books") or {}).items():
-        b["peak_mcap"] = peaks.get(token)
-        b["peak_mcap_note"] = ("highest SAMPLED reading since this wallet's "
-                               "first buy — readings are taken when something "
-                               "causes one, so the true high may be higher")
+    # The peak cap is decided per outcome row in `outcomes_for` (each
+    # position's own holding window, candles, the traded floor) -- here it
+    # was stamped for the page only, so the custom-query route, which reads
+    # the cached book, printed no peak at all.
 
     out: dict = {"ok": True, "chain": chain, "address": addr,
                  "generated_at": _now()}

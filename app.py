@@ -75,12 +75,16 @@ _alpha_worker: asyncio.Task | None = None
 # which is why it went unnoticed, and why a restart would have created a
 # second task while the first kept going.
 _backfill_worker: asyncio.Task | None = None
+# Stored candles for wallets' positions (services/token_candles): a bounded
+# GeckoTerminal pass the wallet page queues and never waits on.
+_candle_worker: asyncio.Task | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global client, _worker, _nansen_worker
     global _ops_worker, _backfill_worker, _alpha_worker, _dqueue_worker
+    global _candle_worker
     db.init()
     store.load_settings()
     # The durable store, opened and migrated on every boot. Idempotent, and it
@@ -159,6 +163,9 @@ async def lifespan(_: FastAPI):
     # and a deploy with no provider keys runs every job to FAILED/UNAVAILABLE
     # with the env var named -- it cannot fail the boot.
     _backfill_worker = asyncio.create_task(backfill_worker())
+    # The empty Entry timing / MFE / Capture cells (owner, 2026-10-10):
+    # candles for the windows wallet pages asked about, a few calls a pass.
+    _candle_worker = asyncio.create_task(candle_worker())
     # The autonomous engine, the pattern layer and the learning layer had
     # workers here until they were retired whole; see
     # docs/ARCHIVE_AUTONOMOUS_AND_LEARNING.md before bringing one back.
@@ -188,6 +195,8 @@ async def lifespan(_: FastAPI):
         _nansen_worker.cancel()
     if _backfill_worker:
         _backfill_worker.cancel()
+    if _candle_worker:
+        _candle_worker.cancel()
     # Shutdown. Anything the per-buy coalescing was holding is written first --
     # a graceful stop should lose nothing, and a redeploy is the common case.
     try:
@@ -3066,6 +3075,19 @@ async def backfill_worker() -> None:
         print("[backfill worker]", type(e).__name__, str(e)[:120])
 
 
+async def candle_worker() -> None:
+    """Candles for the positions wallet pages show (services/token_candles):
+    at most CALLS_PER_PASS GeckoTerminal calls every PASS_EVERY seconds,
+    the page's asks first. The page queues; this fetches; neither waits."""
+    try:
+        from services import token_candles
+        await token_candles.worker(lambda: client)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:                                   # noqa: BLE001
+        print("[candle worker]", type(e).__name__, str(e)[:120])
+
+
 async def discovery_queue_worker() -> None:
     """Drain the re-scan queue, ONE contract at a time.
 
@@ -3239,6 +3261,7 @@ def _register_workers() -> None:
     specs = [
         ("followup_worker", "_worker", followup_worker, None, True),
         ("backfill_worker", "_backfill_worker", backfill_worker, None, False),
+        ("candle_worker", "_candle_worker", candle_worker, None, False),
         ("nansen_worker", "_nansen_worker", nansen_worker,
          _nansen_health, False),
         # `own_health`, NOT `_ops_health`. The deep block includes the
@@ -3689,6 +3712,14 @@ def _health_doc():
                                            _outcomes.health)
     except Exception as e:                                   # noqa: BLE001
         state["tracked_outcomes"] = {"error": f"{type(e).__name__}"}
+
+    # Stored candles for wallets' positions: what the pass fetched, what it
+    # may spend, and what is queued. Its own counters -- no store read.
+    try:
+        from services import token_candles as _candles
+        state["token_candles"] = _timed(_t, "token_candles", _candles.health)
+    except Exception as e:                                   # noqa: BLE001
+        state["token_candles"] = {"error": f"{type(e).__name__}"}
 
     # Owner section 46: do wallet signals reach the home group, in ONE
     # sentence at the top of the document, and a refused id is LOUD. A typo

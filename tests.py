@@ -2527,24 +2527,33 @@ def test_any_alert_card_is_short_precise_and_lets_you_copy_the_buyer():
                        "/100", "🎯", "◆")
            if any(x in c for c, _, _ in shown.values())], [])
 
-    # Not yet on v3 (the porting order in docs/CARD_SYSTEM_V3.md): the
-    # follow-up and the tracking update keep v2's glance until they move.
+    # The follow-up is on v3 too (owner 2026-10-10, "design it like a pro"):
+    # it replies to the alert but may land without it, so the buyer is the
+    # linked short form on line 2 and 📋 Copy wallet in the copy row the
+    # worker sends (`followup_worker`) -- no longer a 👤 line of hex -- and
+    # the CA is whole in the foot.
     fu = render.followup({
         "symbol": "ASTEROID", "horizon": "1h", "state": "reduced",
         "sold_usd": 2400.0, "detail": {"sold_share_pct": 93.0,
                                        "realised_usd": 1400.0},
         "market_pct": 84.0, "signal_score": 86.0, "wallet": owner,
         "token": mint, "chain": "base"})
-    text = re.sub(r"<[^>]+>", "", fu)
-    check("follow-up: at most nine lines, 900 visible characters",
-          (len([l for l in text.split(chr(10)) if l.strip()]) <= 9,
-           len(text) <= 900), (True, True))
-    check("follow-up: the buyer and the CA whole",
-          (f"<code>{owner}</code>" in fu, f"<code>{mint}</code>" in fu),
-          (True, True))
-    check("follow-up: Telegram accepts it", _tg_html_errors(fu), [])
+    fu_kb = {"inline_keyboard": render.fit_rows(render.copy_row(owner, mint))}
+    check("follow-up: keeps the one skeleton",
+          cf.skeleton_problems(fu, fu_kb, cf.Fixture(
+              "follow-up", None, kind="followup", wallet=owner, mint=mint,
+              traits=frozenset({"token", "single_wallet", "reply"}))), [])
+    check("follow-up: line 1 is what the wallet did, the share by quantity",
+          fu.split(chr(10))[0].startswith("⏱ <b>1h · SOLD 93%</b> · <a href="),
+          True)
+    check("follow-up: the buyer linked on line 2, the CA whole, no score",
+          (">0x1111…1111</a>" in fu.split(chr(10))[1],
+           f"CA <code>{mint}</code>" in fu, "/100" in fu), (True, True, False))
+    check("the worker sends the copy row with it",
+          'audit_render.copy_row(step.get("wallet"),' in open(
+              app.__file__, encoding="utf-8").read(), True)
 
-    # The digest cards are a glance too: a tracking update shows at most
+    # The digest cards keep the budget: a tracking update shows at most
     # TRACK_ROWS wallet events, two lines each, every wallet whole.
     W = ["0x" + f"{i:040x}" for i in range(9)]
     upd = render.tracking_update(
@@ -2601,14 +2610,19 @@ def test_every_alert_card_follows_the_one_skeleton():
               "render.watch_alert", "render.watch_dca",
               "ops.cards.wallet_alert", "alerts.buy_card",
               "alerts.sell_card", "alerts.transfer_card",
-              "alerts.followup_card", "alerts.confluence_card"}, True)
+              "alerts.followup_card", "alerts.confluence_card",
+              "render.tracked_multiple", "render.followup",
+              "render.tracking_update", "render.wallet_track_update",
+              "render.roster_update_card"}, True)
     import inspect
     import re as _re
     import alerts
     from audit import render
     for fn in (render.watch_alert, render.watch_dca, alerts.buy_card,
                alerts.sell_card, alerts.transfer_card, alerts.followup_card,
-               alerts.confluence_card):
+               alerts.confluence_card, render.tracked_multiple,
+               render.followup, render.tracking_update,
+               render.wallet_track_update, render.roster_update_card):
         src = inspect.getsource(fn)
         check(f"{fn.__name__} is assembled by cardkit, not by hand",
               (bool(_re.search(r"\b(cardkit|kit)\.card\(", src)),
@@ -2634,9 +2648,12 @@ def test_every_alert_card_follows_the_one_skeleton():
            "· 36 earlier txs here" in card("watch first buy · 36 earlier")),
           (False, False, True, True))
     for name, t in built.items():
+        # A nickname is the room's own word ("UncleWhale"), not a claim
+        # about money: only the card's words are held to H4 -- the nicknames
+        # are stripped, and the phrase's WORD is matched, not a substring.
         who = t.split("\n")[1]
-        # The phrase's word, not a nickname that contains it: "UncleWhale"
-        # is what a person called the wallet, not a claim about its money.
+        for nick in cf.NAMES.values():
+            who = who.replace(nick, "")
         if _re.search(r"\bwhale\b", cardkit.visible(who).lower()):
             check(f"H4 {name}: a whale only beside the money it claims",
                   any(l.startswith(("Worth <b>", "Holds <b>",
@@ -2685,6 +2702,36 @@ def test_every_alert_card_follows_the_one_skeleton():
           ("≈$1.1k now, not proceeds" in card("moved out · to a known"),
            "a transfer, not a sale" in card("moved out · to a wallet")),
           (True, True))
+    # The follow-ups and digests keep every honesty rule through the port.
+    blind_fu = card("watch follow-up 1h · a sale nobody could price")
+    check("H1 a sale nobody priced: 'unpriced', realised unknown, no $0",
+          ("Sold <i>unpriced</i>" in blind_fu,
+           "Realised <i>unknown, the sale was not priced</i>" in blind_fu,
+           "Token <i>move not measured" in blind_fu, "$0" in blind_fu),
+          (True, True, True, False))
+    evm = card("watch follow-up 1h · Base, nothing seen")
+    check("unknown is NOTHING SEEN with its basis, never holding",
+          ("NOTHING SEEN" in line1(evm), "HOLDING" in evm,
+           "Basis <i>no further trades crossed a watched pool</i>" in evm),
+          (True, False, True))
+    fdv = card("2x since buy · sold 40%")
+    check("a rung: the peak a floor, an FDV labelled, realised unknown",
+          ("Peak <b>at least 3.4x</b>" in card("3x since buy · no sell"),
+           "Now <b>$327k</b> FDV" in fdv, "Realised <i>unknown</i>" in fdv,
+           "10% moved out, not a sale" in fdv,
+           "Sold <i>no sell seen since its buy</i>"
+           in card("3x since buy · no sell"),
+           "Sent <b>all</b> · a transfer, not a sale"
+           in card("3x since buy · bag moved")),
+          (True, True, True, True, True, True))
+    cross = card("token tracking update · a wallet over the line")
+    check("a crossing is a holding: never bought, never a net",
+          ("now holds <b>$25.0k</b>" in cross, "bought" in cross,
+           "NET" in cross), (True, False, False))
+    check("a count that could not be read is said, never 0",
+          ("could not be read" in card("good wallets roster · count unread"),
+           "0 good" in card("good wallets roster · count unread")),
+          (True, False))
     check("the strict budget is real: an over-long card raises in tests",
           _raises(lambda: cardkit.card(
               cardkit.head("buy", "$1"), panel_html=cardkit.panel(
@@ -12911,10 +12958,15 @@ def test_the_tracking_update_carries_the_button_that_stops_it():
     check("the pass sent one update", out["sent"], 1)
     msg = sent[0]
     kb = (msg.get("reply_markup") or {}).get("inline_keyboard") or []
-    datas = [b.get("callback_data") for r in kb for b in r]
+    # A copy_text button carries no callback (CARD SYSTEM v3's 📋 Copy CA
+    # leads the keyboard), so only the callbacks are read here.
+    datas = [b.get("callback_data") for r in kb for b in r
+             if b.get("callback_data")]
     check("the update carries buttons at all", bool(kb), True)
-    check("including one that stops it",
-          any(str(d).startswith("a:tk:st:") for d in datas), True)
+    check("the CA one tap to copy, first",
+          kb[0][0].get("copy_text"), {"text": TOK})
+    check("including one that stops it, alone on the last row",
+          ([str(b.get("callback_data"))[:8] for b in kb[-1]]), ["a:tk:st:"])
     check("and one that opens the settings",
           any(str(d).startswith("a:tk:ed:") for d in datas), True)
     check("every callback still fits Telegram's limit",
@@ -12925,7 +12977,9 @@ def test_the_tracking_update_carries_the_button_that_stops_it():
     plain = re.sub(r"<[^>]+>", "", msg["text"])
     check("the card no longer tells you to go and find the token",
           "Open the token" in plain, False)
-    check("but still says when it runs out", "expires in" in plain, True)
+    # "ends in", the v3 meta's word (owner 2026-10-10, "design it like a
+    # pro"): "expires in" was the v2 footer's.
+    check("but still says when it runs out", "ends in" in plain, True)
     check("and never says 'expires in expired'",
           "expires in expired" in plain, False)
 
@@ -12977,6 +13031,7 @@ def test_a_position_crossing_is_not_a_purchase_and_every_wallet_links_out():
     which is what makes the card unable to confuse them again.
     """
     import os
+    import re
     import tempfile
     from data import store as ds
     ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "cross.db"))
@@ -13010,18 +13065,25 @@ def test_a_position_crossing_is_not_a_purchase_and_every_wallet_links_out():
     card = render.tracking_update(sub, evs, {"marketCap": 3_500_000})
     check("the card says what it means", "now holds <b>$146k</b>" in card, True)
     check("and never calls it a purchase", "bought" in card, False)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): line 1
+    # counts the crossing in the card's words, "1 WALLET OVER $10.0k".
     check("the summary counts a crossing as a crossing",
-          "1 position crossing" in card, True)
-    check("and never as a new buy", "new buy" in card, False)
+          "<b>1 WALLET OVER $10.0k</b>" in card.split(chr(10))[0], True)
+    check("and never as a trade", ("new buy" in card, "TRADE" in card),
+          (False, False))
     # A card of nothing but crossings has no flow to report, and "net +$0"
     # would read as a day of balanced trading rather than as no trade seen.
-    check("no net is claimed when nothing moved", "net" in card, False)
+    check("no net is claimed when nothing moved", "net" in card.lower(), False)
 
     # THE REPORTED ASK: somewhere to go, beside the thing you can copy.
     check("the full address is still copyable", f"<code>{W1}</code>" in card, True)
     check("and now links out",
           f'href="https://etherscan.io/address/{W1}"' in card, True)
-    check("labelled with where it actually goes", "etherscan.io</a>" in card, True)
+    # v3: the wallet's own word is the link (one destination, one word);
+    # the explorer is where the tap goes, on the wallet's own chain.
+    check("the link is the wallet's word, right above its address",
+          bool(re.search(r'href="https://etherscan\.io/address/' + W1
+                         + r'">Wallet</a> now holds', card)), True)
     # The link is the canonical explorer; the keyless API stays Blockscout.
     # They are different choices and were sharing an answer.
     check("the API is not the link",
@@ -13110,7 +13172,11 @@ def test_a_tracking_card_names_the_token_the_reading_already_identified():
     check("the pass sent the update", out["sent"], 1)
     plain = re.sub(r"<[^>]+>", "", sent[0]["text"])
 
-    check("the card leads with the ticker", plain.startswith("🔔 $PUMP"), True)
+    # CARD SYSTEM v3: line 1 is the event, then the ticker it is about
+    # ("🔔 LIQUIDITY ▼ 50% · $PUMP").
+    check("the card leads with the ticker",
+          (plain.startswith("🔔 "), plain.split(chr(10))[0].endswith(" · $PUMP")),
+          (True, True))
     check("not with a shortened address", "EygStH…" in plain, False)
     check("the full name is beside it", "Pump Science" in plain, True)
     check("and the contract is still printed in full", TOK in plain, True)
@@ -16282,14 +16348,18 @@ def test_a_followup_says_what_the_wallet_did_not_what_the_chart_did():
     check("and it is worth sending", bool(sold["significant"]), True)
 
     card = render.followup({**sold, "symbol": "ASTEROID", "signal_score": 86.0})
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): line 1 IS
+    # what the wallet did, its share by quantity in the tag.
     check("the card leads with what the wallet did",
-          "sold part of the position" in card, True)
+          card.split(chr(10))[0].startswith("⏱ <b>1h · SOLD 93%</b>"), True)
     check("the share is by quantity, not proceeds over cost",
           "93%" in card, True)
     check("the market is present but second",
-          card.index("Sold") < card.index("Token"), True)
-    check("and it ties back to the call it grades",
-          "Original signal: 86/100" in card, True)
+          card.index("Sold <b>") < card.index("Token <b>"), True)
+    # It ties back to the alert it grades in words ("since the alert"); the
+    # signal score is the dashboard's -- no x/100 on a reply (v3, P7).
+    check("and it ties back to the call it grades, without a score",
+          ("since the alert" in card, "/100" in card), (True, False))
 
 
 def test_a_followup_does_not_fire_six_times_to_say_nothing():
@@ -16392,11 +16462,12 @@ def test_the_outcome_keeps_the_market_and_the_wallet_apart():
     check("and the sampling basis is stated",
           "not a continuous high" in out["market"]["basis"], True)
 
-    card = render.outcome_card(aid, out, "ASTEROID")
-    check("the card has both sections",
-          "MARKET" in card and "WALLET" in card, True)
-    check("an unmeasured horizon prints as unavailable", "n/a" in card, True)
-    check("never as a flat zero", "0.0%" in card, False)
+    # `render.outcome_card` was written, tested and never wired (nothing
+    # sent it); CARD SYSTEM v3 deleted it rather than port a card nobody
+    # receives (docs/CARD_SYSTEM_V3.md, section 8). The outcome is the
+    # dashboard's: the data above keeps the two halves apart.
+    check("no unwired outcome card is left to drift",
+          hasattr(render, "outcome_card"), False)
 
 
 def test_a_wallets_last_signals_keep_alert_time_and_outcome_apart():
@@ -18068,7 +18139,8 @@ def test_no_change_sends_nothing_and_an_event_sends_once():
     out = asyncio.run(app.run_tracking(None, _no_market, send))
     check("the event was found", out["events"], 1)
     check("and told exactly once", len(sent), 1)
-    check("naming what happened", "Whale buy" in sent[0]["text"], True)
+    check("naming what happened (v3: the wallet's kind, the verb)",
+          "Whale</a> bought" in sent[0]["text"], True)
 
     # Idempotency of the scheduler: running the pass again immediately must
     # not re-send. The check moved next_check_ts, so nothing is due.
@@ -18398,7 +18470,8 @@ def test_the_tracking_card_never_renders_a_no_change():
     card = render.tracking_update(
         sub, [{"event": "whale_buy", "label": "Whale buy",
                "wallet": "0x" + "a" * 40, "usd": 42_000.0}], {})
-    check("the event is named", "Whale buy" in card, True)
+    # v3 says the event in the card's words: the wallet's kind, the verb.
+    check("the event is named", "Whale</a> bought" in card, True)
     check("the wallet is shown", "0xaa" in card, True)
     check("the money is shown", "$42.0k" in card, True)
     check("and it fits Telegram", len(card) <= render.CAP, True)
@@ -18537,7 +18610,8 @@ def test_the_whole_acceptance_scenario_end_to_end():
     check("the event fired", out["events"], 1)
     check("ONE meaningful message", len(sent), 1)
     check("addressed to the room that asked", sent[0]["chat_id"], CHAT)
-    check("naming the event", "Whale buy" in sent[0]["text"], True)
+    check("naming the event (v3: the wallet's kind, the verb)",
+          "Whale</a> bought" in sent[0]["text"], True)
     check("and still no provider call", out["calls"], 0)
 
     # The follow-up half is unlocked by the same subscription.
@@ -28544,23 +28618,26 @@ def test_tracking_updates_are_self_contained_events():
     ]
     card = render.tracking_update({"token": "Tok" + "t" * 40, "symbol": "PUMP"}, ev)
     plain = re.sub(r"<[^>]+>", "", card)
+    # CARD SYSTEM v3 (owner 2026-10-10: "unorganised, poor texting and
+    # formatting ... design it like a pro"): line 1 counts the trades with
+    # the net flow; each entry is the wallet's kind, the verb and the money,
+    # then its address. Quantities before and after are the dashboard's.
     check("a summary counts what happened, with the net flow",
-          "1 new buy · 1 sell · net +$1.4k" in plain, True)
-    check("one trade from two feeds is one entry with both labels",
-          (plain.count("Whale buy · Wallet adds"), plain.count("bought $2.5k")), (1, 1))
+          plain.split(chr(10))[0].startswith("🔔 2 TRADES · NET +$1.4k"), True)
+    check("one trade from two feeds is one entry",
+          (plain.count("Whale bought $2.5k"), plain.count("bought")), (1, 1))
     check("with the recorded entry MC, not the derived one",
-          "bought $2.5k at $754k MC" in plain, True)
-    check("the position before and after", "position 0 → 3.3M" in plain, True)
-    check("a sell says what share went", "sold $1.1k (40% of the position)" in plain, True)
+          "Whale bought $2.5k · at $754k MC" in plain, True)
+    check("a sell says what share went",
+          "Wallet sold $1.1k · 40% of the bag" in plain, True)
     check("each wallet's full address is there to copy",
           (f"<code>{W1}</code>" in card, f"<code>{W2}</code>" in card), (True, True))
-    # CARD STYLE v2 ("any card we get, I dont want too long info"): each
-    # entry is TWO lines -- what it did, then the wallet -- so the label
-    # carries why it was flagged and the judge's sentence stays off the card.
-    entry = [l for l in plain.split(chr(10)) if "Whale buy · Wallet adds" in l][0]
-    check("an entry is one line of facts", ("bought $2.5k" in entry,
-                                             "position 0 → 3.3M" in entry),
-          (True, True))
+    # Each entry is TWO lines -- what it did, then the wallet -- so the
+    # judge's sentence stays off the card.
+    entry = [l for l in plain.split(chr(10)) if "Whale bought" in l][0]
+    check("an entry is one line of facts", ("$2.5k" in entry,
+                                             "holds $312k" in entry),
+          (True, False))
     check("and the card is a glance", len([l for l in plain.split(chr(10))
                                            if l.strip()]) <= 8, True)
 
@@ -28575,8 +28652,9 @@ def test_a_tracking_update_shows_a_drained_pools_liquidity_as_under_a_dollar_not
         {"token": "So1" + "a" * 40, "symbol": "X", "chain": "solana"},
         [{"event": "price_move", "pct": 50, "label": "price"}],
         {"marketCap": 1e6, "liquidityUsd": 0.4})
+    # v3 draws the pool as a panel row ("Liq <$1"), not "<$1 liq".
     check("the entity is escaped once, so Telegram shows <$1",
-          ("&lt;$1 liq" in t, "&amp;lt;" in t), (True, False))
+          ("Liq <b>&lt;$1</b>" in t, "&amp;lt;" in t), (True, False))
 
 
 def test_discovery_keeps_what_its_category_tabs_show():
@@ -38496,17 +38574,22 @@ def test_a_tracked_buy_at_338k_that_reaches_12x_is_told_10x_once_as_a_reply_to_i
         check("threaded under that card",
               (x["reply_to_message_id"], x["allow_sending_without_reply"]),
               (901, True))
+        # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"):
+        # line 1 is the rung, "10x SINCE BUY"; the panel rows say the rest.
         check("the highest rung crossed, once",
-              ("<b>10x</b>" in txt, "<b>2x</b>" in txt, "<b>5x</b>" in txt),
+              ("<b>10x SINCE BUY</b>" in txt, "<b>2x" in txt, "<b>5x" in txt),
               (True, False, False))
         check("from the entry cap, sampled honestly",
-              ("Entry MC $338k" in txt, "11.0x at the last reading" in txt,
-               "peak at least 12.0x" in txt), (True, True, True))
+              ("$338k at its buy" in txt, "11x at the last reading" in txt,
+               "Peak <b>at least 12x</b>" in txt), (True, True, True))
         check("what the wallet did, claiming no more than was seen",
               "no sell seen" in txt, True)
+        # The buyer is its linked short form and the 📋 copy button below;
+        # the CA is whole in the foot.
         check("buyer and CA tap-to-copy, named as the room named it",
-              (f"<code>{W}</code>" in txt, f"<code>{TOK}</code>" in txt,
-               "calid good" in txt), (True, True, True))
+              (f'address/{W}"' in txt, f"CA <code>{TOK}</code>" in txt,
+               txt.split(chr(10))[1].startswith("calid good · ")),
+              (True, True, True))
         check("copy buttons first",
               [b.get("copy_text", {}).get("text")
                for b in x["reply_markup"]["inline_keyboard"][0]], [W, TOK])
@@ -38534,10 +38617,11 @@ def test_a_tracked_buy_at_338k_that_reaches_12x_is_told_10x_once_as_a_reply_to_i
         TO.sample_pass(now=now)
         asyncio.run(TO.multiples_pass(send, now=now + 120))
         check("a higher rung is a new reply",
-              ["<b>20x</b>" in y["text"] for y in sent], [False, True])
+              ["<b>20x SINCE BUY</b>" in y["text"] for y in sent],
+              [False, True])
         check("carrying what the wallet did since",
-              ("sold <b>40%</b>" in sent[-1]["text"],
-               "realised <b>+$1.8k</b>" in sent[-1]["text"],
+              ("Sold <b>40%</b>" in sent[-1]["text"],
+               "Realised <b>+$1.8k</b>" in sent[-1]["text"],
                sent[-1]["reply_to_message_id"]), (True, True, 901))
     finally:
         _personal_restore(saved)
@@ -38827,7 +38911,8 @@ def test_a_confluence_card_gets_one_rung_reply_however_many_of_its_wallets_cross
         TO._announced.clear()
         asyncio.run(TO.multiples_pass(send, now=now + 60))
         check("and one more at the next rung, not one per wallet",
-              ["<b>3x</b>" in x["text"] for x in sent], [False, True])
+              ["<b>3x SINCE BUY</b>" in x["text"] for x in sent],
+              [False, True])
     finally:
         _personal_restore(saved)
 
@@ -38906,8 +38991,9 @@ def test_a_tracked_wallets_sells_and_transfers_update_its_entry_by_quantity_and_
               (n["realised_usd"], n["cost_usd"], bool(n["unknown"].get("realised"))),
               (None, None, True))
         check("and the card says realised unknown",
-              "realised unknown" in render._multiple_wallet_line(
-                  TO.payload(n, 2, None)), True)
+              "Realised <i>unknown</i>" in "\n".join(filter(
+                  None, render._multiple_wallet_rows(TO.payload(n, 2, None)))),
+              True)
 
         # Backfilled AFTER the fact: an older buy into the bag q7 opened.
         _otrade(W, TOK, "buy", 50.0, 100.0, T0 + 250, "q0")
@@ -39107,11 +39193,14 @@ def test_a_personal_list_wallets_token_is_sampled_every_5_minutes_while_young_an
 
 
 def test_a_rung_reply_is_a_glance_and_never_claims_more_than_it_sampled():
-    """CARD STYLE v2 ("I won't read a one pager"): the rung reply is a few
-    short lines -- event, market, what the wallet did, the buyer and CA in
-    full, links -- ending with fit(). An exit says the multiple it exited
-    at; a bag moved out is "not a sale"; an FDV is labelled FDV; a cap the
-    last reading did not carry is not printed; a peak is "at least"."""
+    """CARD STYLE v2 ("I won't read a one pager") made the rung reply a few
+    short lines; CARD SYSTEM v3 (owner 2026-10-10: "unorganised, poor
+    texting and formatting ... design it like a pro") makes it the one
+    skeleton -- '🚀 3x SINCE BUY · $HeeHaw', who, ONE box, the CA, the meta
+    -- assembled by `cardkit.card`. The honesty stays: an exit says the
+    multiple it exited at; a bag moved out is "not a sale"; an FDV is
+    labelled FDV; a cap the last reading did not carry is not printed; a
+    peak is "at least"."""
     import inspect
     import re
     from audit import render
@@ -39125,26 +39214,32 @@ def test_a_rung_reply_is_a_glance_and_never_claims_more_than_it_sampled():
             "entry_tx": "sigX", "dashboard_url": None}
     t = render.tracked_multiple(base)
     visible = re.sub(r"<[^>]+>", "", t)
-    check("a glance: few lines, short", (len(t.split("\n")) <= 8,
+    check("a glance: few lines, short", (len(t.split("\n")) <= 10,
                                          len(visible) < 600), (True, True))
-    check("an exit says where", ("exited at <b>2.1x</b>" in t,
-                                 "realised <b>+$2.1k</b>" in t), (True, True))
-    check("the peak is a floor", "peak at least 3.4x" in t, True)
-    check("links: chart, the buy, the wallet",
-          ("Chart</a>" in t, "Buy tx</a>" in t, "Wallet</a>" in t), (True, True, True))
+    check("line 1 is the rung, then the ticker",
+          visible.split("\n")[0], "🚀 3x SINCE BUY · $HeeHaw")
+    check("an exit says where", ("Sold <b>all</b> · exited at 2.1x" in t,
+                                 "Realised <b>+$2.1k</b>" in t), (True, True))
+    check("the peak is a floor",
+          "Peak <b>at least 3.4x</b> · 3.1x at the last reading" in t, True)
+    check("links: the chart on the ticker, the buy, the wallet's short form",
+          ('">$HeeHaw</a>' in t, "Buy tx</a>" in t,
+           t.split("\n")[1].startswith("calid good · <a href=")
+           and f'address/{W}">Glncww…wwww</a>' in t), (True, True, True))
     moved = render.tracked_multiple({**base, "state": "TRANSFERRED"})
-    check("a moved bag is not a sale", "not a sale" in moved, True)
+    check("a moved bag is not a sale", "a transfer, not a sale" in moved, True)
     fdv = render.tracked_multiple({**base, "now_is_fdv": True})
-    check("an FDV is called an FDV", "→ FDV <b>$1.2M</b>" in fdv, True)
+    check("an FDV is called an FDV",
+          "Now <b>$1.2M</b> FDV · $338k MC at its buy" in fdv, True)
     nocap = render.tracked_multiple({**base, "now_mcap": None})
-    check("no cap read now: none printed", ("→" in nocap,
-                                            "Entry MC $338k" in nocap), (False, True))
+    check("no cap read now: none printed",
+          "MC <i>not read now</i> · $338k at its buy" in nocap, True)
     check("the dashboard link only when there is a public URL",
           ("Dashboard</a>" in t, "Dashboard</a>" in render.tracked_multiple(
               {**base, "dashboard_url": "https://x.test/admin/tracked-alerts"})),
           (False, True))
-    check("ends with fit()", "return fit(" in inspect.getsource(
-        render.tracked_multiple), True)
+    check("assembled by cardkit, so it can never be cut inside a tag",
+          "cardkit.card(" in inspect.getsource(render.tracked_multiple), True)
 
 
 def test_a_webhook_trade_hands_its_market_to_the_watch_so_a_milestone_has_a_baseline():
@@ -51321,6 +51416,7 @@ def test_the_home_group_gets_one_good_wallets_update_with_no_route_configured():
     window netted out, every change marked announced once delivery ACCEPTED
     it -- and never before the interval has passed."""
     import asyncio
+    import re
     import time as _t
     from data import engine, nicknames
     from ops import contract as c, delivery as DEL, routing as RT
@@ -51355,25 +51451,25 @@ def test_the_home_group_gets_one_good_wallets_update_with_no_route_configured():
               ("SENT", 1))
         check("to the Home group", sink.sent[0]["address"], "-100111")
         t = sink.sent[0]["text"]
-        check("headed as the good-wallets update",
-              t.startswith("🧭 <b>GOOD WALLETS UPDATE</b>"), True)
-        check("with both sides, counted in the headline",
-              ("🟢 12 in" in t.splitlines()[0], "🔴 2 out" in t.splitlines()[0]),
-              (True, True))
-        check("at most five rows a side, the rest counted",
-              "<i>+7 more on the dashboard</i>" in t, True)
+        # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): line 1
+        # counts both sides; the DIGEST box names three wallets between
+        # them (a removal always keeps one), each with its address whole.
+        check("headed as the good-wallets card, both sides counted",
+              t.splitlines()[0], "🧭 <b>GOOD WALLETS +12 −2</b>")
+        check("three wallets between both sides, the rest counted",
+              (t.count("<code>"), "<i>and 11 more on the dashboard</i>" in t),
+              (3, True))
         check("a wallet by its nickname, its quality and its realised P&L",
-              "🟢 <b>Uncle Joe</b> (<a href=" in t
-              and "· <b>PROVEN</b> · realised <b>+$12.0k</b> · "
-                  "<i>44 closed positions; profit factor 2.1</i>" in t, True)
-        check("a removed wallet as was -> now, with why",
-              "was <b>CONSISTENT</b> → now <b>INCONSISTENT</b> · "
-              "<i>inconsistent: 9 losses in a row</i>" in t, True)
+              re.search(r'🟢 <a href="[^"]+">Uncle Joe</a> <b>proven</b> · '
+                        r"\+\$12\.0k realised", t) is not None, True)
+        check("a removed wallet as now -> was",
+              "now <b>inconsistent</b> · was consistent" in t, True)
         check("the wallet that came and went is netted out",
               "Z030" in t, False)
-        check("and the current count", "<b>12</b> good now" in t, True)
-        check("it fits Telegram whole, one line a wallet, no stacked quotes",
-              (len(t) <= 4096, t.count("<blockquote>")), (True, 0))
+        check("and the current count, in the meta",
+              "12 good now" in t.splitlines()[-1], True)
+        check("it fits Telegram whole, ONE box of wallets",
+              (len(t) <= 4096, t.count("<blockquote>")), (True, 1))
         check("delivered as the roster category", [
             r["category"] for r in engine.query(
                 "SELECT category FROM ops_deliveries WHERE state='SENT'")],
@@ -51393,8 +51489,9 @@ def test_the_home_group_gets_one_good_wallets_update_with_no_route_configured():
         late = asyncio.run(WR.digest_pass(now + WR.interval_s() + 1))
         check("and goes once the interval has passed",
               (late["state"], len(sink.sent)), ("SENT", 2))
-        check("as its own update", "🟢 1 in" in
-              sink.sent[1]["text"], True)
+        check("as its own update",
+              sink.sent[1]["text"].splitlines()[0],
+              "🧭 <b>GOOD WALLETS +1</b>")
     finally:
         DEL.SENDER = None
 
@@ -51402,9 +51499,11 @@ def test_the_home_group_gets_one_good_wallets_update_with_no_route_configured():
 def test_the_good_wallets_card_names_each_wallet_its_quality_and_why():
     """The card is pure (facts in, words out): nickname or short address,
     the verdict's own quality word, why; realised only when measured
-    (unknown is not $0); escaped; at most five rows a side (CARD STYLE v2)
-    and whole rows only, so thirty long reasons still fit -- and it ends
-    with fit()."""
+    (unknown is not $0); escaped. CARD SYSTEM v3 (owner 2026-10-10:
+    "unorganised, poor texting and formatting ... design it like a pro"):
+    ONE box of at most three wallets between both sides, each its line and
+    its address whole, a reason whole or not at all, the count in the meta
+    -- assembled by `cardkit.card`."""
     import inspect
     from audit import render
     added = [{"chain": "solana", "wallet": "CardAdd" + "a" * 37,
@@ -51419,22 +51518,22 @@ def test_the_good_wallets_card_names_each_wallet_its_quality_and_why():
                 "after": "INCONSISTENT",
                 "why": "inconsistent: 9 losses in a row"}]
     t = render.roster_update_card(added, removed, good=57)
-    check("the headline, with the tally and the count",
-          t.splitlines()[0],
-          "🧭 <b>GOOD WALLETS UPDATE</b> · 🟢 2 in · 🔴 1 out · <b>57</b> good now")
-    check("an added wallet: name, quality, realised, why",
-          "<b>Uncle &lt;Joe&gt;</b>" in t and
-          "· <b>PROVEN</b> · realised <b>+$42.6k</b> · <i>44 closed "
-          "positions; profit factor 2.1</i>" in t, True)
-    check("no realised figure where none was measured -- never $0",
-          (t.count("realised <b>"), "$0" in t), (1, False))
-    check("a chain other than Solana is named", "<i>base</i>" in t, True)
-    check("a removed wallet: was -> now, why",
-          "<b>Ghost</b>" in t and "was <b>CONSISTENT</b> → now "
-          "<b>INCONSISTENT</b> · <i>inconsistent: 9 losses in a row</i>" in t,
+    check("line 1 counts both sides", t.splitlines()[0],
+          "🧭 <b>GOOD WALLETS +2 −1</b>")
+    check("an added wallet: its name linked and escaped, the word, realised",
+          '">Uncle &lt;Joe&gt;</a> <b>proven</b> · +$42.6k realised' in t,
           True)
-    check("a removal says the wallet keeps its record",
-          "Removed wallets keep their record." in t, True)
+    check("no realised figure where none was measured -- never $0",
+          (t.count("realised"), "$0" in t), (1, False))
+    check("a chain other than Solana is named",
+          "<b>lifetime proven</b> · Base" in t, True)
+    check("a removed wallet: what it is now, and why (its label once)",
+          '">Ghost</a> now <b>inconsistent</b> · 9 losses in a row' in t, True)
+    check("each wallet's address whole, to copy", t.count("<code>"), 3)
+    check("a removal says the wallet keeps its record, in the meta",
+          "removed wallets keep their record" in t.splitlines()[-1], True)
+    check("and the count is there too", "57 good now" in t.splitlines()[-1],
+          True)
     check("a count that could not be read is said so, not printed as 0",
           "could not be read" in render.roster_update_card(added, [],
                                                            good=None), True)
@@ -51445,17 +51544,19 @@ def test_the_good_wallets_card_names_each_wallet_its_quality_and_why():
                  why=long_why) for k in range(30)]
     big = render.roster_update_card(many, gone, good=900)
     check("thirty a side still fits whole, as a glance",
-          (len(big) <= 4096, "🔴 30 out" in big.splitlines()[0],
-           len(big.splitlines()) <= 14), (True, True, True))
-    check("each side counts what it left for the dashboard",
-          big.count("more on the dashboard</i>"), 2)
-    check("never more than five rows a side",
-          big.count("<b>Uncle &lt;Joe&gt;</b>") <= 5
-          and big.count("<b>Ghost</b>") <= 5, True)
-    check("a reason keeps whole bullets, never a cut one",
-          ("bullet 0 " + "x" * 70 in big, "bullet 2" in big), (True, False))
-    check("the card ends with fit()",
-          "return fit(" in inspect.getsource(render.roster_update_card), True)
+          (len(big) <= 4096, big.splitlines()[0],
+           len([x for x in big.splitlines() if x.strip()]) <= 12),
+          (True, "🧭 <b>GOOD WALLETS +30 −30</b>", True))
+    check("three wallets between both sides, the rest counted once",
+          (big.count("<code>"), big.count("more on the dashboard</i>"),
+           "and 57 more" in big), (3, 1, True))
+    check("a removal always keeps a place", "now <b>inconsistent</b>" in big,
+          True)
+    check("a reason is whole or not there, never a cut one",
+          ("bullet" in big, "x…" in big), (False, False))
+    check("assembled by cardkit, so it can never be cut inside a tag",
+          "cardkit.card(" in inspect.getsource(render.roster_update_card),
+          True)
 
 
 @_restores_ops_env

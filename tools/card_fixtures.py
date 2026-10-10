@@ -568,6 +568,95 @@ ALERT_FIXTURES: list[Fixture] = [
        note="H2, H1"),
 ]
 
+# 5A M7/M8 and 5B M11/M12/M15 -- the follow-ups and the digests, on cardkit.
+#: A watch follow-up replies under a watch card: no "tracked" trait (no
+#: room meta from `alerts.deliver`).
+_WATCH_REPLY = _REPLY - {"tracked"}
+ALERT_FIXTURES += [
+    _f("3x since buy · no sell seen (reply)", lambda: _multiple(),
+       kind="multiple", traits=_REPLY, wallet=UNCLE,
+       mint=BOCCA, group="5A Follow-ups", renderer="render.tracked_multiple",
+       reply_to="🟢 BUY $1.1k · $BOCCA"),
+    _f("10x since buy · exited at 8.2x, realised (reply)",
+       lambda: _multiple(rung=10, now_mcap=1_090_000.0, multiple_now=10.0,
+                         peak_multiple=12.4, state="EXITED", sold_share=1.0,
+                         realised_usd=8100.0, exit_multiple=8.2),
+       kind="multiple", traits=_REPLY, wallet=UNCLE,
+       mint=BOCCA, group="5A Follow-ups", renderer="render.tracked_multiple",
+       reply_to="🟢 BUY $1.1k · $BOCCA"),
+    _f("2x since buy · sold 40%, realised unknown, FDV (reply)",
+       lambda: _multiple(rung=2, now_is_fdv=True, multiple_now=2.1,
+                         peak_multiple=2.1, sold_share=0.4, moved_share=0.1,
+                         realised_usd=None, who=None, symbol=None),
+       kind="multiple", traits=_REPLY, wallet=UNCLE,
+       mint=BOCCA, group="5A Follow-ups", renderer="render.tracked_multiple",
+       reply_to="🟢 BUY $1.1k · $BOCCA", note="H1, no symbol"),
+    _f("3x since buy · bag moved out (reply)",
+       lambda: _multiple(state="TRANSFERRED", now_mcap=None),
+       kind="multiple", traits=_REPLY, wallet=UNCLE,
+       mint=BOCCA, group="5A Follow-ups", renderer="render.tracked_multiple",
+       reply_to="🟢 BUY $1.1k · $BOCCA"),
+    _f("watch follow-up 1h · added (reply)", lambda: _followup("added"),
+       kind="followup", traits=_WATCH_REPLY, wallet=HEEHAW_BUYER, mint=HEEHAW,
+       group="5A Follow-ups", renderer="render.followup",
+       reply_to="🟢 BUY $4.2k · $HeeHaw"),
+    _f("watch follow-up 1h · sold 93% (reply)", lambda: _followup("reduced"),
+       kind="followup", traits=_WATCH_REPLY, wallet=HEEHAW_BUYER, mint=HEEHAW,
+       group="5A Follow-ups", renderer="render.followup",
+       reply_to="🟢 BUY $4.2k · $HeeHaw"),
+    _f("watch follow-up 6h · exited (reply)",
+       lambda: _followup("exited", horizon="6h"), kind="followup",
+       traits=_WATCH_REPLY, wallet=HEEHAW_BUYER, mint=HEEHAW,
+       group="5A Follow-ups", renderer="render.followup",
+       reply_to="🟢 BUY $4.2k · $HeeHaw"),
+    _f("watch follow-up 1h · a sale nobody could price (reply)",
+       lambda: _followup("reduced", sold_usd=None, market_pct=None,
+                         detail={"sold_share_pct": None,
+                                 "realised_usd": None}),
+       kind="followup", traits=_WATCH_REPLY, wallet=HEEHAW_BUYER, mint=HEEHAW,
+       group="5A Follow-ups", renderer="render.followup",
+       reply_to="🟢 BUY $4.2k · $HeeHaw", note="H1"),
+    _f("watch follow-up 1h · holding (reply)", lambda: _followup("holding"),
+       kind="followup", traits=_WATCH_REPLY, wallet=HEEHAW_BUYER, mint=HEEHAW,
+       group="5A Follow-ups", renderer="render.followup",
+       reply_to="🟢 BUY $4.2k · $HeeHaw"),
+    _f("watch follow-up 1h · Base, nothing seen (reply)",
+       lambda: _followup(
+           "unknown", chain="base", wallet=EVM_BUYER, token=PEPE,
+           symbol="PEPE", dashboardUrl=f"{DASH}/admin/wallets/base/"
+                                       f"{EVM_BUYER}",
+           basis="no further trades crossed a watched pool — on this chain "
+                 "that is not evidence the wallet still holds"),
+       kind="followup", traits=_WATCH_REPLY, wallet=EVM_BUYER, mint=PEPE,
+       group="5A Follow-ups", renderer="render.followup",
+       reply_to="🟢 BUY $4.2k · $PEPE", note="unknown is not holding"),
+    _f("token tracking update · 2 trades", lambda: _tracking_update("trades"),
+       budget="digest", kind="tracking", traits={"token"}, mint=HIGGS,
+       group="5B Digests", renderer="render.tracking_update"),
+    _f("token tracking update · 5 adds (3 shown)",
+       lambda: _tracking_update("many"), budget="digest", kind="tracking",
+       traits={"token"}, mint=HIGGS, group="5B Digests",
+       renderer="render.tracking_update"),
+    _f("token tracking update · a wallet over the line",
+       lambda: _tracking_update("milestone"), budget="digest",
+       kind="tracking", traits={"token"}, mint=HIGGS, group="5B Digests",
+       renderer="render.tracking_update"),
+    _f("token tracking update · market only",
+       lambda: _tracking_update("market"), budget="digest", kind="tracking",
+       traits={"token"}, mint=HIGGS, group="5B Digests",
+       renderer="render.tracking_update"),
+    _f("wallet tracking update", lambda: _wallet_update(), budget="digest",
+       kind="tracking", traits={"single_wallet"}, wallet=UNCLE,
+       group="5B Digests", renderer="render.wallet_track_update"),
+    _f("good wallets roster", lambda: _roster(), budget="digest",
+       kind="roster", group="5B Digests",
+       renderer="render.roster_update_card"),
+    _f("good wallets roster · count unread, only removals",
+       lambda: _roster(added=False, good=None), budget="digest",
+       kind="roster", group="5B Digests",
+       renderer="render.roster_update_card"),
+]
+
 
 # ------------------------------------------------ the skeleton contract ---
 
@@ -748,89 +837,136 @@ def _chain_of(text: str) -> str:
 # stands. `v3=False`: the gallery measures them against the budget they
 # will have, and flags the gap rather than hiding it.
 
-def _multiple():
+def _multiple(**over):
+    """M7 through the real sender's pieces: `render.tracked_multiple` on
+    `tracked_outcomes.payload`'s shape, and the copy row `multiples_pass`
+    attaches."""
     from audit import render
     p = {"chain": "solana", "token": BOCCA, "wallet": UNCLE,
          "symbol": "BOCCA", "rung": 3, "who": "UncleWhale",
          "entry_mcap": 109_000.0, "now_mcap": 327_000.0,
          "now_is_fdv": False, "multiple_now": 3.0, "peak_multiple": 3.4,
          "state": "HOLDING", "sold_share": 0, "moved_share": None,
-         "realised_usd": None, "entry_tx": SIG,
-         "dashboard_url": f"{DASH}/admin/tracked-alerts?chain=solana"}
-    return render.tracked_multiple(p), {"inline_keyboard": [
-        render.copy_row(UNCLE, BOCCA)]}
+         "realised_usd": None, "realised_partial": False,
+         "exit_multiple": None, "entry_tx": SIG,
+         "dashboard_url": f"{DASH}/admin/tracked-alerts?chain=solana"
+                          f"&wallet={UNCLE}&token={BOCCA}"}
+    p.update(over)
+    return render.tracked_multiple(p), {"inline_keyboard": render.fit_rows(
+        render.copy_row(p["wallet"], p["token"]))}
 
 
-def _followup(state: str):
+def _followup(state: str, **over):
+    """M8 through the real sender's pieces: `render.followup` on the row
+    `data.followup.due` returns (detail decoded), and the copy row
+    `followup_worker` attaches."""
     from audit import render
     step = {"symbol": "HeeHaw", "horizon": "1h", "state": state,
             "wallet": HEEHAW_BUYER, "token": HEEHAW, "chain": "solana",
-            "market_pct": -10.0, "signal_score": 72.0, "buys_after": 0,
-            "basis": "no trade of this wallet seen since the alert"}
+            "market_pct": -10.0, "signal_score": 72.0, "buys_since": 0,
+            "sells_since": 0, "basis": "trades recorded by the watcher",
+            "dashboardUrl": f"{DASH}/admin/wallets/solana/{HEEHAW_BUYER}"}
     if state == "added":
-        step.update(added_usd=2300.0, buys_after=1)
+        step.update(added_usd=2300.0, buys_since=1)
     if state in ("reduced", "exited"):
-        step.update(sold_usd=2400.0, market_pct=84.0,
+        step.update(sold_usd=2400.0, market_pct=84.0, sells_since=2,
                     detail={"sold_share_pct": 93.0 if state == "reduced"
                             else 100.0, "realised_usd": 1400.0})
-    return render.followup(step), {"inline_keyboard": [
-        render.copy_row(HEEHAW_BUYER, HEEHAW)]}
+    step.update(over)
+    return render.followup(step), {"inline_keyboard": render.fit_rows(
+        render.copy_row(step["wallet"], step["token"]))}
 
 
 def _tracking_update(kind: str):
+    """M11 through the real sender's pieces: `render.tracking_update` on the
+    events `tracking_service.evaluate` returns (labels attached), and the
+    keyboard `app.run_tracking` sends (`render.tracking_update_keyboard`)."""
     from audit import render
-    sub = {"token": HIGGS, "symbol": "HIGGS", "chain": "solana",
-           "expires_at": int(time.time()) + 32340,
-           "created_at": int(time.time()) - 3 * 3600}
     now = int(time.time())
+    sub = {"token": HIGGS, "symbol": "HIGGS", "chain": "solana",
+           "expires_at": now + 32340, "starts_at": now - 3 * 3600,
+           "last_check_ts": now - 900}
     if kind == "trades":
         ev = [{"event": "whale_buy", "label": "Whale buy", "wallet": WHALE2,
                "usd": 586.0, "ts": now - 600, "side": "buy",
                "mcap": 1_200_000.0, "mcap_derived": True, "sig": SIG},
               {"event": "sell", "label": "Partial sell", "wallet": OTHER,
                "usd": 420.0, "ts": now - 300, "side": "sell", "share": 30.0,
-               "sig": SIG}]
+               "sig": SIG},
+              {"event": "mcap_move", "label": "Market cap move",
+               "pct": -12.0, "was": 1.25e6, "now": 1.1e6}]
+        mk = {"marketCap": 1.1e6, "liquidityUsd": 96_000.0}
+    elif kind == "many":
+        ev = [{"event": "dca", "label": "DCA / add", "wallet": w,
+               "usd": 1500.0 + 100 * i, "ts": now - 600 + i, "side": "buy",
+               "qty_before": 1e6, "sig": SIG}
+              for i, w in enumerate((WHALE2, OTHER, DORMANT, CALID, UNCLE))]
         mk = {"marketCap": 1.1e6, "liquidityUsd": 96_000.0}
     elif kind == "milestone":
-        ev = [{"event": "position_crossed", "label": "Position crossed",
-               "wallet": DORMANT, "usd": 25_000.0, "threshold": 20_000.0,
-               "ts": now - 120}]
+        ev = [{"event": "position_cross", "label": "Position crosses",
+               "wallet": DORMANT, "position_usd": 25_000.0,
+               "limit": 20_000.0}]
         mk = {"marketCap": 1.1e6}
     else:
-        ev = [{"event": "mc_move", "label": "Market cap", "pct": 25.0},
-              {"event": "price_move", "label": "Price", "pct": 18.0}]
+        ev = [{"event": "mcap_move", "label": "Market cap move", "pct": 25.0,
+               "was": 1.12e6, "now": 1.4e6},
+              {"event": "price_move", "label": "Price move", "pct": 18.0,
+               "was": 0.0011, "now": 0.0013}]
         mk = {"marketCap": 1.4e6, "liquidityUsd": 210_000.0}
-    text = render.tracking_update(sub, ev, mk)
-    kb = render.track_keyboard("solana", HIGGS,
-                               {"tracking": True, "expires_in": 32340})
-    return text, {"inline_keyboard": [render.copy_row(None, HIGGS)]
-                  + kb["inline_keyboard"]}
+    text = render.tracking_update(
+        sub, ev, mk, dashboard=render.dashboard_token_url(DASH, "solana",
+                                                          HIGGS))
+    kb = render.tracking_update_keyboard(
+        "solana", HIGGS, {"tracking": True, "status": "active"})
+    return text, kb
 
 
-def _wallet_update():
+def _wallet_update(**over):
+    """M12 through the real sender's pieces: `render.wallet_track_update`
+    on `wallet_tracking.describe` and `evaluate`'s events, and the copy row
+    `app.run_wallet_tracking` attaches."""
     from audit import render
+    now = int(time.time())
+    sub = {"wallet": UNCLE, "chain": "solana", "expires_at": now + 86400 * 2,
+           "last_checked": now - 3600,
+           "coverage": "Reads rows the bot already holds ..."}
+    ev = [{"kind": "buy", "token": BOCCA, "symbol": "BOCCA", "usd": 1100,
+           "score": 64, "ts": now - 1800, "detail": "bought 1,100"},
+          {"kind": "new_token", "token": BOCCA, "symbol": "BOCCA",
+           "usd": 1100, "score": 64, "ts": now - 1800,
+           "detail": "first time we have seen this wallet on this token"},
+          {"kind": "sell", "token": HEEHAW, "usd": 2300, "ts": now - 600,
+           "tx_hash": SIG, "detail": "sold"},
+          {"kind": "score_change", "ts": now, "score": 71,
+           "detail": "signal score moved 52 to 71"}]
+    sub.update(over.pop("sub", {}))
     with nicknames(NAMES):
         text = render.wallet_track_update(
-            {"wallet": UNCLE, "coverage": "streamed since tracking began"},
-            [{"kind": "buy", "token": BOCCA, "symbol": "BOCCA", "usd": 1100,
-              "score": 64},
-             {"kind": "sell", "token": HEEHAW, "symbol": "HeeHaw",
-              "usd": 2300, "score": 51}])
-    return text, None
+            sub, over.get("events", ev),
+            dashboard=render.dashboard_wallet_url(DASH, "solana", UNCLE))
+    return text, {"inline_keyboard": render.fit_rows(
+        render.copy_row(sub["wallet"]))}
 
 
-def _roster():
+def _roster(added=True, good=57):
+    """M15 through `render.roster_update_card` on the rows
+    `wallet_roster._card_rows` builds."""
     from audit import render
-    added = [{"chain": "solana", "wallet": UNCLE, "name": "UncleWhale",
-              "after": "PROVEN", "realised_usd": 12_000.0,
-              "realised_state": "measured", "why": "44 closed positions"},
-             {"chain": "solana", "wallet": WHALE2, "name": None,
-              "after": "CONSISTENT", "realised_usd": None,
-              "why": "61% of 52 positions won"}]
+    ins = [{"chain": "solana", "wallet": UNCLE, "name": "UncleWhale",
+            "after": "PROVEN", "realised_usd": 12_000.0,
+            "realised_state": "measured", "why": "44 closed positions"},
+           {"chain": "base", "wallet": EVM_BUYER, "name": None,
+            "after": "CONSISTENT", "realised_usd": 2_300.0,
+            "realised_state": "partial", "why": "61% of 52 positions won"},
+           {"chain": "solana", "wallet": WHALE2, "name": None,
+            "after": "CONSISTENT", "realised_usd": None,
+            "why": "61% of 52 positions won"}]
     removed = [{"chain": "solana", "wallet": OTHER, "name": None,
                 "before": "CONSISTENT", "after": "INCONSISTENT",
                 "why": "record turned: 9 losses in a row"}]
-    return render.roster_update_card(added, removed, good=57), None
+    return render.roster_update_card(
+        ins if added else [], removed, good=good,
+        dashboard=f"{DASH}/admin/good-wallets"), None
 
 
 async def _capture_alpha(fn, *args):
@@ -1136,41 +1272,10 @@ def _g(group, name, build, renderer, *, budget="alert", kind=None,
 
 
 PENDING: list[Fixture] = [
-    _g("5A Follow-ups", "3x since buy (reply)", _multiple,
-       "render.tracked_multiple", kind="multiple",
-       reply_to="🟢 BUY $1.1k · $BOCCA"),
-    _g("5A Follow-ups", "watch follow-up 1h · added (reply)",
-       lambda: _followup("added"), "render.followup", kind="followup",
-       reply_to="🟢 BUY $4.2k · $HeeHaw"),
-    _g("5A Follow-ups", "watch follow-up 1h · sold 93% (reply)",
-       lambda: _followup("reduced"), "render.followup", kind="followup",
-       reply_to="🟢 BUY $4.2k · $HeeHaw"),
-    _g("5A Follow-ups", "watch follow-up 1h · exited (reply)",
-       lambda: _followup("exited"), "render.followup", kind="followup",
-       reply_to="🟢 BUY $4.2k · $HeeHaw"),
-    _g("5A Follow-ups", "watch follow-up 1h · holding (reply)",
-       lambda: _followup("holding"), "render.followup", kind="followup",
-       reply_to="🟢 BUY $4.2k · $HeeHaw"),
-    _g("5A Follow-ups", "watch follow-up 1h · nothing seen (reply)",
-       lambda: _followup("unknown"), "render.followup", kind="followup",
-       reply_to="🟢 BUY $4.2k · $HeeHaw"),
     _g("5A Market signals", "volume surge", _volume,
        "services.wallet_alpha_alerts.volume_surge", kind="volume"),
     _g("5A Market signals", "coordinated buy", _coordinated,
        "services.wallet_alpha_alerts.coordinated_buy", kind="coordinated"),
-    _g("5B Digests", "token tracking update · 2 trades",
-       lambda: _tracking_update("trades"), "render.tracking_update",
-       budget="digest", kind="tracking"),
-    _g("5B Digests", "token tracking update · milestone",
-       lambda: _tracking_update("milestone"), "render.tracking_update",
-       budget="digest", kind="tracking"),
-    _g("5B Digests", "token tracking update · market only",
-       lambda: _tracking_update("market"), "render.tracking_update",
-       budget="digest", kind="tracking"),
-    _g("5B Digests", "wallet tracking update", _wallet_update,
-       "render.wallet_track_update", budget="digest", kind="tracking"),
-    _g("5B Digests", "good wallets roster", _roster,
-       "render.roster_update_card", budget="digest", kind="roster"),
     _g("5C Ops", "incident", lambda: _ops("incident"),
        "ops.cards.incident_card", budget="ops", kind="incident"),
     _g("5C Ops", "repaired", lambda: _ops("repaired"), "ops.cards.repaired",

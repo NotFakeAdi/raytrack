@@ -2881,6 +2881,39 @@ def test_every_command_reply_is_a_cardkit_panel_with_no_empty_space():
           (None, "<blockquote><b>One</b>" + chr(10) + "a</blockquote>"))
 
 
+def test_one_token_slot_so_an_unknown_chain_0x_token_never_gets_a_solana_chart():
+    """Merging the v3 card families: the follow-ups (family 2) and the
+    command panels (family 4) each defined `render._token_slot`. The later
+    one silently won at import -- the `_span_short` trap, no error -- so the
+    panels' "chain unknown, 0x address: leave it unlinked" was gone, and a
+    pasted Base contract's /watch offer linked a Solana chart: a dead link
+    on a correct card. ONE definition now, with both behaviours, checked
+    through the real renderers that pass chain None."""
+    import ast
+    import inspect
+    from audit import render
+    tree = ast.parse(inspect.getsource(render))
+    check("render defines _token_slot exactly once",
+          sum(1 for n in tree.body if isinstance(n, ast.FunctionDef)
+              and n.name == "_token_slot"), 1)
+    evm = "0x" + "ab" * 20
+    offer = render.watch_offer(evm, "PEPE")
+    check("an 0x contract of unknown chain: $PEPE, and no Solana chart",
+          ("$PEPE" in offer.split("\n")[0], "dexscreener.com/solana/" in offer),
+          (True, False))
+    sol = "So11111111111111111111111111111111111111112"
+    check("a base58 mint of unknown chain is Solana, linked",
+          "dexscreener.com/solana/" + sol in render.watch_offer(sol, "SOL")
+          .split("\n")[0], True)
+    check("a blank symbol is no symbol: the short address, never a bare $",
+          (render._token_slot("base", evm, "$"),
+           render._token_slot("base", evm, "  ")),
+          (render._token_slot("base", evm, None),) * 2)
+    check("a known chain is linked on that chain",
+          "dexscreener.com/base/" + evm in render._token_slot("base", evm,
+                                                               "PEPE"), True)
+
+
 def test_the_card_gallery_draws_every_card_and_flags_a_refusal():
     """Owner, 2026-10-10: "I want every one of them to look perfect not
     scattered". A card's design is a visual question, so

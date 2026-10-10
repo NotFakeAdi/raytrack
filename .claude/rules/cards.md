@@ -35,7 +35,10 @@ end now, and it drops whole lines and says how many.
 
 **`_span_short` already existed in render.py.** A second definition of that
 name silently won at import and printed "25920m 0s" where the card wanted
-"18d" — no error, no clue. The new one is `_gap_words`.
+"18d" — no error, no clue. The new one is `_gap_words`. It happened again
+merging the v3 families: two `_token_slot`s, the later one putting a Solana
+chart on an unknown-chain 0x token. Grep for the name before adding a
+helper; `test_one_token_slot_...` pins the one definition.
 
 `audit/render.py` imports nothing from `intel/`, `ai/` or `data/`: the
 payload carries everything a card needs (`MIN_GRADED` rides in

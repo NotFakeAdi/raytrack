@@ -476,11 +476,19 @@ def _kit_meta(*parts_html) -> str | None:
 def _token_slot(chain, mint, symbol) -> str | None:
     """Line 1's slot for a token: $TICK linked to its chart, or -- with no
     symbol -- the short address linked to the same chart (never the words
-    "this token", which name nothing).
+    "this token", which name nothing). A blank symbol ("", "$") is no
+    symbol: never a bare "$" -- the CA line below still says exactly which
+    token it is.
 
     `chain` None means the caller does not know it: a base58 mint is Solana,
     but an 0x address is any of four EVM chains, and a Solana chart for a
-    Base token is a dead link on a correct card -- so it is left unlinked."""
+    Base token is a dead link on a correct card -- so it is left unlinked.
+
+    ONE definition: the follow-ups (family 2) and the panels (family 4) each
+    wrote a `_token_slot`, and the later one silently won at import, putting
+    a Solana chart on an unknown-chain 0x token (the `_span_short` trap)."""
+    if symbol is not None and not str(symbol).strip().lstrip("$"):
+        symbol = None
     if not chain and str(mint or "").lower().startswith("0x"):
         return cardkit.tick(symbol) if symbol else (
             esc(cardkit.short(mint)) if mint else None)
@@ -3636,18 +3644,6 @@ def roster_update_card(added: list, removed: list, *,
 # buy at $338k that went ~12x with no word at any multiple, nor about what
 # the wallet itself did. CARD SYSTEM v3: the event, who, one box.
 # ---------------------------------------------------------------------------
-
-def _token_slot(chain, token, symbol) -> str | None:
-    """Line 1's token: `$TICKER` linked to its chart, or -- with no symbol --
-    the short contract linked there. Never "$?": the CA line below still
-    says exactly which token it is."""
-    if symbol and str(symbol).strip().lstrip("$"):
-        return cardkit.ticker_link(chain, token, symbol)
-    if token:
-        return cardkit.link(cardkit.url(chain, "chart", token),
-                            cardkit.short(token))
-    return None
-
 
 def _multiple_market_rows(p: dict) -> list:
     """The market against the wallet's own buy, two rows at most:

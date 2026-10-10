@@ -162,6 +162,10 @@ async def _chain_evm(client, mint: str, chain) -> dict:
     if token.get("holderCount"):
         # Exact, and said to be exact: nothing here was capped or paged.
         holders = {"owners": token["holderCount"], "capped": False}
+    else:
+        # The explorer gave no count. Nothing was paged, so this is never
+        # "too many accounts to read" -- the count simply was not read.
+        holders = {"countFailed": True}
     try:
         page = await asyncio.wait_for(
             x.get_holders(mint, top_n=TOP_N, max_pages=1), CHAIN_BUDGET)
@@ -169,9 +173,12 @@ async def _chain_evm(client, mint: str, chain) -> dict:
         if conc:
             holders.update(conc)
     except Exception:
-        pass    # the count still stands; only the concentration is missing
-    if holders:
-        out["holders"] = holders
+        # The count still stands; only the concentration is missing -- and
+        # said as missing. Left unflagged, the card printed "too many
+        # accounts to weigh quickly" over a Blockscout 500: a refusal read
+        # as a verdict on the token's size.
+        holders["topFailed"] = True
+    out["holders"] = holders
     return out
 
 
@@ -221,6 +228,7 @@ async def _chain(mint: str, client=None) -> dict:
                         return int(jup["now"]), False
                 except Exception:
                     pass
+            lost = False
             try:
                 first = await asyncio.wait_for(
                     h.get_token_accounts(mint, page=1), COUNT_BUDGET)
@@ -233,15 +241,24 @@ async def _chain(mint: str, client=None) -> dict:
                     for r in rest:
                         if isinstance(r, dict):
                             rows += list(r.get("token_accounts") or [])
-            except Exception:
+                        else:
+                            # A page that failed leaves the count short:
+                            # a floor, never an exact number.
+                            lost = True
+            except asyncio.TimeoutError:
                 # Running out of budget IS an answer -- it takes a lot of
                 # holders to page for that long. The card drops the number
                 # rather than the whole line, which still has the
                 # concentration in it.
                 return None, True
+            except Exception:
+                # Anything else is a failed read, not a large token: it gets
+                # its own state, or "too many accounts to read quickly" is
+                # printed over an RPC error.
+                return None, None
             owners = {r["owner"] for r in rows
                       if r.get("owner") and int(r.get("amount") or 0) > 0}
-            return len(owners), len(rows) >= COUNT_PAGES * 1000
+            return len(owners), lost or len(rows) >= COUNT_PAGES * 1000
 
         token, big, counted = await asyncio.gather(
             _mint(h, mint), _largest(h, mint), count(), return_exceptions=True)
@@ -250,9 +267,17 @@ async def _chain(mint: str, client=None) -> dict:
         supply = (out.get("token") or {}).get("supply") or 0
         conc = (_concentration(*big, supply) if isinstance(big, tuple) else None)
         owners, capped = counted if isinstance(counted, tuple) else (None, None)
+        # Each half says whether it was READ, so the card can tell a failed
+        # call from an answer: `_largest` (or the mint read the shares
+        # divide by) failing is not "too many accounts to weigh", and a count
+        # that raised is not a token too big to page.
+        top_failed = conc is None
+        count_failed = owners is None and not capped
 
-        if conc or owners is not None or capped:
-            out["holders"] = {"owners": owners, "capped": capped, **(conc or {})}
+        if conc or owners is not None or capped or top_failed or count_failed:
+            out["holders"] = {"owners": owners, "capped": capped,
+                              "topFailed": top_failed,
+                              "countFailed": count_failed, **(conc or {})}
     return out
 
 
@@ -275,7 +300,13 @@ async def quote(client: httpx.AsyncClient, mint: str, market=_UNSET) -> dict:
     Jupiter fallback behind it that is six calls to learn the same thing.
     """
     started = time.time()
-    if _evm.family_of(mint) == "evm":
+    # Which chain the card links to. Solana for a base58 mint; for an 0x
+    # address, whichever EVM chain the market half named, and None when
+    # nothing did -- the card then leaves the ticker unlinked rather than
+    # pointing a Base token at a Solana chart (it defaulted to Solana).
+    evm = _evm.family_of(mint) == "evm"
+    on = None
+    if evm:
         # Sequential here, and only here. An 0x address does not say which EVM
         # chain it is on, so the chain half cannot start until the market half
         # has named it -- running them together would mean guessing, and
@@ -330,6 +361,7 @@ async def quote(client: httpx.AsyncClient, mint: str, market=_UNSET) -> dict:
     liq, mcap = m.get("liquidityUsd"), m.get("marketCap") or m.get("fdv")
     return {
         "mint": mint,
+        "chain": (getattr(on, "key", None) if evm else "solana"),
         "found": bool(market or token),
         "name": m.get("name") or token.get("name"),
         "symbol": m.get("symbol") or token.get("symbol"),

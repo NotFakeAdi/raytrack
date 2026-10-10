@@ -29,11 +29,15 @@ from .gmgn import configured as gmgn_configured
 from .gmgn import wallet_records
 from .helius import Helius
 from .market import get_creation, market_for
+from .market import jupiter_holders
 from .prices import entry_prices
 from .rating import closed_trades, rate_holder
 from .solana import SolanaAdapter
 
 LAMPORTS = 1e9
+# Seconds for Jupiter's holder count. It runs beside the holder paging, which
+# takes far longer, so this costs the scan nothing unless Jupiter hangs.
+JUP_COUNT_BUDGET = 6.0
 
 
 async def _map_limit(items, limit, fn):
@@ -76,7 +80,7 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
         # another spent six seconds where four will do. Only the mint date
         # depends on any of them.
         progress(stage="Finding the deploy transaction")
-        launch, page, market = await asyncio.gather(
+        launch, page, market, jup = await asyncio.gather(
             sol.get_launch(mint),
             sol.get_holders(mint, top_n=int(params["topN"])),
             # `market_for`, NOT `get_market`. `get_market` is
@@ -89,6 +93,11 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
             # indexes could have answered. `scan_evm` has used the
             # full chain all along.
             market_for(web, mint),
+            # The exact holder count, free and in one call -- what /price and
+            # /holders already print. The paging above stops at 30,000
+            # accounts, so on a large token its owner count is a floor;
+            # without this the two commands disagreed about one fact.
+            asyncio.wait_for(jupiter_holders(web, mint), JUP_COUNT_BUDGET),
             return_exceptions=True)
         if isinstance(page, BaseException) or not getattr(page, "holders", None):
             raise ValueError("No holders found. Check the mint address.")
@@ -238,7 +247,9 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
         return _serialise(token=token, market=market, holders=built, page=page,
                           circulating=circulating, params=params, pricing=pricing,
                           gmgn_status=gmgn_status, api_calls=h.calls,
-                          cache_hits=cache_hits, elapsed=round(time.time() - started))
+                          cache_hits=cache_hits, elapsed=round(time.time() - started),
+                          holder_count=(jup.get("now") if isinstance(jup, dict)
+                                        else None))
 
 
 # Raydium's SOL/USDC pool: SOL's own price at any hour, for pricing a buy from
@@ -496,8 +507,17 @@ def _by_day(trades):
 
 
 def _serialise(*, token, market, holders, page, circulating, params, pricing,
-               gmgn_status, api_calls, cache_hits, elapsed) -> dict:
+               gmgn_status, api_calls, cache_hits, elapsed,
+               holder_count=None) -> dict:
     dec = token.get("decimals") or 0
+    # The holder count: Jupiter's exact one when it answered, else the owners
+    # the paging saw -- a floor when the paging hit its cap, and flagged so
+    # the card prints "N+" and the scan diff never subtracts two floors.
+    if holder_count:
+        owners, owners_capped = int(holder_count), False
+    else:
+        owners = page.unique_owners
+        owners_capped = bool(getattr(page, "capped", False))
     spot = (market or {}).get("priceUsd")
     spot = spot if spot and spot > 0 else None
     mc, price = (market or {}).get("marketCap"), (market or {}).get("priceUsd")
@@ -602,7 +622,8 @@ def _serialise(*, token, market, holders, page, circulating, params, pricing,
         "pricing": pricing,
         "gmgnStatus": gmgn_status,
         "stats": {
-            "uniqueOwners": page.unique_owners,
+            "uniqueOwners": owners,
+            "ownersCapped": owners_capped,
             "totalTokenAccounts": page.total_accounts,
             "pooledPct": _pct(page.excluded_amount, max(1, token["supply"])),
             "circulating": str(circulating),

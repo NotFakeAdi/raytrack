@@ -22,6 +22,12 @@ position tripling, dollars alone reports a whale trimming 2% of a large bag.
 Two scans under `min_seconds` apart are treated as one — everything that moved
 is the market moving. The token's own move leads the section, because a
 position that grew 30% while the token grew 30% is a wallet that did nothing.
+So both tests are on the QUANTITY (`uiAmount`; the $25 is that token change
+at the scan's price), never on dollars that move with the chart, and
+`_holders` reads the keys a scan row really carries (`positionUsd`,
+`uiAmount`, `buys`+`sells`, `usdTotal` only when `usdKnown`): it read
+`usd`/`scores`, which no scan writes, and the diff never fired in production.
+Holder counts are diffed only when neither side is a floor (`ownersCapped`).
 
 **Compare, THEN capture.** `for_scan` reads the previous snapshot before
 writing the new one. The other order diffs a scan against itself and reports

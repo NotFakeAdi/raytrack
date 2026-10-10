@@ -1112,6 +1112,182 @@ def test_the_flag_list_is_workable():
           inspect.getsource(commands.handle).index("flaglist.take_manual")
           < inspect.getsource(commands.handle).index("_offer_watch("), True)
 
+def test_price_and_holder_cards_link_the_chain_the_quote_resolved():
+    """`quote.quote` resolved an 0x token's chain and returned no `chain`, so
+    `price_card` fell back to Solana: a Base token's ticker opened a Solana
+    chart, and the not-found card said "no mint account on Solana" about an
+    0x address. /holders hard-coded Solana, and the Bundles/Clusters deep
+    dive of an EVM scan defaulted to Solana too (the chain lives on the
+    result there, not on its token)."""
+    import asyncio
+    from audit import chains, command as ac, quote, render
+    EVM = "0x" + "ab" * 20
+    SOL = "So1" + "a" * 41
+
+    async def market(client, mint):
+        return {"marketCap": 1_000_000.0, "priceUsd": 0.01, "symbol": "BASED"}
+
+    async def on_base(client, mint, m):
+        return chains.BASE
+
+    async def on_none(client, mint, m):
+        return None
+
+    async def no_chain(*a, **k):
+        return {}
+
+    saved = (quote.market_for, quote._evm.resolve_chain, quote._chain_evm,
+             quote._chain)
+    try:
+        quote.market_for, quote._chain_evm, quote._chain = market, no_chain, no_chain
+        quote._evm.resolve_chain = on_base
+        q = asyncio.run(quote.quote(None, EVM))
+        check("the quote says which chain it resolved", q["chain"], "base")
+        card = render.price_card(q)
+        check("and /price links THAT chain's chart",
+              ("dexscreener.com/base/" in card.splitlines()[0],
+               "dexscreener.com/solana" in card), (True, False))
+        quote._evm.resolve_chain = on_none
+        lost = asyncio.run(quote.quote(None, EVM))
+        check("an 0x address no index placed has no chain", lost["chain"], None)
+        check("and its ticker is left unlinked, never a Solana chart",
+              "<a href" in render.price_card(lost).splitlines()[0], False)
+        check("a base58 mint is Solana",
+              asyncio.run(quote.quote(None, SOL))["chain"], "solana")
+    finally:
+        (quote.market_for, quote._evm.resolve_chain, quote._chain_evm,
+         quote._chain) = saved
+    nothing = render.price_card({"mint": EVM, "found": False})
+    check("an 0x address with nothing behind it names no Solana read",
+          ("no explorer record of this contract" in nothing,
+           "Solana" in nothing), (True, False))
+
+    # /holders: the EVM read returns its chain, the report hands it on.
+    class Explorer:
+        def __init__(self, client, on):
+            pass
+
+        async def get_token(self, ca):
+            return {"holderCount": 900, "symbol": "BASED"}
+
+    saved = (ac.market_for, ac._evm.resolve_chain, ac._evm.EvmChain)
+    try:
+        ac.market_for, ac._evm.EvmChain = market, Explorer
+        ac._evm.resolve_chain = on_base
+        data = asyncio.run(ac._holders_evm(None, EVM))
+    finally:
+        ac.market_for, ac._evm.resolve_chain, ac._evm.EvmChain = saved
+    check("the EVM holder read names its chain", data["chain"], "base")
+    check("and the holder card links it",
+          "dexscreener.com/base/" in render.holder_card(
+              EVM, "BASED", 900, [], chain="base"), True)
+    check("an 0x token with no chain is unlinked there too",
+          "<a href" in render.holder_card(EVM, "BASED", 900, []).splitlines()[0],
+          False)
+
+    # The Bundles/Clusters deep dive of an EVM scan.
+    text, _ = ac.coordination_view("s1", {"chain": "base", "token": {
+        "mint": EVM, "symbol": "BASED"}, "absent": {"bundle": True},
+        "holders": []}, "B", 0)
+    check("an EVM scan's deep dive links Base, not Solana",
+          ("dexscreener.com/base/" in text, "dexscreener.com/solana" in text),
+          (True, False))
+
+
+def test_who_holds_it_says_a_failed_read_is_not_a_size():
+    """/price printed "too many accounts to weigh quickly" when the
+    biggest-holders read simply FAILED (a Blockscout 500, an RPC error), and
+    "too many accounts to read quickly; /scan counts them properly" for any
+    error in the Solana count, not only its time budget -- a refusal printed
+    as a verdict on the token's size."""
+    import asyncio
+    from audit import quote, render
+
+    class Explorer:
+        def __init__(self, client, on):
+            pass
+
+        async def get_token(self, ca):
+            return {"holderCount": 5000, "supply": 10 ** 6}
+
+        async def get_holders(self, ca, **kw):
+            raise RuntimeError("Blockscout 500")
+
+    saved = quote._evm.EvmChain
+    try:
+        quote._evm.EvmChain = Explorer
+        evm = asyncio.run(quote._chain_evm(None, "0x" + "1" * 40, None))
+    finally:
+        quote._evm.EvmChain = saved
+    check("the EVM read says the top holders were not read",
+          evm["holders"].get("topFailed"), True)
+    rows = " ".join(render._concentration(evm["holders"]))
+    check("and the card says so, not 'too many accounts'",
+          ("could not be read just now" in rows, "too many" in rows),
+          (True, False))
+
+    def helius(largest, accounts):
+        class H:
+            def __init__(self, key):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def get_account_info(self, mint):
+                return {"data": {"parsed": {"info": {"supply": "1000000",
+                                                     "decimals": 6}}}}
+
+            async def largest_accounts(self, mint):
+                return await largest()
+
+            async def get_token_accounts(self, mint, page=1):
+                return await accounts()
+
+            async def get_multiple_accounts(self, addrs):
+                return {}
+        return H
+
+    async def boom():
+        raise RuntimeError("rpc error")
+
+    async def ten():
+        return {"token_accounts": [{"owner": f"O{i}", "amount": 1}
+                                   for i in range(10)]}
+
+    async def slow():
+        await asyncio.sleep(1)
+
+    saved = (quote.Helius, quote.COUNT_BUDGET)
+    try:
+        quote.Helius = helius(boom, boom)
+        both = asyncio.run(quote._chain("M" * 44))["holders"]
+        quote.Helius = helius(boom, ten)
+        counted = asyncio.run(quote._chain("M" * 44))["holders"]
+        quote.Helius, quote.COUNT_BUDGET = helius(boom, slow), 0.05
+        timed = asyncio.run(quote._chain("M" * 44))["holders"]
+    finally:
+        quote.Helius, quote.COUNT_BUDGET = saved
+    check("an RPC error in the count is a failed read, not a big token",
+          (both["countFailed"], both["capped"], both["topFailed"]),
+          (True, None, True))
+    check("and the card says it could not read them",
+          "could not read them just now" in " ".join(render._concentration(both)),
+          True)
+    counted_rows = " ".join(render._concentration(counted))
+    check("a good count beside a failed top read says which half failed",
+          ("Holders <b>10</b>" in counted_rows,
+           "biggest holders could not be read just now" in counted_rows),
+          (True, True))
+    timed_rows = " ".join(render._concentration(timed))
+    check("only the real time budget reads as a large token",
+          (timed["capped"], "too many accounts to read quickly" in timed_rows,
+           "/scan counts them properly" in timed_rows), (True, True, False))
+
+
 def test_the_quote_never_invents_a_number():
     """Reported: a /price card like the ones the other bots post. The trap
     found while building it: Helius pages token accounts UNSORTED, so a capped
@@ -1881,6 +2057,36 @@ def test_wallet_worth_says_which_of_three_things_it_means():
     check("that read exists and is one call",
           inspect.getsource(Helius.get_balance).count("await"), 1)
 
+def test_a_first_holders_ask_has_no_earlier_record():
+    """`holder_report` wrote this count to the series BEFORE reading the
+    oldest row, so a token's first /holders 6h found the row it had just
+    written: "the oldest I have is 0s ago", and the honest "I have no
+    earlier record of it" could never print."""
+    import asyncio
+    import holders as store_h
+    from audit import command as ac
+    M = "Fresh" + "f" * 39
+    sent = []
+
+    async def reply(client, chat_id, text, reply_to=None, kb=None):
+        sent.append(text)
+
+    async def jup(client, mint):
+        return {"now": 1284, "symbol": "FRESH", "windows": []}
+
+    saved = (store_h._db, store_h._save, ac.jupiter_holders)
+    try:
+        store_h._db, store_h._save, ac.jupiter_holders = {}, (lambda: None), jup
+        asyncio.run(ac.holder_report(None, 1, M, 6 * 3600, "6h", reply, None))
+        check("the count is still written for next time",
+              len(store_h.series(M)), 1)
+    finally:
+        store_h._db, store_h._save, ac.jupiter_holders = saved
+    check("a first ask says there is no earlier record",
+          ("I have no earlier record of it" in sent[0], "0s ago" in sent[0]),
+          (True, False))
+
+
 def test_holder_count_over_a_window():
     """Reported: "/holdercount ca 14h ... the exact holder count of a memecoin
     in last x hours i.e. increase decrease". Fixed windows come from the index;
@@ -1936,6 +2142,33 @@ def test_holder_count_over_a_window():
     check("the command is routed",
           '"holders", "holdercount", "hc"' in inspect.getsource(commands.handle), True)
     check("and known to the typo catcher", "holders" in commands.KNOWN, True)
+
+def test_the_watchlist_counts_only_alerts_since_this_room_started():
+    """`watch.watching` counted every labelled record in the token's SHARED
+    alert record, so a room that started watching an hour ago was shown the
+    alerts from before it joined -- the rule `dormant_buyers` already
+    applied (this room's seat `at`) was missing here."""
+    import time as _t
+    from audit import watch
+    now = int(_t.time())
+    M = "Shared" + "s" * 38
+    saved = watch._db.get("tokens")
+    try:
+        watch._db["tokens"] = {M: {
+            "symbol": "SHR",
+            "chats": {"-1": {"at": now - 86400, "until": now + 3600},
+                      "-2": {"at": now - 3600, "until": now + 3600}},
+            "alerted": {"W1": {"at": now - 7200, "labels": ["whale"]},
+                        "W2": {"at": now - 600, "labels": ["dormant_10d"]},
+                        "W3": {"at": now - 300, "labels": []}}}}
+        early = watch.watching(-1)[0]["alerts"]
+        late = watch.watching(-2)[0]["alerts"]
+    finally:
+        watch._db["tokens"] = saved
+    check("the room seated a day ago saw both alerts", early, 2)
+    check("the room seated an hour ago saw only the one after it joined",
+          late, 1)
+
 
 def test_watching_something_already_watched_asks_first():
     """Reported: "when a ca is already added to watchlist and /watch is done
@@ -2533,6 +2766,134 @@ def test_the_hot_path_does_not_stall_the_loop():
     check("and the last one is remembered as unwritten", watch._dirty, True)
     watch.flush()
     check("until it is flushed", watch._dirty, False)
+
+_PNL = {"costUsd": 18_000, "openCostUsd": 9_200, "floatingUsd": 16_200,
+        "floatingPct": 176.1, "realisedUsd": 14_600, "holdingUsd": 25_400,
+        "netUsd": 22_000, "netPct": 122.2, "avgMcap": 3_000_000,
+        "hasSold": True}
+
+
+def test_the_deep_dive_floating_row_keeps_one_base():
+    """The holder deep dive printed "Floating +$16.2k · paid $9.2k · banked
+    $14.6k": the cost of the bag still held beside the GROSS proceeds of
+    every sale -- two bases nobody can add up (the .415 follow-up's error),
+    and proceeds called "banked" as if they were profit. Floating now sits
+    on the bag it measures; Net is the whole round trip and adds up."""
+    from audit import activity, render
+    pnl = activity.value_activity(
+        {"events": [{"ts": 1, "amount": 100.0}, {"ts": 2, "amount": -50.0}],
+         "bought": 100.0, "sellCount": 1, "partial": False},
+        lambda ts: {1: 1.0, 2: 3.0}[ts], balance=50.0, spot=4.0)
+    check("the valuation's net is proceeds + holding - cost",
+          round(pnl["netUsd"]), round(pnl["realisedUsd"] + pnl["holdingUsd"]
+                                      - pnl["costUsd"]))
+    row = {"owner": "W" * 44, "rank": 1, "labels": [], "pct": 1.0,
+           "positionUsd": 25_400.0, "buys": 26, "sells": 14, "usdKnown": False,
+           "chain": "solana", "pnl": dict(_PNL)}
+    card = render.wallet(row, 0, 1)
+    check("floating is on the bag still held",
+          "Floating <b>+$16.2k (+176%)</b> · on $9.2k still held" in card, True)
+    check("net is the round trip, and its three figures agree",
+          "Net <b>+$22.0k (+122%)</b> · paid $18.0k in all · took out $14.6k"
+          in card, True)
+    check("proceeds are never 'banked'", "banked" in card, False)
+    held = render.wallet({**row, "sells": 0,
+                          "pnl": {**_PNL, "hasSold": False}}, 0, 1)
+    check("with nothing sold, the floating row is the whole story",
+          ("Floating <b>" in held, "took out" in held), (True, False))
+    full = render._condensed(row)
+    check("the full list uses the same two bases",
+          ("floating +$16.2k (+176%) on $9.2k still held" in full,
+           "net +$22.0k (+122%) · paid $18.0k, took out $14.6k" in full),
+          (True, True))
+
+
+def test_the_holder_deep_dive_carries_the_scans_symbol_chain_and_gmgn_status():
+    """The pager drew `render.wallet(rows[i])` with the holder row alone, and
+    a scan row carries no symbol, no chain (Solana rows) and no GMGN status:
+    the real card read "HOLDER #3" over "On this token", an EVM holder got
+    "No cross-token record for this wallet" where GMGN was never asked, and
+    so did a Solana holder whenever GMGN had no key or was unreachable."""
+    import inspect
+    from audit import command as ac, render
+    row = {"owner": "W" * 44, "rank": 3, "labels": [], "pct": 1.0,
+           "positionUsd": 900.0, "usdKnown": False}
+    sol = ac.holder_view({"token": {"symbol": "HIGGS"}, "gmgnStatus": "no key",
+                          "holders": [row]}, row)
+    check("the view carries the scan's symbol, chain and lookup status",
+          (sol["symbol"], sol["chain"], sol["gmgnStatus"]),
+          ("HIGGS", "solana", "no key"))
+    check("the pager draws through it",
+          "wallet(holder_view(result, rows[i])" in inspect.getsource(ac), True)
+    card = render.wallet(sol, 2, 50)
+    check("the card names the token",
+          ("$HIGGS" in card.splitlines()[0], "<b>On $HIGGS</b>" in card),
+          (True, True))
+    check("a lookup that never ran is not 'no record'",
+          ("Record <i>not read: no key</i>" in card,
+           "No cross-token record" in card), (True, False))
+    evm_row = {**row, "owner": "0x" + "a" * 40, "chain": "base"}
+    evm = render.wallet(ac.holder_view({"chain": "base", "token": {
+        "symbol": "BASED"}, "holders": [evm_row]}, evm_row), 0, 1)
+    check("GMGN covers Solana alone: an EVM holder was not looked up",
+          ("Record <i>not read on Base</i>" in evm,
+           "No cross-token record" in evm), (True, False))
+    asked = render.wallet(ac.holder_view({"token": {"symbol": "HIGGS"},
+                                          "gmgnStatus": None,
+                                          "holders": [row]}, row), 0, 1)
+    check("GMGN answered with nothing: that IS no record",
+          "No cross-token record for this wallet." in asked, True)
+
+
+def test_a_small_share_of_a_wallet_is_not_zero_percent():
+    """`_pct_of_wallet` formatted with `:.0f`, so $1.5k of a $312k wallet
+    (0.48%) printed "0% of wallet": a zero for a share that is not zero."""
+    from audit import render
+    h = {"positionUsd": 1_500.0, "usdTotal": 312_000.0}
+    check("under one per cent says so", render._pct_of_wallet(h),
+          "&lt;1% of wallet")
+    check("a whole per cent still reads as one",
+          render._pct_of_wallet({"positionUsd": 31_200.0, "usdTotal": 312_000.0}),
+          "10% of wallet")
+    row = {"owner": "W" * 44, "rank": 1, "labels": [], "pct": 0.2,
+           "usdKnown": True, "usdTotal": 312_000, "positionCount": 9,
+           **h}
+    check("on the deep dive", "&lt;1% of wallet" in render.wallet(row, 0, 1),
+          True)
+    check("and in the full list", "(&lt;1%)" in render._condensed(row), True)
+
+
+def test_the_full_list_says_what_each_entry_was():
+    """📋 "List them all at once" (`full_list` / `_condensed`, a:L) printed
+    "entry unknown · — since" for every holder without an entry cap: an
+    airdropped or transferred holder was not an unknown buy, and
+    moved(None)'s dash is the one the deep dive records as a bug. Nothing
+    in tools/ drew it, so the gallery never showed it."""
+    import inspect
+    from audit import command as ac, render
+    base = {"owner": "W" * 44, "rank": 1, "labels": [], "pct": 1.0,
+            "positionUsd": 900.0, "notable": True}
+    air = render._condensed({**base, "entryHow": "airdrop", "entryFrom": "F" * 44})
+    check("an airdrop is said as one",
+          ("airdropped, not bought, from FFFFFF…FFFF" in air,
+           "entry unknown" in air), (True, False))
+    sent = render._condensed({**base, "entryHow": "transfer"})
+    check("so is a transfer", "received by transfer, not bought" in sent, True)
+    miss = render._condensed({**base, "entryPriceMiss": "older than price history"})
+    check("an unpriced buy says why", "entry older than price history" in miss,
+          True)
+    blank = render._condensed({**base, "entryMcap": 2_100_000})
+    check("an entry cap with no move prints no dash",
+          ("in at $2.1M mc" in blank, "since" in blank, "—" in blank),
+          (True, False, False))
+    pages = render.full_list({"token": {"symbol": "HIGGS"},
+                              "holders": [{**base, "entryHow": "airdrop"}]})
+    check("full_list pages through _condensed", "airdropped" in pages[0], True)
+    check("and a:L sends it", "full_list(result)" in inspect.getsource(ac), True)
+    from tools import card_fixtures as cf
+    check("the gallery draws it",
+          any(fx.renderer == "render.full_list" for fx in cf.GALLERY), True)
+
 
 def test_a_notable_wallet_shows_what_it_actually_paid():
     """Reported: "it should show avg entry price for all notable wallets as
@@ -3174,6 +3535,33 @@ def test_any_alert_card_is_short_precise_and_lets_you_copy_the_buyer():
           (sum(f"<code>{w}</code>" in upd for w in W),
            f"and {len(W) - render.TRACK_ROWS} more" in upd),
           (render.TRACK_ROWS, True))
+
+
+def test_the_command_gallery_fixtures_are_production_shaped():
+    """The owner liked the gallery and called the real cards "unfinished":
+    fixtures passed keys production never passes, or not the ones it does.
+    /price read a `change` dict and `holders.count` (nothing reads either,
+    so it showed no 24h move and "too many accounts"), /scan listed 0
+    holders under "50 scanned", the deep dive used an `idleSec` nothing
+    reads and a symbol only the pager can add, the watchlist a `mcapAt`
+    the renderer never sees."""
+    from tools import card_fixtures as cf
+    by = {fx.name: fx for fx in cf.GALLERY}
+    price, _ = by["/price"].build()
+    check("/price shows the day's move and a real holder count",
+          ("24h ▲ 12%" in price, "Holders <b>1,284</b>" in price,
+           "too many accounts" in price), (True, True, False))
+    scan, _ = by["/scan summary"].build()
+    check("/scan's coordination counts the holders it says were scanned",
+          ("among 50 scanned holders" in scan, "50 scanned" in scan),
+          (True, True))
+    dive, _ = by["scan deep dive (one holder)"].build()
+    check("the deep dive shows the idle gap and both money bases",
+          ("Idle <b>33 days</b>" in dive, "Net <b>" in dive,
+           "banked" in dive), (True, True, False))
+    lst, _ = by["/watchlist"].build()
+    check("the watchlist's second row moved since watched and says its age",
+          ("<i>8m ago</i> · ▲ 12% since watched" in lst), True)
 
 
 def test_every_alert_card_follows_the_one_skeleton():
@@ -13278,6 +13666,27 @@ def test_a_telegram_failure_says_which_failure_it_was():
           commands.TG_PERMANENT & commands.TG_RETRYABLE, set())
 
 
+def test_the_watchlist_says_how_old_a_reused_cap_is():
+    """/watchlist reuses a stored snapshot or the sweep's cached read up to
+    ten minutes old, and commands.py sends `mcap_age` with the row "so the
+    card can say how fresh it is instead of implying it is current" -- and
+    nothing in audit/ read it: the MC printed as this second's."""
+    import inspect
+    import time as _t
+    import commands
+    from audit import render
+    now = int(_t.time())
+    row = {"mint": "M" * 44, "chain": "solana", "symbol": "OLD",
+           "until": now + 3600, "alerts": 0, "mcap": 122_000}
+    aged = render.watch_list([{**row, "mcap_age": 480}], 10)
+    check("a reading minutes old says how old",
+          "MC <b>$122k</b> <i>8m ago</i>" in aged, True)
+    fresh = render.watch_list([{**row, "mcap_age": 30}], 10)
+    check("a reading seconds old needs no age", " ago</i>" in fresh, False)
+    check("and the list sends the age it promised",
+          inspect.getsource(commands).count('t["mcap_age"] = age'), 2)
+
+
 def test_a_tracking_line_never_says_expires_in_expired():
     """Two renderers printed the same nonsense, from the same helper.
 
@@ -16988,15 +17397,137 @@ def _scan_result(holders, mcap=92_000, liq=31_000, token="0x" + "77" * 20):
     }
 
 
-def _holder(owner, usd, notable=True, labels=None, worth=None, scores=None):
-    return {"owner": owner, "usd": usd, "pctCirculating": round(usd / 1000, 3),
-            "notable": notable, "labels": labels or [], "worthUsd": worth,
-            "scores": scores}
+def _holder(owner, usd, notable=True, labels=None, worth=None, price=0.00009):
+    """A holder row in the shape `audit/scan.py one()` writes -- `positionUsd`
+    beside the balance (`uiAmount`) at `_scan_result`'s price, `pct`,
+    `usdTotal` with `usdKnown` -- never the `usd`/`scores` keys this used to
+    seed by hand, which no scan produces: the tests passed against a shape
+    the writer never made, and the diff never fired in production."""
+    return {"owner": owner, "positionUsd": usd, "uiAmount": usd / price,
+            "pct": round(usd / 1000, 3), "notable": notable,
+            "labels": labels or [], "usdTotal": round(worth or 0),
+            "usdKnown": worth is not None}
 
 
 def _backdate(ds, chat_id, seconds=1800):
     ds.engine.execute("UPDATE scan_snapshots SET ts=? WHERE chat_id=?",
                       (int(time.time()) - seconds, str(chat_id)), write=True)
+
+
+def _serialised_scan(balances, price, *, capped=False, holder_count=None,
+                     unique=31_000):
+    """A REAL `audit.scan._serialise` result: every holder row is the one
+    the scan writes, so a test reads the production keys, not a hand shape.
+    `balances` maps owner -> tokens held (6 decimals)."""
+    from audit import scan
+    from audit.solana import HolderPage
+
+    def x(owner, tokens):
+        amount = int(tokens * 1e6)
+        return {"owner": owner, "amount": amount,
+                "pctCirculating": tokens / 900e6 * 100,
+                "pctSupply": tokens / 1e9 * 100, "primaryLabel": "rich",
+                "labels": ["rich"], "reasons": [], "txCount": 40,
+                "txCountExact": True, "nativeSol": 1.0, "usdKnown": True,
+                "usdTotal": 60_000.0, "stableUsd": 0.0, "positionCount": 3,
+                "positions": [],
+                "activity": {"buyCount": 2, "sellCount": 1, "partial": False}}
+    return scan._serialise(
+        token={"mint": "M" * 44, "decimals": 6,
+               "supply": 1_000_000_000_000_000, "uiSupply": 1e9},
+        market={"priceUsd": price, "marketCap": price * 1e9,
+                "liquidityUsd": 50_000.0},
+        holders=[x(o, t) for o, t in balances.items()],
+        page=HolderPage(unique_owners=unique, capped=capped),
+        circulating=900_000_000_000_000, params=scan.normalise_params({}),
+        pricing={}, gmgn_status=None, api_calls=0, cache_hits=0, elapsed=0,
+        holder_count=holder_count)
+
+
+def test_a_scan_diff_reads_the_keys_a_scan_writes_and_moves_on_tokens():
+    """`scan_diff._holders` read `usd`, `scores` and `tradeCount` -- keys no
+    scan row carries -- so in production "Added to"/"Reduced" never fired,
+    "New" had no dollar figure and a notable "Gone" read "was unpriced". And
+    the fix proposed (dollars from `positionUsd`) would have called every bag
+    "Added to" when only the price moved: a move is the QUANTITY's."""
+    import os
+    import tempfile
+    from data import store as ds
+    from services import scan_diff
+    from audit import render
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "scanq.db"))
+    TOKEN = "M" * 44
+    A, B, C = "WalletA" + "a" * 37, "WalletB" + "b" * 37, "WalletC" + "c" * 37
+
+    first = _serialised_scan({A: 5_000_000, B: 3_000_000}, 0.001)
+    row = first["holders"][0]
+    check("a scan row carries the balance and its dollars, not `usd`",
+          ("usd" in row, row["uiAmount"], row["positionUsd"]),
+          (False, 5_000_000.0, 5000))
+    scan_diff.for_scan(first, chat_id=-100, chain="solana", token=TOKEN)
+    stored = scan_diff.previous(-100, "solana", TOKEN)["holders"]
+    a = next(h for h in stored if h["owner"] == A)
+    check("the snapshot stores the position, the balance and the trades",
+          (a["usd"], a["qty"], a["trades"]), (5000, 5_000_000.0, 3))
+    check("and no score: nothing on a scan row is one", "scores" in a, False)
+
+    # The token rises 50% and nobody trades: every bag is worth more, and no
+    # wallet did anything.
+    _backdate(ds, -100)
+    priced = scan_diff.for_scan(_serialised_scan({A: 5_000_000, B: 3_000_000},
+                                                 0.0015),
+                                chat_id=-100, chain="solana", token=TOKEN)
+    check("a price-only move is not 'Added to'",
+          [c["kind"] for c in priced["changes"]
+           if c["kind"] in ("upsized", "reduced")], [])
+
+    # Now A buys 80% more, B leaves the scanned holders, C arrives.
+    _backdate(ds, -100)
+    third = _serialised_scan({A: 9_000_000, C: 4_000_000}, 0.0015)
+    moved = scan_diff.for_scan(third, chat_id=-100, chain="solana", token=TOKEN)
+    kinds = {c["kind"]: c for c in moved["changes"]}
+    up = kinds.get("upsized") or {}
+    check("a quantity move IS 'Added to', with the money both ways",
+          (up.get("owner"), up.get("was"), up.get("usd"), up.get("qty_pct")),
+          (A, 7500, 13500, 80.0))
+    check("a new holder has a dollar figure",
+          (kinds.get("new") or {}).get("usd"), 6000)
+    check("and one that left was priced, not 'unpriced'",
+          (kinds.get("gone") or {}).get("was"), 4500)
+    card = render.summary({**third, "diff": moved})
+    check("the card says what the wallet did, in tokens",
+          "▲ 80% tokens" in card, True)
+    check("and a departure is not 'holds nothing now'",
+          ("holds nothing now" in card,
+           "not among the holders scanned now" in card), (False, True))
+
+    # A balance nobody read is no move, never a change.
+    check("an unread balance on either side reports no move",
+          (scan_diff._moved(None, 5.0, 1.0), scan_diff._moved(5.0, None, 1.0),
+           scan_diff._moved(5.0, 9.0, None)),
+          ((False, None), (False, None), (False, None)))
+    # And a snapshot stored before the fix (no qty) moves nothing.
+    old = {"ts": int(time.time()) - 1800, "holders": [
+        {"owner": A, "usd": None, "pct": 0.5, "notable": True, "labels": []}]}
+    legacy = scan_diff.compare(_serialised_scan({A: 9_000_000}, 0.0015), old)
+    check("against a pre-fix snapshot nothing is called moved",
+          [c["kind"] for c in legacy["changes"]
+           if c["kind"] in ("upsized", "reduced")], [])
+    busier = scan_diff.compare({"holders": [{"owner": A, "trades": 5}]},
+                               {"ts": 1, "holders": [{"owner": A, "trades": 3}]})
+    check("'Started trading' means it started: 3 -> 5 is not that",
+          (busier["available"], busier["changes"]), (True, []))
+    began = scan_diff.compare({"holders": [{"owner": A, "trades": 2}]},
+                              {"ts": 1, "holders": [{"owner": A, "trades": 0}]})
+    check("0 -> 2 is", [c["kind"] for c in began["changes"]], ["active"])
+    # A scan row's worth is `usdTotal` beside `usdKnown`: 0 when unread.
+    unread = scan_diff._holders({"holders": [
+        {"owner": A, "usdTotal": 0, "usdKnown": False}]})[0]
+    check("an unread worth is unknown, not $0", unread["worth"], None)
+    grew = scan_diff.compare({"holders": [{"owner": A, "worth": 50_000}]},
+                             {"ts": 1, "holders": [{"owner": A, "worth": 0}]})
+    check("a stored $0 worth is never 'worth up'",
+          (grew["available"], grew["changes"]), (True, []))
 
 
 def test_a_second_scan_says_what_changed():
@@ -17159,6 +17690,123 @@ def test_scan_history_survives_a_restart_and_is_bounded():
     hist = scan_diff.history(-100, "base", TOKEN)
     check("and it is readable for a dashboard", hist["available"], True)
     check("newest first", len(hist["scans"]) > 0, True)
+
+
+def test_a_capped_holder_count_is_a_floor_on_the_scan_card():
+    """`solana.get_holders` pages at most 30 x 1,000 accounts and had no
+    flag for stopping there, so /scan printed the owners it saw as an exact
+    count while /price read Jupiter's real number -- two answers for one
+    fact -- and the scan diff subtracted two such floors as "+N holders"."""
+    import asyncio
+    import inspect
+    import os
+    import tempfile
+    from audit import render, scan, scan_evm, solana
+    from data import store as ds
+    from services import scan_diff
+
+    class Full:
+        def __init__(self, last):
+            self.last = last
+
+        async def get_token_accounts(self, mint, page=1):
+            n = 1000 if page < 2 or self.last == 1000 else self.last
+            return {"token_accounts": [
+                {"owner": f"O{page}-{i}", "amount": 5, "address": f"A{page}-{i}"}
+                for i in range(n)]}
+
+        async def get_multiple_accounts(self, addrs):
+            return {}
+
+    capped = asyncio.run(solana.SolanaAdapter(Full(1000)).get_holders(
+        "M", top_n=5, max_pages=2))
+    check("paging that stops at its cap on a full page is a floor",
+          (capped.capped, capped.unique_owners), (True, 2000))
+    whole = asyncio.run(solana.SolanaAdapter(Full(400)).get_holders(
+        "M", top_n=5, max_pages=2))
+    check("a short last page read everything", whole.capped, False)
+
+    floor = _serialised_scan({"W" * 44: 1_000_000}, 0.001, capped=True)
+    check("the scan carries the flag", floor["stats"]["ownersCapped"], True)
+    check("and the card prints the floor as one",
+          "31,000+ holders" in render.summary(floor), True)
+    exact = _serialised_scan({"W" * 44: 1_000_000}, 0.001, capped=True,
+                             holder_count=48_211)
+    check("Jupiter's exact count wins when it answered",
+          (exact["stats"]["uniqueOwners"], exact["stats"]["ownersCapped"]),
+          (48_211, False))
+    check("and prints bare", "48,211 holders" in render.summary(exact), True)
+    src = inspect.getsource(scan.run_scan)
+    check("the Solana scan asks Jupiter beside the paging, and passes it on",
+          ("jupiter_holders(web, mint)" in src, "holder_count=" in src),
+          (True, True))
+    check("an EVM scan with no explorer count says its fallback is a floor",
+          '"ownersCapped": not token.get("holderCount")'
+          in inspect.getsource(scan_evm), True)
+
+    # The diff subtracts two counts only when neither is a floor.
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "scanfloor.db"))
+    T = "M" * 44
+    scan_diff.for_scan(floor, chat_id=-1, chain="solana", token=T)
+    _backdate(ds, -1)
+    both = scan_diff.for_scan(_serialised_scan({"W" * 44: 1_000_000}, 0.001,
+                                               capped=True, unique=31_400),
+                              chat_id=-1, chain="solana", token=T)
+    check("two floors are never '+400 holders'",
+          (both["market"]["holders_now"], both["market"]["holders_then"]),
+          (None, None))
+    scan_diff.for_scan(exact, chat_id=-2, chain="solana", token=T)
+    _backdate(ds, -2)
+    real = scan_diff.for_scan(_serialised_scan({"W" * 44: 1_000_000}, 0.001,
+                                               holder_count=48_300),
+                              chat_id=-2, chain="solana", token=T)
+    check("two exact counts are compared",
+          (real["market"]["holders_now"], real["market"]["holders_then"]),
+          (48_300, 48_211))
+
+
+def test_a_holders_float_share_is_never_called_of_supply():
+    """A holder's `pct` is its share of the CIRCULATING supply (pools and
+    burns out), and every sum of it -- `notablePct`, a cluster, a group --
+    printed "of supply", one line under "Pooled or burned X%" which really
+    is of supply, while the deep dive called the same number "of float"."""
+    from audit import render
+
+    card = render.summary(_serialised_scan({"W" * 44: 9_000_000}, 0.001))
+    check("the notable share is of float",
+          ("hold <b>1.0%</b> of float" in card, "of supply" in card),
+          (True, False))
+    check("and the pooled share is still of total supply",
+          "Pooled or burned" in card, True)
+    check("a new holder in the diff, of float",
+          "0.40% of float" in render._diff_row(
+              "new", {"owner": "W" * 44, "usd": 900.0, "pct": 0.4}), True)
+    _, rows, _ = render.coordination_rows(
+        {"measured": True, "bundle_like": 0, "coordinated": 0, "clusters": 2,
+         "cluster_pct": 3.25, "cluster_rows": [], "largest": None,
+         "scanned": 50, "verified_why": "x", "status": "HEURISTIC"})
+    check("clusters combined, of float",
+          any("<b>3.25%</b> of float combined" in r for r in rows), True)
+    members = [{"wallet": w, "pct": 0.9} for w in ("A" * 44, "B" * 44)]
+    group = render.coordination_card(
+        {"measured": True, "status": "HEURISTIC",
+         "groups": [{"kind": "BUNDLE-LIKE", "wallets": [m["wallet"] for m in members],
+                     "pct": 1.8, "slots": [5], "same_slot": True,
+                     "capital_usd": None, "capital_known": 0,
+                     "members": members, "evidence": []}]},
+        {"chain": "solana", "symbol": "GO", "mint": "M" * 44}, "B", 0)
+    cluster = render.coordination_card(
+        {"measured": True, "status": "HEURISTIC",
+         "cluster_rows": [{"type": "FUNDING", "state": "POSSIBLE CLUSTER",
+                           "wallets": [m["wallet"] for m in members],
+                           "pct": 1.8, "funder": "F" * 44, "funded_known": 0,
+                           "capital_known": 0, "members": members,
+                           "evidence": []}]},
+        {"chain": "solana", "symbol": "GO", "mint": "M" * 44}, "K", 0)
+    check("a bundle-like group and a cluster hold a share of the float",
+          ("hold <b>1.80%</b> of float" in group,
+           "hold <b>1.80%</b> of float" in cluster,
+           "of supply" in group + cluster), (True, True, False))
 
 
 def test_the_scan_card_renders_the_diff_and_nothing_without_one():
@@ -30135,7 +30783,7 @@ def test_a_cluster_card_shows_its_share_and_common_funding_source():
     # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): titled
     # boxes ("<b>Common funding source</b>") and ONE fold for the addresses.
     check("the card has the share and the common funding source",
-          all(x in text for x in ("hold <b>4.50%</b> of supply",
+          all(x in text for x in ("hold <b>4.50%</b> of float",
                                   "<b>Common funding source</b>",
                                   "Sent <b>9.00 SOL</b>", "The token's deployer",
                                   "Holds this token itself: #2")), True)

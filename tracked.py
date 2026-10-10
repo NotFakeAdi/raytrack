@@ -51,11 +51,49 @@ def _cb(scope, owner, action: str, arg="", check="") -> str:
     return f"tw|{int(scope)}|{action}|{arg}|{check}|{int(owner or 0)}"
 
 
-def _state_line(e: dict) -> str:
+def _effective(scope, e: dict) -> list[str]:
+    """The categories this entry REALLY alerts on (`trackprefs.kinds_on`):
+    its ticked boxes plus the follow-ups it was never shown. The list read
+    the raw `alerts_on`, so an entry with every box unticked but never
+    shown the follow-ups said "nothing is sent" while its position updates
+    still went out -- and one with truly nothing ticked said "Alerts ON"."""
+    try:
+        return trackprefs.kinds_on(scope, e.get("alerts_on"),
+                                   e.get("alerts_offered"))
+    except Exception:                                        # noqa: BLE001
+        return list(e.get("alerts_on") or [])
+
+
+def _alerting(scope, e: dict) -> bool:
+    """Alerts switched on AND at least one category that can fire."""
+    return bool(e.get("alerts")) and bool(_effective(scope, e))
+
+
+def _state_line(e: dict, scope=None) -> str:
     if e.get("chain") != "solana":
         return "Saved · live alerts not available on EVM"
+    alerts = ("ON" if _alerting(scope, e) else
+              "ON · nothing ticked" if e.get("alerts") else "OFF")
     return (f"Tracking <b>{'ON' if e.get('tracking') else 'OFF'}</b> · "
-            f"Alerts <b>{'ON' if e.get('alerts') else 'OFF'}</b>")
+            f"Alerts <b>{alerts}</b>")
+
+
+def _bars(e: dict) -> str | None:
+    """This wallet's OWN dollar bars (`thresholds`), which `trackprefs.clears`
+    applies before the room's /settings -- the list said "behind its dollar
+    bar (/settings)" for an entry whose own bar governed."""
+    mine = e.get("thresholds") or {}
+    out: dict[str, str] = {}
+    for kind, spec in trackprefs.ALERT_KINDS.items():
+        key = spec.get("usd_key")
+        if key and key not in out and mine.get(key) is not None:
+            out[key] = f"{_BAR_WORD.get(kind, kind)} ${float(mine[key]):,.0f}"
+    return ", ".join(out.values()) or None
+
+
+#: How a category's bar is named in the list ("buy $1,000").
+_BAR_WORD = {"buy": "buy", "sell": "sell", "new_position": "new position",
+             "dca": "DCA", "large_change": "change", "exit": "exit"}
 
 
 def _name(e: dict, addr: str) -> str:
@@ -65,21 +103,28 @@ def _name(e: dict, addr: str) -> str:
     return (e or {}).get("name") or nickname(addr) or ""
 
 
-def _alerts_line(e: dict) -> str | None:
-    """Which categories alert, when alerts are on. A list saved before
+def _alerts_line(e: dict, scope=None) -> str | None:
+    """Which categories alert, when alerts are on: the EFFECTIVE set
+    (`kinds_on`), so the follow-ups a list was never shown are named and
+    "nothing is sent" is said only when nothing is. A list saved before
     categories existed alerts as it always did, and says so."""
     if e.get("chain") != "solana" or not e.get("alerts"):
         return None
-    on = e.get("alerts_on")
-    if on is None:
+    own = _bars(e)
+    if e.get("alerts_on") is None:
+        # `kinds_on` adds the follow-ups to a list saved before categories.
         return ("<i>Alerts on its buys (and sells where this chat switched "
-                "them on), each behind this chat's bars.</i>")
-    names = [trackprefs.ALERT_KINDS[k]["label"] for k in on
+                "them on), plus the follow-ups on a bag it alerted, each behind "
+                + (f"this wallet's own bar where set ({esc(own)}), else "
+                   "this chat's" if own else "this chat's bars")
+                + ".</i>")
+    names = [trackprefs.ALERT_KINDS[k]["label"] for k in _effective(scope, e)
              if k in trackprefs.ALERT_KINDS]
     if not names:
         return "<i>No alert category is ticked, so nothing is sent.</i>"
     return ("Alerts on: <b>" + esc(", ".join(names)) + "</b> <i>· each behind "
-            "its dollar bar (/settings)</i>")
+            + (f"this wallet's own bar where set ({esc(own)}), else /settings"
+               if own else "its dollar bar (/settings)") + "</i>")
 
 
 def panel(scope, user_id, page: int = 0, note: str | None = None,
@@ -108,11 +153,11 @@ def panel(scope, user_id, page: int = 0, note: str | None = None,
     page = max(0, min(int(page), pages - 1))
     start = page * PER_PAGE
     chunk = rows[start:start + PER_PAGE]
-    alerting = sum(1 for _, e in rows if e.get("alerts"))
+    alerting = sum(1 for _, e in rows if _alerting(scope, e))
     L.append(f"{len(rows)} saved · {alerting} with alerts on")
     for i, (addr, e) in enumerate(chunk, start=start):
         L += ["", f"<b>{i + 1}. {esc(_name(e, addr) or 'Unnamed')}</b>",
-              f"<code>{esc(addr)}</code>", _state_line(e)]
+              f"<code>{esc(addr)}</code>", _state_line(e, scope)]
     L += ["", "<i>Tap a wallet to change its tracking or alerts.</i>"]
 
     btns = [{"text": _label(i + 1, _name(e, addr), addr),
@@ -151,12 +196,16 @@ def detail(scope, user_id, idx, check) -> tuple[str, dict] | None:
          f"Chain: <b>{'Solana' if sol else 'EVM (Ethereum · Base · BNB · Robinhood)'}</b>",
          f"Saved: {_date(e.get('added'))}"]
     if sol:
+        # Since when its trades are complete (`tracked_since`, stamped when
+        # tracking switched on), which `added` -- when it was NAMED -- is not.
+        since = (f" since {_date(e['tracked_since'])}"
+                 if e.get("tracking") and e.get("tracked_since") else "")
         L += [f"Tracking: <b>{'ON' if e.get('tracking') else 'OFF'}</b>"
-              + (" — its trades are recorded" if e.get("tracking") else ""),
+              + (f" — its trades are recorded{since}" if e.get("tracking") else ""),
               f"Alerts: <b>{'ON' if e.get('alerts') else 'OFF'}</b>"
               + (f" — since {_date(e.get('activated'))}" if e.get("alerts") else "")]
         if e.get("alerts"):
-            L.append(_alerts_line(e) or "")
+            L.append(_alerts_line(e, scope) or "")
             L.append("<i>Only what it does from now on is sent. Nothing earlier "
                      "is replayed.</i>")
     else:
@@ -210,9 +259,9 @@ def added_card(entry: dict, address: str, outcome: str, scope,
     head = {"added": "✅ <b>Saved</b>", "renamed": "✏️ <b>Renamed</b>",
             "unchanged": "ℹ️ <b>Already saved</b>"}.get(outcome, "✅ <b>Saved</b>")
     L = [f"{head} · {name}", f"<code>{esc(address)}</code>", "",
-         _state_line(entry)]
-    if _alerts_line(entry):
-        L.append(_alerts_line(entry))
+         _state_line(entry, scope)]
+    if _alerts_line(entry, scope):
+        L.append(_alerts_line(entry, scope))
     kb = []
     idx = next((i for i, (a, _) in enumerate(
         personal.listing(scope, user_id)) if a == address), None)

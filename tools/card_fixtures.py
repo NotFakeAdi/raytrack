@@ -1629,43 +1629,143 @@ def _panel(which: str):
                  "mcap": 3.1e9, "tracking": {"tracking": False}}]
         return render.watch_list(rows, 10), render.watch_list_keyboard(rows)
     if which == "tracking_panel":
+        # Production's shape: every caller passes `commands._track_vocab()`
+        # (so "Partial sell" / "Full exit", not the raw keys), the state
+        # carries its chain, and every threshold is a real
+        # `tracking_service.THRESHOLDS` key the selected events use.
         st = {"tracking": True, "status": "active", "expires_in": 32100,
-              "events": ["whale_buy", "sell", "exit", "price_move"],
+              "chain": "solana",
+              "events": ["whale_buy", "sell", "exit", "price_move",
+                         "wallet_add"],
               "intervals": ["15m"], "thresholds": {"add_usd": 500,
                                                    "price_pct": 20}}
-        return render.tracking_panel(st, HIGGS, "HIGGS"), \
+        return render.tracking_panel(st, HIGGS, "HIGGS", _track_vocab()), \
             render.track_keyboard("solana", HIGGS, st)
     if which == "walletcheck":
-        wc = {"address": UNCLE, "labels": ["smart_money"], "style": "momentum",
+        # Production's overview: `check_wallet` ALWAYS sends `rating`
+        # (rate_holder), and `commands._walletcheck_record` attaches the
+        # stored record -- ledger (with its backfill state) and the stored
+        # verdict -- under `raytrack`. Without them the gallery showed a
+        # card thinner than the one Telegram gets, and hid that the score
+        # and the verdict sit on one card.
+        wc = {"chain": "solana", "address": UNCLE, "labels": ["smart_money"],
+              "style": "momentum",
               "styleWhy": "buys strength, sells within hours",
               "usdKnown": True, "usdTotal": 29_800, "stableUsd": 300,
               "positionCount": 7,
               "positions": [{"symbol": "holyshit", "usd": 1800},
                             {"symbol": "BOCCA", "usd": 1100}],
-              "txCount": 1284, "txExact": True,
-              "firstTxTs": now - 210 * 86400, "lastTxTs": now - 540}
+              "txCount": 1284, "txExact": True, "misses": {},
+              "firstTxTs": now - 210 * 86400, "lastTxTs": now - 540,
+              "rating": WALLETCHECK_RATING,
+              "raytrack": {"known": True, "status": "OBSERVED", "tokens": 21,
+                           "last_observed_ts": now,
+                           "ledger": {"mode": "backfilled",
+                                      "holding_verified": True,
+                                      "trades": 55, "realised_usd": -50_700.0,
+                                      "unrealised_usd": 1_400.0,
+                                      "h30": {"state": "measured",
+                                              "realised_usd": -1200.0,
+                                              "trades": 9, "sells": 4},
+                                      "h60": {"state": "insufficient",
+                                              "days_covered": 41},
+                                      "top": [{"symbol": "BOCCA",
+                                               "value_usd": 1100}],
+                                      "statements": ["9 of 55 sells won"],
+                                      "backfill": {"state": "PARTIAL",
+                                                   "tx_seen": 400,
+                                                   "provider": "helius"}},
+                           "verdict": {"trader_quality": "PROMISING",
+                                       "evidence_state": "MEASURED",
+                                       "concerns": ["INCONSISTENT"],
+                                       "data_confidence": "PARTIAL",
+                                       "why": "9 of 55 sells won",
+                                       "assessed_at": now - 3 * 3600}}}
         return render.wallet_check(wc, "o"), render.check_keyboard("s1", "o")
     if which == "watch_started":
         return render.watch_started(HIGGS, "HIGGS", now + 86400,
                                     mcap=1_100_000), None
     if which == "top_traders":
+        # `services.top_traders.result()`'s shape: state OK (the module's
+        # own vocabulary -- "COMPLETE" is not one), ranked by TOTAL, a
+        # coverage block carrying the mark, and rows with the total split.
+        mark = {"usd": 0.000421, "ts": now - 1200, "trades": 5,
+                "min_usd": 5.0}
         with nicknames(NAMES):
             return render.top_traders_card({
-                "chain": "solana", "token": HIGGS, "symbol": "HIGGS",
-                "state": "COMPLETE", "status": "done",
-                "rows": [{"rank": 1, "wallet": UNCLE, "realised_usd": 12_400.0,
-                          "trades": 9, "buys": 5, "sells": 4},
-                         {"rank": 2, "wallet": WHALE2, "realised_usd": 8100.0,
-                          "trades": 4, "buys": 2, "sells": 2},
-                         {"rank": 3, "wallet": OTHER, "realised_usd": -900.0,
-                          "trades": 6, "buys": 3, "sells": 3}]}), None
+                "run_id": 7, "chain": "solana", "token": HIGGS,
+                "symbol": "HIGGS", "state": "OK", "status": "done",
+                "rank_basis": "total", "candidate_cap": 30, "by_total": 3,
+                "excluded_count": 2, "queued": 1, "mark": mark,
+                "coverage": {"signatures_seen": 4_812,
+                             "transactions_read": 4_790,
+                             "oldest_ts": now - 9 * 86400,
+                             "newest_ts": now - 600, "complete": True,
+                             "trades": 3_950, "traders": 1_204,
+                             "unpriced_trades": 41, "mark": mark},
+                "rows": [{"rank": 1, "wallet": UNCLE, "total_usd": 15_900.0,
+                          "realised_usd": 12_400.0, "unrealised_usd": 3_500.0,
+                          "pnl_basis": "realised+unrealised",
+                          "realised_state": "measured", "return_pct": 212.0,
+                          "trades": 9, "buys": 5, "sells": 4, "strong": True,
+                          "entry_rank": 14, "still_holding": True,
+                          "in_ledger": True, "trader_quality": "CONSISTENT",
+                          "evidence_state": "MEASURED", "concerns": []},
+                         {"rank": 2, "wallet": WHALE2, "total_usd": 8_100.0,
+                          "realised_usd": 8_100.0, "unrealised_usd": None,
+                          "pnl_basis": "realised", "open_unmarked": True,
+                          "unrealised_why": "no buy of it carried a price",
+                          "realised_state": "measured", "trades": 4,
+                          "buys": 2, "sells": 2, "entry_rank": 40,
+                          "still_holding": True, "in_ledger": True,
+                          "trader_quality": "UNPROVEN",
+                          "evidence_state": "MEASURED",
+                          "concerns": ["POOR"]},
+                         {"rank": 3, "wallet": OTHER, "total_usd": -900.0,
+                          "realised_usd": -900.0, "unrealised_usd": None,
+                          "pnl_basis": "realised",
+                          "realised_state": "measured", "trades": 6,
+                          "buys": 3, "sells": 3, "status": "sold_out",
+                          "hold_seconds": 7200, "in_ledger": False}]}), None
     if which == "top_wallets":
+        # `services.top_wallets.top_wallets(period, limit=10)`'s row shape,
+        # as `commands._topwallets_card` calls it -- the evidence gate on.
+        def tw_row(chain, wallet, realised, unrealised, mode, **kw):
+            total = (None if realised is None and unrealised is None
+                     else (realised or 0) + (unrealised or 0))
+            return {"chain": chain, "wallet": wallet, "state": "measured",
+                    "realised_usd": realised, "unrealised_usd": unrealised,
+                    "unrealised_state": ("measured" if unrealised is not None
+                                         else "not_measured"),
+                    "total_pnl_usd": total, "coverage_mode": mode, **kw}
         with nicknames(NAMES):
-            return render.top_wallets_card({"period": "30d", "rows": [
-                {"chain": "solana", "wallet": UNCLE, "total_pnl_usd": 12_000.0},
-                {"chain": "solana", "wallet": WHALE2, "total_pnl_usd": 8_100.0},
-                {"chain": "base", "wallet": EVM_BUYER,
-                 "total_pnl_usd": 4_400.0}]}), None
+            return render.top_wallets_card({
+                "period": "30d",
+                "evidence_gate": {"applied": True, "gate": "MEASURED",
+                                  "passed": 2,
+                                  "note": "Wallets at evidence MEASURED or "
+                                          "above are listed first, so a tiny "
+                                          "sample cannot outrank a tested "
+                                          "one."},
+                "rows": [
+                    tw_row("solana", UNCLE, 9_800.0, 2_200.0, "tracked",
+                           win_rate=58.0, graded_sells=19, trades=44,
+                           tokens=12, trader_quality="CONSISTENT",
+                           evidence_state="CONSISTENT",
+                           ranking_gate_passed=True, concerns=[]),
+                    tw_row("solana", WHALE2, 1_100.0, 7_000.0,
+                           "alerted_buys_only", win_rate=None,
+                           graded_sells=0, trades=9, tokens=6,
+                           trader_quality="UNPROVEN",
+                           evidence_state="MEASURED",
+                           ranking_gate_passed=True, concerns=["POOR"],
+                           follow_state="DO_NOT_FOLLOW",
+                           follow_basis="bad_record"),
+                    tw_row("base", EVM_BUYER, 14_400.0, None, "backfilled",
+                           win_rate=71.0, graded_sells=7, trades=12,
+                           tokens=5, trader_quality="UNPROVEN",
+                           evidence_state="EARLY_EVIDENCE",
+                           ranking_gate_passed=False, concerns=[])]}), None
     if which.startswith("help"):
         import helpmenu
         topic = which.split(":", 1)[1] if ":" in which else "home"
@@ -1679,24 +1779,66 @@ def _panel(which: str):
         return changelog.card(entries[0][0]), None
     if which.startswith("walletcheck:"):
         page = which.split(":", 1)[1]
-        r = {"address": UNCLE, "labels": ["smart_money"], "style": "momentum",
-             "styleWhy": "buys strength", "usdKnown": True, "usdTotal": 29_800,
+        # The score, record and performance pages read `rating`, `gmgn`,
+        # `wins`/`losses`/`cycle`/`tradesSeen` -- every one of which
+        # `check_wallet` sends -- and never `raytrack` (the overview's; it
+        # lives on the "walletcheck" fixture). Without them these pages
+        # rendered "No verdict" and "No cross-token record" in the gallery.
+        r = {"chain": "solana", "address": UNCLE, "labels": ["smart_money"],
+             "style": "momentum", "styleWhy": "buys strength",
+             "usdKnown": True, "usdTotal": 29_800,
              "stableUsd": 300, "positionCount": 7,
              "positions": [{"symbol": "holyshit", "usd": 1800}],
              "txCount": 1284, "txExact": True, "firstTxTs": now - 210 * 86400,
-             "lastTxTs": now - 540,
-             "raytrack": {"known": True, "status": "OBSERVED", "tokens": 21,
-                          "last_observed_ts": now,
-                          "ledger": {"trades": 55, "realised_usd": -50_700.0,
-                                     "h30": {"state": "measured",
-                                             "realised_usd": -1200.0,
-                                             "trades": 9},
-                                     "h60": {"state": "insufficient",
-                                             "days_covered": 41},
-                                     "top": [{"symbol": "BOCCA",
-                                              "value_usd": 1100}],
-                                     "statements": ["9 of 55 sells won"]}}}
+             "lastTxTs": now - 540, "misses": {}, "gmgnStatus": None,
+             "rating": WALLETCHECK_RATING,
+             "gmgn": {"period": "30d", "statsKnown": True, "winRate": 41.0,
+                      "tokens": 22, "realisedUsd": 11_900.0,
+                      "unrealisedUsd": 2_300.0, "netUsd": 14_200.0,
+                      "allTimeRealisedUsd": 88_000.0, "buys": 61, "sells": 38,
+                      "rugged": 11, "losers": 3, "small": 4, "good": 3,
+                      "moon": 1, "avgHoldSec": 5 * 3600, "tags": [],
+                      "createdTokens": 0, "twitter": None, "followers": 0},
+             "wins": [{"symbol": "holyshit", "pnl": 4_100.0, "sells": 3},
+                      {"symbol": "BOCCA", "pnl": 1_250.0, "sells": 2}],
+             "losses": [{"symbol": "VENT", "pnl": -2_800.0, "sells": 4},
+                        {"symbol": "PEPE", "pnl": -410.0, "sells": 1}],
+             "tradesSeen": 9,
+             "cycle": {"known": True, "tokens": 30, "buys": 52, "sells": 38,
+                       "buysPerToken": 1.7, "dcaShare": 0.4, "dca": True,
+                       "cycling": False, "sampleDepth": 3.0}}
+        if page == "p_unread":
+            # No GMGN key: the activity was never read (`_recent_trades`).
+            r = {**r, "wins": [], "losses": [], "tradesSeen": None,
+                 "tradesWhy": "no GMGN key",
+                 "cycle": {"known": False, "read": False,
+                           "why": "no GMGN key"}}
+            page = "p"
         return render.wallet_check(r, page), render.check_keyboard("s1", page)
+    if which == "walletcheck_evm_record":
+        # `check_wallet_evm`'s Record page: the chain-built record in
+        # `evm_record.build`'s shape -- `tokens` is every token bought,
+        # `winRate` is over the CLOSED ones, no unrealised figure.
+        r = {"chain": "base", "chainName": "Base", "address": EVM_BUYER,
+             "labels": [], "style": None, "styleWhy": None,
+             "usdKnown": True, "usdTotal": 41_000, "positionCount": 6,
+             "positions": [{"symbol": "USDC", "usd": 30_000}],
+             "stableUsd": 0, "txCount": 812, "txExact": True,
+             "firstTxTs": None, "lastTxTs": now - 3600,
+             "misses": {"age": "the wallet has more than one page of "
+                               "history, so its first transaction was not "
+                               "read back"},
+             "nativeSymbol": "ETH", "gmgnStatus": None, "wins": [],
+             "losses": [], "tradesSeen": None, "cycle": None,
+             "unpricedCount": 3, "rating": WALLETCHECK_RATING,
+             "gmgn": {"source": "chain", "statsKnown": True, "tokens": 12,
+                      "closed": 5, "wins": 4, "losses": 1, "winRate": 80.0,
+                      "buys": 19, "sells": 7, "realisedUsd": 1_200.0,
+                      "netUsd": 1_200.0, "avgHoldSec": 2 * 86400,
+                      "openCount": 7, "swaps": 26, "skipped": 2,
+                      "approximate": True, "rugged": 0, "losers": 1,
+                      "small": 2, "good": 2, "moon": 0}}
+        return render.wallet_check(r, "r"), render.check_keyboard("s1", "r")
     if which == "deep_dive":
         from audit import command as _cmd
         # A Solana holder row as `scan.one()` writes it (no symbol, no chain:
@@ -1838,6 +1980,28 @@ PENDING: list[Fixture] = [
     _g("5E Commands", "📋 list them all at once (a:L)",
        lambda: _command("full_list"), "render.full_list", budget="panel",
        kind="scan"),
+    # Group replies still on v2 (tracked.py's plain `fit(L)` lines,
+    # wallet_record_card's section/kv), drawn through the real functions
+    # so the gap is visible (docs/CARD_SYSTEM_V3.md, "STILL ON v2").
+    _g("5E Commands", "/trackedwallets (a group list)",
+       lambda: _command("tracked_panel"), "tracked.panel", budget="panel",
+       kind="wallet"),
+    _g("5E Commands", "/trackedwallets · a wallet with its own bars",
+       lambda: _command("tracked_detail_bars"), "tracked.detail",
+       budget="panel", kind="wallet"),
+    _g("5E Commands", "/trackedwallets · unticked before the follow-ups",
+       lambda: _command("tracked_detail_unticked"), "tracked.detail",
+       budget="panel", kind="wallet"),
+    _g("5E Commands", "/add · already saved", lambda: _command("tracked_added"),
+       "tracked.added_card", budget="panel", kind="wallet"),
+    _g("5E Commands", "/wallet · alerted buys only",
+       lambda: _command("wallet_record"), "render.wallet_record_card",
+       budget="panel", kind="wallet"),
+    _g("5E Commands", "/wallet · backfilled",
+       lambda: _command("wallet_record_backfilled"),
+       "render.wallet_record_card", budget="panel", kind="wallet"),
+    _g("5E Commands", "/status", lambda: _command("status"),
+       "commands._status_lines", budget="panel", kind="status"),
 ]
 
 #: CARD SYSTEM v3, family 7 (ops) and the announcements: on cardkit, so in
@@ -2068,15 +2232,25 @@ def _command(which: str):
         with nicknames(NAMES):
             return render.wallet(h, 0, 50), None
     if which == "walletcheck_category":
+        # Labels as production makes them on Solana (`apply_trader_tags`:
+        # kol, smart_money, bot, arb -- never "whale"; the category carries
+        # the size). An unknown wallet still gets the stored-record stack
+        # `stored_record` always builds: a ledger whose backfill was just
+        # queued, and a verdict read that found no row.
         r = {"chain": "solana", "address": BUYER, "usdKnown": True,
-             "txCount": 39, "txExact": True, "labels": ["whale"],
+             "txCount": 39, "txExact": True, "labels": [], "misses": {},
              "firstTxTs": now - 580 * 86400, "lastTxTs": now - 28 * 86400,
              "usdTotal": 250_000.0, "positions": [{"symbol": "X",
                                                    "usd": 250_000.0}],
-             "positionCount": 1,
+             "positionCount": 1, "rating": WALLETCHECK_RATING,
              "category": {"category": "dormant_whale",
                           "groups": ["whale", "dormant"], "quiet_days": 28},
-             "raytrack": {"known": False}}
+             "raytrack": {"known": False,
+                          "ledger": {"mode": "alerted_buys_only",
+                                     "holding_verified": False, "trades": 0,
+                                     "top": [], "statements": [],
+                                     "backfill": {"state": "QUEUED"}},
+                          "verdict": None}}
         return render.wallet_check(r, "o"), render.check_keyboard("s1", "o")
     if which == "watchlist_engine":
         rows = [{"mint": HIGGS, "chain": "solana", "symbol": "HIGGS",
@@ -2106,11 +2280,12 @@ def _command(which: str):
         return render.dormant_card("PEPE", PEPE, rows, since=now - 86400,
                                    chain="base")
     if which == "tracking_off":
-        st = {"tracking": False, "status": "paused"}
-        return render.tracking_panel(st, HIGGS, "HIGGS"), \
+        st = {"tracking": False, "status": "paused", "chain": "solana"}
+        return render.tracking_panel(st, HIGGS, "HIGGS", _track_vocab()), \
             render.track_keyboard("solana", HIGGS, st)
     if which == "tracking_many":
         st = {"tracking": True, "status": "active", "expires_in": None,
+              "chain": "solana",
               "events": ["whale_buy", "sell", "exit", "price_move",
                          "volume_spike"],
               "intervals": ["5m"], "thresholds": {"price_pct": 20,
@@ -2118,9 +2293,66 @@ def _command(which: str):
               "checks": 12, "events_fired": 3, "no_change": 9,
               "provider_calls": 4, "costs_provider_calls": True,
               "market_paced": True, "market_min_interval": 1800}
-        return render.tracking_panel(st, HIGGS, None,
-                                     {"events": {"whale_buy": "Whale buys"}}), \
+        return render.tracking_panel(st, HIGGS, None, _track_vocab()), \
             render.track_keyboard("solana", HIGGS, st)
+    if which.startswith("tracked_"):
+        import tracked
+        with _personal_list() as (scope, user):
+            if which == "tracked_panel":
+                return tracked.panel(scope, user, where="the test group")
+            if which == "tracked_detail_unticked":
+                return tracked.detail(scope, user, 2, CALID[:6])
+            if which == "tracked_detail_bars":
+                return tracked.detail(scope, user, 0, UNCLE[:6])
+            if which == "tracked_added":
+                import personal
+                e = personal.get(scope, user, UNCLE)
+                return tracked.added_card(e, UNCLE, "unchanged", scope, user)
+    if which == "status":
+        import commands
+        with _personal_list() as (scope, user):
+            return commands.audit_render.fit(
+                commands._status_lines(scope, user)), None
+    if which.startswith("wallet_record"):
+        q = {"ok": True, "chain": "solana", "address": UNCLE,
+             "profile": {"coverage_mode": "alerted_buys_only"},
+             "financials": {"value_usd": 7_000.0, "realised_usd": 1_100.0,
+                            "unrealised_usd": 2_400.0,
+                            "total_pnl_usd": 3_500.0, "open_positions": 2,
+                            "trades": 9, "holding_verified": False},
+             "backfill": {"state": "QUEUED"},
+             "reconciliation": {"statements": [
+                 {"text": "RayTrack holds only the buys it alerted on; the "
+                          "sells are not visible."}]},
+             "pnl_30d": {"state": "measured", "total_pnl_usd": 3_500.0,
+                         "buys": 9, "sells": 0, "win_rate": None,
+                         "graded_sells": 0},
+             "pnl_60d": {"state": "insufficient", "days_covered": 33},
+             "holdings": [{"symbol": "BOCCA", "value_usd": 4_100.0},
+                          {"symbol": "holyshit", "value_usd": 2_900.0}],
+             "coverage": {"trades": 9, "priced": 9, "sells_visible": False}}
+        if which == "wallet_record_backfilled":
+            q = {**q, "profile": {"coverage_mode": "backfilled"},
+                 "financials": {**q["financials"], "holding_verified": True,
+                                "trades": 55, "realised_usd": -50_700.0,
+                                "total_pnl_usd": -48_300.0},
+                 "backfill": {"state": "COMPLETE", "tx_seen": 1_900},
+                 "coverage": {"trades": 55, "priced": 52,
+                              "sells_visible": False},
+                 "pnl_30d": {"state": "measured", "total_pnl_usd": -1_200.0,
+                             "buys": 5, "sells": 4, "win_rate": 25.0,
+                             "graded_sells": 4},
+                 "pnl_60d": {"state": "measured", "total_pnl_usd": -3_100.0,
+                             "buys": 9, "sells": 8, "win_rate": 37.5,
+                             "graded_sells": 8}}
+        with nicknames(NAMES):
+            return render.wallet_record_card(
+                q, UNCLE, chain="solana", name="UncleWhale",
+                verdict={"trader_quality": "PROMISING",
+                         "evidence_state": "MEASURED",
+                         "concerns": ["INCONSISTENT"],
+                         "assessed_at": now - 3 * 3600},
+                verdict_read=True), None
     if which == "settings":
         import commands
         return commands._settings_card(-100), commands._settings_keyboard(False)
@@ -2129,6 +2361,68 @@ def _command(which: str):
         return (commands._settings_card(-100, advanced=True),
                 commands._settings_keyboard(True))
     raise KeyError(which)
+
+
+@contextlib.contextmanager
+def _personal_list():
+    """A throwaway `personal` store holding one person's group list, built
+    through the real writers (add / set_state / set_prefs), restored after:
+    a Solana wallet with its own bars, an EVM one (save-only), one whose
+    boxes were all unticked before the follow-ups existed (so they still
+    send), and one with every box unticked out of everything offered (so
+    nothing sends). Yields (scope, user)."""
+    import pathlib
+    import tempfile
+
+    import personal
+    import trackprefs
+    offered = list(trackprefs.ALERT_KINDS)
+    saved = (personal.FILE, personal._db)
+    personal.FILE = pathlib.Path(tempfile.mkdtemp()) / "personal_wallets.json"
+    personal._db = {}
+    scope, user = -100, 7
+    try:
+        personal.add(scope, user, UNCLE, "UncleWhale")
+        personal.set_state(scope, user, UNCLE, alerts=True)
+        personal.set_prefs(scope, user, UNCLE,
+                           alerts_on=["buy", "sell", "exit"],
+                           alerts_offered=offered,
+                           thresholds={"min_buy_usd": 1000.0})
+        personal.add(scope, user, EVM_BUYER, "base whale")
+        personal.add(scope, user, CALID, "calid")
+        personal.set_state(scope, user, CALID, alerts=True)
+        personal.set_prefs(scope, user, CALID, alerts_on=[],
+                           alerts_offered=list(trackprefs.LEGACY_OFFERED))
+        personal.add(scope, user, OTHER, "muted one")
+        personal.set_state(scope, user, OTHER, alerts=True)
+        personal.set_prefs(scope, user, OTHER, alerts_on=[],
+                           alerts_offered=offered)
+        # Saved in this order, an hour apart in `added`, so the panel and
+        # the detail indexes are stable.
+        order = (UNCLE, personal.norm(EVM_BUYER), CALID, OTHER)
+        for i, addr in enumerate(order):
+            personal._db[personal.key(scope, user)][addr]["added"] = \
+                int(time.time()) - 3600 * (len(order) - i)
+        yield scope, user
+    finally:
+        personal.FILE, personal._db = saved
+
+
+def _track_vocab() -> dict:
+    """The vocabulary every production `tracking_panel` call passes: the
+    same function, not a copy of it."""
+    import commands
+    return commands._track_vocab()
+
+
+#: `rate_holder`'s shape ({score, band, notes[{points, text}]}), with notes on
+#: both sides, worded as rating.py words them.
+WALLETCHECK_RATING = {
+    "score": 61, "band": "mixed",
+    "notes": [{"points": 7, "text": "wallet is over six months old"},
+              {"points": 8, "text": "holds 7 priced positions"},
+              {"points": 6, "text": "41% win rate across 22 tokens"},
+              {"points": -10, "text": "half its positions went below −50%"}]}
 
 
 def _c(name, build, renderer, kind, *, group="5D Commands", traits=(),
@@ -2179,12 +2473,20 @@ COMMAND_FIXTURES: list[Fixture] = [
     _c("/walletcheck overview · dormant whale category",
        lambda: _command("walletcheck_category"), "render.wallet_check",
        "wallet", traits=ONE_WALLET, wallet=BUYER),
-    _c("/walletcheck verdict", lambda: _panel("walletcheck:v"),
+    _c("/walletcheck score", lambda: _panel("walletcheck:v"),
        "render.wallet_check", "wallet", traits=ONE_WALLET, wallet=UNCLE),
     _c("/walletcheck record", lambda: _panel("walletcheck:r"),
        "render.wallet_check", "wallet", traits=ONE_WALLET, wallet=UNCLE),
     _c("/walletcheck performance", lambda: _panel("walletcheck:p"),
        "render.wallet_check", "wallet", traits=ONE_WALLET, wallet=UNCLE),
+    _c("/walletcheck performance · recent trades not read",
+       lambda: _panel("walletcheck:p_unread"), "render.wallet_check",
+       "wallet", traits=ONE_WALLET, wallet=UNCLE),
+    # No ONE_WALLET trait: the S5 link check resolves a chain only through
+    # a mint, and this card has none -- its WHO link is basescan's.
+    _c("/walletcheck record · Base, built from the chain",
+       lambda: _panel("walletcheck_evm_record"), "render.wallet_check",
+       "wallet"),
     _c("dormant picker", lambda: _panel("dormant_picker"),
        "render.dormant_picker", "dormant"),
     _c("dormant buyers", lambda: _panel("dormant"), "render.dormant_card",

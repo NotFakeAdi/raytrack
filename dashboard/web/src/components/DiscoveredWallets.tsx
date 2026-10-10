@@ -33,6 +33,10 @@ import { useUrlNumber, useUrlState } from "../lib/urlstate";
 interface TraderSide {
   token: string; symbol: string | null; rank: number | null; run_id: number | null;
   realised_usd: number | null; return_pct: number | null; invested_usd: number | null;
+  /** The rank's P&L said apart (the 2026-10-10 report): the open bag at the
+   *  walk's price, and the total it ranked by. Absent/null on a play ranked
+   *  by realised alone. */
+  unrealised_usd?: number | null; total_usd?: number | null; pnl_basis?: string | null;
   strong: boolean; found_at: number | null; tokens: number | null;
 }
 
@@ -122,7 +126,7 @@ function FoundAs({ r }: { r: Row }) {
       )}
       {trader && (
         <Badge tone={r.trader?.strong ? "ok" : "muted"}
-               title={`One of the top 30 traders of ${tSym} by realised P&L on that token`
+               title={`One of the top 30 traders of ${tSym} by ${r.trader?.pnl_basis ? "total P&L (realised + open bag)" : "realised P&L"} on that token`
                       + (r.trader?.strong ? " — a strong play" : "")
                       + ((r.trader?.tokens ?? 0) > 1 ? ` · trader on ${r.trader?.tokens} walked tokens` : "")}>
           trader{r.trader?.rank != null ? ` #${r.trader.rank}` : ""}
@@ -191,8 +195,14 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
           ? <span className="small" title="Found by the token's top-30 walk; a holder scan never read its wallet worth">
               {r.trader?.realised_usd != null
                 ? <span className={r.trader.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.trader.realised_usd)}</span>
-                : <span className="muted">unpriced</span>}
+                : <span className="muted">{r.trader?.unrealised_usd != null ? "nothing" : "unpriced"}</span>}
               <span className="muted"> realised on the token{r.trader?.return_pct != null ? ` · ${r.trader.return_pct.toFixed(0)}%` : ""}</span>
+              {/* The open bag, said as unrealised -- never folded into the
+                  realised figure beside it. */}
+              {r.trader?.unrealised_usd != null && (
+                <span> · <span className={r.trader.unrealised_usd >= 0 ? "ok" : "bad"}>{usd(r.trader.unrealised_usd)}</span>
+                  <span className="muted"> unrealised (open bag)</span></span>
+              )}
             </span>
           : <span className="muted small" title="under $20K, and not dormant or fresh, by today's rule">not a top wallet</span> },
     { key: "found", label: "Found on",

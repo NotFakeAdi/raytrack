@@ -254,6 +254,15 @@ still land there. Hide first; delete only once the owner has not missed one.
   is sent. A row with no `verdict_state` is unknown, never "not good", and
   "not judged yet" always says why. The scan page's Wallet check panel is
   drawn only when `run.wallet_check` is there; waiting is never "not good".
+- **A run page reads `run.kind` first (the 2026-10-10 "empty" report).** A
+  `top_traders_walk` is headed as the walk OF its scan (`asked_by_run`, a
+  link back), its tiles are `walk_counts` (traders seen / with a P&L /
+  ranked / not ranked -- its `analysed` is TRADERS, never "holders read"),
+  and it draws no holder section and fetches no `/wallets` or `/records`;
+  its rows come from `run.top_traders` (`is_walk`). "Previously scanned"
+  lists holder scans (`recent_contracts`); a `walk_only` row says "no
+  holder scan", never "not ranked". A trader's P&L shows realised,
+  unrealised and the rank's total as separate cells (`RankPnl`).
 - **A quoted `/intel/...` path in a comment is read as a call** by
   `test_the_dashboard_reaches_every_new_feature`. Describe a route in words.
 

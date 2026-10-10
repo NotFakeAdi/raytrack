@@ -4357,15 +4357,41 @@ def _tt_coverage(cov: dict) -> list[str]:
     return rows
 
 
+def _tt_total_rank(r: dict) -> bool:
+    """Whether a row was ranked by TOTAL P&L (realised + the open bag at
+    the walk's price). A walk stored before that carries no basis and was
+    ranked by realised alone -- its card says realised, as it did."""
+    return r.get("pnl_basis") is not None or r.get("total_usd") is not None
+
+
 def _tt_row(r: dict, chain: str) -> str:
     """One trader: P&L on this token leads, then return, then the facts.
-    One element, so fit() drops a whole trader and never half of one."""
-    pnl = r.get("realised_usd")
+    One element, so fit() drops a whole trader and never half of one.
+
+    THE RANK'S P&L IS SAID APART (the 2026-10-10 report). The lead is the
+    total the rank used, and right beside it what it is made of -- realised
+    exits, the open bag marked at the walk's price, or both. An
+    unrealised-only trader is never shown a realised figure. A trader that
+    sold out says nothing extra: its total IS its realised. Kept to a few
+    words -- a longer row pushed the card's notes past Telegram's cap."""
+    total_rank = _tt_total_rank(r)
+    pnl = r.get("total_usd") if total_rank else r.get("realised_usd")
     line = (f"{r.get('rank')}. {_addr_link(chain, r.get('wallet') or '')} · "
             + (f"<b>{signed(pnl)}</b>" if pnl is not None
                else miss("not measured")))
+    rl, ur = r.get("realised_usd"), r.get("unrealised_usd")
+    split = total_rank and pnl is not None and (ur is not None
+                                                or r.get("open_unmarked"))
+    if split:
+        if rl is not None and ur is not None:
+            line += f" <i>= {signed(rl)} realised, {signed(ur)} open</i>"
+        elif ur is not None:
+            line += " <i>unrealised</i>"
+        else:
+            line += " <i>realised; open bag not marked</i>"
     if r.get("return_pct") is not None:
-        line += f" · {moved(r['return_pct'])}"
+        line += f" · {moved(r['return_pct'])}" + (" realised" if split
+                                                  else "")
     if r.get("strong"):
         # The play cleared the strong rule; the WALLET's quality is still
         # its own ledger's word, below.
@@ -4402,8 +4428,10 @@ def _tt_row(r: dict, chain: str) -> str:
 def top_traders_card(res: dict, page: int = 0) -> str:
     """/toptraders: `services.top_traders.result(...)` as a card.
 
-    Ranked by realised P&L ON THIS TOKEN, and said so on the card: the
-    ranking is not the wallet's quality, and the 30 are a candidate pool,
+    Ranked by TOTAL P&L ON THIS TOKEN (realised + the open bag at the
+    walk's price; a walk stored before that, by realised), and said so on
+    the card: the ranking is not the wallet's quality, and the 30 are a
+    candidate pool,
     not thirty good wallets. A wallet's evidence word appears only when its
     own ledger has one. Every figure is a field the service returned.
     """
@@ -4436,22 +4464,35 @@ def top_traders_card(res: dict, page: int = 0) -> str:
     pages = max(1, -(-total // TOP_TRADERS_PAGE))
     page = max(0, min(int(page or 0), pages - 1))
     part = rows[page * TOP_TRADERS_PAGE:(page + 1) * TOP_TRADERS_PAGE]
+    by_total = (res.get("rank_basis") == "total"
+                or any(_tt_total_rank(r) for r in rows))
+    # Raw: `sec` escapes its scope.
+    basis = ("total P&L on this token, USD" if by_total
+             else "realised P&L on this token, USD")
+    mk = (res.get("mark") or (res.get("coverage") or {}).get("mark") or {})
     if not part:
-        L += ["", miss("No wallet has a realised result on this token in "
-                       "what was read" + (
+        L += ["", miss(("No wallet has a realised result or a priced open "
+                        "bag on this token in what was read" if by_total else
+                        "No wallet has a realised result on this token in "
+                        "what was read") + (
                            f" ({res['unmeasured']} traded without a priced "
-                           f"sale)" if res.get("unmeasured") else "") + ".")]
+                           f"{'cost' if by_total else 'sale'})"
+                           if res.get("unmeasured") else "") + ".")]
     else:
         a = page * TOP_TRADERS_PAGE + 1
         L += ["", sec("🏅", f"RANKED {a}–{a + len(part) - 1} OF {total}",
-                      "realised P&L on this token, USD")]
+                      basis)]
         L += [_tt_row(r, chain) for r in part]
     notes = [
-        "Ranked by realised P&amp;L on <b>this token only</b> — not the "
-        "wallet's quality. The "
-        f"{res.get('candidate_cap') or 30} are candidates for the wallet "
-        "pipeline, not that many good wallets; a quality word comes from the "
-        "wallet's own ledger.",
+        ("Ranked by total P&amp;L on <b>this token only</b> — realised + "
+         "open bag (unrealised, at the newest priced trade"
+         + (f", {_day(mk['ts'])}" if mk.get("ts") else "")
+         + ") — not the wallet's quality. The " if by_total else
+         "Ranked by realised P&amp;L on <b>this token only</b> — not the "
+         "wallet's quality. The ")
+        + f"{res.get('candidate_cap') or 30} are candidates for the wallet "
+          "pipeline, not that many good wallets; a quality word comes from "
+          "the wallet's own ledger.",
         "A trade is credited to the transaction's fee payer. Exchanges, "
         "routers and pool authorities are left out"
         + (f" ({res['excluded_count']})" if res.get("excluded_count") else "")

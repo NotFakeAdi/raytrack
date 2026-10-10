@@ -3488,7 +3488,8 @@ def discovery_contracts(limit: int = Query(10, ge=1, le=100),
                         offset: int = Query(0, ge=0),
                         source: str | None = None,
                         authorization: str | None = Header(default=None)):
-    """Previously scanned contracts, one row each (latest run), newest first."""
+    """Previously scanned contracts, one row each (latest HOLDER SCAN -- a
+    scan's top-traders walk never stands in for it), newest first."""
     _auth(authorization)
     return wallet_discovery.recent_contracts(limit=limit, offset=offset,
                                              source=source or None)
@@ -3514,10 +3515,10 @@ def discovery_run(run_id: int,
 def discovery_run_top_traders(run_id: int,
                               authorization: str | None = Header(default=None)):
     _auth(authorization)
+    # A walk's own id answers with the walk's own rows (its run page).
     got = wallet_discovery.top_traders_of(run_id)
     if got is None:
-        raise HTTPException(404, "no such discovery run (a top-traders walk "
-                                 "has no walk of its own)")
+        raise HTTPException(404, "no such discovery run")
     return got
 
 

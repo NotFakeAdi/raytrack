@@ -2278,7 +2278,12 @@ DISCOVERED_COLUMNS = [
     ("trader_token", "trader on token"), ("trader_symbol", "trader on symbol"),
     ("trader_rank", "trader rank"),
     ("trader_realised_usd", "realised $ on that token"),
-    ("trader_return_pct", "return % on that token"),
+    # The rank's P&L beside it, said apart (the 2026-10-10 report): the
+    # open bag at the walk's price, and the total the rank used.
+    ("trader_unrealised_usd", "unrealised $ on that token (open bag)"),
+    ("trader_total_usd", "trader rank P&L $ (total)"),
+    ("trader_pnl_basis", "trader rank P&L basis"),
+    ("trader_return_pct", "realised return % on that token"),
     ("trader_strong", "strong play"),
     ("runs", "scans seen in"), ("worth_usd", "worth $ at scan"),
     ("position_usd", "holding $ at scan"), ("stable_usd", "stables $ at scan"),
@@ -2330,6 +2335,9 @@ def gather_discovered(*, chain=None, order: str = "recent",
         x["trader_symbol"] = tr.get("symbol")
         x["trader_rank"] = tr.get("rank")
         x["trader_realised_usd"] = tr.get("realised_usd")
+        x["trader_unrealised_usd"] = tr.get("unrealised_usd")
+        x["trader_total_usd"] = tr.get("total_usd")
+        x["trader_pnl_basis"] = tr.get("pnl_basis")
         x["trader_return_pct"] = tr.get("return_pct")
         x["trader_strong"] = tr.get("strong") if tr else None
         rows.append(x)

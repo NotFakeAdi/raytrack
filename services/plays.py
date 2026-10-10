@@ -47,6 +47,9 @@ _NOTABLE = "(strong=1 OR role='early_buyer')"
 
 ORDERS = {
     "recent": "found_at DESC",
+    # The walk's own rank basis (realised + the open bag at its price); a
+    # play recorded before 2026-10-10 has no total and sorts last.
+    "total": "total_usd DESC NULLS LAST",
     "realised": "realised_usd DESC NULLS LAST",
     "return": "return_pct DESC NULLS LAST",
     "size": "invested_usd DESC NULLS LAST",
@@ -173,8 +176,12 @@ def _shape(r: dict) -> dict:
     r["strong"] = bool(r.get("strong"))
     r["source_label"] = SOURCE_LABELS.get(r.get("source"), r.get("source"))
     # What the P&L columns mean on this row, so a blank one is never read
-    # as a zero: measured, an early buy nobody priced, or unpriced.
+    # as a zero: measured, an open bag marked at the walk's price with no
+    # realised exit (never called realised), an early buy nobody priced, or
+    # unpriced.
     r["pnl_state"] = ("measured" if r.get("realised_usd") is not None
+                      else "unrealised_only"
+                      if r.get("unrealised_usd") is not None
                       else "entry_only" if r.get("role") == "early_buyer"
                       else "unpriced")
     return r
@@ -293,6 +300,9 @@ def repeat_traders(chain: str | None = None, min_plays: int = 2, *,
                         "rank": p.get("rank"),
                         "entry_rank": p.get("entry_rank"),
                         "realised_usd": p.get("realised_usd"),
+                        "unrealised_usd": p.get("unrealised_usd"),
+                        "total_usd": p.get("total_usd"),
+                        "pnl_basis": p.get("pnl_basis"),
                         "return_pct": p.get("return_pct"),
                         "strong": bool(p.get("strong")),
                         "found_at": p.get("found_at")} for p in ps],
@@ -321,7 +331,8 @@ def _plays_of(pairs: list, where: list, args: list) -> dict:
             part = ws[i:i + 200]
             for r in engine.query(
                     f"SELECT chain, wallet, token, symbol, source, role, rank, "
-                    f"entry_rank, realised_usd, return_pct, strong, found_at "
+                    f"entry_rank, realised_usd, unrealised_usd, total_usd, "
+                    f"pnl_basis, return_pct, strong, found_at "
                     f"FROM wallet_plays WHERE {clause} AND chain=? AND wallet "
                     f"IN ({','.join('?' for _ in part)}) "
                     f"ORDER BY found_at ASC, id ASC",
@@ -341,8 +352,15 @@ PLAY_COLUMNS = [
     ("avg_entry_usd", "avg_entry_usd"), ("avg_exit_usd", "avg_exit_usd"),
     ("entry_vs_low", "entry_vs_lowest_price_x"),
     ("exit_capture", "exit_pct_of_highest_price"),
-    ("invested_usd", "position_size_usd"), ("realised_usd", "pnl_usd"),
-    ("return_pct", "return_pct"), ("hold_seconds", "hold_seconds"),
+    ("invested_usd", "position_size_usd"),
+    # Three P&L columns, named for what each is: the rank's total, the
+    # realised exits, the open bag at the walk's price. "pnl_usd" held the
+    # realised figure alone and is renamed so it is not read as the total.
+    ("total_usd", "total_pnl_usd_rank_basis"),
+    ("realised_usd", "realised_pnl_usd"),
+    ("unrealised_usd", "unrealised_pnl_usd_open_bag"),
+    ("pnl_basis", "pnl_basis"),
+    ("return_pct", "realised_return_pct"), ("hold_seconds", "hold_seconds"),
     ("still_holding", "still_holding"), ("consistency", "profitable_sales_pct"),
     ("trades", "trades"), ("confidence", "confidence"),
     ("pnl_state", "pnl_state"), ("strong", "strong_play"),

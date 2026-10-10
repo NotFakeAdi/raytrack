@@ -238,6 +238,25 @@ judged; good, with the first 20 named. Waiting is never "not good".
   leaves out a TOPTRADERS walk linked to a scan (`top_traders_requests.
   walk_run_id`); a typed /toptraders walk stays, the TOPTRADERS filter
   lists every walk, and a walk still opens by id (From Plays `?run=`).
+- **"The latest run of a contract" is its latest HOLDER SCAN** (the
+  2026-10-10 "empty" report: MAX(id) picked the scan's own walk -- "Scans
+  2", "not ranked", a page of no holders). `recent_contracts` /
+  `all_scanned_contracts` share `_contract_groups`: newest non-TOPTRADERS
+  run per (chain, token), `scans` counts those, `walks` sits beside; a
+  contract only ever walked falls back to its walk (`walk_only`). The user
+  page and live feed (`query_service._NOT_WALK`) count scans, not walks.
+  `run(id)` says `kind`; a walk carries `asked_by_run` + `walk_counts`, and
+  `top_traders_of(walk id)` returns the walk's OWN rows (it was None).
+- **Top 30 by TOTAL P&L on the token (the same report: $QI's 68 traders
+  ranked 2).** `rank` sorts by `total_usd` = realised + unrealised, where
+  unrealised is the open bag at `_token_facts`' `mark` (the NEWEST PRICED
+  TRADE the walk read, with its ts) minus its cost -- only when the WHOLE
+  bag carried a priced cost. Neither half known -> counted, not ranked.
+  Every row keeps `realised_usd`, `unrealised_usd`, `total_usd`,
+  `pnl_basis` apart; `strong_of` still needs a realised exit (a paper gain
+  is never strong). `wallet_plays` stores the three (`data/plays.MARKED`,
+  set from the NEWEST walk, never COALESCEd: a sold bag keeps no old mark).
+  A walk stored before has no basis and every surface says realised.
 ### One Track (owner sections 39-43)
 
 `services/tracked_wallets.py` is THE Track: Telegram `/add`, the dashboard

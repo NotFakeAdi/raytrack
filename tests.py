@@ -39512,14 +39512,19 @@ def _tt_tx(sig, ts, wallet, side, qty, *, sol=0.0, pay_mint=None,
 def _tt_history():
     """A token's history: winners, a loser, an unpriced buyer, an exchange,
     and 35 small winners so the candidate pool overflows. Newest first,
-    like getSignaturesForAddress. SOL is $100 at every hour."""
+    like getSignaturesForAddress. SOL is $100 at every hour.
+
+    B's sale is the NEWEST trade, so the walk marks an open bag at its
+    $0.30 (the rank is total P&L, the 2026-10-10 report): B's 500 left are
+    +$50 unrealised over their $100 cost, a total of $100 -- second to A's
+    $200 realised, ahead of every small winner."""
     A, B, C, E = (_tt_wallet(i) for i in (900, 901, 902, 903))
     t0 = 1_760_000_000
     txs = [
         _tt_tx("sA1", t0 + 10, A, "buy", 1000, sol=1.0),       # $100 in
         _tt_tx("sA2", t0 + 7200, A, "sell", 1000, sol=3.0),    # $300 out: sold out
         _tt_tx("sB1", t0 + 20, B, "buy", 1000, sol=2.0),       # $200 in
-        _tt_tx("sB2", t0 + 7300, B, "sell", 500, sol=1.5),     # +$50, still holds 500
+        _tt_tx("sB2", t0 + 9000, B, "sell", 500, sol=1.5),     # +$50, still holds 500
         # Paid in mSOL, which this bot holds no price for: UNPRICED, not $0.
         _tt_tx("sC1", t0 + 30, C, "buy", 1000, pay_mint=_TT_MSOL, pay_qty=9.0),
         _tt_tx("sC2", t0 + 7400, C, "sell", 1000, sol=5.0),
@@ -39607,8 +39612,13 @@ def test_top_traders_rank_by_realised_pnl_and_keep_the_sold_out_winner():
     check("the partial seller still holding is second",
           (rows[1]["wallet"], rows[1]["realised_usd"], rows[1]["status"]),
           (who["B"], 50.0, "holding"))
-    pnl = [r["realised_usd"] for r in rows]
-    check("ranked by realised P&L, descending", pnl, sorted(pnl, reverse=True))
+    pnl = [r["total_usd"] for r in rows]
+    check("ranked by total P&L (realised + the open bag), descending", pnl,
+          sorted(pnl, reverse=True))
+    check("and the holder's total is its realised plus its marked bag, apart",
+          (rows[1]["realised_usd"], rows[1]["unrealised_usd"],
+           rows[1]["total_usd"], rows[1]["pnl_basis"]),
+          (50.0, 50.0, 100.0, "realised+unrealised"))
     check("ranks are 1..30", [r["rank"] for r in rows], list(range(1, 31)))
     wallets = {r["wallet"] for r in rows}
     check("the unpriced buyer is not ranked (no $0, no $500 'profit')",
@@ -49624,6 +49634,309 @@ def test_a_scan_appears_once_in_scan_history():
         r["id"] for r in tt.runs().get("runs") or []), sorted([solo, wid]))
     check("and the linked walk still opens by its id",
           (wd.run(wid) or {}).get("id"), wid)
+    _st_reset()
+
+
+def test_owner_empty_previously_scanned_lists_each_holder_scan_not_its_walk():
+    """The owner's report (2026-10-10), one word -- "empty" -- on Discovery's
+    "Previously scanned": $QI, $HeeHaw, $STONKINU, each "Scans 2" and "Top
+    wallets: not ranked"; Open showed run #372, "68 holders read, and none
+    is a top wallet". Since .399 every /scan asks for its token's top-30
+    walk, which records its OWN run, opened later -- and the list took
+    MAX(id) over every run: the WALK, with no notable count, counted as a
+    second scan. The list is the holder scans now (a contract only ever
+    walked falls back to its walk and says so), "Queue all" is the same
+    set, and the user page and the live feed count scans, not walks."""
+    import io
+    from data import engine
+    from services import query_service as qs, top_traders as tt
+    from services import top_traders_queue as Q, wallet_discovery as wd
+    _fresh_store()
+    _st_reset()
+    qi, hee, solo = ("QiTok" + "q" * 39, "HeeTok" + "h" * 38,
+                     "Solo" + "s" * 40)
+    who = {"telegram_id": 4242}
+    scans, walks = {}, {}
+    for tok, sym in ((qi, "QI"), (hee, "HeeHaw")):
+        rid = wd.start_run("solana", tok, symbol=sym, source="TELEGRAM",
+                           identity=who)
+        wd.finish_run(rid, counts={"holders_read": 50, "notable": 3})
+        wid = tt.open_run("solana", tok, source="SCAN", identity=who,
+                          context={"discovery_run_id": rid})
+        Q.record_started(rid, "solana", tok, origin="SCAN", walk_run_id=wid,
+                         reused=False)
+        wd.finish_run(wid, counts={"analysed": 68, "qualified": 2,
+                                   "usable": 2, "enriched": 2})
+        scans[tok], walks[tok] = rid, wid
+    # The Top Traders page walks a contract nobody holder-scanned.
+    only = tt.open_run("solana", solo)
+    wd.finish_run(only, counts={"analysed": 5})
+
+    got = wd.recent_contracts()
+    check("each contract's row is its HOLDER SCAN, never the walk it asked for",
+          [(r["token"], r["id"]) for r in got["rows"]],
+          [(solo, only), (hee, scans[hee]), (qi, scans[qi])])
+    rows = {r["token"]: r for r in got["rows"]}
+    check("scanned once is 'Scans 1', its walk beside it, never added",
+          [(rows[t]["scans"], rows[t]["walks"]) for t in (qi, hee)],
+          [(1, 1), (1, 1)])
+    check("and its top wallets are the scan's, not 'not ranked'",
+          [(rows[t]["notable"], rows[t]["kind"], rows[t]["walk_only"])
+           for t in (qi, hee)],
+          [(3, "holder_scan", False), (3, "holder_scan", False)])
+    check("a contract only ever walked is listed by its walk, and says so",
+          (rows[solo]["kind"], rows[solo]["walk_only"], rows[solo]["scans"]),
+          ("top_traders_walk", True, 1))
+    check("the total is the same rule: every contract once", got["total"], 3)
+    check("Open opens the holder scan",
+          (wd.run(rows[qi]["id"]) or {}).get("kind"), "holder_scan")
+    check("'Queue all N' queues the same set, in the same order",
+          [r["token"] for r in wd.all_scanned_contracts()], [solo, hee, qi])
+
+    engine.execute(
+        "INSERT INTO users (telegram_id, username, first_seen, last_seen, "
+        "command_count) VALUES (?,?,?,?,?)", (4242, "owner", 1, 2, 2))
+    u = qs.user_detail(4242, days=30)
+    check("the user page lists and counts the two scans, not their walks",
+          (len(u.get("scans") or []), u.get("scans_total"),
+           [x.get("holders_read") for x in u.get("scans") or []]),
+          (2, 2, [50, 50]))
+    feed = [e for e in qs.live_activity(kinds="scan").get("events") or []
+            if e.get("kind") == "scan"]
+    check("the live feed shows each scan once, never a walk's '0 holders'",
+          (len(feed), {e.get("detail") for e in feed}), (2, {"50 holders"}))
+    src = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the list says a walk-only contract has no holder scan",
+          'no holder scan</span>' in src and "r.walk_only" in src, True)
+    _st_reset()
+
+
+def test_owner_empty_run_page_heads_a_walk_as_the_walk_of_its_scan():
+    """The same report's second screenshot: run #372 -- a top-traders walk --
+    opened as if it were a holder scan: "TOP HOLDERS READ not recorded",
+    "68 holders read, and none is a top wallet" (68 was the TRADERS it saw),
+    no traders listed, no way back to the scan. Now the run says what it is:
+    a walk is headed as the walk of its scan (linked by the walk's own
+    context), counts traders seen / with a P&L / ranked, and its page lists
+    its own traders with their verdicts; the scan's page lists the same
+    traders, each marked trader or holder+trader."""
+    import asyncio
+    import io
+    from services import top_traders as tt, top_traders_queue as Q
+    from services import wallet_discovery as wd
+    os.environ.pop("HELIUS_API_KEY", None)
+    _fresh_store()
+    _st_reset()
+    txs, who = _tt_history()
+    rid = wd.start_run("solana", _TT_MINT, symbol="QI", source="DASHBOARD")
+    wd.analyse("solana", _TT_MINT, [
+        {"address": who["A"], "labels": [], "usd": 9_000.0, "rank": 1,
+         "scan": {"worth_usd": 400_000}}], run_id=rid, symbol="QI",
+        queue_history=False)
+    wid = tt.open_run("solana", _TT_MINT, source="DISCOVERY",
+                      context={"discovery_run_id": rid})
+    Q.record_started(rid, "solana", _TT_MINT, origin=Q.DISCOVERY,
+                     walk_run_id=wid, reused=False)
+    restore = _tt_stub(txs)
+    try:
+        asyncio.run(tt.execute(wid, "solana", _TT_MINT))
+    finally:
+        restore()
+    walk = wd.run(wid, with_top_traders=True)
+    check("the walk's page says it is a walk, of that scan",
+          (walk["kind"], (walk.get("asked_by_run") or {}).get("id")),
+          ("top_traders_walk", rid))
+    check("its counts are traders seen / with a P&L / ranked / not ranked",
+          {k: walk["walk_counts"][k] for k in
+           ("traders_seen", "with_pnl", "ranked", "not_ranked")},
+          {"traders_seen": 40, "with_pnl": 38, "ranked": 30, "not_ranked": 1})
+    block = walk.get("top_traders") or {}
+    check("and its page lists its own traders, each with a stored verdict",
+          (block.get("is_walk"), block.get("walk_run_id"),
+           block.get("discovery_run_id"), block.get("state"),
+           len(block.get("rows") or []),
+           all("verdict" in r for r in block.get("rows") or [])),
+          (True, wid, rid, "done", 30, True))
+    check("each row carries its realised, unrealised and total apart",
+          {k for k in ("realised_usd", "unrealised_usd", "total_usd",
+                       "pnl_basis")
+           if all(k in r for r in block["rows"])},
+          {"realised_usd", "unrealised_usd", "total_usd", "pnl_basis"})
+    scan = wd.run(rid, with_top_traders=True)
+    sb = scan.get("top_traders") or {}
+    found = {r["wallet"]: r["found_as"] for r in sb.get("rows") or []}
+    check("the scan's page lists the walk's traders, the holder one marked",
+          (scan["kind"], sb.get("walk_run_id"), len(found),
+           found.get(who["A"]), found.get(who["B"])),
+          ("holder_scan", wid, 30, "holder+trader", "trader"))
+    check("a typed walk has no scan to link: nothing is drawn",
+          wd._asked_by(None), None)
+    dw = {r["wallet"]: r for r in wd.discovered_wallets(
+        chain="solana", found_as="trader", limit=100)["rows"]}
+    check("All wallets carries a trader's open bag as unrealised, apart",
+          {k: (dw.get(who["B"], {}).get("trader") or {}).get(k)
+           for k in ("realised_usd", "unrealised_usd", "total_usd",
+                     "pnl_basis")},
+          {"realised_usd": 50.0, "unrealised_usd": 50.0, "total_usd": 100.0,
+           "pnl_basis": "realised+unrealised"})
+    src = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the page heads a walk as the walk of its scan, with its own tiles",
+          ('label="Traders seen"' in src, 'label="With a P&L"' in src,
+           "holder scan #{run.asked_by_run.id}" in src,
+           "if (run && !isWalk(run)) load(" in src,
+           "{!isWalk(run) && <>" in src),
+          (True, True, True, True, True))
+    _st_reset()
+
+
+def test_owner_empty_top_30_traders_rank_by_total_pnl_not_realised_alone():
+    """The same report: $QI's walk saw 68 traders and only 2 had a realised
+    figure, so its "top 30 traders" were 2 -- the rank was realised P&L
+    only, and a wallet that never sold had no number. The owner's brief
+    (.400): "find top traders, like top 30 ... check both top holders and
+    top traders". The rank is TOTAL P&L now: realised plus the open bag at
+    the walk's newest priced trade, each kept apart. A holder whose buys
+    were never priced is still counted, not ranked (never $0), and a paper
+    gain never makes a play strong."""
+    import asyncio
+    import io
+    from audit import render
+    from data import engine, plays as P
+    from services import plays as S, top_traders as tt, wallet_discovery as wd
+    os.environ.pop("HELIUS_API_KEY", None)
+    _fresh_store()
+    _st_reset()
+    t0 = 1_760_000_000
+    R = [_tt_wallet(100 + i) for i in range(2)]      # bought and sold
+    H = [_tt_wallet(110 + i) for i in range(20)]     # still holding, priced
+    U = [_tt_wallet(140 + i) for i in range(46)]     # holding, paid in mSOL
+    txs = []
+    for i, w in enumerate(R):
+        txs.append(_tt_tx(f"qR{i}a", t0 + 10 + i, w, "buy", 1000, sol=1.0))
+        txs.append(_tt_tx(f"qR{i}b", t0 + 5000 + i, w, "sell", 1000, sol=2.0))
+    for i, w in enumerate(H):
+        txs.append(_tt_tx(f"qH{i}", t0 + 100 + i, w, "buy", 1000, sol=1.0))
+    for i, w in enumerate(U):
+        txs.append(_tt_tx(f"qU{i}", t0 + 200 + i, w, "buy", 1000,
+                          pay_mint=_TT_MSOL, pay_qty=9.0))
+    txs.sort(key=lambda t: -t["timestamp"])
+    restore = _tt_stub(txs)
+    try:
+        res = asyncio.run(tt.run("solana", _TT_MINT, source="TELEGRAM"))
+    finally:
+        restore()
+    rows = {r["wallet"]: r for r in res.get("rows") or []}
+    check("the $QI shape: 68 traders, 2 realised + 20 priced holders = 22 ranked",
+          (res["coverage"]["traders"], len(rows), res.get("measured"),
+           res.get("realised_count"), res.get("marked"),
+           res.get("unmeasured"), res.get("rank_basis")),
+          (68, 22, 22, 2, 20, 46, "total"))
+    h = rows.get(H[0]) or {}
+    check("a holder's P&L is its open bag at the newest priced trade ($0.20), "
+          "said as unrealised -- never as realised",
+          (h.get("realised_usd"), h.get("unrealised_usd"), h.get("total_usd"),
+           h.get("pnl_basis"), h.get("still_holding")),
+          (None, 100.0, 100.0, "unrealised", True))
+    check("a paper gain never makes a play strong, and says why",
+          (h.get("strong"), any("paper gain" in x
+                                for x in h.get("strong_why") or [])),
+          (False, True))
+    check("a holder whose buys were never priced is counted, not ranked",
+          (any(w in rows for w in U), res["unmeasured"]), (False, 46))
+    part = tt.trader_stats("w", [
+        {"side": "buy", "qty": 10, "usd": 5.0, "ts": 1, "tx_hash": "a"},
+        {"side": "buy", "qty": 10, "usd": None, "ts": 2, "tx_hash": "b"}],
+        _TT_MINT, mark={"usd": 1.0, "ts": 3})
+    check("a bag partly bought unpriced is not marked: unknown cost, no total",
+          (part["unrealised_usd"], part["total_usd"], part["open_unmarked"],
+           part["unrealised_why"]),
+          (None, None, True, "part of the open bag has no priced cost"))
+    # A PARTIAL walk skips the middle: a launch buyer seen "holding" may have
+    # sold inside the gap, and must not rank on a paper gain it no longer has.
+    facts = tt._token_facts(
+        [{"wallet": "x", "side": "buy", "qty": 10, "usd": 1.0, "ts": 900}],
+        {}, {"unread_transactions": 5000, "slices": [
+            {"which": "newest", "from_ts": 800, "to_ts": 900},
+            {"which": "earliest", "from_ts": 10, "to_ts": 50}]})
+    early = tt.trader_stats("e", [
+        {"side": "buy", "qty": 10, "usd": 1.0, "ts": 20, "tx_hash": "e"}],
+        _TT_MINT, mark=facts["mark"])
+    late = tt.trader_stats("l", [
+        {"side": "buy", "qty": 10, "usd": 1.0, "ts": 850, "tx_hash": "l"}],
+        _TT_MINT, mark=facts["mark"])
+    check("on a partial walk only a bag the read covers to now is marked",
+          (facts["mark"]["after"], early["unrealised_usd"],
+           early["total_usd"], late["unrealised_usd"]), (800, None, None, 0.0))
+
+    play = engine.one("SELECT realised_usd, unrealised_usd, total_usd, "
+                      "pnl_basis FROM wallet_plays WHERE wallet=?", (H[0],))
+    check("the play stores realised, unrealised and total apart",
+          (play["realised_usd"], play["unrealised_usd"], play["total_usd"],
+           play["pnl_basis"]), (None, 100.0, 100.0, "unrealised"))
+    pr = next(r for r in S.plays_page({"basis": "all"}, limit=50)["rows"]
+              if r["wallet"] == H[0])
+    check("From Plays names it unrealised-only, not measured realised",
+          pr["pnl_state"], "unrealised_only")
+    P.record("solana", _TT_MINT, P.TOP_TRADERS, [
+        {"wallet": H[0], "realised_usd": 40.0, "total_usd": 40.0,
+         "pnl_basis": "realised", "still_holding": False}],
+        role=P.TRADER)
+    again = engine.one("SELECT unrealised_usd, total_usd, pnl_basis FROM "
+                       "wallet_plays WHERE wallet=?", (H[0],))
+    check("a later walk's mark replaces the old one: a sold bag keeps no "
+          "paper gain", (again["unrealised_usd"], again["total_usd"],
+                         again["pnl_basis"]), (None, 40.0, "realised"))
+
+    body, _m, _n = tt.export(res["run_id"], "csv")
+    head = body.splitlines()[0].split(",")
+    line = next(x for x in body.splitlines()[1:] if H[0] in x).split(",")
+    check("the export has total, realised and unrealised as three columns",
+          [c in head for c in ("total_pnl_usd_on_token_rank_basis",
+                               "realised_pnl_usd_on_token",
+                               "unrealised_pnl_usd_open_bag", "pnl_basis")],
+          [True] * 4)
+    check("and an unrealised-only row's realised cell is empty, never 0",
+          (line[head.index("realised_pnl_usd_on_token")],
+           line[head.index("unrealised_pnl_usd_open_bag")]), ("", "100.0"))
+    card_row = render._tt_row(h, "solana")
+    check("the card leads with the total and says it is unrealised",
+          ("<b>" + render.signed(100.0) + "</b> <i>unrealised</i>" in card_row,
+           " realised" in card_row.replace("unrealised", "")),
+          (True, False))
+    both = render._tt_row({**h, "realised_usd": 50.0, "total_usd": 150.0,
+                           "pnl_basis": "realised+unrealised"}, "solana")
+    check("and a seller still holding shows both halves apart",
+          "= " + render.signed(50.0) + " realised, " + render.signed(100.0)
+          + " open" in both, True)
+    card = render.top_traders_card(res, 0)
+    check("the card says the ranking is total P&L, the open bag as "
+          "unrealised, and its notes still fit",
+          ("total P&amp;L on this token, USD" in card,
+           "realised + open bag (unrealised, at the newest priced trade"
+           in card,
+           "did not fit" in card, _tg_html_errors(card)),
+          (True, True, False, []))
+    walk = wd.top_traders_of(res["run_id"]) or {}
+    check("the run page's traders carry the split too",
+          next((r["unrealised_usd"], r["pnl_basis"]) for r in walk["rows"]
+               if r["wallet"] == H[0]), (100.0, "unrealised"))
+    ttx = io.open("dashboard/web/src/pages/TopTraders.tsx", encoding="utf-8").read()
+    dsx = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("both pages show realised and unrealised as their own columns",
+          ('label: "Unrealised"' in ttx, "function RankPnl" in ttx,
+           '"P&L on token", "Realised", "Unrealised"' in dsx), (True, True, True))
+    from services import wallet_export as WX
+    play_cols = [c for _k, c in S.PLAY_COLUMNS]
+    found_cols = [k for k, _c in WX.DISCOVERED_COLUMNS]
+    check("the plays and All-wallets exports name each P&L for what it is",
+          (all(c in play_cols for c in ("total_pnl_usd_rank_basis",
+                                        "realised_pnl_usd",
+                                        "unrealised_pnl_usd_open_bag")),
+           "pnl_usd" in play_cols,
+           all(c in found_cols for c in ("trader_realised_usd",
+                                         "trader_unrealised_usd",
+                                         "trader_total_usd"))),
+          (True, False, True))
     _st_reset()
 
 

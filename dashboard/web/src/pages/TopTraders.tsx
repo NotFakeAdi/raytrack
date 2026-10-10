@@ -27,7 +27,19 @@ import { REFRESH, useLive } from "../lib/refresh";
 import { Badge, Body, Freshly, Panel, StaleNote, Stat, TokenLink, WalletLink, ago, num, pct, price, stamp, usd } from "../lib/ui";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 
-interface Row {
+/** The rank's P&L, said apart (the 2026-10-10 report): `total_usd` is what
+ *  the walk ranked by -- realised plus the open bag marked at its newest
+ *  priced trade -- and `pnl_basis` names which halves it holds. Absent on a
+ *  walk stored before, which was ranked by realised alone. */
+interface PnlSplit {
+  unrealised_usd?: number | null;
+  total_usd?: number | null;
+  pnl_basis?: "realised" | "unrealised" | "realised+unrealised" | string | null;
+  open_unmarked?: boolean;
+  unrealised_why?: string | null;
+}
+
+interface Row extends PnlSplit {
   rank: number;
   wallet: string;
   realised_usd: number | null;
@@ -89,6 +101,8 @@ interface Coverage {
   trades?: number;
   unpriced_trades?: number;
   traders?: number;
+  /** What open bags were marked at: the newest priced trade read. */
+  mark?: { usd: number; ts: number | null; basis: string } | null;
 }
 
 interface Run {
@@ -106,6 +120,10 @@ interface Run {
   candidates: number;
   candidate_cap: number;
   measured: number | null;
+  /** "total" (realised + open bag) or "realised" (a walk stored before). */
+  rank_basis?: string | null;
+  realised_count?: number | null;
+  marked?: number | null;
   strong?: number | null;
   strong_rule?: { min_return_pct: number; min_invested_usd: number; min_priced_share: number };
   unmeasured: number | null;
@@ -127,7 +145,7 @@ interface RunList {
 }
 
 /** One `wallet_plays` row (GET /plays). */
-interface Play {
+interface Play extends PnlSplit {
   id: number;
   chain: string;
   wallet: string;
@@ -154,7 +172,7 @@ interface Play {
   trades: number | null;
   confidence: string | null;
   strong: boolean;
-  pnl_state: "measured" | "entry_only" | "unpriced" | string;
+  pnl_state: "measured" | "unrealised_only" | "entry_only" | "unpriced" | string;
   wallet_plays?: number | null;
   found_at: number;
   evidence?: { strong_why?: string[]; milestone?: string;
@@ -221,6 +239,28 @@ function word(v: string | null | undefined): string {
 function Money({ v, why }: { v: number | null; why: string }) {
   if (v == null) return <span className="muted">{why}</span>;
   return <span className={v >= 0 ? "ok" : "bad"}>{usd(v)}</span>;
+}
+
+/** The rank's P&L: the total it ranked by, then what it is made of --
+ *  realised and the open bag, each named. Unrealised is never shown as
+ *  realised; a row from before the total leads with its realised. */
+function RankPnl({ r }: { r: PnlSplit & { realised_usd: number | null } }) {
+  if (r.pnl_basis == null && r.total_usd == null) {
+    return <b><Money v={r.realised_usd} why="not measured" /></b>;
+  }
+  return (
+    <span>
+      <b><Money v={r.total_usd ?? null} why="not measured" /></b>
+      <div className="muted small">
+        {r.realised_usd != null ? <>realised {usd(r.realised_usd)}</> : "nothing realised"}
+        {r.unrealised_usd != null
+          ? <> · unrealised {usd(r.unrealised_usd)}</>
+          : r.open_unmarked
+            ? <span title={r.unrealised_why ?? undefined}> · open bag not marked</span>
+            : null}
+      </div>
+    </span>
+  );
 }
 
 /** Entry quality: place among the first buyers and the entry over the low. */
@@ -373,7 +413,7 @@ function PlayList() {
   const [basis, setBasis] = useUrlState<string>("pbasis", "notable", ["notable", "all"]);
   const [minRet, setMinRet] = useUrlState<string>("pret", "", ["", "0", "50", "100", "300"]);
   const [order, setOrder] = useUrlState<string>("porder", "recent",
-    ["recent", "realised", "return", "size", "hold", "entry", "consistency"]);
+    ["recent", "total", "realised", "return", "size", "hold", "entry", "consistency"]);
   const [token, setToken] = useUrlState<string>("ptok", "");
   const [offset, setOffset] = useUrlNumber("offset", 0);
   // Typed locally and written after a pause: a filter per keystroke is a
@@ -426,9 +466,11 @@ function PlayList() {
             {r.exit_ts && <div className="muted small">{stamp(r.exit_ts)}</div>}
           </span>) },
     { key: "pnl", label: "PnL $", align: "right",
-      hint: "Realised on this token, over the priced share of its sales. An early buy was never priced.",
-      cell: (r) => <b><Money v={r.realised_usd} why={r.pnl_state === "entry_only" ? "entry only" : "unpriced"} /></b> },
-    { key: "return", label: "Return", align: "right",
+      hint: "The walk's rank P&L on this token: realised (over the priced share of its sales) plus the open bag at the walk's price, each said apart. An early buy was never priced.",
+      cell: (r) => (r.pnl_basis == null && r.total_usd == null
+        ? <b><Money v={r.realised_usd} why={r.pnl_state === "entry_only" ? "entry only" : "unpriced"} /></b>
+        : <RankPnl r={r} />) },
+    { key: "return", label: "Realised return", align: "right",
       cell: (r) => (r.return_pct == null ? <span className="muted">—</span> : pct(r.return_pct)) },
     { key: "hold", label: "Held", align: "right",
       cell: (r) => (r.still_holding ? <span className="muted">holding</span> : hold(r.hold_seconds)) },
@@ -462,7 +504,7 @@ function PlayList() {
                  onChange={(e) => setTyped(e.target.value)} />
         </span>
         <Segmented label="Sort" value={order} onChange={setOrder}
-                   options={[["recent", "recent"], ["realised", "PnL $"], ["return", "return"],
+                   options={[["recent", "recent"], ["total", "total PnL"], ["realised", "realised"], ["return", "return"],
                              ["size", "size"], ["entry", "earliest entry"], ["hold", "shortest hold"],
                              ["consistency", "consistency"]]} />
       </div>
@@ -543,10 +585,19 @@ export default function TopTraders() {
     { key: "rank", label: "#", align: "right", sort: (r) => r.rank, cell: (r) => r.rank },
     { key: "wallet", label: "Wallet", sticky: true,
       cell: (r) => <WalletLink chain={chain} address={r.wallet} from="Top Traders from Plays" /> },
-    { key: "realised", label: "Realised on token", align: "right", sort: (r) => r.realised_usd,
+    { key: "pnl", label: "P&L on token", align: "right",
+      sort: (r) => r.total_usd ?? r.realised_usd,
+      hint: "What the rank used: realised on this token (over the priced share of each sale) plus the open bag at the walk's newest priced trade — each said apart. An open bag with any unpriced cost is not marked.",
+      cell: (r) => <RankPnl r={r} /> },
+    { key: "realised", label: "Realised", align: "right", sort: (r) => r.realised_usd,
       hint: "Realised P&L on this token only, over the priced share of each sale.",
-      cell: (r) => <b><Money v={r.realised_usd} why="not measured" /></b> },
-    { key: "return", label: "Return", align: "right", sort: (r) => r.return_pct,
+      cell: (r) => <Money v={r.realised_usd} why="nothing realised" /> },
+    { key: "unrealised", label: "Unrealised", align: "right", sort: (r) => r.unrealised_usd ?? null,
+      hint: "The open bag at the walk's newest priced trade, minus the cost still in it.",
+      cell: (r) => (r.unrealised_usd != null ? <Money v={r.unrealised_usd} why="—" />
+        : r.open_unmarked ? <span className="muted" title={r.unrealised_why ?? undefined}>not marked</span>
+        : <span className="muted">—</span>) },
+    { key: "return", label: "Realised return", align: "right", sort: (r) => r.return_pct,
       hint: "Realised P&L over the cost the priced sales took out of the bag.",
       cell: (r) => (r.return_pct == null ? <span className="muted">—</span> : pct(r.return_pct)) },
     { key: "strong", label: "Play",
@@ -713,7 +764,9 @@ export default function TopTraders() {
                     <Stat label="Trades" value={num(cov.trades ?? null)}
                           hint={`${num(cov.traders ?? null)} wallets · ${num(cov.unpriced_trades ?? null)} unpriced`} />
                     <Stat label="Candidates" value={`${num(run.candidates)} / ${run.candidate_cap}`}
-                          hint={`${num(run.measured)} with a realised result · ${num(run.unmeasured)} without a priced sale · ${num(run.excluded_count)} infrastructure left out · ${num(run.queued)} queued for history`} />
+                          hint={run.rank_basis === "total"
+                            ? `${num(run.measured)} with a P&L (${num(run.realised_count ?? null)} realised · ${num(run.marked ?? null)} with an open bag marked) · ${num(run.unmeasured)} with neither (counted, not ranked) · ${num(run.excluded_count)} infrastructure left out · ${num(run.queued)} queued for history`
+                            : `${num(run.measured)} with a realised result · ${num(run.unmeasured)} without a priced sale · ${num(run.excluded_count)} infrastructure left out · ${num(run.queued)} queued for history`} />
                     <Stat label="Strong plays" value={run.strong == null ? "—" : num(run.strong)}
                           tone={run.strong ? "ok" : undefined}
                           hint={run.strong_rule
@@ -728,8 +781,12 @@ export default function TopTraders() {
                     dense
                     tableId="top-traders-run"
                     rowKey={(r) => r.wallet}
-                    empty="No wallet has a realised result on this token in what was read."
-                    note="Ranked by realised P&L on this token only. A strong play becomes a candidate only when the wallet's own record is measured and not poor. A blank quality column means the wallet's own history has not been read yet — it is queued — not that it is poor."
+                    empty={run.rank_basis === "total"
+                      ? "No wallet has a realised result or a priced open bag on this token in what was read."
+                      : "No wallet has a realised result on this token in what was read."}
+                    note={`${run.rank_basis === "total"
+                      ? `Ranked by total P&L on this token only: realised plus the open bag at the walk's newest priced trade${cov?.mark?.ts ? ` (${stamp(cov.mark.ts)})` : ""}, each shown apart — a paper gain is never counted as realised, and never makes a play strong.`
+                      : "Ranked by realised P&L on this token only (walked before the total)."} A strong play becomes a candidate only when the wallet's own record is measured and not poor. A blank quality column means the wallet's own history has not been read yet — it is queued — not that it is poor.`}
                   />
                 )}
               </>

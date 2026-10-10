@@ -44,8 +44,16 @@ FIELDS = ("rank", "entry_rank", "entry_ts", "exit_ts", "avg_entry_usd",
           "realised_usd", "return_pct", "hold_seconds", "still_holding",
           "consistency", "trades", "confidence")
 
+#: The rank's P&L beside realised (the 2026-10-10 report): the open bag at
+#: the walk's price, realised + that, and which halves the total holds.
+#: NEWEST WALK'S, NEVER COALESCED -- like `strong`. Unrealised is a mark at
+#: one moment: a wallet that has since sold out has none, and keeping the
+#: old mark beside a "realised" basis would print a paper gain on a bag
+#: that is gone.
+MARKED = ("unrealised_usd", "total_usd", "pnl_basis")
+
 _COLS = ("chain", "wallet", "token", "source", "role", "symbol", "run_id",
-         *FIELDS, "strong", "evidence", "found_at", "updated_at")
+         *FIELDS, *MARKED, "strong", "evidence", "found_at", "updated_at")
 
 _SQL = (
     f"INSERT INTO wallet_plays({','.join(_COLS)}) "
@@ -54,6 +62,7 @@ _SQL = (
     "role=excluded.role, "
     + ", ".join(f"{c}=COALESCE(excluded.{c}, wallet_plays.{c})"
                 for c in ("symbol", "run_id", *FIELDS, "evidence"))
+    + "".join(f", {c}=excluded.{c}" for c in MARKED)
     + ", strong=excluded.strong, updated_at=excluded.updated_at")
 
 
@@ -67,8 +76,8 @@ def record(chain: str, token: str, source: str, rows: list, *,
            now: int | None = None) -> int:
     """Upsert one play per row. Returns how many rows were written.
 
-    Each row is a dict with `wallet` and any of FIELDS, plus `strong` and
-    `evidence` (a dict). A row without a wallet is skipped, never stored
+    Each row is a dict with `wallet` and any of FIELDS and MARKED, plus
+    `strong` and `evidence` (a dict). A row without a wallet is skipped, never stored
     under an empty key.
     """
     ch = (chain or "").strip().lower()
@@ -85,6 +94,7 @@ def record(chain: str, token: str, source: str, rows: list, *,
         for f in FIELDS:
             v = r.get(f)
             vals.append(_bool(v) if f == "still_holding" else v)
+        vals += [r.get(f) for f in MARKED]
         ev = r.get("evidence")
         out.append((ch, w, tok, source, role, r.get("symbol") or symbol,
                     r.get("run_id") or run_id, *vals,

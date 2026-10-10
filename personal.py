@@ -262,7 +262,11 @@ def tracking_rooms() -> list[dict]:
     """[{id, label}] -- the home rooms, then the Godfather group, deduped."""
     out: list[dict] = []
     seen: dict[int, dict] = {}
-    homes = list(getattr(config, "CHAT_IDS", None) or [])
+    # The FIRST home room only. The owner, 2026-10-10, over a dropdown
+    # offering "Home (Godfather group)" and "Home 2": "there is no home 2".
+    # A further TELEGRAM_CHAT_IDS entry still receives home alerts; it is
+    # not offered as a place to send a tracked wallet's cards.
+    homes = list(getattr(config, "CHAT_IDS", None) or [])[:1]
     for i, cid in enumerate(homes):
         try:
             c = int(cid)
@@ -270,8 +274,7 @@ def tracking_rooms() -> list[dict]:
             continue
         if c in seen:
             continue
-        row = {"id": c, "label": "Home" if i == 0 else f"Home {i + 1}",
-               "kind": "home"}
+        row = {"id": c, "label": "Home", "kind": "home"}
         seen[c] = row
         out.append(row)
     gf = getattr(config, "GODFATHER_CHAT_ID", None)
@@ -284,6 +287,27 @@ def tracking_rooms() -> list[dict]:
             row = {"id": g, "label": "Godfather", "kind": "godfather"}
             seen[g] = row
             out.append(row)
+    # Further tracking groups (config.TRACKING_GROUP_IDS), named by their
+    # Telegram title when the bot has seen it -- an id is not a name.
+    titles: dict = {}
+    try:
+        import access
+        titles = {int(c["id"]): (c.get("title") or c.get("name"))
+                  for c in access.chats() if c.get("id") is not None}
+    except Exception:                                        # noqa: BLE001
+        titles = {}
+    for cid in getattr(config, "TRACKING_GROUP_IDS", None) or []:
+        try:
+            c = int(cid)
+        except (TypeError, ValueError):
+            continue
+        if c in seen:
+            continue
+        title = titles.get(c)
+        row = {"id": c, "label": f"{title} (tracking group)" if title
+               else "Tracking group", "kind": "tracking"}
+        seen[c] = row
+        out.append(row)
     return out
 
 

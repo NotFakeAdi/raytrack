@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 54
+SCHEMA_VERSION = 55
 
 # Tables a deleted subsystem left behind.
 #
@@ -2305,7 +2305,9 @@ CREATE TABLE IF NOT EXISTS wallet_plays (
   role           TEXT_ NOT NULL,
   symbol         TEXT_,
   run_id         INT_,
-  -- trader: rank by realised P&L on the token; early_buyer: buy order
+  -- trader: rank by total P&L on the token (realised + the open bag at
+  -- the walk's price; realised alone before 2026-10-10); early_buyer: buy
+  -- order
   rank           INT_,
   -- order of its first buy among the token's buyers; NULL when the read
   -- did not reach the launch
@@ -2320,6 +2322,15 @@ CREATE TABLE IF NOT EXISTS wallet_plays (
   exit_capture   REAL_,
   invested_usd   REAL_,
   realised_usd   REAL_,
+  -- the open bag at the walk's mark (the median of its newest few
+  -- real-sized priced trades) minus its cost; NULL
+  -- when it holds nothing, or any of the bag's cost was unpriced
+  unrealised_usd REAL_,
+  -- what the rank used: realised + unrealised, over the halves known;
+  -- NULL when neither is (counted, never ranked)
+  total_usd      REAL_,
+  -- realised | unrealised | realised+unrealised
+  pnl_basis      TEXT_,
   return_pct     REAL_,
   hold_seconds   INT_,
   still_holding  BOOL_,

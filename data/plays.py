@@ -44,8 +44,27 @@ FIELDS = ("rank", "entry_rank", "entry_ts", "exit_ts", "avg_entry_usd",
           "realised_usd", "return_pct", "hold_seconds", "still_holding",
           "consistency", "trades", "confidence")
 
+#: The rank's P&L beside realised (the 2026-10-10 report): the open bag at
+#: the walk's price, realised + that, and which halves the total holds.
+#: NEWEST WALK'S, NEVER COALESCED -- like `strong`. Unrealised is a mark at
+#: one moment: a wallet that has since sold out has none, and keeping the
+#: old mark beside a "realised" basis would print a paper gain on a bag
+#: that is gone.
+MARKED = ("unrealised_usd", "total_usd", "pnl_basis")
+
+#: The halves a total is BUILT FROM (the review): a row carrying a total
+#: takes its realised and return from the same walk, never COALESCEd. A
+#: later walk that could not price an earlier sale wrote realised NULL,
+#: unrealised $80, total $80 -- and the old realised $100 stayed beside
+#: them: parts that no longer add up to the total, from two walks. A row
+#: with no total (an early buy, an older caller) keeps the COALESCE.
+WITH_TOTAL = ("realised_usd", "return_pct")
+
 _COLS = ("chain", "wallet", "token", "source", "role", "symbol", "run_id",
-         *FIELDS, "strong", "evidence", "found_at", "updated_at")
+         *FIELDS, *MARKED, "strong", "evidence", "found_at", "updated_at")
+
+_HAS_TOTAL = ("(excluded.pnl_basis IS NOT NULL "
+              "OR excluded.total_usd IS NOT NULL)")
 
 _SQL = (
     f"INSERT INTO wallet_plays({','.join(_COLS)}) "
@@ -53,7 +72,12 @@ _SQL = (
     "ON CONFLICT (chain, wallet, token, source) DO UPDATE SET "
     "role=excluded.role, "
     + ", ".join(f"{c}=COALESCE(excluded.{c}, wallet_plays.{c})"
-                for c in ("symbol", "run_id", *FIELDS, "evidence"))
+                for c in ("symbol", "run_id", *FIELDS, "evidence")
+                if c not in WITH_TOTAL)
+    + "".join(f", {c}=CASE WHEN {_HAS_TOTAL} THEN excluded.{c} "
+              f"ELSE COALESCE(excluded.{c}, wallet_plays.{c}) END"
+              for c in WITH_TOTAL)
+    + "".join(f", {c}=excluded.{c}" for c in MARKED)
     + ", strong=excluded.strong, updated_at=excluded.updated_at")
 
 
@@ -67,8 +91,8 @@ def record(chain: str, token: str, source: str, rows: list, *,
            now: int | None = None) -> int:
     """Upsert one play per row. Returns how many rows were written.
 
-    Each row is a dict with `wallet` and any of FIELDS, plus `strong` and
-    `evidence` (a dict). A row without a wallet is skipped, never stored
+    Each row is a dict with `wallet` and any of FIELDS and MARKED, plus
+    `strong` and `evidence` (a dict). A row without a wallet is skipped, never stored
     under an empty key.
     """
     ch = (chain or "").strip().lower()
@@ -85,6 +109,7 @@ def record(chain: str, token: str, source: str, rows: list, *,
         for f in FIELDS:
             v = r.get(f)
             vals.append(_bool(v) if f == "still_holding" else v)
+        vals += [r.get(f) for f in MARKED]
         ev = r.get("evidence")
         out.append((ch, w, tok, source, role, r.get("symbol") or symbol,
                     r.get("run_id") or run_id, *vals,
@@ -92,6 +117,52 @@ def record(chain: str, token: str, source: str, rows: list, *,
                     engine.encode(ev) if ev else None, t, t))
     for i in range(0, len(out), 200):
         engine.executemany(_SQL, out[i:i + 200])
+    return len(out)
+
+
+@safe(0)
+def retire_marks(chain: str, token: str, source: str, keep: list, *,
+                 role: str, run_id: int | None = None,
+                 now: int | None = None) -> int:
+    """A finished walk of `token` did not rank these plays' wallets: their
+    open bag's mark is from an EARLIER walk, so it is retired rather than
+    left standing as the current figure (the review: a holder ranked +$500
+    unrealised kept it after the token rugged and 30 wallets passed it, and
+    From Plays sorted that dead paper gain to the top). unrealised -> NULL,
+    total -> the realised it still has (basis "realised"), or NULL with
+    none; the evidence says why. Realised stays: an exit does not decay.
+    `updated_at` is left alone -- a retirement is not a new measurement,
+    and All wallets picks a wallet's newest play by it. Returns how many."""
+    ch = (chain or "").strip().lower()
+    tok = norm_address(ch, token or "")
+    if not ch or not tok or source not in SOURCES or role not in ROLES:
+        return 0
+    kept = {norm_address(ch, w) for w in keep or [] if w}
+    t = int(now or time.time())
+    out = []
+    for r in engine.query(
+            "SELECT id, wallet, realised_usd, evidence FROM wallet_plays "
+            "WHERE chain=? AND token=? AND source=? AND role=? "
+            "AND unrealised_usd IS NOT NULL", (ch, tok, source, role)) or []:
+        if r["wallet"] in kept:
+            continue
+        ev = engine.decode(r.get("evidence"))
+        ev = dict(ev) if isinstance(ev, dict) else {}
+        for k in ("mark_usd", "mark_ts"):
+            ev.pop(k, None)
+        ev["unrealised_why"] = (
+            "a later walk of the token"
+            + (f" (#{run_id})" if run_id else "")
+            + " did not rank it: the open bag's old mark is retired, not "
+              "carried as current")
+        ev["mark_retired_at"] = t
+        rl = r.get("realised_usd")
+        out.append((rl, "realised" if rl is not None else None,
+                    engine.encode(ev), r["id"]))
+    for i in range(0, len(out), 200):
+        engine.executemany(
+            "UPDATE wallet_plays SET unrealised_usd=NULL, total_usd=?, "
+            "pnl_basis=?, evidence=? WHERE id=?", out[i:i + 200])
     return len(out)
 
 

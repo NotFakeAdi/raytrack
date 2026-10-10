@@ -29,6 +29,7 @@ import { Column, DataTable, ScoreChip } from "../components/DataTable";
 import { SavedViews } from "../components/Workspace";
 import { ExportMenu, WalletRowActions } from "../components/WalletActions";
 import DiscoveredWallets from "../components/DiscoveredWallets";
+import { CheckNowButton } from "../components/WalletCheck";
 import { ApiError, api } from "../lib/api";
 import {
   Leaderboard,
@@ -383,12 +384,16 @@ export default function Wallets() {
       <div className="page-head">
         <h1>All wallets</h1>
         <span className="sub">
-          Every wallet a scan found — its top holders worth keeping and its top 30 traders —
-          with whether each is good, not good, or not judged yet and why. Being listed is not a
-          qualification: Good wallets lists the ones that pass; All observed is everything
-          RayTrack has ever seen.
+          Every wallet a scan found — its top holders worth keeping and its top 30 traders — and
+          every wallet a /watch alert named, with whether each is good, not good, or not judged
+          yet and why. Being listed is not a qualification: Good wallets lists the ones that pass;
+          All observed is everything RayTrack has ever seen.
         </span>
         <span className="spacer" />
+        {/* The same Run check now as Good wallets (the 2026-10-10 report).
+            No status read here -- the page keeps its clocks; a press inside
+            the cooldown is told by the server when the next is allowed. */}
+        <CheckNowButton />
         {view === "all" && <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />}
       </div>
       {view === "all" && <StaleNote reads={[{ what: "the wallet database", ...live }]} />}

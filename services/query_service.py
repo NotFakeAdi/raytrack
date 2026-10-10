@@ -32,6 +32,10 @@ MEANINGFUL_SAMPLE = 10
 
 HORIZONS = ("5m", "15m", "30m", "1h", "6h", "24h")
 
+#: A `discovery_runs` row that is a holder scan, not a top-traders walk
+#: (`top_traders.RUN_SOURCE`): what every "scans" reader here counts.
+_NOT_WALK = "COALESCE(source,'DASHBOARD')<>'TOPTRADERS'"
+
 
 def _ready() -> bool:
     return bool(engine and datastore and datastore.ready())
@@ -1928,10 +1932,14 @@ def user_detail(telegram_id: int, days: int = 90) -> dict:
         #
         # Shaped to the columns the page already renders: `ok` from the
         # status, `ts` from `started_at`.
+        # HOLDER SCANS ONLY (the 2026-10-10 report). A /scan's top-30
+        # walk records its own run under the same person, so each scan was
+        # listed twice -- the second with no holders -- and counted twice.
         "scans": engine.query(
             "SELECT chain, token, holders_read, notable, duration_ms, "
             "CASE WHEN status='done' THEN 1 ELSE 0 END AS ok, error, "
             "started_at AS ts FROM discovery_runs WHERE telegram_id=? "
+            f"AND {_NOT_WALK} "
             "ORDER BY started_at DESC LIMIT 40", (telegram_id,)),
         "watches": engine.query(
             "SELECT chain, token, symbol, chat_id, started_ts, ends_ts, "
@@ -1949,7 +1957,8 @@ def user_detail(telegram_id: int, days: int = 90) -> dict:
         # different period from everything beside them.
         "scans_total": engine.scalar(
             "SELECT COUNT(*) AS n FROM discovery_runs WHERE telegram_id=? "
-            "AND started_at>=?", (telegram_id, cutoff), default=0),
+            f"AND started_at>=? AND {_NOT_WALK}", (telegram_id, cutoff),
+            default=0),
         "watches_total": engine.scalar(
             "SELECT COUNT(*) AS n FROM watch_targets WHERE user_id=? "
             "AND started_ts>=?", (telegram_id, cutoff), default=0),
@@ -2114,6 +2123,9 @@ def live_activity(limit: int = 40, since: int | None = None,
                 "SELECT chain, token, telegram_id, holders_read, "
                 "CASE WHEN status='done' THEN 1 ELSE 0 END AS ok, error, "
                 f"started_at AS ts FROM discovery_runs WHERE started_at>=?{ch_sql}"
+                # A top-traders walk is not a scan: it read no holders, and
+                # listed here it said "0 holders" beside every /scan.
+                f" AND {_NOT_WALK}"
                 f"{extra} ORDER BY started_at DESC LIMIT ?",
                 (cutoff, *ch_args, per)):
             out.append({"kind": "scan", "ts": s_["ts"], "chain": s_["chain"],

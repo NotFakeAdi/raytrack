@@ -1132,6 +1132,9 @@ async def wallet_alpha_worker() -> None:
     await asyncio.sleep(45)          # let the boot reclaim finish first
     from audit.market import market_for as _market_for
     from services import watch_evaluator
+    # The cadence the Good wallets page promises ("a re-check sweep every
+    # 10 minutes"), read from the one constant the page reads too.
+    from services.wallet_evaluator import SWEEP_EVERY as _alpha_every
 
     async def market_for(chain, token):
         # The FULL chain, never `get_market`: anything user-visible uses
@@ -1301,7 +1304,7 @@ async def wallet_alpha_worker() -> None:
         # "is this worker alive", and a worker that is failing loudly every
         # ten minutes is alive. A stall is the silence, not the error.
         _alpha_beat[0] = time.time()
-        await asyncio.sleep(600)
+        await asyncio.sleep(_alpha_every)
 
 
 async def _reclaim_store_space() -> None:

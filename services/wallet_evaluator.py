@@ -24,7 +24,9 @@ because "realised PnL" from half the trades is not realised PnL.
 """
 from __future__ import annotations
 
+import json
 import statistics
+import threading
 import time
 
 from data import engine, universe as U
@@ -409,27 +411,87 @@ def _roster_observe(chain: str, wallet: str, previous: dict | None,
 SWEEP_VERDICTS = 150
 SWEEP_CANDIDATES = 600
 
+#: The wallet-alpha clock: `app.wallet_alpha_worker` sleeps this between
+#: passes, and the sweep is one step of each pass. The Good wallets page's
+#: "how wallets get checked" panel names it -- one number, so the page can
+#: never promise a cadence the loop does not keep.
+SWEEP_EVERY = 600
+
+#: `schema_meta` key holding the last sweep: when, who ran it (the clock or
+#: the dashboard's Run check now) and what it assessed. Durable, so the
+#: panel survives a restart with the truth rather than "never".
+SWEEP_META_KEY = "wallet_verdict_sweep"
+
+# ONE SWEEP AT A TIME. The dashboard's Run check now (`wallet_check`) runs a
+# sweep beside the clock's; two at once would replay the same 150 ledgers
+# twice and race each other's roster writes for nothing. The second caller
+# is told it is busy and does no work.
+_sweep_lock = threading.Lock()
+
 
 def sweep_verdicts(limit: int = SWEEP_VERDICTS,
-                   now: int | None = None) -> dict:
-    """(Re)assess registry wallets with trades whose verdict is due."""
-    from data import wallet_verdicts as V
-    rows = engine.query(
-        "SELECT w.chain AS chain, w.address AS address FROM wallets w "
-        "LEFT JOIN wallet_verdicts v "
-        "ON v.chain=w.chain AND v.wallet=w.address "
-        "WHERE EXISTS (SELECT 1 FROM trades t "
-        "              WHERE t.chain=w.chain AND t.wallet=w.address) "
-        "ORDER BY CASE WHEN v.assessed_at IS NULL THEN 0 "
-        "WHEN COALESCE(v.quality_version, 0) < ? THEN 1 ELSE 2 END, "
-        "CASE WHEN v.assessed_at IS NULL AND w.chain <> 'solana' "
-        "THEN 1 ELSE 0 END, "
-        "COALESCE(v.assessed_at, 0) "
-        "LIMIT ?", (V.VERSION, SWEEP_CANDIDATES)) or []
-    out = refresh_verdicts([(r["chain"], r["address"]) for r in rows],
-                           now=now, limit=limit)
-    out["candidates"] = len(rows)
-    return out
+                   now: int | None = None, *, by: str = "clock") -> dict:
+    """(Re)assess registry wallets with trades whose verdict is due.
+    `by` is who asked ("clock" or "check"), recorded with the result."""
+    if not _sweep_lock.acquire(blocking=False):
+        return {"assessed": 0, "busy": True, "candidates": 0,
+                "why": "a verdict sweep is already running"}
+    try:
+        from data import wallet_verdicts as V
+        rows = engine.query(
+            "SELECT w.chain AS chain, w.address AS address FROM wallets w "
+            "LEFT JOIN wallet_verdicts v "
+            "ON v.chain=w.chain AND v.wallet=w.address "
+            "WHERE EXISTS (SELECT 1 FROM trades t "
+            "              WHERE t.chain=w.chain AND t.wallet=w.address) "
+            "ORDER BY CASE WHEN v.assessed_at IS NULL THEN 0 "
+            "WHEN COALESCE(v.quality_version, 0) < ? THEN 1 ELSE 2 END, "
+            "CASE WHEN v.assessed_at IS NULL AND w.chain <> 'solana' "
+            "THEN 1 ELSE 0 END, "
+            "COALESCE(v.assessed_at, 0) "
+            "LIMIT ?", (V.VERSION, SWEEP_CANDIDATES)) or []
+        out = refresh_verdicts([(r["chain"], r["address"]) for r in rows],
+                               now=now, limit=limit)
+        out["candidates"] = len(rows)
+        _record_sweep(out, by)
+        return out
+    finally:
+        _sweep_lock.release()
+
+
+def _record_sweep(out: dict, by: str) -> None:
+    """Keep the last sweep's result for the Good wallets page. Never raises:
+    a sweep whose record could not be written still assessed its wallets."""
+    try:
+        t = int(time.time())
+        prev = last_sweep() or {}
+        doc = {"at": t, "by": by,
+               "assessed": out.get("assessed"),
+               "candidates": out.get("candidates"),
+               "fresh": out.get("fresh"), "deferred": out.get("deferred"),
+               "roster": out.get("roster") or {},
+               # When the CLOCK last swept, carried across a dashboard
+               # check, so "next sweep" is the clock's and not the button's.
+               "clock_at": t if by == "clock" else prev.get("clock_at")}
+        engine.execute(
+            "INSERT INTO schema_meta(key, value, updated_at) VALUES(?,?,?) "
+            "ON CONFLICT (key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (SWEEP_META_KEY, json.dumps(doc), t), write=True)
+    except Exception as e:                                   # noqa: BLE001
+        print("[verdict sweep] record", type(e).__name__, str(e)[:100])
+
+
+def last_sweep() -> dict | None:
+    """The last recorded sweep, or None when none was recorded (or the
+    store did not answer -- the page says "not recorded", never 0)."""
+    try:
+        raw = engine.scalar("SELECT value FROM schema_meta WHERE key=?",
+                            (SWEEP_META_KEY,), default=None)
+        got = json.loads(raw) if raw else None
+        return got if isinstance(got, dict) else None
+    except Exception:                                        # noqa: BLE001
+        return None
 
 
 #: How long the progress counts are reused. /health and the Wallets page both

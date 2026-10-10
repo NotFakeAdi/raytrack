@@ -14,9 +14,20 @@
 // cannot disagree. (No quoted path in this note: the route-exists test
 // reads quoted paths as calls.) The "recent changes" panel moved here from the old
 // Wallets overview, with the page's one read of the roster.
+//
+// TWO TIERS (the 2026-10-10 report: "out of 2.4k wallets from discovery it
+// shows only one? earlier it was showing 50 ish"). The roster is strict, and
+// .406 had taken away the measured "Who is good" table, so the page fell to
+// one row. "Worth watching" (measured, profitable, not vetoed, not good yet;
+// never announced) sits beside Good, and All -- both -- is the default. The
+// chips count from the LIST's own payload (`tiers`), so a chip and the list
+// it opens never disagree; every row says which tier and why. Run check now
+// and "How wallets get checked" (WalletCheck.tsx) answer the rest of that
+// report; the panel rides the roster read, so the page keeps its one clock.
 
 import { Column, DataTable } from "../components/DataTable";
 import { Segmented } from "../components/Segmented";
+import { CheckNowButton, type CheckStatus, HowWalletsGetChecked } from "../components/WalletCheck";
 import WalletSetTable from "../components/WalletSetTable";
 import { REFRESH, type Live, useLive } from "../lib/refresh";
 import { Badge, Body, Chain, Panel, StaleNote, WalletLink, ago, num } from "../lib/ui";
@@ -50,12 +61,24 @@ interface Roster {
   last_digest_at: number | null;
   interval_min: number;
   events: RosterEvent[];
+  /** "How wallets get checked": the check route's status, on this read. */
+  check?: CheckStatus | null;
 }
+
+/** The Show filter's tiers -> the list's label (`wallet_overview.members`). */
+const TIER_LABEL: Record<string, string> = {
+  all: "GOOD_OR_WATCH", good: "GOOD", watch: "WATCH",
+};
+const TIER_TITLE: Record<string, string> = {
+  all: "Good and worth watching", good: "Good wallets", watch: "Worth watching",
+};
 
 const word = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLowerCase();
 
 /** The rule, once, in the words `wallet_roster.judge` decides it by. */
 const RULE = "Good means a consistent or proven trader that is not marked poor, do-not-follow or not a trader.";
+/** The second tier, in the words `wallet_roster.watch_sql` decides it by. */
+const WATCH_RULE = "Worth watching means a measured record with a positive realised P&L, not vetoed, not good yet — never announced.";
 
 /**
  * GOOD WALLETS — RECENT CHANGES (.399). The latest wallets that entered or
@@ -131,9 +154,14 @@ function Header({ d }: { d: Roster | null }) {
     : `${num(d.good)} good wallet${d.good === 1 ? "" : "s"}`;
   const open = d.not_tracked == null ? (d.good == null ? "" : ", not-tracked count could not be read")
     : `, ${num(d.not_tracked)} not tracked yet`;
+  const watch = d.check?.counts?.worth_watching;
   return (
     <div className="gap-note">
-      <b>{good}{open}.</b> {RULE}
+      {/* All chains: the tier chips below follow the chain tab (review). */}
+      <b>{good}{open}</b> <span className="muted">(all chains).</span> {RULE}
+      <div className="small">
+        <b>{watch == null ? "Worth watching could not be counted" : `${num(watch)} worth watching`}</b> <span className="muted">(all chains).</span> {WATCH_RULE}
+      </div>
       {d.baseline && d.baseline !== "LIVE" && (
         <div className="small">
           The list is being rebuilt after a rules change
@@ -149,44 +177,68 @@ export default function GoodWallets() {
   // The chain WalletSetTable's ChainTabs writes, so the header and the
   // changes panel count the chain the list is showing.
   const [chain] = useUrlState<string>("chain", "");
+  // The Show filter: All (both tiers, the default), Good, Worth watching.
+  // One URL write each; `useUrlState` drops the list's `offset` itself.
+  const [tier, setTier] = useUrlState<string>("tier", "all", ["all", "good", "watch"]);
   // The Tracked filter: the owner's shortlist is "not tracked yet". One
   // URL write; `useUrlState` drops the list's `offset` itself.
   const [tracked, setTracked] = useUrlState<string>("tracked", "all", ["all", "no"]);
   const q = chain ? `?chain=${encodeURIComponent(chain)}` : "";
-  // ONE read of the roster for the header and the changes panel.
+  // ONE read of the roster for the header, the changes panel and the
+  // "how wallets get checked" panel.
   const roster = useLive<Roster>(`/wallets/roster${q}`, { interval: REFRESH.slow });
+  const empty = tier === "good"
+    ? (tracked === "no" && roster.data?.good
+      ? "Every good wallet is already tracked."
+      : "No wallet is on the good-wallet roster yet. Wallets are judged as their history is read; the roster fills as they pass.")
+    : tier === "watch"
+      ? "No wallet is worth watching yet: none has a measured record with a positive realised P&L that is not already good."
+      : (tracked === "no"
+        ? "Every good or worth-watching wallet is already tracked."
+        : "No wallet is good or worth watching yet. Wallets are judged as their history is read; Run check now queues the ones never read.");
   return (
     <>
       <div className="page-head">
         <h1>Good wallets</h1>
         <span className="sub">
-          Wallets whose read history passes the one rule, with Track on every row. A wallet
-          whose history is not read yet is not here yet — that is unknown, never not good
-          (All wallets says why each one is waiting).
+          Wallets whose read history passes the one rule (Good), and the measured, profitable ones
+          that have not yet (Worth watching), with Track on every row. A wallet whose history is
+          not read yet is not here yet — that is unknown, never not good (All wallets says why each
+          one is waiting).
         </span>
+        <span className="spacer" />
+        <CheckNowButton nextAllowedAt={roster.data?.check?.check?.next_allowed_at ?? null} />
       </div>
       <StaleNote reads={[{ what: "the good-wallet roster", ...roster }]} />
       <Header d={roster.data ?? null} />
-      <div className="filters wrap">
-        <Segmented label="Tracked" value={tracked} onChange={setTracked}
-                   title="Not tracked yet: the good wallets nobody tracks — the shortlist to add."
-                   options={[["all", "All"],
-                             ["no", roster.data?.not_tracked != null
-                               ? `Not tracked yet · ${num(roster.data.not_tracked)}`
-                               : "Not tracked yet"]]} />
-      </div>
       <WalletSetTable
-        label="GOOD"
-        title="Good wallets"
+        label={TIER_LABEL[tier] ?? "GOOD_OR_WATCH"}
+        title={TIER_TITLE[tier] ?? "Good wallets"}
         from="Good wallets"
         tracked={tracked}
         track
-        blurb="Best evidence first. Track opens the tracking form (nickname, alerts, room); the export is this list under the same filters."
-        empty={tracked === "no" && roster.data?.good
-          ? "Every good wallet is already tracked."
-          : "No wallet is on the good-wallet roster yet. Wallets are judged as their history is read; the roster fills as they pass."}
-        tableNote="From the good-wallet roster joined to each wallet's stored verdict. A dash is unknown, never zero."
+        blurb="Good first, then best evidence. Each row says its tier and why. Track opens the tracking form (nickname, alerts, room); the export is this list under the same filters."
+        empty={empty}
+        tableNote="From the good-wallet roster and the worth-watching rule, joined to each wallet's stored verdict. A dash is unknown, never zero."
+        controls={(d) => (
+          <>
+            {/* The counts are the LIST's own, under its chain and Tracked
+                filter: a chip never promises rows its list cannot show. */}
+            <Segmented label="Show" value={tier} onChange={setTier}
+                       title="Good: on the roster, announced. Worth watching: measured and profitable, not good yet, never announced."
+                       options={[["all", d?.tiers ? `All · ${num(d.tiers.all)}` : "All"],
+                                 ["good", d?.tiers ? `Good · ${num(d.tiers.good)}` : "Good"],
+                                 ["watch", d?.tiers ? `Worth watching · ${num(d.tiers.watch)}` : "Worth watching"]]} />
+            <Segmented label="Tracked" value={tracked} onChange={setTracked}
+                       title="Not tracked yet: the wallets here nobody tracks — the shortlist to add."
+                       options={[["all", "All"],
+                                 ["no", d?.not_tracked != null
+                                   ? `Not tracked yet · ${num(d.not_tracked)}`
+                                   : "Not tracked yet"]]} />
+          </>
+        )}
       />
+      <HowWalletsGetChecked check={roster.data?.check} />
       <RosterChanges live={roster} />
     </>
   );

@@ -2664,7 +2664,47 @@ def wallets_roster(chain: str | None = None,
     # failed read is None ("could not be read"), never 0.
     nt = _wo.members(_wo.GOOD, ch, limit=1, tracked="no") or {}
     out["not_tracked"] = None if nt.get("error") else nt.get("total")
+    # "How wallets get checked" rides this read (the 2026-10-10 report), so
+    # the Good wallets page keeps its one roster clock: the same status
+    # the check route serves, stored reads only. Its own failure is its
+    # own section's, never the header's.
+    try:
+        from services import wallet_check as _wc
+        out["check"] = _wc.status()
+    except Exception as e:                                   # noqa: BLE001
+        out["check"] = {"ok": False,
+                        "why": f"could not be read ({type(e).__name__})"}
     return out
+
+
+# ---- wallet check ----
+#
+# The 2026-10-10 report: "no button to run a quick check from all the
+# wallets we have to get more good wallets, also no writeup on the web when
+# is the auto check runs". GET is the Good wallets page's "how wallets get
+# checked" panel (stored reads and configuration, never a provider); POST is
+# Run check now (`services/wallet_check.py`): never-read observed wallets
+# into the history line plus one verdict pass, at most once per 10 minutes.
+
+@router.get("/wallets/check")
+def wallets_check_status(authorization: str | None = Header(default=None)):
+    """When and how wallets are checked: the rules from the real constants,
+    the last and next verdict sweep, the history line and the counts."""
+    _auth(authorization)
+    from services import wallet_check as _wc
+    return _wc.status()
+
+
+@router.post("/wallets/check")
+def wallets_check_now(authorization: str | None = Header(default=None)):
+    """Run check now. A second press inside the cooldown is a 429 saying
+    when the next is allowed -- refused out loud, never silently ignored."""
+    _auth(authorization)
+    from services import wallet_check as _wc
+    got = _wc.check_now()
+    if not got.get("ok"):
+        raise HTTPException(429, got.get("why") or "a check ran recently")
+    return got
 
 
 # ---- walletui ----
@@ -3446,8 +3486,9 @@ def discovery_wallets(chain: str | None = None, order: str = "recent",
                       group: str = Query("all"),
                       authorization: str | None = Header(default=None)):
     """Every wallet Discovery found, once each -- the Wallets page's
-    default view: top holders and (.399) the top 30 traders of every token
-    a /scan or Discovery run walked, `found_as` all / holder / trader,
+    default view: top holders, (.399) the top 30 traders of every token
+    a /scan or Discovery run walked and (the 2026-10-10 report) every
+    wallet a /watch alert named, `found_as` all / holder / trader / watch,
     `verdict` all / good / not_good / not_judged and `group` (the holder's
     scan-time type), all filtered on the server."""
     _auth(authorization)
@@ -3488,7 +3529,8 @@ def discovery_contracts(limit: int = Query(10, ge=1, le=100),
                         offset: int = Query(0, ge=0),
                         source: str | None = None,
                         authorization: str | None = Header(default=None)):
-    """Previously scanned contracts, one row each (latest run), newest first."""
+    """Previously scanned contracts, one row each (latest HOLDER SCAN -- a
+    scan's top-traders walk never stands in for it), newest first."""
     _auth(authorization)
     return wallet_discovery.recent_contracts(limit=limit, offset=offset,
                                              source=source or None)
@@ -3514,10 +3556,10 @@ def discovery_run(run_id: int,
 def discovery_run_top_traders(run_id: int,
                               authorization: str | None = Header(default=None)):
     _auth(authorization)
+    # A walk's own id answers with the walk's own rows (its run page).
     got = wallet_discovery.top_traders_of(run_id)
     if got is None:
-        raise HTTPException(404, "no such discovery run (a top-traders walk "
-                                 "has no walk of its own)")
+        raise HTTPException(404, "no such discovery run")
     return got
 
 

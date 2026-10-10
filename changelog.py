@@ -16,6 +16,64 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.410",
+        "headline": "Good wallets: a Worth watching list, Top traders back, Run check now",
+        "added": [
+            "<b>Good wallets shows two tiers:</b> Good (the strict list the "
+            "home group hears about) and <b>Worth watching</b> -- wallets with a "
+            "measured record and a positive realised P&amp;L that are not "
+            "vetoed. Each row says why, with Track on every row.",
+            "<b>Top traders is back</b> in the Wallets tabs: every scan's top "
+            "30 traders, ranked by total P&amp;L.",
+            "<b>Run check now</b> queues the notable wallets whose history was "
+            "never read -- scan holders of every category, /watch-alert "
+            "wallets and top traders -- and re-judges wallets on the spot. "
+            "Once every 10 minutes.",
+            "<b>How wallets get checked</b>: a panel saying what runs after "
+            "each scan, the automatic re-check, how fast history is read, and "
+            "live status.",
+            "<b>All wallets lists the wallets your /watch alerts found</b> "
+            "(\"From watches\"), beside scan holders and traders.",
+        ],
+    },
+    {
+        "version": "2026.09.25.409",
+        "headline": "Tracking can go to the new wallets group; the phantom Home 2 is gone",
+        "changed": [
+            "<b>\"Alerts go to\" offers the Home (Godfather) group and the new "
+            "tracking group</b> (-5362269758), named by its Telegram title once "
+            "the bot has seen it. The \"Home 2\" entry, which was not a real "
+            "group, is no longer offered.",
+        ],
+    },
+    {
+        "version": "2026.09.25.408",
+        "headline": "Scans are no longer empty: the list opens the holder scan, and the top 30 traders fill",
+        "fixed": [
+            "<b>Previously scanned showed every coin as empty.</b> Each scan also "
+            "starts a top-30-traders walk, which saves its own run a moment "
+            "later; the list showed that walk (no holders, \"not ranked\", "
+            "\"2 scans\") instead of the holder scan. The list and Open now go "
+            "to the holder scan, and walks are not counted as scans.",
+            "<b>A walk's page said \"68 holders read\"</b> when those were "
+            "traders. It now says it is the traders walk of its scan, links "
+            "back, and lists its traders.",
+        ],
+        "changed": [
+            "<b>Top 30 traders are ranked by total P&amp;L</b> -- realised plus "
+            "unrealised at the coin's recent price -- so a wallet still holding "
+            "a winner counts, not only the ones that already sold. Wallets that "
+            "sold at a profit are always kept. Realised and unrealised are "
+            "shown apart everywhere, with the price the open bag was valued "
+            "at; a wallet whose cost is unknown is counted, never ranked at $0, "
+            "and tokens it sent away are never counted as held.",
+        ],
+        "notes": [
+            "Press Open on a coin scanned before this release to see its "
+            "holder scan; rescan it for traders ranked the new way.",
+        ],
+    },
+    {
         "version": "2026.09.25.407",
         "headline": "A tracked wallet's exits and take-profits now reach the group that tracks it",
         "fixed": [

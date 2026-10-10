@@ -30,7 +30,7 @@ import { Kpi, dur } from "../components/WalletIntel";
 import { StoredVerdictChips, type StoredVerdict } from "../components/StoredVerdict";
 import {
   Badge, Chain, Copy, DataState, Panel, Skeleton, StaleNote, Table, WalletLink,
-  num, stamp, usd,
+  num, price, stamp, usd,
 } from "../lib/ui";
 
 interface ChainOpt {
@@ -85,7 +85,28 @@ interface Run {
    *  (`wallet_discovery.run_check`). Absent on a server that does not
    *  compute it -- the panel is then not drawn, never drawn as zeros. */
   wallet_check?: WalletCheck | null;
+  /** The 2026-10-10 report: a top-traders walk opened as a holder scan read
+   *  "68 holders read, and none is a top wallet" (68 was the traders it
+   *  saw). `kind` says which it is; a walk links the scan that asked for it
+   *  (`asked_by_run`) and counts in its own words (`walk_counts`). */
+  kind?: "holder_scan" | "top_traders_walk" | string;
+  asked_by_run?: { id: number; source: string; started_at: number | null; status: string } | null;
+  walk_counts?: {
+    traders_seen: number | null; with_pnl: number | null; ranked: number | null;
+    realised?: number | null; marked?: number | null; strong?: number | null;
+    /** Traders with NO P&L at all (`not_ranked` is its older name): the
+     *  wallets with a P&L below the cut are `below_cut`, never in it. */
+    no_pnl?: number | null; below_cut?: number | null; realised_extra?: number | null;
+    not_ranked?: number | null; excluded?: number | null; rank_basis?: string | null;
+  } | null;
 }
+
+const isWalk = (r: Run | null | undefined) => r?.kind === "top_traders_walk";
+
+/** One contract in "Previously scanned" (`wallet_discovery.recent_contracts`):
+ *  its newest HOLDER SCAN, or -- for a contract only ever walked -- its walk,
+ *  marked `walk_only`. `scans` counts the kind shown; `walks` sits beside. */
+type ContractRow = Run & { scans?: number; walks?: number; walk_only?: boolean; kind?: string };
 
 /** A good wallet the check names: an address, or a row with its chain. */
 type GoodRef = string | { chain?: string | null; wallet: string; nickname?: string | null;
@@ -108,12 +129,31 @@ interface WalletCheck {
   good_wallets?: GoodRef[] | null;
 }
 
-/** One of the walk's top 30, with the wallet's STORED verdict beside it. */
+/** One of the walk's top 30, with the wallet's STORED verdict beside it.
+ *  The rank's P&L is said apart: `total_usd` (what it ranked by) =
+ *  realised + the open bag marked at the walk's price (`unrealised_usd`);
+ *  `pnl_basis` names the halves. Absent on a walk ranked by realised. */
 interface TTRow {
   chain: string;
   wallet: string;
   rank: number | null;
   realised_usd: number | null;
+  unrealised_usd?: number | null;
+  total_usd?: number | null;
+  pnl_basis?: string | null;
+  open_unmarked?: boolean;
+  unrealised_why?: string | null;
+  /** No realised figure: "none" (never sold) or "unknown" (sold, no sale
+   *  priced -- `realised_why`). Absent on an older walk: `sells` decides. */
+  realised_state?: string | null;
+  realised_why?: string | null;
+  /** What the open bag was valued at, and when. */
+  mark_usd?: number | null;
+  mark_ts?: number | null;
+  /** "realised": a realised winner kept below the total cut. */
+  kept_for?: string | null;
+  /** trader, or holder+trader when the scan also kept it as a holder. */
+  found_as?: string;
   return_pct: number | null;
   invested_usd: number | null;
   hold_seconds: number | null;
@@ -149,6 +189,19 @@ interface TTBlock {
   strong?: number | null;
   measured?: number | null;
   unmeasured?: number | null;
+  realised_count?: number | null;
+  marked?: number | null;
+  /** What open bags were valued at: the median of the walk's newest few
+   *  real-sized priced trades (`basis` says which), up to `ts`. */
+  mark?: { usd: number; ts: number | null; basis: string } | null;
+  /** The pool: the top `candidate_cap` by total, plus the realised
+   *  winners below that cut kept beside them (absent on an older walk). */
+  by_total?: number | null;
+  realised_extra?: number | null;
+  /** "total" (realised + open bag) or "realised" (a walk stored before). */
+  rank_basis?: string | null;
+  /** The walk's own page: this block IS the run, not a walk it asked for. */
+  is_walk?: boolean;
   coverage?: { complete?: boolean; reached_start?: boolean; more_history?: boolean;
                transactions_read?: number; signatures_seen?: number;
                unread_transactions?: number; stopped?: string | null;
@@ -400,15 +453,17 @@ function PnlHere({ w }: { w: DWallet }) {
  * judge it -- has got. Waiting is never written as "not good", and a wallet
  * that was never put in the line is said to be not queued.
  */
-function WalletCheckPanel({ check, chain, runId }: {
-  check: WalletCheck; chain: string; runId: number;
+function WalletCheckPanel({ check, chain, runId, walk = false }: {
+  check: WalletCheck; chain: string; runId: number; walk?: boolean;
 }) {
   const n = (v: number | null | undefined) => (v == null ? "?" : num(v));
   const good = check.good_wallets ?? [];
   const more = (check.good ?? 0) - good.length;
   return (
     <Panel title="Wallet check"
-           note="this scan's wallets: history read, then judged by the Good wallets rule">
+           note={walk
+             ? "this token's top traders: history read, then judged by the Good wallets rule"
+             : "this scan's wallets: history read, then judged by the Good wallets rule"}>
       <p>
         <b>{n(check.found)} found</b>
         {(check.holders != null || check.traders != null) && (
@@ -531,7 +586,7 @@ export default function Discovery() {
   const [run, setRun] = useState<Run | null>(null);
   // Previously scanned contracts -- one row each, the latest run -- so a CA
   // scanned before is one click away (the per-run table was removed).
-  const [recent, setRecent] = useState<(Run & { scans?: number })[]>([]);
+  const [recent, setRecent] = useState<ContractRow[]>([]);
   const [recentTotal, setRecentTotal] = useState(0);
   const [recentOffset, setRecentOffset] = useUrlNumber("roff", 0);
   // WHEN the ledger was last read, and whether the latest read failed. The
@@ -542,7 +597,7 @@ export default function Discovery() {
   const [recentRead, setRecentRead] = useState<{ at: number | null; error: string | null }>(
     { at: null, error: null });
   const loadRecent = useCallback(() => {
-    api.get<{ rows: (Run & { scans?: number })[]; total: number }>(
+    api.get<{ rows: ContractRow[]; total: number }>(
       `/discovery/contracts?limit=${HISTORY_PAGE}&offset=${recentOffset}`)
       .then((d) => {
         setRecent(d.rows);
@@ -662,11 +717,13 @@ export default function Discovery() {
   // A different run starts with no good read of ITS wallets: the previous
   // run's timestamp would turn this one's first failure into "stale".
   useEffect(() => { setWalletsRead({ at: null, error: null }); }, [run?.id]);
+  // A walk has no holders: its page reads none (its traders come with
+  // the run, `top_traders`).
   useEffect(() => {
-    if (run) load(run.id, query);
+    if (run && !isWalk(run)) load(run.id, query);
   }, [run, query, load, tick]);
   useEffect(() => {
-    if (!run) return;
+    if (!run || isWalk(run)) return;
     api.get<Records>(`/discovery/runs/${run.id}/records?days=${recDays}`)
       .then(setRecords).catch(() => setRecords(null));
   }, [run, recDays, tick]);
@@ -760,6 +817,9 @@ export default function Discovery() {
   // high alpha score off two trades, and the top of the page is exactly
   // where that would be read as proven.
   const top = rows.filter((r) => !r.excluded && r.label !== THIN).slice(0, 3);
+  // A walk's count it has not recorded: still walking, or never recorded
+  // (failed, or walked before the count existed) -- never a 0.
+  const walkMissing = run?.status === "running" ? "walking…" : "not recorded";
 
   return (
     <>
@@ -853,7 +913,7 @@ export default function Discovery() {
 
       <Panel
         title="Previously scanned"
-        note="Every contract scanned from Telegram or here, once each — its latest run. Open shows the stored result; Rescan reads the holders again for the latest picture (a new run — the old one is kept)."
+        note="Every contract scanned from Telegram or here, once each — its latest holder scan (a scan's top-traders walk is opened from the scan, never listed in its place). Open shows the stored result; Rescan reads the holders again for the latest picture (a new run — the old one is kept)."
         actions={<>
           {/* QUEUE, NOT "ALL AT ONCE". The button says what it will do
               and how long it takes, because a press that starts 41
@@ -925,12 +985,18 @@ export default function Discovery() {
             </span>,
             <Chain key="c" chain={r.chain} />,
             <span key="w">{stamp(r.started_at)}</span>,
-            <span key="b">{r.source === "TELEGRAM"
-              ? <>Telegram · <Who r={r as unknown as LedgerRun} /></> : "Dashboard"}</span>,
-            num(r.scans ?? 1),
-            r.notable != null
-              ? <b key="n">{num(r.notable)}</b>
-              : <span key="n" className="muted small" title="Recorded before the top-wallet rule — rescan to rank">not ranked</span>,
+            <span key="b">{r.walk_only ? "Top traders walk"
+              : r.source === "TELEGRAM"
+                ? <>Telegram · <Who r={r as unknown as LedgerRun} /></> : "Dashboard"}</span>,
+            <span key="sc" title={r.walks ? `${r.walks} top-traders walk${r.walks === 1 ? "" : "s"} beside ${r.walk_only ? "no holder scan" : "these scans"}` : undefined}>
+              {num(r.scans ?? 1)}</span>,
+            // A contract only ever WALKED was never holder-scanned: it has
+            // no top wallets to rank, which is not "not ranked".
+            r.walk_only
+              ? <span key="n" className="muted small" title="Only its top traders were walked; Rescan reads its holders">no holder scan</span>
+              : r.notable != null
+                ? <b key="n">{num(r.notable)}</b>
+                : <span key="n" className="muted small" title="Recorded before the top-wallet rule — rescan to rank">not ranked</span>,
             <span key="o" className="row">
               <button onClick={() => openRun(r.id)}>Open</button>
               {/* A fresh holder scan of the same contract: a new run, the old
@@ -953,14 +1019,34 @@ export default function Discovery() {
                 {typeof run.token_context?.name === "string" && (
                   <span className="dim">{run.token_context.name as string}</span>
                 )}{" "}
-                <span className="muted">run #{run.id}</span>{" "}
-                <Badge tone={run.source === "TELEGRAM" ? "info" : "muted"}>
-                  {run.source === "TELEGRAM" ? "Telegram" : "Dashboard"}
-                </Badge>{" "}
-                {run.source === "TELEGRAM" && (
+                <span className="muted">{isWalk(run) ? "top-traders walk" : "run"} #{run.id}</span>{" "}
+                {isWalk(run) ? (
+                  <Badge tone="info">top traders</Badge>
+                ) : (
+                  <Badge tone={run.source === "TELEGRAM" ? "info" : "muted"}>
+                    {run.source === "TELEGRAM" ? "Telegram" : "Dashboard"}
+                  </Badge>
+                )}{" "}
+                {!isWalk(run) && run.source === "TELEGRAM" && (
                   <span className="small dim">by <Who r={run as unknown as LedgerRun} /></span>
                 )}
               </h2>
+              {/* A walk is the top-30 read OF A SCAN: it says so and goes
+                  back to it. A walk nobody's scan asked for says that. */}
+              {isWalk(run) && (
+                <p className="small" style={{ margin: "2px 0 6px" }}>
+                  {run.asked_by_run ? (
+                    <>The top-traders walk of{" "}
+                      <a href={`/admin/discovery?run=${run.asked_by_run.id}`}
+                         onClick={(e) => { e.preventDefault(); openRun(run.asked_by_run!.id); }}>
+                        holder scan #{run.asked_by_run.id}</a>
+                      {run.asked_by_run.started_at ? <span className="muted"> · scanned {stamp(run.asked_by_run.started_at)}</span> : null}
+                      . Its holders are on the scan's page.</>
+                  ) : (
+                    <span className="muted">A top-traders walk asked for on its own — no holder scan asked for it, so there are no holders here. Rescan reads them.</span>
+                  )}
+                </p>
+              )}
               <div className="addr">
                 <Chain chain={run.chain} />
                 <code>{run.token}</code>
@@ -1006,6 +1092,33 @@ export default function Discovery() {
               ones among them, the ones enriched, and how the notable split.
               Older runs recorded fewer of these and fall back to their stages
               or say "not recorded" -- never a confident zero. */}
+          {isWalk(run) ? (
+            <div className="kpi-strip" style={{ marginBottom: 10 }}>
+              {/* A WALK'S OWN COUNTS. Its `analysed` is the traders it saw,
+                  never holders read; null is "not recorded", never 0. */}
+              <Kpi label="Traders seen"
+                   value={run.walk_counts?.traders_seen != null ? num(run.walk_counts.traders_seen) : walkMissing}
+                   hint="every wallet with a trade of this token in what the walk read" />
+              <Kpi label="With a P&L"
+                   value={run.walk_counts?.with_pnl != null ? num(run.walk_counts.with_pnl) : walkMissing}
+                   hint={run.walk_counts?.rank_basis === "total"
+                     ? `a realised result (${num(run.walk_counts?.realised ?? null)}) or an open bag marked at the walk's price (${num(run.walk_counts?.marked ?? null)})`
+                     : "a realised result (walked before open bags were marked)"} />
+              <Kpi label="Ranked"
+                   value={run.walk_counts?.ranked != null ? num(run.walk_counts.ranked) : walkMissing}
+                   hint={`the top ${run.top_traders?.candidate_cap ?? 30} by ${run.walk_counts?.rank_basis === "total" ? `total P&L (realised + open bag)${run.walk_counts?.realised_extra != null ? ", and the top ones by realised kept beside them" : ""}` : "realised P&L"} on this token${run.walk_counts?.below_cut != null ? ` · ${num(run.walk_counts.below_cut)} more with a P&L fell below the cut` : ""}`} />
+              {/* NAMED FOR WHAT IT COUNTS (the review: "Not ranked 1" beside
+                  38 with a P&L and 30 ranked). The 8 below the cut are not
+                  ranked either; this tile is the traders with no P&L at all. */}
+              <Kpi label="No P&L"
+                   value={(run.walk_counts?.no_pnl ?? run.walk_counts?.not_ranked) != null
+                     ? num((run.walk_counts?.no_pnl ?? run.walk_counts?.not_ranked) as number) : walkMissing}
+                   hint="traded it with no priced result and no priced open bag — counted, never ranked as $0" />
+              <Kpi label="Strong plays"
+                   value={run.walk_counts?.strong != null ? num(run.walk_counts.strong) : walkMissing}
+                   hint="made money by a margin on a real size — realised, never a paper gain" />
+            </div>
+          ) : (
           <div className="kpi-strip" style={{ marginBottom: 10 }}>
             <Kpi label="Top holders read"
                  value={run.holders_read != null ? num(run.holders_read)
@@ -1032,10 +1145,18 @@ export default function Discovery() {
             <Kpi label="Discarded" value={run.not_notable != null ? num(run.not_notable) : "not recorded"}
                  hint="under $100K in wallet, holding and stables, and not a freshie, dormant wallet or whale — never enriched" />
           </div>
+          )}
 
           {run.wallet_check && (
-            <WalletCheckPanel check={run.wallet_check} chain={run.chain} runId={run.id} />
+            <WalletCheckPanel check={run.wallet_check} chain={run.chain} runId={run.id}
+                              walk={isWalk(run)} />
           )}
+
+          {/* A walk's page is its traders: none of the holder sections
+              below (categories, candidates, track record, top wallets)
+              exist for it -- they rendered "68 holders read, and none is a
+              top wallet" over a list of traders. */}
+          {!isWalk(run) && <>
 
           {/* Part 42: who the run found, and how much of the holder list it
               did NOT examine closely -- so "40 analysed" is never read as the
@@ -1285,10 +1406,13 @@ export default function Discovery() {
             )}
           </Panel>
 
+          </>}
+
           {/* .399: the same contract's top 30 TRADERS -- the wallets that
               made the most usually sold, which the holder list above cannot
               show. Walked in the background; keyed by run so its state
-              starts fresh for each one. */}
+              starts fresh for each one. On a walk's own page it is the
+              walk's rows. */}
           <TopTradersPanel key={run.id} runId={run.id} initial={run.top_traders ?? null} />
         </>
       )}
@@ -1329,10 +1453,22 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
   if (!d) return null;
   const sym = d.symbol ? `$${d.symbol}` : "this token";
   const cov = d.coverage;
+  const byTotal = d.rank_basis === "total"
+    || d.rows.some((r) => r.pnl_basis != null || r.total_usd != null);
+  // What the open bags were valued at, and when -- never just "the price".
+  const valued = d.mark
+    ? `${price(d.mark.usd)} a token (${d.mark.basis}${d.mark.ts ? `, to ${stamp(d.mark.ts)}` : ""})`
+    : "the walk's price";
   return (
     <Panel
-      title={`Top traders${d.rows.length ? ` — ${d.rows.length} of ${d.candidate_cap}` : ""}`}
-      note={`The ${d.candidate_cap} wallets that made the most trading ${sym}, by realised P&L on it — not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`}
+      title={`${d.is_walk ? "This walk's top traders" : "Top traders"}${d.rows.length
+        ? (d.realised_extra
+          ? ` — top ${num(d.by_total ?? null)} by total + ${num(d.realised_extra)} by realised`
+          : ` — ${d.rows.length} of ${d.candidate_cap}`)
+        : ""}`}
+      note={byTotal
+        ? `The ${d.candidate_cap} wallets that made the most trading ${sym}, by total P&L on it — realised plus the open bag valued at ${valued}, each shown apart; a paper gain is never counted as realised${d.by_total != null ? `, and the top ${d.candidate_cap} by realised are kept beside them` : ""}. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`
+        : `The ${d.candidate_cap} wallets that made the most trading ${sym}, by realised P&L on it — not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`}
       actions={
         <button onClick={() => nav(d.page)}
                 title="Every walk and every play, with filters and exports">
@@ -1378,7 +1514,12 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
       {d.state === "done" && cov && (
         <p className="muted small" style={{ margin: "0 0 8px" }}>
           {cov.complete ? "Complete walk" : "Partial walk"} · {num(cov.transactions_read ?? null)} of{" "}
-          {num(cov.signatures_seen ?? null)} transactions read · {num(cov.traders ?? null)} traders
+          {num(cov.signatures_seen ?? null)} transactions read · {num(cov.traders ?? null)} traders seen
+          {d.measured != null ? <> · {num(d.measured)} with a P&amp;L</> : null}
+          {byTotal && d.realised_count != null
+            ? <> ({num(d.realised_count)} realised · {num(d.marked ?? null)} open bag marked)</> : null}
+          {" · "}{num(d.rows.length)} ranked
+          {d.unmeasured ? <> · {num(d.unmeasured)} not ranked (no priced result or bag)</> : null}
           {d.strong != null ? <> · <b>{num(d.strong)}</b> strong plays</> : null}
           {!cov.complete ? " · a wallet whose trades fell in the unread part is absent, not unprofitable" : ""}
         </p>
@@ -1387,14 +1528,42 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
         <Table
           dense
           stickyFirst
-          head={["Wallet", "#", "Realised on token", "Return", "Held", "Size", "Play", "Is it good"]}
-          empty="No wallet has a realised result on this token in what was read."
+          head={byTotal
+            ? ["Wallet", "#", "P&L on token", "Realised", "Unrealised", "Realised return", "Held", "Size", "Play", "Is it good"]
+            : ["Wallet", "#", "Realised on token", "Return", "Held", "Size", "Play", "Is it good"]}
+          empty={byTotal
+            ? "No wallet has a realised result or a priced open bag on this token in what was read."
+            : "No wallet has a realised result on this token in what was read."}
           rows={d.rows.map((r) => [
-            <WalletLink key="w" chain={r.chain} address={r.wallet} from="Top Traders from Plays" />,
+            <span key="w">
+              <WalletLink chain={r.chain} address={r.wallet} from="Top Traders from Plays" />
+              {r.found_as === "holder+trader" && (
+                <Badge tone="info" title="This scan also kept it as a top holder">holder+trader</Badge>)}
+            </span>,
             <span key="k">{r.rank ?? "—"}</span>,
-            r.realised_usd != null
-              ? <b key="p" className={r.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.realised_usd)}</b>
-              : <span key="p" className="muted">not measured</span>,
+            ...(byTotal ? [
+              r.total_usd != null
+                ? <b key="t" className={r.total_usd >= 0 ? "ok" : "bad"}
+                     title={r.pnl_basis ? `made of: ${r.pnl_basis.replace("+", " + ")}` : undefined}>{usd(r.total_usd)}</b>
+                : <span key="t" className="muted">not measured</span>,
+              r.realised_usd != null
+                ? <span key="p" className={r.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.realised_usd)}</span>
+                // "Nothing realised" only for a wallet that never sold; one
+                // that sold with no priced result is UNKNOWN, never zero.
+                : (r.realised_state ? r.realised_state === "unknown" : (r.sells ?? 0) > 0)
+                  ? <span key="p" className="muted" title={r.realised_why ?? "it sold, but no sale could be priced against a known cost — realised is unknown, not zero"}>realised unknown</span>
+                  : <span key="p" className="muted">nothing realised</span>,
+              r.unrealised_usd != null
+                ? <span key="u" className={r.unrealised_usd >= 0 ? "ok" : "bad"}
+                        title={r.mark_usd != null ? `open bag valued at ${price(r.mark_usd)} a token${r.mark_ts ? ` (${stamp(r.mark_ts)})` : ""}` : undefined}>{usd(r.unrealised_usd)}</span>
+                : r.open_unmarked
+                  ? <span key="u" className="muted" title={r.unrealised_why ?? undefined}>not marked</span>
+                  : <span key="u" className="muted">—</span>,
+            ] : [
+              r.realised_usd != null
+                ? <b key="p" className={r.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.realised_usd)}</b>
+                : <span key="p" className="muted">not measured</span>,
+            ]),
             r.return_pct != null
               ? <span key="r">{`${r.return_pct >= 0 ? "+" : ""}${r.return_pct.toFixed(0)}%`}</span>
               : <span key="r" className="muted">—</span>,

@@ -159,6 +159,11 @@ GUILD_IDS = _ids(os.getenv("DISCORD_GUILD_IDS", "")) if IS_DISCORD else []
 _GODFATHER = _ids(os.getenv("GODFATHER_CHAT_ID", "-1004402212651"))
 GODFATHER_CHAT_ID = _GODFATHER[0] if _GODFATHER else None
 
+# Further groups the Track modal may send a wallet's alerts to, beside the
+# Home / Godfather group. The owner, 2026-10-10: "-5362269758, also add this
+# group". Comma-separated; TRACKING_GROUP_IDS="" for none.
+TRACKING_GROUP_IDS = _ids(os.getenv("TRACKING_GROUP_IDS", "-5362269758"))
+
 
 def is_group(chat_id) -> bool:
     """Is this a room with other people in it, or one person's DM?

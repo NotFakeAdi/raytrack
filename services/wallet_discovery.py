@@ -1022,11 +1022,77 @@ def run(run_id: int, *, with_top_traders: bool = False,
         from services import query_service as _qs
         r["symbol"] = (_qs.token_labels([(r["chain"], r["token"])])
                        .get((r["chain"], r["token"])) or {}).get("symbol")
+    # WHAT KIND OF RUN THIS IS (the 2026-10-10 report). A top-traders walk
+    # opened as if it were a holder scan read "68 holders read, and none is
+    # a top wallet" -- 68 was the TRADERS it saw -- with no way back to the
+    # scan that asked for it. The page heads a walk as a walk, links its
+    # scan (`asked_by_run`, from the walk's own context), and its counts are
+    # traders seen / with a P&L / ranked (`walk_counts`).
+    if (r.get("source") or "").upper() == _WALK_SOURCE:
+        r["kind"] = TOP_TRADERS_WALK
+        ctx = r["token_context"] if isinstance(r["token_context"], dict) else {}
+        r["asked_by_run"] = _asked_by(ctx.get("discovery_run_id"))
+        r["walk_counts"] = _walk_counts(r)
+    else:
+        r["kind"] = HOLDER_SCAN
     if with_top_traders:
         r["top_traders"] = top_traders_of(run_id, row=r)
     if with_check:
         r["wallet_check"] = run_check(run_id, row=r)
     return r
+
+
+#: `top_traders.RUN_SOURCE`, spelled here so reading a run needs no import
+#: of the walk module.
+_WALK_SOURCE = "TOPTRADERS"
+
+
+def _asked_by(run_id) -> dict | None:
+    """The holder scan a walk was asked for by: {id, source, started_at,
+    status}, or None when the walk was typed (no asking run) or that run is
+    gone -- a link to nothing is not drawn."""
+    try:
+        rid = int(run_id)
+    except (TypeError, ValueError):
+        return None
+    r = engine.one("SELECT id, COALESCE(source,'DASHBOARD') AS source, "
+                   "started_at, status FROM discovery_runs WHERE id=?", (rid,))
+    return dict(r) if r else None
+
+
+def _walk_counts(r: dict) -> dict:
+    """A walk's own counts, in its own words: traders seen, with a P&L
+    (realised, or an open bag marked at the walk's price), ranked. Each is
+    None when the walk did not record it (failed, running, or walked before
+    the count existed) -- not read, never 0."""
+    st = r.get("stages") if isinstance(r.get("stages"), dict) else {}
+    tt = st.get("top_traders") if isinstance(st.get("top_traders"), dict) \
+        else {}
+    ok = tt.get("state") == "OK"
+    cov = tt.get("coverage") if isinstance(tt.get("coverage"), dict) else {}
+    with_pnl = tt.get("measured") if ok else None
+    ranked = len(tt.get("rows") or []) if ok else None
+    return {
+        "traders_seen": cov.get("traders") if ok else None,
+        "with_pnl": with_pnl,
+        "ranked": ranked,
+        "realised": tt.get("realised_count"),
+        "marked": tt.get("marked"),
+        "strong": tt.get("strong"),
+        # Traders with NO P&L at all (neither a priced result nor a priced
+        # open bag). Not "not ranked": the wallets with a P&L that fell
+        # below the cut are not ranked either, and are `below_cut` (the
+        # review: "Not ranked 1" beside 38 with a P&L and 30 ranked).
+        # `not_ranked` is the same count under its older name.
+        "no_pnl": tt.get("unmeasured"),
+        "not_ranked": tt.get("unmeasured"),
+        "below_cut": (with_pnl - ranked
+                      if with_pnl is not None and ranked is not None
+                      else None),
+        "realised_extra": tt.get("realised_extra"),
+        "excluded": tt.get("excluded_count"),
+        "rank_basis": tt.get("rank_basis") or ("realised" if ok else None),
+    }
 
 
 #: How many good wallets a run's check names; the rest are counted.
@@ -1053,22 +1119,42 @@ def run_check(run_id: int, *, row: dict | None = None) -> dict | None:
       good_wallets  the first RUN_CHECK_NAMED good ones, holders first
 
     read + waiting + failed + not_queued == found. Waiting is never "not
-    good": a wallet with no verdict is unknown, not bad."""
-    r = row or engine.one("SELECT id, chain, token FROM discovery_runs "
-                          "WHERE id=?", (run_id,))
+    good": a wallet with no verdict is unknown, not bad.
+
+    A WALK'S OWN CHECK is its own ranked rows (the review): the token's
+    traders were read through `top_traders_requests`, which only a scan's
+    walk writes, so a walk typed with /toptraders read "0 found (0
+    holders, 0 traders)" directly above its 30 ranked traders. A walk that
+    has not finished (or failed) has no traders to check yet: None, and
+    the panel is not drawn -- never 0."""
+    r = row or engine.one("SELECT id, chain, token, source, stages FROM "
+                          "discovery_runs WHERE id=?", (run_id,))
     if not r:
         return None
     chain, token = r["chain"], r["token"]
-    holders = [h["wallet"] for h in engine.query(
-        "SELECT wallet FROM discovery_wallets WHERE run_id=? AND chain=? "
-        "AND excluded=0 ORDER BY COALESCE(rank, 999999), wallet",
-        (run_id, chain)) or []]
-    plays = _discovery_traders(chain, token)
+    if (r.get("source") or "").upper() == _WALK_SOURCE:
+        st = r.get("stages")
+        st = st if isinstance(st, dict) else (engine.decode(st) or {})
+        tt = st.get("top_traders") if isinstance(st, dict) else None
+        if not isinstance(tt, dict) or tt.get("state") != "OK":
+            return None
+        holders = []
+        ranked = sorted((x for x in tt.get("rows") or []
+                         if isinstance(x, dict) and x.get("wallet")),
+                        key=lambda x: (x.get("rank") is None,
+                                       x.get("rank") or 0, x["wallet"]))
+        traders = list(dict.fromkeys(x["wallet"] for x in ranked))
+    else:
+        holders = [h["wallet"] for h in engine.query(
+            "SELECT wallet FROM discovery_wallets WHERE run_id=? AND chain=? "
+            "AND excluded=0 ORDER BY COALESCE(rank, 999999), wallet",
+            (run_id, chain)) or []]
+        plays = _discovery_traders(chain, token)
+        traders = [k[1] for k, _ in sorted(
+            plays.items(), key=lambda kv: (kv[1].get("rank") is None,
+                                           kv[1].get("rank") or 0, kv[0][1]))
+            if k[1] not in set(holders)]
     held = set(holders)
-    traders = [k[1] for k, _ in sorted(
-        plays.items(), key=lambda kv: (kv[1].get("rank") is None,
-                                       kv[1].get("rank") or 0, kv[0][1]))
-        if k[1] not in held]
     found = list(dict.fromkeys(holders + traders))
     pairs = [(chain, w) for w in found]
     states = {b["wallet"]: b["state"] for b in _pairs_query(
@@ -1354,7 +1440,27 @@ RESULT_ORDERS = {"rank": "rank ASC", "alpha": "alpha_quality DESC",
 #: walked, or both. The filter is inclusive: "holder" lists every wallet
 #: found as a holder, those also found as a trader included.
 HOLDER, TRADER, BOTH = "holder", "trader", "holder+trader"
-FOUND_AS = ("all", HOLDER, TRADER)
+#: A wallet a /watch alert named on a watched token (the 2026-10-10 report:
+#: "no list of wallets which were found from /watchlist ca's which were put
+#: under /watch"). Read from the permanent sightings `record.watch_alert`
+#: writes (`wallet_observations`, source WATCH_ALERT) -- an alert row is
+#: pruned, the sighting never is. `found_as` joins every way a wallet was
+#: found with "+" in this order (holder, trader, watch): "holder+watch",
+#: "trader+watch", "holder+trader+watch", "watch".
+WATCH = "watch"
+WATCH_SOURCE = "WATCH_ALERT"
+#: Tokens named per watch row (newest first); the rest are counted.
+WATCH_TOKENS_MAX = 5
+FOUND_AS = ("all", HOLDER, TRADER, WATCH)
+#: The ways a wallet can be found, in `found_as` order.
+FOUND_PARTS = (HOLDER, TRADER, WATCH)
+
+
+def found_as_of(*, holder: bool, trader: bool, watch: bool) -> str:
+    """The `found_as` word for a row: its ways, in FOUND_PARTS order."""
+    parts = [p for p, on in ((HOLDER, holder), (TRADER, trader),
+                             (WATCH, watch)) if on]
+    return "+".join(parts) or HOLDER
 
 #: Whether a found wallet is GOOD, on ONE rule (the 2026-10-09 brief: "find
 #: the wallets which are good"). GOOD is membership of the good-wallet
@@ -1414,8 +1520,9 @@ def _discovery_traders(chain: str | None, token: str | None = None) -> dict:
         args.append(token)
     rows = engine.query(
         "SELECT p.chain, p.wallet, p.token, p.symbol, p.rank, p.realised_usd, "
+        "p.unrealised_usd, p.total_usd, p.pnl_basis, p.still_holding, "
         "p.return_pct, p.invested_usd, p.strong, p.run_id, p.found_at, "
-        "p.updated_at FROM wallet_plays p JOIN (SELECT DISTINCT chain AS qc, "
+        "p.updated_at, p.evidence FROM wallet_plays p JOIN (SELECT DISTINCT chain AS qc, "
         "token AS qt FROM top_traders_requests WHERE walk_run_id IS NOT NULL) "
         "q ON q.qc = p.chain AND q.qt = p.token WHERE "
         + " AND ".join(where), tuple(args)) or []
@@ -1430,6 +1537,44 @@ def _discovery_traders(chain: str | None, token: str | None = None) -> dict:
             out[key] = r
     for key, r in out.items():
         r["tokens"] = len(tokens.get(key) or ())
+    return out
+
+
+def _watch_wallets(chain: str | None) -> dict:
+    """{(chain, wallet): {tokens, token_count, alerts, first_ts, last_ts}}
+    for every wallet a /watch alert named -- one GROUP BY over the alert
+    sightings (`ix_obs_source`), never a second wallet list. `tokens` is
+    the newest WATCH_TOKENS_MAX, each with its symbol, alert count and when
+    it was last seen there."""
+    where, args = ["source = ?", "token IS NOT NULL"], [WATCH_SOURCE]
+    if chain:
+        where.append("chain = ?")
+        args.append(chain)
+    rows = engine.query(
+        "SELECT chain, wallet, token, MAX(symbol) AS symbol, "
+        "COUNT(*) AS alerts, MIN(observed_at) AS first_ts, "
+        "MAX(observed_at) AS last_ts FROM wallet_observations WHERE "
+        + " AND ".join(where) + " GROUP BY chain, wallet, token",
+        tuple(args)) or []
+    out: dict = {}
+    for r in rows:
+        key = (r["chain"], r["wallet"])
+        x = out.setdefault(key, {"tokens": [], "alerts": 0,
+                                 "first_ts": None, "last_ts": None})
+        n = int(r.get("alerts") or 0)
+        x["tokens"].append({"token": r["token"], "symbol": r.get("symbol"),
+                            "alerts": n, "last_ts": r.get("last_ts")})
+        x["alerts"] += n
+        if r.get("first_ts") is not None and (
+                x["first_ts"] is None or r["first_ts"] < x["first_ts"]):
+            x["first_ts"] = r["first_ts"]
+        if r.get("last_ts") is not None and (
+                x["last_ts"] is None or r["last_ts"] > x["last_ts"]):
+            x["last_ts"] = r["last_ts"]
+    for x in out.values():
+        x["tokens"].sort(key=lambda t: t.get("last_ts") or 0, reverse=True)
+        x["token_count"] = len(x["tokens"])
+        x["tokens"] = x["tokens"][:WATCH_TOKENS_MAX]
     return out
 
 
@@ -1515,10 +1660,13 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     # The top 30 traders of every token Discovery walked (.399), merged in
     # below: one row per wallet, never a second list beside this one.
     traders = _discovery_traders(chain)
-    if not rows and not traders:
+    # And every wallet a /watch alert named (the 2026-10-10 report), merged
+    # the same way: one row per wallet, `found_as` saying every way.
+    watched = _watch_wallets(chain)
+    if not rows and not traders and not watched:
         return _discovered_page([], fa, limit, offset, vf, gf)
     pairs = list(dict.fromkeys([(r["chain"], r["wallet"]) for r in rows]
-                               + list(traders)))
+                               + list(traders) + list(watched)))
     trades = {(t["chain"], t["wallet"]): t for t in _pairs_query(
         "SELECT chain, wallet, COUNT(*) AS n, MAX(ts) AS last_ts FROM trades "
         "WHERE (chain, wallet) IN ({marks}) GROUP BY chain, wallet", pairs)}
@@ -1557,13 +1705,37 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
         # wallet's verdict (that is its own ledger's, a separate question).
         if not tp:
             return None
+        ev = engine.decode(tp.get("evidence"))
+        ev = ev if isinstance(ev, dict) else {}
         return {"token": tp["token"], "symbol": tp.get("symbol"),
                 "rank": tp.get("rank"), "run_id": tp.get("run_id"),
                 "realised_usd": tp.get("realised_usd"),
+                # The rank's P&L said apart: the open bag at the walk's
+                # price and the total (NULL on a play ranked by realised).
+                "unrealised_usd": tp.get("unrealised_usd"),
+                "total_usd": tp.get("total_usd"),
+                "pnl_basis": tp.get("pnl_basis"),
+                # No realised figure is "it never sold" (sells 0) or
+                # "unknown" (it sold, no sale priced) -- never one word
+                # for both. None on a play recorded before sells were kept.
+                "sells": ev.get("sells"),
+                "realised_why": ev.get("realised_why"),
+                # What the open bag was valued at, and when; or why it
+                # carries no mark (never valued, or retired by a later
+                # walk that did not rank it).
+                "mark_usd": ev.get("mark_usd"), "mark_ts": ev.get("mark_ts"),
+                "still_holding": (bool(tp["still_holding"])
+                                  if tp.get("still_holding") is not None
+                                  else None),
+                "unrealised_why": ev.get("unrealised_why"),
                 "return_pct": tp.get("return_pct"),
                 "invested_usd": tp.get("invested_usd"),
                 "strong": bool(tp.get("strong")),
                 "found_at": tp.get("found_at"), "tokens": tp.get("tokens")}
+
+    def watch_of(key) -> dict | None:
+        # The tokens it was seen on by a /watch alert, newest first.
+        return watched.get(key)
 
     out = []
     seen: set = set()
@@ -1580,9 +1752,11 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
             "chain": r["chain"], "wallet": r["wallet"], "run_id": r["run_id"],
             "found_on": {"token": r["token"], "symbol": r["symbol"]},
             "found_at": r["observed_at"], "runs": r["runs"],
-            "found_as": BOTH if tp else HOLDER,
+            "found_as": found_as_of(holder=True, trader=bool(tp),
+                                    watch=key in watched),
             "holder_rank": tm.get("rank"),
             "trader": trader_of(tp),
+            "watch": watch_of(key),
             "categories": tm.get("categories") or [],
             # The owner's category, by the one rule, whatever the run stored.
             "category": cat,
@@ -1597,6 +1771,7 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     for key, tp in traders.items():
         if key in seen:
             continue
+        seen.add(key)
         # A trader no scan kept as a holder: what the holder scan reads
         # (worth, holding, stables, category) was never read for it, so
         # those are None -- not read, never $0.
@@ -1604,11 +1779,36 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
             "chain": key[0], "wallet": key[1], "run_id": None,
             "found_on": {"token": tp["token"], "symbol": tp.get("symbol")},
             "found_at": tp.get("found_at"), "runs": 0,
-            "found_as": TRADER, "holder_rank": None,
+            "found_as": found_as_of(holder=False, trader=True,
+                                    watch=key in watched),
+            "holder_rank": None,
             "trader": trader_of(tp),
+            "watch": watch_of(key),
             "categories": [], "category": None, "group": [],
             "because": (f"top trader #{tp['rank']} on this token"
                         if tp.get("rank") is not None else "top trader"),
+            "worth_usd": None, "position_usd": None, "stable_usd": None,
+            **ledger(key),
+            "evidence": None,
+        })
+    for key, wk in watched.items():
+        if key in seen:
+            continue
+        # Found ONLY by a /watch alert: no holder scan read its worth and no
+        # walk ranked it, so those are None -- not read, never $0. Its
+        # "found on" is the token it was most recently alerted on.
+        newest = (wk.get("tokens") or [{}])[0]
+        n, k = wk.get("alerts") or 0, wk.get("token_count") or 0
+        out.append({
+            "chain": key[0], "wallet": key[1], "run_id": None,
+            "found_on": {"token": newest.get("token"),
+                         "symbol": newest.get("symbol")},
+            "found_at": wk.get("last_ts"), "runs": 0,
+            "found_as": WATCH, "holder_rank": None,
+            "trader": None, "watch": wk,
+            "categories": [], "category": None, "group": [],
+            "because": (f"named by {n} /watch alert{'s' if n != 1 else ''}"
+                        f" on {k} watched token{'s' if k != 1 else ''}"),
             "worth_usd": None, "position_usd": None, "stable_usd": None,
             **ledger(key),
             "evidence": None,
@@ -1640,18 +1840,25 @@ def _discovered_page(ordered: list, found_as: str, limit: int,
     filters. The cache holds the whole ordered set per (chain, order); the
     filters are applied here, so a filter change costs no rebuild and the
     total is the filtered set's. `counts` and `verdict_counts` are the
-    whole set's."""
+    whole set's. `counts` is per exact `found_as`; `found_counts` per way
+    found, inclusive (a holder+watch wallet counts once under each) -- the
+    numbers the Found as chips show, the rows each filter lists."""
     counts = {HOLDER: 0, TRADER: 0, BOTH: 0}
+    found_counts = {p: 0 for p in FOUND_PARTS}
     verdict_counts = {GOOD: 0, NOT_GOOD: 0, NOT_JUDGED: 0}
     for x in ordered:
-        counts[x.get("found_as") or HOLDER] = counts.get(
-            x.get("found_as") or HOLDER, 0) + 1
+        fa = x.get("found_as") or HOLDER
+        counts[fa] = counts.get(fa, 0) + 1
+        for p in fa.split("+"):
+            if p in found_counts:
+                found_counts[p] += 1
         st = x.get("verdict_state") or NOT_JUDGED
         verdict_counts[st] = verdict_counts.get(st, 0) + 1
-    if found_as == HOLDER:
-        rows = [x for x in ordered if x.get("found_as") in (HOLDER, BOTH)]
-    elif found_as == TRADER:
-        rows = [x for x in ordered if x.get("found_as") in (TRADER, BOTH)]
+    if found_as in FOUND_PARTS:
+        # Inclusive: "holder" lists every wallet found as a holder, those
+        # also found as a trader or by a /watch alert included.
+        rows = [x for x in ordered
+                if found_as in (x.get("found_as") or HOLDER).split("+")]
     else:
         rows = ordered
     if verdict in VERDICT_FILTERS:
@@ -1662,6 +1869,7 @@ def _discovered_page(ordered: list, found_as: str, limit: int,
     return {"rows": rows[offset:offset + limit], "total": len(rows),
             "orders": list(DISCOVERED_ORDERS), "found_as": found_as,
             "found_as_options": list(FOUND_AS), "counts": counts,
+            "found_counts": found_counts,
             "verdict": verdict, "verdict_options": ["all", *VERDICT_FILTERS],
             "group": group, "group_options": ["all", *GROUP_FILTERS],
             "verdict_counts": verdict_counts}
@@ -1672,31 +1880,70 @@ _DISCOVERED_CACHE: dict = {}
 _DISCOVERED_TTL = 30.0
 
 
-@safe({"rows": [], "total": 0})
-def recent_contracts(*, limit: int = 10, offset: int = 0,
-                     source: str | None = None) -> dict:
-    """Every contract ever scanned, ONE row each -- its latest finished run,
-    newest first, with how many times it was scanned. What the Discovery
-    page lists so a previous CA is one click away, without a row per run.
-    """
+#: A top-traders walk's run row (`top_traders.RUN_SOURCE`). Spelled here so
+#: the contract list's SQL needs no import of the walk module.
+_IS_WALK = "COALESCE(source,'DASHBOARD')='TOPTRADERS'"
+HOLDER_SCAN, TOP_TRADERS_WALK = "holder_scan", "top_traders_walk"
+
+
+def _contract_groups(source: str | None) -> tuple[str, list]:
+    """One row per (chain, token) with a finished run: `sid` its newest
+    HOLDER SCAN, `wid` its newest top-traders walk, and how many of each.
+
+    THE CONTRACT LIST IS THE HOLDER SCANS (the 2026-10-10 report: three
+    contracts listed "Scans 2 · Top wallets: not ranked", and Open showed
+    run #372 -- "68 holders read, and none is a top wallet"). Since .399
+    every /scan asks for its token's top-30 walk, which records its OWN
+    run, opened later: MAX(id) over every run picked the WALK, so the row
+    had no notable count, the scan count doubled, and Open opened a page
+    with no holders on it."""
     where = ["status=?"]
     args: list = [DONE]
     if source:
         where.append("COALESCE(source,'DASHBOARD')=?")
         args.append(source.upper())
     clause = " AND ".join(where)
+    return (f"SELECT chain AS gc, token AS gt, "
+            f"MAX(CASE WHEN {_IS_WALK} THEN NULL ELSE id END) AS sid, "
+            f"MAX(CASE WHEN {_IS_WALK} THEN id ELSE NULL END) AS wid, "
+            f"SUM(CASE WHEN {_IS_WALK} THEN 0 ELSE 1 END) AS n_scans, "
+            f"SUM(CASE WHEN {_IS_WALK} THEN 1 ELSE 0 END) AS n_walks, "
+            f"MAX(symbol) AS gsym "
+            f"FROM discovery_runs WHERE {clause} GROUP BY chain, token"), args
+
+
+@safe({"rows": [], "total": 0})
+def recent_contracts(*, limit: int = 10, offset: int = 0,
+                     source: str | None = None) -> dict:
+    """Every contract ever scanned, ONE row each -- its latest finished
+    HOLDER SCAN, newest first, with how many holder scans it had. What the
+    Discovery page lists so a previous CA is one click away, without a row
+    per run.
+
+    A contract nobody holder-scanned (the Top Traders page walks one by
+    itself) falls back to its newest walk and says so: `walk_only`, kind
+    `top_traders_walk`, `scans` = its walks. `walks` is how many top-traders
+    walks the contract had, beside its scans, never added to them."""
+    groups, args = _contract_groups(source)
     rows = engine.query(
-        f"SELECT {RUN_COLUMNS}, g.scans FROM discovery_runs r JOIN "
-        f"(SELECT chain AS gc, token AS gt, MAX(id) AS gid, COUNT(*) AS scans "
-        f" FROM discovery_runs WHERE {clause} GROUP BY chain, token) g "
-        f"ON g.gid = r.id ORDER BY r.id DESC LIMIT ? OFFSET ?",
+        f"SELECT {RUN_COLUMNS}, g.n_scans, g.n_walks, g.sid FROM "
+        f"discovery_runs r JOIN ({groups}) g ON r.id = COALESCE(g.sid, g.wid) "
+        f"ORDER BY r.id DESC LIMIT ? OFFSET ?",
         (*args, int(limit), int(offset))) or []
-    total = engine.scalar(
-        f"SELECT COUNT(*) FROM (SELECT 1 FROM discovery_runs WHERE {clause} "
-        f"GROUP BY chain, token) q", tuple(args), default=0) or 0
-    rows = [_shape_run(r) for r in rows]
-    _name_runs(rows)
-    return {"rows": rows, "total": int(total)}
+    # Same groups, so the total is the rows' own rule: every contract once.
+    total = engine.scalar(f"SELECT COUNT(*) FROM ({groups}) q", tuple(args),
+                          default=0) or 0
+    out = []
+    for r in rows:
+        walk_only = r.pop("sid", None) is None
+        n_scans, n_walks = int(r.pop("n_scans") or 0), int(r.pop("n_walks") or 0)
+        r["walk_only"] = walk_only
+        r["kind"] = TOP_TRADERS_WALK if walk_only else HOLDER_SCAN
+        r["scans"] = n_walks if walk_only else n_scans
+        r["walks"] = n_walks
+        out.append(_shape_run(r))
+    _name_runs(out)
+    return {"rows": out, "total": int(total)}
 
 
 @safe([])
@@ -1713,18 +1960,15 @@ def all_scanned_contracts(*, source: str | None = None,
     silently left the oldest contracts out: the ones most worth
     re-scanning, since their reading is the stalest.
 
-    Same GROUP BY, same `status=DONE` filter, so the number on the
-    button and the set behind it are one query's answer.
+    Same groups (`_contract_groups`), same `status=DONE` filter, same
+    order -- each contract by its newest HOLDER SCAN, a walk-only contract
+    by its walk -- so the number on the button and the set behind it are
+    one query's answer.
     """
-    where = ["status=?"]
-    args: list = [DONE]
-    if source:
-        where.append("COALESCE(source,'DASHBOARD')=?")
-        args.append(source.upper())
-    clause = " AND ".join(where)
+    groups, args = _contract_groups(source)
     return engine.query(
-        f"SELECT chain, token, MAX(symbol) AS symbol FROM discovery_runs "
-        f"WHERE {clause} GROUP BY chain, token ORDER BY MAX(id) DESC LIMIT ?",
+        f"SELECT gc AS chain, gt AS token, gsym AS symbol FROM ({groups}) q "
+        f"ORDER BY COALESCE(sid, wid) DESC LIMIT ?",
         (*args, max(1, int(limit)))) or []
 
 
@@ -2331,6 +2575,61 @@ _WALK_STATE = {"done": "done", "failed": "failed", "running": "running",
                "stalled": "failed"}
 
 
+#: The fields of a walk's row the run page's traders table shows. The
+#: P&L is three numbers with their basis, never one: realised (exits), the
+#: open bag marked at the walk's price (unrealised), and their total -- the
+#: rank (the 2026-10-10 report). A page never shows unrealised as realised.
+WALK_ROW_FIELDS = (
+    "wallet", "rank", "realised_usd", "unrealised_usd", "total_usd",
+    "pnl_basis", "open_unmarked", "unrealised_why", "held_qty",
+    "mark_usd", "mark_ts", "realised_state", "realised_why",
+    "unpriced_exits", "transfers_out", "kept_for",
+    "return_pct", "invested_usd", "hold_seconds", "still_holding",
+    "first_ts", "trades", "buys", "sells", "confidence", "strong",
+    "strong_why")
+
+
+def _walk_block(walk_id: int, r: dict, *, holders: set) -> dict:
+    """One walk's state and rows (with stored verdicts), for the panel of
+    the scan that asked for it or for the walk's own page."""
+    from services import top_traders as TT
+    res = TT.result(int(walk_id), with_quality=False) or {}
+    status = res.get("status")
+    state = _WALK_STATE.get(status, "running")
+    why = None
+    if status == "failed":
+        why = res.get("why") or "the walk failed"
+    elif status == "stalled":
+        why = "the walk stopped without finishing; ask again to walk it"
+    cov = res.get("coverage") or {}
+    rows = []
+    for x in res.get("rows") or []:
+        if not x.get("wallet"):
+            continue
+        row = {"chain": res.get("chain") or r.get("chain"),
+               **{k: x.get(k) for k in WALK_ROW_FIELDS}}
+        row["found_as"] = BOTH if x["wallet"] in holders else TRADER
+        rows.append(row)
+    _attach_verdicts(rows)
+    return {"state": state, "why": why, "rows": rows,
+            "symbol": res.get("symbol"), "walk_status": status,
+            "started_at": res.get("started_at"),
+            "finished_at": res.get("finished_at"),
+            "strong": res.get("strong"), "measured": res.get("measured"),
+            "unmeasured": res.get("unmeasured"),
+            "realised_count": res.get("realised_count"),
+            "marked": res.get("marked"), "mark": res.get("mark"),
+            "rank_basis": res.get("rank_basis"),
+            "by_total": res.get("by_total"),
+            "realised_extra": res.get("realised_extra"),
+            "walk_found_via": res.get("found_via"),
+            "coverage": {k: cov.get(k) for k in (
+                "complete", "reached_start", "more_history",
+                "transactions_read", "signatures_seen",
+                "unread_transactions", "stopped", "trades",
+                "traders", "transfers_out")} if cov else None}
+
+
 @safe(None)
 def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
     """The 'Top traders' panel of one Discovery run: the linked walk's
@@ -2340,10 +2639,26 @@ def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
     verdict beside them ("is it good": its own ledger, a separate question
     from the play). Store reads only; no provider is called."""
     from services import top_traders as TT, top_traders_queue as Q
-    r = row or engine.one("SELECT id, chain, token, source, stages FROM "
-                          "discovery_runs WHERE id=?", (int(run_id),))
-    if not r or (r.get("source") or "").upper() == TT.RUN_SOURCE:
+    r = row or engine.one("SELECT id, chain, token, source, stages, "
+                          "token_context FROM discovery_runs WHERE id=?",
+                          (int(run_id),))
+    if not r:
         return None
+    if (r.get("source") or "").upper() == TT.RUN_SOURCE:
+        # A WALK'S OWN PAGE shows its own rows (the 2026-10-10 report: run
+        # #372 opened with no traders on it at all -- this returned None).
+        ctx = r.get("token_context")
+        ctx = ctx if isinstance(ctx, dict) else (engine.decode(ctx) or {})
+        asked = str(ctx.get("asked_from") or "").upper() or None
+        out = {"discovery_run_id": ctx.get("discovery_run_id"),
+               "chain": r.get("chain"), "token": r.get("token"),
+               "origin": asked, "found_via": Q.origin_label(asked),
+               "requested_at": None, "queued_at": None, "reused": False,
+               "walk_run_id": int(run_id), "rows": [], "is_walk": True,
+               "candidate_cap": TT.CANDIDATES,
+               "page": f"/admin/top-traders?run={int(run_id)}"}
+        out.update(_walk_block(int(run_id), r, holders=set()))
+        return out
     stages = r.get("stages")
     stages = stages if isinstance(stages, dict) else (engine.decode(stages)
                                                       or {})
@@ -2368,42 +2683,13 @@ def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
                        "token's top traders (.399)")
         return out
     if walk_id:
-        res = TT.result(int(walk_id), with_quality=False) or {}
-        status = res.get("status")
-        state = _WALK_STATE.get(status, "running")
-        why = None
-        if status == "failed":
-            why = res.get("why") or "the walk failed"
-        elif status == "stalled":
-            why = "the walk stopped without finishing; ask again to walk it"
-        cov = res.get("coverage") or {}
-        rows = [{"chain": res.get("chain") or r.get("chain"),
-                 "wallet": x.get("wallet"), "rank": x.get("rank"),
-                 "realised_usd": x.get("realised_usd"),
-                 "return_pct": x.get("return_pct"),
-                 "invested_usd": x.get("invested_usd"),
-                 "hold_seconds": x.get("hold_seconds"),
-                 "still_holding": x.get("still_holding"),
-                 "first_ts": x.get("first_ts"),
-                 "trades": x.get("trades"), "buys": x.get("buys"),
-                 "sells": x.get("sells"),
-                 "confidence": x.get("confidence"),
-                 "strong": x.get("strong"),
-                 "strong_why": x.get("strong_why")}
-                for x in res.get("rows") or [] if x.get("wallet")]
-        _attach_verdicts(rows)
-        out.update(state=state, why=why, rows=rows,
-                   symbol=res.get("symbol"),
-                   walk_status=status, started_at=res.get("started_at"),
-                   finished_at=res.get("finished_at"),
-                   strong=res.get("strong"), measured=res.get("measured"),
-                   unmeasured=res.get("unmeasured"),
-                   walk_found_via=res.get("found_via"),
-                   coverage={k: cov.get(k) for k in (
-                       "complete", "reached_start", "more_history",
-                       "transactions_read", "signatures_seen",
-                       "unread_transactions", "stopped", "trades",
-                       "traders")} if cov else None)
+        # Which of the walk's traders the scan ALSO kept as a holder, so a
+        # row says found as trader or holder+trader -- the scan page then
+        # names every wallet it found, and how, on its own.
+        held = {h["wallet"] for h in engine.query(
+            "SELECT wallet FROM discovery_wallets WHERE run_id=? AND chain=? "
+            "AND excluded=0", (int(run_id), r.get("chain"))) or []}
+        out.update(_walk_block(int(walk_id), r, holders=held))
         return out
     state = str(req.get("state") or link.get("state") or "").upper()
     if state in (Q.QUEUED, Q.RUNNING):

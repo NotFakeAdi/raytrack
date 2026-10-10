@@ -154,6 +154,64 @@ def is_good(v: dict | None) -> tuple[bool, str]:
     return j["state"] == GOOD, j["why"]
 
 
+# ------------------------------------------------------- worth watching --
+#
+# THE SECOND TIER (owner, 2026-10-10: "out of 2.4k wallets from discovery it
+# shows only one? earlier it was showing 50 ish"). The roster above is strict
+# -- 3 CONSISTENT and 4 PROVEN of 2,649 judged wallets on production -- and
+# .406 took away the MEASURED-based "Who is good" table the owner had been
+# reading, so the Good wallets page fell from ~50 rows to one. WORTH WATCHING
+# gives those wallets back WITHOUT a second meaning of good: it is never
+# announced, never on the roster, never counted as good anywhere.
+#
+#   * evidence MEASURED or better (the ranking gate: enough graded positions
+#     that the record is a record), AND
+#   * a POSITIVE stored realised P&L (unknown is not a profit), AND
+#   * not vetoed -- the SAME vetoes `judge` applies: DO_NOT_FOLLOW on any
+#     basis, a POOR concern, infrastructure (`follow_basis` not_a_trader),
+#   * and not already on the roster (the tiers never overlap).
+#
+# SQL over the STORED verdict columns, alias `v`, because the lists and
+# their counts are one indexed read each; `test_worth_watching_...` holds
+# its vetoes to `judge`'s, so the two cannot drift apart.
+
+#: The veto `judge` applies before any rung, as SQL. NULL-safe: a verdict
+#: with no follow verdict or no concerns is not vetoed by its absence.
+VETO_SQL = ("COALESCE(v.follow_state, '') <> 'DO_NOT_FOLLOW' "
+            "AND COALESCE(v.follow_basis, '') <> 'not_a_trader' "
+            "AND COALESCE(CAST(v.concerns AS TEXT), '') NOT LIKE '%\"POOR\"%'")
+
+#: On the roster, as SQL over alias `v` (the roster ROW, never a re-reading).
+ON_ROSTER_SQL = ("EXISTS (SELECT 1 FROM wallet_roster r0 WHERE "
+                 "r0.chain = v.chain AND r0.wallet = v.wallet)")
+
+#: The evidence floor of the worth-watching tier.
+WATCH_FLOOR = "MEASURED"
+
+
+def watch_sql() -> tuple[str, list]:
+    """(where, args): worth watching, over the stored verdicts aliased `v`."""
+    rungs = list(_wq.EVIDENCE_STATES[_wq.EVIDENCE_RANK[WATCH_FLOOR]:])
+    return (f"v.evidence_state IN ({','.join('?' * len(rungs))}) "
+            f"AND v.realised_usd > 0 AND {VETO_SQL} "
+            f"AND NOT {ON_ROSTER_SQL}", rungs)
+
+
+def watch_why(v: dict) -> str:
+    """Why a wallet is worth watching, in the stored verdict's own words:
+    its evidence rung, its realised P&L and its trader quality."""
+    bits = [f"{v.get('evidence_state')} evidence"]
+    if v.get("realised_usd") is not None:
+        # A partly priced record sums only the sells it could price (review):
+        # say so rather than present it as the wallet's realised P&L.
+        part = (v.get("realised_state") or "") == "partial"
+        bits.append(f"{_wq._fmt_usd(float(v['realised_usd']))} realised"
+                    + (" on the sells it could price" if part else ""))
+    if v.get("trader_quality"):
+        bits.append(f"trader {v['trader_quality']}")
+    return " · ".join(bits)
+
+
 # ------------------------------------------------------------ baseline --
 
 #: An older-version verdict the sweep will reach: a registry wallet with a

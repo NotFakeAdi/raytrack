@@ -42,7 +42,10 @@ EVM
     be cheap.
 
 THE 30 ARE A CANDIDATE POOL, NOT 30 GOOD WALLETS
-    The top 30 by realised P&L ON THIS TOKEN go through the same pipeline as
+    The top 30 by TOTAL P&L ON THIS TOKEN -- realised, plus the open bag
+    marked at the walk's price (`_mark_of`), with the top 30 by realised
+    kept beside them (`rank`) -- go through the same
+    pipeline as
     /scan and Discovery: a sighting (`registry.observe`, source TOP_TRADERS),
     a `discovery_runs` row (source TOPTRADERS: Scan History's TOPTRADERS
     filter lists it; a walk a scan asked for is otherwise shown once, as
@@ -74,6 +77,10 @@ OBSERVE_SOURCE = "TOP_TRADERS"
 RUN_SOURCE = "TOPTRADERS"
 #: The fixed size of the candidate pool.
 CANDIDATES = 30
+#: What the pool is ranked by, stored on every walk: realised plus the open
+#: bag at the walk's price (the 2026-10-10 report). A walk stored before
+#: this carries no basis and was ranked by realised alone.
+RANK_BASIS = "total"
 #: Rows per Telegram page.
 PAGE_SIZE = 10
 
@@ -279,13 +286,33 @@ def _coverage(sigs, calls, budget, reached_start, slices, parse_calls,
 
 # ------------------------------------------------------------ the trades --
 
+#: The two sides that are trades. A `transfer_out` row (`legs_of`) is not
+#: one: it is never priced, never counted as a trade, and never a mark.
+TRADE_SIDES = ("buy", "sell")
+TRANSFER_OUT = "transfer_out"
+
+
 def legs_of(txs: list, mint: str) -> list:
-    """Every trade of `mint`, one leg per (transaction, fee payer).
+    """Every trade of `mint`, one leg per (transaction, fee payer) -- plus
+    every movement of it OUT of the fee payer's wallet that was not a trade.
 
     `flows.read` decides buy/sell/transfer and the payment, exactly as it
     does for a tracked wallet. Only legs naming THIS mint are kept: a route
     that touched it in passing produced no leg for it, and a transfer is a
-    transfer, not a trade.
+    transfer, not a trade -- never a buy, a sell, a price or a P&L.
+
+    TOKENS THAT LEFT THE WALLET LEAVE THE BAG (the review of the total-P&L
+    rank). Kept as `transfer_out` rows, they go through
+    `intel.positions.replay`'s own branch: the moved share of the quantity
+    AND of the cost leaves the bag pro rata and nothing is realised. Without
+    them a bundler that bought at launch and sent its supply on stayed
+    "holding" here and ranked first on a paper gain for tokens it no longer
+    had. Every outbound non-trade movement counts (a send, a burn, an LP
+    deposit, a stake): the ledger leaves a burn or an LP deposit out of its
+    MONEY, but the only question here is what is still in this wallet to
+    mark, and none of those is. A plain (unchecked) SPL transfer names no
+    mint, so the mint's signature list never shows it: "still holding" is
+    only ever within what was read.
     """
     out = []
     seen = set()
@@ -295,22 +322,40 @@ def legs_of(txs: list, mint: str) -> list:
         if not signer or not sig or (sig, signer) in seen:
             continue
         seen.add((sig, signer))
-        for leg in flows.read(tx, {signer}).get("legs") or []:
+        got = flows.read(tx, {signer})
+        for leg in got.get("legs") or []:
             if leg.get("mint") == mint and leg.get("wallet") == signer:
                 out.append(leg)
+        for x in got.get("transfers") or []:
+            if (x.get("token") == mint and x.get("wallet") == signer
+                    and x.get("direction") == "out"
+                    and float(x.get("qty") or 0) > 0):
+                out.append({"sig": sig, "wallet": signer, "mint": mint,
+                            "side": TRANSFER_OUT, "qty": float(x["qty"]),
+                            "ts": int(x.get("ts") or 0), "unpriced": True,
+                            "kind": x.get("kind")})
     return out
 
 
 async def price_legs(legs: list) -> list:
     """Each leg as a ledger trade: USD from `flows.value_leg` at the hourly
-    SOL price of its own hour. No price within 2h -> UNPRICED (usd None)."""
+    SOL price of its own hour. No price within 2h -> UNPRICED (usd None).
+    A `transfer_out` row is never valued: usd None, and no price is asked
+    for its hour."""
     from providers import prices as _prices
     need = sorted({int(l.get("ts") or 0) for l in legs
-                   if l.get("ts") and float(l.get("sol") or 0) > 0
+                   if l.get("side") in TRADE_SIDES
+                   and l.get("ts") and float(l.get("sol") or 0) > 0
                    and not l.get("unpriced")})
     px = await _prices.native_prices("solana", need) if need else {}
     out = []
     for leg in legs:
+        if leg.get("side") == TRANSFER_OUT:
+            out.append({"wallet": leg["wallet"], "side": TRANSFER_OUT,
+                        "qty": float(leg.get("qty") or 0), "usd": None,
+                        "usd_basis": None, "ts": int(leg.get("ts") or 0),
+                        "tx_hash": leg.get("sig"), "kind": leg.get("kind")})
+            continue
         usd, basis = flows.value_leg(leg, (px or {}).get(int(leg.get("ts") or 0)))
         out.append({"wallet": leg["wallet"], "side": leg["side"],
                     "qty": float(leg.get("qty") or 0), "usd": usd,
@@ -320,13 +365,21 @@ async def price_legs(legs: list) -> list:
 
 
 def trader_stats(wallet: str, trades: list, mint: str,
-                 now: int | None = None) -> dict:
+                 now: int | None = None, mark: dict | None = None) -> dict:
     """One wallet's record ON THIS TOKEN, through `intel.positions.replay`
     -- weighted average cost, the ledger's own arithmetic.
 
     Realised P&L is over the PRICED share of the bag only; a sell of a bag
     whose cost was never known realises UNKNOWN, never 0. Return % is the
     realised P&L over the cost those priced sales took out of the bag.
+
+    UNREALISED (the 2026-10-10 report) is the open bag at `mark` (the
+    walk's price, `_token_facts`) minus the cost still in it -- only when
+    EVERY token in the bag carried a priced cost: a bag partly bought in a
+    token nobody priced has an unknown cost, and marking it would charge a
+    known cost against an unknown one. `total_usd` adds the halves that are
+    known, and `pnl_basis` says which they were; with neither it is None
+    (counted, not ranked), never 0.
     """
     events = _positions.replay(trades, chain="solana", wallet=wallet,
                                token=mint)
@@ -352,6 +405,47 @@ def trader_stats(wallet: str, trades: list, mint: str,
         confidence = "unpriced"
     first = p.first_entry_ts
     last_ts = max((t.get("ts") or 0) for t in trades) if trades else None
+    unreal, unreal_why = None, None
+    px = (mark or {}).get("usd")
+    after = (mark or {}).get("after")
+    first_seen = min((int(t.get("ts") or 0) for t in trades), default=None)
+    if open_:
+        if not p.priced_buys or p.priced_qty < p.qty * (1 - 1e-6):
+            unreal_why = ("no buy of it carried a price" if not p.priced_buys
+                          else "part of the open bag has no priced cost")
+        elif after is not None and (first_seen or 0) < after:
+            # A PARTIAL walk skips the middle of the history. A wallet seen
+            # before that gap may have sold in it: "still holding" is only
+            # within what was read, and marking that bag would rank a
+            # launch buyer who sold long ago by a paper gain on tokens it
+            # no longer has.
+            unreal_why = ("it traded before the part of the history the "
+                          "walk did not read, so what it holds now is not "
+                          "known")
+        elif not px or px <= 0:
+            unreal_why = "no priced trade to mark the open bag at"
+        else:
+            unreal = p.qty * float(px) - p.cost_basis_usd
+    known = [x for x in (realised, unreal) if x is not None]
+    total_pnl = sum(known) if known else None
+    basis = ("realised+unrealised" if realised is not None and unreal is not None
+             else "realised" if realised is not None
+             else "unrealised" if unreal is not None else None)
+    # NO REALISED FIGURE IS TWO DIFFERENT FACTS (the review: a wallet that
+    # sold half at an unquotable moment read "nothing realised"). A wallet
+    # that never sold realised nothing; one that sold with no priced result
+    # realised an UNKNOWN amount, and says why -- unknown is not zero.
+    if realised is not None:
+        realised_state, realised_why = "realised", None
+    elif not p.sells:
+        realised_state, realised_why = "none", "it has not sold"
+    else:
+        realised_state = "unknown"
+        realised_why = (
+            "a sale could not be priced (paid in a token nobody prices, or "
+            "no SOL price within 2h of it)" if p.unpriced_exits else
+            "it sold tokens whose cost is unknown (bought unpriced, before "
+            "what was read, or received)")
     return {
         "wallet": wallet,
         "realised_usd": round(realised, 2) if realised is not None else None,
@@ -372,7 +466,15 @@ def trader_stats(wallet: str, trades: list, mint: str,
         # so the start is given instead of a number that keeps growing.
         "hold_seconds": p.holding_seconds,
         "still_holding": bool(open_),
-        "status": "holding" if open_ else ("sold_out" if p.sells else "no_sells"),
+        "status": ("holding" if open_ else "sold_out" if p.sells
+                   else "sent_away" if p.transfers_out else "no_sells"),
+        # Tokens it moved out without selling (`legs_of`): they left the
+        # bag, and the open bag is marked on what is left.
+        "transfers_out": p.transfers_out,
+        "transferred_out_qty": (p.transferred_out_qty
+                                if p.transfers_out else None),
+        "realised_state": realised_state,
+        "realised_why": realised_why,
         "best_trade_usd": (round(max(realised_here), 2)
                            if realised_here else None),
         "worst_trade_usd": (round(min(realised_here), 2)
@@ -389,6 +491,17 @@ def trader_stats(wallet: str, trades: list, mint: str,
         # the window, or received tokens by transfer. Its realised figure is
         # over what WAS seen, and the row says so.
         "unbacked_sells": int((p.evidence or {}).get("unbacked_sells") or 0),
+        # The open bag at the walk's price, the sum the rank uses, and what
+        # that sum is made of. `open_unmarked`: it still holds, and the
+        # total leaves that bag out (`unrealised_why` says why).
+        "unrealised_usd": round(unreal, 2) if unreal is not None else None,
+        "unrealised_why": unreal_why,
+        "total_usd": round(total_pnl, 2) if total_pnl is not None else None,
+        "pnl_basis": basis,
+        "open_unmarked": bool(open_ and unreal is None),
+        # What the bag was valued at, and when (`_token_facts`' mark).
+        "mark_usd": float(px) if unreal is not None else None,
+        "mark_ts": ((mark or {}).get("ts") if unreal is not None else None),
     }
 
 
@@ -442,20 +555,26 @@ STRONG_MIN_PRICED_SHARE = 0.5
 def strong_of(row: dict) -> tuple[bool, list]:
     """(strong, why) for one trader ON THIS TOKEN.
 
-    The filter between "top 30 by realised" and "worth proposing": the rank
-    is never the verdict. A strong play made money (realised > 0), by a
+    The filter between "top 30 by total P&L" and "worth proposing": the
+    rank is never the verdict. A strong play made money (realised > 0), by a
     margin (return >= TOPTRADERS_STRONG_MIN_RETURN), on a size that is not
     dust (priced cost >= TOPTRADERS_STRONG_MIN_USD), with most of its trades
     priced. Every failed condition is named -- an unknown is said as
     unknown, never as a loss. It is about the PLAY: whether the WALLET is
     good is its own ledger's verdict, which promote_pass asks separately.
+
+    UNREALISED NEVER MAKES A PLAY STRONG. The rank counts the open bag at
+    the walk's price; a strong play still needs a realised exit -- a paper
+    gain is not money made, so an unrealised-only row is never strong.
     """
     why: list = []
     r, ret, inv = (row.get("realised_usd"), row.get("return_pct"),
                    row.get("invested_usd"))
     lo_ret, lo_usd = strong_min_return(), strong_min_usd()
     if r is None:
-        why.append("no realised result on the token")
+        why.append("no realised result on the token"
+                   + (" (an open bag's paper gain is not an exit)"
+                      if row.get("unrealised_usd") is not None else ""))
     elif r <= 0:
         why.append(f"realised {'-' if r < 0 else ''}${abs(r):,.0f} on the token")
     if ret is None:
@@ -476,10 +595,77 @@ def strong_of(row: dict) -> tuple[bool, list]:
     return True, [f"+${r:,.0f} realised, {ret:.0f}% on ${inv:,.0f} bought"]
 
 
+#: THE MARK (what an open bag is valued at) is the MEDIAN price of the
+#: newest MARK_TRADES priced trades of at least `mark_min_usd()`, by
+#: wallets that are not infrastructure, within MARK_WINDOW_S of the newest
+#: of them. Not one trade's price (the review): a trade's USD is the fee
+#: payer's whole lamport change -- fees, tips, and the 0.00204 SOL rent of
+#: a token account it opened (refunded when a sell closes one) -- so a
+#: 0.004 SOL bot buy implied about twice the swap price, and that one dust
+#: trade re-marked every bag and reordered the pool. The floor drops dust;
+#: the median drops what is left of an outlier; the window keeps a price
+#: from days ago out of "the price now".
+MARK_TRADES = 5
+MARK_WINDOW_S = 3600
+
+
+def mark_min_usd() -> float:
+    """The smallest trade (USD) whose price can be a mark."""
+    return _env_float("TOPTRADERS_MARK_MIN_USD", 5.0)
+
+
+def _mark_of(priced: list) -> dict | None:
+    """The mark over `priced` (priced buys and sells, infrastructure already
+    left out): {usd, ts (the newest trade used), from_ts, trades, min_usd,
+    basis}, or None when nothing was priced. When no trade reaches the
+    floor, every size is used -- and the basis says so."""
+    if not priced:
+        return None
+    floor = mark_min_usd()
+    big = [t for t in priced if float(t["usd"]) >= floor]
+    pool = big or priced
+    key = lambda t: (int(t.get("ts") or 0), str(t.get("tx_hash") or ""))
+    pool = sorted(pool, key=key, reverse=True)
+    newest = int(pool[0].get("ts") or 0)
+    used = [t for t in pool
+            if int(t.get("ts") or 0) >= newest - MARK_WINDOW_S][:MARK_TRADES]
+    prices = sorted(float(t["usd"]) / float(t["qty"]) for t in used)
+    mid = len(prices) // 2
+    med = (prices[mid] if len(prices) % 2
+           else (prices[mid - 1] + prices[mid]) / 2.0)
+    n = len(used)
+    size = (f"of at least ${floor:,.0f} " if big
+            else f"(none reached ${floor:,.0f}, so every size) ")
+    return {"usd": med, "ts": newest or None,
+            "from_ts": int(used[-1].get("ts") or 0) or None,
+            "trades": n, "min_usd": floor if big else None,
+            "basis": (f"the median price of the newest {n} priced trade"
+                      f"{'s' if n != 1 else ''} {size}the walk read"
+                      if n > 1 else
+                      f"the newest priced trade {size}the walk read"),
+            "after": None}
+
+
+def _mark_words(mark: dict | None) -> str:
+    """What an open bag was valued at, and when, in words: "$0.0123 a
+    token (the median price of ..., to 2026-10-10 14:02 UTC)". A walk
+    stored before the median says its newest priced trade, as it was."""
+    if not mark or mark.get("usd") is None:
+        return "the walk's price (no priced trade to value it at)"
+    when = (time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(int(mark["ts"])))
+            if mark.get("ts") else "time not recorded")
+    return (f"${float(mark['usd']):.6g} a token ("
+            f"{mark.get('basis') or 'the newest priced trade the walk read'}"
+            f", to {when})")
+
+
 def _token_facts(trades: list, infra: dict, coverage: dict | None) -> dict:
     """What the whole read says about the token, computed ONCE per run:
-    the lowest and highest priced price, each wallet's place among the
-    first buyers, and up to when that place is exact.
+    the lowest and highest priced price, the MARK (`_mark_of`: the median
+    of the newest few real-sized trades read -- the walk reads the newest
+    slice first, so on a live token it is the price now, and it is said
+    with its time), each wallet's place among the first buyers, and up to
+    when that place is exact.
 
     Entry order is exact only over a stretch read from the LAUNCH: the walk
     reached the first signature and either read everything or read the
@@ -487,9 +673,25 @@ def _token_facts(trades: list, infra: dict, coverage: dict | None) -> dict:
     wallet whose first buy fell after that stretch has no exact place --
     the unread middle may hold earlier buyers -- so its rank is None.
     """
-    px = [float(t["usd"]) / float(t["qty"]) for t in trades
-          if t.get("usd") is not None and float(t.get("usd") or 0) > 0
-          and float(t.get("qty") or 0) > 0]
+    priced = [t for t in trades
+              if t.get("side") in TRADE_SIDES
+              and t.get("usd") is not None and float(t.get("usd") or 0) > 0
+              and float(t.get("qty") or 0) > 0]
+    px = [float(t["usd"]) / float(t["qty"]) for t in priced]
+    mark = _mark_of([t for t in priced if t.get("wallet") not in infra])
+    # WHAT A MARK MAY VALUE. Everything from the newest slice's oldest
+    # transaction to now was read; a walk that left transactions unread
+    # (`unread_transactions`) has a gap before that, and a bag seen before
+    # the gap may have been sold inside it. `after` is where the read
+    # stretch reaching now begins; with none read, nothing is marked.
+    cov0 = coverage or {}
+    if mark and (cov0.get("unread_transactions") or 0) > 0:
+        new = next((s for s in cov0.get("slices") or []
+                    if s.get("which") == "newest"), None)
+        if new and new.get("from_ts") is not None:
+            mark["after"] = int(new["from_ts"])
+        else:
+            mark = None
     order: dict = {}
     first: dict = {}
     for t in sorted((t for t in trades if t.get("side") == "buy"
@@ -511,6 +713,7 @@ def _token_facts(trades: list, infra: dict, coverage: dict | None) -> dict:
                 and ear.get("from_ts") == cov.get("oldest_ts"):
             exact_to = ear.get("to_ts")
     return {"low": min(px) if px else None, "high": max(px) if px else None,
+            "mark": mark,
             "order": order, "first_buy": first, "exact_to": exact_to}
 
 
@@ -543,33 +746,71 @@ def entry_exit(stats: dict, facts: dict) -> dict:
 def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
          coverage: dict | None = None) -> dict:
     """Group by wallet, rebuild each position, drop infrastructure, and
-    keep the top `limit` by realised P&L. A wallet with no realised figure
-    (never sold, or every sale unpriced) is counted, not ranked: it has no
-    number to rank by, and a zero would be a claim.
+    keep the top `limit` by TOTAL P&L on the token: realised plus the open
+    bag marked at the walk's price (`_mark_of`, `trader_stats`) -- with the
+    top `limit` by realised kept beside them (below).
+
+    THE 2026-10-10 REPORT: ranked by realised alone, $QI's walk saw 68
+    traders and ranked 2 -- a wallet that never sold had no number, so the
+    "top 30 traders" were the two that had exited. The owner asked for the
+    top 30 traders, holders and sellers alike. A wallet with NEITHER a
+    realised figure NOR a priced open bag (every buy unpriced, say) is
+    still counted, not ranked: it has no number to rank by, and a zero
+    would be a claim.
 
     Each ranked row also carries its entry/exit quality (`entry_exit`,
     against token-wide facts computed once), its consistency, and whether
     it was a STRONG play (`strong_of`) -- the filter that keeps the rank
-    from being read as the verdict."""
+    from being read as the verdict.
+
+    THE POOL IS THE TOP `limit` BY TOTAL *AND* THE TOP `limit` BY REALISED
+    (the review). Cut by total alone, 35 launch holders each +$400 on paper
+    filled all 30 slots and the 10 traders who actually sold for +100% were
+    never judged, never observed, never read -- "Strong plays: 0" on exactly
+    the winning tokens, and a strong play needs a realised exit. The union
+    is shown in total order; a realised winner below the total cut is kept
+    (`kept_for` "realised") and ranks after it."""
     by: dict = {}
     for t in trades:
         by.setdefault(t["wallet"], []).append(t)
+    # A wallet seen only SENDING the token (`legs_of`' transfer rows) is not
+    # a trader of it: it is neither counted nor ranked.
+    by = {w: ts for w, ts in by.items()
+          if any(t.get("side") in TRADE_SIDES for t in ts)}
     infra = _infrastructure(list(by))
     facts = _token_facts(trades, infra, coverage)
-    stats = [trader_stats(w, ts, mint) for w, ts in by.items()
-             if w not in infra]
-    measured = [s for s in stats if s["realised_usd"] is not None]
-    measured.sort(key=lambda s: (-s["realised_usd"], s["wallet"]))
-    top = measured[:max(0, int(limit))]
+    stats = [trader_stats(w, ts, mint, mark=facts.get("mark"))
+             for w, ts in by.items() if w not in infra]
+    measured = [s for s in stats if s["total_usd"] is not None]
+    n = max(0, int(limit))
+    by_total = sorted(measured, key=lambda s: (-s["total_usd"], s["wallet"]))
+    by_realised = sorted((s for s in measured if s["realised_usd"] is not None),
+                         key=lambda s: (-s["realised_usd"], s["wallet"]))
+    in_total = {s["wallet"] for s in by_total[:n]}
+    keep = in_total | {s["wallet"] for s in by_realised[:n]}
+    top = [s for s in by_total if s["wallet"] in keep]
     for i, s in enumerate(top, 1):
         s["rank"] = i
+        s["kept_for"] = "total" if s["wallet"] in in_total else "realised"
         s.update(entry_exit(s, facts))
         s["strong"], s["strong_why"] = strong_of(s)
     return {"rows": top,
             "strong": sum(1 for s in top if s.get("strong")),
             "low_usd": facts["low"], "high_usd": facts["high"],
+            "mark": facts.get("mark"),
+            "rank_basis": RANK_BASIS,
+            # How the pool was made: the top `limit` by total, and how many
+            # realised winners below that cut were kept beside them.
+            "by_total": len(in_total),
+            "realised_extra": len(top) - len(in_total),
             "traders": len(by),
             "measured": len(measured),
+            # Of the ranked pool: how many had a realised figure, and how
+            # many an open bag marked at the walk's price.
+            "realised_count": sum(1 for s in measured
+                                  if s["realised_usd"] is not None),
+            "marked": sum(1 for s in measured
+                          if s["unrealised_usd"] is not None),
             "unmeasured": len(stats) - len(measured),
             "excluded": [{"wallet": w, "why": why}
                          for w, why in sorted(infra.items())][:20],
@@ -656,6 +897,9 @@ def _play_of(r: dict, coverage: dict | None,
         "exit_capture": r.get("exit_capture"),
         "invested_usd": r.get("invested_usd"),
         "realised_usd": r.get("realised_usd"),
+        "unrealised_usd": r.get("unrealised_usd"),
+        "total_usd": r.get("total_usd"),
+        "pnl_basis": r.get("pnl_basis"),
         "return_pct": r.get("return_pct"),
         "hold_seconds": r.get("hold_seconds"),
         "still_holding": r.get("still_holding"),
@@ -670,7 +914,13 @@ def _play_of(r: dict, coverage: dict | None,
             "best_trade_usd": r.get("best_trade_usd"),
             "worst_trade_usd": r.get("worst_trade_usd"),
             "unbacked_sells": r.get("unbacked_sells") or None,
+            "transfers_out": r.get("transfers_out") or None,
             "strong_why": r.get("strong_why"),
+            "kept_for": r.get("kept_for"),
+            "realised_why": r.get("realised_why"),
+            "mark_usd": r.get("mark_usd"),
+            "mark_ts": r.get("mark_ts"),
+            "unrealised_why": r.get("unrealised_why"),
             "walk_complete": cov.get("complete") if cov else None,
             # Which door the walk came through (/scan, Discovery, ...), so
             # the plays list can say it.
@@ -678,6 +928,20 @@ def _play_of(r: dict, coverage: dict | None,
             "discovery_run_id": org.get("discovery_run_id"),
         }.items() if v is not None},
     }
+
+
+def _because(r: dict) -> str:
+    """Why a trader was kept, in the words of what its rank was made of --
+    an unrealised-only row is never called a realised result."""
+    basis = r.get("pnl_basis")
+    if r.get("kept_for") == "realised":
+        return ("top realised P&L on this token (kept beside the top "
+                f"{CANDIDATES} by total)")
+    if basis == "unrealised":
+        return "top P&L on this token (open bag, unrealised)"
+    if basis == "realised+unrealised":
+        return "top P&L on this token (realised + open bag)"
+    return "top realised P&L on this token"
 
 
 def adopt(run_id: int, chain: str, token: str, rows: list,
@@ -709,14 +973,28 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
                       role=_plays.TRADER, symbol=symbol, run_id=run_id)
     except Exception as e:                                   # noqa: BLE001
         print("[toptraders] plays", type(e).__name__, str(e)[:120])
+    try:
+        # A WALLET THIS WALK DID NOT RANK keeps no old mark as current (the
+        # review): its open bag was valued at an EARLIER walk's price, the
+        # token may have rugged since, and From Plays sorted that dead paper
+        # gain to the top. Only a finished walk gets here.
+        from data import plays as _plays
+        _plays.retire_marks(chain, token, _plays.TOP_TRADERS,
+                            [r["wallet"] for r in rows], role=_plays.TRADER,
+                            run_id=run_id)
+    except Exception as e:                                   # noqa: BLE001
+        print("[toptraders] retire", type(e).__name__, str(e)[:120])
     observed = queued = 0
     for r in rows:
         w = r["wallet"]
         evidence = {
             "run_id": run_id, "scan_source": RUN_SOURCE, "role": "trader",
             "category": "top_trader", "rank": r.get("rank"),
-            "selected_because": ["top realised P&L on this token"],
+            "selected_because": [_because(r)],
             "realised_usd": r.get("realised_usd"),
+            "unrealised_usd": r.get("unrealised_usd"),
+            "total_usd": r.get("total_usd"),
+            "pnl_basis": r.get("pnl_basis"),
             "return_pct": r.get("return_pct"),
             "invested_usd": r.get("invested_usd"),
             "trades": r.get("trades"), "buys": r.get("buys"),
@@ -782,18 +1060,28 @@ async def execute(run_id: int, chain: str, token: str, *,
         legs = legs_of(walk["txs"], token)
         trades = await price_legs(legs)
         ranked = rank(trades, token, coverage=cov)
-        cov.update({"trades": len(trades),
-                    "unpriced_trades": sum(1 for t in trades
+        # Trades are buys and sells: a transfer row is neither a trade nor
+        # an "unpriced trade" (it is never priced at all).
+        swaps = [t for t in trades if t["side"] in TRADE_SIDES]
+        cov.update({"trades": len(swaps),
+                    "unpriced_trades": sum(1 for t in swaps
                                            if t["usd"] is None),
+                    "transfers_out": len(trades) - len(swaps),
                     "traders": ranked["traders"],
                     "low_usd": ranked.get("low_usd"),
-                    "high_usd": ranked.get("high_usd")})
+                    "high_usd": ranked.get("high_usd"),
+                    "mark": ranked.get("mark")})
         symbol = _symbol(chain, token)
         pipe = adopt(run_id, chain, token, ranked["rows"], symbol=symbol,
                      coverage=cov, origin=_origin(ctx))
         out = {"state": OK, "why": None, "coverage": cov,
                "rows": ranked["rows"], "measured": ranked["measured"],
                "strong": ranked.get("strong"),
+               "rank_basis": ranked.get("rank_basis"),
+               "by_total": ranked.get("by_total"),
+               "realised_extra": ranked.get("realised_extra"),
+               "realised_count": ranked.get("realised_count"),
+               "marked": ranked.get("marked"),
                "unmeasured": ranked["unmeasured"],
                "excluded": ranked["excluded"],
                "excluded_count": ranked["excluded_count"],
@@ -997,6 +1285,18 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
             "candidates": len(rows),
             "candidate_cap": CANDIDATES,
             "measured": tt.get("measured"),
+            # What the rank was by: "total" (realised + the open bag at the
+            # walk's price) or, for a walk stored before that, "realised".
+            "rank_basis": (tt.get("rank_basis")
+                           or ("realised" if tt.get("state") == OK else None)),
+            "realised_count": tt.get("realised_count"),
+            "marked": tt.get("marked"),
+            "mark": (tt.get("coverage") or {}).get("mark"),
+            # The pool: the top CANDIDATES by total, plus the realised
+            # winners below that cut kept beside them (None on a walk
+            # stored before the union).
+            "by_total": tt.get("by_total"),
+            "realised_extra": tt.get("realised_extra"),
             # Runs walked before the strong rule existed carry no flag:
             # None (not judged), never 0.
             "strong": tt.get("strong"),
@@ -1012,9 +1312,18 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
                        "newest_pages": newest_pages(),
                        "earliest_pages": earliest_pages(),
                        "page": PARSE_CHUNK, "signature_block": SIG_BLOCK},
-            "note": ("Ranked by realised P&L on this token only. These are "
-                     f"{CANDIDATES} candidates for the wallet pipeline, not "
-                     f"{CANDIDATES} good wallets: a STRONG play is one that "
+            "note": (("Ranked by total P&L on this token only: realised, "
+                      "plus the open bag valued at "
+                      + _mark_words((tt.get("coverage") or {}).get("mark"))
+                      + " (unrealised, said apart). "
+                      + (f"The top {CANDIDATES} by realised are kept beside "
+                         f"the top {CANDIDATES} by total. "
+                         if tt.get("by_total") is not None else "")
+                      if tt.get("rank_basis") == RANK_BASIS else
+                      "Ranked by realised P&L on this token only (walked "
+                      "before open bags were marked). ") + "These are "
+                     "candidates for the wallet pipeline, not "
+                     "good wallets: a STRONG play is one that "
                      "made money by a margin on a real size, and only a "
                      "strong play whose wallet's own ledger reaches "
                      "MEASURED (and is not poor) is proposed as a "
@@ -1065,8 +1374,18 @@ async def run(chain: str | None, token: str, *, source: str = "TELEGRAM",
 
 EXPORT_COLUMNS = [
     ("rank", "rank"), ("wallet", "wallet"), ("chain", "chain"),
+    ("total_usd", "total_pnl_usd_on_token_rank_basis"),
     ("realised_usd", "realised_pnl_usd_on_token"),
-    ("return_pct", "return_pct_on_token"),
+    ("unrealised_usd", "unrealised_pnl_usd_open_bag"),
+    ("pnl_basis", "pnl_basis"),
+    ("mark_usd", "open_bag_marked_at_usd"),
+    ("mark_ts", "open_bag_marked_as_of"),
+    ("unrealised_why", "open_bag_not_marked_because"),
+    ("realised_why", "realised_unknown_because"),
+    ("held_qty", "held_qty"),
+    ("transferred_out_qty", "qty_sent_away_not_sold"),
+    ("kept_for", "kept_for"),
+    ("return_pct", "realised_return_pct_on_token"),
     ("invested_usd", "invested_usd"), ("proceeds_usd", "proceeds_usd"),
     ("unbacked_proceeds_usd", "proceeds_of_unknown_cost_usd"),
     ("avg_entry_usd", "avg_entry_usd"), ("avg_exit_usd", "avg_exit_usd"),

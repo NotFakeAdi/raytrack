@@ -28,6 +28,10 @@ The 2026-10-09 brief took the tiles and "Who is good" off the Wallets page
 (the route stays): "good" now has ONE meaning, the good-wallet roster, and
 `members("GOOD")` lists exactly its rows for the Good wallets tab, with
 `tracked="no"` as the owner's shortlist of good wallets nobody tracks yet.
+The 2026-10-10 report ("it shows only one? earlier it was showing 50 ish")
+added the second tier beside it, WORTH WATCHING (`members("WATCH")`,
+`wallet_roster.watch_sql`): measured, profitable, not vetoed, not good yet
+-- never announced and never counted as good.
 
 No provider is called. Cached per chain for `TTL` seconds: the evidence half
 replays ledgers (through the Top Traders cache) and neither half moves by
@@ -181,6 +185,15 @@ def _like(label: str) -> str:
 #: characteristic of the verdict but membership of `wallet_roster`, so the
 #: Good wallets tab, its count and `wallet_roster.good_count()` are one set.
 GOOD = "GOOD"
+#: WORTH WATCHING (the 2026-10-10 report, "it shows only one? earlier it was
+#: showing 50 ish"): MEASURED+ evidence, a positive realised P&L, not vetoed,
+#: not on the roster -- `wallet_roster.watch_sql`, the rule's one home. And
+#: both tiers together, the Good wallets page's default ("All").
+WATCH = "WATCH"
+GOOD_OR_WATCH = "GOOD_OR_WATCH"
+#: The labels that list the two tiers: each row says which tier and why,
+#: and carries whether somebody already tracks it (the Track button).
+TIERED = (GOOD, WATCH, GOOD_OR_WATCH)
 
 #: The Tracked filter: every member, or only those nobody tracks yet (the
 #: owner's shortlist of wallets to add).
@@ -189,7 +202,7 @@ TRACKED = ("all", "no")
 
 def labels() -> list[str]:
     from services import wallet_quality as wq
-    return [*wq.CHARACTERISTICS, GOOD]
+    return [*wq.CHARACTERISTICS, *TIERED]
 
 
 def _label(label: str | None) -> str | None:
@@ -212,13 +225,19 @@ def _members_where(label: str, chain: str | None,
                    mine: set | None = None) -> tuple[str, list]:
     """`mine`: the tracked addresses to leave out (the "not tracked yet"
     filter), or None for every member."""
+    from services import wallet_roster as _wr
     if label == GOOD:
         # The roster ROW, never a second reading of the verdict: a wallet
         # judged good here by a re-derivation and not by `observe` would
         # make the tab and the roster's count two answers to one question.
-        where: list = ["EXISTS (SELECT 1 FROM wallet_roster r WHERE "
-                       "r.chain = v.chain AND r.wallet = v.wallet)"]
+        where: list = [_wr.ON_ROSTER_SQL]
         args: list = []
+    elif label == WATCH:
+        sql, args = _wr.watch_sql()
+        where = [f"({sql})"]
+    elif label == GOOD_OR_WATCH:
+        sql, args = _wr.watch_sql()
+        where = [f"({_wr.ON_ROSTER_SQL} OR ({sql}))"]
     else:
         where, args = ["CAST(v.characteristics AS TEXT) LIKE ?"], [_like(label)]
     if chain:
@@ -274,40 +293,64 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
     """The wallets whose STORED verdict carries `label` (DORMANT, FRESHIE,
     WHALE, RICH): the list behind the overview's tile, read from the same
     rows the tile counts. GOOD is the good-wallet roster (`wallet_roster`),
-    so its total is `wallet_roster.good_count()`. `tracked="no"` leaves out
-    every wallet somebody already tracks. Stored reads only, two queries
-    plus the nickname map, whatever the page size."""
+    so its total is `wallet_roster.good_count()`; WATCH is worth watching
+    and GOOD_OR_WATCH both (`tiers` counts each, `tier`/`tier_why` on every
+    row). `tracked="no"` leaves out every wallet somebody already tracks.
+    Stored reads only, a few COUNTs plus one page read and the nickname
+    map, whatever the page size."""
     from services import wallet_quality as wq
+    from services import wallet_roster as _wr
     lab = _label(label)
     if not lab:
         return {"rows": [], "total": 0, "label": label,
                 "error": f"label must be one of {labels()}"}
     order = order if order in MEMBER_ORDERS else "evidence"
     tracked = tracked if tracked in TRACKED else "all"
-    good = lab == GOOD
+    good = lab in TIERED
     mine = _tracked_set() if (good or tracked == "no") else None
     if tracked == "no" and mine is None:
         # Read as "nobody tracks anything" this would list tracked wallets
         # under a filter promising none -- a failed read shown as a finding.
         return {"rows": [], "total": None, "label": lab, "chain": chain,
-                "tracked": tracked,
+                "tracked": tracked, "tiers": None, "not_tracked": None,
                 "error": ("who is tracked could not be read, so the wallets "
                           "not tracked yet cannot be listed")}
-    where, args = _members_where(lab, chain,
-                                 mine if tracked == "no" else None)
-    total = int(engine.scalar(
-        f"SELECT COUNT(*) FROM wallet_verdicts v WHERE {where}",
-        tuple(args), default=0) or 0)
+
+    def count(label: str, skip: set | None) -> int:
+        w, a = _members_where(label, chain, skip)
+        return int(engine.scalar(
+            f"SELECT COUNT(*) FROM wallet_verdicts v WHERE {w}",
+            tuple(a), default=0) or 0)
+
+    skip = mine if tracked == "no" else None
+    where, args = _members_where(lab, chain, skip)
+    total = count(lab, skip)
+    tiers = not_tracked = None
+    if good:
+        # The segmented filter's numbers, from THIS reader under the SAME
+        # chain and Tracked filter as the list: a chip that says 41 opens a
+        # list of 41. The tiers never overlap, so All is their sum (a test
+        # holds it to the union's own count).
+        g, wv = count(GOOD, skip), count(WATCH, skip)
+        tiers = {"good": g, "watch": wv, "all": g + wv}
+        # "Not tracked yet · N" for THIS tier; None when who is tracked
+        # could not be read -- never 0.
+        not_tracked = None if mine is None else (
+            total if tracked == "no" else count(lab, mine))
     rank = " ".join(f"WHEN '{s}' THEN {i}" for s, i in wq.EVIDENCE_RANK.items())
     ev = f"CASE v.evidence_state {rank} ELSE -1 END"
     by = {"evidence": f"{ev} DESC, v.realised_usd IS NULL, v.realised_usd DESC",
           "worth": "w.worth_usd IS NULL, w.worth_usd DESC",
           "realised": "v.realised_usd IS NULL, v.realised_usd DESC",
           "recent": "w.last_seen IS NULL, w.last_seen DESC"}[order]
+    if lab == GOOD_OR_WATCH and order == "evidence":
+        # Both tiers on one page: the good ones first, then by evidence.
+        by = f"r.wallet IS NULL, {by}"
     lim = max(1, min(int(limit or 50), 5000))
     # A good wallet carries when it entered the roster and the roster's own
     # reason -- the words the Home-group card printed, not a re-derivation.
-    rcols = ", r.entered_at AS good_since, r.reason AS good_why" if good else ""
+    rcols = (", r.entered_at AS good_since, r.reason AS good_why, "
+             "r.wallet AS roster_wallet") if good else ""
     rjoin = (" LEFT JOIN wallet_roster r ON r.chain = v.chain "
              "AND r.wallet = v.wallet") if good else ""
     rows = engine.query(
@@ -340,14 +383,28 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
             # Whether to offer Track or say "tracked"; None (not False)
             # when the tracking store did not answer.
             x["tracked"] = None if mine is None else x["wallet"] in mine
+            # Which tier, and why, on every row: the roster's own reason for
+            # a good wallet, the verdict's evidence and realised P&L for one
+            # worth watching.
+            on_roster = bool(x.pop("roster_wallet", None))
+            x["tier"] = "good" if on_roster else "watch"
+            x["tier_why"] = ((x.get("good_why") or "on the good-wallet roster")
+                             if on_roster else _wr.watch_why(x))
         out.append(x)
     if good:
-        source = "good-wallet roster (wallet_roster) over the stored verdicts"
-        note = ("Wallets on the good-wallet roster: trader quality CONSISTENT "
-                "or better, or a PROVEN lifetime, and not marked poor, do not "
-                "follow or not a trader. The count is the roster's own. A "
-                "wallet whose history is not read yet has no verdict, so it "
-                "is not here yet: unknown, never not good.")
+        source = ("good-wallet roster (wallet_roster) and the worth-watching "
+                  "rule (wallet_roster.watch_sql) over the stored verdicts")
+        rule_good = ("Good: on the good-wallet roster -- trader quality "
+                     "CONSISTENT or better, or a PROVEN lifetime, and not "
+                     "marked poor, do not follow or not a trader. The count "
+                     "is the roster's own, and only these are announced.")
+        rule_watch = ("Worth watching: MEASURED or better evidence and a "
+                      "positive realised P&L, not marked poor, do not follow "
+                      "or not a trader, and not good yet. Never announced.")
+        note = {GOOD: rule_good, WATCH: rule_watch,
+                GOOD_OR_WATCH: f"{rule_good} {rule_watch}"}[lab] + (
+            " A wallet whose history is not read yet has no verdict, so it "
+            "is not here yet: unknown, never not good.")
     else:
         source = "stored quality verdicts (wallet_verdicts)"
         note = ("Wallets whose stored verdict carries "
@@ -357,6 +414,7 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
                 "it is.")
     return {"rows": out, "total": total, "label": lab, "chain": chain,
             "order": order, "orders": list(MEMBER_ORDERS), "tracked": tracked,
+            "tiers": tiers, "not_tracked": not_tracked,
             "limit": lim, "offset": max(0, int(offset or 0)),
             "source": source, "note": note}
 

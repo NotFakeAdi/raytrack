@@ -211,6 +211,13 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # The reply thread of a routed card (schema comment on ops_deliveries).
     ("ops_deliveries", "ADD COLUMN thread TEXT_"),
     ("ops_deliveries", "ADD COLUMN actor TEXT_"),
+
+    # A top trader's rank P&L beside its realised (the 2026-10-10 report):
+    # the open bag at the walk's price, the total, and its basis. NULL on
+    # every older play, which was ranked by realised alone.
+    ("wallet_plays", "ADD COLUMN unrealised_usd REAL_"),
+    ("wallet_plays", "ADD COLUMN total_usd REAL_"),
+    ("wallet_plays", "ADD COLUMN pnl_basis TEXT_"),
 ]
 
 

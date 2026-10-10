@@ -17,6 +17,12 @@
 // why it is waiting, because "history not read yet" is not a bad record.
 // Verdict and Type (the holder's scan-time group) filter on the SERVER, so
 // the pager's total and the export are the filtered set's.
+//
+// The 2026-10-10 report ("no list of wallets which were found from
+// /watchlist ca's which were put under /watch"): every wallet a /watch alert
+// named is here too, `found_as` "watch" -- merged into the same row when a
+// scan also found it ("holder+watch") -- with the watched tokens it was seen
+// on, and a "from watches" chip.
 
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
@@ -26,14 +32,41 @@ import { ExportMenu, WalletRowActions } from "./WalletActions";
 import { VerdictChip } from "./WalletQuality";
 import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Chain, DataState, Panel, TokenLink, WalletLink, ago, num, usd } from "../lib/ui";
+import { Badge, Body, Chain, DataState, Panel, TokenLink, WalletLink, ago, num, price, stamp, usd } from "../lib/ui";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 
 /** What the walk measured for the wallet ON the token it was found on. */
 interface TraderSide {
   token: string; symbol: string | null; rank: number | null; run_id: number | null;
   realised_usd: number | null; return_pct: number | null; invested_usd: number | null;
+  /** The rank's P&L said apart (the 2026-10-10 report): the open bag at the
+   *  walk's price, and the total it ranked by. Absent/null on a play ranked
+   *  by realised alone. */
+  unrealised_usd?: number | null; total_usd?: number | null; pnl_basis?: string | null;
+  /** No realised figure is "never sold" (sells 0) or UNKNOWN (it sold, no
+   *  sale priced -- `realised_why`). Null on a play recorded before. */
+  sells?: number | null; realised_why?: string | null;
+  /** What the open bag was valued at, and when; or why it has no mark. */
+  mark_usd?: number | null; mark_ts?: number | null;
+  still_holding?: boolean | null; unrealised_why?: string | null;
   strong: boolean; found_at: number | null; tokens: number | null;
+}
+
+/** The trader's realised word when it has no figure: "unknown" when it
+ *  sold (never "nothing" -- unknown is not zero), "nothing" when it never
+ *  sold, "unpriced" when the play does not say (recorded before sells). */
+function noRealised(t: TraderSide | null | undefined): { word: string; why?: string } {
+  if ((t?.sells ?? 0) > 0) {
+    return { word: "unknown", why: t?.realised_why ?? "it sold, but no sale could be priced against a known cost" };
+  }
+  if (t?.sells === 0) return { word: "nothing", why: "it has not sold" };
+  return { word: "unpriced" };
+}
+
+/** The watched tokens a /watch alert named the wallet on, newest first. */
+interface WatchSide {
+  tokens: { token: string; symbol: string | null; alerts: number; last_ts: number | null }[];
+  token_count: number; alerts: number; first_ts: number | null; last_ts: number | null;
 }
 
 interface Row {
@@ -41,10 +74,14 @@ interface Row {
   found_on: { token: string; symbol: string | null };
   found_at: number; runs: number; categories: string[]; because: string | null;
   category?: string | null;
-  /** holder | trader | holder+trader (.399). Absent on an older server. */
-  found_as?: "holder" | "trader" | "holder+trader";
+  /** Every way it was found, "+"-joined in the order holder, trader,
+   *  watch (holder+trader since .399; watch since the 2026-10-10 report).
+   *  Absent on an older server. */
+  found_as?: string;
   holder_rank?: number | null;
   trader?: TraderSide | null;
+  /** Present when a /watch alert named it. */
+  watch?: WatchSide | null;
   worth_usd: number | null; position_usd: number | null; stable_usd: number | null;
   trades: number; last_trade_ts: number | null; realised_usd: number | null;
   open_positions: number | null; history: string; evidence: string | null;
@@ -63,6 +100,9 @@ type VerdictCounts = { good?: number; not_good?: number; not_judged?: number };
 interface Page {
   rows: Row[]; total: number;
   counts?: { holder: number; trader: number; "holder+trader": number };
+  /** Per way found, inclusive (a holder+watch wallet counts under each):
+   *  the Found as chips' numbers. Absent on an older server. */
+  found_counts?: { holder: number; trader: number; watch: number };
   /** Per verdict over the list before the verdict filter; absent on a
    *  server that does not judge this list yet. */
   verdict_counts?: VerdictCounts;
@@ -107,11 +147,24 @@ function Verdict({ r }: { r: Row }) {
   );
 }
 
-/** The "Found as" chip: holder, trader, or both, with the rank on each side. */
+/** The parts of `found_as`: "holder+watch" -> ["holder", "watch"]. */
+const partsOf = (r: Row) => (r.found_as ?? "holder").split("+");
+
+/** "$ABC, $DEF +2 more": the watched tokens a /watch alert named it on. */
+function watchTokens(w: WatchSide | null | undefined): string {
+  if (!w?.tokens?.length) return "a watched token";
+  const named = w.tokens.slice(0, 3).map((t) => (t.symbol ? `$${t.symbol}` : `${t.token.slice(0, 6)}…`));
+  const more = w.token_count - named.length;
+  return named.join(", ") + (more > 0 ? ` +${more} more` : "");
+}
+
+/** The "Found as" chip: holder, trader, /watch alert -- each way it was
+ *  found, with the rank on each side. */
 function FoundAs({ r }: { r: Row }) {
-  const fa = r.found_as ?? "holder";
-  const holder = fa !== "trader";
-  const trader = fa !== "holder";
+  const parts = partsOf(r);
+  const holder = parts.includes("holder");
+  const trader = parts.includes("trader");
+  const watch = parts.includes("watch");
   const tSym = r.trader?.symbol ? `$${r.trader.symbol}` : "its token";
   return (
     <span className="stack">
@@ -122,10 +175,16 @@ function FoundAs({ r }: { r: Row }) {
       )}
       {trader && (
         <Badge tone={r.trader?.strong ? "ok" : "muted"}
-               title={`One of the top 30 traders of ${tSym} by realised P&L on that token`
+               title={`One of the top 30 traders of ${tSym} by ${r.trader?.pnl_basis ? "total P&L (realised + open bag)" : "realised P&L"} on that token`
                       + (r.trader?.strong ? " — a strong play" : "")
                       + ((r.trader?.tokens ?? 0) > 1 ? ` · trader on ${r.trader?.tokens} walked tokens` : "")}>
           trader{r.trader?.rank != null ? ` #${r.trader.rank}` : ""}
+        </Badge>
+      )}
+      {watch && (
+        <Badge tone="warn"
+               title={`Named by ${r.watch?.alerts ?? "a"} /watch alert${r.watch?.alerts === 1 ? "" : "s"} on ${watchTokens(r.watch)}`}>
+          /watch{r.watch?.alerts ? ` ×${r.watch.alerts}` : ""}
         </Badge>
       )}
     </span>
@@ -146,7 +205,7 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
   // Found as: filtered on the SERVER, so the pager's total and the export
   // are the filtered set's. One write clearing `doff`, like the sort above.
   const [foundAs, setFoundAs] = useUrlState<string>(
-    "dfound", "all", ["all", "holder", "trader"], ["doff"]);
+    "dfound", "all", ["all", "holder", "trader", "watch"], ["doff"]);
   // Verdict and Type: server-side too, one write each clearing `doff`.
   const [verdict, setVerdict] = useUrlState<string>(
     "verdict", "all", VERDICTS.map(([k]) => k), ["doff"]);
@@ -164,6 +223,8 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
     isEmpty: (d) => !(d as Page).rows?.length,
   });
   const counts = live.data?.counts;
+  // Inclusive per-way counts; an older server has only the exact combos.
+  const fc = live.data?.found_counts;
   const vc = live.data?.verdict_counts;
   // A server that answered without verdicts cannot filter by them: the
   // options say so rather than returning an unfiltered list under a label.
@@ -174,12 +235,13 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
       cell: (r) => (
         <span className="stack">
           <WalletLink chain={r.chain} address={r.wallet}
-                      from={r.run_id != null ? `discovery:${r.run_id}` : "Top Traders from Plays"} />
+                      from={r.run_id != null ? `discovery:${r.run_id}`
+                        : partsOf(r).includes("trader") ? "Top Traders from Plays" : "All wallets: from watches"} />
           <Chain chain={r.chain} />
         </span>
       ) },
     { key: "found_as", label: "Found as",
-      hint: "How Discovery found the wallet: a top HOLDER a scan kept, one of the top 30 TRADERS of a token a /scan or Discovery run walked, or both. Why it was found, never whether it is good.",
+      hint: "How the wallet was found: a top HOLDER a scan kept, one of the top 30 TRADERS of a token a /scan or Discovery run walked, a /WATCH alert on a watched token -- or several. Why it was found, never whether it is good.",
       cell: (r) => <FoundAs r={r} /> },
     { key: "verdict", label: "Verdict",
       hint: "Good: on the good-wallet roster (a consistent or proven trader, not marked poor, do-not-follow or not a trader). Not judged yet always says why; waiting is never not good.",
@@ -187,12 +249,26 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
     { key: "why", label: "Why",
       cell: (r) => r.category
         ? <Badge tone="info" title={r.because ?? ""}>{r.category.replace(/_/g, " ")}</Badge>
-        : r.found_as === "trader"
+        : r.found_as === "watch"
+          ? <span className="small" title="Named by a /watch alert; no holder scan read its wallet worth">
+              {r.because ?? "named by a /watch alert"}
+            </span>
+        : partsOf(r)[0] === "trader"
           ? <span className="small" title="Found by the token's top-30 walk; a holder scan never read its wallet worth">
               {r.trader?.realised_usd != null
                 ? <span className={r.trader.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.trader.realised_usd)}</span>
-                : <span className="muted">unpriced</span>}
+                : <span className="muted" title={noRealised(r.trader).why}>{noRealised(r.trader).word}</span>}
               <span className="muted"> realised on the token{r.trader?.return_pct != null ? ` · ${r.trader.return_pct.toFixed(0)}%` : ""}</span>
+              {/* The open bag, said as unrealised -- never folded into the
+                  realised figure beside it -- with what it was valued at
+                  and when. */}
+              {r.trader?.unrealised_usd != null ? (
+                <span title={r.trader.mark_usd != null ? `valued at ${price(r.trader.mark_usd)} a token${r.trader.mark_ts ? ` (${stamp(r.trader.mark_ts)})` : ""}` : undefined}>
+                  {" · "}<span className={r.trader.unrealised_usd >= 0 ? "ok" : "bad"}>{usd(r.trader.unrealised_usd)}</span>
+                  <span className="muted"> unrealised (open bag)</span></span>
+              ) : r.trader?.still_holding && r.trader?.unrealised_why ? (
+                <span className="muted" title={r.trader.unrealised_why}> · open bag not marked</span>
+              ) : null}
             </span>
           : <span className="muted small" title="under $20K, and not dormant or fresh, by today's rule">not a top wallet</span> },
     { key: "found", label: "Found on",
@@ -200,11 +276,20 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
         <span>
           <TokenLink chain={r.chain} token={r.found_on.token} symbol={r.found_on.symbol} />
           <span className="muted small"> · {r.found_at ? `${ago(r.found_at)} ago` : "—"}{r.runs > 1 ? ` · ${r.runs} scans` : ""}</span>
-          {r.found_as === "holder+trader" && r.trader && r.trader.token !== r.found_on.token && (
+          {partsOf(r).includes("holder") && partsOf(r).includes("trader") && r.trader && r.trader.token !== r.found_on.token && (
             <div className="muted small">
               trader on <TokenLink chain={r.chain} token={r.trader.token} symbol={r.trader.symbol} />
             </div>
           )}
+          {/* The watched tokens a /watch alert named it on, newest first. */}
+          {r.watch?.tokens?.length ? (
+            <div className="muted small">
+              /watch on {r.watch.tokens.slice(0, 3).map((t, i) => (
+                <span key={t.token}>{i ? ", " : ""}<TokenLink chain={r.chain} token={t.token} symbol={t.symbol} /></span>
+              ))}{r.watch.token_count > 3 ? ` +${r.watch.token_count - 3} more` : ""}
+              {r.watch.last_ts ? ` · last ${ago(r.watch.last_ts)} ago` : ""}
+            </div>
+          ) : null}
         </span>
       ) },
     { key: "worth", label: "Worth", align: "right", orderKey: "worth",
@@ -228,8 +313,8 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
   const both = counts?.["holder+trader"] ?? 0;
   return (
     <Panel
-      title={`${num(live.data?.total)} wallets from Discovery`}
-      note="Every wallet a Discovery scan kept as a top holder — freshie, dormant, whale, or $100K+ in wallet, holding or stables — and the top 30 traders of every token a /scan or Discovery run walked, once each. Opening one reads its history if it has not been read."
+      title={`${num(live.data?.total)} wallets found`}
+      note="Every wallet a Discovery scan kept as a top holder — freshie, dormant, whale, or $100K+ in wallet, holding or stables — the top 30 traders of every token a /scan or Discovery run walked, and every wallet a /watch alert named on a watched token, once each. Opening one reads its history if it has not been read."
       actions={<>
         {/* THE DEFAULT VIEW'S OWN EXPORT. The page opens here, and its
             only menu exported the OTHER view -- a file about different
@@ -248,11 +333,13 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
     >
       <div className="filters wrap">
         <Segmented label="Found as" value={foundAs} onChange={setFoundAs}
-                   title="Holder and trader each include the wallets found as both."
+                   title="Each includes the wallets also found another way (a holder that a /watch alert also named is under both)."
                    options={[
                      ["all", "all"],
-                     ["holder", counts ? `holders · ${num(counts.holder + both)}` : "holders"],
-                     ["trader", counts ? `traders · ${num(counts.trader + both)}` : "traders"],
+                     ["holder", fc ? `holders · ${num(fc.holder)}` : counts ? `holders · ${num(counts.holder + both)}` : "holders"],
+                     ["trader", fc ? `traders · ${num(fc.trader)}` : counts ? `traders · ${num(counts.trader + both)}` : "traders"],
+                     ["watch", fc ? `from watches · ${num(fc.watch)}` : "from watches",
+                      live.data && !fc ? "This server does not list /watch wallets yet." : undefined],
                    ]} />
         <Segmented label="Verdict" value={verdict} onChange={setVerdict}
                    title="Good is the Good wallets tab's rule. Not judged yet: its history is not read, or it has no trades recorded; never a bad record."
@@ -271,6 +358,8 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
               ? "No wallet matches these filters."
               : foundAs === "trader"
               ? "No trader yet. Every /scan or Discovery run on a Solana token walks its top 30 traders; they land here when the walk finishes."
+              : foundAs === "watch"
+              ? "No /watch alert has named a wallet yet. When a watched token's buyer trips a judge, the wallet lands here with the token."
               : "No top wallets yet. Run a Discovery scan on a contract; the wallets it keeps land here."}>
         {(d) => (
           <DataTable

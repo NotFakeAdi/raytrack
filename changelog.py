@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.414",
+        "headline": "Cards look finished: no gaps around boxes, fuller 1h/24h updates",
+        "changed": [
+            "<b>No more holes</b> above and below the box on every card — "
+            "Telegram already spaces a quote box, so the extra blank lines are gone.",
+            "<b>The 1h and 24h updates</b> say who it is (Whale, Dormant wallet), "
+            "the position now against the alert, buys/sells since, and the "
+            "market cap now with its move — plus a Chart link.",
+        ],
+    },
+    {
         "version": "2026.09.25.413",
         "headline": "New card design for updates: 1h/24h updates, tracking updates, 2x/3x replies, good-wallet changes",
         "changed": [

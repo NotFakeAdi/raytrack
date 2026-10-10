@@ -103,7 +103,8 @@ is `cardkit.card` (`audit/cardkit.py`) -- HEAD (icon, bold CAPS tag +
 figure, ticker link; at most 40 wide) / WHO or SUB / one WHY; ONE blockquote
 panel of label-value rows (at most 4; digests at most 3 entries of row +
 `<code>`); FOOT `CA <code>` + italic meta (Tx · Dashboard · room · DYOR).
-One blank line between blocks, none inside. Budgets ALERT 9/700, DIGEST
+One blank line between blocks, none inside, and NONE beside a quote
+(`QUOTE_GAP` "\n": the box's own margin is the gap; owner 2026-10-10). Budgets ALERT 9/700, DIGEST
 12/1100, OPS 10/1200 + 1 fold, PANEL 3600; over budget raises under
 `CARDKIT_STRICT=1` (the tests) and only logs in production. Copy = 📋
 buttons for one wallet, `<code>` for several. No scores on alerts. The room

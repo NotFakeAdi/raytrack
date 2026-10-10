@@ -74,9 +74,7 @@ TOP    HEAD  {icon} <b>{TAG}[ {figure}]</b> · {ticker link | subject}     alway
        WHO   {name|phrase} · <a href="{wallet}">{short}</a>[ · {quality}] single-wallet cards
        SUB   {one summary sentence}                                      token / crowd / ops cards
        WHY   {why icon} {one sentence}                                   optional
-       (blank line)
 PANEL  <blockquote>{row}\n{row}…</blockquote>                            1-4 rows; digest: 3 entries + "and N more"
-       (blank line)
 [SECTIONS / FOLD]                                                        PANEL budget only (FOLD also on OPS)
        (blank line)
 FOOT   CA <code>{full CA}</code>                                         every single-token card
@@ -87,9 +85,10 @@ FOOT   CA <code>{full CA}</code>                                         every s
 **Spacing** (`cardkit.card` builds it; `cardkit.violations` checks it):
 blocks joined by one blank line (`ZONE_GAP`); never `\n\n\n`; never a leading
 or trailing newline; inside a quote no blank lines and no `\n` against its
-tags; never two quotes in a row. The gap after `</blockquote>` is `QUOTE_GAP`
-(one place, default `"\n\n"`): if a client draws a double gap after a quote,
-set it to `"\n"` and nothing else changes.
+tags; never two quotes in a row. NO blank line on either side of a quote:
+`QUOTE_GAP` is `"\n"` because Telegram draws the box with its own margin, and
+a blank line beside it showed as a hole above and below every panel on the
+owner's phone ("I dont think this is the updated card", 2026-10-10).
 
 **Widths** (visible columns, emoji = 2, `…` `·` `−` `▲` = 1):
 
@@ -316,7 +315,7 @@ cardkit-built HTML; `money()` / `usd()` output is already escaped; `link()`
 escapes its href.
 
 ```python
-CAP, ZONE_GAP, QUOTE_GAP                    # 4096, "\n\n", "\n\n"
+CAP, ZONE_GAP, QUOTE_GAP                    # 4096, "\n\n", "\n"
 HEAD_MAX, LINE_MAX, WHO_MAX = 40, 50, 44
 PANEL_ROWS, ENTRIES, TICK_MAX = 4, 3, 12
 Budget(name, lines, chars, quotes, folds, exact=False); ALERT, DIGEST, OPS, PANEL

@@ -209,6 +209,7 @@ def due(limit: int = 10) -> list[dict]:
     """
     return engine.query(
         "SELECT f.*, a.chat_id, a.message_id, a.symbol, a.alert_type, "
+        "a.trigger_mcap AS trigger_mcap, "
         "i.signal_score FROM alert_followups f "
         "JOIN alerts a ON a.id=f.alert_id "
         "JOIN tracking t ON t.chat_id=a.chat_id AND t.chain=f.chain "

@@ -54,10 +54,12 @@ from . import chains
 
 CAP = 4096
 ZONE_GAP = "\n\n"
-# The gap after a `</blockquote>`. Telegram draws a quote with its own margin
-# on some clients; if the owner's phone shows a double gap after the panel,
-# this is the ONE place to set it to "\n" -- nothing else changes.
-QUOTE_GAP = "\n\n"
+# The gap around a quote box. Telegram draws a quote with its own margin, so
+# a blank line beside it doubled the space: the owner's phone showed a hole
+# above and below every panel ("I dont think this is the updated card",
+# 2026-10-10). No blank line on EITHER side of a <blockquote>; the box's own
+# margin is the spacing.
+QUOTE_GAP = "\n"
 # Visible widths (emoji = 2). Line 1 never wraps at HEAD_MAX; TOP and PANEL
 # lines aim for 36 and stop at LINE_MAX -- 50, not the 48 first drawn,
 # because the longest FIXED honest phrase ("Record none yet, history before
@@ -693,12 +695,14 @@ def wallet_line(addr) -> str | None:
 
 
 def meta(*, chain=None, tx=None, tx_label: str = "Tx", dashboard=None,
-         bits=(), dyor: bool = False) -> str | None:
+         bits=(), dyor: bool = False, chart=None) -> str | None:
     """The italic last line: `Tx · Dashboard · {chain} · {bits} · DYOR`.
 
     Tx only when one transaction is what the card reports. The chain only
     when it is not Solana. Empty bits are dropped; nothing left, no line."""
     parts = []
+    if chart:
+        parts.append(link(url(chain, "chart", chart), "Chart"))
     if tx:
         parts.append(link(url(chain, "tx", tx), tx_label))
     if dashboard:
@@ -773,7 +777,10 @@ def card(head_html: str, *, top=(), panel_html: str | None = None,
     for i, blk in enumerate(blocks):
         if i:
             prev = blocks[i - 1][-1]
-            if not (prev.endswith("</blockquote>") and QUOTE_GAP == "\n"):
+            nxt = blk[0]
+            beside_quote = (prev.endswith("</blockquote>")
+                            or nxt.startswith("<blockquote"))
+            if not (beside_quote and QUOTE_GAP == "\n"):
                 elements.append("")
         elements.extend(blk)
     text = fit(elements, cap)
@@ -825,6 +832,38 @@ _CODE_ONLY = re.compile(r"^<code>[^<]*</code>$")
 _MORE = re.compile(r"^<i>and \d+ more .*</i>$")
 
 
+def _blocks(text: str) -> list[list[str]]:
+    """The card's blocks: split at a blank line AND at a quote box's edges.
+    A quote is its own block with or without a blank line beside it --
+    QUOTE_GAP is "\n" now, so the box's margin is the only gap."""
+    out: list[list[str]] = []
+    cur: list[str] = []
+    in_quote = False
+    for line in (text.split("\n") if text else []):
+        if not in_quote and line == "":
+            if cur:
+                out.append(cur)
+                cur = []
+            continue
+        if not in_quote and line.startswith("<blockquote"):
+            if cur:
+                out.append(cur)
+            cur = [line]
+            in_quote = not line.endswith("</blockquote>")
+            if not in_quote:
+                out.append(cur)
+                cur = []
+            continue
+        cur.append(line)
+        if in_quote and line.endswith("</blockquote>"):
+            in_quote = False
+            out.append(cur)
+            cur = []
+    if cur:
+        out.append(cur)
+    return out
+
+
 def _outside_folds(text: str) -> str:
     return re.sub(r"<blockquote expandable>.*?</blockquote>", "", text,
                   flags=re.S)
@@ -833,7 +872,7 @@ def _outside_folds(text: str) -> str:
 def shape(text: str) -> dict:
     """The measurements the budget, the tests and /qa read."""
     text = str(text or "")
-    blocks = [b.split("\n") for b in text.split("\n\n")] if text else []
+    blocks = _blocks(text)
     outside = _outside_folds(text)
     lines = [l for l in outside.split("\n") if visible(l).strip()]
     all_lines = text.split("\n")

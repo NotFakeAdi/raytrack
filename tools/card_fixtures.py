@@ -1172,18 +1172,52 @@ def _notes(which: str):
     raise KeyError(which)
 
 
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def scan_holders(n: int = 50, *, notable: int = 17, price: float = 0.0011,
+                 circulating: float = 902_000_000.0) -> list[dict]:
+    """`n` holder rows in `audit.scan.one()`'s shape (the keys the scan card,
+    the coordination pass and the scan diff read): distinct owners, entry
+    slots and no shared funder, so nothing is coordinated. `pct` is the
+    share of the float, `positionUsd` that share at `price`."""
+    rows = []
+    for i in range(n):
+        pct = round(2.5 * 0.93 ** i, 3)
+        qty = pct / 100 * circulating
+        rows.append({
+            "rank": i + 1,
+            "owner": "".join(_B58[(i * 7 + k * 13) % 58] for k in range(44)),
+            "uiAmount": qty, "pct": pct, "pctSupply": round(pct * 0.902, 3),
+            "label": "rich" if i < notable else "holder",
+            "labels": ["rich"] if i < notable else [],
+            "notable": i < notable, "entrySlot": 301_400_000 + i * 37,
+            "entryTs": int(time.time()) - 6 * 86400 + i * 600,
+            "funder": None, "positionUsd": round(qty * price),
+            "buys": None, "sells": None, "usdKnown": False, "usdTotal": 0})
+    return rows
+
+
 def _panel(which: str):
     """Command replies and panels (PANEL budget), current renderers."""
     from audit import render
     now = int(time.time())
     if which == "price":
+        # The keys `quote.quote` returns: the market's change24h/change1h
+        # (not a `change` dict nothing reads) and `holders.owners` in
+        # `quote._chain`'s shape (not `count`, which printed "too many
+        # accounts to read quickly" in the gallery).
         return render.price_card({
-            "mint": HIGGS, "found": True, "symbol": "HIGGS",
+            "mint": HIGGS, "chain": "solana", "found": True, "symbol": "HIGGS",
             "market": {"priceUsd": 0.000421, "marketCap": 1_100_000,
                        "liquidityUsd": 96_000, "volume24h": 1_900_000,
-                       "change": {"h1": -2.1, "h6": 8.0, "h24": 12.0}},
+                       "change24h": 12.0, "change1h": -2.1},
             "token": {"mintAuthority": None, "freezeAuthority": None},
-            "holders": {"count": 1284}}), render.price_keyboard(HIGGS)
+            "holders": {"owners": 1284, "capped": False, "topFailed": False,
+                        "countFailed": False,
+                        "top": [2.5, 2.4, 2.3, 2.3, 2.1, 2.0, 2.0, 1.9,
+                                1.8, 1.7], "top10Pct": 21.0,
+                        "pooledPct": 9.8}}), render.price_keyboard(HIGGS)
     if which == "holders":
         return render.holder_card(
             HIGGS, "HIGGS", 1284,
@@ -1193,32 +1227,40 @@ def _panel(which: str):
             asked=86400, measured=(974, 86400), span="24h"), \
             render.holder_keyboard(HIGGS)
     if which == "scan":
+        # Fifty holder rows in `scan.one()`'s shape, so the Coordination box
+        # counts the 50 the Top holders box says were scanned (it read "among
+        # 0 scanned holders" under "50 scanned"), and the stats are what
+        # `_serialise` sums from them.
+        holders = scan_holders(50, notable=17)
+        notable = [h for h in holders if h["notable"]]
         data = {"token": {"mint": HIGGS, "symbol": "HIGGS",
                           "mintedTs": now - 9 * 86400,
                           "mintAuthority": None, "freezeAuthority": None},
                 "market": {"marketCap": 1_100_000, "liquidityUsd": 96_000,
-                           "volume24h": 1_900_000},
-                "stats": {"uniqueOwners": 1284, "pooledPct": 9.8,
-                          "scanned": 50, "notable": 17, "notablePct": 13.2,
+                           "volume24h": 1_900_000, "priceUsd": 0.0011},
+                "stats": {"uniqueOwners": 1284, "ownersCapped": False,
+                          "pooledPct": 9.8, "scanned": len(holders),
+                          "notable": len(notable),
+                          "notablePct": round(sum(h["pct"] for h in notable), 2),
                           "flaggedPct": 0, "entryUnknown": 2},
                 "entry": {"priced": 48, "of": 50, "missing": 2,
                           "missReason": "older than price history",
                           "avgMcap": 277_000, "avgPriceUsd": 0.000277,
                           "meanPriceUsd": 0.000382, "sinceAvgPct": 37},
-                "holders": []}
+                "holders": holders}
         return render.summary(data), None
     if which == "dormant":
         rows = [{"wallet": DORMANT, "gapSec": 47 * 86400, "wokeSec": 900,
                  "at": now - 3600, "buyUsd": 548, "buys": 1,
                  "buyTs": now - 3600, "checked": 1, "labels": ["dormant_10d"],
                  "posAt": now - 3600, "why": ["silent for 47 days"],
-                 "costUsd": 548, "qty": 512_000, "soldUsd": 0},
+                 "costUsd": 548, "heldTokens": 512_000, "soldUsd": 0},
                 {"wallet": HEEHAW_BUYER, "gapSec": 33 * 86400,
                  "wokeSec": 600, "at": now - 7200, "buyUsd": 4200, "buys": 2,
                  "buyTs": now - 7200, "checked": 1,
                  "labels": ["dormant_10d", "whale"], "posAt": now - 7200,
                  "why": ["silent for 33 days"], "costUsd": 4200,
-                 "qty": 9_000_000, "soldUsd": 1700}]
+                 "heldTokens": 9_000_000, "soldUsd": 1700}]
         return render.dormant_card("HIGGS", HIGGS, rows)
     if which == "watchlist":
         rows = [{"mint": HIGGS, "chain": "solana", "symbol": "HIGGS",
@@ -1227,7 +1269,8 @@ def _panel(which: str):
                                                 "expires_in": 32100}},
                 {"mint": BOCCA, "chain": "solana", "symbol": "BOCCA",
                  "until": now + 21 * 3600, "alerts": 0, "mcap": 122_000,
-                 "mcapAt": 109_000, "tracking": {"tracking": False}},
+                 "mcap_age": 480, "mcapAtWatch": 109_000,
+                 "tracking": {"tracking": False}},
                 {"mint": PEPE, "chain": "base", "symbol": "PEPE",
                  "until": now + 2 * 86400 + 4 * 3600, "alerts": 1,
                  "mcap": 3.1e9, "tracking": {"tracking": False}}]
@@ -1235,7 +1278,7 @@ def _panel(which: str):
     if which == "tracking_panel":
         st = {"tracking": True, "status": "active", "expires_in": 32100,
               "events": ["whale_buy", "sell", "exit", "price_move"],
-              "intervals": ["15m"], "thresholds": {"min_usd": 500,
+              "intervals": ["15m"], "thresholds": {"add_usd": 500,
                                                    "price_pct": 20}}
         return render.tracking_panel(st, HIGGS, "HIGGS"), \
             render.track_keyboard("solana", HIGGS, st)
@@ -1302,16 +1345,31 @@ def _panel(which: str):
                                      "statements": ["9 of 55 sells won"]}}}
         return render.wallet_check(r, page), render.check_keyboard("s1", page)
     if which == "deep_dive":
-        h = {"owner": BUYER, "rank": 3, "labels": ["dormant_10d", "whale"],
-             "pct": 1.2, "positionUsd": 25_400.0, "entryMcap": 6_700_000,
-             "buys": 26, "sells": 14, "usdKnown": True, "usdTotal": 312_000,
-             "positionCount": 9, "positions": [{"symbol": "HIGGS",
-                                                 "usd": 25_400}],
-             "chain": "solana", "symbol": "HIGGS", "idleSec": 33 * 86400,
-             "gmgn": {"statsKnown": True, "winRate": 41.0, "tokens": 22,
-                      "realisedUsd": 11_900, "netUsd": 23_200,
-                      "avgHoldSec": 86400}}
-        return render.wallet(h, 2, 50), None
+        from audit import command as _cmd
+        # A Solana holder row as `scan.one()` writes it (no symbol, no chain:
+        # those come from the scan, through `holder_view`, as the pager does).
+        # The money agrees with itself the way `value_activity` makes it:
+        # floating = holding - open cost, net = proceeds + holding - cost,
+        # and the first entry, the average and the move since all sit on one
+        # supply ($2.1M first, $3.0M average, ~$8.3M now).
+        row = {"owner": BUYER, "rank": 3, "labels": ["dormant_10d", "whale"],
+               "pct": 1.2, "positionUsd": 25_400.0, "entryMcap": 2_100_000,
+               "pnlPct": 294.0, "buys": 26, "sells": 14, "usdKnown": True,
+               "usdTotal": 312_000, "positionCount": 9,
+               "positions": [{"symbol": "HIGGS", "usd": 25_400}],
+               "dormantGapSec": 33 * 86400,
+               "lastActiveBeforeTs": now - 33 * 86400,
+               "pnl": {"costUsd": 18_000, "openCostUsd": 9_200,
+                       "floatingUsd": 16_200, "floatingPct": 176.1,
+                       "realisedUsd": 14_600, "holdingUsd": 25_400,
+                       "netUsd": 22_000, "netPct": 122.2,
+                       "avgMcap": 3_000_000, "hasSold": True},
+               "gmgn": {"statsKnown": True, "winRate": 41.0, "tokens": 22,
+                        "realisedUsd": 11_900, "netUsd": 23_200,
+                        "avgHoldSec": 86400}}
+        result = {"token": {"mint": HIGGS, "symbol": "HIGGS"},
+                  "gmgnStatus": None, "holders": [row]}
+        return render.wallet(_cmd.holder_view(result, row), 2, 50), None
     if which == "progress":
         return render.progress(HIGGS, "wallets", 31, 50, 42), None
     if which == "scan_busy":
@@ -1420,6 +1478,13 @@ PENDING: list[Fixture] = [
        kind="daily_report"),
     _g("5E Announcements", "locked room", lambda: _panel("locked"),
        "access.locked_message", budget="panel", kind="locked"),
+    # Pending, not in COMMAND_FIXTURES: `full_list` is still v2 (no cardkit
+    # head), so the skeleton test would refuse it until it is ported. Drawn
+    # here so the gallery shows the real a:L pages; its honesty is pinned
+    # by tests.py's test_the_full_list_says_what_each_entry_was.
+    _g("5E Commands", "📋 list them all at once (a:L)",
+       lambda: _command("full_list"), "render.full_list", budget="panel",
+       kind="scan"),
 ]
 
 #: CARD SYSTEM v3, family 7 (ops) and the announcements: on cardkit, so in
@@ -1516,13 +1581,47 @@ def _command(which: str):
                        "twitter": "https://x.com/higgs"},
             "token": {"mintAuthority": None, "freezeAuthority": None},
             "holders": {"owners": 1284, "capped": False,
-                        "top": [2.5, 2.4, 2.3, 2.3, 2.1], "top10Pct": 23.0,
+                        "top": [2.5, 2.4, 2.3, 2.3, 2.1, 2.0, 2.0, 1.9,
+                                1.8, 1.7], "top10Pct": 21.0,
                         "pooledPct": 9.8}}), render.price_keyboard(HIGGS)
     if which == "holders_unanswered":
         return render.holder_card(
             HIGGS, "HIGGS", 1284, [render._holder_row("1h", 1284, 1272)],
             asked=6 * 3600, measured=None, span="6h",
             first_seen=(1200, 3 * 3600)), render.holder_keyboard(HIGGS)
+    if which == "holders_first_ask":
+        # A token nobody here has counted before: `holder_report` reads the
+        # series BEFORE writing this count, so there is no earlier record.
+        return render.holder_card(
+            HIGGS, "HIGGS", 1284, [render._holder_row("1h", 1284, 1272)],
+            asked=6 * 3600, measured=None, span="6h", first_seen=None,
+            chain="solana"), render.holder_keyboard(HIGGS)
+    if which == "full_list":
+        # 📋 "List them all at once" (a:L): `full_list` on a scan result,
+        # holders as `scan.one()` writes them -- one bought (entry cap, move
+        # since, money on both bases), one airdropped, one never priced.
+        rows = scan_holders(3, notable=3)
+        rows[0].update({"owner": BUYER, "labels": ["dormant_10d", "whale"],
+                        "entryMcap": 2_100_000, "pnlPct": 294.0, "buys": 26,
+                        "sells": 14, "usdKnown": True, "usdTotal": 312_000,
+                        "positionCount": 9, "positionUsd": 25_400,
+                        "dormantGapSec": 33 * 86400,
+                        "pnl": {"costUsd": 18_000, "openCostUsd": 9_200,
+                                "floatingUsd": 16_200, "floatingPct": 176.1,
+                                "realisedUsd": 14_600, "holdingUsd": 25_400,
+                                "netUsd": 22_000, "netPct": 122.2,
+                                "avgMcap": 3_000_000, "hasSold": True}})
+        rows[1].update({"owner": UNCLE, "labels": ["fresh"],
+                        "entryHow": "airdrop", "entryFrom": FUNDER,
+                        "buys": 0, "sells": 0})
+        rows[2].update({"owner": DORMANT, "labels": ["rich"],
+                        "entryPriceMiss": "older than price history",
+                        "buys": 3, "sells": 0, "usdKnown": True,
+                        "usdTotal": 48_000, "positionCount": 4})
+        with nicknames(NAMES):
+            return render.full_list({"token": {"mint": HIGGS,
+                                               "symbol": "HIGGS"},
+                                     "holders": rows})[0], None
     if which == "scan_evm_diff":
         data = {"chain": "base",
                 "token": {"mint": PEPE, "symbol": "PEPE", "chain": "base",
@@ -1531,21 +1630,27 @@ def _command(which: str):
                           "proxy": False},
                 "market": {"marketCap": 3.1e9, "liquidityUsd": 42_000_000,
                            "volume24h": 310_000_000},
-                "stats": {"uniqueOwners": 412_000, "pooledPct": 21.4,
+                # Blockscout gave a count, so it is exact (not a floor).
+                "stats": {"uniqueOwners": 412_000, "ownersCapped": False,
+                          "pooledPct": 21.4,
                           "scanned": 40, "notable": 9, "notablePct": 4.1,
                           "flaggedPct": 0},
                 "absent": {"insider": True, "bundle": True},
                 "holders": [],
+                # What `scan_diff.compare` returns: an "upsized" row is a
+                # QUANTITY move (`qty_pct`; the token rose 12%, so $1.0k ->
+                # $2.0k is +78.6% tokens), `pct` the dollar change beside it.
                 "diff": {"available": True, "gap_seconds": 3 * 3600,
                          "market": {"mcap_pct": 12.0, "liquidity_pct": -3.0,
                                     "holders_now": 412_040,
                                     "holders_then": 412_000},
                          "changes": [
                              {"kind": "new", "owner": EVM_BUYER, "usd": 1200.0,
-                              "pct": 0.12, "labels": ["whale"]},
+                              "pct": 0.12, "labels": ["whale"],
+                              "worth": 1_840_000.0},
                              {"kind": "gone", "owner": OTHER, "was": 900.0},
                              {"kind": "upsized", "owner": UNCLE, "was": 1000.0,
-                              "usd": 2000.0, "pct": 100.0}]}}
+                              "usd": 2000.0, "pct": 100.0, "qty_pct": 78.6}]}}
         with nicknames(NAMES):
             return render.summary(data), None
     if which == "scan_first":
@@ -1692,6 +1797,9 @@ COMMAND_FIXTURES: list[Fixture] = [
        "holders", traits=TOKEN, mint=HIGGS),
     _c("/holders · a window it cannot answer yet",
        lambda: _command("holders_unanswered"), "render.holder_card",
+       "holders", traits=TOKEN, mint=HIGGS),
+    _c("/holders · first ask, no earlier record",
+       lambda: _command("holders_first_ask"), "render.holder_card",
        "holders", traits=TOKEN, mint=HIGGS),
     _c("/scan summary", lambda: _panel("scan"), "render.summary", "scan",
        traits=TOKEN, mint=HIGGS),

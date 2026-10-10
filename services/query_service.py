@@ -1128,10 +1128,17 @@ def scan_detail(chat_id, chain: str, token: str) -> dict:
     if not latest:
         return {"ok": False, "reason": "this chat has not scanned that token"}
     prior = scan_diff.previous(chat_id, chain, token, before=latest["ts"])
+    # The price and the floor flag ride along too: a position move is sized
+    # from the quantity at the latest scan's price, and a holder count is
+    # compared only when neither side was a floor -- the same two facts the
+    # live path hands `compare`, or the room and the page would disagree.
     diff = scan_diff.compare({"holders": latest.get("holders") or [],
                               "market": {"marketCap": latest.get("mcap_usd"),
-                                         "liquidityUsd": latest.get("liquidity_usd")},
-                              "stats": {"uniqueOwners": latest.get("holder_count")}},
+                                         "liquidityUsd": latest.get("liquidity_usd"),
+                                         "priceUsd": latest.get("price_usd")},
+                              "stats": {"uniqueOwners": latest.get("holder_count"),
+                                        "ownersCapped": (latest.get("summary") or {})
+                                        .get("ownersCapped")}},
                              prior,
                              # THE LATEST SCAN'S OWN TIME. Without it the
                              # noise gate measures from NOW, so the same

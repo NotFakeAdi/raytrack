@@ -48,8 +48,7 @@ THRESHOLDS = {
     "position_pct": 25.0,      # relative move in a position, either direction
     "position_usd": 25.0,      # ...and it must also clear this in dollars
     "new_usd": 25.0,           # a newly-notable wallet worth mentioning
-    "exit_usd": 25.0,          # a position that went to nothing
-    "score_points": 10.0,      # a wallet score that moved this far
+    "exit_usd": 25.0,          # a position that left the scanned holders
     "worth_usd": 10_000.0,     # a wallet crossing into whale territory
     "min_seconds": 60,         # two scans closer together than this are one
 }
@@ -94,9 +93,34 @@ def _holders(result: dict) -> list[dict]:
         owner = h.get("owner") or h.get("address")
         if not owner:
             continue
+        # THE KEYS A SCAN ACTUALLY WRITES. This read `usd`/`valueUsd`,
+        # `scores` and `tradeCount` -- none of which `scan.one()` or
+        # `scan_evm.one()` puts on a holder row -- so in production every
+        # position was None, "Added to"/"Reduced" never fired, "New" had no
+        # dollar figure and every notable "Gone" read "was unpriced". The
+        # tests seeded `usd` by hand and passed. Each key still falls back to
+        # its own stored name, so normalising twice stays normalising once.
+        trades = h.get("tradeCount")
+        if trades is None:
+            trades = h.get("trades")
+        if trades is None and h.get("buys") is not None \
+                and h.get("sells") is not None:
+            trades = h["buys"] + h["sells"]
+        if h.get("historyPartial"):
+            # A count read from part of the history is a floor, and "0 → 3
+            # trades" between a partial read and a full one is the read
+            # changing, not the wallet starting to trade.
+            trades = None
         out.append({
             "owner": owner,
-            "usd": h.get("usd") if h.get("usd") is not None else h.get("valueUsd"),
+            "usd": next((v for v in (h.get("usd"), h.get("valueUsd"),
+                                     h.get("positionUsd")) if v is not None),
+                        None),
+            # The balance itself, so a move is decided from what the wallet
+            # DID (tokens in or out), never from dollars that also move with
+            # the price.
+            "qty": h.get("uiAmount") if h.get("uiAmount") is not None
+                   else h.get("qty"),
             # IDEMPOTENT, AND IT HAD TO BE. `capture()` normalises a
             # scan's holders through here and STORES the result; then
             # `scan_detail` feeds those stored rows back through
@@ -112,12 +136,18 @@ def _holders(result: dict) -> list[dict]:
                    else h.get("pct"),
             "notable": bool(h.get("notable")),
             "labels": sorted(h.get("labels") or []),
-            "worth": next((v for v in (h.get("worthUsd"), h.get("usdTotal"),
+            # `usdTotal` only where it was read: a scan row carries it as 0
+            # beside `usdKnown: False`, and "worth $0 → $15k" between a failed
+            # read and a good one is a claim about a lookup, not the wallet.
+            "worth": next((v for v in (h.get("worthUsd"),
+                                       h.get("usdTotal")
+                                       if h.get("usdKnown") is not False else None,
                                        h.get("worth")) if v is not None), None),
-            "scores": {k: v for k, v in (h.get("scores") or {}).items()
-                       if isinstance(v, (int, float))} or None,
-            "trades": h.get("tradeCount") if h.get("tradeCount") is not None
-                      else h.get("trades"),
+            # No `scores`: nothing on a scan row is a score this could diff,
+            # and `rating.score` is a ranking that claims a precision it does
+            # not have (audit/rating.py) -- "score 41 → 52" would be noise
+            # dressed as a finding.
+            "trades": trades,
         })
     return out
 
@@ -143,7 +173,11 @@ def capture(result: dict, *, chat_id, chain: str, token: str,
          engine.encode(_holders(result)),
          engine.encode({"symbol": (result.get("token") or {}).get("symbol"),
                         "topNPct": s.get("topNPct"),
-                        "flaggedPct": s.get("flaggedPct")})))
+                        "flaggedPct": s.get("flaggedPct"),
+                        # Whether holder_count is a floor (a paging cap, or
+                        # an EVM explorer with no count). Two floors differ
+                        # by where the cap fell, not by who arrived.
+                        "ownersCapped": s.get("ownersCapped")})))
     _prune(chat_id, chain, token)
     return row_id
 
@@ -204,22 +238,30 @@ def history(chat_id, chain: str, token: str, limit: int = 10) -> dict:
 
 # ---------------------------------------------------------------- diffing --
 
-def _moved(now_usd, then_usd) -> tuple[bool, float | None]:
+def _moved(now_qty, then_qty, price) -> tuple[bool, float | None]:
     """Did a position move enough to be worth a line? Relative AND absolute.
 
     Either test alone is wrong in a way that shows up immediately on real
     tokens: percentage alone reports a $12 dust position tripling, and dollars
     alone reports a whale trimming 2% of a large bag as though something
     happened.
+
+    Decided from the QUANTITY, never from the dollar value. A position's
+    dollars are balance x price, so a token up 30% between two scans would
+    have marked every bag over $25 "Added to" -- a claim that the wallet
+    acted when only the chart moved. The share is the token change; the
+    dollar floor is that change priced now. Either balance unread, or no
+    price to size the change with, is no move: unknown, never a change.
+    Returns (moved, quantity change in %).
     """
-    if now_usd is None or then_usd is None:
+    if now_qty is None or then_qty is None or not price:
         return False, None
-    delta = now_usd - then_usd
-    if abs(delta) < THRESHOLDS["position_usd"]:
+    delta = now_qty - then_qty
+    if not delta or abs(delta) * price < THRESHOLDS["position_usd"]:
         return False, None
-    if not then_usd:
+    if not then_qty:
         return True, None
-    pct = 100.0 * delta / then_usd
+    pct = 100.0 * delta / then_qty
     return abs(pct) >= THRESHOLDS["position_pct"], pct
 
 
@@ -261,6 +303,7 @@ def compare(result: dict, prev: dict | None,
     then = {h["owner"]: h for h in (prev.get("holders") or [])}
 
     changes: list[dict] = []
+    spot = (result.get("market") or {}).get("priceUsd")
 
     def add(kind, owner, **kw):
         changes.append({"kind": kind, "owner": owner, **kw})
@@ -272,14 +315,28 @@ def compare(result: dict, prev: dict | None,
             # something -- fifty new dust accounts is not news.
             usd = cur.get("usd")
             if cur.get("notable") or (usd or 0) >= THRESHOLDS["new_usd"]:
+                # `worth` rides along so a "whale" label is printed beside
+                # the money it claims, never beside the position alone.
                 add("new", owner, usd=usd, pct=cur.get("pct"),
-                    labels=cur.get("labels"), notable=cur.get("notable"))
+                    labels=cur.get("labels"), notable=cur.get("notable"),
+                    worth=cur.get("worth"))
             continue
 
-        big, pct = _moved(cur.get("usd"), old.get("usd"))
+        # The price to size a quantity change with: this scan's, else the
+        # holder's own (its dollars over its balance, the same multiplication
+        # read backwards).
+        price = spot
+        if not price and cur.get("usd") and cur.get("qty"):
+            price = cur["usd"] / cur["qty"]
+        big, qty_pct = _moved(cur.get("qty"), old.get("qty"), price)
         if big:
-            add("upsized" if (cur["usd"] or 0) > (old["usd"] or 0) else "reduced",
-                owner, usd=cur.get("usd"), was=old.get("usd"), pct=pct,
+            # `pct` stays the DOLLAR change, beside the dollar arrow it
+            # describes (the dashboard prints them together); `qty_pct` is
+            # what the wallet did, and what decided the line.
+            add("upsized" if cur["qty"] > old["qty"] else "reduced",
+                owner, usd=cur.get("usd"), was=old.get("usd"),
+                pct=_pct_change(cur.get("usd"), old.get("usd")),
+                qty_pct=None if qty_pct is None else round(qty_pct, 1),
                 labels=cur.get("labels"))
 
         # Newly notable, without having moved enough to be "upsized".
@@ -288,27 +345,25 @@ def compare(result: dict, prev: dict | None,
                 labels=cur.get("labels"))
 
         # A wallet that crossed into whale territory since last time.
+        # A stored worth of exactly 0 is a snapshot written before `usdKnown`
+        # was honoured (an unread wallet stored as $0), not a wallet worth
+        # nothing that holds a top position: unknown, so never "worth up".
         cw, ow = cur.get("worth"), old.get("worth")
-        if cw is not None and ow is not None and cw - ow >= THRESHOLDS["worth_usd"]:
+        if cw is not None and ow and cw - ow >= THRESHOLDS["worth_usd"]:
             add("worth_up", owner, worth=cw, was=ow)
 
         # Labels gained. "smart money" appearing is the interesting one, and it
         # is reported as a label change rather than as a claim about the wallet.
         gained = sorted(set(cur.get("labels") or []) - set(old.get("labels") or []))
         if gained:
-            add("labelled", owner, labels=gained, usd=cur.get("usd"))
+            add("labelled", owner, labels=gained, usd=cur.get("usd"),
+                worth=cur.get("worth"))
 
-        # Scores that moved far enough to mean something.
-        for name, val in (cur.get("scores") or {}).items():
-            was = (old.get("scores") or {}).get(name)
-            if was is None or val is None:
-                continue
-            if abs(val - was) >= THRESHOLDS["score_points"]:
-                add("score", owner, score=name, now=val, was=was)
-
-        # Trading that started where there was none.
+        # Trading that started where there was none -- exactly that, because
+        # the card heads it "Started trading": a wallet going from 3 trades
+        # to 5 did not start anything.
         ct, ot = cur.get("trades"), old.get("trades")
-        if ct is not None and ot is not None and ct > ot:
+        if ct is not None and ot == 0 and ct > 0:
             add("active", owner, trades=ct, was=ot)
 
     for owner, old in then.items():
@@ -323,6 +378,14 @@ def compare(result: dict, prev: dict | None,
         counts[c["kind"]] = counts.get(c["kind"], 0) + 1
 
     m = result.get("market") or {}
+    # Holder counts compared only when BOTH are exact. A Solana scan pages
+    # at most 30,000 accounts and an EVM explorer with no count falls back to
+    # the rows it listed, so either side may be a floor -- and "+412
+    # holders" between two floors is where the cap fell, not who arrived.
+    # A snapshot stored before the flag existed says nothing either way,
+    # which is unknown, not exact.
+    exact = ((result.get("stats") or {}).get("ownersCapped") is False
+             and (prev.get("summary") or {}).get("ownersCapped") is False)
     return {
         "available": True,
         "since": prev.get("ts"),
@@ -341,8 +404,9 @@ def compare(result: dict, prev: dict | None,
             "liquidity_then": prev.get("liquidity_usd"),
             "liquidity_pct": _pct_change(m.get("liquidityUsd"),
                                          prev.get("liquidity_usd")),
-            "holders_now": (result.get("stats") or {}).get("uniqueOwners"),
-            "holders_then": prev.get("holder_count"),
+            "holders_now": ((result.get("stats") or {}).get("uniqueOwners")
+                            if exact else None),
+            "holders_then": prev.get("holder_count") if exact else None,
         },
         "thresholds": dict(THRESHOLDS),
         "note": "a position that moved less than "

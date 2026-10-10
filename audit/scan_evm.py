@@ -359,6 +359,9 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
             "absent": ABSENT,
             "stats": {
                 "uniqueOwners": token.get("holderCount") or page.unique_owners,
+                # No explorer count means the fallback is the rows listed
+                # (a few pages, contracts included): a floor, said as one.
+                "ownersCapped": not token.get("holderCount"),
                 "totalTokenAccounts": page.total_accounts,
                 "pooledPct": _pct(page.excluded_amount, supply),
                 "circulating": str(circulating),

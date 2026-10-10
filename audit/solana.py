@@ -41,6 +41,10 @@ class HolderPage:
     total_accounts: int = 0
     unique_owners: int = 0
     excluded_amount: int = 0
+    # The paging stopped at its cap with a full last page, so there are more
+    # accounts than were read and `unique_owners` is a FLOOR. A card printing
+    # it bare stated a capped count as the exact one.
+    capped: bool = False
 
 
 
@@ -182,6 +186,7 @@ class SolanaAdapter:
     async def get_holders(self, mint: str, *, top_n: int = 50, max_pages: int = 30) -> HolderPage:
         by_owner: dict[str, dict] = {}
         total_accounts = 0
+        capped = False
 
         for page in range(1, max_pages + 1):
             res = await self.h.get_token_accounts(mint, page=page)
@@ -198,6 +203,9 @@ class SolanaAdapter:
                 total_accounts += 1
             if len(accounts) < 1000:
                 break
+        else:
+            # Every page read and the last one still full: more exist.
+            capped = max_pages > 0
 
         ranked = sorted(by_owner.items(), key=lambda kv: kv[1]["amount"], reverse=True)
 
@@ -205,7 +213,8 @@ class SolanaAdapter:
         # used for the exchange heuristic.
         infos = await self.h.get_multiple_accounts([a for a, _ in ranked[: top_n * 3]])
 
-        out = HolderPage(total_accounts=total_accounts, unique_owners=len(by_owner))
+        out = HolderPage(total_accounts=total_accounts, unique_owners=len(by_owner),
+                         capped=capped)
         for addr, data in ranked:
             info = infos.get(addr)
             kind = exclusion_kind(addr, info)

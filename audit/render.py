@@ -332,8 +332,32 @@ def _pct_of_wallet(h) -> str:
     # the denominator is Helius pricing the same position, and on a thin token
     # they disagree enough to print "104% of wallet".
     if (h.get("usdTotal") or 0) > 0 and h.get("positionUsd") is not None:
-        return f"{min(100, h['positionUsd'] / h['usdTotal'] * 100):.0f}% of wallet"
+        share = min(100, h["positionUsd"] / h["usdTotal"] * 100)
+        # `:.0f` printed $1.5k of a $312k wallet as "0% of wallet" -- a zero
+        # for a share that is not zero. HTML: both callers put it in a card.
+        return "&lt;1% of wallet" if 0 < share < 1 else f"{share:.0f}% of wallet"
     return ""
+
+
+def _pnl_rows(p: dict) -> list[str]:
+    """A scanned holder's money on this token, each row on ONE base.
+
+    Floating is the bag still held against what THAT bag cost. Once it has
+    sold, Net is the whole round trip -- everything paid, everything taken
+    out (gross proceeds, which is not profit), and what that leaves with the
+    bag at today's price -- so the three figures on it add up. With nothing
+    sold the Floating row is the whole story."""
+    mv = "" if p.get("floatingPct") is None else f" ({moved(p['floatingPct'])})"
+    out = [cardkit.row("Floating", f"{signed(p['floatingUsd'])}{mv}",
+                       f"on {money(p['openCostUsd'])} still held")]
+    if p.get("hasSold") and p.get("netUsd") is not None:
+        net = ("" if p.get("netPct") is None else f" ({moved(p['netPct'])})")
+        out.append(cardkit.row("Net", f"{signed(p['netUsd'])}{net}",
+                               f"paid {money(p['costUsd'])} in all"
+                               if p.get("costUsd") is not None else None,
+                               f"took out {money(p['realisedUsd'])}"
+                               if p.get("realisedUsd") is not None else None))
+    return out
 
 
 # ---------------- the quick quote ----------------
@@ -432,10 +456,22 @@ def _concentration(h: dict | None) -> list[str]:
                    f"{h['pooledPct']:.0f}% of supply</i>")
     elif count:
         out.append(cardkit.row("Holders", count))
-        out.append("<i>too many accounts to weigh quickly</i>")
+        # A refusal is not a size. The biggest-holders read failing (an
+        # explorer 500, an RPC error) printed "too many accounts to weigh",
+        # a verdict on the token drawn from our own failed call.
+        out.append("<i>biggest holders could not be read just now</i>"
+                   if h.get("topFailed") else
+                   "<i>too many accounts to weigh quickly</i>")
+    elif h.get("countFailed"):
+        return [cardkit.row("Holders", missing="could not read them just now"
+                            if h.get("topFailed") else
+                            "count could not be read just now")]
     else:
+        # Only the real budget timeout reaches here: paging that ran out of
+        # time IS a large token. No "/scan counts them properly" -- a scan
+        # pages a capped number of accounts too, and says "+" when it does.
         return [cardkit.row("Holders", missing="too many accounts to read "
-                            "quickly; /scan counts them properly")]
+                            "quickly")]
     return [x for x in out if x]
 
 
@@ -603,11 +639,19 @@ def price_card(q: dict) -> str:
     bought, how many wallets were made yesterday -- are said by /scan, which is
     a button away rather than a different command to remember.
     """
-    chain = q.get("chain") or "solana"
+    # The chain `quote` resolved, never a Solana default: an 0x address with
+    # no chain named (None) is left unlinked by `_token_slot`, where
+    # `or "solana"` linked a Base token to a Solana chart.
+    evm = str(q.get("mint") or "").lower().startswith("0x")
+    chain = q.get("chain") or (None if evm else "solana")
     if not q.get("found"):
         return cardkit.card(
             cardkit.head("error", tag="NOTHING FOUND"),
-            top=["No pool on DexScreener or Jupiter, and no mint account "
+            # Said per family: "no mint account on Solana" about an 0x
+            # address names a read nobody made.
+            top=["No pool on any index and no explorer record of this "
+                 "contract" if evm else
+                 "No pool on DexScreener or Jupiter, and no mint account "
                  "on Solana"],
             foot=[cardkit.ca(q.get("mint")),
                   _kit_meta("check the address: a token that has not "
@@ -667,7 +711,7 @@ def price_card(q: dict) -> str:
              for k, name in (("website", "Site"), ("twitter", "X"),
                              ("telegram", "TG")) if m.get(k)]
     return cardkit.card(
-        cardkit.head("price", chain=chain, mint=q.get("mint"), symbol=sym),
+        cardkit.head("price", slot_html=_token_slot(chain, q.get("mint"), sym)),
         top=[cardkit.sub(*about)],
         panel_html=cardkit.panel(*rows),
         sections=[_kit_section("Who holds it", _concentration(h)),
@@ -703,7 +747,7 @@ def _holder_row(label: str, now: int, then: float, extra: str = "") -> str:
 
 def holder_card(mint: str, symbol: str | None, now: int, windows: list,
                 asked=None, measured=None, span: str | None = None,
-                first_seen=None) -> str:
+                first_seen=None, chain=None) -> str:
     """Holder count, and how it has moved (CARD SYSTEM v3: the count on
     line 1, one titled box per source, the CA to copy).
 
@@ -712,6 +756,10 @@ def holder_card(mint: str, symbol: str | None, now: int, windows: list,
     snapshots and only when one sits close enough to the moment in question.
     Each is labelled, because "down 200 in six hours" measured two different
     ways is two different claims.
+
+    `chain` is the one the caller resolved. It was hard-coded Solana, so an
+    EVM token's ticker opened a Solana chart; None on an 0x address leaves
+    it unlinked (`_token_slot`), a base58 mint is Solana either way.
     """
     top = [] if now else ["Could not read the holder count just now"]
     asked_rows: list = []
@@ -731,7 +779,7 @@ def holder_card(mint: str, symbol: str | None, now: int, windows: list,
                            "and it will be exact</i>"]
     return cardkit.card(
         cardkit.head("holders", _people(now) if now else None,
-                     slot_html=_token_slot("solana", mint, symbol)),
+                     slot_html=_token_slot(chain, mint, symbol)),
         top=top,
         sections=[_kit_section(f"Over the last {span}", asked_rows,
                                scope="my own snapshots"),
@@ -835,7 +883,7 @@ def _entry_block(e: dict | None) -> list[str]:
 # answer "is this a different set of people", then size, then everything that
 # is a change of description rather than of money.
 _DIFF_ORDER = ("new", "gone", "upsized", "reduced", "now_notable", "worth_up",
-               "labelled", "score", "active")
+               "labelled", "active")
 
 # The word each change opens with, inside the one SINCE YOUR LAST SCAN box
 # (CARD SYSTEM v3): words, not a coloured dot per kind -- nine dots in five
@@ -848,7 +896,6 @@ _DIFF_HEAD = {
     "now_notable": "Now notable",
     "worth_up": "Worth up",
     "labelled": "Newly tagged",
-    "score": "Score moved",
     "active": "Started trading",
 }
 
@@ -940,6 +987,24 @@ def scan_changes(diff: dict) -> list[str]:
     return [_kit_section(title, rows, scope=scope)]
 
 
+#: Labels that are claims about a wallet's MONEY (its worth, not this bag).
+_SIZE_LABELS = ("whale", "rich")
+
+
+def _diff_labels(c: dict) -> list[str]:
+    """A change's labels, readable, with the worth beside any that claim
+    money: "whale" next to a $1.2k position read as the position being a
+    whale's. A size label with no worth to show is left out, never shown
+    bare."""
+    worth = c.get("worth")
+    labels = [str(lb) for lb in (c.get("labels") or [])
+              if str(lb) not in _SIZE_LABELS or worth is not None][:2]
+    out = [esc(", ".join(lb.replace("_", " ") for lb in labels))] if labels else []
+    if worth is not None and any(lb in _SIZE_LABELS for lb in labels):
+        out.append(f"worth {money(worth)}")
+    return out
+
+
 def _diff_row(kind: str, c: dict) -> str:
     """One change, after its kind word: the wallet (named, short -- never a
     shortened address inside <code>, which copies as a broken one) and what
@@ -950,25 +1015,31 @@ def _diff_row(kind: str, c: dict) -> str:
     if kind == "new":
         bits = [money(c["usd"])] if c.get("usd") is not None else []
         if c.get("pct"):
-            bits.append(f"{c['pct']:.2f}% of supply")
-        if c.get("labels"):
-            bits.append(esc(", ".join(c["labels"][:2])))
+            # A holder's `pct` is its share of the CIRCULATING supply (pools
+            # and burns taken out), the same figure the deep dive prints as
+            # "of float" -- "of supply" called one number two things.
+            bits.append(f"{c['pct']:.2f}% of float")
+        bits += _diff_labels(c)
         return " · ".join([who, *bits])
     if kind == "gone":
-        return f"{who} · was {amt(c.get('was'))}, holds nothing now"
+        # Out of the scanned top holders is all a scan can see: a wallet
+        # that slipped to rank 51 is "gone" here and may hold plenty.
+        return f"{who} · was {amt(c.get('was'))}, not among the holders scanned now"
     if kind in ("upsized", "reduced"):
+        # The dollars both ways, then what decided the line: the change in
+        # TOKENS. A dollar change alone moves with the price, and the box
+        # already leads with the token's own move.
         arrow = f"{amt(c.get('was'))} → <b>{amt(c.get('usd'))}</b>"
-        pct = f" ({_delta(c['pct'])})" if c.get("pct") is not None else ""
-        return f"{who} · {arrow}{pct}"
+        q = c.get("qty_pct")
+        tokens = f" · {_delta(q)} tokens" if q is not None else ""
+        return f"{who} · {arrow}{tokens}"
     if kind == "now_notable":
         return f"{who} · {amt(c.get('usd'))}, crossed the notable line"
     if kind == "worth_up":
         return f"{who} · worth {amt(c.get('was'))} → <b>{amt(c.get('worth'))}</b>"
     if kind == "labelled":
-        return f"{who} · now {esc(', '.join(c.get('labels') or []))}"
-    if kind == "score":
-        return (f"{who} · {esc((c.get('score') or '').replace('_', ' '))} "
-                f"{c.get('was'):.0f} → {c.get('now'):.0f}")
+        bits = _diff_labels(c)
+        return f"{who} · now {' · '.join(bits)}" if bits else who
     if kind == "active":
         return f"{who} · {c.get('was')} → {c.get('trades')} trades"
     return who
@@ -1126,7 +1197,11 @@ def summary(data: dict) -> str:
     about = []
     if t.get("mintedTs"):
         about.append(f"{_ago(t['mintedTs'])} old")
-    about.append(f"{s['uniqueOwners']:,} holders")
+    # A floor says so, as /price's does: a Solana scan pages at most 30,000
+    # accounts, and an EVM explorer with no count leaves only the rows it
+    # listed -- printed bare, /price and /scan gave two "exact" counts.
+    about.append(f"{s['uniqueOwners']:,}{'+' if s.get('ownersCapped') else ''}"
+                 " holders")
 
     tails = []
     if m.get("liquidityUsd"):
@@ -1144,8 +1219,11 @@ def summary(data: dict) -> str:
     if auth:
         tok += auth.split("\n")
 
+    # Of FLOAT: `notablePct` sums the holders' share of the circulating
+    # supply (pools and burns out), and it sat one line under "Pooled or
+    # burned X%", which really is of total supply.
     hold = [f"Notable <b>{s['notable']}</b> of {s['scanned']}"
-            f" · hold <b>{s['notablePct']}%</b> of supply"]
+            f" · hold <b>{s['notablePct']}%</b> of float"]
     rows, more = _entry_rows(data.get("entry"))
     hold += rows
     notes += more
@@ -1232,7 +1310,7 @@ def _coord_chain(data: dict) -> str:
 def coordination_rows(c: dict | None) -> tuple[str | None, list[str], list[str]]:
     """The scan card's COORDINATION section: (scope, rows, notes).
 
-    Counts first, then the largest cluster with its share of the supply and
+    Counts first, then the largest cluster with its share of the float and
     the largest group, and the status on the section itself: this is a
     heuristic under test, and a count of "bundle-like" groups read without
     that word is a verdict nobody made.
@@ -1241,10 +1319,12 @@ def coordination_rows(c: dict | None) -> tuple[str | None, list[str], list[str]]
         return None, [], []
     if not c.get("measured"):
         return "not measured", [f"<i>{esc(c.get('why') or 'unavailable')}</i>"], []
+    # "of float": `coordination` sums the holders' `pct`, which is their
+    # share of the circulating supply, not of the total.
     rows = [f"Bundles <b>0</b> verified · <b>{c['bundle_like']}</b> bundle-like"
             f" · <b>{c['coordinated']}</b> coordinated",
             f"Funding clusters <b>{c['clusters']}</b>"
-            + (f" · holding <b>{c['cluster_pct']:.2f}%</b> of supply combined"
+            + (f" · holding <b>{c['cluster_pct']:.2f}%</b> of float combined"
                if c.get("cluster_pct") and c["clusters"] > 1 else "")]
     k = (c.get("cluster_rows") or [None])[0]
     if k:
@@ -1345,7 +1425,8 @@ def coordination_card(c: dict, token: dict, which: str, i: int) -> str:
     the first box; the funder, the evidence and the wallets in titled
     boxes; every full address folded at the foot, tap to copy).
 
-    A cluster shows its share of the supply and its COMMON FUNDING SOURCE --
+    A cluster shows its share of the float (the circulating supply, pools
+    and burns out: the holders' `pct` it sums) and its COMMON FUNDING SOURCE --
     who funded the wallets, how much SOL, when, and whether that address is
     the deployer or a holder itself (asked with a screenshot: "format it
     properly, add cluster percentage and common funding source"). Addresses
@@ -1403,7 +1484,7 @@ def coordination_card(c: dict, token: dict, which: str, i: int) -> str:
         when = (f" · {_ago_short(int(time.time()) - r['entry_ts'])} ago"
                 if r.get("entry_ts") else "")
         size = [f"Wallets <b>{len(r['wallets'])}</b>"
-                + (f" · hold <b>{r['pct']:.2f}%</b> of supply" if r.get("pct") else ""),
+                + (f" · hold <b>{r['pct']:.2f}%</b> of float" if r.get("pct") else ""),
                 "Slot " + (f"<code>{r['slots'][0]}</code> · same slot" if r["same_slot"]
                            else f"<code>{r['slots'][0]}</code>–<code>{r['slots'][-1]}</code>")
                 + when]
@@ -1425,7 +1506,7 @@ def coordination_card(c: dict, token: dict, which: str, i: int) -> str:
         kind = cardkit.sub(str(k.get("type") or "").lower(),
                            str(k.get("state") or "").lower(), status)
         size = [f"Wallets <b>{len(k['wallets'])}</b>"
-                + (f" · hold <b>{k['pct']:.2f}%</b> of supply" if k.get("pct") is not None
+                + (f" · hold <b>{k['pct']:.2f}%</b> of float" if k.get("pct") is not None
                    else " · " + miss("share not read"))]
         money_bits = []
         if k.get("holding_usd"):
@@ -1642,19 +1723,29 @@ def wallet(h: dict, index: int, total: int) -> str:
         elif h.get("firstEverAction"):
             T.append(cardkit.row("Idle", missing="this token was the first "
                                  "thing the wallet ever did"))
-    # Floating profit on this token, at the price this scan ran at.
+    # Floating profit on this token, at the price this scan ran at -- each
+    # row on ONE base. This printed "paid $1.0k · banked $12.0k" beside the
+    # floating figure: the cost of the bag still held next to the gross
+    # proceeds of every sale, two bases no reader could add up (the .415
+    # follow-up's error). `realisedUsd` is proceeds, not profit, so it is
+    # never "banked"; the whole round trip is the Net row, whose three
+    # figures agree (net = proceeds + holding - cost).
     p = h.get("pnl")
     if p:
-        mv = "" if p.get("floatingPct") is None else f" ({moved(p['floatingPct'])})"
-        T.append(cardkit.row("Floating", f"{signed(p['floatingUsd'])}{mv}",
-                             f"paid {money(p['openCostUsd'])}",
-                             f"banked {money(p['realisedUsd'])}"
-                             if p.get("hasSold") else None))
+        T += _pnl_rows(p)
 
     # ---- EVERY TOKEN, LAST 30 DAYS ------------------------------------------
     g = h.get("gmgn")
     Q: list[str] = []
-    if g:
+    if not g and chain != "solana":
+        # GMGN covers Solana alone; an EVM holder was never looked up, and
+        # "no record" about it is a finding nobody made.
+        Q.append(cardkit.row("Record", missing=f"not read on {chains.get(chain).name}"))
+    elif not g and h.get("gmgnStatus"):
+        # The scan's lookup failed or never ran (no key, unreachable): a
+        # failed read is not an empty record.
+        Q.append(cardkit.row("Record", missing=f"not read: {h['gmgnStatus']}"))
+    elif g:
         Q.append(_winrate(g))
         if g.get("netUsd") is not None:
             pct = f" ({moved(g['netUsd'] / g['costUsd'] * 100)})" if g.get("costUsd") else ""
@@ -1824,8 +1915,20 @@ def _condensed(h: dict) -> str:
     _pct = f" · {h['pct']:.2f}% of float" if isinstance(h.get("pct"), (int, float)) else ""
     L.append(f"holds {held}" + (f" ({share.replace(' of wallet', '')})" if share else "")
              + _pct)
-    L.append((f"in at {money(h['entryMcap'])} mc" if h.get("entryMcap") else "entry unknown")
-             + f" · {moved(h.get('pnlPct'))} since")
+    # The deep dive's three entries, in its words. This printed "entry
+    # unknown · — since" for every holder without an entry cap: an airdrop
+    # and a transfer are not unknown buys, and moved(None) is the dash the
+    # deep dive's own comment records as a bug.
+    if h.get("entryMcap"):
+        L.append(f"in at {money(h['entryMcap'])} mc"
+                 + (f" · {moved(h['pnlPct'])} since"
+                    if h.get("pnlPct") is not None else ""))
+    elif h.get("entryHow") in ("airdrop", "transfer"):
+        src = f", from {esc(_short_addr(h['entryFrom']))}" if h.get("entryFrom") else ""
+        L.append(("airdropped, not bought" if h["entryHow"] == "airdrop"
+                  else "received by transfer, not bought") + src)
+    else:
+        L.append("entry " + esc(h.get("entryPriceMiss") or "not priced"))
 
     if h.get("buys") is not None:
         L.append(f"{h['buys']} buy{'' if h['buys'] == 1 else 's'}, "
@@ -1836,8 +1939,16 @@ def _condensed(h: dict) -> str:
         L.append(f"wallet worth {money(h.get('usdTotal') or 0)} over "
                  f"{h.get('positionCount') or 0} positions")
     if h.get("pnl"):
-        m = "" if h["pnl"].get("floatingPct") is None else f" ({moved(h['pnl']['floatingPct'])})"
-        L.append(f"floating {signed(h['pnl']['floatingUsd'])}{m}")
+        # The deep dive's two bases: the bag held against what it cost, then
+        # (once it has sold) the whole round trip.
+        p = h["pnl"]
+        m = "" if p.get("floatingPct") is None else f" ({moved(p['floatingPct'])})"
+        L.append(f"floating {signed(p['floatingUsd'])}{m}"
+                 f" on {money(p['openCostUsd'])} still held")
+        if p.get("hasSold") and p.get("netUsd") is not None:
+            n = "" if p.get("netPct") is None else f" ({moved(p['netPct'])})"
+            L.append(f"net {signed(p['netUsd'])}{n} · paid "
+                     f"{money(p['costUsd'])}, took out {money(p['realisedUsd'])}")
 
     g = h.get("gmgn")
     if g:
@@ -2438,6 +2549,12 @@ def watch_list(rows: list[dict], cap: int = 10,
         line = []
         if t.get("mcap"):
             bit = f"MC <b>{money(t['mcap'])}</b>"
+            # How old the reading is, once it is old enough to matter: the
+            # list reuses a stored snapshot or the sweep's cache up to ten
+            # minutes old (commands.py sends `mcap_age` with the row), and
+            # printed bare it read as this second's cap.
+            if (t.get("mcap_age") or 0) >= 120:
+                bit += f" <i>{cardkit.dur(t['mcap_age'])} ago</i>"
             # Only when it has actually moved. "+0.0% since watched" on a watch
             # set four minutes ago is a line that says nothing. Per chat:
             # watching() puts this room's own starting cap on the row.

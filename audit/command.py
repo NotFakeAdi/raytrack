@@ -146,19 +146,40 @@ def coordination_keyboard(sid: str, which: str, i: int, total: int,
 def coordination_view(sid: str, result: dict, which: str, i: int = 0
                       ) -> tuple[str, dict]:
     from audit import coordination as _coord
-    from audit.render import _coord_chain, coordination_card
+    from audit.render import _coord_chain, _scan_chain, coordination_card
     c = _coord.summarize(result.get("holders") or [], _coord_chain(result),
                          deployer=(result.get("token") or {}).get("deployer"))
     rows = c.get("groups" if which == "B" else "cluster_rows") or []
     funder = None
     if which == "K" and rows:
         funder = rows[max(0, min(int(i), len(rows) - 1))].get("funder")
-    return (coordination_card(c, result.get("token") or {}, which, i),
+    # The chain rides on the token here because an EVM scan keeps it at
+    # `result["chain"]`, not on its token: handed the bare token, the card
+    # defaulted to Solana and linked a Base token's chart and wallets to
+    # Solana pages.
+    token = {**(result.get("token") or {}), "chain": _scan_chain(result)}
+    return (coordination_card(c, token, which, i),
             coordination_keyboard(sid, which, i, len(rows), copy=funder))
 
 
 def notable(result: dict) -> list[dict]:
     return [h for h in result["holders"] if h["notable"]]
+
+
+def holder_view(result: dict, row: dict) -> dict:
+    """One holder row as the deep dive (`render.wallet`) draws it.
+
+    A holder row carries none of these three -- they live on the scan, not
+    on the row -- so the card read them as missing: headed "HOLDER #3" over
+    "On this token" for a scan of $HIGGS, linked an EVM holder to Solana
+    pages, and printed "No cross-token record for this wallet" where GMGN
+    was never asked (no key, unreachable, or a chain it does not cover).
+    Plumbed from the result the pager already holds; nothing is read."""
+    from audit.render import _scan_chain
+    return {**row,
+            "symbol": (result.get("token") or {}).get("symbol"),
+            "chain": row.get("chain") or _scan_chain(result),
+            "gmgnStatus": result.get("gmgnStatus")}
 
 
 # The five groups worth a counter. The classifier still produces every other
@@ -375,6 +396,9 @@ async def _holders_evm(client: httpx.AsyncClient, ca: str) -> dict | None:
         return None
     return {"now": tok["holderCount"],
             "symbol": tok.get("symbol") or m.get("symbol"),
+            # The chain resolved above, so the card links THIS chain's chart
+            # (it hard-coded Solana for every token).
+            "chain": on.key,
             "windows": []}
 
 
@@ -408,14 +432,23 @@ async def holder_report(client: httpx.AsyncClient, chat_id: int, mint: str,
             return
 
     now = data["now"]
+    # What the series held BEFORE this ask, read before this count is
+    # written. Read after, a token's first ask found the row it had just
+    # written -- "the oldest I have is 0s ago" -- and the honest "I have no
+    # earlier record of it" could never print; a repeat inside MIN_GAP did
+    # the same, because `record` overwrites the newest row with now.
+    first_seen = store_h.oldest(mint)
+    measured = store_h.at(mint, asked) if asked else None
     store_h.record(mint, now)
 
     rows = [_holder_row(w["label"], now, w["then"]) for w in data["windows"]]
-    measured = store_h.at(mint, asked) if asked else None
     await reply(client, chat_id,
                 holder_card(mint, data.get("symbol"), now, rows,
                             asked=asked, measured=measured, span=span,
-                            first_seen=store_h.oldest(mint)),
+                            first_seen=first_seen,
+                            chain=data.get("chain")
+                            or (None if _evm.family_of(mint) == "evm"
+                                else "solana")),
                 reply_to, holder_keyboard(mint))
 
 
@@ -1356,7 +1389,7 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         # a Next button that does nothing, forever, with no way for the reader
         # to get past that wallet to the ones after it.
         try:
-            text = wallet(rows[i], i, len(rows))
+            text = wallet(holder_view(result, rows[i]), i, len(rows))
         except Exception as e:
             print(f"[pager] wallet {i + 1}/{len(rows)} would not render:",
                   type(e).__name__, str(e)[:120])

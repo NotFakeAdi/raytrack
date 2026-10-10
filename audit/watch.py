@@ -244,6 +244,26 @@ def parse_duration(text: str) -> int | None:
     return secs if 60 <= secs <= MAX_SECONDS else None
 
 
+def _alerts_since_seat(t: dict, seat: dict) -> int:
+    """How many alerts THIS room's watch has seen: labelled records at or
+    after the room's own seat.
+
+    The alert record lives on the token and is shared by every room watching
+    it (the rule `dormant_buyers` already applies). Counted whole, a room
+    that started watching an hour ago was shown "3 alerts" from before it
+    joined. A record with no time (an old shape) counts only for a seat with
+    no time either -- neither can be placed after the other."""
+    seat_at = (seat or {}).get("at") or 0
+    n = 0
+    for v in (t.get("alerted") or {}).values():
+        if isinstance(v, dict):
+            if v.get("labels") and (v.get("at") or 0) >= seat_at:
+                n += 1
+        elif not seat_at:
+            n += 1
+    return n
+
+
 def watching(chat_id) -> list[dict]:
     """Every live watch in this chat, soonest to expire first -- the one about
     to lapse is the one worth seeing."""
@@ -253,8 +273,7 @@ def watching(chat_id) -> list[dict]:
             # belongs to whichever chat watched it first.
             "mcapAtWatch": (t["chats"][str(chat_id)].get("mcapAt")
                             or t.get("mcapAtWatch")),
-            "alerts": sum(1 for v in (t.get("alerted") or {}).values()
-                          if not isinstance(v, dict) or v.get("labels"))}
+            "alerts": _alerts_since_seat(t, t["chats"][str(chat_id)])}
            for m, t in _db["tokens"].items()
            if str(chat_id) in (t.get("chats") or {})
            and (t["chats"][str(chat_id)].get("until") or 0) > now]

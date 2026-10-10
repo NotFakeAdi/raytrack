@@ -102,18 +102,34 @@ def settle(bid: str, state: str, by=None, sent: int = 0) -> dict | None:
     return row
 
 
+def _quoted(text: str) -> str:
+    """The proposed message as one quote. Telegram cannot nest quotes -- a
+    `<blockquote>` inside another makes it refuse the WHOLE message, and the
+    owner would get no approval card at all -- so a message that has quotes
+    of its own (every v3 card does) is shown with them opened up: every
+    word, in order, inside the one quote."""
+    import re
+    body = re.sub(r"</?blockquote(?: expandable)?>", "", str(text or ""))
+    body = re.sub(r"\n{3,}", "\n\n", body).strip("\n")
+    return f"<blockquote>{body}</blockquote>" if body else ""
+
+
 def card(bid: str, row: dict) -> str:
-    """The proposal, as the owner sees it: what, to whom, and the text itself."""
+    """The proposal, as the owner sees it (CARD SYSTEM v3, PANEL budget):
+    what, to whom, and the text itself."""
+    from audit import cardkit as kit
     n = len(row.get("chats") or [])
     where = "chat" if n == 1 else "chats"
-    L = [f"📤 <b>Send this to {n} {where}?</b>",
-         f"<i>{row.get('note') or row.get('kind')}</i>", ""]
     # Quoted so the message being proposed cannot be mistaken for the bot
     # talking to the owner, which matters when the text is itself an
     # instruction ("use /price@phookabot").
-    L.append("<blockquote>" + (row.get("text") or "") + "</blockquote>")
-    L += ["", "<i>Nothing has been sent. This waits a day, then lapses.</i>"]
-    return "\n".join(L)[:4096]
+    return kit.card(
+        kit.head("approve", slot_html=f"send to {n} {where}?"),
+        top=[kit.sub(row.get("note") or row.get("kind"))],
+        sections=[_quoted(row.get("text"))],
+        foot=[kit.meta(bits=["Nothing has been sent",
+                             "this waits a day, then lapses"])],
+        budget=kit.PANEL, name="broadcast.card")
 
 
 def keyboard(bid: str, n: int) -> dict:
@@ -124,8 +140,15 @@ def keyboard(bid: str, n: int) -> dict:
 
 
 def recipients(row: dict, names: dict | None = None) -> str:
+    """Where a proposal would go, one room a line (at most 30, the rest
+    counted)."""
+    from audit import cardkit as kit
     names = names or {}
-    lines = [f"• {names.get(str(c)) or c}" for c in (row.get("chats") or [])[:30]]
-    extra = len(row.get("chats") or []) - len(lines)
-    return ("<b>Going to</b>\n" + "\n".join(lines)
-            + (f"\n<i>and {extra} more</i>" if extra > 0 else ""))
+    chats = row.get("chats") or []
+    lines = [kit.esc(names.get(str(c)) or c) for c in chats[:30]]
+    return kit.card(
+        kit.head("chats", tag="GOING TO",
+                 slot_html=f"{len(chats)} chat{'' if len(chats) == 1 else 's'}"),
+        panel_html=kit.panel(*lines, kit.more(len(chats) - len(lines),
+                                              "not listed")),
+        budget=kit.PANEL, name="broadcast.recipients")

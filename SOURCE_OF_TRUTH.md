@@ -869,13 +869,13 @@ single-connection lock under Railway load [LIMITATION].
 - **Two `alerts` tables** remain, deliberately. The legacy one is a dedup
   ledger; the durable one is the gradeable record. They are not the same fact.
 
-- **`render.outcome_card` is written, tested, and not wired.** It renders the
-  closing summary for an alert — the six horizons, peak and drawdown, and
-  separately what the *wallet* did — and the data behind it is already served
-  to the dashboard at `/admin/api/alerts/{id}/outcome`. Only the Telegram
-  send is missing, which is one line in the follow-up worker at the 24h
-  checkpoint. Left unwired on purpose: it would add one message per alert,
-  which is a product decision rather than a correctness one. Open item.
+- **`render.outcome_card` was deleted (CARD SYSTEM v3, 2026-10-10).** It was
+  written, tested and never wired: the closing summary for an alert (the six
+  horizons, peak and drawdown, and separately what the *wallet* did). The
+  data behind it is still served to the dashboard at
+  `/admin/api/alerts/{id}/outcome`. Sending it would add one message per
+  alert, a product decision; a Telegram card for it would be built on
+  `audit/cardkit.py` then, not revived from the v2 layout.
 
 - **Top-ups are now recorded as alerts**, so `alerts` and `alert_performance`
   measure a different population than they did before 2026-09-08: first buys

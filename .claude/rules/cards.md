@@ -1,7 +1,11 @@
 ---
 paths:
+  - "audit/cardkit.py"
   - "audit/render.py"
   - "audit/command.py"
+  - "ops/cards.py"
+  - "services/wallet_alpha_alerts.py"
+  - "tools/card_*.py"
   - "commands.py"
   - "alerts.py"
   - "broadcast.py"
@@ -31,7 +35,10 @@ end now, and it drops whole lines and says how many.
 
 **`_span_short` already existed in render.py.** A second definition of that
 name silently won at import and printed "25920m 0s" where the card wanted
-"18d" — no error, no clue. The new one is `_gap_words`.
+"18d" — no error, no clue. The new one is `_gap_words`. It happened again
+merging the v3 families: two `_token_slot`s, the later one putting a Solana
+chart on an unknown-chain 0x token. Grep for the name before adding a
+helper; `test_one_token_slot_...` pins the one definition.
 
 `audit/render.py` imports nothing from `intel/`, `ai/` or `data/`: the
 payload carries everything a card needs (`MIN_GRADED` rides in
@@ -94,20 +101,47 @@ The /scan chart is the message's LINK PREVIEW (`link_preview_options` url,
 anyone could make the server call GeckoTerminal. Needs `PUBLIC_URL`; a
 refused preview is retried without it (`_safe_edit`).
 
-**An alert is a glance (CARD STYLE v2; the owner: "I wont read a one pager
-... at least let me copy the buyer", "any card we get").** At most ~8 short
-lines, one fact a line, NO fold, no headings, no stacked quotes: (1) event --
-icon, WHO bold (badge or good verdict name), verb, size bold, `$TICKER` chart
-link; (2) market -- entry MC bold, Liq, 24h, "since you watched" only with
-`mcapAtWatch`; (3) the wallet fact -- `worth_line` (exact / at least /
-unknown) + "held before" / "N earlier txs" / "first buy" only when verified;
-(4) the ONE strongest why (`_why_line`: DO NOT FOLLOW > dormancy > a top-up's
-conviction > the judge's reasons); (5) record + scores, one line; then
-`👤 <b>Buyer</b> <code>FULL</code>`, `🪙 <b>CA</b> <code>FULL</code>`,
-Chart · Tx · Wallet (· Dashboard via the payload's `dashboardUrl`).
-Intel breakdowns, the 30-day record, legs and holdings live on the dashboard
-wallet page -- never in another fold. The same rules for tracking updates,
-follow-ups, the roster card and ops cards. `track_offer` is one line.
-`test_any_alert_card_is_short_precise_and_lets_you_copy_the_buyer` measures
-the worst case (<= 9 lines, <= 900 visible chars).
+**CARD STYLE v3 (owner 2026-10-10, "design it like a pro").** Every card
+is `cardkit.card` (`audit/cardkit.py`) -- HEAD (icon, bold CAPS tag +
+figure, ticker link; at most 40 wide) / WHO or SUB / one WHY; ONE blockquote
+panel of label-value rows (at most 4; digests at most 3 entries of row +
+`<code>`); FOOT `CA <code>` + italic meta (Tx · Dashboard · room · DYOR).
+One blank line between blocks, none inside, and NONE beside a quote
+(`QUOTE_GAP` "\n": the box's own margin is the gap; owner 2026-10-10). Budgets ALERT 9/700, DIGEST
+12/1100, OPS 10/1200 + 1 fold, PANEL 3600; over budget raises under
+`CARDKIT_STRICT=1` (the tests) and only logs in production. Copy = 📋
+buttons for one wallet, `<code>` for several. No scores on alerts. The room
+(whose list, lateness, DYOR) goes into the meta via `cardkit.for_room`; the
+body is the same in every room. The full system -- vocabulary, number
+words, honest phrases, buttons, the S1-S10 contract, the porting order and
+what is still on v2 -- is `docs/CARD_SYSTEM_V3.md`.
+`test_every_alert_card_follows_the_one_skeleton` measures every card in
+`tools/card_fixtures.ALERT_FIXTURES` with the shared `skeleton_problems`;
+`python tools/card_gallery.py` draws every card as Telegram does and flags
+refusals in red. A new card goes in the registry or it has not shipped.
+
+Traps from the v3 port: `cardkit.url()` is RAW and `cardkit.link()` escapes
+the href (one escaping point -- never pre-escape a dashboard URL). A local
+named `ck` in `alerts.deliver` is the card KIND: the module is `kit` there.
+LINE_MAX is 50 because the longest fixed honest phrase is 49; a row tail is
+added only while it fits (`render._with_tails`), so a long one is dropped,
+never wrapped. Bash heredocs read by Python's `sys.stdin.read()` are decoded
+as cp1252 on Windows -- emoji arrive as mojibake; write such scripts with
+the Write tool. `alerts._track_row` returns ROWS (a list of button lists):
+splat it into `cardkit.keyboard`, or the keyboard falls back to the copy row
+alone. Every tracked card's room context is `deliver`'s `for_room` -- never
+add a header line or TESTING_NOTICE back (a crowd card: DYOR only).
+Telegram cannot NEST a `<blockquote>` (it refuses the whole message): a card
+that quotes another card -- `broadcast.card`, the approval preview -- opens
+the inner quotes up (`broadcast._quoted`).
+
+PANEL cards (command replies, family 8a): titled boxes are
+`render._kit_section` (an empty one is None, never an empty quote), the
+meta from trusted parts is `render._kit_meta`. A LIST box is ONE `fit()`
+element -- bound it with `render._bounded(entries, room, total=)` before
+boxing, or an over-long list is dropped whole along with everything after
+it. A token slot with no known chain on an 0x address stays unlinked
+(`_token_slot(None, …)`): a Solana chart for a Base token is a dead link.
+`card_fixtures.empty_space` (in S3) rejects a line showing nothing, an
+empty tag, a double or edge space ("also see empty spaces").
 

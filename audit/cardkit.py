@@ -1,0 +1,1096 @@
+"""RAYTRACK CARD SYSTEM v3: one skeleton for every card the bot sends.
+
+Owner, 2026-10-10, about every alert card: "aren't looking good,
+unorganised, poor texting and formatting ... I want every one of them to look
+perfect not scattered, if you gotta add more space do it. But design it like
+a pro with 10 years of frontend experience." The cards had grown one at a
+time: a dozen emoji per card, a bold label here and an italic value there,
+the buyer's full address as a 44-character line, a row of links, a tracking
+footer, scores out of 100 -- each card its own layout. This module is the
+whole vocabulary now, and `card()` is the only way one is assembled:
+
+    TOP    HEAD  {icon} <b>{TAG}[ {figure}]</b> · {ticker link | subject}
+           WHO   {name | phrase} · <a href="{wallet}">{short}</a>[ · {quality}]
+           SUB   {one summary sentence}   (instead of WHO on crowd/token cards)
+           WHY   {why icon} {one sentence}                         (optional)
+
+    PANEL  <blockquote>{label <b>value</b> · tail}…</blockquote>   (1 to 4 rows)
+
+    FOOT   CA <code>{full CA}</code>
+           <i>{Tx · Dashboard · chain · room · DYOR}</i>
+
+One blank line between blocks and none inside one. Telegram has no font
+sizes, so the hierarchy is built from what it does have: bold CAPS for the one
+event tag (it never wraps at 40 wide), a quote for the one box of numbers,
+`<code>` for what is meant to be copied, italic for context. The full spec and
+the test contract are in `docs/CARD_SYSTEM_V3.md` and
+`test_every_alert_card_follows_the_one_skeleton`.
+
+IMPORTS: only the standard library and `audit.chains`, so `audit/` still
+imports nothing from data/, intel/, ai/ or services/, and nothing top-level.
+`render.py` imports this module and re-exports `esc`, `money`, `signed`,
+`fit`, `cb`, `fit_rows`, `btn_width` and `copy_row` so existing call sites keep
+working.
+
+ESCAPING CONVENTION (the one rule that keeps every card Telegram-valid):
+  * a parameter named `text`, `label`, `missing` or `*bits` is PLAIN text and
+    is escaped here;
+  * a parameter ending in `_html` (and `figure`, `value_html`, `tail`) is
+    trusted HTML built by this module;
+  * `money()` / `usd()` output is already escaped (`&lt;$1`) and must never be
+    escaped again.
+  * `link()` escapes the href itself (`&` -> `&amp;`): pass it a RAW url.
+"""
+from __future__ import annotations
+
+import html
+import os
+import re
+import time
+import unicodedata
+from dataclasses import dataclass
+
+from . import chains
+
+CAP = 4096
+ZONE_GAP = "\n\n"
+# The gap around a quote box. Telegram draws a quote with its own margin, so
+# a blank line beside it doubled the space: the owner's phone showed a hole
+# above and below every panel ("I dont think this is the updated card",
+# 2026-10-10). No blank line on EITHER side of a <blockquote>; the box's own
+# margin is the spacing.
+QUOTE_GAP = "\n"
+# Visible widths (emoji = 2). Line 1 never wraps at HEAD_MAX; TOP and PANEL
+# lines aim for 36 and stop at LINE_MAX -- 50, not the 48 first drawn,
+# because the longest FIXED honest phrase ("Record none yet, history before
+# tracking not read") is 49 and a reader is owed it whole. `<code>` lines and
+# the meta line are exempt (the meta may wrap).
+HEAD_MAX, LINE_MAX, WHO_MAX = 40, 50, 44
+PANEL_ROWS, ENTRIES, TICK_MAX = 4, 3, 12
+
+# Telegram's Bot API limit on callback_data, in BYTES. Over it, the API
+# rejects the WHOLE sendMessage (BUTTON_DATA_INVALID): the card never
+# arrives. See `cb`.
+CALLBACK_LIMIT = 64
+
+# Button packing: a row fits while its WIDEST label times its button count
+# stays inside this (`fit_rows`).
+ROW_BUDGET = 34
+ROW_MAX = 4
+
+
+# ---------------------------------------------------------------- budgets --
+
+@dataclass(frozen=True)
+class Budget:
+    """What one kind of card may spend. Lines are non-blank lines outside
+    folds; chars are visible characters (tags stripped, entities unescaped).
+    `exact` means the card carries exactly `quotes` panel quotes, no fewer."""
+    name: str
+    lines: int | None
+    chars: int
+    quotes: int
+    folds: int
+    exact: bool = False
+
+
+ALERT = Budget("alert", 9, 700, 1, 0, True)
+DIGEST = Budget("digest", 12, 1100, 1, 0, True)
+OPS = Budget("ops", 10, 1200, 1, 1)
+PANEL = Budget("panel", None, 3600, 6, 1)
+
+
+class CardBudgetError(AssertionError):
+    """A card broke its budget or the skeleton while CARDKIT_STRICT=1."""
+
+
+def _strict() -> bool:
+    # Read per call: the tests switch it on around the cards they measure.
+    return os.environ.get("CARDKIT_STRICT") == "1"
+
+
+# ------------------------------------------------------------- vocabulary --
+
+#: The only source of line-1 icons, keyed by kind. One icon per event.
+ICON: dict[str, str] = {
+    # trading (ALERT)
+    "buy": "🟢", "add": "➕", "sell": "🔴", "trim": "✂️",
+    "take_profit": "💰", "exit": "🚪", "transfer_out": "📤",
+    "multiple": "🚀", "followup": "⏱", "followup_tracked": "⏱",
+    "volume": "📊", "coordinated": "🕸",
+    # digests
+    "tracking": "🔔", "confluence": "🔥", "distribution": "🔻",
+    "roster": "🧭",
+    # ops
+    "incident": "🚨", "repaired": "✅", "repair_failed": "❌",
+    "degraded": "🟡", "qa": "🧪", "ops_signal": "📡", "digest": "🧾",
+    "usage": "🔋", "notice": "ℹ️",
+    # announcements and commands (PANEL)
+    "release": "🆕", "note": "📣", "approve": "📝", "lockdown": "🔐",
+    "leaving": "👋", "welcome": "🤝", "locked": "🔒", "daily_report": "🗞",
+    "price": "💹", "holders": "👥", "scan": "🔬", "progress": "⏳",
+    "wallet": "🪪", "record": "📒", "bundle": "🕸", "watching": "👀",
+    "dormant": "💤", "top_wallets": "🏆", "top_traders": "📈",
+    "settings": "⚙️", "tracked_wallets": "📌", "flags": "🚩", "chats": "🗂",
+    "status": "🩺", "notifications": "📡", "wallet_alpha": "🧭",
+    "help": "📖", "done": "✅", "error": "⚠️", "test": "🧪",
+}
+
+#: The tag a kind prints when the caller passes none. Bold CAPS on line 1.
+TAGS: dict[str, str] = {
+    "buy": "BUY", "add": "ADD", "sell": "SELL", "trim": "TRIM",
+    "take_profit": "TAKE PROFIT", "exit": "FULL EXIT",
+    "transfer_out": "MOVED OUT", "multiple": "SINCE BUY",
+    "volume": "VOLUME", "coordinated": "COORDINATED",
+    "confluence": "CONFLUENCE", "distribution": "DISTRIBUTION",
+    "roster": "GOOD WALLETS", "incident": "INCIDENT",
+    "repaired": "REPAIRED", "repair_failed": "REPAIR FAILED",
+    "degraded": "DEGRADED", "qa": "QA", "digest": "OPS DIGEST",
+    "usage": "USAGE", "release": "RELEASE", "note": "NOTE",
+    "approve": "APPROVE", "lockdown": "LOCKDOWN", "leaving": "LEAVING",
+    "welcome": "WELCOME", "locked": "LOCKED", "daily_report": "DAILY REPORT",
+    "price": "PRICE", "holders": "HOLDERS", "scan": "SCAN",
+    "progress": "SCANNING", "wallet": "WALLET", "record": "RECORD",
+    "bundle": "BUNDLE-LIKE", "watching": "WATCHING", "dormant": "DORMANT",
+    "top_wallets": "TOP WALLETS", "top_traders": "TOP TRADERS",
+    "settings": "SETTINGS", "tracked_wallets": "TRACKED WALLETS",
+    "flags": "FLAGS", "chats": "CHATS", "status": "STATUS",
+    "notifications": "NOTIFICATIONS", "wallet_alpha": "WALLET ALPHA",
+    "help": "HELP", "done": "DONE", "error": "CAN'T DO THAT",
+    "test": "TEST ALERT",
+}
+
+#: The reason icons. At most one reason line per card.
+WHY_ICON = {"dormancy": "💤", "caution": "⛔", "linked": "🔗",
+            "reason": "💡"}
+
+#: Digest entry markers: the first character of an entry line.
+MARKER = {"buy": "🟢", "add": "➕", "sell": "🔴", "exit": "🚪",
+          "moved": "📤", "milestone": "🏁"}
+
+#: The labels a row on an ALERT or DIGEST card may start with.
+LABELS: frozenset[str] = frozenset({
+    "MC", "Liq", "Worth", "Holds", "Kept", "Buys", "Record", "Got", "Sold",
+    "Sent", "Cost", "Realised", "Held", "Token", "Peak", "Followed",
+    "Volume", "Buyers", "Funded", "Basis", "Not known", "Last block",
+    "Refusals", "Issue", "Action", "Check", "In", "Out", "Now", "Entry"})
+
+#: CAPS words that may appear below line 1 (units and acronyms).
+CAPS_OK = frozenset({"CA", "MC", "UTC", "DYOR", "KOL", "FDV", "SOL", "ETH",
+                     "BNB", "USD", "USDC", "USDT", "EVM", "RPC", "QA", "TX",
+                     "DCA", "PNL", "NFT", "LP"})
+
+
+# --------------------------------------------------------------- escaping --
+
+def esc(text) -> str:
+    """Plain text made safe for Telegram HTML. None is empty; 0 is "0"."""
+    return html.escape(str(text if text is not None else ""), quote=False)
+
+
+_TAG = re.compile(r"<[^>]+>")
+
+
+def visible(html_text) -> str:
+    """What a reader sees: tags stripped, entities unescaped."""
+    return html.unescape(_TAG.sub("", str(html_text or "")))
+
+
+_VS16, _ZWJ = chr(0xFE0F), chr(0x200D)
+# BMP code points Telegram draws as a colour emoji even without VS16.
+_BMP_EMOJI = set(range(0x2600, 0x27C0)) | set(range(0x23E9, 0x23FB)) | {
+    0x231A, 0x231B, 0x2139, 0x2B50, 0x2B55, 0x203C, 0x2049, 0x24C2, 0x2B06,
+    0x2B07, 0x2B05, 0x27A1, 0x2934, 0x2935, 0x3030, 0x303D, 0x3297, 0x3299}
+
+
+def _is_emoji(ch: str, nxt: str = "") -> bool:
+    o = ord(ch)
+    return o >= 0x1F000 or o in _BMP_EMOJI or nxt == _VS16
+
+
+def width(html_text) -> int:
+    """Visible width: an emoji counts two, VS16 and ZWJ nothing, a wide CJK
+    character two, everything else one. `…`, `·`, `−`, `▲` are one: they
+    render at text width (unlike `btn_width`, which is the button rule)."""
+    s = visible(html_text)
+    n = 0
+    for i, ch in enumerate(s):
+        if ch in (_VS16, _ZWJ):
+            continue
+        nxt = s[i + 1] if i + 1 < len(s) else ""
+        if _is_emoji(ch, nxt) or unicodedata.east_asian_width(ch) in ("W", "F"):
+            n += 2
+        else:
+            n += 1
+    return n
+
+
+def emoji_count(html_text) -> int:
+    """How many emoji a reader sees (a VS16 sequence is one)."""
+    s = visible(html_text)
+    return sum(1 for i, ch in enumerate(s)
+               if ch not in (_VS16, _ZWJ)
+               and _is_emoji(ch, s[i + 1] if i + 1 < len(s) else ""))
+
+
+def clip(text, limit: int) -> str:
+    """PLAIN text cut at a word to fit `limit` visible width, with "…".
+
+    Only ever plain text: a cut inside HTML is the bug `fit()` exists for.
+    Used for free-text reasons and names, whose whole form is on the
+    dashboard; never for a number."""
+    s = " ".join(str(text or "").split())
+    if width(esc(s)) <= limit:
+        return s
+    # A whole clause reads as a finished sentence; a word cut needs "…".
+    # "Woke 4 minutes before the buy" beats "Woke 4 minutes before the
+    # buy and moved…" -- both true, one of them designed.
+    for sep in (" — ", "; ", ", ", " and ", " but ", " · "):
+        head = s
+        while sep in head:
+            head = head.rsplit(sep, 1)[0]
+            if width(esc(head)) <= limit and len(head) >= limit // 2:
+                return head.rstrip(" ,;:·-")
+    out = ""
+    for word in s.split(" "):
+        nxt = (out + " " + word) if out else word
+        if width(esc(nxt)) + 1 > limit:
+            break
+        out = nxt
+    if not out:                       # one long word: cut by characters
+        out = s
+        while out and width(esc(out)) + 1 > limit:
+            out = out[:-1]
+    return out.rstrip(" ,;:·-") + "…"
+
+
+# ---------------------------------------------------------------- numbers --
+
+def money(n) -> str:
+    """$586 · $2.3k · $12.9k · $332k · $1.2M · $12M · $1.20B, ESCAPED.
+
+    Something is not nothing: under fifty cents is "&lt;$1", never "$0" (a
+    bare "<$1" is a start tag to Telegram's parser, which refuses the WHOLE
+    message -- seen live on .191). Nothing may esc() this again."""
+    v = float(n or 0)
+    sign = "-" if v < 0 else ""
+    a = abs(v)
+    if a >= 1e9:
+        return f"{sign}${a / 1e9:.2f}B"
+    if a >= 1e6:
+        return f"{sign}${a / 1e6:.0f}M" if a >= 1e7 else f"{sign}${a / 1e6:.1f}M"
+    if a >= 1e3:
+        return f"{sign}${a / 1e3:.0f}k" if a >= 1e5 else f"{sign}${a / 1e3:.1f}k"
+    if a and round(a) == 0:
+        return f"{sign}&lt;$1"
+    return f"{sign}${round(a)}"
+
+
+def signed(n) -> str:
+    """+$420 / −$50.7k with a true minus (U+2212). 0 is "+$0": callers that
+    must not print a zero use `usd_signed`."""
+    return ("+" if float(n or 0) >= 0 else "−") + money(abs(float(n or 0)))
+
+
+def usd(v, *, floor: bool = False, approx: bool = False) -> str:
+    """A dollar figure in the system's words: None is "unpriced" (never $0),
+    a floor "at least $41", a derived figure "≈$1.2M"."""
+    if v is None:
+        return "unpriced"
+    if floor:
+        return f"at least {money(v)}"
+    if approx:
+        return f"≈{money(v)}"
+    return money(v)
+
+
+def usd_signed(v, *, zero_ok: bool = False) -> str | None:
+    """"+$420" / "−$50.7k", or None when unknown. A realised of exactly 0
+    from the ledger is UNKNOWN (an unpriced sale), never "+$0", unless the
+    caller says a zero is real (`zero_ok`)."""
+    if v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if f == 0 and not zero_ok:
+        return None
+    return signed(f)
+
+
+def mult(m) -> str | None:
+    """2.1x · 7.1x · 12x · 1,240x: one decimal under 10."""
+    if m is None:
+        return None
+    m = float(m)
+    if m < 10:
+        return f"{m:.1f}x"
+    return f"{m:,.0f}x"
+
+
+def move(pct, window: str | None = None) -> str | None:
+    """"▲ 45%" / "▼ 10%" / "▲ 4.5%" / "▲ 12x": the arrow says the direction
+    before the digits are read; one decimal under 10%, none above, a
+    multiple from 10x up."""
+    if pct is None:
+        return None
+    pct = float(pct)
+    arrow = "▲" if pct >= 0 else "▼"
+    times = 1 + pct / 100
+    if times >= 10:
+        body = mult(times)
+    else:
+        a = abs(pct)
+        body = f"{a:.1f}%" if a < 10 else f"{a:.0f}%"
+    return f"{arrow} {body}" + (f" in {window}" if window else "")
+
+
+def share(pct) -> str | None:
+    """35% · &lt;1%. A quantity ratio, never proceeds over cost."""
+    if pct is None:
+        return None
+    pct = float(pct)
+    if 0 < pct < 1:
+        return "&lt;1%"
+    return f"{pct:.0f}%"
+
+
+def dur(seconds) -> str | None:
+    """45s · 12m · 8h 55m · 21h · 1d 4h · 33d. Two units only while the
+    first is under 10; always lowercase."""
+    if seconds is None:
+        return None
+    s = int(float(seconds))
+    if s < 0:
+        return None
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    if s < 86400:
+        h, m = s // 3600, (s % 3600) // 60
+        return f"{h}h {m}m" if (h < 10 and m) else f"{h}h"
+    d, h = s // 86400, (s % 86400) // 3600
+    return f"{d}d {h}h" if (d < 10 and h) else f"{d}d"
+
+
+def ago(ts, now=None) -> str | None:
+    """"2h ago" -- late (caught-up) cards only: Telegram stamps every
+    message, and a relative time on a live card goes stale."""
+    if ts is None:
+        return None
+    gap = (now if now is not None else time.time()) - float(ts)
+    words = dur(max(0, gap))
+    return f"{words} ago" if words else None
+
+
+def clock(ts) -> str:
+    """"01:07 UTC" -- a digest's window in its meta line."""
+    return time.strftime("%H:%M UTC", time.gmtime(float(ts or 0)))
+
+
+def day(ts) -> str:
+    """"9 Oct", or "9 Oct 2025" when it is not this year."""
+    t = time.gmtime(float(ts or 0))
+    out = f"{t.tm_mday} {time.strftime('%b', t)}"
+    if t.tm_year != time.gmtime().tm_year:
+        out += f" {t.tm_year}"
+    return out
+
+
+def _compact(n) -> str:
+    a = abs(float(n or 0))
+    sign = "-" if float(n or 0) < 0 else ""
+    for div, suf in ((1e9, "B"), (1e6, "M"), (1e3, "k")):
+        if a >= div:
+            v = a / div
+            s = f"{v:.1f}" if v < 100 else f"{v:,.0f}"
+            return sign + (s[:-2] if s.endswith(".0") else s) + suf
+    if a >= 100:
+        return f"{sign}{a:.0f}"
+    if a >= 1:
+        s = f"{a:.2f}".rstrip("0").rstrip(".")
+        return sign + s
+    return sign + (f"{a:.3g}" if a else "0")
+
+
+def qty(n, symbol=None) -> str:
+    """"13.7M $BOCCA" / "13.7M tokens": a quantity always has a unit."""
+    unit = tick(symbol) if (symbol and str(symbol).strip().lstrip("$")) else "tokens"
+    return f"{_compact(n)} {unit}"
+
+
+def short(addr) -> str:
+    """"EhSeHY…o7Wt": first 6, last 4 -- the dashboard's form. Always a
+    link, never inside <code> (copying it would give a broken address)."""
+    a = str(addr or "")
+    return f"{a[:6]}…{a[-4:]}" if len(a) > 14 else a
+
+
+def tick(symbol) -> str:
+    """"$BOCCA", escaped, cut at TICK_MAX characters plus "…". The symbol is
+    display only; the CA is the identity."""
+    sym = str(symbol or "?").strip().lstrip("$") or "?"
+    if len(sym) > TICK_MAX:
+        sym = sym[:TICK_MAX] + "…"
+    return "$" + esc(sym)
+
+
+def sentence(text) -> str:
+    """"HEAVY ACCUMULATION" -> "Heavy accumulation": a headline from the
+    intel layer, leading emoji and punctuation dropped, sentence case."""
+    s = str(text or "")
+    i = 0
+    while i < len(s) and not s[i].isalnum():
+        i += 1
+    s = " ".join(s[i:].split())
+    if not s:
+        return ""
+    words = []
+    for j, w in enumerate(s.split(" ")):
+        keep = w in CAPS_OK
+        w = w if keep else w.lower()
+        words.append(w[:1].upper() + w[1:] if (j == 0 and not keep) else w)
+    return " ".join(words)
+
+
+# ---------------------------------------------------------------- subject --
+
+# Noun order: the first that applies names the wallet.
+_NOUNS = (("WHALE", "whale"), ("KOL", "KOL"), ("SMART MONEY", "smart money"),
+          ("SNIPER", "sniper"), ("INSIDER", "insider"),
+          ("INSIDER LINKED", "insider"), ("TEAM", "team wallet"),
+          ("BUNDLE", "bundle wallet"), ("MARKET MAKER", "market maker"),
+          ("MM", "market maker"), ("ARB", "arb bot"), ("BOT", "bot"),
+          ("MAYBE EXCHANGE", "possible exchange"),
+          ("EXCHANGE", "possible exchange"), ("RICH", "rich wallet"),
+          ("ACTIVE ROTATOR", "active rotator"))
+_MONEY_NOUNS = {"whale", "rich wallet"}
+_DORMANCY = {"DORMANT": "dormant", "DORMANT 7D": "dormant",
+             "DORMANT 10D": "dormant", "RE-ENTRY": "re-entry",
+             "INFREQUENT TRADER": "infrequent", "INFREQUENT": "infrequent"}
+
+
+def subject(*, badges, verdict_word: str | None = None,
+            dormancy_word: str | None = None,
+            money_shown: bool = True) -> str:
+    """The wallet in words: up to two adjectives, then one noun, sentence
+    case -- "Proven dormant whale", "Fresh wallet", "Dormant KOL".
+
+    `badges` are the judge's labels or their TIER names. `verdict_word` is
+    the stored GOOD verdict word ("Proven"); the caller passes it only when
+    the verdict is good, so a DO NOT FOLLOW wallet never gets one. "whale"
+    and "rich wallet" are claims about money and stand only while the card
+    shows money (`money_shown`). A scam label is never a kind (the caller
+    makes it a ⛔ reason line), and the fallback badges NOTABLE / BUYER are
+    plain "Wallet"."""
+    # A reclassified badge arrives as the intel headline, emoji and all
+    # ("🐢 INFREQUENT TRADER"): only its words are matched.
+    norm = [" ".join(re.sub(r"[^A-Z0-9 \-]", " ",
+                            str(b or "").upper().replace("_", " ")).split())
+            for b in badges or []]
+    adjs: list[str] = []
+    if verdict_word:
+        adjs.append(str(verdict_word).strip().lower())
+    dw = dormancy_word or next((_DORMANCY[b] for b in norm if b in _DORMANCY),
+                               None)
+    if dw:
+        adjs.append(dw.lower())
+    if "FRESH" in norm:
+        adjs.append("fresh")
+    noun = "wallet"
+    for key, word in _NOUNS:
+        if key in norm and (money_shown or word not in _MONEY_NOUNS):
+            noun = word
+            break
+    words = adjs[:2] + [noun]
+    first = words[0]
+    if first not in CAPS_OK:
+        words[0] = first[:1].upper() + first[1:]
+    return " ".join(words)
+
+
+def _drop_money_noun(phrase: str) -> str:
+    for word in ("rich wallet", "whale", "Rich wallet", "Whale"):
+        if phrase.endswith(word):
+            head = phrase[: -len(word)]
+            return head + ("Wallet" if not head else "wallet")
+    return phrase
+
+
+# ------------------------------------------------------------------ links --
+
+def url(chain, kind: str, value) -> str:
+    """The RAW explorer / chart url for one chain (`kind` chart|tx|address).
+    `link()` escapes it; pass it there, not into a string by hand. Every
+    link is built per chain: a Base card offering Solscan is a dead link on
+    a correct card."""
+    c = chains.get(chain)
+    template = {"chart": c.chart_url, "tx": c.tx_url,
+                "address": c.address_url}[kind]
+    return template.format(str(value or ""))
+
+
+def link(href: str, text=None, *, text_html: str | None = None) -> str:
+    """<a href="…">text</a>, the href escaped here (`&` -> `&amp;`)."""
+    inner = text_html if text_html is not None else esc(text)
+    return f'<a href="{html.escape(str(href or ""), quote=True)}">{inner}</a>'
+
+
+def ticker_link(chain, mint, symbol) -> str:
+    """$TICK linked to its chart; plain $TICK without a mint."""
+    if not mint:
+        return tick(symbol)
+    return link(url(chain, "chart", mint), text_html=tick(symbol))
+
+
+def wallet_link(chain, addr, text=None) -> str:
+    """The wallet's page, its visible text the name given or the short form."""
+    return link(url(chain, "address", addr), text if text else short(addr))
+
+
+# ------------------------------------------------------------------ zones --
+
+def head(kind: str, figure: str | None = None, *, chain=None, mint=None,
+         symbol=None, slot_html: str | None = None,
+         tag: str | None = None) -> str:
+    """Line 1: `{icon} <b>{TAG}[ {figure}]</b> · {slot}`.
+
+    The tag is bold CAPS -- Telegram's only heading -- and short enough
+    never to wrap (HEAD_MAX, checked by `card`). `figure` is cardkit-built
+    HTML (a `money()` figure is already escaped). The slot is the ticker
+    linked to its chart, or `slot_html` (a wallet link, a subject)."""
+    t = esc(tag if tag is not None else TAGS.get(kind, kind.upper()))
+    inner = t + (f" {figure}" if figure else "")
+    slot = (ticker_link(chain, mint, symbol) if (mint or symbol)
+            else slot_html)
+    return f"{ICON[kind]} <b>{inner}</b>" + (f" · {slot}" if slot else "")
+
+
+def who(*, chain, wallet, name=None, phrase=None, quality=None,
+        assessed: bool = False, money_shown: bool = True) -> str | None:
+    """Line 2 of a single-wallet card:
+    `{name | phrase} · <a href="{wallet}">{short}</a>[ · {quality}]`.
+
+    A nickname and a phrase together are kept only while the line fits
+    WHO_MAX; otherwise the phrase goes. The short link and the name are
+    never dropped (a long name is clipped, never the link). `quality` is the
+    stored verdict word, lower-cased; with none and `assessed=True` (tracked
+    cards, which always say where the wallet stands) it is "not assessed" --
+    never "unproven", which is a verdict nobody reached."""
+    if not wallet:
+        return None
+    if phrase and not money_shown:
+        phrase = _drop_money_noun(phrase)
+    tail = (f" · {esc(str(quality).lower())}" if quality
+            else " · <i>not assessed</i>" if assessed else "")
+    link_html = wallet_link(chain, wallet)
+    fixed = width(f" · {short(wallet)}{tail}")
+    if name and phrase:
+        both = f"{name} · {phrase}"
+        if width(esc(both)) + fixed <= WHO_MAX:
+            return f"{esc(both)} · {link_html}{tail}"
+    part = name or phrase or "Wallet"
+    part = clip(part, max(8, WHO_MAX - fixed))
+    return f"{esc(part)} · {link_html}{tail}"
+
+
+def sub(*bits) -> str | None:
+    """A summary line of PLAIN bits joined " · " (escaped here)."""
+    out = [esc(b) for b in bits if b not in (None, "")]
+    return " · ".join(out) or None
+
+
+def sub_html(*bits) -> str | None:
+    """A summary line of trusted HTML bits (money figures, links)."""
+    out = [str(b) for b in bits if b not in (None, "")]
+    return " · ".join(out) or None
+
+
+def why(kind: str, text_html: str | None) -> str | None:
+    """The one reason line: `{icon} {sentence}`."""
+    if not text_html:
+        return None
+    return f"{WHY_ICON[kind]} {text_html}"
+
+
+def row(label: str, value_html: str | None = None, *tail: str | None,
+        qualifier: str | None = None, missing: str | None = None) -> str | None:
+    """One panel row: `{Label} <b>{value}</b>[ {qualifier}][ · tail][ · tail]`.
+
+    A missing value is `{Label} <i>{short reason}</i>` -- never a bold label
+    beside an italic value, and never $0. Both None leaves the row out. At
+    most two tails: a third is a sentence, and a sentence is a dashboard."""
+    tails = [t for t in tail if t][:2]
+    if value_html is not None and value_html != "":
+        out = f"{esc(label)} <b>{value_html}</b>"
+        if qualifier:
+            out += f" {qualifier}"
+    elif missing:
+        out = f"{esc(label)} <i>{esc(missing)}</i>"
+    else:
+        return None
+    return out + "".join(f" · {t}" for t in tails)
+
+
+def entry(marker: str, line_html: str, address: str | None = None) -> list[str]:
+    """A digest entry: the event line, then the full address alone in <code>
+    so it copies whole."""
+    out = [f"{MARKER.get(marker, marker)} {line_html}"]
+    if address:
+        out.append(f"<code>{esc(address)}</code>")
+    return out
+
+
+def more(n: int, where: str = "on the dashboard") -> str | None:
+    """"<i>and 2 more on the dashboard</i>", or None for none."""
+    return f"<i>and {int(n)} more {esc(where)}</i>" if n and n > 0 else None
+
+
+def _flat(items) -> list[str]:
+    out: list[str] = []
+    for it in items:
+        if not it:
+            continue
+        if isinstance(it, (list, tuple)):
+            out.extend(x for x in it if x)
+        else:
+            out.append(it)
+    return out
+
+
+def panel(*items) -> str | None:
+    """THE box of numbers: rows and entries in ONE quote, no blank lines."""
+    lines = _flat(items)
+    return ("<blockquote>" + "\n".join(lines) + "</blockquote>") if lines else None
+
+
+def section(title: str, *items) -> str | None:
+    """A PANEL card's section: a quote headed by one bold Title-case word."""
+    lines = _flat(items)
+    if not lines:
+        return None
+    return "<blockquote>" + "\n".join([f"<b>{esc(title)}</b>", *lines]) + "</blockquote>"
+
+
+def fold(title: str, *items) -> str | None:
+    """The one expandable quote, at the foot (OPS and PANEL only)."""
+    lines = _flat(items)
+    if not lines:
+        return None
+    return ("<blockquote expandable>"
+            + "\n".join([f"<b>{esc(title)}</b>", *lines]) + "</blockquote>")
+
+
+def ca(mint) -> str | None:
+    """`CA <code>{full}</code>`: every single-token card closes with it."""
+    return f"CA <code>{esc(mint)}</code>" if mint else None
+
+
+def wallet_line(addr) -> str | None:
+    """`Wallet <code>{full}</code>`: wallet-subject cards, and Discord (no
+    copy buttons there)."""
+    return f"Wallet <code>{esc(addr)}</code>" if addr else None
+
+
+def meta(*, chain=None, tx=None, tx_label: str = "Tx", dashboard=None,
+         bits=(), dyor: bool = False, chart=None) -> str | None:
+    """The italic last line: `Tx · Dashboard · {chain} · {bits} · DYOR`.
+
+    Tx only when one transaction is what the card reports. The chain only
+    when it is not Solana. Empty bits are dropped; nothing left, no line."""
+    parts = []
+    if chart:
+        parts.append(link(url(chain, "chart", chart), "Chart"))
+    if tx:
+        parts.append(link(url(chain, "tx", tx), tx_label))
+    if dashboard:
+        parts.append(link(dashboard, "Dashboard"))
+    c = chains.get(chain) if chain else None
+    if c is not None and c.key != "solana":
+        parts.append(esc(c.name))
+    parts += [esc(b) for b in bits if b]
+    if dyor:
+        parts.append("DYOR")
+    return f"<i>{' · '.join(parts)}</i>" if parts else None
+
+
+# --------------------------------------------------------------- assembly --
+
+def fit(lines, cap: int = CAP, note: str | None = None) -> str:
+    """Join lines, and drop whole lines rather than cut one in half.
+
+    Every card used to end `"\\n".join(L)[:CAP]`, and that slice is a live
+    bug rather than a safety net. Telegram parses the HTML it is sent, so a
+    cut landing inside a tag makes it reject the WHOLE message -- the card
+    does not come back short, it does not come back at all.
+
+    Reported live, and reproduced exactly: a dormant list with 94 buyers would
+    not open, and one with 12 opened showing 7. Measured on the real renderer,
+    twelve dormant rows come to 4,096 characters on the nose and the cut lands
+    mid-sentence inside an `<i>`, leaving 74 opening tags against 73 closing
+    ones. Nine rows came to 3,166 and worked perfectly.
+
+    Dropping whole lines cannot leave a tag open, because every line here is
+    balanced on its own. When something is dropped the reader is told,
+    because a card that quietly ends early is the other half of this bug.
+    """
+    out, used, dropped = [], 0, 0
+    room = cap - (len(note) + 1 if note else 0) - 40
+    for line in lines:
+        n = len(line) + 1
+        if dropped or used + n > room:
+            dropped += 1
+            continue
+        out.append(line)
+        used += n
+    if dropped:
+        out.append(note or f"<i>… and {dropped} more line"
+                           f"{'' if dropped == 1 else 's'} that did not fit</i>")
+    return "\n".join(out)[:cap]
+
+
+def card(head_html: str, *, top=(), panel_html: str | None = None,
+         sections=(), fold_html: str | None = None, foot=(),
+         budget: Budget = ALERT, cap: int = CAP, name: str = "") -> str:
+    """The ONE way a card is assembled: TOP, PANEL, SECTIONS, FOLD, FOOT,
+    one blank line between blocks and none inside, joined by `fit()` (every
+    element is balanced, so it can drop but never cut).
+
+    Then measured against `budget`: with CARDKIT_STRICT=1 (the tests) a
+    breach raises CardBudgetError; in production it prints "[card budget]"
+    and the card still goes. A style breach never holds back an alert.
+    PANEL renderers pre-trim their lists ("and N more"): fit drops from the
+    end."""
+    blocks: list[list[str]] = []
+    top_lines = [x for x in [head_html, *top] if x]
+    if top_lines:
+        blocks.append(top_lines)
+    for q in [panel_html, *sections, fold_html]:
+        if q:
+            blocks.append([q])
+    foot_lines = [x for x in foot if x]
+    if foot_lines:
+        blocks.append(foot_lines)
+    elements: list[str] = []
+    for i, blk in enumerate(blocks):
+        if i:
+            prev = blocks[i - 1][-1]
+            nxt = blk[0]
+            # Text against a box needs no blank line (the box's margin is
+            # the gap); two boxes keep one, or Telegram stacks them into
+            # what reads as one long box.
+            beside_quote = (prev.endswith("</blockquote>")
+                            != nxt.startswith("<blockquote"))
+            if not (beside_quote and QUOTE_GAP == "\n"):
+                elements.append("")
+        elements.extend(blk)
+    text = fit(elements, cap)
+    problems = violations(text, budget)
+    if problems:
+        msg = f"[card budget] {name or budget.name}: " + "; ".join(problems)
+        if _strict():
+            raise CardBudgetError(msg)
+        print(msg)
+    return text
+
+
+def for_room(text: str, *bits, dyor: bool = False) -> str:
+    """The card with this ROOM's context in its META line: whose list
+    ("your list", "group list as calid"), lateness, and "DYOR" once.
+
+    The body stays the same for every room; only the last line differs.
+    Plain bits, escaped here, duplicates dropped. If the card has no italic
+    last line one is appended to the FOOT (no blank line). Replaces the v2
+    "📌" header line and TESTING_NOTICE."""
+    body = str(text or "").rstrip("\n")
+    lines = body.split("\n")
+    last = lines[-1] if lines else ""
+    have: list[str] = []
+    is_meta = bool(re.fullmatch(r"<i>.*</i>", last)) and "<i>" not in last[3:]
+    if is_meta:
+        have = last[3:-4].split(" · ")
+    add = [esc(b) for b in bits if b]
+    if dyor:
+        add.append("DYOR")
+    seen = set(have)
+    new = []
+    for b in add:
+        if b not in seen:
+            seen.add(b)
+            new.append(b)
+    if not new:
+        return body
+    if is_meta:
+        lines[-1] = "<i>" + " · ".join([*have, *new]) + "</i>"
+        return "\n".join(lines)
+    gap = "" if not last.endswith("</blockquote>") or QUOTE_GAP == "\n" else "\n"
+    return body + "\n" + gap + "<i>" + " · ".join(new) + "</i>"
+
+
+_ROW_START = re.compile(r"^(?:\d+\.|" + "|".join(
+    re.escape(m) for m in MARKER.values()) + r")\s")
+_CODE_ONLY = re.compile(r"^<code>[^<]*</code>$")
+_MORE = re.compile(r"^<i>and \d+ more .*</i>$")
+
+
+def _blocks(text: str) -> list[list[str]]:
+    """The card's blocks: split at a blank line AND at a quote box's edges.
+    A quote is its own block with or without a blank line beside it --
+    QUOTE_GAP is "\n" now, so the box's margin is the only gap."""
+    out: list[list[str]] = []
+    cur: list[str] = []
+    in_quote = False
+    for line in (text.split("\n") if text else []):
+        if not in_quote and line == "":
+            if cur:
+                out.append(cur)
+                cur = []
+            continue
+        if not in_quote and line.startswith("<blockquote"):
+            if cur:
+                out.append(cur)
+            cur = [line]
+            in_quote = not line.endswith("</blockquote>")
+            if not in_quote:
+                out.append(cur)
+                cur = []
+            continue
+        cur.append(line)
+        if in_quote and line.endswith("</blockquote>"):
+            in_quote = False
+            out.append(cur)
+            cur = []
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _outside_folds(text: str) -> str:
+    return re.sub(r"<blockquote expandable>.*?</blockquote>", "", text,
+                  flags=re.S)
+
+
+def shape(text: str) -> dict:
+    """The measurements the budget, the tests and /qa read."""
+    text = str(text or "")
+    blocks = _blocks(text)
+    outside = _outside_folds(text)
+    lines = [l for l in outside.split("\n") if visible(l).strip()]
+    all_lines = text.split("\n")
+    top = blocks[0] if blocks else []
+    panel_blk = next((b for b in blocks if b and b[0].startswith("<blockquote>")),
+                     [])
+    panel_lines = "\n".join(panel_blk)
+    panel_lines = re.sub(r"</?blockquote>", "", panel_lines).split("\n") if panel_blk else []
+    starts = 0
+    for l in panel_lines:
+        s = visible(l)
+        if s and _is_emoji(s[0], s[1:2]):
+            starts += 1
+    total = emoji_count(_outside_folds(text))
+    top_n = emoji_count("\n".join(top))
+    panel_n = emoji_count("\n".join(panel_lines))
+    last = all_lines[-1] if all_lines else ""
+    return {
+        "lines": len(lines),
+        "chars": len(visible(text)),
+        "quotes": text.count("<blockquote>"),
+        "folds": text.count("<blockquote expandable>"),
+        "blocks": blocks,
+        "head": all_lines[0] if all_lines else "",
+        "widths": [width(l) for l in all_lines],
+        "emoji": {"top": top_n, "panel_starts": starts,
+                  "panel": panel_n, "elsewhere": total - top_n - panel_n},
+        "meta": last if re.fullmatch(r"<i>.*</i>", last) else None,
+        "ca_lines": sum(1 for l in all_lines if l.startswith("CA <code>")),
+        "panel_lines": [l for l in panel_lines if l],
+    }
+
+
+def violations(text: str, budget: Budget) -> list[str]:
+    """Every way `text` breaks its budget or the skeleton; [] when clean.
+    `card` raises on these in strict mode; the gallery prints them."""
+    s = shape(text)
+    out = []
+    if budget.lines is not None and s["lines"] > budget.lines:
+        out.append(f"{s['lines']} lines > {budget.lines}")
+    if s["chars"] > budget.chars:
+        out.append(f"{s['chars']} chars > {budget.chars}")
+    if budget.exact and s["quotes"] != budget.quotes:
+        out.append(f"{s['quotes']} panel quotes, want exactly {budget.quotes}")
+    elif s["quotes"] > budget.quotes:
+        out.append(f"{s['quotes']} quotes > {budget.quotes}")
+    if s["folds"] > budget.folds:
+        out.append(f"{s['folds']} folds > {budget.folds}")
+    if "\n\n\n" in text or text.startswith("\n") or text.endswith("\n"):
+        out.append("stray blank lines")
+    for bad in ("<blockquote>\n", "\n</blockquote>", "<blockquote></blockquote>",
+                "</blockquote>\n<blockquote"):
+        if bad in text:
+            out.append(f"quote spacing: {bad!r}")
+    if width(s["head"]) > HEAD_MAX:
+        out.append(f"line 1 is {width(s['head'])} wide > {HEAD_MAX}")
+    if budget.name in ("alert", "digest", "ops"):
+        top = s["blocks"][0] if s["blocks"] else []
+        for l in top[1:]:
+            if width(l) > LINE_MAX:
+                out.append(f"top line {width(l)} wide > {LINE_MAX}: {visible(l)[:30]}")
+        if s["emoji"]["top"] > 2:
+            out.append(f"{s['emoji']['top']} emoji in the top block > 2")
+    if budget.name in ("alert", "digest"):
+        rows = s["panel_lines"]
+        if budget.name == "alert" and len(rows) > PANEL_ROWS:
+            out.append(f"{len(rows)} panel rows > {PANEL_ROWS}")
+        if budget.name == "digest" and len(rows) > 2 * ENTRIES + 1:
+            out.append(f"{len(rows)} panel lines > {2 * ENTRIES + 1}")
+        for l in rows:
+            if _CODE_ONLY.match(l) or _MORE.match(l):
+                continue
+            if _ROW_START.match(visible(l)):
+                if width(l) > LINE_MAX:
+                    out.append(f"entry {width(l)} wide > {LINE_MAX}")
+                continue
+            lab = visible(l)
+            if not any(lab.startswith(x + " ") for x in LABELS):
+                out.append(f"panel row without a known label: {lab[:24]!r}")
+            if width(l) > LINE_MAX:
+                out.append(f"panel row {width(l)} wide > {LINE_MAX}: {lab[:30]}")
+            if emoji_count(l):
+                out.append(f"emoji inside a panel row: {lab[:24]!r}")
+        if s["emoji"]["elsewhere"]:
+            out.append(f"{s['emoji']['elsewhere']} emoji outside the top/panel")
+    return out
+
+
+# -------------------------------------------------------------- keyboards --
+
+def cb(*parts) -> str | None:
+    """Callback data from its parts, or None if it will not fit.
+
+    None rather than a truncated string, and that is the whole point: a
+    truncated address in a callback is a button that acts on the WRONG token,
+    which is worse than a button that is not there. Callers drop the button.
+    """
+    data = ":".join(str(p) for p in parts if p not in (None, ""))
+    return data if len(data.encode()) <= CALLBACK_LIMIT else None
+
+
+def btn_width(text: str) -> int:
+    """Roughly how wide a button label renders, counting emoji as two.
+
+    A tick prefix is an emoji and a space, so it costs three -- which is
+    most of the difference between a label that fits two-up and one that
+    does not, and was invisible to a plain `len()`.
+    """
+    n = 0
+    for ch in str(text or ""):
+        n += 2 if ord(ch) > 0x2000 else 1
+    return n
+
+
+def fit_rows(buttons: list, budget: int = ROW_BUDGET,
+             cap: int = ROW_MAX) -> list:
+    """Pack buttons into rows none of which will truncate.
+
+    Greedy and width-aware: a button joins the current row only while the
+    WIDEST label in it, times the number of buttons, still fits. That is
+    the rule Telegram actually applies.
+    """
+    rows, cur, widest = [], [], 0
+    for b in buttons:
+        w = btn_width(b.get("text"))
+        nxt = max(widest, w)
+        if cur and (len(cur) >= cap or nxt * (len(cur) + 1) > budget):
+            rows.append(cur)
+            cur, widest = [b], w
+        else:
+            cur.append(b)
+            widest = nxt
+    if cur:
+        rows.append(cur)
+    return rows
+
+
+def copy_buttons(wallet=None, ca=None) -> list[dict]:
+    """'📋 Copy wallet' and '📋 Copy CA', as Telegram `copy_text` buttons.
+
+    Reported with a repeat-buy card: "if a wallet buys, at least let me copy
+    it". A `copy_text` button costs no callback and copies in one tap."""
+    out = []
+    if wallet:
+        out.append({"text": "📋 Copy wallet", "copy_text": {"text": str(wallet)}})
+    if ca:
+        out.append({"text": "📋 Copy CA", "copy_text": {"text": str(ca)}})
+    return out
+
+
+def venue_buttons(pairs) -> list[dict]:
+    """Trade venues as url buttons, at most three, labels as given."""
+    return [{"text": str(t), "url": str(u)} for t, u in list(pairs or [])[:3]
+            if t and u]
+
+
+def track_button(chain, token, state: dict | None) -> list[dict]:
+    """ONE button whose label is this room's tracking state (SS9: tracking is
+    never hidden): off -> "🔔 Track token" (starts it, `a:tk:on`), on ->
+    "⚙️ Tracking on" (opens the panel), paused -> "▶️ Resume tracking".
+    [] with no state: a card routed from another room does not know this
+    room's. Pause and Stop never sit on an alert -- they are one tap away."""
+    if state is None or not token:
+        return []
+    st = state or {}
+    if st.get("tracking"):
+        text, what = "⚙️ Tracking on", "ed"
+    elif (st.get("status") or "") == "paused":
+        text, what = "▶️ Resume tracking", "re"
+    else:
+        text, what = "🔔 Track token", "on"
+    data = cb("a", "tk", what, chain or "solana", token)
+    return [{"text": text, "callback_data": data}] if data else []
+
+
+def track_controls(chain, token, state) -> list[list[dict]]:
+    """The tracking PANEL's controls (`render.track_keyboard`): Edit and
+    Pause together, STOP alone on its own row -- a thumb's width from Pause
+    is not where a destructive button goes."""
+    st = state or {}
+
+    def mk(*specs):
+        out = []
+        for text, *parts in specs:
+            data = cb(*parts)
+            if data:
+                out.append({"text": text, "callback_data": data})
+        return out
+
+    if st.get("tracking"):
+        rows = [mk(("⚙️ Edit alerts", "a", "tk", "ed", chain, token),
+                   ("⏸ Pause", "a", "tk", "pa", chain, token)),
+                mk(("🛑 Stop tracking", "a", "tk", "st", chain, token))]
+    elif (st.get("status") or "") in ("paused",):
+        rows = [mk(("▶️ Resume", "a", "tk", "re", chain, token),
+                   ("⚙️ Edit alerts", "a", "tk", "ed", chain, token))]
+    else:
+        # "on", NOT "ed": a button that says Track tracks (reported: "It
+        # keeps on looping between images ... doesn't actually start").
+        rows = [mk(("🔔 Track this token", "a", "tk", "on", chain, token)),
+                mk(("⚙️ Choose alerts first", "a", "tk", "ed", chain, token))]
+    return [r for r in rows if r]
+
+
+def keyboard(*rows, max_rows: int = 3) -> dict:
+    """The card's keyboard: empty rows dropped, each packed by `fit_rows` so
+    no label truncates, order kept. Copy first, then venues, then the room's
+    control, destructive alone and last."""
+    out: list = []
+    for r in rows:
+        if r:
+            out.extend(fit_rows(list(r)))
+    if len(out) > max_rows:
+        msg = f"[card budget] keyboard has {len(out)} rows > {max_rows}"
+        if _strict():
+            raise CardBudgetError(msg)
+        print(msg)
+    return {"inline_keyboard": out}

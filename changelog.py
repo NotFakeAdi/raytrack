@@ -16,6 +16,81 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.415",
+        "headline": "Every card on the new design: commands, scans, help, ops, market signals",
+        "fixed": [
+            "<b>1h and 24h updates</b> no longer show a \"Position\" figure that "
+            "contradicted what the wallet added. They show the alert's own buy "
+            "and market cap, what the wallet did since, and the market cap now.",
+        ],
+        "changed": [
+            "<b>/scan, /price, /holders, /walletcheck, /watchlist, /settings "
+            "and /help</b> use the same boxed layout as the alerts.",
+            "<b>Ops cards, volume and coordinated-buy signals, announcements "
+            "and the welcome pages</b> are on it too.",
+            "Two boxes in a row keep a line between them, so they don't read "
+            "as one long box.",
+        ],
+    },
+    {
+        "version": "2026.09.25.414",
+        "headline": "Cards look finished: no gaps around boxes, fuller 1h/24h updates",
+        "changed": [
+            "<b>No more holes</b> above and below the box on every card — "
+            "Telegram already spaces a quote box, so the extra blank lines are gone.",
+            "<b>The 1h and 24h updates</b> say who it is (Whale, Dormant wallet), "
+            "the position now against the alert, buys/sells since, and the "
+            "market cap now with its move — plus a Chart link.",
+        ],
+    },
+    {
+        "version": "2026.09.25.413",
+        "headline": "New card design for updates: 1h/24h updates, tracking updates, 2x/3x replies, good-wallet changes",
+        "changed": [
+            "<b>The 1h and 24h updates</b> lead with what happened -- ADDED, SOLD, "
+            "EXITED, HOLDING -- then the token's move since the alert and the "
+            "position in one box; no signal score.",
+            "<b>Tracking updates</b> say how many trades and the net in one "
+            "line, list at most three wallets with their full addresses, and "
+            "keep Edit / Pause / Stop.",
+            "<b>2x/3x replies</b> and the <b>good-wallets update</b> are on the "
+            "same design.",
+        ],
+    },
+    {
+        "version": "2026.09.25.412",
+        "headline": "New card design for tracked wallets' sells, exits, moves and confluence",
+        "changed": [
+            "<b>Take profit, trim, full exit and sell cards</b> use the new "
+            "layout: the event and what it made lead, then who, then the "
+            "numbers in one box (sold share, cost, multiple, held for, market "
+            "cap at entry and at the sale), the contract tap-to-copy, links "
+            "last. The room and DYOR are one quiet line at the foot -- no "
+            "more pinned header.",
+            "<b>Moved out, tracked confluence and distribution, and tracked "
+            "follow-ups</b> are on the same design.",
+        ],
+        "notes": [
+            "The 1h/24h updates, tracking updates and the remaining cards "
+            "follow in the next release.",
+        ],
+    },
+    {
+        "version": "2026.09.25.411",
+        "headline": "New card design, starting with buy alerts",
+        "changed": [
+            "<b>Buy alerts have a new layout.</b> The event and size lead "
+            "(🟢 BUY $4.2k · $TICKER), then who bought, then the "
+            "one reason it fired; the numbers sit in one box (market cap, "
+            "liquidity, worth, record); the contract is tap-to-copy; links "
+            "last. Copy wallet / Copy CA buttons, and one tracking button "
+            "that shows this group's state.",
+            "This covers watch alerts (first buy and top-up) and tracked "
+            "wallets' buys. Sells, follow-ups, updates and the other cards "
+            "move to the same design next.",
+        ],
+    },
+    {
         "version": "2026.09.25.410",
         "headline": "Good wallets: a Worth watching list, Top traders back, Run check now",
         "added": [
@@ -10063,9 +10138,16 @@ VERSION = RELEASES[0]["version"]
 
 
 def card(entry: dict) -> str:
-    L = [f"🔧 <b>Updated</b> · <code>{entry['version']}</code>"]
-    if entry.get("headline"):
-        L += ["", f"<i>{entry['headline']}</i>"]
+    """One release, as the home room reads it (CARD SYSTEM v3, PANEL budget;
+    owner 2026-10-10: "all these alert cards aren't looking good,
+    unorganised ... design it like a pro"): line 1 the release and its
+    version -- the string /health shows, tap-to-copy -- the headline under
+    it, then one titled quote per section and the /help pointer last.
+
+    The entries are trusted HTML written by hand (escaped there: a bare "&"
+    once cost four announcements, see the tests), so the items go in as they
+    are; only the section titles are cardkit's."""
+    from audit import cardkit as kit
     # "known" last, and it exists because a release that adds a chain also has
     # to say what that chain cannot do yet. Without a section for it the lines
     # were written into the entry and silently dropped by this loop, which is
@@ -10075,30 +10157,46 @@ def card(entry: dict) -> str:
     # describes, repeated by the fix for it. The lesson did not take because
     # the loop is the only place that knows which keys exist, and an entry with
     # an unknown key still looks completely correct at the call site.
-    for key, title in (("added", "ADDED"), ("changed", "CHANGED"),
-                       ("fixed", "FIXED"), ("removed", "REMOVED"),
-                       ("notes", "WORTH KNOWING"),
-                       ("known", "WHAT IT STILL CANNOT DO")):
-        items = entry.get(key) or []
-        if items:
-            L += ["", f"<b>{title}</b>"] + [f"• {i}" for i in items]
-    L += ["", "<i>/help for everything it does.</i>"]
-    out = "\n".join(L)
-    if len(out) <= 4096:
-        return out
-    # Cut at a bullet boundary and SAY so. This used to be a bare [:4096],
-    # which sliced an entry mid-word and dropped the rest without a trace --
-    # a release note quietly losing its last item is the same failure the
-    # docstring at the top of this file describes happening twice already,
-    # and the only clue was that the card ended in the middle of a sentence.
-    keep, total = [], 0
-    tail = "\n\n<i>…trimmed to fit one message. /help for everything.</i>"
-    for line in L:
-        if total + len(line) + 1 > 4096 - len(tail):
-            break
-        keep.append(line)
-        total += len(line) + 1
-    return "\n".join(keep) + tail
+    secs = [(title, [f"• {i}" for i in (entry.get(key) or [])])
+            for key, title in (("added", "Added"), ("changed", "Changed"),
+                               ("fixed", "Fixed"), ("removed", "Removed"),
+                               ("notes", "Worth knowing"),
+                               ("known", "What it still cannot do"))]
+    secs = [(t, items) for t, items in secs if items]
+
+    def build(sections, trimmed=False):
+        return kit.card(
+            kit.head("release", slot_html=f"<code>{kit.esc(entry['version'])}</code>"),
+            top=[entry.get("headline")],
+            sections=[kit.section(t, *items) for t, items in sections],
+            foot=[kit.meta(bits=[
+                "…trimmed to fit one message" if trimmed else None,
+                "/help for everything it does"])],
+            budget=kit.PANEL, name=f"release {entry['version']}")
+
+    def size(sections):
+        # The sent length before `fit()` sees it: fit would drop a whole
+        # section to make room, and a release note must lose a bullet, said,
+        # rather than a section, unsaid.
+        head = len(kit.head("release")) + len(kit.esc(entry["version"])) + 16
+        line = len(entry.get("headline") or "") + 1
+        foot = len("<i>…trimmed to fit one message · /help for everything "
+                   "it does</i>") + 2
+        return head + line + foot + sum(len(kit.section(t, *items)) + 2
+                                        for t, items in sections)
+
+    if size(secs) <= 4096:
+        return build(secs)
+    # Drop whole bullets from the end and SAY so. This used to be a bare
+    # [:4096], which sliced an entry mid-word and dropped the rest without a
+    # trace -- a release note quietly losing its last item is the same
+    # failure the docstring at the top of this file describes happening
+    # twice already, and the only clue was that the card ended in the middle
+    # of a sentence.
+    while secs and size(secs) > 4096:
+        t, items = secs[-1]
+        secs = secs[:-1] + ([(t, items[:-1])] if len(items) > 1 else [])
+    return build(secs, trimmed=True)
 
 
 def since(last_version: str | None) -> list[dict]:

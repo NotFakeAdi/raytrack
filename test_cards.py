@@ -38,15 +38,20 @@ async def main():
     card = alerts.buy_card(A, TOK, 1.64, 163.0, 16_011_230.0, "PumpSwap",
                            pos, 15_270_000.0, now - 780, SOLPX)
     print(plain(card))
-    check("venue shown", "PumpSwap" in card, card)
-    check("token qty shown", "16.01M" in card, card)
-    check("full address copyable", f"<code>{A}</code>" in card, card)
-    check("mint copyable", f"<code>{MINT}</code>" in card, card)
-    check("holdings shown", "15.27M" in card, card)
+    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the venue
+    # and the token quantities are on the dashboard; the card is the event,
+    # who, ONE quote of numbers (entry MC, what it holds now in dollars, its
+    # record) and the CA; the wallet is the 📋 Copy wallet button.
+    check("the event leads", card.startswith("🟢 <b>BUY $163</b> · "), card)
+    check("the wallet is linked on line 2", A[:6] in card.splitlines()[1],
+          card)
+    check("wallet copyable",
+          alerts.alert_buttons(-1, MINT, A)["inline_keyboard"][0][0][
+              "copy_text"]["text"] == A, card)
+    check("mint copyable", f"CA <code>{MINT}</code>" in card, card)
+    check("holdings shown, in dollars", "Holds <b>$942</b>" in card, card)
     check("supply share shown", "% of supply" in card, card)
-    # CARD STYLE v2: "first seen" left the card (the bot's own first
-    # sighting of a mint, which read as the token's age); links close it.
-    check("links close the card", ">Chart</a>" in card.splitlines()[-1], card)
+    check("one quote of numbers", card.count("<blockquote>") == 1, card)
 
     print()
     print("sell card")
@@ -64,15 +69,15 @@ async def main():
     card = alerts.sell_card(A, TOK, 3.10, 310.0, 16_011_230.0, "PumpSwap",
                             pos, 0.0, now - 780, SOLPX, change=change)
     print(plain(card))
-    # CHANGED for the owner's 2026-10-10 report ("send the update where its
-    # being tracked as well in form of reply cards, well formatted"): a
-    # position update is three lines -- what happened, what it realised on
-    # what cost, the bag and its MC story -- not a "Sold N ..." line.
+    # CHANGED for CARD SYSTEM v3 (owner 2026-10-10: "all these alert cards
+    # aren't looking good, unorganised, poor texting and formatting ...
+    # design it like a pro"): what it realised is line one, the multiple on
+    # what cost the Sold row, the bag closed below.
     check("the whole bag sold is a full exit", "FULL EXIT" in card
-          and "Bag closed" in card, card)
-    check("pnl computed from the ledger", "realised <b>+$147</b> on $163"
-          in card, card)
-    check("with its multiple on cost", "<b>1.9x</b> on cost" in card, card)
+          and "bag closed" in card, card)
+    check("pnl computed from the ledger",
+          card.startswith("🚪 <b>FULL EXIT +$147</b>"), card)
+    check("with its multiple on cost", "1.9x on $163 cost" in card, card)
 
     print()
     print("sell with no observed buy")
@@ -108,12 +113,14 @@ async def main():
         print(shown)
         rows = [l for l in shown.split("\n") if l.strip()]
         check(f"{name}: a glance ({len(rows)} lines)", len(rows) <= 9, card)
-        check(f"{name}: the buyer whole, tap to copy",
-              f"<code>{A}</code>" in card, card)
-        check(f"{name}: the CA whole", f"<code>{MINT}</code>" in card, card)
-        check(f"{name}: no fold", "<blockquote" not in card, card)
+        check(f"{name}: the buyer linked on line 2",
+              A[:6] in card.splitlines()[1], card)
+        check(f"{name}: the CA whole", f"CA <code>{MINT}</code>" in card, card)
+        check(f"{name}: no fold, one quote of numbers",
+              ("<blockquote expandable" not in card,
+               card.count("<blockquote>")) == (True, 1), card)
     check("the dormancy is the why line",
-          "💤 Silent <b>33d</b> (usually 2h) · verified 98/100"
+          "💤 Silent 33d (usually 2h) · verified"
           in render.watch_alert(hit), render.watch_alert(hit))
 
     print()
@@ -132,17 +139,18 @@ async def main():
     up = alerts.followup_card(f, {**TOK, "price_usd": 0.0000617 * 1.5,
                                   "mcap": 61710 * 1.5}, SOLPX)
     print(plain(up))
-    check("gain percent shown", "+50.0%" in up, up)
-    check("green on gain", "🟩" in up, up)
+    # CHANGED for CARD SYSTEM v3 (owner 2026-10-10: "design it like a
+    # pro"): the move is line 1 in the system's one arrow format (▲ / ▼),
+    # not a coloured square.
+    check("gain percent shown", "▲ 50%</b>" in up.split("\n")[0], up)
     down = alerts.followup_card(f, {**TOK, "price_usd": 0.0000617 * 0.4,
                                     "mcap": 61710 * 0.4}, SOLPX)
-    check("loss percent shown", "-60.0%" in down, down)
-    check("red on loss", "🟥" in down, down)
-    check("rug labelled", "rugged" in down, down)
+    check("loss percent shown", "▼ 60%</b>" in down.split("\n")[0], down)
+    check("rug labelled", "RUGGED ▼ 60%" in down, down)
     dead = alerts.followup_card(f, {**TOK, "price_usd": 0}, SOLPX)
-    # The wording was deliberately changed to name what failed -- the lookup,
-    # not the token -- so the word to look for is the new one.
-    check("handles missing price", "Could not get a price" in dead, dead)
+    # Name what failed -- the lookup, not the token.
+    check("handles missing price",
+          "Token <i>price could not be read just now</i>" in dead, dead)
 
     db.close_followup(f["id"])
     check("closes cleanly", db.pending_followups() == 0)

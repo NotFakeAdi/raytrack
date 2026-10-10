@@ -868,9 +868,18 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # ticked categories and USD bars decide in `alerts.deliver`.
     sigs = trackprefs.signals(side, qty=qty, held=held, pos=pos, usd=usd,
                               sol=sol, sol_px=px, change=change)
-    build = alerts.sell_card if side == "sell" else alerts.buy_card
-    text = build(wallet, tok, sol, usd, qty, vname, pos, held, None, px,
-                 change=change, sig=leg.get("sig"))
+    if side == "sell":
+        # "sold 100% of the position" was the 📌 header's tail: the card's
+        # reason line now, the same in every room (v3).
+        text = alerts.sell_card(wallet, tok, sol, usd, qty, vname, pos, held,
+                                None, px, change=change, sig=leg.get("sig"),
+                                note=alerts.trade_note(sigs))
+    else:
+        # The category note ("heavy DCA: 4th buy in 7d") is a fact about the
+        # trade: the card's reason line, the same in every room (v3).
+        text = alerts.buy_card(wallet, tok, sol, usd, qty, vname, pos, held,
+                               None, px, change=change, sig=leg.get("sig"),
+                               note=alerts.trade_note(sigs))
     record = alerts.trade_record(tok, leg.get("sig"), usd, qty, vname, sol,
                                  held, change)
     landed = await alerts.deliver(
@@ -1710,7 +1719,9 @@ async def run_tracking(client, market_for, send, limit: int = 25) -> dict:
         nid = db.notify_claim(sub["chat_id"], eid, "tracking", **ledger)
         if not nid:
             continue
-        text = audit_render.tracking_update(sub, events, market)
+        text = audit_render.tracking_update(
+            sub, events, market, dashboard=audit_render.dashboard_token_url(
+                config.PUBLIC_URL, sub["chain"], sub["token"]))
         ok = False
         try:
             # WITH the controls, which it did not have.
@@ -1719,11 +1730,12 @@ async def run_tracking(client, market_for, send, limit: int = 25) -> dict:
             # no buttons, so stopping an update you did not want meant going
             # and finding the token first. Reported as "need something to cut
             # it manually" -- the instruction was there and the means was not.
-            # `track_keyboard` is the same one the token panel uses, so Stop
-            # here is the identical action rather than a second path to it.
+            # The controls are the token panel's own (`track_controls`), so
+            # Stop here is the identical action rather than a second path to
+            # it; 📋 Copy CA leads (CARD SYSTEM v3).
             sent = await send(
                 chat_id=sub["chat_id"], text=text,
-                reply_markup=audit_render.track_keyboard(
+                reply_markup=audit_render.tracking_update_keyboard(
                     sub["chain"], sub["token"],
                     {"tracking": True, "status": sub.get("status")}))
             ok = bool((sent or {}).get("ok"))
@@ -1799,8 +1811,16 @@ async def run_wallet_tracking(send, limit: int = 25) -> dict:
         elif w.get("chat_id"):
             sub = wallet_tracking.describe(w)
             try:
-                got = await send(chat_id=w["chat_id"],
-                                 text=audit_render.wallet_track_update(sub, events))
+                # 📋 Copy wallet: the one wallet the card is about, in a tap.
+                got = await send(
+                    chat_id=w["chat_id"],
+                    text=audit_render.wallet_track_update(
+                        sub, events,
+                        dashboard=audit_render.dashboard_wallet_url(
+                            config.PUBLIC_URL, sub.get("chain"),
+                            sub.get("wallet"))),
+                    reply_markup={"inline_keyboard": audit_render.fit_rows(
+                        audit_render.copy_row(sub.get("wallet")))})
                 if (got or {}).get("ok"):
                     out["sent"] += 1
             except Exception as e:
@@ -1951,12 +1971,14 @@ async def followup_worker() -> None:
                 try:
                     tok = await enrich.token(client, f["mint"], fresh=True)
                     px = await enrich.sol_price(client)
-                    # Same caveat as the card this replies to.
-                    text = (alerts.followup_card(f, tok, px).rstrip()
-                            + '\n\n' + alerts.TESTING_NOTICE)
+                    # CARD SYSTEM v3: the caveat is the card's own meta line
+                    # (DYOR), not an appended TESTING_NOTICE, and the copy
+                    # row is its keyboard.
+                    text = alerts.followup_card(f, tok, px)
                     sent = await commands.tg(
                         client, "sendMessage", chat_id=f["chat_id"], text=text,
                         parse_mode="HTML", disable_web_page_preview=True,
+                        reply_markup=alerts.followup_buttons(f),
                         reply_to_message_id=f["message_id"],
                         allow_sending_without_reply=True)
                     # The ok flag, not merely the absence of an exception.
@@ -2218,12 +2240,20 @@ async def followup_worker() -> None:
                 for step in datafollowup.due():
                     try:
                         step["detail"] = datastore.engine.decode(step.get("detail"))
+                        step["dashboardUrl"] = audit_render.dashboard_wallet_url(
+                            config.PUBLIC_URL, step.get("chain"),
+                            step.get("wallet"))
+                        # The buyer and the CA as 📋 copy buttons (CARD
+                        # SYSTEM v3): the reply may land without its alert.
                         sent = await commands.tg(
                             client, "sendMessage", chat_id=step["chat_id"],
                             text=audit_render.followup(step), parse_mode="HTML",
                             disable_web_page_preview=True,
                             reply_to_message_id=step.get("message_id"),
-                            allow_sending_without_reply=True)
+                            allow_sending_without_reply=True,
+                            reply_markup={"inline_keyboard": audit_render.fit_rows(
+                                audit_render.copy_row(step.get("wallet"),
+                                                      step.get("token")))})
                         # Marked only when Telegram ACCEPTED it, so a refused
                         # update is retried rather than silently lost.
                         if (sent or {}).get("ok"):
@@ -2601,14 +2631,12 @@ def _watch_card(hit: dict, chat_id: int, intel: dict | None = None) -> str:
                "dashboardUrl": audit_render.dashboard_wallet_url(
                    config.PUBLIC_URL, hit.get("chain") or "solana",
                    hit.get("owner"))}
-    text = audit_render.alert_card(payload)
-    # The tracking footer. An OFFER, not a subscription (SS17): saying whether
-    # tracking is on for this room and this token is the whole of it, and
-    # nothing here creates anything. It is appended rather than woven into the
-    # card because it is a fact about the ROOM, and watch_alert is a card about
-    # a wallet -- render.py cannot read a subscription and must not learn how.
-    return "\n".join([text.rstrip()]
-                     + audit_render.track_offer(_track_state(hit, chat_id)))
+    # No tracking footer (CARD SYSTEM v3, owner 2026-10-10): this room's
+    # tracking state is the label of the ONE button under the card
+    # (`render.alert_keyboard` -> `cardkit.track_button`, from the same
+    # `_track_state` in `_alert_send_kw`). Still an OFFER, never a
+    # subscription (SS17): nothing here creates anything.
+    return audit_render.alert_card(payload)
 
 
 def _track_state(hit: dict, chat_id: int) -> dict:

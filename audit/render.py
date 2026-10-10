@@ -3416,42 +3416,28 @@ def wallet_verdict_section(v: dict | None) -> str:
 # a new vocabulary.
 # ---------------------------------------------------------------------------
 
-#: Rows per side before "+N more on the dashboard". Five: the card is a
-#: glance (CARD STYLE v2), and the dashboard has the rest.
-ROSTER_CARD_ROWS = 5
-
-#: Characters BOTH sides' rows may use together. Split so neither can push
-#: the other off the card (each keeps at least half when both need it);
-#: rows past a side's share are counted, never cut.
-ROSTER_ROOM = 1400
+#: Wallets the card names before "and N more on the dashboard": the DIGEST
+#: budget's entries (CARD SYSTEM v3), each a line and its <code> address.
+ROSTER_CARD_ROWS = cardkit.ENTRIES
 
 #: A row's reason keeps whole "; "-separated bullets up to this length --
 #: the first bullet always, whole: a half-sentence is a claim nobody made.
 ROSTER_WHY_ROOM = 80
 
 
-def _roster_who(r: dict) -> str:
-    chain = r.get("chain") or "solana"
-    a = str(r.get("wallet") or "")
-    link = f'<a href="{_link(chain, "address", a)}">{esc(_short_addr(a))}</a>'
-    who = f"<b>{esc(r['name'])}</b> ({link})" if r.get("name") else link
-    return who + (f" <i>{esc(chain)}</i>" if chain != "solana" else "")
-
-
 def _roster_word(label) -> str:
-    return esc(str(label or "").replace("_", " ")) if label else ""
+    """The verdict's own quality word, lower-cased: "proven", "do not
+    follow" -- never a new vocabulary."""
+    return esc(str(label or "").replace("_", " ").lower()) if label else ""
 
 
 def _roster_realised(r: dict) -> str | None:
     """The verdict's lifetime realised P&L, or None when none was measured:
-    unknown is not zero. Partial ledgers say so rather than imply a total."""
-    v = r.get("realised_usd")
+    unknown is not zero. A partial ledger says "recorded", not a total."""
+    v = cardkit.usd_signed(r.get("realised_usd"), zero_ok=True)
     if v is None:
         return None
-    amt = f"{'+' if v >= 0 else '−'}{money(abs(v))}"
-    if r.get("realised_state") == "measured":
-        return f"realised <b>{amt}</b>"
-    return f"recorded <b>{amt}</b> <i>(some sells unpriced)</i>"
+    return v if r.get("realised_state") == "measured" else f"{v} recorded"
 
 
 def _roster_why(why) -> str:
@@ -3466,80 +3452,63 @@ def _roster_why(why) -> str:
     return "; ".join(out)
 
 
-def _roster_rows(lines: list[str], total: int, room: int) -> list[str]:
-    """At most ROSTER_CARD_ROWS whole rows inside `room` characters, then
-    how many of `total` were left for the dashboard."""
-    rows, used = [], 0
-    for line in lines[:ROSTER_CARD_ROWS]:
-        if used + len(line) + 1 > room:
-            break
-        rows.append(line)
-        used += len(line) + 1
-    if total > len(rows):
-        rows.append(f"<i>+{total - len(rows)} more on the dashboard</i>")
-    return rows
-
-
-def _roster_rooms(need_a: int, need_r: int) -> tuple[int, int]:
-    """Each section's share of ROSTER_ROOM: what it needs when both fit,
-    otherwise the smaller keeps what it needs (up to half) and the other
-    has the rest."""
-    if need_a + need_r <= ROSTER_ROOM:
-        return need_a, need_r
-    half = ROSTER_ROOM // 2
-    if need_a <= half:
-        return need_a, ROSTER_ROOM - need_a
-    if need_r <= half:
-        return ROSTER_ROOM - need_r, need_r
-    return half, half
+def _roster_entry(marker: str, r: dict, word_html: str, *tails) -> list[str]:
+    """`🟢 {name|short, linked} <b>{word}</b> · tail · tail`, then the full
+    address in <code>. A tail is added only while the line fits LINE_MAX
+    (dropped whole, never wrapped or cut); the name is clipped, the link
+    never dropped."""
+    chain = r.get("chain") or "solana"
+    a = str(r.get("wallet") or "")
+    name = cardkit.clip(r["name"], 18) if r.get("name") else None
+    line = (f"{cardkit.wallet_link(chain, a, name)}"
+            + (f" <b>{word_html}</b>" if word_html else ""))
+    extra = [esc(chains.get(chain).name) if chain != "solana" else None,
+             *tails]
+    for t in (x for x in extra if x):
+        nxt = f"{line} · {t}"
+        if cardkit.width(f"{marker} {nxt}") <= cardkit.LINE_MAX:
+            line = nxt
+    return cardkit.entry(marker, line, a)
 
 
 def roster_update_card(added: list, removed: list, *,
-                       good: int | None) -> str:
-    """'🧭 GOOD WALLETS UPDATE · 57 good now': the wallets that entered the
-    good category (🟢) and the ones that left it (🔴) since the last update,
-    one line each -- its nickname (or short address, linked), the quality
-    word, and why: an added wallet with its realised P&L when one was
-    measured, a removed one as 'was X → now Y'. At most ROSTER_CARD_ROWS a
-    side, the rest counted for the dashboard. `good` None means the count
+                       good: int | None, dashboard: str | None = None) -> str:
+    """'🧭 GOOD WALLETS +2 −1 · 57 good now' (CARD SYSTEM v3, DIGEST budget):
+    the wallets that entered the good category (🟢) and the ones that left
+    it (🔴) since the last update -- its nickname (or short address), linked,
+    the quality word and why, its full address in <code> to copy. At most
+    ROSTER_CARD_ROWS wallets, added first, a removal always shown when there
+    is one; the rest counted for the dashboard. `good` None means the count
     could not be read, and is said so rather than printed as 0."""
-    def add_row(r):
-        bits = ["🟢 " + _roster_who(r)]
-        if r.get("after"):
-            bits.append(f"<b>{_roster_word(r['after'])}</b>")
-        if (pnl := _roster_realised(r)):
-            bits.append(pnl)
-        if (why := _roster_why(r.get("why"))):
-            bits.append(f"<i>{esc(why)}</i>")
-        return " · ".join(bits)
-
-    def rm_row(r):
+    added, removed = list(added or []), list(removed or [])
+    take_r = min(len(removed), max(1, ROSTER_CARD_ROWS - len(added)))
+    take_a = min(len(added), ROSTER_CARD_ROWS - take_r)
+    entries = []
+    for r in added[:take_a]:
+        why = _roster_why(r.get("why"))
+        entries += _roster_entry("buy", r, _roster_word(r.get("after")),
+                                 _roster_realised(r),
+                                 f"<i>{esc(why)}</i>" if why else None)
+    for r in removed[:take_r]:
         was = _roster_word(r.get("before")) or "good"
-        now = _roster_word(r.get("after")) or "not good"
-        bits = ["🔴 " + _roster_who(r), f"was <b>{was}</b> → now <b>{now}</b>"]
-        if (why := _roster_why(r.get("why"))):
-            bits.append(f"<i>{esc(why)}</i>")
-        return " · ".join(bits)
-
-    add_lines = [add_row(r) for r in (added or [])[:ROSTER_CARD_ROWS]]
-    rm_lines = [rm_row(r) for r in (removed or [])[:ROSTER_CARD_ROWS]]
-    room_a, room_r = _roster_rooms(sum(len(x) + 1 for x in add_lines),
-                                   sum(len(x) + 1 for x in rm_lines))
-    count = (f"<b>{esc(f'{good:,}')}</b> good now" if good is not None
-             else "<i>the good-wallet count could not be read</i>")
-    tally = " · ".join(t for t in (f"🟢 {len(added)} in" if added else "",
-                                   f"🔴 {len(removed)} out" if removed else "")
-                       if t)
-    parts = ["🧭 <b>GOOD WALLETS UPDATE</b> · "
-             + (f"{tally} · " if tally else "") + count]
-    if added:
-        parts += _roster_rows(add_lines, len(added), room_a)
-    if removed:
-        parts += _roster_rows(rm_lines, len(removed), room_r)
+        why = _roster_why(r.get("why"))
+        entries += _roster_entry("sell", r,
+                                 _roster_word(r.get("after")) or "not good",
+                                 f"was {was}",
+                                 f"<i>{esc(why)}</i>" if why else None)
+    left = (len(added) - take_a) + (len(removed) - take_r)
+    figure = " ".join(x for x in (f"+{len(added)}" if added else "",
+                                  f"−{len(removed)}" if removed else "") if x)
+    count = (f"{good:,} good now" if good is not None
+             else "count unread")
+    return cardkit.card(
+        cardkit.head("roster", figure or None, slot_html=esc(count)),
+        panel_html=cardkit.panel(*entries, cardkit.more(left)),
         # A removal is not a deletion, and the reader of a red row should
         # not have to wonder whether the wallet is gone.
-        parts.append("<i>Removed wallets keep their record.</i>")
-    return fit(parts)
+        foot=[cardkit.meta(dashboard=dashboard, bits=[
+            "removed wallets keep their record" if removed else None])],
+        budget=cardkit.DIGEST, name="roster_update_card")
 
 
 # ---------------------------------------------------------------------------
@@ -4677,6 +4646,117 @@ def alert_keyboard(chain: str, token: str, wallet: str | None,
     does not know this room's."""
     return cardkit.keyboard(cardkit.copy_buttons(wallet, token),
                             cardkit.track_button(chain, token, state))
+
+
+# ---------------------------------------------------------------------------
+# Market signals on a watched token (CARD SYSTEM v3, ALERT budget): the
+# volume surge and the coordinated buy, sent by `services/wallet_alpha_alerts`
+# to the home room. Pure: the service hands over the watch row, the verdict,
+# the crowd it read and the dashboard url.
+# ---------------------------------------------------------------------------
+
+def volume_surge_card(watch: dict, verdict: dict,
+                      dashboard: str | None = None) -> str:
+    """'📊 VOLUME 7.1x · $HIGGS'. THE CARD IS THE REFUSALS:
+    `intel/volume_regime` spends most of itself deciding this is not a
+    spike, not wash and not one large buy, so the card says how many
+    readings held and whether the buyer count broadened -- the sentence
+    that separates more people arriving from the same people trading
+    more. A broadening test that could not run is said, never implied."""
+    chain = watch.get("chain") or "solana"
+    token = watch.get("token")
+    ratio = verdict.get("ratio")
+    held = verdict.get("sustained")
+    base, now_ = verdict.get("baseline_usd"), verdict.get("recent_usd")
+    if verdict.get("buyers_ratio"):
+        buyers = cardkit.row("Buyers", cardkit.mult(verdict["buyers_ratio"]),
+                             "more people, not more trades")
+    elif verdict.get("why_buyers"):
+        buyers = cardkit.row(
+            "Buyers", missing="counts unavailable, broadening not tested")
+    else:
+        buyers = None
+    return cardkit.card(
+        cardkit.head("volume", cardkit.mult(ratio) if ratio else None,
+                     tag=None if ratio else "VOLUME SURGE", chain=chain,
+                     mint=token, symbol=watch.get("symbol")),
+        top=[cardkit.sub(f"Held {held} readings in a row", "not one spike")
+             if held else None],
+        panel_html=cardkit.panel(
+            cardkit.row("Volume", money(now_),
+                        f"was {money(base)}" if base is not None else None,
+                        qualifier="24h")
+            if now_ is not None else None,
+            buyers,
+            cardkit.row("MC", money(watch["latest_mc"]))
+            if watch.get("latest_mc") else None),
+        foot=[cardkit.ca(token), cardkit.meta(chain=chain,
+                                              dashboard=dashboard)],
+        budget=cardkit.ALERT, name="volume_surge_card")
+
+
+#: The coordination kinds as line-1 words. Never VERIFIED: no bundle-proof
+#: source is read, so a group is at most BUNDLE-LIKE.
+_COORD_TAG = {"BUNDLE-LIKE": "BUNDLE-LIKE", "COORDINATED ACTIVITY": "COORDINATED",
+              "COORDINATED": "COORDINATED",
+              "POSSIBLE CLUSTER": "POSSIBLE CLUSTER"}
+
+
+def coordinated_card(watch: dict, group: dict, crowd: dict | None = None,
+                     dashboard: str | None = None) -> str:
+    """'🕸 BUNDLE-LIKE · 4 WALLETS · $HIGGS'. THE CARD'S JOB IS THE
+    QUALIFIER: "six wallets, $31k, within eleven seconds" reads as proof of
+    a bundle and is not one -- a tight window beside a shared funder is a
+    PATTERN, nothing here says who controls a wallet, and no bundle-proof
+    source is read. So the evidence leads, the reason line says it is not
+    proof and never verified, the basis is a row, and the word verified
+    never stands as a claim. `crowd` is `token_intel.crowd` with its words:
+    linked wallets counted once."""
+    chain = watch.get("chain") or "solana"
+    token = watch.get("token")
+    n = int(group.get("wallets") or 0)
+    tag = _COORD_TAG.get(str(group.get("kind") or "").upper(), "COORDINATED")
+    crowd = crowd or {}
+    words = crowd.get("words") or f"<b>{n}</b> wallet{'' if n == 1 else 's'}"
+    if cardkit.width(words) > cardkit.LINE_MAX:
+        ind = crowd.get("independent")
+        words = (f"<b>{n}</b> wallets · <b>{int(ind)}</b> independent"
+                 if ind is not None else f"<b>{n}</b> wallets")
+    why = (cardkit.why("linked", "Not proof of common ownership · never verified")
+           if crowd.get("note") else
+           cardkit.why("reason", "Not proof of a bundle · never verified"))
+    span = group.get("span_seconds")
+    funder = group.get("shared_funder")
+    basis = group.get("basis")
+    return cardkit.card(
+        cardkit.head("coordinated", None, tag=f"{tag} · {n} WALLETS",
+                     chain=chain, mint=token, symbol=watch.get("symbol")),
+        top=[words, why],
+        panel_html=cardkit.panel(
+            cardkit.row("In", money(group["usd"]) if group.get("usd") else None,
+                        f"within {cardkit.dur(span)}" if span is not None
+                        else None, qualifier="combined", missing="unpriced"),
+            cardkit.row("Funded", f"{int(group.get('shared_funded') or 0)} by "
+                                  f"one wallet",
+                        cardkit.wallet_link(chain, funder)) if funder else None,
+            cardkit.row("MC", money(watch["latest_mc"]))
+            if watch.get("latest_mc") else None,
+            cardkit.row("Basis", missing=cardkit.clip(basis, 44))
+            if basis else None),
+        foot=[cardkit.ca(token), cardkit.meta(chain=chain,
+                                              dashboard=dashboard)],
+        budget=cardkit.ALERT, name="coordinated_card")
+
+
+def coordinated_keyboard(group: dict, token: str | None) -> dict:
+    """[📋 Copy funder][📋 Copy CA]: the one address a reader wants from a
+    funded group, whole, and the token's."""
+    out = []
+    if group.get("shared_funder"):
+        out.append({"text": "📋 Copy funder",
+                    "copy_text": {"text": str(group["shared_funder"])}})
+    out += cardkit.copy_buttons(None, token)
+    return cardkit.keyboard(out)
 
 
 def tracking_panel(state: dict, token: str, symbol=None,

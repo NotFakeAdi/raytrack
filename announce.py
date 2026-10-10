@@ -23,33 +23,43 @@ def post() -> str:
     The limits are in here on purpose. A room that finds out on its own that
     /scan checks fewer things on Ethereum has learned two things: that, and
     that the bot did not mention it.
+
+    CARD SYSTEM v3 (PANEL budget; owner 2026-10-10: "design it like a
+    pro"): line 1 says what this is, each piece of news is one titled
+    quote, and the testing warning closes it in the meta line -- in words,
+    not as "DYOR", because this reaches people who have never seen the bot.
     """
-    return "\n".join([
-        "📣 <b>What's new in Phooka</b>", "",
+    from audit import cardkit as kit
+    return kit.card(
+        kit.head("note", tag="NOTE", slot_html="What's new in Phooka"),
+        sections=[
+            kit.section(
+                "Two features were removed",
+                "DEX Radar and the launch feed are gone, with their commands: "
+                "/dexradar, /deployintel and /deployerstatus no longer exist, "
+                "and neither do their dashboard pages. They watched every new "
+                "token on chain, which is not what this bot is for — it "
+                "follows wallets. Nothing about tracked wallets, watches or "
+                "alerts changed."),
+            kit.section(
+                "What you can no longer ask",
+                "Who deployed a token, which launchpad it came from, and "
+                "whether a launch was tradeable are <b>not supported</b> any "
+                "more — those answers came from the feed that was removed. "
+                "Tokens a tracked wallet buys are still watched, priced and "
+                "alerted on exactly as before."),
+            kit.section(
+                "Easier to find your way",
+                "/help is short again, and every command now shows up when "
+                "you type <b>/</b>."),
+        ],
+        foot=[kit.meta(bits=[
+            "Everything is in /help",
+            "/scan, /price, /walletcheck and /watch work as before",
+            "the tracked wallets are still being tested — do your own "
+            "research before buying anything"])],
+        budget=kit.PANEL, name="announce.post")
 
-        "<b>🛑 Two features were removed</b>",
-        "DEX Radar and the launch feed are gone, with their commands: "
-        "/dexradar, /deployintel and /deployerstatus no longer exist, and "
-        "neither do their dashboard pages. They watched every new token on "
-        "chain, which is not what this bot is for — it follows "
-        "wallets. Nothing about tracked wallets, watches or alerts "
-        "changed.", "",
-
-        "<b>📋 What you can no longer ask</b>",
-        "Who deployed a token, which launchpad it came from, and whether a "
-        "launch was tradeable are <b>not supported</b> any more — "
-        "those answers came from the feed that was removed. Tokens a "
-        "tracked wallet buys are still watched, priced and alerted on "
-        "exactly as before.", "",
-
-        "<b>❓ Easier to find your way</b>",
-        "/help is short again, and every command now shows up when you type "
-        "<b>/</b>.", "",
-
-        "<i>Everything is in</i> <code>/help</code><i>. /scan, /price, "
-        "/walletcheck and /watch work as before. The tracked wallets are still "
-        "being tested — do your own research before buying anything.</i>",
-    ])
 
 def preview_note(n: int) -> str:
     who = "one chat" if n == 1 else f"{n} chats"

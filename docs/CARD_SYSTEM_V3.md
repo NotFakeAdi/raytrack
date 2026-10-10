@@ -15,6 +15,8 @@ Status at the time of writing (branch `wt-card`):
 | | Cards |
 |---|---|
 | ON v3 | `render.watch_alert`, `render.watch_dca`, `render.alert_card`, `render.alert_keyboard`, `ops.cards.wallet_alert` (home copy), `alerts.buy_card` (buy and add), `alerts.deliver` room meta for buys, `alerts.alert_buttons` |
+| ON v3 (ops and announcements, branch `wt-c3`) | `render.volume_surge_card`, `render.coordinated_card` + `coordinated_keyboard` (sent by `wallet_alpha_alerts`, with their copy buttons), `render.roster_update_card` (DIGEST); `ops.cards.card`, `incident_card`, `repaired` (✅ / 🟡 REPAIR DEGRADED), `repair_failed`, `qa_card` (OPS); `changelog.card`, `announce.post`, `broadcast.card` + `recipients`, `intro.GREETING` / `page` / `NUDGE` / `addressing_card`, `helpmenu.panel` (all pages) (PANEL) |
+| STILL ON v2 (this family) | `ops/digest.py`, `ops/telegram.py` (/qa, /ops, /notifications replies), the usage alerts, `ops/notify`; `intro.address_hint` (a one-line notice appended under another card); `render.outcome_card` (not wired; kept with its test) |
 | PENDING | everything else, in the porting order of section 8 |
 
 ---
@@ -541,14 +543,28 @@ Porting order, one family per commit, the full suite each time:
 4. PENDING `render.followup`, `alerts.followup_card`, `tracked_multiple`; send
    the copy row from `followup_worker` and `multiples_pass`; delete `app.py`'s
    TESTING_NOTICE append.
-5. PENDING `tracking_update`, `wallet_track_update`, `roster_update_card`
-   (4 per section).
-6. PENDING `render.volume_surge_card`, `render.coordinated_card` (pure, called
-   from `wallet_alpha_alerts`).
-7. PENDING `ops/cards` (card, incident, repaired, repair_failed, qa),
-   `ops/digest`, usage alerts, `notify`; `ops.cards.card` refuses wallet-event
-   categories; delete `outcome_card` and `setup_needed`.
-8. PENDING panels and command replies (`render.sec` -> `cardkit.section`).
+5. PENDING `tracking_update`, `wallet_track_update`. DONE
+   `roster_update_card` (DIGEST: 3 wallets, a line + `<code>` each, added
+   first and a removal always shown, the rest "and N more").
+6. DONE `render.volume_surge_card`, `render.coordinated_card` (pure, called
+   from `wallet_alpha_alerts`, keyboards in the dispatch meta: [📋 Copy CA] /
+   [📋 Copy funder][📋 Copy CA]).
+7. DONE `ops/cards` (card, incident, repaired, repair_failed, qa; OPS
+   budget, the caveats in ONE fold as "Against" / "Not known");
+   `setup_needed` deleted (no caller). `ops.cards.card` does NOT refuse
+   wallet-event categories: it is the home room's card for a sell, which
+   has no `wallet_alert` card -- a wallet category borrows its kind's icon
+   (🔴 LARGE SELL). PENDING `ops/digest`, usage alerts, `notify`,
+   `ops/telegram` replies; `outcome_card` (not wired, kept with its test).
+8. DONE the announcements and screens: `changelog.card`, `announce.post`,
+   `broadcast.card` / `recipients`, `intro` (greeting, setup pages, nudge,
+   addressing card), `helpmenu.panel`. PENDING the command replies and
+   panels (`render.sec` -> `cardkit.section`).
+
+   Trap from this port: Telegram cannot nest a `<blockquote>`, and a v3
+   card has quotes of its own -- so `broadcast.card` (which quotes the
+   proposed message) opens the inner quotes up, every word kept. A card
+   that quotes another card must do the same, or Telegram refuses it whole.
 
 Before rollout: /testalert on the owner's phone (iOS, Android, Desktop) to
 check the gap after `</blockquote>` (`QUOTE_GAP`), that `copy_text` buttons

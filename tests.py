@@ -1731,6 +1731,36 @@ def test_the_public_note_needs_a_signature():
           any(c > 0 for c in row["chats"]), True)
     check("the preview carries the whole text", post[:40] in broadcast.card(bid, row), True)
 
+def test_a_v3_card_through_the_approval_gate_is_never_a_nested_quote():
+    """CARD SYSTEM v3 put the public note's news in quotes (owner
+    2026-10-10: "design it like a pro"), and the approval card quotes the
+    whole proposed message. Telegram cannot nest a blockquote: it refuses
+    the WHOLE message, so the owner would get no approval card and nothing
+    could ever be approved. The gate opens the inner quotes up instead --
+    every word kept, in order, inside the one quote."""
+    import importlib, os, re, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config; importlib.reload(config)
+    import announce, broadcast; importlib.reload(broadcast)
+    post = announce.post()
+    check("the note has quotes of its own", post.count("<blockquote>") >= 2,
+          True)
+    bid = broadcast.propose("announcement", post, [-1, -2], "note")
+    card = broadcast.card(bid, broadcast.get(bid))
+    depth, worst = 0, 0
+    for m in re.finditer(r"<(/?)blockquote", card):
+        depth += -1 if m.group(1) else 1
+        worst = max(worst, depth)
+    check("the approval card never nests a quote", worst, 1)
+    check("and is HTML Telegram accepts", _tg_html_errors(card), [])
+    from audit import cardkit
+    check("every word of the note is still in it",
+          all(w in cardkit.visible(card)
+              for w in ("Two features were removed", "not supported",
+                        "do your own research before buying anything")),
+          True)
+
+
 def test_a_chat_can_be_scheduled_out_from_outside_it():
     """Reported: "/terminatebot server name cuz if its private I cant access
     ... through /chats add a button to terminate then ask for how many days".
@@ -2597,12 +2627,31 @@ def test_every_alert_card_follows_the_one_skeleton():
     check("every converted family is in the registry",
           {fx.renderer for fx in cf.ALERT_FIXTURES} >= {
               "render.watch_alert", "render.watch_dca",
-              "ops.cards.wallet_alert", "alerts.buy_card"}, True)
+              "ops.cards.wallet_alert", "alerts.buy_card",
+              # family 7 (ops) and the announcements
+              "render.volume_surge_card", "render.coordinated_card",
+              "ops.cards.incident_card", "ops.cards.repaired",
+              "ops.cards.repair_failed", "ops.cards.qa_card",
+              "ops.cards.card", "changelog.card", "announce.post",
+              "broadcast.card", "broadcast.recipients", "intro.GREETING",
+              "intro.page", "intro.NUDGE", "intro.addressing_card",
+              "helpmenu.panel", "render.roster_update_card"}, True)
     import inspect
     import re as _re
     import alerts
+    import announce
+    import broadcast
+    import changelog
+    import helpmenu
+    import intro
     from audit import render
-    for fn in (render.watch_alert, render.watch_dca, alerts.buy_card):
+    from ops import cards as ops_cards
+    for fn in (render.watch_alert, render.watch_dca, alerts.buy_card,
+               render.volume_surge_card, render.coordinated_card,
+               ops_cards.card, ops_cards.repaired, ops_cards.repair_failed,
+               ops_cards.incident_card, ops_cards.qa_card, changelog.card,
+               announce.post, broadcast.card, broadcast.recipients,
+               intro.page, helpmenu._page, render.roster_update_card):
         src = inspect.getsource(fn)
         check(f"{fn.__name__} is assembled by cardkit, not by hand",
               (bool(_re.search(r"\b(cardkit|kit)\.card\(", src)),
@@ -32117,23 +32166,33 @@ def test_an_operations_card_never_promises_and_never_pads():
                       assessment="High-interest signal",
                       why=["four early buyers returned", ""],
                       counter=[], unknown=["who is selling"])
-    check("the title is the allowed phrase", "[ALPHA CANDIDATE]" in text,
+    # CARD SYSTEM v3 (owner 2026-10-10: "all these alert cards aren't
+    # looking good, unorganised, poor texting and formatting ... design it
+    # like a pro"): the bracketed "[ALPHA CANDIDATE]" title and the WHY /
+    # COUNTER-EVIDENCE / UNKNOWN headings became line 1's CAPS tag, one panel
+    # of facts and one fold that says "Against" and "Not known" apart.
+    check("the title is the allowed phrase",
+          text.split("\n")[0].startswith("📡 <b>ALPHA CANDIDATE</b> · $TOKEN"),
           True)
     check("a metric nobody read is absent, not zero",
           "Liquidity" in text, False)
     check("an empty section is omitted",
-          "COUNTER-EVIDENCE" in text, False)
-    check("and the one with content is present", "UNKNOWN" in text, True)
-    check("a blank bullet is dropped", "• \n" in text, False)
+          "Against" in text, False)
+    check("and the one with content is present",
+          "Not known: who is selling" in text, True)
+    check("a blank fact is dropped", "<blockquote>\n" in text
+          or "\n\n</blockquote>" in text, False)
     check("tags balance",
           all(text.count(f"<{t}>") == text.count(f"</{t}>")
               for t in ("b", "i", "code")), True)
+    check("the address is whole, to copy", "<code>So111</code>" in text, True)
 
     src = _io.open("ops/cards.py", encoding="utf-8").read()
     body = src.split("FORBIDDEN_WORDS", 1)[1].split("\n\n", 1)[1]
     for word in ("GOOD COIN", "GUARANTEED", "BUY NOW"):
         check(f"the renderer never writes {word!r}", word in body, False)
-    check("the card ends through render.fit", "render.fit(" in src, True)
+    check("every card is assembled by cardkit, which ends through fit()",
+          (src.count("kit.card(") >= 5, "[:" + "4096]" in src), (True, False))
 
     # A long name and a long address must not break it. §51.
     long_text = cards.card(c.WHALE_BUY, subject="X" * 400,
@@ -32143,6 +32202,44 @@ def test_an_operations_card_never_promises_and_never_pads():
           all(long_text.count(f"<{t}>") == long_text.count(f"</{t}>")
               for t in ("b", "i", "code")), True)
     check("and is within Telegram's limit", len(long_text) <= 4096, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_an_ops_card_never_prints_a_gap_as_a_finding():
+    """CARD SYSTEM v3 on the ops cards (owner 2026-10-10: "all these alert
+    cards aren't looking good ... design it like a pro"). The v2 repair
+    card printed "Issue: None" for a repair with no issue recorded, a
+    failed repair's unread state as "unchanged", and a QA run whose browser
+    half never ran under the INCIDENT title. Unknown is not a value: an
+    unrecorded fact is absent or said as such, an unverified repair is
+    never ✅, and an audit nobody ran is UNAVAILABLE, never a pass."""
+    from ops import cards, contract as c
+    _ops_store("ops-gaps.db")
+    rep = cards.repaired({"subsystem": "backfill_worker", "verified": False,
+                          "action": "restarted the worker"})
+    check("an unverified repair is degraded, not repaired",
+          (rep.startswith("🟡 <b>REPAIR DEGRADED</b>"), "✅" in rep),
+          (True, False))
+    check("and nothing unrecorded prints as None",
+          ("None" in rep, "Issue" in rep), (False, False))
+    check("its failed check is said as such",
+          "Check <i>did not pass</i>" in rep, True)
+    failed = cards.repair_failed({"subsystem": "Helius webhook",
+                                  "action": "re-registered the webhook"})
+    check("a failed repair's unread state is not recorded, never unchanged",
+          ("Now <i>not recorded</i>" in failed, "unchanged" in failed),
+          (True, False))
+    qa = cards.qa_card({"state": c.QA_UNAVAILABLE,
+                        "why": "no browser runner claimed the job"}, [])
+    check("an audit that could not run says UNAVAILABLE and why",
+          (qa.startswith("🧪 <b>QA UNAVAILABLE</b>"),
+           "no browser runner claimed the job" in qa, "PASSED" in qa,
+           "INCIDENT" in qa), (True, True, False, False))
+    gap = cards.card(c.LARGE_SELL, subject="$X",
+                     why=["realised: unknown, the sale was not priced"])
+    check("a fact whose value is a gap is italic, never a bold figure",
+          "Realised <i>unknown, the sale was not priced</i>" in gap, True)
 
 
 @_restores_ops_env
@@ -51184,25 +51281,28 @@ def test_the_home_group_gets_one_good_wallets_update_with_no_route_configured():
               ("SENT", 1))
         check("to the Home group", sink.sent[0]["address"], "-100111")
         t = sink.sent[0]["text"]
+        # CARD SYSTEM v3 (owner 2026-10-10: "all these alert cards aren't
+        # looking good, unorganised, poor texting and formatting ... design
+        # it like a pro"): the DIGEST skeleton -- the tally on line 1, three
+        # wallets in one quote (a line and its <code> address each), the
+        # rest counted, "removed wallets keep their record" in the meta.
         check("headed as the good-wallets update",
-              t.startswith("🧭 <b>GOOD WALLETS UPDATE</b>"), True)
+              t.startswith("🧭 <b>GOOD WALLETS"), True)
         check("with both sides, counted in the headline",
-              ("🟢 12 in" in t.splitlines()[0], "🔴 2 out" in t.splitlines()[0]),
+              ("+12" in t.splitlines()[0], "−2" in t.splitlines()[0]),
               (True, True))
-        check("at most five rows a side, the rest counted",
-              "<i>+7 more on the dashboard</i>" in t, True)
+        check("three wallets named, the rest counted",
+              "<i>and 11 more on the dashboard</i>" in t, True)
         check("a wallet by its nickname, its quality and its realised P&L",
-              "🟢 <b>Uncle Joe</b> (<a href=" in t
-              and "· <b>PROVEN</b> · realised <b>+$12.0k</b> · "
-                  "<i>44 closed positions; profit factor 2.1</i>" in t, True)
-        check("a removed wallet as was -> now, with why",
-              "was <b>CONSISTENT</b> → now <b>INCONSISTENT</b> · "
-              "<i>inconsistent: 9 losses in a row</i>" in t, True)
+              ">Uncle Joe</a> <b>proven</b> · +$12.0k" in t, True)
+        check("a removed wallet as now, was",
+              "<b>inconsistent</b> · was consistent" in t, True)
         check("the wallet that came and went is netted out",
               "Z030" in t, False)
-        check("and the current count", "<b>12</b> good now" in t, True)
-        check("it fits Telegram whole, one line a wallet, no stacked quotes",
-              (len(t) <= 4096, t.count("<blockquote>")), (True, 0))
+        check("and the current count", "12 good now" in t.splitlines()[0],
+              True)
+        check("it fits Telegram whole, one line a wallet, one quote",
+              (len(t) <= 4096, t.count("<blockquote>")), (True, 1))
         check("delivered as the roster category", [
             r["category"] for r in engine.query(
                 "SELECT category FROM ops_deliveries WHERE state='SENT'")],
@@ -51222,8 +51322,8 @@ def test_the_home_group_gets_one_good_wallets_update_with_no_route_configured():
         late = asyncio.run(WR.digest_pass(now + WR.interval_s() + 1))
         check("and goes once the interval has passed",
               (late["state"], len(sink.sent)), ("SENT", 2))
-        check("as its own update", "🟢 1 in" in
-              sink.sent[1]["text"], True)
+        check("as its own update", "+1" in
+              sink.sent[1]["text"].splitlines()[0], True)
     finally:
         DEL.SENDER = None
 
@@ -51235,6 +51335,7 @@ def test_the_good_wallets_card_names_each_wallet_its_quality_and_why():
     and whole rows only, so thirty long reasons still fit -- and it ends
     with fit()."""
     import inspect
+    import re
     from audit import render
     added = [{"chain": "solana", "wallet": "CardAdd" + "a" * 37,
               "name": "Uncle <Joe>", "after": "PROVEN",
@@ -51248,25 +51349,26 @@ def test_the_good_wallets_card_names_each_wallet_its_quality_and_why():
                 "after": "INCONSISTENT",
                 "why": "inconsistent: 9 losses in a row"}]
     t = render.roster_update_card(added, removed, good=57)
+    # CARD SYSTEM v3 (owner 2026-10-10: "all these alert cards aren't
+    # looking good, unorganised, poor texting and formatting ... design it
+    # like a pro"): DIGEST budget, three wallets, each a line + <code>.
     check("the headline, with the tally and the count",
-          t.splitlines()[0],
-          "🧭 <b>GOOD WALLETS UPDATE</b> · 🟢 2 in · 🔴 1 out · <b>57</b> good now")
-    check("an added wallet: name, quality, realised, why",
-          "<b>Uncle &lt;Joe&gt;</b>" in t and
-          "· <b>PROVEN</b> · realised <b>+$42.6k</b> · <i>44 closed "
-          "positions; profit factor 2.1</i>" in t, True)
-    check("no realised figure where none was measured -- never $0",
-          (t.count("realised <b>"), "$0" in t), (1, False))
-    check("a chain other than Solana is named", "<i>base</i>" in t, True)
-    check("a removed wallet: was -> now, why",
-          "<b>Ghost</b>" in t and "was <b>CONSISTENT</b> → now "
-          "<b>INCONSISTENT</b> · <i>inconsistent: 9 losses in a row</i>" in t,
+          t.splitlines()[0], "🧭 <b>GOOD WALLETS +2 −1</b> · 57 good now")
+    check("an added wallet: name, quality, realised",
+          ">Uncle &lt;Joe&gt;</a> <b>proven</b> · +$42.6k" in t, True)
+    check("each wallet whole in <code>, to copy",
+          all(f"<code>{r['wallet']}</code>" in t for r in added + removed),
           True)
+    check("no realised figure where none was measured -- never $0",
+          (t.count("+$"), "$0" in t), (1, False))
+    check("a chain other than Solana is named", "Base" in t, True)
+    check("a removed wallet: now, was",
+          ">Ghost</a> <b>inconsistent</b> · was consistent" in t, True)
     check("a removal says the wallet keeps its record",
-          "Removed wallets keep their record." in t, True)
+          "removed wallets keep their record" in t.splitlines()[-1], True)
     check("a count that could not be read is said so, not printed as 0",
-          "could not be read" in render.roster_update_card(added, [],
-                                                           good=None), True)
+          "count unread" in render.roster_update_card(added, [],
+                                                      good=None), True)
     long_why = "; ".join(f"bullet {i} " + "x" * 70 for i in range(3))
     many = [dict(added[0], wallet=f"Many{k:02d}" + "m" * 36 + f"{k:04d}",
                  why=long_why) for k in range(30)]
@@ -51274,17 +51376,19 @@ def test_the_good_wallets_card_names_each_wallet_its_quality_and_why():
                  why=long_why) for k in range(30)]
     big = render.roster_update_card(many, gone, good=900)
     check("thirty a side still fits whole, as a glance",
-          (len(big) <= 4096, "🔴 30 out" in big.splitlines()[0],
+          (len(big) <= 4096, "−30" in big.splitlines()[0],
            len(big.splitlines()) <= 14), (True, True, True))
-    check("each side counts what it left for the dashboard",
-          big.count("more on the dashboard</i>"), 2)
-    check("never more than five rows a side",
-          big.count("<b>Uncle &lt;Joe&gt;</b>") <= 5
-          and big.count("<b>Ghost</b>") <= 5, True)
-    check("a reason keeps whole bullets, never a cut one",
-          ("bullet 0 " + "x" * 70 in big, "bullet 2" in big), (True, False))
-    check("the card ends with fit()",
-          "return fit(" in inspect.getsource(render.roster_update_card), True)
+    check("what was left is counted for the dashboard",
+          "<i>and 57 more on the dashboard</i>" in big, True)
+    check("three wallets at most, a removal always among them",
+          (big.count("Uncle &lt;Joe&gt;") + big.count(">Ghost<"),
+           big.count(">Ghost<") >= 1), (3, True))
+    check("a reason is whole or absent, never a cut one",
+          all(m.group(1) == "x" * 70
+              for m in re.finditer(r"bullet \d (x*)", big)), True)
+    check("the card is assembled by cardkit (it ends with fit())",
+          "cardkit.card(" in inspect.getsource(render.roster_update_card),
+          True)
 
 
 @_restores_ops_env

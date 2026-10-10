@@ -118,6 +118,8 @@ async def emit(sig: dict) -> dict:
         text = sig.get("text") or cards.card(
             sig["category"], subject=sig.get("subject"),
             address=sig.get("token") or sig.get("wallet"),
+            address_label=("CA" if sig.get("token") else
+                           "Wallet" if sig.get("wallet") else None),
             chain=sig.get("chain"), at=sig.get("reference_ts"),
             metrics=sig.get("metrics"), assessment=sig.get("assessment"),
             why=sig.get("why"), counter=sig.get("counter"),

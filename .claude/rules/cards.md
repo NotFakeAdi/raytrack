@@ -123,5 +123,7 @@ LINE_MAX is 50 because the longest fixed honest phrase is 49; a row tail is
 added only while it fits (`render._with_tails`), so a long one is dropped,
 never wrapped. Bash heredocs read by Python's `sys.stdin.read()` are decoded
 as cp1252 on Windows -- emoji arrive as mojibake; write such scripts with
-the Write tool.
+the Write tool. Telegram cannot NEST a `<blockquote>` (it refuses the whole
+message): a card that quotes another card -- `broadcast.card`, the approval
+preview -- opens the inner quotes up (`broadcast._quoted`).
 

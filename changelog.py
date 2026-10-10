@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.412",
+        "headline": "New card design for tracked wallets' sells, exits, moves and confluence",
+        "changed": [
+            "<b>Take profit, trim, full exit and sell cards</b> use the new "
+            "layout: the event and what it made lead, then who, then the "
+            "numbers in one box (sold share, cost, multiple, held for, market "
+            "cap at entry and at the sale), the contract tap-to-copy, links "
+            "last. The room and DYOR are one quiet line at the foot -- no "
+            "more pinned header.",
+            "<b>Moved out, tracked confluence and distribution, and tracked "
+            "follow-ups</b> are on the same design.",
+        ],
+        "notes": [
+            "The 1h/24h updates, tracking updates and the remaining cards "
+            "follow in the next release.",
+        ],
+    },
+    {
         "version": "2026.09.25.411",
         "headline": "New card design, starting with buy alerts",
         "changed": [

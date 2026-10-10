@@ -16,6 +16,33 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.408",
+        "headline": "Scans are no longer empty: the list opens the holder scan, and the top 30 traders fill",
+        "fixed": [
+            "<b>Previously scanned showed every coin as empty.</b> Each scan also "
+            "starts a top-30-traders walk, which saves its own run a moment "
+            "later; the list showed that walk (no holders, \"not ranked\", "
+            "\"2 scans\") instead of the holder scan. The list and Open now go "
+            "to the holder scan, and walks are not counted as scans.",
+            "<b>A walk's page said \"68 holders read\"</b> when those were "
+            "traders. It now says it is the traders walk of its scan, links "
+            "back, and lists its traders.",
+        ],
+        "changed": [
+            "<b>Top 30 traders are ranked by total P&amp;L</b> -- realised plus "
+            "unrealised at the coin's recent price -- so a wallet still holding "
+            "a winner counts, not only the ones that already sold. Wallets that "
+            "sold at a profit are always kept. Realised and unrealised are "
+            "shown apart everywhere, with the price the open bag was valued "
+            "at; a wallet whose cost is unknown is counted, never ranked at $0, "
+            "and tokens it sent away are never counted as held.",
+        ],
+        "notes": [
+            "Press Open on a coin scanned before this release to see its "
+            "holder scan; rescan it for traders ranked the new way.",
+        ],
+    },
+    {
         "version": "2026.09.25.407",
         "headline": "A tracked wallet's exits and take-profits now reach the group that tracks it",
         "fixed": [

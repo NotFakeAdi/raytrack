@@ -166,7 +166,9 @@ WHY_ICON = {"dormancy": "💤", "caution": "⛔", "linked": "🔗",
 
 #: Digest entry markers: the first character of an entry line.
 MARKER = {"buy": "🟢", "add": "➕", "sell": "🔴", "exit": "🚪",
-          "moved": "📤", "milestone": "🏁"}
+          "moved": "📤", "milestone": "🏁",
+          # A sighting that was not a trade (a scan holder, a top trader).
+          "seen": "👁️"}
 
 #: The labels a row on an ALERT or DIGEST card may start with.
 LABELS: frozenset[str] = frozenset({

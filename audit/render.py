@@ -4848,7 +4848,14 @@ def volume_surge_card(watch: dict, verdict: dict,
     token = watch.get("token")
     ratio = verdict.get("ratio")
     held = verdict.get("sustained")
-    base, now_ = verdict.get("baseline_usd"), verdict.get("recent_usd")
+    # `sustained` counts the recent readings at or over the bar, NOT a run:
+    # [over, under, over] passes with 2, and "in a row" claimed a streak.
+    of = verdict.get("recent_n") or held
+    # `recent_usd` is the PEAK of the recent readings (what the head's
+    # ratio divides) and `baseline_usd` the AVERAGE of the earlier ones:
+    # "Volume $1.9M 24h · was $268k" passed a peak off as the volume now and
+    # an average as one earlier reading.
+    base, peak = verdict.get("baseline_usd"), verdict.get("recent_usd")
     if verdict.get("buyers_ratio"):
         buyers = cardkit.row("Buyers", cardkit.mult(verdict["buyers_ratio"]),
                              "more people, not more trades")
@@ -4858,16 +4865,18 @@ def volume_surge_card(watch: dict, verdict: dict,
     else:
         buyers = None
     return cardkit.card(
+        # No symbol on the watch is the short CA linked to its chart, never
+        # "$?" (the ONE `_token_slot`).
         cardkit.head("volume", cardkit.mult(ratio) if ratio else None,
-                     tag=None if ratio else "VOLUME SURGE", chain=chain,
-                     mint=token, symbol=watch.get("symbol")),
-        top=[cardkit.sub(f"Held {held} readings in a row", "not one spike")
-             if held else None],
+                     tag=None if ratio else "VOLUME SURGE",
+                     slot_html=_token_slot(chain, token, watch.get("symbol"))),
+        top=[cardkit.sub(f"Held {held} of the last {of} readings",
+                         "not one spike") if held else None],
         panel_html=cardkit.panel(
-            cardkit.row("Volume", money(now_),
-                        f"was {money(base)}" if base is not None else None,
-                        qualifier="24h")
-            if now_ is not None else None,
+            cardkit.row("Volume", money(peak),
+                        f"avg before {money(base)}" if base is not None
+                        else None, qualifier="24h peak")
+            if peak is not None else None,
             buyers,
             cardkit.row("MC", money(watch["latest_mc"]))
             if watch.get("latest_mc") else None),
@@ -4881,6 +4890,10 @@ def volume_surge_card(watch: dict, verdict: dict,
 _COORD_TAG = {"BUNDLE-LIKE": "BUNDLE-LIKE", "COORDINATED ACTIVITY": "COORDINATED",
               "COORDINATED": "COORDINATED",
               "POSSIBLE CLUSTER": "POSSIBLE CLUSTER"}
+
+#: A coordinated group older than this when its card is built says how long
+#: ago it bought: the pass looks back 6h, so a card can be hours late.
+COORD_LATE_S = 15 * 60
 
 
 def coordinated_card(watch: dict, group: dict, crowd: dict | None = None,
@@ -4909,14 +4922,29 @@ def coordinated_card(watch: dict, group: dict, crowd: dict | None = None,
     span = group.get("span_seconds")
     funder = group.get("shared_funder")
     basis = group.get("basis")
+    # The sum skips an unpriced buy (it adds nothing), so with any unpriced
+    # member trade the figure is a FLOOR: "at least $X", never the total.
+    usd = group.get("usd")
+    floor = bool(group.get("unpriced"))
+    in_row = cardkit.row("In", cardkit.usd(usd, floor=floor) if usd else None,
+                         qualifier="combined", missing="unpriced")
+    # A group can be found hours after it bought (a watch opened later, rows
+    # landing late, the per-pass cap): with no time, the card read as
+    # happening at send time. The age goes on a LATE card only (`ago`), and
+    # it outranks the span when only one of them fits.
+    first = group.get("first_ts")
+    late = (cardkit.ago(first)
+            if first and time.time() - float(first) > COORD_LATE_S else None)
+    span_t = f"within {cardkit.dur(span)}" if span is not None else None
+    both = _with_tails(in_row, span_t, late)
+    in_row = (_with_tails(in_row, late) if late and not both.endswith(late)
+              else both)
     return cardkit.card(
         cardkit.head("coordinated", None, tag=f"{tag} · {n} WALLETS",
-                     chain=chain, mint=token, symbol=watch.get("symbol")),
+                     slot_html=_token_slot(chain, token, watch.get("symbol"))),
         top=[words, why],
         panel_html=cardkit.panel(
-            cardkit.row("In", money(group["usd"]) if group.get("usd") else None,
-                        f"within {cardkit.dur(span)}" if span is not None
-                        else None, qualifier="combined", missing="unpriced"),
+            in_row,
             cardkit.row("Funded", f"{int(group.get('shared_funded') or 0)} by "
                                   f"one wallet",
                         cardkit.wallet_link(chain, funder)) if funder else None,
@@ -5090,17 +5118,25 @@ def _wallet_entries(events: list) -> list[dict]:
     one buy is noise wearing a checkbox. So they merge on (token, side, ts):
     the side says what happened, the extras become words beside it, and a
     large position's figure (what the WALLET is worth) never stands in for
-    what the trade cost."""
+    what the trade cost.
+
+    An event `wallet_tracking.evaluate` marks `trade` False is a SIGHTING
+    (a scan holder, a top trader, an early buyer): side "seen", never a
+    buy -- "Bought $TOK · unpriced" for a wallet a scan merely listed was a
+    buy that never happened. An event with no `trade` key (older callers)
+    keeps the old reading."""
     merged: dict = {}
     for e in events or []:
         kind = e.get("kind") or "?"
         if kind not in _WALLET_BUY_KINDS and kind != "sell":
             continue
-        side = "sell" if kind == "sell" else "buy"
+        side = ("sell" if kind == "sell"
+                else "seen" if "trade" in e and not e.get("trade") else "buy")
         m = merged.setdefault((e.get("token"), side, e.get("ts")),
                               {"token": e.get("token"), "side": side,
                                "symbol": e.get("symbol"), "kinds": set(),
-                               "ts": e.get("ts")})
+                               "ts": e.get("ts"),
+                               "seen_as": e.get("seen_as")})
         m["kinds"].add(kind)
         m["symbol"] = m.get("symbol") or e.get("symbol")
         if kind == "large_position":
@@ -5112,17 +5148,38 @@ def _wallet_entries(events: list) -> list[dict]:
     return sorted(merged.values(), key=lambda x: x.get("ts") or 0)
 
 
+#: How a sighting was made, from the observation's event type or source
+#: (`wallet_tracking.evaluate`'s `seen_as`). Never "holding": a top trader's
+#: or an early buyer's bag may be closed.
+_SEEN_AS = {"WALLET_DISCOVERY": "scan holder", "SCAN": "scan holder",
+            "TOP_TRADER": "top trader", "TOP_TRADERS": "top trader",
+            "EARLY_BUYER": "early buyer", "WINNER_EXCAVATION": "early buyer",
+            "WATCH_ALERT": "watch alert"}
+
+
 def _wallet_entry_lines(e: dict, chain: str) -> list[str]:
-    """🟢 `Bought $BOCCA $1.1k · first time on it`, then the CA whole."""
-    marker = ("sell" if e["side"] == "sell"
-              else "add" if "dca" in e["kinds"] else "buy")
-    verb = {"sell": "Sold", "add": "Added", "buy": "Bought"}[marker]
-    line = f"{verb} {_token_slot(chain, e.get('token'), e.get('symbol')) or 'a token'}"
-    line += (f" <b>{money(e['usd'])}</b>" if e.get("usd")
-             else " · <i>unpriced</i>")
+    """🟢 `Bought $BOCCA $1.1k · first seen on it`, then the CA whole. A
+    sighting is 👁 `Seen on $BOCCA · scan holder`: no verb of trading and
+    no price, because nothing was bought."""
+    slot = _token_slot(chain, e.get("token"), e.get("symbol")) or "a token"
+    if e["side"] == "seen":
+        marker, line = "seen", f"Seen on {slot}"
+        how = _SEEN_AS.get(str(e.get("seen_as") or "").upper())
+        if how:
+            line += f" · {how}"
+    else:
+        marker = ("sell" if e["side"] == "sell"
+                  else "add" if "dca" in e["kinds"] else "buy")
+        verb = {"sell": "Sold", "add": "Added", "buy": "Bought"}[marker]
+        line = f"{verb} {slot}"
+        line += (f" <b>{money(e['usd'])}</b>" if e.get("usd")
+                 else " · <i>unpriced</i>")
     tails = []
     if "new_token" in e["kinds"]:
-        tails.append("first time on it")
+        # RayTrack's FIRST SIGHTING, decided from the tokens it holds
+        # observations for (watched and alerted tokens only) -- not the
+        # wallet's first trade, which "first time on it" claimed.
+        tails.append("first seen on it")
     if e.get("worth"):
         tails.append(f"wallet worth {money(e['worth'])}")
     if e.get("sig"):
@@ -5168,10 +5225,16 @@ def wallet_track_update(sub: dict, events: list,
     addr = str(sub.get("wallet") or "")
     chain = sub.get("chain") or "solana"
     entries = _wallet_entries(events)
+    # A sighting is listed but never counted as a TRADE and never netted:
+    # the head counts what the wallet did, not where RayTrack saw it.
+    trades = [e for e in entries if e["side"] != "seen"]
+    sightings = len(entries) - len(trades)
     scores = [e for e in events or [] if e.get("kind") == "score_change"]
-    if entries:
-        net = _net_figure(entries, lambda e: e["side"])
-        tag = _count_tag(len(entries), "TRADE") + (" · NET" if net else "")
+    if trades:
+        net = _net_figure(trades, lambda e: e["side"])
+        tag = _count_tag(len(trades), "TRADE") + (" · NET" if net else "")
+    elif sightings:
+        net, tag = None, _count_tag(sightings, "SIGHTING")
     elif scores:
         net, tag = None, _count_tag(len(scores), "SCORE") + " MOVED"
     else:

@@ -159,7 +159,9 @@ follow / scam flag · 🔗 linked or independent wallets · 💡 any other reaso
 tracked category's note).
 
 Digest markers (`MARKER`): 🟢 buy · ➕ add · 🔴 sell · 🚪 exit · 📤 moved
-out · 🏁 milestone. Crowd lists use "1." "2." "3.".
+out · 🏁 milestone · 👁️ seen (a sighting that was not a trade: a scan
+holder, a top trader, an early buyer -- never counted as a trade). Crowd
+lists use "1." "2." "3.".
 
 Buttons: 📋 copy · 🔔 start tracking · ⚙️ tracking on / edit · ⏸ pause ·
 ▶️ resume · 🛑 stop or destructive. Paging: "‹ Prev", "Next ›", "‹ Back".

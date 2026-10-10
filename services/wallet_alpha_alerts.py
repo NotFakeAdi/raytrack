@@ -130,7 +130,8 @@ def _home_routed() -> None:
 
 
 async def _confluence_dispatch(cat: str, conf: dict, text: str,
-                               now: int | None) -> dict:
+                               now: int | None,
+                               markup: dict | None = None) -> dict:
     from services import confluence as CF
     if not conf or not text:
         return {"state": "SKIPPED", "why": "no confluence", "reached": []}
@@ -144,22 +145,29 @@ async def _confluence_dispatch(cat: str, conf: dict, text: str,
     # the delivery layer into the card just sent (section 12) -- recorded,
     # not posted -- and counts as said; a later rise is a new card. Rooms
     # fed by `alerts.deliver` have no such fold and hear each tier.
+    meta = {"wallets": len(conf.get("wallets") or []),
+            "independent": conf.get("independent"),
+            "tier": conf.get("tier"), "side": conf.get("side"),
+            "capital": conf.get("combined_usd")}
+    # The home copy's keyboard rides in the meta: `app._ops_send` attaches
+    # one ONLY from `reply_markup`, and the home group's crowd card arrived
+    # bare -- no Copy CA, no venues -- while the gallery showed the per-room
+    # keyboard, and the per-room card is skipped in every room it reached.
+    if markup:
+        meta["reply_markup"] = markup
     got = await DEL.dispatch(
         cat, chain=conf["chain"], subject=conf["token"],
         # The tier and the window bucket ARE the event: a member's top-up
         # is the same fact and folds into the card already sent.
-        event=CF.key_for(conf, now), text=text,
-        meta={"wallets": len(conf.get("wallets") or []),
-              "independent": conf.get("independent"),
-              "tier": conf.get("tier"), "side": conf.get("side"),
-              "capital": conf.get("combined_usd")})
+        event=CF.key_for(conf, now), text=text, meta=meta)
     got = dict(got or {})
     got["reached"] = _reached(got)
     return got
 
 
 async def multiple_wallets(conf: dict, *, text: str,
-                           now: int | None = None) -> dict:
+                           now: int | None = None,
+                           markup: dict | None = None) -> dict:
     """Section 76 / owner section 44: the home group's ONE card when several
     INDEPENDENT tracked wallets buy one token inside the window.
 
@@ -169,15 +177,22 @@ async def multiple_wallets(conf: dict, *, text: str,
     (section 26), so a funder-linked pair is never announced as a crowd.
     Returns the delivery result plus `reached`: the chat ids now holding the
     card, so the per-room path does not post the same card there again.
+    `markup` is the home copy's keyboard (`alerts.alert_buttons(...,
+    track=False)`): Copy CA and the venues, never a Track button -- one
+    dispatch can reach several home rooms, and a tracking state is one
+    room's.
     """
-    return await _confluence_dispatch(c.MULTIPLE_WALLET_BUY, conf, text, now)
+    return await _confluence_dispatch(c.MULTIPLE_WALLET_BUY, conf, text, now,
+                                      markup)
 
 
 async def distribution(conf: dict, *, text: str,
-                       now: int | None = None) -> dict:
+                       now: int | None = None,
+                       markup: dict | None = None) -> dict:
     """Owner section 45: the sell twin -- several independent tracked
     wallets cutting one token inside the window, as ONE warning card."""
-    return await _confluence_dispatch(c.TRACKED_DISTRIBUTION, conf, text, now)
+    return await _confluence_dispatch(c.TRACKED_DISTRIBUTION, conf, text, now,
+                                      markup)
 
 
 # ------------------------------------------------------ good-wallet roster --

@@ -355,15 +355,26 @@ def evaluate(w: dict) -> dict:
     if {"buy", "dca", "alert", "new_token", "large_position"} & want:
         seen = set(c.get("seen_tokens") or [])
         for o in engine.query(
-                "SELECT token, symbol, observed_at, alert_type, event_type, "
-                "signal_score, buy_usd, worth_usd, alert_id, labels "
+                "SELECT token, symbol, observed_at, source, alert_type, "
+                "event_type, signal_score, buy_usd, worth_usd, alert_id, "
+                "labels "
                 "FROM wallet_observations WHERE chain=? AND wallet=? "
                 "AND observed_at > ? ORDER BY observed_at ASC LIMIT 50",
                 (chain, addr, since)) or []:
             labels = engine.decode(o.get("labels")) or []
+            # Not every observation is a TRADE: a scan holder
+            # (WALLET_DISCOVERY), a top-trader walk ('top_trader') and an
+            # excavation candidate ('early_buyer') are SIGHTINGS, and the
+            # card printed each as "Bought $TOK · unpriced" -- a buy that
+            # never happened. Only a watch alert's BUY/ADD, or a row with a
+            # buy size, is a trade; the rest say how they were seen.
             base = {"ts": o["observed_at"], "token": o["token"],
                     "symbol": o.get("symbol"), "alert_id": o.get("alert_id"),
-                    "usd": o.get("buy_usd"), "score": o.get("signal_score")}
+                    "usd": o.get("buy_usd"), "score": o.get("signal_score"),
+                    "seen_as": o.get("event_type") or o.get("source"),
+                    "trade": ((o.get("event_type") or "").upper()
+                              in ("BUY", "ADD")
+                              or o.get("buy_usd") is not None)}
 
             if "new_token" in want and o["token"] and o["token"] not in seen:
                 events.append({**base, "kind": "new_token",
@@ -390,11 +401,18 @@ def evaluate(w: dict) -> dict:
         c["seen_tokens"] = list(seen)[:2000]
 
     if {"sell"} & want:
+        # The ticker from `tokens` (trades carries only the QUOTE symbol):
+        # a sell line read "Sold EEpng7…pump" beside "Bought $BOCCA". A
+        # token nobody named keeps the short address.
         for t in engine.query(
-                "SELECT token, side, usd, ts, tx_hash FROM trades "
-                "WHERE chain=? AND wallet=? AND ts > ? AND side='sell' "
-                "ORDER BY ts ASC LIMIT 25", (chain, addr, since)) or []:
+                "SELECT t.token, t.side, t.usd, t.ts, t.tx_hash, k.symbol "
+                "FROM trades t LEFT JOIN tokens k "
+                "ON k.chain=t.chain AND k.address=t.token "
+                "WHERE t.chain=? AND t.wallet=? AND t.ts > ? "
+                "AND t.side='sell' ORDER BY t.ts ASC LIMIT 25",
+                (chain, addr, since)) or []:
             events.append({"kind": "sell", "ts": t["ts"], "token": t["token"],
+                           "symbol": t.get("symbol"), "trade": True,
                            "usd": t.get("usd"), "tx_hash": t.get("tx_hash"),
                            "detail": "sold"})
 

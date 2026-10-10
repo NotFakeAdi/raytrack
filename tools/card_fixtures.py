@@ -327,14 +327,11 @@ def tracked_followup(state: str) -> tuple[str, dict]:
     return text, alerts.followup_buttons(f)
 
 
-def crowd(side: str, *, many: bool = False,
-          state: dict | None = None) -> tuple[str, dict]:
-    """M12/M13 through `alerts.confluence_card` as `alerts.deliver` sends a
-    crowd card (DYOR alone in the meta; copy CA, venues, the track
-    button). `many`: five members, a funder-linked pair counted once, and
-    one unpriced wallet -- the "and N more" line."""
-    import alerts
-    from audit import cardkit
+def _crowd_conf(side: str, many: bool = False) -> dict:
+    """A `services/confluence.evaluate` result, hand-written to its shape:
+    `tier` = min(independent, 5) and `trades` = the members' `n` summed --
+    the five-wallet fixture once kept tier 3 and 4 trades, so the gallery's
+    card lacked the STRONG head and the "6 buys" production prints."""
     now = int(time.time())
     sell = side == "sell"
     ws = [{"wallet": UNCLE, "usd": 3100.0, "n": 1, "last_ts": now - 60,
@@ -343,15 +340,17 @@ def crowd(side: str, *, many: bool = False,
            "share": 1.0},
           {"wallet": OTHER, "usd": 1100.0, "n": 1, "last_ts": now - 400,
            "share": None}]
-    conf = {"side": side, "token": BOCCA, "independent": 3, "tier": 3,
-            "trades": 4, "span_s": 480, "min_usd": 500,
-            "combined_usd": 6200.0, "wallets": ws, "unpriced": []}
+    conf = {"side": side, "chain": "solana", "token": BOCCA,
+            "independent": 3, "tier": 3, "trades": 4, "span_s": 480,
+            "min_usd": 500, "combined_usd": 6200.0, "wallets": ws,
+            "unpriced": []}
     if many:
         ws += [{"wallet": WHALE2, "usd": 900.0, "n": 1, "last_ts": now - 30,
                 "linked": True, "unpriced": 1},
                {"wallet": FUNDER, "usd": 700.0, "n": 1, "last_ts": now - 20,
                 "linked": True}]
-        conf.update(independent=4, combined_usd=7800.0, linked_wallets=2,
+        conf.update(independent=4, tier=4, trades=6, combined_usd=7800.0,
+                    linked_wallets=2,
                     linked_groups=[{"wallets": [WHALE2, FUNDER],
                                     "evidence": "share a funder"}],
                     note="Probably one operator, from observable evidence.",
@@ -360,13 +359,55 @@ def crowd(side: str, *, many: bool = False,
     if not sell:
         for m in ws:
             m.pop("share", None)
+    return conf
+
+
+_CROWD_VERDICTS = {UNCLE: INCONSISTENT, OTHER: {"trader_quality": "CONSISTENT"}}
+
+
+def crowd(side: str, *, many: bool = False,
+          state: dict | None = None) -> tuple[str, dict]:
+    """M12/M13 through `alerts.confluence_card` as `alerts.deliver` sends a
+    crowd card (DYOR alone in the meta; copy CA, venues, the track
+    button). `many`: five members, a funder-linked pair counted once, and
+    one unpriced wallet -- the "and N more" line."""
+    import alerts
+    from audit import cardkit
+    conf = _crowd_conf(side, many)
     with nicknames(NAMES), public_url(), room_state(state or OFF):
-        body = alerts.confluence_card(
-            conf, BOCCA_TOK, verdicts={UNCLE: INCONSISTENT,
-                                       OTHER: {"trader_quality":
-                                               "CONSISTENT"}})
+        body = alerts.confluence_card(conf, BOCCA_TOK,
+                                      verdicts=_CROWD_VERDICTS)
         kb = alerts.alert_buttons(-100, BOCCA, None)
     return cardkit.for_room(body, dyor=True), kb
+
+
+def crowd_home(side: str = "buy") -> tuple[str, dict]:
+    """M12/M13, the HOME GROUP's copy, through the production path: the card
+    and the keyboard `app._confluence` builds (`alert_buttons(...,
+    track=False)`: Copy CA and the venues, no Track button -- one dispatch
+    can reach several home rooms) handed to `wallet_alpha_alerts.
+    multiple_wallets` / `distribution`, and read back from the dispatch
+    the way `app._ops_send` reads it (`meta['reply_markup']`). The gallery
+    showed the per-room keyboard while the home group got none."""
+    import asyncio
+    import alerts
+    import services.wallet_alpha_alerts as wa
+    conf = _crowd_conf(side)
+    send = wa.distribution if side == "sell" else wa.multiple_wallets
+    # No store here: nothing was said before, the home room is routed.
+    saved = wa._already_said, wa._home_routed, wa._reached
+    wa._already_said = lambda *a, **k: None
+    wa._home_routed = lambda: None
+    wa._reached = lambda got: []
+    try:
+        with nicknames(NAMES), public_url():
+            text = alerts.confluence_card(conf, BOCCA_TOK,
+                                          verdicts=_CROWD_VERDICTS)
+            return asyncio.run(_capture_alpha(
+                send, conf, text=text,
+                markup=alerts.alert_buttons(0, BOCCA, None, track=False)))
+    finally:
+        wa._already_said, wa._home_routed, wa._reached = saved
 
 
 # ------------------------------------------------------------- registry ---
@@ -590,6 +631,9 @@ ALERT_FIXTURES: list[Fixture] = [
        kind="confluence", traits=_CROWD, mint=BOCCA, state=ON,
        group="5B Digests", renderer="alerts.confluence_card",
        note="H2, H1"),
+    _f("crowd · home copy", lambda: crowd_home("buy"), budget="digest",
+       kind="confluence", traits=_CROWD - {"tracked"} | {"home_copy"},
+       mint=BOCCA, group="5B Digests", renderer="alerts.confluence_card"),
 ]
 
 # 5A M7/M8 and 5B M11/M12/M15 -- the follow-ups and the digests, on cardkit.
@@ -695,6 +739,10 @@ ALERT_FIXTURES += [
        renderer="render.tracking_update",
        note="cap move on the baseline's supply; no liquidity move"),
     _f("wallet tracking update", lambda: _wallet_update(), budget="digest",
+       kind="tracking", traits={"single_wallet"}, wallet=UNCLE,
+       group="5B Digests", renderer="render.wallet_track_update"),
+    _f("wallet tracking update · a scan sighting, not a buy",
+       lambda: _wallet_update(sighting=True), budget="digest",
        kind="tracking", traits={"single_wallet"}, wallet=UNCLE,
        group="5B Digests", renderer="render.wallet_track_update"),
     _f("good wallets roster", lambda: _roster(), budget="digest",
@@ -1093,15 +1141,32 @@ def _wallet_update(**over):
     sub = {"wallet": UNCLE, "chain": "solana", "expires_at": now + 86400 * 2,
            "last_checked": now - 3600,
            "coverage": "Reads rows the bot already holds ..."}
+    # `evaluate`'s shape: every observation event carries `trade` and
+    # `seen_as`; a sell carries the ticker `tokens` holds (None when no
+    # writer named it -- the short address then).
     ev = [{"kind": "buy", "token": BOCCA, "symbol": "BOCCA", "usd": 1100,
-           "score": 64, "ts": now - 1800, "detail": "bought 1,100"},
+           "score": 64, "ts": now - 1800, "detail": "bought 1,100",
+           "trade": True, "seen_as": "BUY"},
           {"kind": "new_token", "token": BOCCA, "symbol": "BOCCA",
            "usd": 1100, "score": 64, "ts": now - 1800,
-           "detail": "first time we have seen this wallet on this token"},
-          {"kind": "sell", "token": HEEHAW, "usd": 2300, "ts": now - 600,
-           "tx_hash": SIG, "detail": "sold"},
+           "detail": "first time we have seen this wallet on this token",
+           "trade": True, "seen_as": "BUY"},
+          {"kind": "sell", "token": HEEHAW, "symbol": "HeeHaw", "usd": 2300,
+           "ts": now - 600, "tx_hash": SIG, "detail": "sold", "trade": True},
           {"kind": "score_change", "ts": now, "score": 71,
            "detail": "signal score moved 52 to 71"}]
+    if over.pop("sighting", False):
+        # A scan listed the wallet as a holder (WALLET_DISCOVERY): no buy
+        # size, no event type, and `large_position` fires from the WALLET's
+        # worth -- a sighting, never "Bought $HIGGS · unpriced".
+        seen = {"token": HIGGS, "symbol": "HIGGS", "score": None,
+                "ts": now - 900, "trade": False,
+                "seen_as": "WALLET_DISCOVERY"}
+        over["events"] = [
+            {**seen, "kind": "new_token", "usd": None,
+             "detail": "first time we have seen this wallet on this token"},
+            {**seen, "kind": "large_position", "usd": 80_000.0,
+             "detail": "wallet worth 80,000"}]
     sub.update(over.pop("sub", {}))
     with nicknames(NAMES):
         text = render.wallet_track_update(
@@ -1136,7 +1201,7 @@ def _roster(added=True, good=57, many=False):
         dashboard=f"{DASH}/admin/good-wallets"), None
 
 
-async def _capture_alpha(fn, *args):
+async def _capture_alpha(fn, *args, **kwargs):
     import services.wallet_alpha_alerts as wa
     got = {}
     saved = wa.DEL.dispatch
@@ -1146,7 +1211,7 @@ async def _capture_alpha(fn, *args):
         return {"ok": True}
     wa.DEL.dispatch = grab
     try:
-        await fn(*args)
+        await fn(*args, **kwargs)
     finally:
         wa.DEL.dispatch = saved
     return got.get("text") or "", (got.get("meta") or {}).get("reply_markup")
@@ -1157,10 +1222,18 @@ HIGGS_WATCH = {"token": HIGGS, "chain": "solana", "symbol": "HIGGS",
 
 
 def _volume(**over):
+    """M9 on the verdict `intel/volume_regime.assess` returns IN PRODUCTION:
+    `watch_passes.volume_pass` reads only `volume24h, ts` (the snapshots
+    hold no buyer counts), so every real card takes the why_buyers branch
+    -- the fixture once drew a "Buyers 3.2x" row production cannot -- and
+    `sustained` counts at most RECENT (3) readings, never 4."""
     import asyncio
     import services.wallet_alpha_alerts as wa
     verdict = {"baseline_usd": 268_000.0, "recent_usd": 1_900_000.0,
-               "ratio": 7.1, "sustained": 4, "buyers_ratio": 3.2, **over}
+               "ratio": 7.1, "sustained": 3, "recent_n": 3,
+               "buyers_ratio": None,
+               "why_buyers": "no buyer counts on these readings, so the "
+                             "broadening test could not run", **over}
     with public_url():
         return asyncio.run(_capture_alpha(wa.volume_surge, HIGGS_WATCH,
                                           verdict))
@@ -1181,7 +1254,8 @@ def _coordinated(linked: bool = True, **over):
               "note": None, "words": "<b>4</b> wallets"})
     group = {"kind": "BUNDLE-LIKE", "wallets": 4, "usd": 31_000.0,
              "span_seconds": 11, "shared_funder": FUNDER,
-             "shared_funded": 3, "members": [UNCLE, CALID, OTHER, WHALE2],
+             "shared_funded": 3, "unpriced": 0,
+             "members": [UNCLE, CALID, OTHER, WHALE2],
              "basis": "tracked wallets only, bucketed by timestamp rather "
                       "than slot -- a weaker reading than a holder scan's",
              "verified_why": "no bundle-proof source (block-engine bundle "
@@ -1553,22 +1627,25 @@ PENDING: list[Fixture] = [
 #: the registry the skeleton test measures under CARDKIT_STRICT=1.
 _TOK = frozenset({"token", "unsolicited"})
 OPS_AND_NOTES: list[Fixture] = [
-    _f("volume surge · held, broadening", _volume, kind="volume",
+    _f("volume surge · held", _volume, kind="volume",
        traits=_TOK, mint=HIGGS, group="5A Market signals",
        renderer="render.volume_surge_card"),
-    _f("volume surge · buyer counts unavailable",
-       lambda: _volume(buyers_ratio=None, why_buyers="no buyer counts"),
-       kind="volume", traits=_TOK, mint=HIGGS, group="5A Market signals",
-       renderer="render.volume_surge_card"),
+    _f("volume surge · held 2 of the last 3, not in a row",
+       lambda: _volume(sustained=2), kind="volume", traits=_TOK, mint=HIGGS,
+       group="5A Market signals", renderer="render.volume_surge_card"),
     _f("coordinated buy · bundle-like, shared funder", _coordinated,
        kind="coordinated", traits=_TOK, mint=HIGGS,
        group="5A Market signals", renderer="render.coordinated_card"),
-    _f("coordinated buy · no funder, unpriced",
-       lambda: _coordinated(False, kind="COORDINATED ACTIVITY", usd=None,
-                            shared_funder=None, shared_funded=0),
+    _f("coordinated buy · no funder, partly priced",
+       lambda: _coordinated(False, kind="COORDINATED ACTIVITY", usd=2400.0,
+                            unpriced=2, shared_funder=None, shared_funded=0),
        kind="coordinated", traits=_TOK, mint=HIGGS,
        group="5A Market signals", renderer="render.coordinated_card",
-       note="H1"),
+       note="H2"),
+    _f("coordinated buy · found 5h after it bought",
+       lambda: _coordinated(first_ts=int(time.time()) - 5 * 3600),
+       kind="coordinated", traits=_TOK, mint=HIGGS,
+       group="5A Market signals", renderer="render.coordinated_card"),
     _f("incident", lambda: _ops("incident"), budget="ops", kind="incident",
        group="5C Ops", renderer="ops.cards.incident_card"),
     _f("repaired and verified", lambda: _ops("repaired"), budget="ops",

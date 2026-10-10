@@ -1258,10 +1258,17 @@ def confluence_card(conf: dict, tok: dict, names: dict | None = None,
     big = (("AT LEAST " if floor else "") + _r_money(combined)
            if combined else None)
     strong = int(conf.get("tier") or ind) >= 4
+    # `enrich.token` defaults the symbol to the mint's first six characters
+    # when nothing names the token, and line 1 printed that as a ticker
+    # ("$BoCCa7"). No symbol is the short CA linked to its chart (the ONE
+    # `_token_slot`), never a made-up ticker and never "$?".
+    sym = tok.get("symbol")
+    sym = None if (not sym or sym == mint[:6]) else sym
+    slot = {"mint": mint, "symbol": sym} if sym else {
+        "slot_html": _render._token_slot("solana", mint, None)}
     for tag, fig in ((("STRONG " if strong else "") + kit.TAGS[ck], big),
                      (kit.TAGS[ck], big), (kit.TAGS[ck], None)):
-        head = kit.head(ck, fig, tag=tag, chain="solana", mint=mint,
-                        symbol=tok.get("symbol"))
+        head = kit.head(ck, fig, tag=tag, chain="solana", **slot)
         if kit.width(head) <= kit.HEAD_MAX:
             break
     trades = int(conf.get("trades") or 0)

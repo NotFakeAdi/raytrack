@@ -47828,12 +47828,24 @@ def test_tracking_reaches_only_the_home_and_godfather_groups():
     commands.sync_webhook = no_sync
     try:
         GF = config.GODFATHER_CHAT_ID
+        EXTRA = list(config.TRACKING_GROUP_IDS)
         rooms = personal.tracking_rooms()
-        check("the rooms are Home and the Godfather group, nothing else",
-              [(r["id"], r["label"]) for r in rooms], [(HOME, "Home"), (GF, "Godfather")])
+        # Changed on purpose (owner, 2026-10-10): "-5362269758, also add
+        # this group ... there is no home 2". The tracking groups follow.
+        check("the rooms are Home, the Godfather group and the tracking "
+              "groups, nothing else",
+              [(r["id"], r["label"]) for r in rooms],
+              [(HOME, "Home"), (GF, "Godfather")]
+              + [(x, "Tracking group") for x in EXTRA])
+        check("the owner's group is one of them", -5362269758 in EXTRA, True)
+        config.CHAT_IDS = [HOME, -100424242]
+        check("a second home id is not offered as a tracking room",
+              -100424242 in personal.tracking_room_ids(), False)
+        config.CHAT_IDS = [HOME]
         got = cl.get("/admin/api/tracked/rooms", headers=H).json()
         check("the dashboard is offered exactly those",
-              [r["id"] for r in got["rooms"]], [str(HOME), str(GF)])
+              [r["id"] for r in got["rooms"]],
+              [str(HOME), str(GF)] + [str(x) for x in EXTRA])
         r = cl.post(f"/admin/api/wallets/solana/{W}/track", headers=H,
                     json={"room": "-100999888"})
         check("a typed chat id is refused with 400", r.status_code, 400)

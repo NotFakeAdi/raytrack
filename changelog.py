@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.409",
+        "headline": "Tracking can go to the new wallets group; the phantom Home 2 is gone",
+        "changed": [
+            "<b>\"Alerts go to\" offers the Home (Godfather) group and the new "
+            "tracking group</b> (-5362269758), named by its Telegram title once "
+            "the bot has seen it. The \"Home 2\" entry, which was not a real "
+            "group, is no longer offered.",
+        ],
+    },
+    {
         "version": "2026.09.25.408",
         "headline": "Scans are no longer empty: the list opens the holder scan, and the top 30 traders fill",
         "fixed": [

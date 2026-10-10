@@ -202,7 +202,11 @@ def watch_why(v: dict) -> str:
     its evidence rung, its realised P&L and its trader quality."""
     bits = [f"{v.get('evidence_state')} evidence"]
     if v.get("realised_usd") is not None:
-        bits.append(f"{_wq._fmt_usd(float(v['realised_usd']))} realised")
+        # A partly priced record sums only the sells it could price (review):
+        # say so rather than present it as the wallet's realised P&L.
+        part = (v.get("realised_state") or "") == "partial"
+        bits.append(f"{_wq._fmt_usd(float(v['realised_usd']))} realised"
+                    + (" on the sells it could price" if part else ""))
     if v.get("trader_quality"):
         bits.append(f"trader {v['trader_quality']}")
     return " · ".join(bits)

@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.410",
+        "headline": "Good wallets: a Worth watching list, Top traders back, Run check now",
+        "added": [
+            "<b>Good wallets shows two tiers:</b> Good (the strict list the "
+            "home group hears about) and <b>Worth watching</b> -- wallets with a "
+            "measured record and a positive realised P&amp;L that are not "
+            "vetoed. Each row says why, with Track on every row.",
+            "<b>Top traders is back</b> in the Wallets tabs: every scan's top "
+            "30 traders, ranked by total P&amp;L.",
+            "<b>Run check now</b> queues the notable wallets whose history was "
+            "never read -- scan holders of every category, /watch-alert "
+            "wallets and top traders -- and re-judges wallets on the spot. "
+            "Once every 10 minutes.",
+            "<b>How wallets get checked</b>: a panel saying what runs after "
+            "each scan, the automatic re-check, how fast history is read, and "
+            "live status.",
+            "<b>All wallets lists the wallets your /watch alerts found</b> "
+            "(\"From watches\"), beside scan holders and traders.",
+        ],
+    },
+    {
         "version": "2026.09.25.409",
         "headline": "Tracking can go to the new wallets group; the phantom Home 2 is gone",
         "changed": [

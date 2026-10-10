@@ -51293,9 +51293,12 @@ def test_the_good_wallets_page_answers_the_owners_asks_on_screen():
 @_restores_admin_env
 def test_run_check_now_queues_never_read_wallets_and_judges_once_per_ten_minutes():
     """"no button to run a quick check from all the wallets we have to get
-    more good wallets". POST /wallets/check: observed Solana wallets never
-    read go into the backfill's scan line (newest sighting first, only into
-    its free room -- a press never pushes a scan's wallet out), one verdict
+    more good wallets". POST /wallets/check: NOTABLE Solana wallets never
+    read (a scan's kept holder, a /watch alert's wallet, a top trader --
+    owner, 2026-10-10: "dont watch all 3000 wallets") are queued at the
+    REGISTRY tier into the room under the background cap (review: queued as
+    the newest scan they jumped real scans' wallets and got them evicted,
+    and 200 rows held the cap shut for half a day), one verdict
     pass runs now, and the answer says what it queued, what was already
     waiting, what it assessed, good before and after and worth watching. A
     second press inside 10 minutes is refused saying when the next is
@@ -51318,12 +51321,17 @@ def test_run_check_now_queues_never_read_wallets_and_judges_once_per_ten_minutes
     engine.execute("UPDATE wallet_backfills SET state='COMPLETE', finished_ts=? "
                    "WHERE wallet=?", (now, judged), write=True)
     _verdict_wallet_trades(judged, now)
+    # Not notable: a wallet only ever seen as tracked or added by hand.
+    plain = "ChkP" + "p" * 40
+    registry.observe("solana", plain, source="MANUAL",
+                     token="ChkTok" + "t" * 38, observed_at=now)
     first = WC.queue_never_read(limit=1)
     row = WB.get("solana", new) or {}
-    check("newest sighting first, into the scan line, saying who asked",
+    check("newest sighting first, at the registry tier, saying who asked",
           (first["queued"], row.get("state"), row.get("priority"),
            row.get("requested_by"), row.get("reason"), WB.get("solana", old)),
-          (1, WB.QUEUED, 3, "discovery", WC.CHECK_REASON, None))
+          (1, WB.QUEUED, WB.REGISTRY_PRIORITY, "registry", WC.CHECK_REASON,
+           None))
     check("refused without the token",
           client.post("/admin/api/wallets/check").status_code, 401)
     r = client.post("/admin/api/wallets/check", headers=h)
@@ -51348,7 +51356,9 @@ def test_run_check_now_queues_never_read_wallets_and_judges_once_per_ten_minutes
           ("check", got["assessed"], got["next_allowed_at"]))
     check("never-read is counted now, not from a cache older than the press",
           (st["history"]["observed_never_read"], st["history"]["scan_line_waiting"]),
-          (0, 3))
+          (0, 1))
+    check("and a wallet that is not notable is never queued by a press",
+          WB.get("solana", plain), None)
     check("its rules are the real constants",
           (st["rules"]["holders"], st["rules"]["traders"],
            st["rules"]["sweep_every_s"], st["rules"]["sweep_limit"],
@@ -51370,20 +51380,25 @@ def test_run_check_now_queues_never_read_wallets_and_judges_once_per_ten_minutes
     finally:
         socket.socket = real
     check("the status needs no network at all", quiet["ok"], True)
-    # A FULL scan line takes nothing from a press and loses nothing to it.
+    # A FULL background queue takes nothing from a press, and a press never
+    # touches the scan line.
     extra = "ChkX" + "x" * 40
-    registry.observe("solana", extra, source="WALLET_DISCOVERY",
+    registry.observe("solana", extra, source="WATCH_ALERT",
                      token="ChkTok" + "t" * 38, observed_at=now)
     line = WB.scan_line_waiting()
-    saved = WB.SCAN_LINE_MAX
-    WB.SCAN_LINE_MAX = line
+    saved = WB.BACKGROUND_QUEUE_CAP
+    WB.BACKGROUND_QUEUE_CAP = WB.queued_background()
     try:
         full = WC.queue_never_read()
     finally:
-        WB.SCAN_LINE_MAX = saved
-    check("a full scan line: nothing queued, nothing dropped",
+        WB.BACKGROUND_QUEUE_CAP = saved
+    check("a full background queue: nothing queued, the scan line untouched",
           (full["queued"], full["line_room"], WB.scan_line_waiting(),
            WB.get("solana", extra)), (0, 0, line, None))
+    took = WC.queue_never_read()
+    check("with room, a /watch alert's wallet is notable and is queued",
+          (took["queued"], (WB.get("solana", extra) or {}).get("state")),
+          (1, WB.QUEUED))
     # One sweep at a time.
     WE._sweep_lock.acquire()
     try:

@@ -157,9 +157,10 @@ function Header({ d }: { d: Roster | null }) {
   const watch = d.check?.counts?.worth_watching;
   return (
     <div className="gap-note">
-      <b>{good}{open}.</b> {RULE}
+      {/* All chains: the tier chips below follow the chain tab (review). */}
+      <b>{good}{open}</b> <span className="muted">(all chains).</span> {RULE}
       <div className="small">
-        <b>{watch == null ? "Worth watching could not be counted" : `${num(watch)} worth watching`}.</b> {WATCH_RULE}
+        <b>{watch == null ? "Worth watching could not be counted" : `${num(watch)} worth watching`}</b> <span className="muted">(all chains).</span> {WATCH_RULE}
       </div>
       {d.baseline && d.baseline !== "LIVE" && (
         <div className="small">

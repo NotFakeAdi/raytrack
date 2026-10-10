@@ -71,8 +71,18 @@ const mins = (s: number) => Math.max(1, Math.round(s / 60));
 /** The press's result in one sentence: what was queued, what was judged,
  *  and what moved. A pass still running says so -- never "0 assessed". */
 function summary(r: CheckResult): string {
-  const q = `Queued ${num(r.queued)} never-read wallet${r.queued === 1 ? "" : "s"} for history`
-    + (r.already_queued ? ` (${num(r.already_queued)} already waiting)` : "");
+  const h = (r as unknown as { history?: { never_read?: number; line_room?: number;
+    left_unqueued?: number } }).history ?? {};
+  // A press that queued nothing says why (review): the queue had no room,
+  // or no notable wallet is left unread.
+  const why0 = r.queued ? ""
+    : h.never_read === 0 ? " -- every notable wallet has been read"
+    : h.line_room === 0 ? " -- the background queue is full; it drains as reads land"
+    : "";
+  const q = `Queued ${num(r.queued)} never-read notable wallet${r.queued === 1 ? "" : "s"} for history`
+    + (r.already_queued ? ` (${num(r.already_queued)} already waiting)` : "")
+    + (h.left_unqueued ? ` · ${num(h.left_unqueued)} more left for the next press` : "")
+    + why0;
   const v = r.state === "DONE"
     ? `re-judged ${num(r.assessed)} · good ${num(r.good_before)} → ${num(r.good_after)}`
     : r.state === "RUNNING" ? "the verdict pass is still running — the panel below shows it when it finishes"
@@ -160,7 +170,7 @@ export function HowWalletsGetChecked({ check }: { check: CheckStatus | null | un
               value={check.next_sweep_about
                 ? (check.next_sweep_about > check.now ? `in about ${mins(check.next_sweep_about - check.now)} min` : "due now")
                 : "after the next clock pass"}
-              hint={`every ${every} minutes`} />
+              hint={`about every ${every} minutes`} />
         <Stat label="History waiting"
               value={num(h.queued)}
               hint={`${num(h.scan_line_waiting)} of ${num(h.scan_line_max)} in the scan line · ${num(h.observed_never_read)} observed Solana wallets never read`} />
@@ -179,7 +189,7 @@ export function HowWalletsGetChecked({ check }: { check: CheckStatus | null | un
             history line, newest scan first. Each wallet is judged as soon as its history lands.
           </li>
           <li>
-            <b>Every {every} minutes</b> a re-check sweep re-judges up to {num(r.sweep_limit)} wallets
+            <b>About every {every} minutes</b> (counted from the end of the last pass) a re-check sweep re-judges up to {num(r.sweep_limit)} wallets
             with trades (never-judged first, then the oldest verdicts; a verdict is renewed when new
             trades arrive or after {num(Math.round(r.verdict_ttl_s / 3600))} hours). Every
             {" "}{mins(r.registry_every_s)} minutes the history worker also queues up to {num(r.registry_batch)} observed

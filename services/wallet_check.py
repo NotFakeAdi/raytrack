@@ -7,13 +7,13 @@ watched or tracked").
 `check_now()` -- one press, at most once every COOLDOWN_S (kept in
 `schema_meta`, so a restart does not reopen the window):
 
-  1. HISTORY. Observed Solana wallets whose history was never read (a scan
-     or an alert saw them -- `discovery_count > 0` -- and they have no
-     `wallet_backfills` row) are queued, newest sighting first, up to
-     QUEUE_MAX, into the backfill's SCAN line: priority 3,
-     `requested_by="discovery"`, `scan=True` -- the tier a scan's own
-     wallets use, and ONLY up to the room the line has, so a press does not
-     push a scan's waiting wallet out (`_make_scan_room` would drop one).
+  1. HISTORY. NOTABLE Solana wallets whose history was never read -- a
+     scan's kept holder, a /watch alert's wallet, a top-30 trader
+     (`NOTABLE_SOURCES`), with no `wallet_backfills` row -- are queued,
+     newest sighting first, up to QUEUE_MAX and only into the room left
+     under the background cap, at the REGISTRY tier (priority 4, one
+     bounded pass): below every scan's own wallets, never in the scan line,
+     so a press can neither jump a scan nor get a scan's wallet evicted.
      Exchanges are skipped. The hourly page allowance is untouched: a press
      moves wallets INTO the line, it never makes the line faster, and each
      is judged when its own read lands (`wallet_backfill._verdict_after`).
@@ -92,16 +92,27 @@ def next_allowed_at(now: int | None = None) -> int | None:
 
 # ------------------------------------------------------------- history --
 
+#: The NOTABLE wallets, and only those. The owner, 2026-10-10: "dont watch
+#: all 3000 wallets. see all wallets found by scans, and /watchlist alerts of
+#: all /watch ca's. and all categories ... also add top traders" -- a scan's
+#: kept holder (every category: whale, rich, dormant, freshie and their
+#: combinations), a /watch alert's wallet, a top-30 trader. Not every
+#: sighting (`discovery_count > 0` also held counterparties and the rest).
+NOTABLE_SOURCES = ("WALLET_DISCOVERY", "SCAN", "WATCH_ALERT", "TOP_TRADERS")
+_NOTABLE = ("EXISTS (SELECT 1 FROM wallet_observations o WHERE "
+            "o.chain = w.chain AND o.wallet = w.address AND o.source IN ("
+            + ",".join(f"'{s}'" for s in NOTABLE_SOURCES) + "))")
+
 _OBSERVED_NEVER_READ = (
     "FROM wallets w LEFT JOIN wallet_backfills b "
     "ON b.chain = w.chain AND b.wallet = w.address "
-    "WHERE w.chain = 'solana' AND w.discovery_count > 0 AND b.wallet IS NULL")
+    f"WHERE w.chain = 'solana' AND {_NOTABLE} AND b.wallet IS NULL")
 
 
 def queue_never_read(limit: int = QUEUE_MAX) -> dict:
-    """Queue up to `limit` never-read observed Solana wallets, newest
-    sighting first, into the scan line's free room. Counts, never a guess:
-    `already_queued` is observed wallets whose read is already waiting."""
+    """Queue up to `limit` never-read NOTABLE Solana wallets, newest
+    sighting first, into the room left under the background cap. Counts,
+    never a guess: `already_queued` is notable wallets already waiting."""
     from services import wallet_backfill as bf
     try:
         from audit.known_services import is_service as _svc
@@ -112,10 +123,16 @@ def queue_never_read(limit: int = QUEUE_MAX) -> dict:
     waiting = int(engine.scalar(
         "SELECT COUNT(*) AS n FROM wallets w JOIN wallet_backfills b "
         "ON b.chain = w.chain AND b.wallet = w.address "
-        "WHERE w.chain = 'solana' AND w.discovery_count > 0 "
+        f"WHERE w.chain = 'solana' AND {_NOTABLE} "
         "AND b.state IN ('QUEUED', 'RUNNING', 'RATE_LIMITED')",
         default=0) or 0)
-    room = max(0, bf.SCAN_LINE_MAX - bf.scan_line_waiting())
+    # The registry sweep's tier (priority 4, one bounded pass), never the
+    # SCAN line, and only the room left under the background cap. Review
+    # (2026-10-10): queued as the newest scan, a press's weeks-old
+    # sightings were read before every wallet a real /scan had queued, the
+    # next scan then evicted THOSE, and 200 rows held the background cap
+    # shut for half a day -- stalling the reads of alerted EVM wallets.
+    room = max(0, bf.BACKGROUND_QUEUE_CAP - bf.queued_background())
     take = max(0, min(int(limit), room))
     queued = refused = services = 0
     if take:
@@ -133,8 +150,8 @@ def queue_never_read(limit: int = QUEUE_MAX) -> dict:
             if _svc and _svc("solana", addr):
                 services += 1
                 continue
-            got = bf.request("solana", addr, priority=3, reason=CHECK_REASON,
-                             requested_by="discovery", scan=True)
+            got = bf.request("solana", addr, priority=bf.REGISTRY_PRIORITY,
+                             reason=CHECK_REASON, requested_by="registry")
             if got.get("state") in (bf.QUEUED, bf.RUNNING):
                 queued += 1
             elif got.get("state") == bf.NOT_QUEUED:
@@ -143,7 +160,7 @@ def queue_never_read(limit: int = QUEUE_MAX) -> dict:
     return {"queued": queued, "already_queued": waiting,
             "never_read": never, "left_unqueued": max(0, never - queued),
             "skipped_services": services, "refused": refused,
-            "line_room": room, "line_max": bf.SCAN_LINE_MAX,
+            "line_room": room, "line_max": bf.BACKGROUND_QUEUE_CAP,
             "limit": int(limit)}
 
 

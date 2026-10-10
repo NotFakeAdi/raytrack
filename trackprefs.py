@@ -371,7 +371,8 @@ def _is_open(p: dict | None) -> bool:
 
 
 def position_change(side: str, *, qty, usd, held=None, before: dict | None = None,
-                    after: dict | None = None, at: int | None = None) -> dict:
+                    after: dict | None = None, at: int | None = None,
+                    ledger_unread: bool = False) -> dict:
     """What ONE leg did to the position, read from RayTrack's own ledger:
     the bag just before the leg and just after it, transfers out included
     (`app._ledger_bag`, one read, `positions`-shaped).
@@ -413,6 +414,17 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
     is the exit against the average cost of what left the bag:
     (realised + cost out) / cost out -- exact even for a bag that is part
     priced, part not, because the ledger realises only the priced share.
+    `backed_share` is that priced share of THIS sale's quantity (cost out /
+    average entry / quantity): under 1 the multiple and the realised are
+    the priced part's, never the whole proceeds' -- a half-priced bag
+    printed "Sold 35% for $805 · 1.0x on $385 cost" ($805 / $385 is 2.1x).
+
+    `ledger_unread` is the ledger's bag read FAILING (`app._ledger_bag`
+    returned None): no bag before is then a failed read, never a fact
+    about the bag (the sell card says which). An add carries what it added
+    to: `cost_before` (the bag's cost on record, None when none) and
+    `priced_share_before` (the share of the bag that cost covers: the
+    ledger costs only its PRICED part).
     """
     qty = _num(qty)
     b_qty = _num((before or {}).get("qty"))
@@ -421,14 +433,22 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
     held = _num(held)
     out = {"kind": side, "share": None, "realised": None, "multiple": None,
            "cost_known": False, "cost_out": None, "avg_entry_usd": None,
+           "backed_share": None,
            "held_before": b_qty if before else None,
            "held_after": a_qty,
            "after_unread": before is not None and after is None,
            "balance_unread": not held_known,
+           "ledger_unread": bool(ledger_unread),
            "opened_ts": (before or after or {}).get("opened_ts"),
            "at": int(at) if at else None}
     if side == "buy":
         out["kind"] = "add" if _is_open(before) else "buy"
+        if out["kind"] == "add":
+            b_cost = _num((before or {}).get("cost_usd"))
+            out["cost_before"] = round(b_cost, 2) if b_cost > 0 else None
+            out["priced_share_before"] = (
+                min(1.0, _num((before or {}).get("priced_qty")) / b_qty)
+                if b_qty > 0 else None)
         return out
     out["kind"] = "sell"
     if not _is_open(before) or qty <= 0:
@@ -465,6 +485,14 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
     pq = _num((before or {}).get("priced_qty"))
     if b_cost > 0 and pq > 0:
         out["avg_entry_usd"] = b_cost / pq
+        # The replay realises `usd x priced_out / qty - avg x priced_out`
+        # (intel.positions): the priced quantity that left is the cost out
+        # over the average entry. Covers a part-priced bag AND a sale
+        # larger than the ledger's bag (its excess is unbacked).
+        # Unrounded: a cent of rounding on a $0.55 cost is 1% of the share.
+        if out["cost_out"] and qty > 0:
+            out["backed_share"] = min(
+                1.0, cost_out / out["avg_entry_usd"] / qty)
     if usd is not None and after is not None and b_cost > 0 and cost_out > 0:
         realised = (_num((after or {}).get("realised_usd"))
                     - _num((before or {}).get("realised_usd")))

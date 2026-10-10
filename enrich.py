@@ -88,27 +88,41 @@ async def _external_price(client: httpx.AsyncClient, mint: str) -> dict:
             if pairs:
                 best = max(pairs, key=lambda p: (p.get("liquidity") or {}).get("usd") or 0)
                 if px := best.get("priceUsd"):
-                    return {"price_usd": float(px),
-                            "mcap": float(best.get("marketCap") or best.get("fdv") or 0),
-                            "symbol": (best.get("baseToken") or {}).get("symbol") or ""}
+                    out = {"price_usd": float(px),
+                           "mcap": float(best.get("marketCap") or best.get("fdv") or 0),
+                           "symbol": (best.get("baseToken") or {}).get("symbol") or ""}
+                    # The pool this reading was taken from, kept: it was read
+                    # only to pick the deepest pool and then dropped, so every
+                    # tracked BUY printed a bare "MC at entry" while the
+                    # gallery showed "Liq $38.0k". Absent stays absent.
+                    liq = (best.get("liquidity") or {}).get("usd")
+                    if liq:
+                        out["liquidity"] = float(liq)
+                    return out
     except Exception:
         pass
     return {}
 
 
 async def token(client: httpx.AsyncClient, mint: str, fresh: bool = False) -> dict:
-    """symbol, name, price_usd, mcap, supply -- best effort, never raises."""
+    """symbol, name, price_usd, mcap, supply -- best effort, never raises.
+
+    `symbol` is "" when no source named the token -- never the address's
+    first six characters, which every tracked card printed as a ticker
+    ("$BoCCa7"): a claim the data does not support. The cards degrade
+    honestly from "" ("$?", "N tokens"; the CA line names the mint).
+    `liquidity` is present only when the index reading carried one."""
     hit = _cache.get(mint)
     if hit and not fresh and time.time() - hit[0] < TTL:
         return hit[1]
-    out = {"mint": mint, "symbol": mint[:6], "name": "", "price_usd": 0.0,
+    out = {"mint": mint, "symbol": "", "name": "", "price_usd": 0.0,
            "mcap": 0.0, "supply": 0.0, "decimals": None}
     try:
         j = await _rpc(client, "getAsset", {"id": mint})
         res = j.get("result") or {}
         ti = res.get("token_info") or {}
         meta = (res.get("content") or {}).get("metadata") or {}
-        out["symbol"] = ti.get("symbol") or meta.get("symbol") or mint[:6]
+        out["symbol"] = ti.get("symbol") or meta.get("symbol") or ""
         out["name"] = meta.get("name") or ""
         out["price_usd"] = (ti.get("price_info") or {}).get("price_per_token") or 0.0
         supply, dec = ti.get("supply"), ti.get("decimals")
@@ -126,8 +140,10 @@ async def token(client: httpx.AsyncClient, mint: str, fresh: bool = False) -> di
             out["price_usd"] = alt["price_usd"]
             out["mcap"] = alt.get("mcap") or (out["price_usd"] * out["supply"]
                                               if out["supply"] else 0.0)
-            if alt.get("symbol") and out["symbol"] == mint[:6]:
+            if alt.get("symbol") and not out["symbol"]:
                 out["symbol"] = alt["symbol"]
+            if alt.get("liquidity"):
+                out["liquidity"] = alt["liquidity"]
 
     # An unpriced result is not cached. Holding it for two minutes means the
     # follow-up that fires straight after inherits the same blank instead of

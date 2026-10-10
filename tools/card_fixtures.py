@@ -148,11 +148,24 @@ def dca_hit(**over) -> dict:
     return hit
 
 
+#: What `enrich.token` returns -- and nothing it does not. It carried
+#: "liquidity" too, so all five gallery buys showed "Liq $38.0k" while no
+#: real BUY ever did (the owner: the real cards look "unfinished"). The
+#: cached-reading case passes it explicitly (`LIQ_TOK`).
 BOCCA_TOK = {"mint": BOCCA, "symbol": "BOCCA", "name": "bocca",
              "price_usd": 0.000109, "mcap": 109_000.0, "supply": 1e9,
-             "decimals": 6, "liquidity": 38_000.0}
+             "decimals": 6}
+#: The pool liquidity a reading the bot already took carried (`enrich`'s
+#: DexScreener pair, else `app._leg_market`'s cached reading).
+LIQ_TOK = {**BOCCA_TOK, "liquidity": 38_000.0}
 RECORD = {"trades": 55, "tokens": 21, "realised_usd": -50_700.0,
-          "win_rate": 16.4, "graded_sells": 55}
+          "realised_state": "measured", "win_rate": 16.4, "sells": 55,
+          "graded_sells": 55}
+#: A record whose sells were not all graded (`ledger_record`'s
+#: realised_state "partial"): 25 of 80 sold out of a bag of unknown cost.
+RECORD_PARTIAL = {"trades": 140, "tokens": 31, "realised_usd": -50_700.0,
+                  "realised_state": "partial", "win_rate": 16.4,
+                  "sells": 80, "graded_sells": 55}
 DM_ROOM = {"deliver_to": 11, "chat_id": 11, "user_id": 11,
            "name": "UncleWhale"}
 GROUP_ROOM = {"deliver_to": -100, "chat_id": -100, "user_id": 7,
@@ -212,6 +225,25 @@ BAG = {"qty": 10_090_000.0, "cost_usd": 1100.0, "realised_usd": 0.0,
        "priced_qty": 10_090_000.0, "buys": 1}
 
 
+def tracked_add(**kw) -> tuple[str, dict]:
+    """A heavy-DCA ADD as production builds it: the change from the real
+    `trackprefs.position_change` off the ledger's bag -- M3's buy and two
+    more like it, opened two days ago -- and the chain holding that bag
+    plus this add. It was `change={"kind": "add"}` with the balance
+    defaulting to the add itself: "ADD $1.1k" beside "Holds $1.1k", a
+    state no add onto an open bag can produce."""
+    import trackprefs
+    now = int(time.time())
+    qty, usd = BAG["qty"], BAG["cost_usd"]
+    before = {"qty": 3 * qty, "cost_usd": 3 * usd, "realised_usd": 0.0,
+              "priced_qty": 3 * qty, "buys": 3, "opened_ts": now - 2 * 86400}
+    after = {**before, "qty": 4 * qty, "cost_usd": 4 * usd,
+             "priced_qty": 4 * qty, "buys": 4}
+    ch = trackprefs.position_change("buy", qty=qty, usd=usd, before=before,
+                                    after=after, at=now)
+    return tracked_buy(change=ch, held=after["qty"], **kw)
+
+
 def tracked_reply(text: str, room=DM_ROOM, wallet=UNCLE) -> tuple[str, dict]:
     """A tracked reply as `alerts.deliver` sends it: this room's meta
     (`cardkit.for_room` + `alerts.room_bits`) and the reply keyboard
@@ -257,7 +289,7 @@ def tracked_sell(kind: str, *, verdict=INCONSISTENT) -> tuple[str, dict]:
         before["opened_ts"] = at - 3 * 60
         qty, usd, held = 7_063_000.0, 1610.0, 3_027_000.0
         after = {"qty": held, "cost_usd": 330.0, "realised_usd": 840.0}
-    else:                                   # a bag opened before tracking
+    else:                                   # no OPEN bag on record
         before, after = None, None
         qty, usd, held = 2_844_000.0, 310.0, 5_281_000.0
     ch = trackprefs.position_change("sell", qty=qty, usd=usd, held=held,
@@ -273,8 +305,13 @@ def tracked_sell(kind: str, *, verdict=INCONSISTENT) -> tuple[str, dict]:
 
 def tracked_transfer(dest: str) -> tuple[str, dict]:
     """M6 through `alerts.transfer_card`: to a known exchange with a fresh
-    stored price, to a plain wallet with no price, or the whole bag to a
-    nicknamed wallet, caught up late on a stale price and no cost."""
+    stored price, to a plain wallet with no price, the whole bag to a
+    nicknamed wallet caught up late on a stale price, or -- live -- with
+    the ledger's bag after it unread (`deliver_transfer`'s cost_unread).
+
+    The late whole-bag move printed "Cost not on record" under a reply to
+    "BUY $1.1k": a bag with a cost always has one on the catch-up (it reads
+    the stored rows), so that phrase belongs to a bag bought unpriced only."""
     import alerts
     now = int(time.time())
     kw = dict(sig=SIG, opened_ts=now - 6 * 3600, cost_out=440.0,
@@ -284,9 +321,13 @@ def tracked_transfer(dest: str) -> tuple[str, dict]:
         kw["price"] = {"price_usd": 0.000273, "ts": now - 120}
     elif dest == "wallet":
         to, qty, share = OTHER, 4_036_000.0, 0.4
+    elif dest == "unread":
+        to, qty, share = OTHER, 4_036_000.0, 0.4
+        kw.update(cost_out=None, cost_unread=True,
+                  price={"price_usd": 0.000273, "ts": now - 120})
     else:
         to, qty, share = CALID, 10_090_000.0, 1.0
-        kw.update(cost_out=None, at=now - 2 * 3600,
+        kw.update(cost_out=BAG["cost_usd"], at=now - 2 * 3600,
                   opened_ts=now - 30 * 3600,
                   price={"price_usd": 0.000150, "ts": now - 3 * 3600})
     with nicknames(NAMES), public_url():
@@ -493,13 +534,18 @@ ALERT_FIXTURES: list[Fixture] = [
        traits={"token", "single_wallet", "unsolicited", "tracked"},
        wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
        renderer="alerts.buy_card"),
+    _f("tracked buy · liquidity from a reading already taken",
+       lambda: tracked_buy(state=OFF, tok=LIQ_TOK), kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "tracked"},
+       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
+       renderer="alerts.buy_card"),
     _f("tracked add · heavy DCA note · group list as its own name",
-       lambda: tracked_buy(room=GROUP_ROOM, state=ON, change={"kind": "add"},
+       lambda: tracked_add(room=GROUP_ROOM, state=ON,
                            note="Heavy DCA · 4th buy in 7d"),
        kind="add", traits={"token", "single_wallet", "unsolicited",
                            "tracked"},
        wallet=UNCLE, mint=BOCCA, state=ON, group="5A Tracked wallets",
-       renderer="alerts.buy_card", reply_to="🟢 BUY $2.0k · $BOCCA"),
+       renderer="alerts.buy_card", reply_to="🟢 BUY $1.1k · $BOCCA"),
     _f("tracked buy · unpriced, balance unread, record unreadable",
        lambda: tracked_buy(state=OFF, usd=None, held=0.0, record=None,
                            verdict={}, names={}),
@@ -507,13 +553,25 @@ ALERT_FIXTURES: list[Fixture] = [
                            "tracked"},
        wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
        renderer="alerts.buy_card", note="H1, H12"),
-    _f("tracked buy · record none yet",
-       lambda: tracked_buy(state=OFF, record={"trades": 0},
-                           verdict={"trader_quality": "PROVEN"}),
+    # Not assessed: a stored verdict is built from ledger trades, so a
+    # PROVEN wallet with no trade before this buy cannot happen.
+    _f("tracked buy · record none before this buy",
+       lambda: tracked_buy(state=OFF, record={"trades": 0}, verdict={}),
        kind="buy", traits={"token", "single_wallet", "unsolicited",
                            "tracked"},
        wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
        renderer="alerts.buy_card", note="H12"),
+    _f("tracked buy · record partly graded",
+       lambda: tracked_buy(state=OFF, record=RECORD_PARTIAL), kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "tracked"},
+       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
+       renderer="alerts.buy_card"),
+    _f("tracked buy · a token no source names",
+       lambda: tracked_buy(state=OFF, tok={**BOCCA_TOK, "symbol": ""}),
+       kind="buy", traits={"token", "single_wallet", "unsolicited",
+                           "tracked"},
+       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
+       renderer="alerts.buy_card"),
     _f("tracked buy · DO NOT FOLLOW",
        lambda: tracked_buy(state=OFF, verdict=DNF), kind="buy",
        traits={"token", "single_wallet", "unsolicited", "tracked"},
@@ -533,8 +591,8 @@ ALERT_FIXTURES: list[Fixture] = [
            "take_profit", "H12"),
           ("take profit · caught up late, traded again since", "late",
            "take_profit", ""),
-          ("sell · bag opened before tracking", "plain", "sell", ""))],
-    _f("tracked sell · bag opened before tracking · DO NOT FOLLOW (reply)",
+          ("sell · no open bag on record", "plain", "sell", ""))],
+    _f("tracked sell · no open bag on record · DO NOT FOLLOW (reply)",
        lambda: tracked_sell("plain", verdict=DNF), kind="sell",
        traits=_REPLY, wallet=UNCLE, mint=BOCCA, group="5A Tracked wallets",
        renderer="alerts.sell_card", reply_to="🟢 BUY $1.1k · $BOCCA",
@@ -547,7 +605,8 @@ ALERT_FIXTURES: list[Fixture] = [
       for name, d in (("to a known exchange", "exchange"),
                       ("to a wallet, no stored price", "wallet"),
                       ("whole bag to a named wallet, late, stale price",
-                       "named"))],
+                       "named"),
+                      ("the bag after it not read", "unread"))],
     # 5A M8b -- the tracked follow-up
     *[_f(f"tracked follow-up 1h · {s} (reply)",
          (lambda s=s: tracked_followup(s)), kind="followup_tracked",

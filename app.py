@@ -528,7 +528,8 @@ def _schedule(landed, mint, kind, tok, wallet, sol_spent):
     chain = (tok or {}).get("chain") or "solana"
     for chat_id, mid in landed:
         if mid and tracking_service.wants(chat_id, chain, mint):
-            db.schedule_followup(mint, chat_id, mid, kind, tok.get("symbol"),
+            db.schedule_followup(mint, chat_id, mid, kind,
+                                 tok.get("symbol") or None,
                                  wallet, tok.get("price_usd"), tok.get("mcap"),
                                  sol_spent, config.FOLLOWUP_MIN)
 
@@ -561,7 +562,8 @@ async def _warm_sol_price() -> None:
 def _crowd_record(conf: dict, tok: dict) -> dict:
     """The measured fields a confluence row stores: the combined USD (None
     when nothing in it was priced -- never $0), the counts."""
-    return {"symbol": tok.get("symbol"), "usd": conf.get("combined_usd"),
+    return {"symbol": tok.get("symbol") or None,
+            "usd": conf.get("combined_usd"),
             "detail": {"wallets": len(conf.get("wallets") or []),
                        "independent": conf.get("independent"),
                        "tier": conf.get("tier"), "trades": conf.get("trades"),
@@ -836,6 +838,15 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         return
 
     tok = await enrich.token(client, mint)
+    # The pool's liquidity the bot already read: the index reading's own
+    # (`enrich`), else the market cache's last reading (`_leg_market`, never
+    # a fetch). A COPY -- `enrich` caches the dict it returns. Absent is no
+    # "Liq" tail, never a default: every real BUY printed a bare "MC at
+    # entry" while the gallery's buys all showed "Liq $38.0k".
+    if not tok.get("liquidity"):
+        liq = _leg_market(mint).get("liq")
+        if liq:
+            tok = {**tok, "liquidity": liq}
     px = await enrich.sol_price(client)
     # The balance AFTER this transaction (its slot), or None when it could
     # not be read -- unknown, which only `position_change` tells apart from
@@ -857,7 +868,8 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # built (the catch-up passes the sale's own time the same way).
     change = trackprefs.position_change(
         side, qty=qty, usd=usd, held=balance, before=leg.get("pos_before"),
-        after=leg.get("pos_after"), at=ts)
+        after=leg.get("pos_after"), at=ts,
+        ledger_unread=bool(leg.get("ledger_unread")))
     if side == "sell" and change.get("kind") != "exit":
         recips = alerts.sell_cooldown(recips, wallet, mint, change, drop)
         if not recips:
@@ -2507,6 +2519,9 @@ async def _on_leg(leg: dict) -> None:
     bag = _ledger_bag(leg["wallet"], leg["mint"], leg.get("sig"))
     if bag is None:
         bag = {"before": None, "after": _ledger_position(leg)}
+        # Said on the card: a sell with no bag before is then a failed
+        # read, never "no open bag on record" (`alerts._plain_sell`).
+        leg["ledger_unread"] = True
     leg["pos_before"], leg["pos_after"] = bag["before"], bag["after"]
     covered = await _confluence(leg)
     try:

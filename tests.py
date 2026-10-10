@@ -1459,6 +1459,504 @@ def test_the_card_leads_with_what_it_is_opened_for():
     check("and the ticker still leads the card",
           card.split(chr(10))[0].endswith("$T</a>"), True)
 
+
+def _tracked_text(posts) -> str:
+    """The first card text a rig trade sent, or "" when none was."""
+    return (posts[0].get("text") or "") if posts else ""
+
+
+def _visible_row(html_text) -> str:
+    """`cardkit.visible`: a row as a phone shows it."""
+    from audit import cardkit
+    return cardkit.visible(html_text)
+
+
+def test_a_real_tracked_buy_shows_the_liquidity_a_reading_already_took():
+    """The owner liked the card gallery, then saw the real cards in Telegram:
+    "unfinished", "mehh". Every gallery buy printed "MC $109k at entry · Liq
+    $38.0k" because the fixture's token carried liquidity -- and
+    `enrich.token`, all production hands `buy_card`, never set it:
+    `_external_price` read the DexScreener pair's liquidity only to pick the
+    deepest pool, then dropped it. Through the CALL (`app._on_leg`): the
+    market cache's last reading (`app._leg_market`, never a fetch) reaches
+    the card, the dict `enrich` cached is never mutated, and with no reading
+    there is no Liq tail -- never a default. `enrich.token` keeps the
+    liquidity of the index reading it took; the gallery's default token
+    carries only what `enrich.token` returns."""
+    import asyncio
+    import time as _t
+    import enrich
+    from audit import market as _market
+    from tools import card_fixtures as cf
+    check("the gallery's default token carries only what enrich returns",
+          ("liquidity" in cf.BOCCA_TOK, cf.LIQ_TOK.get("liquidity")),
+          (False, 38_000.0))
+    other = "ConfTok" + "u" * 37
+    tokens: dict = {}
+
+    async def token(client, mint, fresh=False):
+        # The SAME dict every call, as `enrich`'s cache hands it out.
+        return tokens.setdefault(mint, {
+            "mint": mint, "symbol": "ABC", "name": "Abc",
+            "price_usd": 0.0018, "mcap": 1_800_000.0,
+            "supply": 1_000_000_000.0, "chain": "solana"})
+    rig = _conf_rig()
+    saved_mk = {m: _market._cache.get(m) for m in (_CONF_T, other)}
+    try:
+        enrich.token = token
+        for m in (_CONF_T, other):
+            _market._cache.pop(m, None)
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"])
+        bare = _tracked_text(rig.trade(a, 750.0, qty=416_667.0))
+        _market._cache[other] = (_t.time(), {"marketCap": 1_800_000.0,
+                                             "liquidityUsd": 38_000.0})
+        liq = _tracked_text(rig.trade(a, 750.0, qty=416_667.0, mint=other))
+        check("no reading taken: no Liq tail, never a default",
+              (bare.startswith("🟢 <b>BUY $750</b>"), "Liq" in bare),
+              (True, False))
+        check("the cached reading's liquidity reaches the real card",
+              "<blockquote>MC <b>$1.8M</b> at entry · Liq $38.0k" in liq, True)
+        check("and enrich's cached dict is copied, never mutated",
+              "liquidity" in tokens.get(other, {}), False)
+    finally:
+        rig.restore()
+        for m, v in saved_mk.items():
+            if v is None:
+                _market._cache.pop(m, None)
+            else:
+                _market._cache[m] = v
+
+    M = "LiqTok" + "q" * 38
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self._b = code, body
+
+        def json(self):
+            return self._b
+
+    class C:
+        async def post(self, url, **kw):          # getAsset: no price
+            return R(200, {"result": {"token_info": {
+                "supply": 10 ** 15, "decimals": 6}, "content": {}}})
+
+        async def get(self, url, **kw):
+            if "jup.ag" in url:
+                return R(500, {})
+            return R(200, {"pairs": [
+                {"baseToken": {"address": M, "symbol": "DEEP"},
+                 "priceUsd": "0.5", "marketCap": 5e8,
+                 "liquidity": {"usd": 91_000}},
+                {"baseToken": {"address": M, "symbol": "DEEP"},
+                 "priceUsd": "0.49", "liquidity": {"usd": 1_000}}]})
+    try:
+        got = asyncio.run(enrich.token(C(), M, fresh=True))
+    finally:
+        enrich._cache.pop(M, None)
+    check("enrich.token keeps the deepest pool's liquidity it read",
+          (got.get("liquidity"), got.get("price_usd"), got.get("symbol")),
+          (91_000.0, 0.5, "DEEP"))
+
+
+def test_a_first_tracked_buy_never_counts_itself_as_the_wallets_record():
+    """Every first tracked BUY read "Record 1 trade · 1 token": the webhook
+    ingests the leg (`app._record_leg`) BEFORE the card is built, and
+    `ledger_record` counted every trade the ledger had -- the card's own
+    event as the wallet's history. "none yet" was reachable only when that
+    write FAILED. Through the CALL: the card's own trade (its sig) is never
+    counted, a 0 count is "none before this buy" with how much history that
+    covers from the STORED verdict, and the sell card's plain branch does
+    the same. The gallery case is not assessed: a stored PROVEN verdict is
+    built from ledger trades, so it cannot sit beside no trade at all."""
+    import alerts
+    from tools import card_fixtures as cf
+    rig = _conf_rig()
+    try:
+        a, b = _conf_wallet(1), _conf_wallet(2)
+        for w in (a, b):
+            rig.track(w)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, w,
+                                   alerts_on=["buy", "sell"])
+        first = _tracked_text(rig.trade(a, 750.0))
+        check("the first buy is not its own record",
+              ("Record <i>none before this buy, older history unread</i>"
+               in first, "1 trade" in first), (True, False))
+        second = _tracked_text(rig.trade(a, 750.0, mint="ConfTok" + "v" * 37))
+        check("the next buy counts the trade before it, never itself",
+              "Record <b>1 trade</b> · 1 token" in second, True)
+        sold = _tracked_text(rig.trade(b, 3000.0, side="sell", qty=100.0,
+                                       mint="ConfTok" + "w" * 37))
+        check("a sell out of no bag: the same rule, in the sell's words",
+              ("Record <i>none before this sell, older history unread</i>"
+               in sold, "1 trade" in sold), (True, False))
+        again = _tracked_text(rig.trade(b, 3000.0, side="sell", qty=100.0,
+                                        mint="ConfTok" + "y" * 37))
+        check("and its own ungraded sell is not counted as ungraded history",
+              "Record <b>1 trade</b> · 1 token · 1 sell ungraded" in again,
+              True)
+        check("ledger_record without the sig counts everything, with it not",
+              (alerts.ledger_record(a)["trades"],
+               alerts.ledger_record(a, sig="confsig1")["trades"]), (2, 1))
+    finally:
+        rig.restore()
+    none = {"trades": 0}
+    check("how much history 'none' covers is the stored verdict's coverage",
+          [_visible_row(alerts._ledger_row(none, v)) for v in (
+              {"history_complete": True, "coverage_mode": "backfilled"},
+              {"coverage_mode": "backfilled"}, {"coverage_mode": "tracked"},
+              None)],
+          ["Record none before this buy, whole history read",
+           "Record none before this buy",
+           "Record none before this buy, older history unread",
+           "Record none before this buy, older history unread"])
+    fx = next(f for f in cf.ALERT_FIXTURES
+              if f.name == "tracked buy · record none before this buy")
+    check("the gallery's 'none' wallet is not assessed, never PROVEN",
+          fx.build()[0].split("\n")[1].endswith("<i>not assessed</i>"), True)
+
+
+def test_a_priced_tracked_buy_never_says_its_entry_was_not_priced():
+    """`buy_card` printed "🟢 BUY $1.1k" above "MC $109k now · entry not
+    priced" whenever the token's supply was unread -- getAsset failed or
+    had no token_info while the index still priced the token -- because
+    the cap at entry needs a supply. The supply the SAME reading implies
+    (its cap over its price, wallet-ledger.md's order) prices the entry,
+    and "entry not priced" is said only of an unpriced buy (the rule
+    `_sale_mc_row` already kept). Through the CALL: the card and the
+    stored row's mcap_usd, from one helper."""
+    import alerts
+    import enrich
+    from data import tracked_alerts as TA
+
+    async def token(client, mint, fresh=False):
+        return {"mint": mint, "symbol": "ABC", "price_usd": 0.0018,
+                "mcap": 1_800_000.0, "supply": 0.0, "chain": "solana"}
+    rig = _conf_rig()
+    try:
+        enrich.token = token
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"])
+        t = _tracked_text(rig.trade(a, 750.0, qty=416_667.0))
+        row = next(iter(TA.feed(chain="solana", wallet=a)), {})
+        check("a priced buy with no supply on record: the entry cap",
+              ("<blockquote>MC <b>$1.8M</b> at entry" in t,
+               "entry not priced" in t), (True, False))
+        check("and the row stores the same cap",
+              round(float(row.get("mcap_usd") or 0) / 1e6, 2), 1.8)
+    finally:
+        rig.restore()
+    W, M = "W" * 44, "M" * 44
+    capped = {"mint": M, "symbol": "T", "mcap": 1_800_000.0, "price_usd": 0}
+    priced = alerts.buy_card(W, capped, 5.0, 750.0, 416_667.0, "", {}, 0,
+                             None, 150.0, record=None, verdict=None)
+    unpriced = alerts.buy_card(W, capped, 5.0, None, 416_667.0, "", {}, 0,
+                               None, 150.0, record=None, verdict=None)
+    check("no cap at the trade's price: today's, never 'not priced' for a "
+          "priced buy",
+          ("<blockquote>MC <b>$1.8M</b> now\n" in priced,
+           "entry not priced" in priced,
+           "MC <b>$1.8M</b> now · entry not priced" in unpriced),
+          (True, False, True))
+
+
+def test_a_sell_after_a_failed_ledger_read_never_says_opened_before_tracking():
+    """`_plain_sell` printed "Cost not known, opened before tracking" for
+    EVERY sell with no open ledger bag before it -- including the store
+    failing: `app._on_leg` substituted before=None when `_ledger_bag` could
+    not answer, so a failed read was printed as a fact about the bag. And
+    tokens that arrived by transfer after tracking began were "opened
+    before tracking" too. Through the CALL: a failed read says so; otherwise
+    "no open bag on record", true of all those cases -- never "no buy on
+    record", which a CLOSED earlier bag makes false."""
+    import app
+    import trackprefs
+    rig = _conf_rig()
+    real = app._ledger_bag
+    try:
+        a, b = _conf_wallet(1), _conf_wallet(2)
+        for w in (a, b):
+            rig.track(w)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, w,
+                                   alerts_on=["buy", "sell", "exit"])
+        rig.trade(a, 1000.0, qty=1000.0)
+        app._ledger_bag = lambda *x, **k: None          # the store refuses
+        failed = _tracked_text(rig.trade(a, 3000.0, side="sell", qty=100.0))
+        app._ledger_bag = real
+        never = _tracked_text(rig.trade(b, 3000.0, side="sell", qty=100.0,
+                                        mint="ConfTok" + "x" * 37))
+        check("a failed ledger read is said as one",
+              ("Cost <i>not known, the ledger could not be read</i>" in failed,
+               "before tracking" in failed), (True, False))
+        check("no open bag is 'no open bag on record', never 'no buy'",
+              ("Cost <i>not known, no open bag on record</i>" in never,
+               "no buy on record" in never + failed,
+               "before tracking" in never), (True, False, False))
+    finally:
+        app._ledger_bag = real
+        rig.restore()
+    check("position_change carries the failed read for the card",
+          (trackprefs.position_change("sell", qty=1, usd=1,
+                                      ledger_unread=True)["ledger_unread"],
+           trackprefs.position_change("sell", qty=1, usd=1)["ledger_unread"]),
+          (True, False))
+
+
+def test_a_partly_graded_record_never_reads_as_the_whole_record():
+    """`ledger_record` kept only realised, win rate and graded sells from the
+    ledger's "all" horizon, so "Record −$50.7k · 9 of 55 sells won" read as
+    the whole record when 25 more sells could not be graded -- unpriced, or
+    out of a bag whose cost was never seen. The horizon says so
+    (`realised_state` "partial", `sells`): the row says "graded sells", and
+    how many were not while it fits. Through the CALL: a seeded ledger, read
+    by `buy_card` itself."""
+    import time as _t
+    from types import SimpleNamespace as NS
+    import alerts
+    from data import repo
+    from tools import card_fixtures as cf
+    _fresh_store()
+    W = "PartGr" + "w" * 38
+    A, B = "PartGr" + "a" * 38, "PartGr" + "b" * 38
+    now = int(_t.time())
+    for tx, tok, side, qty, usd, ago in (("pg1", A, "buy", 10.0, 50.0, 900),
+                                         ("pg2", A, "sell", 10.0, 80.0, 600),
+                                         ("pg3", B, "sell", 5.0, 20.0, 300)):
+        repo.record_trade(NS(chain="solana", tx_hash=tx, wallet=W, token=tok,
+                             side=side, qty=qty, usd=usd, price_usd=usd / qty,
+                             quote_symbol="SOL", ts=now - ago, venue="pump",
+                             source="test"))
+    rec = alerts.ledger_record(W)
+    check("the record knows its sells were not all graded",
+          ((rec or {}).get("realised_state"), (rec or {}).get("sells"),
+           (rec or {}).get("graded_sells")), ("partial", 2, 1))
+    card = alerts.buy_card(W, {"mint": A, "symbol": "A", "price_usd": 5.0,
+                               "supply": 1e6}, 1.0, 50.0, 10.0, "", {}, 10.0,
+                           None, 150.0, verdict=None)
+    check("the card says graded",
+          "Record <b>+$30</b> · 1 of 1 graded sells won" in card, True)
+    check("a record with nothing graded counts what was not",
+          _visible_row(alerts._ledger_row(
+              {"trades": 3, "tokens": 2, "realised_usd": None,
+               "realised_state": "partial", "sells": 2, "graded_sells": 0})),
+          "Record 3 trades · 2 tokens · 2 sells ungraded")
+    check("a fully graded record keeps its plain words",
+          _visible_row(alerts._ledger_row(cf.RECORD)),
+          "Record −$50.7k · 9 of 55 sells won")
+    fx = next(f for f in cf.ALERT_FIXTURES
+              if f.name == "tracked buy · record partly graded")
+    check("and the gallery shows the partial record",
+          "9 of 55 graded sells won" in fx.build()[0], True)
+
+
+def test_an_add_says_what_it_added_to_and_never_holds_only_the_add():
+    """An ADD panel was a BUY's: `buy_card` read only change["kind"], though
+    `position_change` returned the bag before and when it opened. And the
+    gallery's ADD was `change={"kind": "add"}` with the balance defaulting
+    to the add itself -- "ADD $1.1k" beside "Holds $1.1k", a state no add
+    onto an open bag can produce. Through the CALL: the Before row from the
+    ledger's bag (its cost only when the whole bag was priced, always as
+    "cost", never a position value -- the .415 trap), first to go when the
+    panel is full; the fixture's change is the real `position_change`."""
+    import os
+    import alerts
+    import enrich
+    import trackprefs
+    from tools import card_fixtures as cf
+
+    async def holdings(client, wallet, mint, slot=None):
+        return 2000.0
+    rig = _conf_rig()
+    try:
+        enrich.holdings = holdings
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"])
+        rig.trade(a, 750.0, qty=1000.0, ago=600)
+        t = _tracked_text(rig.trade(a, 750.0, qty=1000.0))
+        check("an ADD, with the bag it added to and the balance after",
+              (t.split("\n")[0].startswith("➕ <b>ADD $750</b>"),
+               "Before <b>1k $ABC</b> · $750 cost · held 10m" in t,
+               f"Holds <b>{alerts._r_money(2000 * 0.0018)}</b>" in t),
+              (True, True, True))
+    finally:
+        rig.restore()
+    b = {"qty": 1000.0, "cost_usd": 500.0, "priced_qty": 500.0,
+         "realised_usd": 0.0, "buys": 2}
+    half = trackprefs.position_change("buy", qty=10.0, usd=5.0, before=b,
+                                      after=b)
+    check("half the bag priced: no cost beside it",
+          (half["cost_before"], half["priced_share_before"],
+           _visible_row(alerts._added_to(half, "T"))),
+          (500.0, 0.5, "Before 1k $T"))
+    saved = os.environ.get("CARDKIT_STRICT")
+    os.environ["CARDKIT_STRICT"] = "1"
+    try:
+        W, M = "W" * 44, "M" * 44
+        unpriced = alerts.buy_card(
+            W, {"mint": M, "symbol": "T", "price_usd": 1.0, "mcap": 1e9,
+                "supply": 1e9}, 1.0, None, 10.0, "", {}, 1010.0, None, 150.0,
+            record={"trades": 3, "tokens": 1}, verdict=None, change=half)
+    finally:
+        if saved is None:
+            os.environ.pop("CARDKIT_STRICT", None)
+        else:
+            os.environ["CARDKIT_STRICT"] = saved
+    check("an unpriced ADD keeps four rows: Before goes first",
+          ("Got <b>10 $T</b>" in unpriced, "Before" in unpriced,
+           "Record <b>3 trades</b>" in unpriced), (True, False, True))
+    fx = next(f for f in cf.ALERT_FIXTURES
+              if f.name.startswith("tracked add · heavy DCA"))
+    added = fx.build()[0]
+    check("the gallery's ADD is the real position_change's",
+          ("Before <b>30.3M $BOCCA</b> · $3.3k cost · held 2d" in added,
+           "Holds <b>$4.4k</b>" in added, fx.reply_to),
+          (True, True, "🟢 BUY $1.1k · $BOCCA"))
+
+
+def test_a_held_share_under_a_hundredth_of_a_percent_is_never_zero():
+    """`buy_card` formatted the held share with two decimals, so a wallet
+    holding 50 of a billion tokens read "Holds $50 · 0.00% of supply" -- a
+    zero printed beside a held bag. Under 0.005% it is "&lt;0.01%" (what
+    `cardkit.share` does for its own small case). Through the CALL: the
+    balance read after the buy."""
+    import enrich
+
+    async def holdings(client, wallet, mint, slot=None):
+        return 50.0
+    rig = _conf_rig()
+    try:
+        enrich.holdings = holdings
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"])
+        t = _tracked_text(rig.trade(a, 750.0, qty=416_667.0))
+        check("a tiny holding is under 0.01%, never 0.00%",
+              ("&lt;0.01% of supply" in t, "0.00%" in t), (True, False))
+    finally:
+        rig.restore()
+
+
+def test_a_take_profit_out_of_a_part_priced_bag_never_prints_proceeds_over_priced_cost():
+    """The ledger realises only the PRICED share of a sale
+    (`intel.positions.replay`), so the multiple is backed proceeds over
+    priced cost -- and `_position_update` printed it beside the WHOLE
+    proceeds: "Sold 35% for $805 · 1.0x on $385 cost", where $805 over $385
+    is 2.1x. With part of the sale out of tokens with no cost on record
+    (`backed_share`, cost out / average entry / quantity -- a half-priced
+    bag, or a sale larger than the ledger's bag), the row says the multiple
+    is the priced part's and prints no cost figure. Through the CALL: one
+    priced and one unpriced buy, then a sale."""
+    import alerts
+    import enrich
+    import trackprefs
+
+    async def holdings(client, wallet, mint, slot=None):
+        return 650.0
+    rig = _conf_rig()
+    try:
+        enrich.holdings = holdings
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
+                               alerts_on=["buy", "sell", "exit"])
+        rig.trade(a, 500.0, qty=500.0, ago=900)
+        rig.trade(a, 0.0, qty=500.0, ago=600, unpriced=True)
+        t = _tracked_text(rig.trade(a, 805.0, side="sell", qty=350.0))
+        check("the multiple is the priced part's, no cost beside $805",
+              (t.split("\n")[0].startswith("💰 <b>TAKE PROFIT"),
+               "Sold <b>35%</b> for $805 · 2.3x on priced part" in t,
+               " cost" in t.split("Sold")[1].split("\n")[0]),
+              (True, True, False))
+    finally:
+        rig.restore()
+    full = {"qty": 1000.0, "cost_usd": 1000.0, "priced_qty": 1000.0,
+            "realised_usd": 0.0}
+    over = trackprefs.position_change(
+        "sell", qty=2000.0, usd=4000.0, held=0.0, before=full,
+        after={"qty": 0.0, "cost_usd": 0.0, "realised_usd": 1000.0,
+               "closed_ts": 1})
+    whole = trackprefs.position_change(
+        "sell", qty=500.0, usd=1000.0, held=500.0, before=full,
+        after={"qty": 500.0, "cost_usd": 500.0, "realised_usd": 500.0})
+    check("a sale larger than the ledger's bag is half backed; a priced bag "
+          "whole", (over["backed_share"], whole["backed_share"]), (0.5, 1.0))
+    tok = {"mint": "M" * 44, "symbol": "T", "price_usd": 2.0}
+    kept = alerts.sell_card("W" * 44, tok, 1.0, 1000.0, 500.0, "", {}, 500.0,
+                            None, 150.0, record=None, verdict=None,
+                            change=whole)
+    check("a fully priced sale keeps its cost",
+          "Sold <b>50%</b> for $1.0k · 2.0x on $500 cost" in kept, True)
+
+
+def test_an_unnamed_token_is_never_printed_as_its_address():
+    """`enrich.token` started the symbol as the mint's first six characters
+    and fell back to them again, so a token no source named reached every
+    tracked card as a ticker -- "$BoCCa7" -- a claim the data does not
+    support. Through the CALL: an unnamed token is "" (still the str every
+    caller reads), an index's name fills it only when nothing else named
+    it, the card reads "$?" and "N tokens" with the CA naming the mint, and
+    the stored row's symbol is NULL, never ""."""
+    import asyncio
+    import enrich
+    from data import tracked_alerts as TA
+    M = "NoName" + "n" * 38
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self._b = code, body
+
+        def json(self):
+            return self._b
+
+    def client(asset: dict, jup=None):
+        class C:
+            async def post(self, url, **kw):
+                return R(200, {"result": asset})
+
+            async def get(self, url, **kw):
+                if "jup.ag" in url and jup:
+                    return R(200, [jup])
+                return R(404, {})
+        return C()
+    try:
+        blank = asyncio.run(enrich.token(client({}), M, fresh=True))
+        named = asyncio.run(enrich.token(
+            client({"content": {"metadata": {"symbol": "REAL"}}},
+                   {"usdPrice": 0.5, "mcap": 5e8, "symbol": "OTHER"}),
+            M, fresh=True))
+        indexed = asyncio.run(enrich.token(
+            client({}, {"usdPrice": 0.5, "mcap": 5e8, "symbol": "JUPI"}),
+            M, fresh=True))
+    finally:
+        enrich._cache.pop(M, None)
+    check("unnamed is '', never the address; the index names it only when "
+          "nothing else did",
+          (blank["symbol"], named["symbol"], indexed["symbol"]),
+          ("", "REAL", "JUPI"))
+
+    async def token(client, mint, fresh=False):
+        return {"mint": mint, "symbol": "", "price_usd": 0.0018,
+                "mcap": 1_800_000.0, "supply": 1e9, "chain": "solana"}
+    rig = _conf_rig()
+    try:
+        enrich.token = token
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"])
+        t = _tracked_text(rig.trade(a, 750.0, qty=416_667.0))
+        row = next(iter(TA.feed(chain="solana", wallet=a)), {})
+        check("the card says $?, the CA names the mint, the row stores NULL",
+              (t.split("\n")[0].endswith(">$?</a>"),
+               _CONF_T[:6] in _visible_row(t.split("\n")[0]),
+               f"CA <code>{_CONF_T}</code>" in t, row.get("symbol")),
+              (True, False, True, None))
+    finally:
+        rig.restore()
+
+
 def test_every_address_on_a_card_says_what_it_is():
     """Reported: "mention as ca- and buyer - to avoid confusion". A tracked
     wallet alert carried two bare base58 strings -- the buyer at the top, the
@@ -2631,6 +3129,61 @@ def test_any_alert_card_is_short_precise_and_lets_you_copy_the_buyer():
           (render.TRACK_ROWS, True))
 
 
+def test_a_moved_out_card_never_calls_a_failed_bag_read_cost_not_on_record():
+    """`deliver_transfer` set the moved part's cost to None whenever the bag
+    AFTER was missing -- even with $1.1k of cost in the bag before -- and
+    `transfer_card` printed "Cost not on record" beside the price phrase.
+    On the live path the bag after is missing only when this transfer's own
+    row never reached `token_transfers` (the wrapped write failed): a failed
+    write stated as a fact about the bag. The sell path already said "the
+    bag after it was not read"; this was the half-fixed sibling. Through
+    the CALL: "Cost not read just now", on the record too; "not on record"
+    stays for a bag that had no cost."""
+    import asyncio
+    import time as _t
+    import alerts
+    import enrich
+    _fresh_store()
+    now = int(_t.time())
+    W, M = "MovOut" + "w" * 38, "MovOut" + "m" * 38
+    sent: list = []
+
+    async def token(client, mint, fresh=False):
+        return {"mint": mint, "symbol": "ABC", "price_usd": 0.0018,
+                "mcap": 1_800_000.0, "supply": 1e9}
+
+    async def deliver(client, text, mint, recips, **kw):
+        sent.append((text, (kw.get("record") or {}).get("detail") or {}))
+        return []
+    before = {"qty": 1000.0, "cost_usd": 1100.0, "priced_qty": 1000.0,
+              "realised_usd": 0.0, "opened_ts": now - 3600}
+    saved = (enrich.token, alerts.deliver)
+    try:
+        enrich.token, alerts.deliver = token, deliver
+        for i, (b, after) in enumerate((
+                (before, None),
+                (before, {"qty": 600.0, "cost_usd": 660.0,
+                          "priced_qty": 600.0})), 1):
+            asyncio.run(alerts.deliver_transfer(
+                None, wallet=W, mint=M, sig=f"mo{i}", qty=400.0, share=0.4,
+                before=b, after=after, held=600.0, counterparty=None,
+                recips=[{}]))
+    finally:
+        enrich.token, alerts.deliver = saved
+    (unread, ud), (read, rd) = sent
+    check("the bag after unread: the cost was not read, never 'not on record'",
+          ("Cost <i>not read just now</i>" in unread,
+           "not on record" in unread, ud.get("cost_unread")),
+          (True, False, True))
+    check("read: the cost that left the bag",
+          ("Cost <b>$440</b>" in read, rd.get("cost_unread")), (True, None))
+    costless = alerts.transfer_card(
+        W, {"mint": M, "symbol": "ABC"}, 400.0, 0.4, None, verdict=None,
+        price={"price_usd": 0.0018, "ts": now})
+    check("a bag with no cost is still 'not on record'",
+          "Cost <i>not on record</i> · " in costless, True)
+
+
 def test_every_alert_card_follows_the_one_skeleton():
     """Owner, 2026-10-10: "all these alert cards aren't looking good,
     unorganised, poor texting and formatting ... I want every one of them to
@@ -2750,10 +3303,11 @@ def test_every_alert_card_follows_the_one_skeleton():
     check("H12 a failed ledger read and an unread balance are said as such",
           ("Record <i>could not be read just now</i>" in blind,
            "Holds <i>balance unread</i>" in blind,
-           "Record <i>none yet, history before tracking not read</i>"
-           in card("tracked buy · record none yet")), (True, True, True))
+           "Record <i>none before this buy, older history unread</i>"
+           in card("tracked buy · record none before this buy")),
+          (True, True, True))
     for name in ("watch first buy · DO NOT FOLLOW", "tracked buy · DO NOT",
-                 "tracked sell · bag opened before tracking · DO NOT"):
+                 "tracked sell · no open bag on record · DO NOT"):
         t = card(name)
         check(f"H13 {name}: the caution, no good word, no Record row",
               (t.split("\n")[2], any(w in t.split("\n")[1] for w in
@@ -2774,9 +3328,9 @@ def test_every_alert_card_follows_the_one_skeleton():
           ("FULL EXIT" in unread, "Kept <i>balance unread</i>" in unread),
           (False, True))
     check("a sale out of a bag RayTrack never saw open claims no P&L",
-          ("Cost <i>not known, opened before tracking</i>"
-           in card("tracked sell · bag opened before tracking (reply)"),
-           "Realised" in card("tracked sell · bag opened before tracking (")),
+          ("Cost <i>not known, no open bag on record</i>"
+           in card("tracked sell · no open bag on record (reply)"),
+           "Realised" in card("tracked sell · no open bag on record (")),
           (True, False))
     check("H2 a crowd total with an unpriced trade in it says AT LEAST",
           "<b>CONFLUENCE AT LEAST $7.8k</b>"
@@ -36850,7 +37404,7 @@ def test_wallet_buy_card_leads_with_the_event_and_its_record_from_the_ledger():
                             record={"trades": 0})
     check("the sell card follows the same order",
           (sell.splitlines()[0].startswith("🔴 <b>SELL $310</b>"),
-           "Record <i>none yet, history before tracking not read</i>"
+           "Record <i>none before this sell, older history unread</i>"
            in sell), (True, True))
 
     # The CALL, through deliver: the event stays first, and the ROOM's

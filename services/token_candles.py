@@ -9,21 +9,33 @@ live -- a position a history backfill turned up never has one.
 
 So, three parts and one rule (no dashboard GET calls a provider):
 
-    want()      the wallet page's reader queues a token's window here (in
+    want()      the wallet page's reader queues a POSITION's window here (in
                 memory, bounded) when a cell needs candles it has not got;
-                the cell says "fetching", never a dash
+                the cell says "fetching" -- only when it really is queued
     run_pass()  the worker: GeckoTerminal's pool list, then OHLCV for the
                 window (`audit.prices._candles`, full rows, the token's own
                 side), into `token_candles` via `data/candles.py`. Bounded
-                per pass (CALLS_PER_PASS); a refusal cools the pass down and
-                is never recorded as "no candles"
-    read()      aggregates for the page: the highest high while held, the
-                lowest low from a day before the first buy, the highest
-                hourly high in the 24h after the opening buy
+                per pass (CALLS_PER_PASS, retries counted); a refusal cools
+                the pass down and is never recorded as "no candles"
+    read()      aggregates for the page: the highest high while held (never
+                a candle that runs past the exit), the highest <=1h high in
+                the 24h after the opening buy and how many candles that is,
+                and the token's launch time
 
 `cells()` turns those into the row's Entry timing / MFE 24h / Capture.
 Snapshot-based values (`forward_returns`) WIN when present; candles fill
-the gaps; every cell says its basis.
+the gaps; every cell says its basis. Entry timing is ONE classifier
+(`forward_returns.entry_timing`) whichever source fed it.
+
+ONE POSITION, ONE WINDOW, ONE RESOLUTION (review, 2026-10-10). The first
+cut merged every position on a token into one fetch span (the page's
+asks, and a sweep that took MIN..MAX across all wallets) and accepted ANY
+stored range covering a window, however coarse -- so a two-day trade could
+be read off the 12h candles a half-year position was fetched at, and its
+"peak while held" included hours after it sold. Now each position's window
+is its own queue entry, `plan()` is the one place its resolution is
+decided (the reader's acceptance and the worker's fetch both use it), and
+a coarser stored range than that is not coverage.
 """
 from __future__ import annotations
 
@@ -42,7 +54,8 @@ CALLS_PER_PASS = 3
 PASS_EVERY = 20
 COOL_DOWN = 5 * 60
 
-#: How far before the first buy the "low" of entry timing looks.
+#: How far before the first buy a position's fetch starts (the pool picked
+#: is the one that existed by then).
 PRE_ENTRY = 86400
 #: MFE is the 24h after the opening buy, read off candles no coarser than 1h.
 MFE_WINDOW = 86400
@@ -53,26 +66,24 @@ MAX_CANDLES = 500
 #: An OPEN position's window ends now; its candles count as covering it
 #: when they reach within this of now (re-fetched after that).
 OPEN_REFRESH = 6 * 3600
-#: A token the index had nothing for is asked again after this.
+#: A token the index listed no pool for is asked again after this.
 RETRY_NEGATIVE = 7 * 86400
 #: A refused or failed attempt is retried after this.
 RETRY_FAILED = 30 * 60
-#: Entry timing thresholds: where the average entry sits between the low
-#: and the peak (0 = at the low, 1 = at the peak).
-EARLY_BELOW = 1 / 3
-LATE_FROM = 2 / 3
 
 #: The want-list's bound: a page cannot grow it without limit.
 MAX_WANT = 500
-#: The background sweep (only when nothing is queued): tokens traded in the
-#: last RETENTION with no candle record and no snapshot since their first
-#: trade, a few per sweep.
+#: The background sweep (only when nothing is queued): positions traded in
+#: the last RETENTION whose window no stored range covers and whose token
+#: has no snapshot since, a few windows per sweep.
 SWEEP_EVERY = 15 * 60
 SWEEP_TOKENS = 8
 
 PAGE, SWEEP = 0, 5
 
+#: (chain, token, window start) -> the window. One entry per POSITION.
 _want: dict = {}
+#: Keys being fetched right now.
 _busy: set = set()
 _STATE: dict = {"passes": 0, "calls": 0, "stored": 0, "refused": 0,
                 "no_pool": 0, "no_candles": 0, "swept": 0,
@@ -92,27 +103,86 @@ def _retention() -> int:
         return 190 * 86400
 
 
+# ------------------------------------------------------- one position ----
+
+def main_step(span: int):
+    """The finest GeckoTerminal step that spans `span` in MAX_CANDLES."""
+    from audit.prices import STEPS
+    for step in STEPS:
+        if step[2] * MAX_CANDLES >= span:
+            return step
+    return STEPS[-1]
+
+
+def _span(lo: int, hi: int, now: int, ret: int) -> tuple:
+    """The part of a requested window the free index can answer: no older
+    than its RETENTION, no later than now. `_fetch` reads exactly this."""
+    return max(int(lo), now - ret), min(now, int(hi))
+
+
+def plan(a: int, z: int, is_open: bool, now: int,
+         ret: int | None = None) -> dict:
+    """One position's windows, decided in ONE place for the reader, the
+    sweep and the worker:
+
+        req    what is queued: a day before the first buy to the later of
+               its end and the opening buy's first 24h
+        main   what must be covered for the peak: the fetch's start to the
+               position's end (an open one: within OPEN_REFRESH of now)
+        step   the resolution `_fetch` reads `req` at -- and the COARSEST
+               stored range that counts as covering `main`
+        mfe    the opening buy's first 24h (so far), at <= MFE_MAX_STEP
+
+    The step comes from the same span `_fetch` measures, so the worker never
+    stores a range the reader then refuses; as time passes an open
+    position's span only grows, so its step only coarsens."""
+    ret = _retention() if ret is None else ret
+    req = (int(a) - PRE_ENTRY, max(int(z), int(a) + MFE_WINDOW))
+    lo, hi = _span(*req, now, ret)
+    step = main_step(max(1, hi - lo))[2]
+    end = max(int(a), int(z) - OPEN_REFRESH) if is_open else int(z)
+    return {"req": req, "main": (lo, end), "step": step,
+            "mfe": (int(a), min(int(a) + MFE_WINDOW, now))}
+
+
 # ------------------------------------------------------------- the queue --
 
+def _key(chain: str, token: str, lo) -> tuple:
+    return (chain, norm_address(chain, token), int(lo))
+
+
 def want(chain: str, token: str, lo: int, hi: int, *, buys=(),
-         priority: int = PAGE, now: int | None = None) -> bool:
-    """Queue [lo, hi] of a token's candles (and the 24h after each opening
+         is_open: bool = False, priority: int = PAGE,
+         now: int | None = None) -> bool:
+    """Queue ONE position's window [lo, hi] (and the 24h after its opening
     buy in `buys`) for the worker. No provider call, no store write -- the
-    page's reader calls this. Windows of one token merge; the most urgent
-    priority wins (the page's PAGE before the sweep's SWEEP)."""
+    page's reader calls this.
+
+    Keyed by the window's START (`lo` is the opening buy less PRE_ENTRY):
+    the same position asked again -- a page re-read, an open position's end
+    moving to now -- updates its own entry; another position on the token
+    (another wallet, another first buy) is its own entry and its own fetch.
+    They are never merged into one span (the module docstring says why).
+    The most urgent priority wins (the page's PAGE before the sweep's).
+
+    True when the window is queued or being fetched now; False when it is
+    not -- the list is full -- and the reader must not say "fetching"."""
     if not token or lo is None or hi is None:
         return False
-    key = (chain, norm_address(chain, token))
-    cur = _want.get(key)
+    k = _key(chain, token, lo)
+    if k in _busy:
+        return True
+    cur = _want.get(k)
     if cur is None and len(_want) >= MAX_WANT:
         return False
     t = int(now or _now())
     if cur is None:
-        cur = _want[key] = {"from": int(lo), "to": int(hi), "buys": [],
-                            "priority": priority, "at": t}
+        cur = _want[k] = {"from": int(lo), "to": int(hi), "buys": [],
+                          "open": bool(is_open), "priority": priority,
+                          "at": t}
     else:
-        cur["from"] = min(cur["from"], int(lo))
         cur["to"] = max(cur["to"], int(hi))
+        cur["open"] = bool(cur.get("open")) or bool(is_open)
         cur["priority"] = min(cur["priority"], priority)
     for b in buys or ():
         if b and int(b) not in cur["buys"] and len(cur["buys"]) < 6:
@@ -121,8 +191,9 @@ def want(chain: str, token: str, lo: int, hi: int, *, buys=(),
 
 
 def queued(chain: str, token: str) -> bool:
-    key = (chain, norm_address(chain, token))
-    return key in _want or key in _busy
+    """Any window of this token queued or being fetched."""
+    tok = norm_address(chain, token)
+    return any(k[0] == chain and k[1] == tok for k in (*_want, *_busy))
 
 
 # ------------------------------------------------------------ the reader --
@@ -138,24 +209,54 @@ def window_for(b: dict, now: int) -> tuple | None:
     return int(a), int(max(a, z))
 
 
+def _launches(chain: str, tokens: list, sts: dict) -> dict:
+    """{token: (launch ts, basis)}: the launch time STORED for the token
+    (`forward_returns.launch_times`: contract creation, else a watch's age),
+    else when the earliest pool GeckoTerminal listed was created. Store
+    reads only."""
+    stored: dict = {}
+    try:
+        from services import forward_returns as fr
+        stored = fr.launch_times(chain, tokens) or {}
+    except Exception:                                        # noqa: BLE001
+        stored = {}
+    words = {"contract": "the contract's creation on chain",
+             "watch": "its market age when a watch opened"}
+    out: dict = {}
+    for tok in tokens:
+        got = stored.get(tok)
+        if got and got[0]:
+            out[tok] = (int(got[0]), words.get(got[1], got[1]))
+            continue
+        fp = (sts.get(norm_address(chain, tok)) or {}).get("first_pool_ts")
+        if fp:
+            out[tok] = (int(fp), "the earliest pool GeckoTerminal lists for "
+                                 "it was created then")
+    return out
+
+
 def read(chain: str, books: dict, *, need: dict | None = None,
          now: int | None = None) -> dict:
     """{token: candle facts} for the given positions, from the store only.
 
-    Each: `state` ok | partial | fetching | unavailable, `why`, the main
-    timeframe `tf`, `high` (highest high while held), `low` (lowest low from
-    PRE_ENTRY before the first buy to the window's end), `mfe_high` (highest
-    <=1h high in the 24h after the opening buy) with `mfe_tf`/`mfe_hours`.
-    A token in `need` whose window is not covered is QUEUED here (`want`)
-    and reads `fetching`; one the index had nothing for reads `unavailable`
-    with the reason. Three bounded reads for the whole table."""
+    Each: `state` ok | partial | fetching | queue_full | unavailable | none,
+    `why`, the main timeframe `tf`, `high` (the highest high of the candles
+    that START at or after the first buy and END by the exit -- an open
+    position's up to now), `mfe_high` (highest <=1h high in the 24h after
+    the opening buy) with `mfe_n` candles, `mfe_tf`, `mfe_hours`, and
+    `launch_ts`/`launch_basis`. A token in `need` whose window is not
+    covered AT ITS OWN RESOLUTION is queued here (`want`) and reads
+    `fetching` -- or `queue_full`, said as such, when the list had no
+    room. One the index listed no pool for reads `unavailable` with the
+    reason. A handful of bounded reads for the whole table."""
     t = int(now or _now())
     need = need or {}
     ret = _retention()
     sts = DC.states(chain, list(books)) or {}
+    launch = _launches(chain, list(books), sts)
     out: dict = {}
     asks: list = []
-    plan: dict = {}
+    plans: dict = {}
     for token, b in books.items():
         w = window_for(b, t)
         if not w:
@@ -170,34 +271,37 @@ def read(chain: str, books: dict, *, need: dict | None = None,
                                   f"{ret // 86400} days back)")}
             continue
         st = sts.get(norm_address(chain, token))
-        z_need = z if not b.get("open") else max(a, z - OPEN_REFRESH)
-        main = DC.covering(st, max(a - PRE_ENTRY, t - ret), z_need)
-        mfe_hi = min(a + MFE_WINDOW, t)
-        mfe = DC.covering(st, a, mfe_hi, max_step=MFE_MAX_STEP)
-        plan[token] = (a, z, main, mfe, st)
+        p = plan(a, z, bool(b.get("open")), t, ret)
+        main = DC.covering(st, *p["main"], max_step=p["step"])
+        mfe = DC.covering(st, *p["mfe"], max_step=MFE_MAX_STEP)
+        plans[token] = (a, z, main, mfe, st, p)
         if main:
-            asks.append({"token": token, "tf": main["tf"], "lo": a, "hi": z,
-                         "k": (token, "high")})
-            asks.append({"token": token, "tf": main["tf"],
-                         "lo": a - PRE_ENTRY, "hi": z, "k": (token, "low")})
+            # The peak WHILE HELD: a candle straddling the last sell holds
+            # time after it, so a closed position counts only candles that
+            # end by its exit (review, 2026-10-10).
+            end = z if b.get("open") else z - int(main["step"])
+            asks.append({"token": token, "tf": main["tf"], "lo": a,
+                         "hi": end, "k": (token, "high")})
         if mfe:
             asks.append({"token": token, "tf": mfe["tf"], "lo": a,
-                         "hi": a + MFE_WINDOW - 1, "k": (token, "mfe")})
+                         "hi": a + MFE_WINDOW - int(mfe["step"]),
+                         "k": (token, "mfe")})
     got = DC.aggregate(chain, asks) if asks else []
     agg: dict = {}
     for ask, g in zip(asks, got or []):
         agg[ask["k"]] = g or {}
-    for token, (a, z, main, mfe, st) in plan.items():
+    for token, (a, z, main, mfe, st, p) in plans.items():
         hi_ = agg.get((token, "high")) or {}
-        lo_ = agg.get((token, "low")) or {}
         mf = agg.get((token, "mfe")) or {}
+        lt, lb = launch.get(token) or (None, None)
         row = {"tf": main["tf"] if main else None,
                "high": hi_.get("hi") if hi_.get("n") else None,
                "high_n": hi_.get("n") or 0,
-               "low": lo_.get("lo") if lo_.get("n") else None,
                "mfe_high": mf.get("hi") if mf.get("n") else None,
+               "mfe_n": mf.get("n") or 0,
                "mfe_tf": mfe["tf"] if mfe else None,
                "mfe_hours": (min(MFE_WINDOW, t - a) / 3600.0),
+               "launch_ts": lt, "launch_basis": lb,
                "pool": (st or {}).get("pool"), "window": (a, z)}
         if main and mfe:
             # Fetched, and the index may still have had nothing inside the
@@ -208,37 +312,35 @@ def read(chain: str, books: dict, *, need: dict | None = None,
         else:
             stt = (st or {}).get("state")
             since = t - int((st or {}).get("tried_at") or 0)
-            if stt in (DC.NO_POOL, DC.NO_CANDLES) and since < RETRY_NEGATIVE:
+            # NO_POOL is about the token, so it answers every window. An
+            # empty answer (NO_CANDLES) is about the windows it was asked
+            # for -- those are covered above and read "no candle"; another
+            # position's window has not been asked yet.
+            if stt == DC.NO_POOL and since < RETRY_NEGATIVE:
                 row.update(state="partial" if (main or mfe) else "unavailable",
                            why=(st or {}).get("why"))
             elif need.get(token):
-                want(chain, token, a - PRE_ENTRY, max(z, mfe_hi_for(a, t)),
-                     buys=[a], now=t)
-                row.update(state="fetching",
-                           why=("candles for this position's window are "
-                                "queued for the background pass "
-                                "(GeckoTerminal)"
-                                + ("; the last attempt was refused and is "
-                                   "being retried" if stt == DC.FAILED
-                                   else "")))
+                if want(chain, token, *p["req"], buys=[a],
+                        is_open=bool(books[token].get("open")), now=t):
+                    row.update(state="fetching",
+                               why=("candles for this position's window are "
+                                    "queued for the background pass "
+                                    "(GeckoTerminal)"
+                                    + ("; the last attempt was refused and "
+                                       "is being retried" if stt == DC.FAILED
+                                       else "")))
+                else:
+                    # Not queued, so not "fetching" (review, 2026-10-10):
+                    # a cell that promises a fetch nobody will make.
+                    row.update(state="queue_full",
+                               why=(f"not queued: the background candle list "
+                                    f"is full ({MAX_WANT} windows waiting) — "
+                                    f"opening this page again asks again"))
             else:
                 row.update(state="partial" if (main or mfe) else "none",
                            why=None)
         out[token] = row
     return out
-
-
-def mfe_hi_for(a: int, now: int) -> int:
-    return min(a + MFE_WINDOW, now)
-
-
-def main_step(span: int):
-    """The finest GeckoTerminal step that spans `span` in MAX_CANDLES."""
-    from audit.prices import STEPS
-    for step in STEPS:
-        if step[2] * MAX_CANDLES >= span:
-            return step
-    return STEPS[-1]
 
 
 # ------------------------------------------------------------- the cells --
@@ -268,6 +370,19 @@ def _missing(cs: dict, own_why: str | None, entry_why: str | None) -> dict:
                  or "no candle or snapshot covers this")
 
 
+def _age(a, cs: dict) -> tuple:
+    """(the token's age at the opening buy, None) or (None, why)."""
+    launch = cs.get("launch_ts")
+    if not a or launch is None:
+        return None, "no launch time stored for this token"
+    if int(a) < int(launch):
+        # The same rule as the stored measurement (`entry_context`): clocks
+        # that disagree claim no age.
+        return None, ("the launch time on record is after the buy — the "
+                      "clocks disagree, so no age is claimed")
+    return int(a) - int(launch), None
+
+
 def cells(row: dict, b: dict, cs: dict | None, *, now: int | None = None) -> None:
     """Fill one outcome row's `timing`, `mfe_24h` and `capture` cells.
 
@@ -275,6 +390,7 @@ def cells(row: dict, b: dict, cs: dict | None, *, now: int | None = None) -> Non
     opening buy) win; candles fill what they left empty. Each cell is
     {value, basis, source, state, why}; state `fetching` while the candles
     are queued."""
+    from services import forward_returns as fr
     t = int(now or _now())
     cs = cs or {}
     e = row.get("entry") or {}
@@ -293,17 +409,21 @@ def cells(row: dict, b: dict, cs: dict | None, *, now: int | None = None) -> Non
     def cap(px):
         return _short(px * supply) if supply else _short(px)
 
+    # The opening buy's best move in its first day, off candles.
+    mfe_c = (round((cs["mfe_high"] / open_px - 1.0) * 100.0, 1)
+             if cs.get("mfe_high") and open_px else None)
+
     # MFE 24h -- the opening buy's best move in its first day.
     if e.get("mfe_pct") is not None:
         row["mfe_24h"] = _cell(e["mfe_pct"], (
             "sampled: the best stored snapshot in the 24h after the opening "
             "buy, against that buy's price"), "snapshots")
-    elif cs.get("mfe_high") and open_px:
+    elif mfe_c is not None:
         hours = cs.get("mfe_hours") or 24
         part = (f" — only {hours:.0f}h of the 24h have passed"
                 if a and t < a + MFE_WINDOW else "")
         row["mfe_24h"] = _cell(
-            round((cs["mfe_high"] / open_px - 1.0) * 100.0, 1),
+            mfe_c,
             (f"candles: the highest {cs.get('mfe_tf')} high in the 24h after "
              f"the opening buy (GeckoTerminal), against that buy's own "
              f"price{part}"), "candles")
@@ -337,27 +457,30 @@ def cells(row: dict, b: dict, cs: dict | None, *, now: int | None = None) -> Non
             cs, ("an exit or the entry has no price" if not (avg_in and avg_out)
                  and cs.get("state") != "fetching" else None), ewhy)
 
-    # Entry timing -- where the average entry sat between the low and the
-    # peak.
+    # Entry timing -- ONE definition for the column (review, 2026-10-10):
+    # `forward_returns.entry_timing`, the classifier the stored measurement
+    # uses, fed here with the candle 24h MFE, the candle count as its
+    # samples and the token's age from the launch time `read` found. The
+    # first cut placed the average entry between a low and a peak instead,
+    # so one column meant two things depending on which source filled it.
     if e.get("entry_timing") and e["entry_timing"] != "UNKNOWN":
         row["timing"] = _cell(e["entry_timing"], e.get("timing_basis"),
                               "snapshots")
-    elif cs.get("high") and cs.get("low") and avg_in and peak_px:
-        low = min(cs["low"], avg_in)
-        if peak_px <= low:
-            row["timing"] = _cell(why="the window's candles never rose above "
-                                  "their low — no move to place the entry in")
-        else:
-            pos = max(0.0, min(1.0, (avg_in - low) / (peak_px - low)))
-            label = ("EARLY" if pos < EARLY_BELOW else
-                     "MID" if pos < LATE_FROM else "LATE")
-            row["timing"] = _cell(label, (
-                f"candles: the average entry sat {round(pos * 100)}% of the "
-                f"way from the low ({cap(low)}, the lowest {tf} low from a "
-                f"day before the first buy) to the peak while held "
-                f"({cap(peak_px)})"), "candles")
     else:
-        row["timing"] = _missing(cs, None, e.get("timing_basis") or ewhy)
+        age, age_why = _age(a, cs)
+        label, why = fr.entry_timing(
+            age, mfe_c, (cs.get("mfe_n") or 0) if mfe_c is not None else 0,
+            source="candles")
+        if label == "UNKNOWN":
+            row["timing"] = _missing(cs, cs.get("why") or why,
+                                     e.get("timing_basis") or ewhy)
+        elif why.startswith("age:"):
+            row["timing"] = _cell(label, (
+                f"{why} (launch: {cs.get('launch_basis')})"), "launch")
+        else:
+            row["timing"] = _cell(label, (
+                f"candles ({cs.get('mfe_tf')}, GeckoTerminal, "
+                f"{cs.get('mfe_n') or 0} in the 24h): {why}"), "candles")
 
     row["candles"] = {"state": cs.get("state") or "none",
                       "why": cs.get("why"), "tf": tf,
@@ -384,16 +507,42 @@ def _record(chain, token, ok, *, rate_limited=False, status=None):
         pass
 
 
+async def _read(client, chain: str, token: str, pool: str, step, before: int,
+                net: str, limit: int) -> tuple:
+    """One OHLCV read: (rows or None on a refusal, HTTP requests made).
+
+    Every request is a call and gets its usage row: `prices._candles`
+    retries a 429/5xx twice inside, and the pass's budget counted the three
+    as one (review, 2026-10-10). Never raises -- an error is a refusal."""
+    from audit import prices
+    tries: list = []
+    try:
+        rows = await prices._candles(client, pool, step, before, net=net,
+                                     token=token, full=True, limit=limit,
+                                     attempts=tries)
+    except Exception as e:                                   # noqa: BLE001
+        rows = None
+        tries.append(type(e).__name__)
+    tries = tries or [None]
+    for i, s in enumerate(tries):
+        last = i == len(tries) - 1
+        _record(chain, token, (rows is not None) if last else False,
+                rate_limited=(s == 429),
+                status=None if s is None else str(s))
+    return rows, len(tries)
+
+
 async def _fetch(client, chain: str, token: str, w: dict, st: dict | None,
                  now: int, room: int) -> dict:
-    """One token's window: the pool (once), the main candles, and the 24h
-    after each opening buy at 1h when the main step is coarser. Returns
-    {calls, done, refused}. Never raises."""
-    from audit import chains, chart, prices
+    """One position's window: the pool (once per token), the main candles,
+    and the 24h after its opening buy at 1h when the main step is coarser.
+    Returns {calls, done, refused}. Never raises."""
+    from audit import chains, chart
     net = chains.get(chain).gecko
     ret = _retention()
     calls = 0
     pool = (st or {}).get("pool")
+    first_pool = None
     if not pool:
         if room < 2:
             return {"calls": 0, "done": False, "refused": False}
@@ -411,20 +560,23 @@ async def _fetch(client, chain: str, token: str, w: dict, st: dict | None,
             _STATE["no_pool"] += 1
             return {"calls": calls, "done": True, "refused": False}
         pool = _choose_pool(got, w["from"] + PRE_ENTRY)
-    lo = max(int(w["from"]), now - ret)
-    hi = min(now, int(w["to"]))
+        # The token cannot have traded before its first pool: the launch
+        # time the candle-filled Entry timing falls back on.
+        first_pool = min((int(p["created_ts"]) for p in got
+                          if p.get("created_ts")), default=None)
+    lo, hi = _span(w["from"], w["to"], now, ret)
     ranges: list = []
     stored = 0
     if hi > lo:
         step = main_step(hi - lo)
+        from audit import prices
         limit = min(prices.LIMIT, (hi - lo) // step[2] + 3)
-        rows = await prices._candles(client, pool, step, hi + step[2],
-                                     net=net, token=token, full=True,
-                                     limit=limit)
-        calls += 1
-        _record(chain, token, rows is not None, rate_limited=rows is None)
+        rows, n = await _read(client, chain, token, pool, step,
+                              hi + step[2], net, limit)
+        calls += n
         if rows is None:
             DC.put_state(chain, token, DC.FAILED, pool=pool, now=now,
+                         first_pool_ts=first_pool,
                          why="GeckoTerminal refused the candle read")
             return {"calls": calls, "done": False, "refused": True}
         tf = DC.tf_label(step)
@@ -443,14 +595,12 @@ async def _fetch(client, chain: str, token: str, w: dict, st: dict | None,
         if calls >= room:
             done = False
             break
-        rows = await prices._candles(client, pool, ("hour", 1, 3600),
-                                     mhi + 3600, net=net, token=token,
-                                     full=True, limit=26)
-        calls += 1
-        _record(chain, token, rows is not None, rate_limited=rows is None)
+        rows, n = await _read(client, chain, token, pool, ("hour", 1, 3600),
+                              mhi + 3600, net, 26)
+        calls += n
         if rows is None:
             DC.put_state(chain, token, DC.FAILED, pool=pool, now=now,
-                         add_ranges=ranges,
+                         add_ranges=ranges, first_pool_ts=first_pool,
                          why="GeckoTerminal refused the candle read")
             return {"calls": calls, "done": False, "refused": True}
         stored += DC.put(chain, token, pool, "1h", rows) if rows else 0
@@ -458,32 +608,42 @@ async def _fetch(client, chain: str, token: str, w: dict, st: dict | None,
     _STATE["stored"] += stored
     if stored:
         DC.put_state(chain, token, DC.OK, pool=pool, add_ranges=ranges,
-                     now=now)
+                     first_pool_ts=first_pool, now=now)
     else:
         _STATE["no_candles"] += 1
         DC.put_state(chain, token, DC.NO_CANDLES, pool=pool, now=now,
-                     add_ranges=ranges,
+                     add_ranges=ranges, first_pool_ts=first_pool,
                      why=(f"GeckoTerminal returned no candles for this "
                           f"window (pool {pool[:8]}…)"))
     return {"calls": calls, "done": done, "refused": False}
 
 
 def sweep(now: int | None = None, limit: int = SWEEP_TOKENS) -> int:
-    """Queue (at SWEEP priority) tokens traded in the free history's reach
-    that have no candle record and no snapshot since their first trade --
-    positions the owner has not opened yet. Store reads only."""
+    """Queue (at SWEEP priority) the windows of POSITIONS traded within the
+    free history's reach -- one per (wallet, token): its first buy to its
+    last trade -- that no stored range covers at that position's own
+    resolution and whose token has no snapshot since. Positions the owner
+    has not opened yet. Store reads only; returns the windows queued.
+
+    Per position, not per token: one MIN..MAX span across every wallet on a
+    token was fetched at the resolution of the widest, which the reader
+    then refused for the short positions -- a fetch that filled nothing."""
     from data import engine
     t = int(now or _now())
+    ret = _retention()
     rows = engine.query(
-        "SELECT chain, token, MIN(ts) AS a, MAX(ts) AS z FROM trades "
-        "WHERE ts >= ? AND token IS NOT NULL GROUP BY chain, token "
-        "ORDER BY MAX(ts) DESC LIMIT 200", (t - _retention(),)) or []
+        "SELECT chain, token, wallet, "
+        "MIN(CASE WHEN side='buy' THEN ts END) AS a, MAX(ts) AS z "
+        "FROM trades WHERE ts >= ? AND token IS NOT NULL "
+        "GROUP BY chain, token, wallet ORDER BY MAX(ts) DESC LIMIT 200",
+        (t - ret,)) or []
     by: dict = {}
     for r in rows:
-        by.setdefault(r["chain"], []).append(r)
+        if r.get("a") is not None:
+            by.setdefault(r["chain"], []).append(r)
     n = 0
     for chain, rs in by.items():
-        toks = [r["token"] for r in rs]
+        toks = list(dict.fromkeys(r["token"] for r in rs))
         have = DC.states(chain, toks) or {}
         marks = ",".join("?" for _ in toks)
         sampled = {r["token"] for r in engine.query(
@@ -494,12 +654,22 @@ def sweep(now: int | None = None, limit: int = SWEEP_TOKENS) -> int:
             if n >= limit:
                 return n
             tok = r["token"]
-            if norm_address(chain, tok) in have or tok in sampled \
-                    or queued(chain, tok):
+            if tok in sampled:
                 continue
-            a, z = int(r["a"]), int(r["z"])
-            if want(chain, tok, a - PRE_ENTRY, max(z, min(a + MFE_WINDOW, t)),
-                    buys=[a], priority=SWEEP, now=t):
+            st = have.get(norm_address(chain, tok))
+            if (st or {}).get("state") == DC.NO_POOL and \
+                    t - int(st.get("tried_at") or 0) < RETRY_NEGATIVE:
+                continue
+            a = int(r["a"])
+            z = max(a, int(r["z"]))
+            p = plan(a, z, False, t, ret)
+            if DC.covering(st, *p["main"], max_step=p["step"]) and \
+                    DC.covering(st, *p["mfe"], max_step=MFE_MAX_STEP):
+                continue
+            k = _key(chain, tok, p["req"][0])
+            if k in _want or k in _busy:
+                continue
+            if want(chain, tok, *p["req"], buys=[a], priority=SWEEP, now=t):
                 n += 1
     return n
 
@@ -522,15 +692,16 @@ async def run_pass(client, *, budget: int = CALLS_PER_PASS,
             _STATE["last_error"] = f"sweep: {type(e).__name__}"
     items = sorted(_want.items(), key=lambda kv: (kv[1]["priority"],
                                                   kv[1]["at"]))
-    for (chain, token), w in items:
+    for k, w in items:
+        chain, token = k[0], k[1]
         if out["calls"] >= budget:
             break
         st = (DC.states(chain, [token]) or {}).get(token)
         if st and st.get("state") == DC.FAILED \
                 and t - int(st.get("tried_at") or 0) < RETRY_FAILED:
             continue
-        _busy.add((chain, token))
-        _want.pop((chain, token), None)
+        _busy.add(k)
+        _want.pop(k, None)
         try:
             got = await _fetch(client, chain, token, w, st, t,
                                budget - out["calls"])
@@ -538,19 +709,19 @@ async def run_pass(client, *, budget: int = CALLS_PER_PASS,
             got = {"calls": 1, "done": False, "refused": False}
             _STATE["last_error"] = f"{type(e).__name__}: {str(e)[:80]}"
         finally:
-            _busy.discard((chain, token))
+            _busy.discard(k)
         out["calls"] += got["calls"]
         out["tokens"] += 1
+        again = dict(buys=w.get("buys"), is_open=bool(w.get("open")),
+                     priority=w["priority"], now=w["at"])
         if got["done"]:
             out["done"] += 1
         elif not got.get("refused") and got["calls"] == 0:
             # No room this pass for its pool + candles: back in line.
-            want(chain, token, w["from"], w["to"], buys=w.get("buys"),
-                 priority=w["priority"], now=w["at"])
+            want(chain, token, w["from"], w["to"], **again)
             break
         elif not got["done"]:
-            want(chain, token, w["from"], w["to"], buys=w.get("buys"),
-                 priority=w["priority"], now=w["at"])
+            want(chain, token, w["from"], w["to"], **again)
         if got.get("refused"):
             _STATE["refused"] += 1
             _STATE["cool_until"] = t + COOL_DOWN

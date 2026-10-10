@@ -1003,7 +1003,9 @@ CREATE TABLE IF NOT EXISTS token_candles (
 
 # What the candle pass knows about each token: the pool it read, the windows
 # it has fetched (`ranges`, [{tf, step, from, to}]), and -- when the provider
-# had nothing -- why, so the page says it instead of a dash.
+# had nothing -- why, so the page says it instead of a dash. `first_pool_ts`
+# is when the earliest pool the index listed was created: the token's age at
+# a buy for the candle-filled Entry timing when no launch time is stored.
 TABLES["token_candle_state"] = """
 CREATE TABLE IF NOT EXISTS token_candle_state (
   chain       TEXT_ NOT NULL,
@@ -1015,6 +1017,7 @@ CREATE TABLE IF NOT EXISTS token_candle_state (
   attempts    INT_ NOT NULL DEFAULT 0,
   tried_at    INT_,
   fetched_at  INT_,
+  first_pool_ts INT_,
   PRIMARY KEY (chain, token)
 )"""
 

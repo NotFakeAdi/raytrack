@@ -1344,11 +1344,19 @@ def run_records(run_id: int, days: int = 30) -> dict:
         book = books.get(_wl.norm_address(chain, w)) or {}
         win = _wl.window(book, since) if book else {}
         b = (book.get("books") or {}).get(token) or {}
-        entry = (b.get("entry_market") or {}).get("mcap_usd")
+        # The FIRST buy's and LAST sell's own caps -- the moments this table
+        # has always meant, beside the scan's first-buy entry it falls back
+        # on. `entry_market`/`exit_market` became position AVERAGES (the
+        # STONK report, 2026-10-10); read here they would have changed this
+        # column's meaning silently (review). An older cached book has no
+        # first_buy_market, and its entry_market WAS the first buy.
+        entry = (b.get("first_buy_market") or b.get("entry_market")
+                 or {}).get("mcap_usd")
         entry_from = "ledger" if entry is not None else None
         if entry is None and sc.get("entry_mcap") is not None:
             entry, entry_from = sc["entry_mcap"], "scan"
-        exit_ = (b.get("exit_market") or {}).get("mcap_usd")
+        exit_ = (b.get("last_sell_market") or b.get("exit_market")
+                 or {}).get("mcap_usd")
         h = history.get(w) or {}
         n_trades = len(book.get("trades") or []) if book else 0
         # What the scan itself read, for every cell the ledger cannot answer

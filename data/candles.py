@@ -99,10 +99,13 @@ def _merge(ranges: list, new: dict) -> list:
 @safe(None)
 def put_state(chain: str, token: str, state: str, *, why: str | None = None,
               pool: str | None = None, add_ranges=(),
+              first_pool_ts: int | None = None,
               now: int | None = None) -> bool:
     """Record what the pass learned about a token. `add_ranges` are the
     windows just fetched ({tf, from, to}); a FAILED attempt keeps every
-    range already stored -- a refusal is not a finding."""
+    range already stored -- a refusal is not a finding. `first_pool_ts` is
+    when the earliest pool the index listed was created: the launch time the
+    candle-filled Entry timing ages a token by when nothing else is stored."""
     tok = norm_address(chain, token)
     t = int(now or time.time())
     cur = engine.one("SELECT pool, ranges, attempts FROM token_candle_state "
@@ -117,21 +120,26 @@ def put_state(chain: str, token: str, state: str, *, why: str | None = None,
     attempts = (0 if state == OK else int(cur.get("attempts") or 0) + 1)
     return engine.execute(
         "INSERT INTO token_candle_state(chain,token,pool,state,why,ranges,"
-        "attempts,tried_at,fetched_at) VALUES(?,?,?,?,?,?,?,?,?) "
+        "attempts,tried_at,fetched_at,first_pool_ts) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chain, token) DO UPDATE SET "
         "pool=COALESCE(excluded.pool, token_candle_state.pool), "
         "state=excluded.state, why=excluded.why, ranges=excluded.ranges, "
         "attempts=excluded.attempts, tried_at=excluded.tried_at, "
-        "fetched_at=COALESCE(excluded.fetched_at, token_candle_state.fetched_at)",
+        "fetched_at=COALESCE(excluded.fetched_at, token_candle_state.fetched_at), "
+        "first_pool_ts=COALESCE(excluded.first_pool_ts, "
+        "token_candle_state.first_pool_ts)",
         (chain, tok, pool or cur.get("pool"), state, why,
-         engine.encode(ranges), attempts, t, t if state == OK else None),
+         engine.encode(ranges), attempts, t, t if state == OK else None,
+         int(first_pool_ts) if first_pool_ts else None),
         write=True)
 
 
 @safe(dict)
 def states(chain: str, tokens) -> dict:
-    """{token: {pool, state, why, ranges, attempts, tried_at, fetched_at}}
-    in one read per 200 tokens. A token never asked about has no key."""
+    """{token: {pool, state, why, ranges, attempts, tried_at, fetched_at,
+    first_pool_ts}} in one read per 200 tokens. A token never asked about
+    has no key."""
     uniq = list(dict.fromkeys(norm_address(chain, t) for t in tokens or [] if t))
     out: dict = {}
     for i in range(0, len(uniq), 200):
@@ -139,7 +147,8 @@ def states(chain: str, tokens) -> dict:
         marks = ",".join("?" for _ in part)
         for r in engine.query(
                 f"SELECT token, pool, state, why, ranges, attempts, tried_at, "
-                f"fetched_at FROM token_candle_state WHERE chain=? AND token "
+                f"fetched_at, first_pool_ts FROM token_candle_state WHERE "
+                f"chain=? AND token "
                 f"IN ({marks})", (chain, *part)) or []:
             r = dict(r)
             r["ranges"] = engine.decode(r.get("ranges")) or []
@@ -151,7 +160,10 @@ def covering(st: dict | None, lo: int, hi: int, *,
              max_step: int | None = None) -> dict | None:
     """The FINEST stored range that covers [lo, hi] (within one candle at
     either end), or None. `max_step` refuses coarser timeframes -- a 24h
-    move is not read off day candles."""
+    move is not read off day candles, and a position's holding window is
+    not read off the coarser candles another, longer position on the same
+    token was fetched at (`token_candles.read` passes the step that
+    position's own window is fetched at)."""
     best = None
     for r in (st or {}).get("ranges") or []:
         step = int(r.get("step") or TF_SEC.get(r.get("tf"), 0) or 0)

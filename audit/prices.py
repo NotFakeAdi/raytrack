@@ -62,14 +62,18 @@ def _pick_step(span: int):
 async def _candles(client: httpx.AsyncClient, pool: str, step, before: int | None,
                    attempt: int = 0, net: str = "solana",
                    token: str | None = None, *, full: bool = False,
-                   limit: int = LIMIT):
+                   limit: int = LIMIT, attempts: list | None = None):
     """One page of candles, oldest first. The API returns newest first, which is
     the wrong order for a binary search.
 
     `full` is the stored-candle pass (`services/token_candles.py`): whole
     (ts, o, h, l, c, v) rows, and None -- not [] -- when the index REFUSED
-    (a 429 that outlasted the retries, a 5xx), because an empty answer is a
-    finding about the pool and a refusal is not.
+    (a 429 that outlasted the retries, a 5xx, a timeout, a reset, a body
+    that is not the JSON it documents), because an empty answer is a
+    finding about the pool and a refusal is not. `attempts`, when given,
+    gets one entry per HTTP request made -- its status code, or the
+    transport error's name -- so a caller with a call budget counts the
+    retries below as the calls they are.
 
     The free tier allows 30 calls a minute. A scan spends two or three, so the
     only way to meet a 429 is to land on someone else's — one short wait clears
@@ -95,18 +99,41 @@ async def _candles(client: httpx.AsyncClient, pool: str, step, before: int | Non
     if before:
         params["before_timestamp"] = int(before)
 
-    r = await client.get(f"{HOST.format(net)}/{pool}/ohlcv/{tf}", params=params,
-                         headers={"accept": "application/json"}, timeout=TIMEOUT)
+    # A TRANSPORT ERROR IS A REFUSAL TOO (review, 2026-10-10). The stored
+    # pass's request and JSON were unguarded: a timeout raised through
+    # `_fetch` into the pass's catch-all, which recorded no FAILED state, no
+    # cool-down and no usage row -- and re-queued the window to be hit again
+    # on the next pass, twenty seconds later.
+    try:
+        r = await client.get(f"{HOST.format(net)}/{pool}/ohlcv/{tf}",
+                             params=params,
+                             headers={"accept": "application/json"},
+                             timeout=TIMEOUT)
+    except Exception as e:                                   # noqa: BLE001
+        if attempts is not None:
+            attempts.append(type(e).__name__)
+        if full:
+            return None
+        raise
+    if attempts is not None:
+        attempts.append(r.status_code)
     if r.status_code in (429, 500, 502, 503) and attempt < 2:
         await asyncio.sleep(2 * (attempt + 1))
         return await _candles(client, pool, step, before, attempt + 1,
-                              net, token, full=full, limit=limit)
+                              net, token, full=full, limit=limit,
+                              attempts=attempts)
     if r.status_code != 200:
         # A 404 is the index saying it has no such pool: a finding. Anything
         # else is a refusal, which the stored pass must not record as one.
         return None if (full and r.status_code != 404) else []
 
-    rows = (((r.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+    try:
+        rows = (((r.json() or {}).get("data") or {}).get("attributes")
+                or {}).get("ohlcv_list") or []
+    except Exception:                                        # noqa: BLE001
+        if full:
+            return None
+        raise
     if full:
         whole = []
         for c in rows:

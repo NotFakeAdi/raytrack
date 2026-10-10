@@ -51767,10 +51767,14 @@ def test_empty_outcome_cells_fill_from_stored_candles():
           (round(rows[C]["peak_mcap"]), rows[C]["peak_mcap_kind"]),
           (4_000_000, "at_least"))
 
+    def forget(*toks):
+        # The want-list is keyed per POSITION window: (chain, token, start).
+        for k in [k for k in tc._want if k[1] in toks]:
+            tc._want.pop(k)
+
     # ONE bounded pass: the pool, then the window's candles -- at most the
     # pass's budget, and 1h candles cover the opening buy's 24h, so no third.
-    tc._want.pop(("solana", D), None)
-    tc._want.pop(("solana", E), None)
+    forget(D, E)
     out = asyncio.run(tc.run_pass(Client(), now=now))
     check("one pass stays inside its budget",
           (out["calls"], out["calls"] <= tc.CALLS_PER_PASS), (2, True))
@@ -51780,6 +51784,8 @@ def test_empty_outcome_cells_fill_from_stored_candles():
            engine.scalar("SELECT COUNT(*) FROM token_candles WHERE token=?",
                          (C,)) > 100),
           (DC.OK, "POOLC", ["1h"], True))
+    check("and the earliest listed pool's created time, for the token's age",
+          st["first_pool_ts"], 1577836800)
 
     rows = outcome_rows()
     c = rows[C]
@@ -51795,10 +51801,10 @@ def test_empty_outcome_cells_fill_from_stored_candles():
           (c["capture"]["value"], c["capture"]["source"]),
           (round((0.0035 - 2000 / 1.5e6) / (0.005 - 2000 / 1.5e6), 3),
            "candles"))
-    check("Entry timing: where the average entry sat between low and peak",
+    check("Entry timing: the one classifier, on the candle 24h move (+50%)",
           (c["timing"]["value"], c["timing"]["source"],
-           "of the way from the low" in c["timing"]["basis"]),
-          ("EARLY", "candles", True))
+           "24h candle high was +10% to 2x" in c["timing"]["basis"]),
+          ("MID", "candles", True))
     check("and the row's candles say they are in",
           (c["candles"]["state"], tc.queued("solana", C)), ("ok", False))
 
@@ -51821,7 +51827,7 @@ def test_empty_outcome_cells_fill_from_stored_candles():
     # No pool on the index: said, not fetched for ever and not a dash.
     tc._want.clear()
     outcome_rows()
-    tc._want.pop(("solana", E), None)
+    forget(E)
     asyncio.run(tc.run_pass(Client(), budget=10, now=now))
     d = outcome_rows()[D]
     check("a token the index has no pool for says why",
@@ -51833,7 +51839,7 @@ def test_empty_outcome_cells_fill_from_stored_candles():
     # A refusal is retried and cools the pass -- never "no pool".
     tc._want.clear()
     outcome_rows()
-    tc._want.pop(("solana", D), None)
+    forget(D)
     asyncio.run(tc.run_pass(Client(), budget=10, now=now))
     e = outcome_rows()[E]
     check("a refused lookup is FAILED, cools the pass, and still reads "
@@ -51866,6 +51872,361 @@ def test_empty_outcome_cells_fill_from_stored_candles():
           (True, True, True))
     tc._want.clear()
     tc._STATE["last_sweep"] = 0
+
+
+def _candle_rows(lo, hi, step, high=lambda ts: 1.0):
+    """(ts, o, h, l, c, v) candles every `step` from lo to hi inclusive."""
+    return [(ts, 1.0, high(ts), 0.9, 1.0, 10.0)
+            for ts in range(int(lo), int(hi) + 1, int(step))]
+
+
+def test_a_short_position_is_never_read_off_a_longer_ones_coarse_candles():
+    """Review of the candle fill (2026-10-10), finding 0: a position's main
+    window could be read off a much coarser stored range -- `covering`
+    accepted ANY coarser range, the sweep fetched MIN..MAX across every
+    wallet on a token, and `want` merged different positions' windows into
+    one fetch -- so a two-day trade was read off the 12h candles a long
+    position had been fetched at. And the peak "while held" counted a candle
+    that straddled the last sell, i.e. time after the exit. Now a coarser
+    range than the position's own step is not coverage, the peak counts only
+    candles that end by the exit, and each position is its own window in
+    the page's queue and in the sweep."""
+    import time
+    from data import candles as DC, engine
+    from services import token_candles as tc
+    _fresh_store()
+    tc._want.clear()
+    now = (int(time.time()) // 86400) * 86400
+    H, D4, H12, DAY = 3600, 14400, 43200, 86400
+    T, U, V, S = ("CoarseT" + "t" * 37, "ExitU" + "u" * 39,
+                  "TwoPosV" + "v" * 37, "SweepS" + "s" * 38)
+
+    # T: a long position elsewhere left 12h candles over 150 days, and the
+    # 24h after THIS short position's buy is stored at 1h.
+    a = now - 10 * DAY
+    DC.put("solana", T, "POOLT", "12h",
+           _candle_rows(now - 150 * DAY, now, H12, lambda ts: 7.0))
+    DC.put("solana", T, "POOLT", "1h", _candle_rows(a, a + DAY, H))
+    DC.put_state("solana", T, DC.OK, pool="POOLT", now=now, add_ranges=[
+        {"tf": "12h", "from": now - 150 * DAY, "to": now},
+        {"tf": "1h", "from": a, "to": a + DAY}])
+    short = {"first_buy_ts": a, "last_event_ts": a + 2 * DAY, "open": False}
+    p = tc.plan(a, a + 2 * DAY, False, now)
+    check("a two-day position is fetched at 15m candles",
+          p["step"], 900)
+    got = tc.read("solana", {T: short}, need={T: True}, now=now)[T]
+    mine = [w for k, w in tc._want.items() if k[1] == T]
+    check("the 12h range does not cover it: queued at its own window, no "
+          "12h peak",
+          (got["state"], got["tf"], got["high"],
+           [(w["from"], w["to"]) for w in mine]),
+          ("fetching", None, None, [(a - DAY, a + 2 * DAY)]))
+    # The same window stored at its own step IS coverage.
+    DC.put("solana", T, "POOLT", "15m", _candle_rows(a - DAY, a + 2 * DAY, 900))
+    DC.put_state("solana", T, DC.OK, pool="POOLT", now=now, add_ranges=[
+        {"tf": "15m", "from": a - DAY, "to": a + 2 * DAY}])
+    tc._want.clear()
+    got = tc.read("solana", {T: short}, need={T: True}, now=now)[T]
+    check("stored at its own resolution, it reads ok off 15m candles",
+          (got["state"], got["tf"], got["high"], tc.queued("solana", T)),
+          ("ok", "15m", 1.0, False))
+
+    # U: a 30-day position on 4h candles; the candle that starts 2h before
+    # the last sell spikes -- most of it is after the exit.
+    a = now - 60 * DAY
+    z = a + 30 * DAY + 2 * H
+    spike = z - 2 * H
+    DC.put("solana", U, "POOLU", "4h", _candle_rows(
+        a - DAY, z + 8 * H, D4, lambda ts: 9.0 if ts == spike else 1.0))
+    DC.put_state("solana", U, DC.OK, pool="POOLU", now=now, add_ranges=[
+        {"tf": "4h", "from": a - DAY, "to": z}])
+    held = {"first_buy_ts": a, "last_event_ts": z, "open": False}
+    check("a 30-day position is fetched at 4h candles",
+          tc.plan(a, z, False, now)["step"], D4)
+    got = tc.read("solana", {U: held}, now=now)[U]
+    check("the peak while held never counts a candle running past the exit",
+          (got["tf"], got["high"]), ("4h", 1.0))
+
+    # V: two wallets' positions on one token are two windows, never one.
+    tc._want.clear()
+    a1, a2 = now - 100 * DAY, now - 3 * DAY
+    b1 = {"first_buy_ts": a1, "last_event_ts": a1 + 10 * DAY, "open": False}
+    b2 = {"first_buy_ts": a2, "last_event_ts": a2 + DAY, "open": False}
+    tc.read("solana", {V: b1}, need={V: True}, now=now)
+    tc.read("solana", {V: b2}, need={V: True}, now=now)
+    tc.read("solana", {V: b2}, need={V: True}, now=now)   # asked again
+    check("the page queues each position's own window, once",
+          sorted((w["from"], w["to"]) for k, w in tc._want.items()
+                 if k[1] == V),
+          [(a1 - DAY, a1 + 10 * DAY), (a2 - DAY, a2 + DAY)])
+
+    # S: the sweep queues per (wallet, token) position, not one span.
+    tc._want.clear()
+    n = [0]
+
+    def trade(w, side, ts):
+        n[0] += 1
+        engine.execute(
+            "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,"
+            "price_usd,ts,source) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", f"sw{n[0]}", w, S, side, 10.0, 1.0, 0.1, ts, "t"),
+            write=True)
+
+    W1, W2 = "SweepW1" + "a" * 37, "SweepW2" + "b" * 37
+    trade(W1, "buy", a1)
+    trade(W1, "sell", a1 + 10 * DAY)
+    trade(W2, "buy", a2)
+    trade(W2, "sell", a2 + DAY)
+    queued = tc.sweep(now=now)
+    check("the sweep queues each position's window, not MIN..MAX of all",
+          (queued, sorted((w["from"], w["to"], w["priority"])
+                          for k, w in tc._want.items() if k[1] == S)),
+          (2, [(a1 - DAY, a1 + 10 * DAY, tc.SWEEP),
+               (a2 - DAY, a2 + DAY, tc.SWEEP)]))
+    tc._want.clear()
+
+
+def test_candle_entry_timing_is_the_same_classifier_as_the_snapshot_one():
+    """Review of the candle fill (2026-10-10), finding 1: the candle-filled
+    Entry timing had a classifier of its own (where the average entry sat
+    between a low and a peak) while the snapshot one is
+    `forward_returns.entry_timing` (age under an hour, else the 24h move
+    against 2x and +10%). One column, two definitions. Now the candle path
+    calls the same function with the candle 24h MFE, the candle count as
+    its samples and the token's age from the stored launch time, else the
+    earliest pool's created time."""
+    import time
+    from data import candles as DC, engine
+    from services import forward_returns as fr
+    from services import token_candles as tc
+    _fresh_store()
+    tc._want.clear()
+    now = (int(time.time()) // 3600) * 3600
+    a = now - 10 * 86400
+    b = {"first_buy_ts": a, "open": False, "avg_entry_usd": 1.0,
+         "avg_exit_usd": 1.2, "mcap_supply": 1e9,
+         "events": [{"side": "buy", "price_usd": 1.0}]}
+
+    def timing(mfe_high, n=24, launch=None):
+        cs = {"state": "ok", "tf": "1h", "high": 3.0, "mfe_tf": "1h",
+              "mfe_hours": 24, "mfe_high": mfe_high, "mfe_n": n,
+              "launch_ts": launch, "launch_basis": "test launch"}
+        row: dict = {}
+        tc.cells(row, b, cs, now=now)
+        return row["timing"]
+
+    for mfe_high, pct in ((1.05, 5.0), (1.4, 40.0), (2.5, 150.0)):
+        cell = timing(mfe_high)
+        check(f"a +{pct:g}% candle 24h move is labelled as the snapshot "
+              f"classifier labels it",
+              (cell["value"], cell["source"]),
+              (fr.entry_timing(None, pct, 24)[0], "candles"))
+    young = timing(1.05, launch=a - 1800)
+    check("a token under an hour old at the buy is EARLY whatever followed",
+          (young["value"], young["source"], young["basis"].startswith("age:"),
+           "test launch" in young["basis"]),
+          ("EARLY", "launch", True, True))
+    check("a launch time after the buy claims no age",
+          timing(1.05, launch=a + 60)["value"], "LATE")
+    one = timing(2.5, n=1)
+    check("one candle in the 24h and no age: unknown, never a label",
+          (one["value"], one["state"], "fewer than 2 candles" in one["why"]),
+          (None, "missing", True))
+
+    # read(): the 24h candle count is the samples; the launch time is the
+    # stored one first, else the earliest pool's created time.
+    T, P = "LaunchT" + "t" * 37, "PoolOnP" + "p" * 37
+    for tok in (T, P):
+        DC.put("solana", tok, "POOL", "1h", _candle_rows(a - 86400, now, 3600))
+        DC.put_state("solana", tok, DC.OK, pool="POOL", now=now,
+                     first_pool_ts=a - 5 * 86400, add_ranges=[
+                         {"tf": "1h", "from": a - 86400, "to": now}])
+    engine.execute("INSERT INTO contracts(chain,address,creation_ts) "
+                   "VALUES(?,?,?)", ("solana", T, a - 30 * 86400), write=True)
+    # Held a week: 1h is this position's own step, so the 1h range covers it.
+    pos = {"first_buy_ts": a, "last_event_ts": a + 7 * 86400, "open": False}
+    got = tc.read("solana", {T: pos, P: dict(pos)}, now=now)
+    check("the 24h candle count feeds the classifier's samples",
+          (got[T]["state"], got[T]["mfe_n"]), ("ok", 24))
+    check("the stored launch time wins over the pool's created time",
+          (got[T]["launch_ts"], "contract" in got[T]["launch_basis"]),
+          (a - 30 * 86400, True))
+    check("with none stored, the earliest pool's created time is the launch",
+          (got[P]["launch_ts"], "earliest pool" in got[P]["launch_basis"]),
+          (a - 5 * 86400, True))
+    check("the store keeps the pool's created time",
+          DC.states("solana", [P])[P]["first_pool_ts"], a - 5 * 86400)
+
+
+def test_a_runs_wallet_record_keeps_the_first_buy_and_last_sell_caps():
+    """Review of the candle fill (2026-10-10), finding 2: a Discovery run's
+    per-wallet record read the position's `entry_market`/`exit_market`,
+    which the STONK fix turned into cost-/proceeds-weighted AVERAGES -- so
+    that table's Entry/Exit MC silently changed from the first buy's and
+    the last sell's own caps (the meaning its scan fallback and the Found
+    and Freshie tables keep) to averages. It reads `first_buy_market` and
+    `last_sell_market` now."""
+    import time
+    from data import engine, repo
+    from services import wallet_discovery as wd
+    _fresh_store()
+    wd._records_cache.clear()
+    now = int(time.time())
+    T, A = "RecMkT" + "t" * 38, "RecMkA" + "a" * 38
+    wd.record_scan({"token": {"mint": T, "symbol": "RMK"},
+                    "market": {"marketCap": 1e6}, "stats": {"scanned": 50},
+                    "holders": [{"owner": A, "labels": ["whale"],
+                                 "positionUsd": 9000.0, "usdTotal": 200_000.0,
+                                 "usdKnown": True, "entryMcap": 300_000.0}]},
+                   source="DASHBOARD")
+    repo.upsert_token("solana", T, symbol="RMK", supply="1000000000")
+    for i, (side, px, ago, mc) in enumerate((
+            ("buy", 0.001, 9, 1_000_000.0), ("buy", 0.003, 8, None),
+            ("sell", 0.004, 3, None), ("sell", 0.006, 2, 6_000_000.0))):
+        engine.execute(
+            "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,"
+            "price_usd,ts,source,mcap_usd) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            ("solana", f"rmk{i}", A, T, side, 1000.0, 1000 * px, px,
+             now - ago * 86400, "t", mc), write=True)
+    run_id = wd.runs_page(order="desc")["rows"][0]["id"]
+    row = wd.run_records(run_id, 30)["rows"][A]
+    check("Entry/Exit MC are the first buy's and the last sell's own caps, "
+          "not the averages ($2M / $5M)",
+          (row["entry_mcap"], row["entry_from"], row["exit_mcap"]),
+          (1_000_000.0, "ledger", 6_000_000.0))
+
+
+def test_a_full_candle_queue_never_says_fetching():
+    """Review of the candle fill (2026-10-10), finding 3: `read` said
+    "fetching" whenever it asked `want`, even when `want` refused because
+    the list was full -- a cell promising a fetch nobody would make. Now
+    "fetching" only when the window really is queued, and a full list is
+    its own state that says so."""
+    import time
+    from services import token_candles as tc
+    _fresh_store()
+    tc._want.clear()
+    now = int(time.time())
+    T = "FullQT" + "t" * 38
+    a = now - 5 * 86400
+    b = {"first_buy_ts": a, "last_event_ts": a + 86400, "open": False,
+         "avg_entry_usd": 1.0, "avg_exit_usd": 1.2,
+         "events": [{"side": "buy", "price_usd": 1.0}]}
+    saved = tc.MAX_WANT
+    tc.MAX_WANT = 0
+    try:
+        cs = tc.read("solana", {T: b}, need={T: True}, now=now)[T]
+    finally:
+        tc.MAX_WANT = saved
+    row: dict = {}
+    tc.cells(row, b, cs, now=now)
+    check("a full list: not queued, not 'fetching', and says why",
+          (cs["state"], tc.queued("solana", T), row["mfe_24h"]["state"],
+           row["timing"]["state"], "full" in (row["mfe_24h"]["why"] or ""),
+           row["candles"]["state"]),
+          ("queue_full", False, "missing", "missing", True, "queue_full"))
+    cs = tc.read("solana", {T: b}, need={T: True}, now=now)[T]
+    check("with room it is queued, and only then 'fetching'",
+          (cs["state"], tc.queued("solana", T)), ("fetching", True))
+    tc._want.clear()
+
+
+def test_a_candle_transport_error_is_a_refusal_and_retries_are_calls():
+    """Review of the candle fill (2026-10-10), finding 4: the stored pass's
+    OHLCV request and JSON were unguarded, so a timeout raised into the
+    pass's catch-all -- no FAILED state, no cool-down, no usage row, and the
+    window hit again on the next pass. And `_candles` retries a 429/5xx
+    twice inside while the pass counted one call against its budget. Now
+    an error is a refusal (None), and every HTTP request is a call with its
+    own usage row."""
+    import asyncio
+    import time
+    import types
+    from audit import prices
+    from data import candles as DC, usage
+    from services import token_candles as tc
+    _fresh_store()
+    tc._want.clear()
+    tc._STATE["cool_until"] = 0
+    tc._STATE["last_sweep"] = 10 ** 12
+    now = int(time.time())
+    a = now - 5 * 86400
+    X, Y = "TimeoutX" + "x" * 36, "RetryY" + "y" * 38
+    answers = {"ohlcv": []}
+
+    class Resp:
+        def __init__(self, code, body):
+            self.status_code, self._body = code, body
+
+        def json(self):
+            return self._body
+
+    class Client:
+        async def get(self, url, params=None, headers=None, timeout=None):
+            if url.endswith("/pools"):
+                return Resp(200, {"data": [{"attributes": {
+                    "address": "POOL" + url.split("/tokens/")[1][:4],
+                    "reserve_in_usd": "1000",
+                    "pool_created_at": "2020-01-01T00:00:00Z"}}]})
+            step = {"minute": 60, "hour": 3600, "day": 86400}[
+                url.rsplit("/", 1)[1]] * int(params["aggregate"])
+            nxt = answers["ohlcv"].pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            if nxt != 200:
+                return Resp(nxt, {})
+            top = int(params["before_timestamp"]) // step * step - step
+            return Resp(200, {"data": {"attributes": {"ohlcv_list": [
+                [top - i * step, 1, 1.1, 0.9, 1, 5]
+                for i in range(int(params["limit"]))]}}})
+
+    seen = []
+    real_record, real_asyncio = usage.record, prices.asyncio
+
+    async def no_wait(_s):
+        return None
+
+    usage.record = lambda *a_, **k: seen.append((a_[1], k.get("ok"),
+                                                 k.get("status")))
+    prices.asyncio = types.SimpleNamespace(sleep=no_wait)
+    try:
+        answers["ohlcv"] = [TimeoutError("read timed out")]
+        tries: list = []
+        got = asyncio.run(prices._candles(
+            Client(), "P", ("hour", 1, 3600), now, token=X, full=True,
+            attempts=tries))
+        check("a transport error on the stored path is a refusal, not a raise",
+              (got, tries), (None, ["TimeoutError"]))
+        pos = {"first_buy_ts": a, "last_event_ts": a + 86400, "open": False}
+        tc.read("solana", {X: pos}, need={X: True}, now=now)
+        answers["ohlcv"] = [TimeoutError("read timed out")]
+        seen.clear()
+        out = asyncio.run(tc.run_pass(Client(), now=now))
+        st = DC.states("solana", [X])[X]
+        check("a timeout: FAILED, the pass cools down, a failed usage row",
+              (st["state"], tc._STATE["cool_until"] > now, out["calls"],
+               [s for s in seen if s[0] == "candles"][-1][1:]),
+              (DC.FAILED, True, 2, (False, "TimeoutError")))
+        check("and the window waits for its retry, still queued",
+              tc.queued("solana", X), True)
+
+        tc._want.clear()
+        tc._STATE["cool_until"] = 0
+        tc.read("solana", {Y: pos}, need={Y: True}, now=now)
+        answers["ohlcv"] = [429, 429, 200]
+        seen.clear()
+        out = asyncio.run(tc.run_pass(Client(), budget=10, now=now))
+        check("two 429s then candles: the pool + three requests, each a call "
+              "with its usage row",
+              (out["calls"], [s[1:] for s in seen if s[0] == "candles"],
+               DC.states("solana", [Y])[Y]["state"]),
+              (4, [(True, None), (False, "429"), (False, "429"),
+                   (True, "200")], DC.OK))
+    finally:
+        usage.record, prices.asyncio = real_record, real_asyncio
+        tc._want.clear()
+        tc._STATE["cool_until"] = 0
+        tc._STATE["last_sweep"] = 0
 
 
 if __name__ == "__main__":

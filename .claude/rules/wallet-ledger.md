@@ -89,7 +89,9 @@ Do not "fix" a blank column by defaulting it. Check the Coverage page first.
   be circulating vs total); with none, recorded readings are averaged and
   the basis says so. `first_buy_market` / `last_sell_market` keep the
   single-trade caps for readers that mean one moment (`behaviour`, the
-  first-buy record, the discovery sighting).
+  first-buy record, the discovery sighting, a run's per-wallet record in
+  `wallet_discovery.run_records`) -- grep for `entry_market` before adding
+  a reader: it is the average now.
 - **Peak MC never sits below a traded price** (`peak_caps`, decided per
   outcome row in `wallet_terminal.outcomes_for`, so the cached-book custom
   query gets it too): the highest reading over THAT position's holding
@@ -109,28 +111,43 @@ they read post-buy snapshots, and only tokens watched live have any.
   calls `token_candles.read` (store reads only); a row a snapshot left a
   gap in, whose window is not covered (`data.candles.covering`, the
   state's fetched `ranges`), is put on the in-memory want-list and its
-  cells read `fetching`. The `candle_worker` (app.py, supervised, on
+  cells read `fetching` -- ONLY when `want` took it; a full list is
+  `queue_full`, said on the cell. The `candle_worker` (app.py, supervised, on
   /health `state.token_candles`) takes at most `CALLS_PER_PASS` (3)
   GeckoTerminal calls every `PASS_EVERY` (20s) -- 9/min of the ~30/min
   free tier the sampler, scans and charts share -- page asks first, then a
-  15-minute sweep of traded tokens with no candles and no snapshot.
-- **Per token:** `audit.chart.pools` once (deepest pool that existed at
-  the window start; cached in the state row), then `audit.prices._candles`
-  `full=True` with the token's side named, at the finest step spanning the
-  window (first buy - 1 day -> last event / now) in <=500 candles, plus 26
-  1h candles after the opening buy when that step is coarser. A fetched
-  window is recorded even when empty, or every page open re-queues it.
+  15-minute sweep of traded positions with no covering range and no snapshot.
+- **One position, one window, one resolution.** The want-list is keyed
+  (chain, token, window start): another wallet's position on the token is
+  its own entry, never merged into one span, and the sweep groups trades by
+  (chain, token, WALLET). `plan()` decides a position's step once (finest
+  spanning first buy - 1 day -> later of its end and +24h, in <=500
+  candles); the reader passes it to `covering(max_step=)`, so a coarser
+  stored range is NOT coverage. A merged MIN..MAX span read a two-day trade
+  off 12h candles. The peak counts only candles that START at or after the
+  first buy and END by the exit (`ts <= last event - step`; open: to now).
+- **Per window:** `audit.chart.pools` once per token (deepest pool that
+  existed at the window start, and the earliest pool's created time; both
+  in the state row), then `audit.prices._candles` `full=True` with the
+  token's side named at `plan()`'s step, plus 26 1h candles after the
+  opening buy when that step is coarser. A fetched window is recorded even
+  when empty, or every page open re-queues it.
 - **A refusal is not a finding.** `_candles(full=True)` and `chart.pools`
-  return None on a refusal, [] on an answer: None is `FAILED` (retried
-  after 30 min, the pass cools 5 min, the cell still reads `fetching`);
-  [] is `NO_POOL` / `NO_CANDLES` with the reason on the cell, retried after
-  7 days. A position older than the free history (~190 days) says so.
+  return None on a refusal -- a timeout or bad JSON included -- and [] on
+  an answer: None is `FAILED` (retried after 30 min, the pass cools 5 min,
+  the cell still reads `fetching`); `NO_POOL` answers every window of the
+  token for 7 days, an empty window is covered and reads "no candle". Each
+  HTTP attempt (`_candles` retries 429/5xx twice) is a call against the
+  pass budget with its own usage row (`attempts=`). A position older than
+  the free history (~190 days) says so.
 - **Cells** (`token_candles.cells`; snapshot values WIN, candles fill):
   MFE 24h = highest <=1h high in the 24h after the opening buy / that buy's
   price - 1; Capture = (avg exit - avg entry) / (peak - avg entry), closed
-  positions only, peak never below a traded price; Entry timing = where the
-  avg entry sits between the low (a day before the first buy) and the peak:
-  <1/3 EARLY, <2/3 MID, else LATE. Each cell is {value, basis, source,
+  positions only, peak never below a traded price; Entry timing is
+  `forward_returns.entry_timing` -- the snapshot classifier, ONE definition
+  for the column -- fed the candle 24h MFE, the 24h candle count as its
+  samples and the age from `forward_returns.launch_times` (contract, watch)
+  else the earliest pool's created time. Each cell is {value, basis, source,
   state, why}; the page prints value / `fetching` / a dash with the why.
 - **Bounded:** `retention.prune_token_candles` keeps the newest-fetched
   1500 tokens; a pruned token loses its state row too, so it is re-queued.

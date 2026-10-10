@@ -479,12 +479,13 @@ export interface TokenRow {
 }
 
 /** One outcome cell filled by the server (`token_candles.cells`): the
- *  stored snapshot measurement where there is one, else stored candles.
+ *  stored snapshot measurement where there is one, else stored candles
+ *  ("launch" when Entry timing was decided by the token's age alone).
  *  `state` "fetching" while the row's candles are queued. */
 export interface OutcomeCell {
   value: number | string | null;
   basis: string | null;
-  source: "snapshots" | "candles" | null;
+  source: "snapshots" | "candles" | "launch" | null;
   state: "measured" | "missing" | "fetching";
   why: string | null;
 }

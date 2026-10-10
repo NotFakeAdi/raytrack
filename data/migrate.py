@@ -218,6 +218,11 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("wallet_plays", "ADD COLUMN unrealised_usd REAL_"),
     ("wallet_plays", "ADD COLUMN total_usd REAL_"),
     ("wallet_plays", "ADD COLUMN pnl_basis TEXT_"),
+
+    # The earliest pool's created time for the candle-filled Entry timing
+    # (schema comment on token_candle_state), on a store that made the
+    # table before the column.
+    ("token_candle_state", "ADD COLUMN first_pool_ts INT_"),
 ]
 
 

@@ -409,29 +409,42 @@ def peak_capture(entry: float, buy_id, buy_ts: int, trip: dict,
             "value": round((exit_px - entry) / (peak - entry), 3)}
 
 
-def entry_timing(age_sec, mfe_pct, samples_24h) -> tuple:
+def entry_timing(age_sec, mfe_pct, samples_24h, *,
+                 source: str = "snapshots") -> tuple:
     """(EARLY | MID | LATE | UNKNOWN, basis) for one buy. Pure.
 
     The rules and thresholds are on the constants above. `age_sec` is the
     token's age at the buy (None when no launch time is stored); `mfe_pct`
-    and `samples_24h` are this buy's sampled 24h figures.
+    and `samples_24h` are this buy's 24h figures.
+
+    THE ONE DEFINITION of the wallet page's Entry timing column. Its gaps
+    are filled from stored candles (`services/token_candles.cells`), which
+    had a classifier of its own -- where the average entry sat between a
+    low and a peak -- so one column carried two definitions (review,
+    2026-10-10). Now the candle path calls this, with the candle 24h MFE and
+    the candle count as the samples; `source` only WORDS the basis
+    ("snapshots" or "candles"), never the thresholds or their order.
     """
+    candles = source == "candles"
+    unit = "candles" if candles else "snapshots"
+    peak = "24h candle high" if candles else "sampled 24h peak"
     if age_sec is not None and 0 <= age_sec < EARLY_AGE_SEC:
         return "EARLY", (f"age: the token was under {_mins(EARLY_AGE_SEC)} "
                          f"old at the buy")
     if mfe_pct is None or (samples_24h or 0) < TIMING_MIN_SAMPLES:
         return "UNKNOWN", ("no launch time stored and fewer than "
-                           f"{TIMING_MIN_SAMPLES} snapshots in the 24h after "
+                           f"{TIMING_MIN_SAMPLES} {unit} in the 24h after "
                            "the buy — where it bought in the move is unknown")
     if mfe_pct >= (EARLY_MOVE_X - 1.0) * 100.0:
-        return "EARLY", (f"move: the sampled 24h peak reached "
+        return "EARLY", (f"move: the {peak} reached "
                          f"{EARLY_MOVE_X:g}x the entry — it bought before "
                          f"most of the move")
     if mfe_pct < LATE_MFE_PCT:
-        return "LATE", (f"move: nothing sampled more than "
-                        f"+{LATE_MFE_PCT:g}% above the entry in 24h — it "
+        return "LATE", ((f"move: no candle high more than " if candles else
+                         f"move: nothing sampled more than ")
+                        + f"+{LATE_MFE_PCT:g}% above the entry in 24h — it "
                         f"bought at or near the top of what followed")
-    return "MID", (f"move: the sampled 24h peak was +{LATE_MFE_PCT:g}% to "
+    return "MID", (f"move: the {peak} was +{LATE_MFE_PCT:g}% to "
                    f"{EARLY_MOVE_X:g}x the entry")
 
 
@@ -452,20 +465,41 @@ def _launch_ts(chain: str, token: str, memo: dict | None = None) -> tuple:
     key = (chain, token)
     if memo is not None and key in memo:
         return memo[key]
-    got: tuple = (None, None)
-    row = engine.one("SELECT creation_ts FROM contracts WHERE chain=? AND "
-                     "address=? AND creation_ts IS NOT NULL", (chain, token))
-    if row and row.get("creation_ts"):
-        got = (int(row["creation_ts"]), "contract")
-    else:
-        w = engine.one("SELECT started_at, token_age_sec FROM token_watches "
-                       "WHERE chain=? AND token=? AND token_age_sec IS NOT "
-                       "NULL", (chain, token))
-        if w and w.get("started_at") and w.get("token_age_sec") is not None:
-            got = (int(w["started_at"]) - int(w["token_age_sec"]), "watch")
+    got: tuple = launch_times(chain, [token]).get(token) or (None, None)
     if memo is not None:
         memo[key] = got
     return got
+
+
+def launch_times(chain: str, tokens) -> dict:
+    """{token: (launch ts, basis)} for the tokens with a launch time STORED,
+    by `_launch_ts`'s rule (contract creation, else a watch's age) -- which
+    reads one token through this, so the wallet page's candle-filled Entry
+    timing ages a token exactly as the stored measurement does. Two reads
+    per 200 tokens; a token with neither has no key."""
+    toks = list(dict.fromkeys(t for t in tokens or [] if t))
+    out: dict = {}
+    for i in range(0, len(toks), 200):
+        part = toks[i:i + 200]
+        marks = ",".join("?" for _ in part)
+        for r in engine.query(
+                f"SELECT address, creation_ts FROM contracts WHERE chain=? AND "
+                f"address IN ({marks}) AND creation_ts IS NOT NULL",
+                (chain, *part)) or []:
+            if r.get("creation_ts") and r["address"] not in out:
+                out[r["address"]] = (int(r["creation_ts"]), "contract")
+        rest = [t for t in part if t not in out]
+        if not rest:
+            continue
+        marks = ",".join("?" for _ in rest)
+        for r in engine.query(
+                f"SELECT token, started_at, token_age_sec FROM token_watches "
+                f"WHERE chain=? AND token IN ({marks}) AND token_age_sec IS "
+                f"NOT NULL", (chain, *rest)) or []:
+            if r.get("started_at") and r["token"] not in out:
+                out[r["token"]] = (int(r["started_at"])
+                                   - int(r["token_age_sec"]), "watch")
+    return out
 
 
 def entry_context(chain: str, buy: dict, *, memo: dict | None = None) -> dict:

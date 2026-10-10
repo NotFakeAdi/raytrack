@@ -1491,6 +1491,19 @@ def _hold(rec: dict, usd: float, leg: dict, sized: bool = True) -> None:
     rec["lastSig"] = leg["sig"]
     if not sized:
         rec["pendingFloor"] = True
+    # The quantity, summed only while EVERY held clip carried one. A fully
+    # unpriced top-up said "Got unpriced" with no measure at all, while the
+    # first-buy card for the same kind of buy showed "Got 9.87M" -- the legs
+    # had the quantity and this threw it away. One clip without a quantity
+    # makes the sum unknown (None), never a smaller number: adding a zero for
+    # it would understate the add while looking exact, the trap above.
+    q = leg.get("qty")
+    if "pendingQty" not in rec:
+        rec["pendingQty"] = q
+    elif rec["pendingQty"] is not None and q is not None:
+        rec["pendingQty"] += q
+    else:
+        rec["pendingQty"] = None
     clips = rec.setdefault("pendingClips", [])
     if len(clips) < 12:
         clips.append({"usd": round(usd, 2), "ts": leg["ts"],
@@ -1514,7 +1527,9 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     """Turn whatever a wallet has accumulated into one top-up line, and clear it.
 
     Everything in it was decided on the first buy, so this costs a single market
-    cap lookup.
+    snapshot, a cache read for the wallet's worth, and -- on Solana only -- the
+    position walk. Every key a card reads is carried here: a field the gallery
+    shows and this does not send is a card that looks finished only there.
     """
     entry = _db["tokens"].get(mint) or {}
     rec = (entry.get("alerted") or {}).get(wallet)
@@ -1528,20 +1543,58 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     usd, count = rec.get("pendingUsd") or 0.0, rec.get("pendingBuys") or 1
     clips = rec.get("pendingClips") or []
     floor = bool(rec.get("pendingFloor"))
+    qty = rec.get("pendingQty")
     rec["pendingUsd"] = 0.0
     rec["pendingBuys"] = 0
     rec["pendingClips"] = []
     rec["pendingFloor"] = False
+    # Popped, not zeroed: `_hold` starts the next window's sum from the
+    # first clip it sees, and a 0 left here would read as a known quantity.
+    rec.pop("pendingQty", None)
     rec["lastNote"] = int(time.time())
     _save(force=False)
 
+    # The token's own chain. This dict had no `chain`, so every reader fell
+    # back to Solana: a Base top-up linked dexscreener.com/solana/0x…,
+    # Solscan and GMGN's /sol/ page, offered /admin/wallets/solana/0x…, was
+    # recorded under the wrong chain and could not find the first-buy card it
+    # should reply to (judge_base stores that one under the real chain).
+    chain = entry.get("chain") or "solana"
     snap = await _token_snapshot(client, mint)
-    return {"kind": "dca", "owner": wallet, "labels": rec.get("labels") or [],
+    # The position walk is a Solana token ACCOUNT's signatures through Helius.
+    # An 0x wallet has none, so off Solana it spent a call to return None --
+    # the same None judge_base passes, said here rather than discovered.
+    position = (await token_position(wallet, mint, sol_price_hint(),
+                                     snap.get("price"))
+                if positions_readable(mint) else None)
+    # The wallet's worth, from the cache the first buy filled -- a dict read,
+    # no call. Without it the card fell to "Worth could not be read just
+    # now" about a read nobody attempted. Expired (6h) means none of these
+    # keys at all, and the card says it was not re-read; never a defaulted 0.
+    w = store.get_wallet(wallet, chain) or {}
+    worth = {"usdKnown": bool(w.get("usdKnown")),
+             "usdTotal": w.get("usdTotal") or 0,
+             "positionCount": w.get("positionCount") or 0,
+             "solOnlyUsd": w.get("solOnlyUsd"),
+             "priceError": w.get("priceError"),
+             "unpricedCount": w.get("unpricedCount") or 0,
+             "pricedTokensUsd": w.get("pricedTokensUsd"),
+             "nativeSymbol": w.get("nativeSymbol") or chains.get(chain).native,
+             } if w else {}
+    return {"kind": "dca", "chain": chain, "owner": wallet,
+            "labels": rec.get("labels") or [],
             "buyUsd": usd, "buys": count, "clips": clips,
             "buyUsdIsFloor": floor,
-            "position": await token_position(wallet, mint, sol_price_hint(),
-                                             snap.get("price")),
+            # What every clip got, summed, or None when any clip's quantity
+            # was unknown: the Got row's only measure of an unpriced add.
+            "qty": qty or None,
+            "position": position,
             "mcap": snap.get("mcap") or await _mcap(client, mint),
+            # Already fetched; it was dropped, so a top-up had no Liq/24h on
+            # its market row, conviction had no price to measure the add
+            # against, and the stored alert row had no trigger price.
+            "token": snap,
+            **worth,
             "symbol": entry.get("symbol"), "mint": mint,
             "sig": rec.get("lastSig"), "ts": int(time.time()),
             "nth": rec.get("buys") or 2}

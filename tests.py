@@ -461,6 +461,68 @@ def test_revoked_people_are_told_and_told_who_to_ask():
     check("a failed notification is logged, not swallowed", "print(" in seg, True)
 
 
+# --- the /testalert preview that no real alert looked like -----------------
+def test_the_testalert_sample_is_shaped_like_a_real_alert():
+    """The preview the owner judges card quality from was a hand-written dict
+    in commands.py: label "dormant_41d" (not a judge label, so `_badges` made
+    "DORMANT 41D", cardkit did not map it, and the WHO read "Whale"), a
+    reason worded "holds $612K across 23 tokens" (the judge writes "wallet
+    holds $…", which the why line drops -- so this one became the why line
+    and restated the Worth row), and no token, quantity, history, intel or
+    dashboard link. Now one builder (`audit.sample_alert`) in `watch.judge`'s
+    own key set, read by the command and the gallery, rendered through the
+    same dispatcher as live alerts."""
+    import ast
+    import inspect
+    from audit import render, sample_alert, watch
+
+    # The judge's return dict, read from its source: the sample must carry
+    # every key a real first-buy hit carries.
+    tree = ast.parse(inspect.getsource(watch.judge).lstrip())
+    returns = [n.value for n in ast.walk(tree)
+               if isinstance(n, ast.Return) and isinstance(n.value, ast.Dict)]
+    judge_keys = {k.value for k in returns[-1].keys
+                  if isinstance(k, ast.Constant)}
+    hit = sample_alert.watch_alert_hit("https://rt.example/admin/wallets/x")
+    check("the sample carries every key watch.judge returns",
+          sorted(judge_keys - set(hit)), [])
+    check("plus what app._watch_card adds",
+          [k for k in ("mcapAtWatch", "intel", "dashboardUrl") if k not in hit],
+          [])
+    vocab = set(watch.DORMANT_LABELS) | {"fresh", "whale"}
+    check("every label is one the judge emits",
+          sorted(set(hit["labels"]) - vocab), [])
+    check("the size reason is in the judge's words, so the why line drops it",
+          [r for r in hit["reasons"] if "holds" in r
+           and not r.startswith("wallet holds $")], [])
+
+    card = render.alert_card(hit)
+    lines = card.split("\n")
+    check("the WHO keeps its dormancy", lines[1].startswith("Dormant whale · "),
+          True)
+    check("the why line is not a Worth restatement",
+          ("612" in lines[2], "olds" in lines[2]), (False, False))
+    check("the Worth row carries the worth",
+          "Worth <b>$612k</b>" in card, True)
+    check("the market row carries the snapshot a real alert has",
+          "Liq <b>$186k</b>" in card or "Liq $186k" in card, True)
+
+    # The CALL: the command builds the hit from the module and renders it
+    # through the dispatcher, with the hand-written payload gone.
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "commands.py"), encoding="utf-8").read()
+    seg = src[src.index('elif cmd == "testalert":'):]
+    seg = seg[:seg.index("_del.dispatch(")]
+    # Code only: the comment there names the old label on purpose.
+    seg = "\n".join(l.split("#")[0] for l in seg.splitlines())
+    check("/testalert builds its hit from audit.sample_alert",
+          "_sample.watch_alert_hit(" in seg, True)
+    check("and renders it with the live alerts' dispatcher",
+          "audit_render.alert_card(hit)" in seg, True)
+    check("the hand-written payload is gone",
+          ("dormant_41d" in seg, "holds $612K" in seg), (False, False))
+
+
 # --- "first buy" said about a wallet with a hundred prior transactions -----
 def test_first_buy_is_decided_by_transaction_history():
     from audit import render
@@ -676,6 +738,222 @@ def test_the_history_check_is_mandatory():
     check("a counted history is said as one",
           "· 12+ earlier txs here" in render.watch_alert({**hit, "priorTxs": 12}),
           True)
+
+
+def _run_note(chain, cached, clips, *, labels=("dormant_10d",), walk=None,
+              sig="s"):
+    """`watch._note` for one wallet's held top-up clips, every provider
+    stubbed: the token snapshot, the Solana position walk and the wallet
+    cache (both recorded). `clips` is [(usd, qty)]; a clip at $0 is held
+    unpriced. Returns (hit, walks, cache_asks, the record afterwards)."""
+    import asyncio
+    from audit import watch
+    evm = chain != "solana"
+    mint = ("0x" + "ab" * 20) if evm else "NoteRigMint" + "1" * 33
+    wallet = ("0x" + "cd" * 20) if evm else "NoteRigWa11et" + "1" * 31
+    rec = {"at": 1, "labels": list(labels), "claimed": False, "buys": 1,
+           "lastNote": 0, "pendingUsd": 0.0, "pendingBuys": 0}
+    watch._db["tokens"][mint] = {"symbol": "RIG", "chain": chain,
+                                 "chats": {"7": {"at": 1, "until": 9e18}},
+                                 "alerted": {wallet: rec}}
+    walks, asks = [], []
+
+    async def _snap(client, m):
+        return {"mcap": 5_400_000.0, "price": 0.0000124,
+                "liquidity": 410_000.0, "volume24h": 2_600_000.0,
+                "change24h": 8.0, "pairCreatedAt": None}
+
+    async def _walk(*a, **k):
+        walks.append(a)
+        return walk
+
+    def _cache(address, chain=None):
+        asks.append((address, chain))
+        return dict(cached) if cached else None
+    saved = (watch._token_snapshot, watch.token_position, watch.store.get_wallet)
+    watch._token_snapshot, watch.token_position = _snap, _walk
+    watch.store.get_wallet = _cache
+    try:
+        for i, (usd, qty) in enumerate(clips):
+            watch._hold(rec, usd, {"sig": f"{sig}{i}", "ts": 100 + i,
+                                   "qty": qty}, usd > 0)
+        hit = asyncio.run(watch._note(None, mint, wallet))
+    finally:
+        (watch._token_snapshot, watch.token_position,
+         watch.store.get_wallet) = saved
+        watch._db["tokens"].pop(mint, None)
+    return hit, walks, asks, rec
+
+
+# --- a Base top-up that linked Solscan and walked Helius for an 0x wallet ---
+def test_a_top_up_carries_its_chain_and_walks_no_position_off_solana():
+    """A production-shaped Base top-up rendered dexscreener.com/solana/0x…,
+    gmgn.ai/sol/…, solscan.io/tx/0x… and /admin/wallets/solana/0x…: `_note`
+    returned no `chain`, though the watch entry has one, so every reader
+    fell back to Solana -- and the first-buy card it should reply to (stored
+    under the real chain) was looked for under Solana. `token_position`, a
+    Helius token-account walk, was spent on the 0x wallet to return None.
+    Asserted on the CALL: `_note` builds the fields."""
+    from audit import render
+    cached = {"address": "0x" + "cd" * 20, "usdKnown": True,
+              "usdTotal": 9275.0, "positionCount": 3}
+    hit, walks, asks, _ = _run_note("base", cached, [(1900.0, 152e6)])
+    check("the top-up carries the watch entry's chain", hit["chain"], "base")
+    check("and walks no Solana position off Solana",
+          (walks, hit["position"]), ([], None))
+    check("its worth is the first buy's cached reading, read on that chain",
+          (asks[0][1], hit["usdKnown"], hit["usdTotal"], hit["nativeSymbol"]),
+          ("base", True, 9275.0, "ETH"))
+    check("the market snapshot rides along", hit["token"]["liquidity"],
+          410_000.0)
+    card = render.alert_card({**hit, "intel": {}, "dashboardUrl":
+                              render.dashboard_wallet_url(
+                                  "https://rt.example", hit["chain"],
+                                  hit["owner"])})
+    check("every link is Base's",
+          ("basescan.org/tx/" in card, "basescan.org/address/" in card,
+           "dexscreener.com/base/" in card, "solscan" in card,
+           "/sol/address" in card, "/admin/wallets/base/" in card),
+          (True, True, True, False, False, True))
+    check("the market row carries the liquidity and the day",
+          "Liq $410k · 24h ▲ 8.0%" in card, True)
+    check("the worth that was read is printed", "Worth <b>$9.3k</b>" in card,
+          True)
+
+    # On Solana the walk still runs, once, and the chain is said.
+    sol, walks, _, _ = _run_note("solana", None, [(500.0, 1e6)])
+    check("on Solana the position is still walked",
+          (len(walks), sol["chain"]), (1, "solana"))
+
+
+def test_a_top_up_says_its_worth_was_not_re_read_rather_than_unreadable():
+    """'Worth could not be read just now' printed on every EVM top-up (and
+    any Solana one whose walk failed), about a read nobody attempted: `_note`
+    carried no worth at all, so `reading()` fell to 'unknown'. It carries the
+    first buy's cached reading now; an expired cache sends none of the keys,
+    and the card says the worth was not re-read -- never a defaulted 0, and
+    never a failure that did not happen."""
+    from audit import render
+    hit, _, _, _ = _run_note("base", None, [(1900.0, 1.0)])
+    check("an expired cache sends no worth keys at all",
+          [k for k in ("usdKnown", "usdTotal", "priceError", "solOnlyUsd",
+                       "positionCount") if k in hit], [])
+    card = render.watch_dca({**hit, "intel": {}})
+    check("the card says it was not re-read, not that a read failed",
+          ("Worth <i>not re-read for a top-up</i>" in card,
+           "could not be read" in card), (True, False))
+    failed, _, _, _ = _run_note("base", {"address": "0x" + "cd" * 20,
+                                         "usdKnown": False,
+                                         "priceError": "HTTPStatusError"},
+                                [(1900.0, 1.0)])
+    check("a cached failed read is still said as one",
+          "Worth <i>could not be read just now</i>"
+          in render.watch_dca({**failed, "intel": {}}), True)
+    floor, _, _, _ = _run_note("base", {"address": "0x" + "cd" * 20,
+                                        "usdKnown": False,
+                                        "solOnlyUsd": 41.2}, [(1900.0, 1.0)])
+    check("a cached EVM floor is a floor in the chain's own coin",
+          "Worth <b>at least $41</b> · ETH alone"
+          in render.watch_dca({**floor, "intel": {}}), True)
+
+
+def test_a_top_up_wears_whale_only_beside_the_worth_it_prints():
+    """'Dormant whale' over 'Holds $12.9k': watch_dca took its tiers from the
+    first buy's labels with no `is_whale` gate, and counted a POSITION figure
+    as the money a whale word may stand beside. The worth that earned the
+    badge was printed nowhere on the card."""
+    from audit import render
+    from tools import card_fixtures as cf
+    rich = {**cf.DCA_WORTH, "usdTotal": 312_000.0}
+    bag = render.watch_dca(cf.dca_hit(worth=rich,
+                                      labels=["dormant_10d", "whale"],
+                                      intel={}))
+    who = bag.split("\n")[1]
+    check("a Holds row is a bag, not worth: no whale beside it",
+          ("Holds <b>$12.9k</b>" in bag, "whale" in who.lower(),
+           who.startswith("Dormant wallet · ")), (True, False, True))
+    shown = render.watch_dca(cf.dca_hit(worth=rich, position=None,
+                                        labels=["dormant_10d", "whale"],
+                                        intel=cf.UNSCORED))
+    check("a printed worth over the line keeps it",
+          (shown.split("\n")[1].startswith("Dormant whale · "),
+           "Worth <b>$312k</b>" in shown), (True, True))
+    small = render.watch_dca(cf.dca_hit(position=None, labels=["whale"],
+                                        intel=cf.UNSCORED))
+    check("a printed worth under the line withdraws it",
+          ("whale" in small.split("\n")[1].lower(), "Worth <b>$48.0k</b>"
+           in small), (False, True))
+    heavy = next(fx for fx in cf.ALERT_FIXTURES
+                 if fx.name.startswith("watch top-up · heavy accumulation"))
+    check("the gallery's whale top-up says wallet beside its bag",
+          heavy.build()[0].split("\n")[1].startswith("Proven dormant wallet"),
+          True)
+
+
+def test_a_top_up_without_a_walk_counts_at_least_the_buys_the_watch_saw():
+    """'Buys 3 · 2 summed here' on a top-up with no walked position: `nth`
+    counts the buys THIS watch saw since it judged the wallet (not trades
+    before the watch, not adds under the top-up floor), printed bare under
+    the same label a walk uses for the wallet's total. The CALL: `_note`
+    sets nth from the record, and the card says "at least"."""
+    from audit import render
+    hit, _, _, _ = _run_note("base", None, [(900.0, 1.0), (740.0, 1.0)])
+    check("nth is the watch's own count", (hit["nth"], hit["buys"]), (3, 2))
+    card = render.watch_dca({**hit, "intel": {}})
+    check("and the card says what the watch knows",
+          ("Buys <b>at least 3</b> · 2 summed here" in card,
+           "Buys <b>3</b>" in card), (True, False))
+
+
+def test_a_top_up_is_not_reassessed_for_dormancy_and_follows_its_first_buy():
+    """A top-up replying to a card that had already assessed the wallet
+    printed '💤 Dormancy unverified · no transaction before this buy was
+    visible': enrich ran `dormancy.assess` on a hit with none of its inputs,
+    a check that never ran, and stored 'unknown' in alert_intel. And
+    watch_dca never reclassified, so a first buy called Re-entry was
+    followed in its own thread by 'Dormant wallet'. The first buy's STORED
+    check is read back (one indexed read) and only the WHO uses it."""
+    import os
+    import tempfile
+    from ai import enrich
+    from audit import render
+    from data import record as datarecord, store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "dcadorm.db"))
+    now = int(time.time())
+    mint, owner = "DormRig" + "m" * 37, "DormRig" + "w" * 37
+    token = {"mcap": 1e6, "price": 0.001, "liquidity": 50_000.0}
+    first = {"kind": "major", "chain": "solana", "mint": mint, "owner": owner,
+             "sig": "s1", "ts": now - 3600, "symbol": "RIG",
+             "labels": ["dormant_10d"], "buyUsd": 4200.0, "mcap": 1e6,
+             "token": token}
+    datarecord.watch_alert(first, chat_id=-100, message_id=1, intel={
+        "dormancy": {"classification": "re_entry", "confidence": 61.0,
+                     "verdict": "likely", "gap_sec": 11 * 86400,
+                     "stats": {}, "headline": "↩️ RE-ENTRY"}})
+    dca = {"kind": "dca", "chain": "solana", "mint": mint, "owner": owner,
+           "sig": "s2", "ts": now, "symbol": "RIG", "labels": ["dormant_10d"],
+           "buyUsd": 600.0, "buys": 1, "nth": 2, "mcap": 1e6, "token": token,
+           "position": None}
+    intel = enrich.for_alert(dca)
+    check("a top-up is not re-assessed for dormancy", "dormancy" in intel,
+          False)
+    check("its WHO input is the first buy's stored check",
+          (intel.get("first_buy_dormancy") or {}).get("classification"),
+          "re_entry")
+    card = render.watch_dca({**dca, "intel": intel})
+    check("the WHO says what the first buy's card said",
+          card.split("\n")[1].startswith("Re-entry wallet · "), True)
+    check("and no failed check that never ran", "Dormancy unverified" in card,
+          False)
+    aid = datarecord.watch_alert(dca, chat_id=-100, message_id=2, intel=intel)
+    row = ds.engine.one("SELECT dormancy_class FROM alert_intel "
+                        "WHERE alert_id=?", (aid,))
+    check("the top-up's stored row is NULL, not a fake 'unknown'",
+          row["dormancy_class"], None)
+    again = enrich.for_alert({**dca, "sig": "s3"})
+    check("the next top-up still finds the first buy's check",
+          (again.get("first_buy_dormancy") or {}).get("classification"),
+          "re_entry")
 
 
 # --- a top-up that said how much, but never where the wallet stands --------
@@ -2983,8 +3261,10 @@ def test_every_alert_card_follows_the_one_skeleton():
     check("H1 an unpriced buy: no figure on line 1, 'unpriced' said, no $0",
           (line1(unpriced).startswith("🟢 <b>BUY</b> · "),
            "<i>unpriced</i>" in unpriced, "$0" in unpriced), (True, True, False))
+    # Only a top-up can be a floor (`watch._note` is the one writer of
+    # buyUsdIsFloor); the first-buy variant showed what production cannot.
     check("H2 a floor says AT LEAST on line 1",
-          "AT LEAST $4.2k" in line1(card("watch first buy · clips summed")),
+          "AT LEAST $548" in line1(card("watch top-up · clips summed")),
           True)
     check("H3 history: unread says nothing, 0 is a first buy, 36 is counted",
           ("first buy" in card("watch first buy · Base"),
@@ -7383,6 +7663,52 @@ def test_one_token_cannot_spend_the_whole_quota():
     check("an hour later it may look again",
           watch._may_look_up(big, watch.BIG_BUY_USD), True)
     watch.SKIPPED.clear()
+
+
+def test_a_fully_unpriced_top_up_says_how_much_it_got():
+    """A top-up nobody could price said 'Got unpriced' with no measure, while
+    the first-buy card for the same kind of buy said 'Got 9.87M ASTEROID':
+    `_hold` was handed legs carrying the quantity and kept only usd and ts.
+    The quantity is summed only while every clip has one -- one clip without
+    it makes the sum unknown, never a smaller number that looks exact."""
+    from audit import render
+    hit, _, _, rec = _run_note("solana", None,
+                               [(0.0, 400_000.0), (0.0, 624_000.0)])
+    check("the held clips' quantities are summed", hit["qty"], 1_024_000.0)
+    check("and the next window starts its own sum", "pendingQty" in rec, False)
+    card = render.watch_dca({**hit, "intel": {}})
+    check("the Got row has the measure, still unpriced",
+          ("Got <b>" in card, "<i>unpriced</i>" in card,
+           "Got <i>unpriced</i>" in card), (True, True, False))
+    part, _, _, _ = _run_note("solana", None, [(0.0, 400_000.0), (0.0, None)])
+    check("one clip with no quantity makes the sum unknown", part["qty"], None)
+    check("and the card says unpriced with no measure",
+          "Got <i>unpriced</i>" in render.watch_dca({**part, "intel": {}}),
+          True)
+
+    # A floor's usd leaves its unpriced clip out and its qty does not, so
+    # the stored trade must not derive a per-token price from the two.
+    import os
+    import tempfile
+    from data import record as datarecord, store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "floorqty.db"))
+    floor, _, _, _ = _run_note("solana", None,
+                               [(548.0, 500_000.0), (0.0, 400_000.0)])
+    check("a floor carries its flag and the whole quantity",
+          (floor["buyUsdIsFloor"], floor["qty"]), (True, 900_000.0))
+    datarecord.watch_alert(floor, chat_id=-100, message_id=5, intel={})
+    row = ds.engine.one("SELECT usd, price_usd FROM trades WHERE tx_hash=?",
+                        (floor["sig"],)) or {}
+    check("no price is derived from a floor over the whole quantity",
+          (row.get("usd"), row.get("price_usd")), (548.0, None))
+    whole, _, _, _ = _run_note("solana", None,
+                               [(500.0, 500_000.0), (400.0, 400_000.0)],
+                               sig="whole")
+    datarecord.watch_alert(whole, chat_id=-100, message_id=6, intel={})
+    row = ds.engine.one("SELECT price_usd FROM trades WHERE tx_hash=?",
+                        (whole["sig"],)) or {}
+    check("a fully priced add keeps its average price",
+          round(row.get("price_usd") or 0, 6), 0.001)
 
 
 def test_a_first_buy_is_claimed_before_anything_is_awaited():

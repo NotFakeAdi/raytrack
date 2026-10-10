@@ -3185,11 +3185,21 @@ def watch_alert(hit: dict) -> str:
         budget=cardkit.ALERT, name="watch_alert")
 
 
-def _holds_row(hit: dict, intel: dict) -> tuple[str, bool]:
-    """A top-up's position fact, and whether it shows money: what the add did
-    to the bag (`Holds $12.9k · was $12.3k, ▲ 4.5%`) when the conviction
-    metrics ran; the walked position's open value without them; the wallet's
-    worth with neither."""
+def _holds_row(hit: dict, intel: dict) -> tuple[str | None, bool]:
+    """A top-up's position fact, and whether it shows the wallet's WORTH:
+    what the add did to the bag (`Holds $12.9k · was $12.3k, ▲ 4.5%`) when
+    the conviction metrics ran; the walked position's open value without
+    them; the wallet's worth with neither.
+
+    The flag is the money a "whale" word may stand beside, so it is True
+    only on the worth branch, and only for a figure ('exact' or 'floor'). A
+    position is not worth: "Dormant whale" over "Holds $12.9k" claimed a
+    $100k+ wallet on a card whose only money was a $12.9k bag.
+
+    A top-up re-reads no worth; it carries the first buy's cached reading
+    (`watch._note`) while that is fresh. Expired, the payload has no worth
+    keys at all, and "could not be read just now" would report a failed read
+    that never happened -- so it says it was not re-read instead."""
     m = ((intel or {}).get("conviction") or {}).get("metrics") or {}
     if m.get("position_usd") is not None:
         was = []
@@ -3198,11 +3208,14 @@ def _holds_row(hit: dict, intel: dict) -> tuple[str, bool]:
         if m.get("position_change_pct") is not None:
             was.append(cardkit.move(m["position_change_pct"]))
         return (cardkit.row("Holds", money(m["position_usd"]),
-                            ", ".join(was) or None), True)
+                            ", ".join(was) or None), False)
     p = hit.get("position") or {}
     if (p.get("buys") or p.get("sells")) and p.get("openUsd") is not None:
-        return cardkit.row("Holds", money(p["openUsd"])), True
+        return cardkit.row("Holds", money(p["openUsd"])), False
     read = _worth.reading(hit, hit.get("position"), hit.get("symbol"))
+    if read["kind"] == "unknown" and not ("usdKnown" in hit
+                                          or hit.get("priceError")):
+        return cardkit.row("Worth", missing="not re-read for a top-up"), False
     return worth_line(read), read["kind"] in ("exact", "floor")
 
 
@@ -3211,7 +3224,12 @@ def _buys_row(hit: dict, intel: dict) -> str | None:
     accumulation, six buys and five sells is a wallet trading, and a card
     that only counts prints the same "6" for both. "at least" when the
     history walk hit its ceiling; "summed here" when one alert covers
-    several buys inside the quiet window (they are summed, not dropped)."""
+    several buys inside the quiet window (they are summed, not dropped).
+
+    Without a walked position the count is `nth`: the buys THIS watch saw
+    since it first judged the wallet -- not earlier trades, not adds under
+    the top-up floor. Printed bare it read as the wallet's total, the thing
+    the same label means from a walk; "at least" is what the watch knows."""
     m = ((intel or {}).get("conviction") or {}).get("metrics") or {}
     p = hit.get("position") or {}
     if m.get("buys") is not None:
@@ -3219,7 +3237,7 @@ def _buys_row(hit: dict, intel: dict) -> str | None:
     elif p.get("buys") or p.get("sells"):
         n, floor, sells = p.get("buys") or 0, p.get("partial"), p.get("sells") or 0
     else:
-        n, floor, sells = hit.get("nth"), False, None
+        n, floor, sells = hit.get("nth"), True, None
     if n is None:
         return None
     tails = []
@@ -3241,7 +3259,18 @@ def watch_dca(hit: dict) -> str:
     intel = hit.get("intel") or {}
     chain = hit.get("chain") or "solana"
     addr = hit.get("owner")
-    tiers = _badges(hit.get("labels") or []) or ["NOTABLE"]
+    # The badge is a claim about money, gated exactly as on the first-buy
+    # card: the first buy's "whale" label rode into every top-up unchecked.
+    labels = list(hit.get("labels") or [])
+    if "whale" in labels and not _worth.is_whale(hit, hit.get("position")):
+        labels.remove("whale")
+    # The WHO follows the first buy's own dormancy check (`ai.enrich` hands
+    # it in as `first_buy_dormancy`): a parent card reclassified to Re-entry
+    # was followed, in the same thread, by "Dormant wallet". Not `dormancy`:
+    # a top-up has no gap of its own, and that key is the 💤 line's.
+    tiers = _reclassify(_badges(labels),
+                        {"dormancy": intel.get("first_buy_dormancy")}) \
+        or ["NOTABLE"]
     verdict = intel.get("verdict") or None
     holds, shown = _holds_row(hit, intel)
     phrase = cardkit.subject(badges=tiers, verdict_word=_good_word(verdict),

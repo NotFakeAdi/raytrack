@@ -111,7 +111,13 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
         #
         # `recentTs` is already in the hit -- it is what the judge's own gap
         # walk read -- so the whole comparison costs no API call at all.
-        if dormancy and _is_dormant(labels):
+        #
+        # Not for a top-up. Dormancy was decided on the FIRST buy and a top-up
+        # carries none of its inputs (no recentTs, no gap), so assessing one
+        # printed "💤 Dormancy unverified · no transaction before this buy was
+        # visible" -- a failed check that never ran -- and stored 'unknown' in
+        # alert_intel. Absent is NULL there: unknown, not a finding.
+        if dormancy and _is_dormant(labels) and hit.get("kind") != "dca":
             out["dormancy"] = dormancy.assess(
                 hit.get("recentTs") or [], hit.get("ts") or 0,
                 gap_sec=hit.get("dormantGapSec"),
@@ -120,6 +126,32 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
                 tx_count=hit.get("txCount"),
                 tx_count_exact=hit.get("txCountExact"),
                 first_tx_ts=hit.get("firstTxTs"))
+
+        # 2c. A top-up's WHO follows its FIRST buy's check, read back rather
+        #     than re-run: the parent card reclassified to Re-entry was being
+        #     followed in its own thread by "Dormant wallet". One indexed read
+        #     of what alert_intel stored for that alert, and only for a
+        #     dormant-labelled top-up. Its own key, not `dormancy`: a top-up
+        #     has no gap of its own, so it must not reach the 💤 line, the
+        #     event score, or this alert's stored row. render.py may not read
+        #     the store or import intel, so the headline is built here.
+        if dormancy and _ready() and _is_dormant(labels) \
+                and hit.get("kind") == "dca":
+            try:
+                from data import repo as datarepo
+                row = datarepo.alert_dormancy_for(chain, hit.get("mint") or "",
+                                                  wallet)
+                if row:
+                    out["first_buy_dormancy"] = {
+                        "classification": row.get("dormancy_class"),
+                        "confidence": row.get("dormancy_confidence"),
+                        "verdict": row.get("dormancy_verdict"),
+                        "gap_sec": row.get("gap_sec"),
+                        "headline": dormancy.headline(
+                            {"classification": row.get("dormancy_class")})}
+            except Exception as e:
+                print("[enrich first-buy dormancy]", type(e).__name__,
+                      str(e)[:80])
 
         # 2d. What this add did to the position it landed on.
         #

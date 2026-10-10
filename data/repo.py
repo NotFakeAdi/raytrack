@@ -699,6 +699,25 @@ def alert_message_for(chain, token, chat_id, wallet) -> int | None:
 
 
 @safe()
+def alert_dormancy_for(chain, token, wallet) -> dict | None:
+    """The newest dormancy assessment an alert STORED for this wallet on this
+    token -- the first buy's check, for the top-up that follows it -- or None.
+
+    alert_intel carries chain, token and wallet itself (written through
+    `norm_address` by `record.alert_intel`), so no join is needed and
+    `ix_intel_wallet` answers it. Rows without an assessment (a top-up's,
+    since it is no longer assessed) are skipped; an 'unknown' one is kept,
+    so an unreadable newer check is never overruled by an older verdict."""
+    row = engine.one(
+        "SELECT dormancy_class, dormancy_confidence, dormancy_verdict, gap_sec "
+        "FROM alert_intel WHERE chain=? AND wallet=? AND token=? "
+        "AND dormancy_class IS NOT NULL "
+        "ORDER BY alert_id DESC LIMIT 1",
+        (chain, norm_address(chain, wallet), norm_address(chain, token)))
+    return dict(row) if row else None
+
+
+@safe()
 def record_alert(chain, token, alert_type, *, symbol=None, watch_event_id=None,
                  trigger_price=None, trigger_mcap=None, trigger_liquidity=None,
                  wallets=None, chat_id=None, message_id=None,

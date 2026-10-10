@@ -134,16 +134,22 @@ def _shape(members, seen, first, last, total, funders, is_service) -> dict:
     span = int(last["ts"]) - int(first["ts"])
     shared = _shared_funder(members, funders, is_service)
     kind = BUNDLE_LIKE if shared else COORDINATED
+    # An unpriced buy adds $0 to `total`, so with any of them the total is a
+    # FLOOR -- counted here so the card can say "at least", never a sum
+    # passed off as the whole.
+    unpriced = sum(1 for ts in seen.values() for t in ts
+                   if _usd(t.get("usd")) is None)
     why = [f"{len(members)} wallets bought within {span}s"]
     if shared:
         why.append(f"{len(shared['wallets'])} of them funded by the same "
                    f"address")
-    why.append(f"${total:,.0f} combined")
+    why.append(f"{'at least ' if unpriced else ''}${total:,.0f} combined")
     return {
         "kind": kind,
         "wallets": len(members),
         "members": sorted(members),
         "usd": round(total, 2),
+        "unpriced": unpriced,
         "span_seconds": span,
         "first_ts": int(first["ts"]),
         "shared_funder": (shared or {}).get("funder"),

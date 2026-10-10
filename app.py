@@ -684,8 +684,13 @@ async def _confluence(leg: dict) -> set:
         if home:
             names = {**personal.names_in(hchats, every), **canon}
             send = WAA.distribution if side == "sell" else WAA.multiple_wallets
+            # The home copy carries Copy CA and the venues (it went bare,
+            # and the per-room card -- which has them -- is skipped in every
+            # room it reached). No Track button: one dispatch can reach
+            # several home rooms, and a tracking state is one room's.
             got = await send(home, text=alerts.confluence_card(
-                home, tok, names, verdicts), now=now)
+                home, tok, names, verdicts), now=now,
+                markup=alerts.alert_buttons(0, mint, None, track=False))
             reached = set(got.get("reached") or ())
             _record_home_crowd(home, got, mint, side, tok, now)
             if CF.member(home, wallet):

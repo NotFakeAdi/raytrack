@@ -15940,6 +15940,53 @@ def test_automation_lowers_what_a_buy_tells_a_reader():
           robot["quality"]["score"] > 30, True)
 
 
+def test_a_confluence_card_never_prints_enrichs_placeholder_as_a_ticker():
+    """`enrich.token` defaults the symbol to the mint's first six characters
+    when nothing names the token, and `app._confluence` hands that read
+    straight to the card -- line 1 printed "$BoCCa7", a ticker that does
+    not exist. No symbol is the short CA linked to its chart (the ONE
+    `render._token_slot`), never a made-up ticker and never "$?"."""
+    import inspect
+    import alerts
+    import enrich
+    from tools import card_fixtures as cf
+    check("the placeholder is what enrich.token writes",
+          '"symbol": mint[:6]' in inspect.getsource(enrich.token), True)
+    conf = cf._crowd_conf("buy")
+    for sym in (cf.BOCCA[:6], None, ""):
+        line1 = alerts.confluence_card(
+            conf, {"mint": cf.BOCCA, "symbol": sym}).split("\n")[0]
+        check(f"symbol {sym!r}: the short CA, linked to its chart",
+              (f"${cf.BOCCA[:6]}" in line1, "$?" in line1,
+               f'{cf.BOCCA[:6]}…{cf.BOCCA[-4:]}</a>' in line1,
+               "dexscreener.com/solana/" + cf.BOCCA in line1),
+              (False, False, True, True))
+    named = alerts.confluence_card(conf, {"mint": cf.BOCCA, "symbol": "BOCCA"})
+    check("a real symbol still leads", ">$BOCCA</a>" in named.split("\n")[0],
+          True)
+
+
+def test_the_five_wallet_crowd_fixture_has_the_tier_and_trades_production_computes():
+    """The five-wallet confluence fixture raised `independent` to 4 but kept
+    tier 3 and 4 trades while its members' buys add up to 6 -- so the
+    gallery's card could not show the STRONG head or the "6 buys" that
+    `services/confluence.evaluate` would put on the same crowd."""
+    import inspect
+    from services import confluence as CF
+    from tools import card_fixtures as cf
+    src = inspect.getsource(CF.evaluate)
+    check("evaluate's own rules", ('"tier": min(independent, MAX_TIER)' in src,
+                                   '"trades": sum(m["n"] for m in counted)'
+                                   in src), (True, True))
+    for many in (False, True):
+        conf = cf._crowd_conf("buy", many)
+        check(f"many={many}: tier and trades are evaluate's",
+              (conf["tier"], conf["trades"], conf["combined_usd"]),
+              (min(conf["independent"], CF.MAX_TIER),
+               sum(m["n"] for m in conf["wallets"]),
+               sum(m["usd"] for m in conf["wallets"])))
+
+
 def test_every_wallet_in_a_cluster_is_counted():
     """§11: three wallets, one unpriceable, is not "three wallets, $X".
 
@@ -21742,6 +21789,125 @@ def test_a_subscription_with_no_stored_symbol_still_names_its_token():
           "$CUBE" in render.tracking_update(sub, [{"event": "whale_buy",
                                                    "label": "Whale buy",
                                                    "wallet": "W1"}]), True)
+
+
+def _sighting_watcher(wallet, events):
+    """A wallet tracking subscription whose watermark is 10 minutes back."""
+    import time as _t
+    import personal
+    from data import engine, registry
+    from services import wallet_tracking
+    wallet_tracking.start("solana", wallet,
+                          chat_id=personal.tracking_rooms()[0]["id"],
+                          events=events, thresholds={"buy_usd": 100},
+                          intervals=["1h"])
+    w = registry.get_watcher("solana", wallet)
+    c = engine.decode(w["config"])
+    c["since_ts"] = int(_t.time()) - 600
+    engine.execute("UPDATE wallet_watchers SET config=? WHERE wallet=?",
+                   (engine.encode(c), wallet), write=True)
+    return int(_t.time())
+
+
+def test_a_scan_sighting_on_a_tracked_wallet_is_not_reported_as_a_buy():
+    """Found comparing the gallery with Telegram. `wallet_tracking.evaluate`
+    turned EVERY observation of the wallet into events: a /scan listing it
+    as a holder (WALLET_DISCOVERY, no buy size) fired `new_token`, and its
+    WALLET worth fired `large_position`, so the card printed "Bought $SCAN
+    · unpriced · first time on it" and counted a TRADE -- a buy that never
+    happened. Each observation event now says whether it was a trade; a
+    sighting is "Seen on $SCAN · scan holder", listed, never counted as a
+    trade, never netted, and never "holding" (a top trader's bag may be
+    closed)."""
+    _fresh_store()
+    from audit import render
+    from data import registry, repo
+    from services import wallet_tracking
+    W = "SightW" + "w" * 38
+    now = _sighting_watcher(W, ["buy", "new_token", "large_position"])
+    registry.observe("solana", W, source=registry.WALLET_DISCOVERY,
+                     token="ScanTok" + "s" * 37, symbol="SCAN",
+                     worth_usd=80_000.0, observed_at=now - 300)
+    registry.observe("solana", W, source="TOP_TRADERS",
+                     token="TopTok" + "t" * 38, symbol="TOPT",
+                     event_type="top_trader", observed_at=now - 200)
+    repo.record_alert("solana", "BuyTok" + "b" * 38, "whale", symbol="BUYT",
+                      chat_id=-1, wallets=[{"wallet": W, "buy_usd": 5000,
+                                            "event_type": "BUY"}])
+    evs = wallet_tracking.evaluate(registry.get_watcher("solana", W))["events"]
+    check("every observation event says whether it was a trade",
+          sorted({(e["token"][:4], e["trade"], e["seen_as"]) for e in evs}),
+          [("BuyT", True, "BUY"), ("Scan", False, "WALLET_DISCOVERY"),
+           ("TopT", False, "top_trader")])
+    card = render.wallet_track_update({"wallet": W, "coverage": "note"}, evs)
+    check("the head counts the one trade and nets it alone",
+          card.split("\n")[0], "🔔 <b>1 TRADE · NET +$5.0k</b>")
+    check("each sighting says how it was seen, with no verb of trading",
+          ("Seen on <a" in card, "· scan holder" in card,
+           "· top trader" in card, card.count("Bought"),
+           "unpriced" in card, "holding" in card),
+          (True, True, True, 1, False, False))
+    only = render.wallet_track_update(
+        {"wallet": W, "coverage": "note"}, [e for e in evs if not e["trade"]])
+    check("a card of sightings alone says so on line 1",
+          only.split("\n")[0], "🔔 <b>2 SIGHTINGS</b>")
+    legacy = render.wallet_track_update(
+        {"wallet": W}, [{"kind": "new_token", "token": "ScanTok" + "s" * 37,
+                         "symbol": "SCAN", "ts": now}])
+    check("an event with no `trade` key keeps the old reading",
+          ("1 TRADE" in legacy.split("\n")[0], "Bought" in legacy),
+          (True, True))
+
+
+def test_a_wallet_update_says_first_seen_never_first_time_on_it():
+    """`new_token` fires for a token RayTrack holds no earlier observation
+    of -- its own coverage (watched and alerted tokens), not the wallet's
+    history -- and the card said "first time on it", a first buy nobody
+    verified. It says what the data supports: "first seen on it"."""
+    import inspect
+    from audit import render
+    from services import wallet_tracking
+    check("new_token is decided from RayTrack's own sightings",
+          'o["token"] not in seen' in inspect.getsource(wallet_tracking.evaluate),
+          True)
+    card = render.wallet_track_update(
+        {"wallet": "W" * 44},
+        [{"kind": "buy", "token": "T" * 44, "symbol": "TOK", "usd": 1100,
+          "ts": 1, "trade": True},
+         {"kind": "new_token", "token": "T" * 44, "symbol": "TOK",
+          "usd": 1100, "ts": 1, "trade": True}])
+    check("first SEEN, never first time",
+          ("first seen on it" in card, "first time on it" in card),
+          (True, False))
+
+
+def test_a_tracked_wallets_sell_line_names_the_token_it_sold():
+    """A wallet tracking update named its buys ("$BOCCA") and its sells by a
+    short address ("Sold EEpng7…pump"): the sell branch read `trades`, which
+    holds only the QUOTE symbol. It joins `tokens` for the ticker now; a
+    token nobody named keeps the short address."""
+    _fresh_store()
+    from types import SimpleNamespace as NS
+    from audit import render
+    from data import registry, repo
+    from services import wallet_tracking
+    W = "SellW" + "w" * 39
+    named, unnamed = "SoldTok" + "s" * 37, "Unnamed" + "u" * 37
+    now = _sighting_watcher(W, ["sell"])
+    repo.upsert_token("solana", named, symbol="SOLD")
+    for k, tok in enumerate((named, unnamed)):
+        repo.record_trade(NS(chain="solana", tx_hash=f"sellsym{k}", wallet=W,
+                             token=tok, side="sell", qty=10.0, usd=2300.0,
+                             price_usd=230.0, quote_symbol="SOL",
+                             ts=now - 60 + k, venue="pump",
+                             source="helius_webhook"))
+    evs = wallet_tracking.evaluate(registry.get_watcher("solana", W))["events"]
+    check("the sell carries the ticker `tokens` holds, None when unnamed",
+          [(e["token"][:4], e.get("symbol")) for e in evs],
+          [("Sold", "SOLD"), ("Unna", None)])
+    card = render.wallet_track_update({"wallet": W}, evs)
+    check("so the line names it, and the unnamed one stays a short address",
+          (">$SOLD</a>" in card, ">Unname…uuuu</a>" in card), (True, True))
 
 
 def test_the_wallet_card_hands_over_the_contract_it_is_talking_about():
@@ -41760,6 +41926,192 @@ def _crowd_token(now):
     return T, trio, pair
 
 
+def _capture_dispatch():
+    """`ops.delivery.dispatch` replaced by a recorder; call the returned
+    `restore()` in a finally."""
+    from ops import delivery as DEL
+    sent = []
+    real = DEL.dispatch
+
+    async def fake(cat, **kw):
+        sent.append((cat, kw))
+        return {"sent": 0}
+    DEL.dispatch = fake
+
+    def restore():
+        DEL.dispatch = real
+    return sent, restore
+
+
+def test_a_volume_surge_never_claims_a_streak_buyers_or_a_volume_it_did_not_read():
+    """Three things the volume card said that its data cannot support, found
+    comparing the gallery with production. (1) "Held 2 readings in a row":
+    `sustained` counts the last 3 readings at or over the bar, so [over,
+    under, over] passes -- it is "2 of the last 3". (2) "Volume $1.0M 24h ·
+    was $100k": the bold figure is the PEAK of the recent readings (what the
+    head's ratio divides) and "was" an AVERAGE of the earlier ones. (3) The
+    gallery's "Buyers 3.2x" row: `volume_pass` reads only `volume24h` (the
+    snapshots hold no buyer counts), so production always says the
+    broadening test could not run. Driven through `volume_pass`."""
+    import asyncio
+    from data import repo, universe as U
+    from services import watch_passes as WP
+    from tools import card_fixtures as cf
+    _fresh_store()
+    T = "SurgeTok" + "s" * 36
+    U.open_watch("solana", T, reason=U.TRACKED_WALLET_BUY, symbol="SURG",
+                 first_wallet="SurgeW" + "w" * 38, mc=500_000.0)
+    clock = iter(range(int(time.time()) - 3600, int(time.time()), 60))
+    real_now = repo._now
+    repo._now = lambda: next(clock)
+    try:
+        for v in (100_000, 100_000, 100_000, 900_000, 120_000, 1_000_000):
+            repo.snapshot_token("solana", T, volume24h=float(v),
+                                source="geckoterminal")
+    finally:
+        repo._now = real_now
+    sent, restore = _capture_dispatch()
+    try:
+        asyncio.run(WP.volume_pass())
+    finally:
+        restore()
+    cards = [kw["text"] for cat, kw in sent if "VOLUME" in kw["text"]]
+    check("one surge card", len(cards), 1)
+    t = cards[0] if cards else ""
+    check("2 of the last 3, never a streak",
+          ("Held 2 of the last 3 readings · not one spike" in t,
+           "in a row" in t), (True, False))
+    check("the peak and the average, each labelled as what it is",
+          ("Volume <b>$1.0M</b> 24h peak · avg before $100k" in t,
+           "was $" in t), (True, False))
+    check("no buyer counts in production: the test is said not to have run",
+          ("Buyers <i>counts unavailable, broadening not tested</i>" in t,
+           "more people" in t), (True, False))
+    fx = next(f for f in cf.ALERT_FIXTURES if f.name == "volume surge · held")
+    lead = fx.build()[0]
+    check("the gallery's lead card is the one production can send",
+          ("more people" in lead, "counts unavailable" in lead,
+           "in a row" in lead,
+           not any(f.name == "volume surge · buyer counts unavailable"
+                   for f in cf.ALERT_FIXTURES)), (False, True, False, True))
+
+
+def test_a_coordinated_buy_with_an_unpriced_member_says_at_least_not_the_total():
+    """`coordination_live.groups` sums the members' USD with an unpriced buy
+    as $0, and the card printed that sum as "In $2.5k combined" -- a floor
+    shown as the total. The group counts its unpriced buys, and the card
+    says "at least"."""
+    import asyncio
+    from intel import coordination_live as CO
+    from services import wallet_alpha_alerts as A
+    _fresh_store()
+    now = int(time.time())
+    trades = [{"wallet": f"Coord{k}" + "c" * 39, "ts": now - 600 + k,
+               "usd": usd} for k, usd in enumerate((1500.0, 1000.0, None,
+                                                     None))]
+    g = CO.groups(trades)[0]
+    check("the group counts what it could not price",
+          (g["usd"], g["unpriced"], "at least $2,500 combined" in g["why"]),
+          (2500.0, 2, True))
+    priced = CO.groups([dict(t, usd=t["usd"] or 500.0) for t in trades])[0]
+    check("a fully priced group is a total", (priced["unpriced"],
+                                              "at least" in priced["why"]),
+          (0, False))
+    watch = {"token": "CoordTok" + "t" * 36, "chain": "solana",
+             "symbol": "CRD"}
+    sent, restore = _capture_dispatch()
+    try:
+        asyncio.run(A.coordinated_buy(watch, g))
+        asyncio.run(A.coordinated_buy(watch, priced))
+    finally:
+        restore()
+    check("the card says at least for the floor and not for the total",
+          ["In <b>at least $2.5k</b> combined" in kw["text"]
+           for cat, kw in sent],
+          [True, False])
+
+
+def test_the_coordinated_card_reads_only_the_tracked_wallets_webhook_trades():
+    """The coordinated card prints "Basis: tracked wallets only", and
+    `coordination_pass` read every buy in `trades` -- which also holds
+    watch-alert buyers of ANY wallet (source 'watch') and the history
+    backfill of any wallet somebody investigated. So a group could be
+    untracked wallets under a basis saying otherwise, and backfilled history
+    could assemble one. It reads the tracked-wallet webhook's rows only,
+    the rule `services/confluence` keeps (`LIVE_SOURCE`)."""
+    import asyncio
+    from types import SimpleNamespace as NS
+    from data import repo, universe as U
+    from intel import coordination_live as CO
+    from services import confluence as CF, watch_passes as WP
+    _fresh_store()
+    now = int(time.time())
+    T = "BasisTok" + "b" * 36
+    U.open_watch("solana", T, reason=U.TRACKED_WALLET_BUY, symbol="BAS",
+                 first_wallet="Live0" + "l" * 39, mc=500_000.0)
+    rows = ([("Live%d" % k, CF.LIVE_SOURCE) for k in range(3)]
+            + [("Watch%d" % k, "watch") for k in range(2)]
+            + [("Back%d" % k, "helius_backfill") for k in range(2)])
+    for k, (name, src) in enumerate(rows):
+        repo.record_trade(NS(chain="solana", tx_hash=f"basis{k}",
+                             wallet=name + "w" * (44 - len(name)), token=T,
+                             side="buy", qty=10.0, usd=1000.0, price_usd=100.0,
+                             quote_symbol="SOL", ts=now - 600 + k,
+                             venue="pump", source=src))
+    sent, restore = _capture_dispatch()
+    try:
+        asyncio.run(WP.coordination_pass())
+    finally:
+        restore()
+    coord = [kw for cat, kw in sent if kw["event"].startswith("coord:")]
+    check("one group, of the three tracked webhook buyers only",
+          [(kw["meta"]["wallets"], kw["meta"]["usd"]) for kw in coord],
+          [(3, 3000.0)])
+    check("so the basis the card prints is true",
+          (CO.BASIS.startswith("tracked wallets only"),
+           "tracked wallets only" in (coord[0]["text"] if coord else "")),
+          (True, True))
+
+
+def test_a_coordinated_card_found_late_says_how_long_ago():
+    """`coordination_pass` looks back 6 hours, so a group can be found long
+    after it bought (a watch opened later, rows that landed late, the
+    per-pass cap) -- and a card with no time read as happening at send
+    time. A late card says how long ago on the In row, and the age outranks
+    the span when only one of them fits LINE_MAX."""
+    import asyncio
+    from audit import cardkit
+    from intel import coordination_live as CO
+    from services import wallet_alpha_alerts as A
+    _fresh_store()
+    now = int(time.time())
+    watch = {"token": "LateTok" + "t" * 37, "chain": "solana", "symbol": "LAT"}
+
+    def group(first, usds):
+        return CO.groups([{"wallet": f"Late{k}" + "w" * 40, "ts": first + k * 5,
+                           "usd": u} for k, u in enumerate(usds)])[0]
+    fresh = group(now - 60, (11_000.0, 10_000.0, 10_000.0))
+    late = group(now - 5 * 3600, (11_000.0, 10_000.0, 10_000.0))
+    both = group(now - (5 * 3600 + 12 * 60), (11_000.0, 10_000.0, 10_000.0,
+                                              None))
+    check("the group carries when it bought",
+          late["first_ts"], now - 5 * 3600)
+    sent, restore = _capture_dispatch()
+    try:
+        for g in (fresh, late, both):
+            asyncio.run(A.coordinated_buy(watch, g))
+    finally:
+        restore()
+    rows = [next(l for l in kw["text"].split("\n") if "In <b>" in l)
+            for cat, kw in sent]
+    check("a live card has no relative time", "ago" in rows[0], False)
+    check("a late one says how long ago, beside the span",
+          rows[1].endswith("combined · within 10s · 5h ago"), True)
+    check("when both do not fit, the age stays and the line fits",
+          (rows[2].endswith("· 5h 12m ago"),
+           cardkit.width(rows[2]) <= cardkit.LINE_MAX), (True, True))
+
+
 def test_a_funder_linked_trio_counts_once_wherever_a_crowd_is_counted():
     """Section 26. "5 wallets bought this" read as five opinions when three
     shared a private funder. Token consensus, early cohorts, the multiple-
@@ -45826,6 +46178,54 @@ def test_three_tracked_sellers_make_one_distribution_card_and_two_do_not():
               rig.trade(a, 300.0, side="sell", qty=200.0), [])
     finally:
         rig.restore()
+
+
+@_restores_ops_env
+def test_the_home_groups_crowd_card_arrives_with_copy_ca_and_the_venues():
+    """The owner liked the gallery and called the real cards "unfinished".
+    One reason: the home group's crowd card went out through
+    `wallet_alpha_alerts.multiple_wallets` with TEXT only, `app._ops_send`
+    attaches a keyboard only from meta['reply_markup'], and the per-room
+    card -- the one with buttons -- is skipped in every room the home copy
+    reached. So the home group got no Copy CA at all while the gallery drew
+    the per-room keyboard. Driven through the webhook path: the home copy
+    carries Copy CA and the venues, and NO Track button (one dispatch can
+    reach several home rooms; a tracking state is one room's)."""
+    from ops import delivery as DEL
+    from tools import card_fixtures as cf
+    _ops_store("conf-home-kb.db", OPS_ROUTING_ENABLED="0")
+    rig = _conf_rig(fresh=False, ops=True)
+    sink = _sink()
+    DEL.SENDER = sink
+    try:
+        a, b = _conf_wallet(1), _conf_wallet(2)
+        for w in (a, b):
+            rig.track(w, chat=-100111, user=5550001, alerts_on=False)
+        rig.trade(a, 2000.0)
+        rig.trade(b, 2000.0)
+        home = [s for s in sink.sent if "CONFLUENCE" in s["text"]]
+        check("the home room got the crowd card",
+              [s["address"] for s in home], ["-100111"])
+        rows = ((home[0]["meta"] if home else {}).get("reply_markup")
+                or {}).get("inline_keyboard") or []
+        flat = [btn for r in rows for btn in r]
+        check("row 0 copies the CA",
+              [btn.get("copy_text", {}).get("text")
+               for btn in (rows[0] if rows else [])], [_CONF_T])
+        check("the venues follow it",
+              any("Jupiter" in str(btn.get("text")) for btn in flat), True)
+        check("and no Track button on a copy that may reach several rooms",
+              [btn.get("text") for btn in flat
+               if "Track" in str(btn.get("text"))], [])
+    finally:
+        DEL.SENDER = None
+        rig.restore()
+    # The gallery draws what the home group gets, through the same dispatch.
+    fx = next(f for f in cf.ALERT_FIXTURES if f.name == "crowd · home copy")
+    text, kb = fx.build()
+    check("the gallery's home copy has the copy row and the venues only",
+          [[btn.get("text") for btn in r] for r in kb["inline_keyboard"]],
+          [["📋 Copy CA"], ["⚡ Jupiter", "🔫 Photon", "🐂 BullX"]])
 
 
 @_restores_ops_env

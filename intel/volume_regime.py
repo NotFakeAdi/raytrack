@@ -132,6 +132,10 @@ def assess(rows: list, *, min_ratio: float = MIN_RATIO,
         return out
 
     recent, base = vols[-RECENT:], vols[:-RECENT]
+    # How many readings `sustained` counts out of: the card says "held 2 of
+    # the last 3", never "in a row" -- [over, under, over] passes with 2 --
+    # and `audit/render.py` cannot import RECENT.
+    out["recent_n"] = len(recent)
     if not base:
         out["why"] = "no readings before the recent window to compare with"
         return out

@@ -81,12 +81,19 @@ async def coordination_pass(limit: int = COORD_PER_PASS) -> dict:
 
     Weaker evidence, and it says so: tracked wallets only, bucketed by
     timestamp rather than slot. The verdict carries that basis rather
-    than letting a card imply the stronger reading.
+    than letting a card imply the stronger reading -- and the read makes
+    the basis TRUE: only the tracked-wallet webhook's rows
+    (`confluence.LIVE_SOURCE`). `trades` also holds watch-alert buyers of
+    any wallet (source 'watch') and the history backfill of any wallet
+    somebody investigated, so an unfiltered read assembled groups of
+    untracked wallets under "tracked wallets only", and backfilled history
+    could fabricate a group -- the rule `services/confluence` keeps.
     """
     out = {"looked": 0, "groups": 0, "sent": 0}
     try:
         from intel import coordination_live as CO
         from services import wallet_alpha_alerts as A
+        from services.confluence import LIVE_SOURCE
         from audit.known_services import is_service as _svc
     except Exception as e:                                   # noqa: BLE001
         print("[watch] coordination unavailable", type(e).__name__, str(e)[:90])
@@ -100,7 +107,8 @@ async def coordination_pass(limit: int = COORD_PER_PASS) -> dict:
         trades = engine.query(
             "SELECT wallet, ts, usd FROM trades "
             "WHERE chain=? AND token=? AND side='buy' AND ts >= ? "
-            "ORDER BY ts", (chain, token, since)) or []
+            "AND source=? ORDER BY ts",
+            (chain, token, since, LIVE_SOURCE)) or []
         if len(trades) < CO.MIN_GROUP:
             continue
         # Who funded each of them, in ONE read rather than one per

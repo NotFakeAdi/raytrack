@@ -4640,6 +4640,117 @@ def alert_keyboard(chain: str, token: str, wallet: str | None,
                             cardkit.track_button(chain, token, state))
 
 
+# ---------------------------------------------------------------------------
+# Market signals on a watched token (CARD SYSTEM v3, ALERT budget): the
+# volume surge and the coordinated buy, sent by `services/wallet_alpha_alerts`
+# to the home room. Pure: the service hands over the watch row, the verdict,
+# the crowd it read and the dashboard url.
+# ---------------------------------------------------------------------------
+
+def volume_surge_card(watch: dict, verdict: dict,
+                      dashboard: str | None = None) -> str:
+    """'📊 VOLUME 7.1x · $HIGGS'. THE CARD IS THE REFUSALS:
+    `intel/volume_regime` spends most of itself deciding this is not a
+    spike, not wash and not one large buy, so the card says how many
+    readings held and whether the buyer count broadened -- the sentence
+    that separates more people arriving from the same people trading
+    more. A broadening test that could not run is said, never implied."""
+    chain = watch.get("chain") or "solana"
+    token = watch.get("token")
+    ratio = verdict.get("ratio")
+    held = verdict.get("sustained")
+    base, now_ = verdict.get("baseline_usd"), verdict.get("recent_usd")
+    if verdict.get("buyers_ratio"):
+        buyers = cardkit.row("Buyers", cardkit.mult(verdict["buyers_ratio"]),
+                             "more people, not more trades")
+    elif verdict.get("why_buyers"):
+        buyers = cardkit.row(
+            "Buyers", missing="counts unavailable, broadening not tested")
+    else:
+        buyers = None
+    return cardkit.card(
+        cardkit.head("volume", cardkit.mult(ratio) if ratio else None,
+                     tag=None if ratio else "VOLUME SURGE", chain=chain,
+                     mint=token, symbol=watch.get("symbol")),
+        top=[cardkit.sub(f"Held {held} readings in a row", "not one spike")
+             if held else None],
+        panel_html=cardkit.panel(
+            cardkit.row("Volume", money(now_),
+                        f"was {money(base)}" if base is not None else None,
+                        qualifier="24h")
+            if now_ is not None else None,
+            buyers,
+            cardkit.row("MC", money(watch["latest_mc"]))
+            if watch.get("latest_mc") else None),
+        foot=[cardkit.ca(token), cardkit.meta(chain=chain,
+                                              dashboard=dashboard)],
+        budget=cardkit.ALERT, name="volume_surge_card")
+
+
+#: The coordination kinds as line-1 words. Never VERIFIED: no bundle-proof
+#: source is read, so a group is at most BUNDLE-LIKE.
+_COORD_TAG = {"BUNDLE-LIKE": "BUNDLE-LIKE", "COORDINATED ACTIVITY": "COORDINATED",
+              "COORDINATED": "COORDINATED",
+              "POSSIBLE CLUSTER": "POSSIBLE CLUSTER"}
+
+
+def coordinated_card(watch: dict, group: dict, crowd: dict | None = None,
+                     dashboard: str | None = None) -> str:
+    """'🕸 BUNDLE-LIKE · 4 WALLETS · $HIGGS'. THE CARD'S JOB IS THE
+    QUALIFIER: "six wallets, $31k, within eleven seconds" reads as proof of
+    a bundle and is not one -- a tight window beside a shared funder is a
+    PATTERN, nothing here says who controls a wallet, and no bundle-proof
+    source is read. So the evidence leads, the reason line says it is not
+    proof and never verified, the basis is a row, and the word verified
+    never stands as a claim. `crowd` is `token_intel.crowd` with its words:
+    linked wallets counted once."""
+    chain = watch.get("chain") or "solana"
+    token = watch.get("token")
+    n = int(group.get("wallets") or 0)
+    tag = _COORD_TAG.get(str(group.get("kind") or "").upper(), "COORDINATED")
+    crowd = crowd or {}
+    words = crowd.get("words") or f"<b>{n}</b> wallet{'' if n == 1 else 's'}"
+    if cardkit.width(words) > cardkit.LINE_MAX:
+        ind = crowd.get("independent")
+        words = (f"<b>{n}</b> wallets · <b>{int(ind)}</b> independent"
+                 if ind is not None else f"<b>{n}</b> wallets")
+    why = (cardkit.why("linked", "Not proof of common ownership · never verified")
+           if crowd.get("note") else
+           cardkit.why("reason", "Not proof of a bundle · never verified"))
+    span = group.get("span_seconds")
+    funder = group.get("shared_funder")
+    basis = group.get("basis")
+    return cardkit.card(
+        cardkit.head("coordinated", None, tag=f"{tag} · {n} WALLETS",
+                     chain=chain, mint=token, symbol=watch.get("symbol")),
+        top=[words, why],
+        panel_html=cardkit.panel(
+            cardkit.row("In", money(group["usd"]) if group.get("usd") else None,
+                        f"within {cardkit.dur(span)}" if span is not None
+                        else None, qualifier="combined", missing="unpriced"),
+            cardkit.row("Funded", f"{int(group.get('shared_funded') or 0)} by "
+                                  f"one wallet",
+                        cardkit.wallet_link(chain, funder)) if funder else None,
+            cardkit.row("MC", money(watch["latest_mc"]))
+            if watch.get("latest_mc") else None,
+            cardkit.row("Basis", missing=cardkit.clip(basis, 44))
+            if basis else None),
+        foot=[cardkit.ca(token), cardkit.meta(chain=chain,
+                                              dashboard=dashboard)],
+        budget=cardkit.ALERT, name="coordinated_card")
+
+
+def coordinated_keyboard(group: dict, token: str | None) -> dict:
+    """[📋 Copy funder][📋 Copy CA]: the one address a reader wants from a
+    funded group, whole, and the token's."""
+    out = []
+    if group.get("shared_funder"):
+        out.append({"text": "📋 Copy funder",
+                    "copy_text": {"text": str(group["shared_funder"])}})
+    out += cardkit.copy_buttons(None, token)
+    return cardkit.keyboard(out)
+
+
 def tracking_panel(state: dict, token: str, symbol=None,
                    vocab: dict | None = None) -> str:
     """The configuration screen: what is on, what it costs, how to change it.

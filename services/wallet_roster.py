@@ -506,23 +506,27 @@ def prepare(now: int | None = None) -> dict:
         return {"state": "NETTED", "netted": len(ids),
                 "baseline": b["state"], "built": built}
     added, removed = _card_rows(changes)
-    try:
-        import config
-        base = (getattr(config, "PUBLIC_URL", "") or "").rstrip("/")
-    except Exception:                                        # noqa: BLE001
-        base = ""
     # The card's Dashboard link (CARD SYSTEM v3 meta): the good-wallets
-    # page, where every wallet past the card's three is listed. None
-    # without a PUBLIC_URL -- never a link to nowhere.
-    text = render.roster_update_card(
-        added, removed, good=good_count(),
-        dashboard=f"{base}/admin/good-wallets" if base else None)
+    # page, where every wallet past the card's three is listed.
+    text = render.roster_update_card(added, removed, good=good_count(),
+                                     dashboard=_dashboard())
     return {"state": "READY", "baseline": b["state"], "built": built,
             "ids": ids, "added": len(added), "removed": len(removed),
             "netted": len(ids) - len(changes), "text": text,
             # The fact is THIS window's changes; the time makes a retry
             # after a failed send a new delivery rather than "already".
             "event": f"roster:{ids[0]}-{ids[-1]}:{t}"}
+
+
+def _dashboard() -> str | None:
+    """The dashboard's good-wallets page for the card's meta line, or None
+    without `PUBLIC_URL` -- a link to nowhere is worse than none."""
+    try:
+        import config
+        base = (config.PUBLIC_URL or "").rstrip("/")
+    except Exception:                                        # noqa: BLE001
+        return None
+    return f"{base}/admin/good-wallets" if base else None
 
 
 #: The last update's outcome, for /health. In memory: a restart forgets the

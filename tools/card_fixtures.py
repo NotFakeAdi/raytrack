@@ -655,6 +655,10 @@ ALERT_FIXTURES += [
        lambda: _roster(added=False, good=None), budget="digest",
        kind="roster", group="5B Digests",
        renderer="render.roster_update_card"),
+    _f("good wallets roster · 30 out, the rest counted",
+       lambda: _roster(added=False, many=True), budget="digest",
+       kind="roster", group="5B Digests",
+       renderer="render.roster_update_card"),
 ]
 
 
@@ -948,9 +952,10 @@ def _wallet_update(**over):
         render.copy_row(sub["wallet"]))}
 
 
-def _roster(added=True, good=57):
+def _roster(added=True, good=57, many=False):
     """M15 through `render.roster_update_card` on the rows
-    `wallet_roster._card_rows` builds."""
+    `wallet_roster._card_rows` builds. `many`: thirty removals, the busiest
+    window -- three shown, the rest counted for the dashboard."""
     from audit import render
     ins = [{"chain": "solana", "wallet": UNCLE, "name": "UncleWhale",
             "after": "PROVEN", "realised_usd": 12_000.0,
@@ -964,6 +969,9 @@ def _roster(added=True, good=57):
     removed = [{"chain": "solana", "wallet": OTHER, "name": None,
                 "before": "CONSISTENT", "after": "INCONSISTENT",
                 "why": "record turned: 9 losses in a row"}]
+    if many:
+        removed = [dict(removed[0], wallet=f"Gone{k:02d}" + "g" * 36
+                        + f"{k:04d}") for k in range(30)]
     return render.roster_update_card(
         ins if added else [], removed, good=good,
         dashboard=f"{DASH}/admin/good-wallets"), None
@@ -982,40 +990,61 @@ async def _capture_alpha(fn, *args):
         await fn(*args)
     finally:
         wa.DEL.dispatch = saved
-    return got.get("text") or ""
+    return got.get("text") or "", (got.get("meta") or {}).get("reply_markup")
 
 
-def _volume():
+HIGGS_WATCH = {"token": HIGGS, "chain": "solana", "symbol": "HIGGS",
+               "latest_mc": 1_400_000.0}
+
+
+def _volume(**over):
     import asyncio
     import services.wallet_alpha_alerts as wa
-    watch = {"token": HIGGS, "chain": "solana", "symbol": "HIGGS",
-             "latest_mc": 1_400_000.0}
     verdict = {"baseline_usd": 268_000.0, "recent_usd": 1_900_000.0,
-               "ratio": 7.1, "sustained": 4, "buyers_ratio": 3.2}
-    return asyncio.run(_capture_alpha(wa.volume_surge, watch, verdict)), None
+               "ratio": 7.1, "sustained": 4, "buyers_ratio": 3.2, **over}
+    with public_url():
+        return asyncio.run(_capture_alpha(wa.volume_surge, HIGGS_WATCH,
+                                          verdict))
 
 
-def _coordinated():
+def _coordinated(linked: bool = True, **over):
+    """The crowd read is stubbed (no store here): `linked` is the operator
+    pass having found three of the four sharing a funder."""
     import asyncio
     import services.wallet_alpha_alerts as wa
-    watch = {"token": HIGGS, "chain": "solana", "symbol": "HIGGS",
-             "latest_mc": 1_400_000.0}
+    crowd = ({"wallets": 4, "independent": 2, "linked_wallets": 3,
+              "linked_groups": [{"evidence": "share a funder"}],
+              "note": "Probably one operator, from observable evidence. Not "
+                      "proof of common ownership, and never verified.",
+              "words": "<b>4</b> wallets (<b>2</b> independent — 3 share a "
+                       "funder)"} if linked else
+             {"wallets": 4, "independent": 4, "linked_groups": [],
+              "note": None, "words": "<b>4</b> wallets"})
     group = {"kind": "BUNDLE-LIKE", "wallets": 4, "usd": 31_000.0,
              "span_seconds": 11, "shared_funder": FUNDER,
              "shared_funded": 3, "members": [UNCLE, CALID, OTHER, WHALE2],
-             "basis": "shared funder in the slot window",
-             "verified_why": "no bundle-proof source is read",
-             "first_ts": int(time.time()) - 60}
-    return asyncio.run(_capture_alpha(wa.coordinated_buy, watch, group)), None
+             "basis": "tracked wallets only, bucketed by timestamp rather "
+                      "than slot -- a weaker reading than a holder scan's",
+             "verified_why": "no bundle-proof source (block-engine bundle "
+                             "ids) is read, so nothing is marked verified",
+             "first_ts": int(time.time()) - 60, **over}
+    saved = wa._crowd
+    wa._crowd = lambda *a, **k: crowd
+    try:
+        with public_url():
+            return asyncio.run(_capture_alpha(wa.coordinated_buy,
+                                              HIGGS_WATCH, group))
+    finally:
+        wa._crowd = saved
 
 
 def _ops(which: str):
-    from ops import cards
+    from ops import cards, contract as c
     now = int(time.time())
     if which == "incident":
         return cards.incident_card({
             "subsystem": "Base poller", "detected_at": now - 840,
-            "title": "Base poller stalled", "severity": "high",
+            "title": "Base poller stalled", "severity": "P1",
             "occurrences": 4, "id": 182, "needs_human": True,
             "repair_packet": {
                 "facts": {"last block": "21,404,113", "behind": "14m",
@@ -1024,29 +1053,91 @@ def _ops(which: str):
                 "likely_module": "audit/watch.py",
                 "last_healthy_release": ".406",
                 "suggested_test": "test_base_poller_resumes_after_a_refusal"}}), None
-    if which == "repaired":
-        return cards.repaired({"subsystem": "Base poller", "verified": True,
-                               "created_at": now - 120,
-                               "action": "restarted the poller",
-                               "verification_result": "blocks advancing"}), None
+    if which in ("repaired", "repair_degraded"):
+        ok = which == "repaired"
+        return cards.repaired({
+            "subsystem": "backfill_worker", "verified": ok,
+            "created_at": now - 120, "issue": "worker crashed",
+            "action": "restarted the worker",
+            "previous_state": "BLOCKED/CRASHED",
+            "new_state": "HEALTHY" if ok else "BLOCKED/CRASHED",
+            "verification_result": ("passes advancing" if ok else
+                                    "still CRASHED after the restart"),
+            "repair_version": 3, "attempts": 1 if ok else 2}), None
     if which == "repair_failed":
         return cards.repair_failed(
             {"subsystem": "Helius webhook", "created_at": now - 300,
-             "action": "re-registered the webhook"},
+             "action": "re-registered the webhook", "attempts": 3,
+             "repair_version": 3},
             {"title": "webhook returns 401", "needs_human": True}), None
-    if which == "qa":
+    if which in ("qa", "qa_unavailable"):
+        if which == "qa_unavailable":
+            return cards.qa_card(
+                {"release": ".407", "state": c.QA_UNAVAILABLE,
+                 "kind": "browser", "trigger": "SCHEDULE",
+                 "why": "no browser runner has claimed the job",
+                 "finished_at": now - 60}, []), None
         return cards.qa_card(
             {"release": ".407", "routes_checked": 41, "passed": 38,
-             "warned": 1, "failed": 2, "finished_at": now - 60},
-            [{"route": "/admin/tokens", "severity": "fail",
-              "why": "500 on load"},
-             {"route": "/admin/ops", "severity": "fail",
-              "why": "blank panel"}]), None
+             "warned": 1, "failed": 2, "kind": "semantic",
+             "trigger": "RELEASE", "finished_at": now - 60},
+            [{"route": "/admin/tokens", "severity": "P1",
+              "problem": "500 on load", "viewport": "390"},
+             {"route": "/admin/ops", "severity": "P2",
+              "problem": "blank panel"}]), None
+    if which == "sell_fallback":
+        # A sell has no wallet_alert card: the home room gets this one.
+        with public_url():
+            return cards.card(
+                c.LARGE_SELL, subject="$BOCCA", address=BOCCA,
+                address_label="CA", chain="solana", at=now - 30,
+                metrics={"size": "$11k", "share": "35%", "MC": None},
+                assessment="Sold 35% of the bag",
+                why=["realised: unknown, the sale was not priced"],
+                unknown=["the price at the sale"],
+                context={"wallet": UNCLE}, coverage="partially priced"), None
     return cards.card("PROVIDER_COOLDOWN", subject="GeckoTerminal",
                       chain="solana", at=now - 60,
                       why=["429 on 6 of 10 calls", "cooling down 5m"],
                       unknown=["whether the budget resets at 00:00"],
                       coverage="market reads only"), None
+
+
+def _notes(which: str):
+    """The announcements and the approval gate (PANEL)."""
+    import os
+    import tempfile
+    if which == "announce":
+        import announce
+        return announce.post(), None
+    if which in ("approve", "going_to"):
+        import importlib
+        import config
+        import broadcast
+        saved = os.environ.get("DATA_DIR")
+        os.environ["DATA_DIR"] = tempfile.mkdtemp()
+        try:
+            importlib.reload(config)
+            importlib.reload(broadcast)
+            import announce
+            bid = broadcast.propose("announcement", announce.post(),
+                                    [-1001, -1002, 5359526260], "note")
+            row = broadcast.get(bid)
+            if which == "approve":
+                return broadcast.card(bid, row), broadcast.keyboard(bid, 3)
+            return broadcast.recipients(row, {"-1001": "Alpha room"}), None
+        finally:
+            if saved is None:
+                os.environ.pop("DATA_DIR", None)
+            else:
+                os.environ["DATA_DIR"] = saved
+            importlib.reload(config)
+            importlib.reload(broadcast)
+    if which.startswith("setup:"):
+        import intro
+        i = int(which.split(":", 1)[1])
+        return intro.page(i), intro.keyboard(i)
+    raise KeyError(which)
 
 
 def _panel(which: str):
@@ -1150,7 +1241,8 @@ def _panel(which: str):
     if which.startswith("help"):
         import helpmenu
         topic = which.split(":", 1)[1] if ":" in which else "home"
-        return helpmenu.panel(topic), helpmenu.keyboard(topic)
+        return (helpmenu.panel(topic, is_admin=True),
+                helpmenu.keyboard(topic, is_admin=True))
     if which == "release":
         import changelog
         entries = [v for v in vars(changelog).values()
@@ -1254,7 +1346,7 @@ def _panel(which: str):
         import intro
         part = which.split(":", 1)[1]
         if part == "greeting":
-            return intro.GREETING, intro.keyboard(0)
+            return intro.GREETING.format(owner="owner"), None
         if part == "nudge":
             return intro.NUDGE, intro.nudge_keyboard()
         return intro.addressing_card(), None
@@ -1272,20 +1364,6 @@ def _g(group, name, build, renderer, *, budget="alert", kind=None,
 
 
 PENDING: list[Fixture] = [
-    _g("5A Market signals", "volume surge", _volume,
-       "services.wallet_alpha_alerts.volume_surge", kind="volume"),
-    _g("5A Market signals", "coordinated buy", _coordinated,
-       "services.wallet_alpha_alerts.coordinated_buy", kind="coordinated"),
-    _g("5C Ops", "incident", lambda: _ops("incident"),
-       "ops.cards.incident_card", budget="ops", kind="incident"),
-    _g("5C Ops", "repaired", lambda: _ops("repaired"), "ops.cards.repaired",
-       budget="ops", kind="repaired"),
-    _g("5C Ops", "repair failed", lambda: _ops("repair_failed"),
-       "ops.cards.repair_failed", budget="ops", kind="repair_failed"),
-    _g("5C Ops", "QA failed", lambda: _ops("qa"), "ops.cards.qa_card",
-       budget="ops", kind="qa"),
-    _g("5C Ops", "generic ops signal", lambda: _ops("generic"),
-       "ops.cards.card", budget="ops", kind="ops_signal"),
     _g("5D Commands", "/price", lambda: _panel("price"), "render.price_card",
        budget="panel", kind="price"),
     _g("5D Commands", "/holders", lambda: _panel("holders"),
@@ -1315,10 +1393,6 @@ PENDING: list[Fixture] = [
        budget="panel", kind="wallet"),
     _g("5D Commands", "dormant picker", lambda: _panel("dormant_picker"),
        "render.dormant_picker", budget="panel", kind="dormant"),
-    _g("5D Commands", "/help home", lambda: _panel("help"), "helpmenu.panel",
-       budget="panel", kind="help"),
-    _g("5D Commands", "/help track", lambda: _panel("help:track"),
-       "helpmenu.panel", budget="panel", kind="help"),
     _g("5E Commands", "scan deep dive (one holder)",
        lambda: _panel("deep_dive"), "render.wallet", budget="panel",
        kind="wallet"),
@@ -1344,17 +1418,75 @@ PENDING: list[Fixture] = [
     _g("5E Announcements", "daily report (first message)",
        lambda: _panel("daily"), "render.daily_report", budget="panel",
        kind="daily_report"),
-    _g("5E Announcements", "release card", lambda: _panel("release"),
-       "changelog.card", budget="panel", kind="release"),
-    _g("5E Announcements", "welcome", lambda: _panel("intro:greeting"),
-       "intro.GREETING", budget="panel", kind="welcome"),
-    _g("5E Announcements", "nudge", lambda: _panel("intro:nudge"),
-       "intro.NUDGE", budget="panel", kind="welcome"),
-    _g("5E Announcements", "how to reach me",
-       lambda: _panel("intro:addressing"), "intro.addressing_card",
-       budget="panel", kind="notice"),
     _g("5E Announcements", "locked room", lambda: _panel("locked"),
        "access.locked_message", budget="panel", kind="locked"),
 ]
+
+#: CARD SYSTEM v3, family 7 (ops) and the announcements: on cardkit, so in
+#: the registry the skeleton test measures under CARDKIT_STRICT=1.
+_TOK = frozenset({"token", "unsolicited"})
+OPS_AND_NOTES: list[Fixture] = [
+    _f("volume surge · held, broadening", _volume, kind="volume",
+       traits=_TOK, mint=HIGGS, group="5A Market signals",
+       renderer="render.volume_surge_card"),
+    _f("volume surge · buyer counts unavailable",
+       lambda: _volume(buyers_ratio=None, why_buyers="no buyer counts"),
+       kind="volume", traits=_TOK, mint=HIGGS, group="5A Market signals",
+       renderer="render.volume_surge_card"),
+    _f("coordinated buy · bundle-like, shared funder", _coordinated,
+       kind="coordinated", traits=_TOK, mint=HIGGS,
+       group="5A Market signals", renderer="render.coordinated_card"),
+    _f("coordinated buy · no funder, unpriced",
+       lambda: _coordinated(False, kind="COORDINATED ACTIVITY", usd=None,
+                            shared_funder=None, shared_funded=0),
+       kind="coordinated", traits=_TOK, mint=HIGGS,
+       group="5A Market signals", renderer="render.coordinated_card",
+       note="H1"),
+    _f("incident", lambda: _ops("incident"), budget="ops", kind="incident",
+       group="5C Ops", renderer="ops.cards.incident_card"),
+    _f("repaired and verified", lambda: _ops("repaired"), budget="ops",
+       kind="repaired", group="5C Ops", renderer="ops.cards.repaired"),
+    _f("repair ran, not verified", lambda: _ops("repair_degraded"),
+       budget="ops", kind="degraded", group="5C Ops",
+       renderer="ops.cards.repaired"),
+    _f("repair failed", lambda: _ops("repair_failed"), budget="ops",
+       kind="repair_failed", group="5C Ops",
+       renderer="ops.cards.repair_failed"),
+    _f("QA failed", lambda: _ops("qa"), budget="ops", kind="qa",
+       group="5C Ops", renderer="ops.cards.qa_card"),
+    _f("QA unavailable", lambda: _ops("qa_unavailable"), budget="ops",
+       kind="qa", group="5C Ops", renderer="ops.cards.qa_card"),
+    _f("generic ops signal", lambda: _ops("generic"), budget="ops",
+       kind="ops_signal", group="5C Ops", renderer="ops.cards.card"),
+    _f("large sell · the generic card's fallback",
+       lambda: _ops("sell_fallback"), budget="ops", kind="sell",
+       group="5C Ops", renderer="ops.cards.card"),
+    _f("release card", lambda: _panel("release"), budget="panel",
+       kind="release", group="5E Announcements", renderer="changelog.card"),
+    _f("what's new (public note)", lambda: _notes("announce"),
+       budget="panel", kind="note", group="5E Announcements",
+       renderer="announce.post"),
+    _f("approve a broadcast", lambda: _notes("approve"), budget="panel",
+       kind="approve", group="5E Announcements",
+       renderer="broadcast.card"),
+    _f("where a broadcast goes", lambda: _notes("going_to"),
+       budget="panel", kind="chats", group="5E Announcements",
+       renderer="broadcast.recipients"),
+    _f("welcome", lambda: _panel("intro:greeting"), budget="panel",
+       kind="welcome", group="5E Announcements", renderer="intro.GREETING"),
+    *[_f(f"setup page {i + 1}/3", lambda i=i: _notes(f"setup:{i}"),
+         budget="panel", kind="welcome", group="5E Announcements",
+         renderer="intro.page") for i in range(3)],
+    _f("nudge", lambda: _panel("intro:nudge"), budget="panel",
+       kind="settings", group="5E Announcements", renderer="intro.NUDGE"),
+    _f("how to reach me", lambda: _panel("intro:addressing"),
+       budget="panel", kind="notice", group="5E Announcements",
+       renderer="intro.addressing_card"),
+    *[_f(f"/help {p}", lambda p=p: _panel(f"help:{p}"), budget="panel",
+         kind="help", group="5D Commands", renderer="helpmenu.panel")
+      for p in ("home", "track", "wallets", "audit", "watch", "commands",
+                "admin")],
+]
+ALERT_FIXTURES += OPS_AND_NOTES
 
 GALLERY: list[Fixture] = ALERT_FIXTURES + PENDING

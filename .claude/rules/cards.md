@@ -127,4 +127,7 @@ the Write tool. `alerts._track_row` returns ROWS (a list of button lists):
 splat it into `cardkit.keyboard`, or the keyboard falls back to the copy row
 alone. Every tracked card's room context is `deliver`'s `for_room` -- never
 add a header line or TESTING_NOTICE back (a crowd card: DYOR only).
+Telegram cannot NEST a `<blockquote>` (it refuses the whole message): a card
+that quotes another card -- `broadcast.card`, the approval preview -- opens
+the inner quotes up (`broadcast._quoted`).
 

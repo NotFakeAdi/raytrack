@@ -10078,9 +10078,16 @@ VERSION = RELEASES[0]["version"]
 
 
 def card(entry: dict) -> str:
-    L = [f"🔧 <b>Updated</b> · <code>{entry['version']}</code>"]
-    if entry.get("headline"):
-        L += ["", f"<i>{entry['headline']}</i>"]
+    """One release, as the home room reads it (CARD SYSTEM v3, PANEL budget;
+    owner 2026-10-10: "all these alert cards aren't looking good,
+    unorganised ... design it like a pro"): line 1 the release and its
+    version -- the string /health shows, tap-to-copy -- the headline under
+    it, then one titled quote per section and the /help pointer last.
+
+    The entries are trusted HTML written by hand (escaped there: a bare "&"
+    once cost four announcements, see the tests), so the items go in as they
+    are; only the section titles are cardkit's."""
+    from audit import cardkit as kit
     # "known" last, and it exists because a release that adds a chain also has
     # to say what that chain cannot do yet. Without a section for it the lines
     # were written into the entry and silently dropped by this loop, which is
@@ -10090,30 +10097,46 @@ def card(entry: dict) -> str:
     # describes, repeated by the fix for it. The lesson did not take because
     # the loop is the only place that knows which keys exist, and an entry with
     # an unknown key still looks completely correct at the call site.
-    for key, title in (("added", "ADDED"), ("changed", "CHANGED"),
-                       ("fixed", "FIXED"), ("removed", "REMOVED"),
-                       ("notes", "WORTH KNOWING"),
-                       ("known", "WHAT IT STILL CANNOT DO")):
-        items = entry.get(key) or []
-        if items:
-            L += ["", f"<b>{title}</b>"] + [f"• {i}" for i in items]
-    L += ["", "<i>/help for everything it does.</i>"]
-    out = "\n".join(L)
-    if len(out) <= 4096:
-        return out
-    # Cut at a bullet boundary and SAY so. This used to be a bare [:4096],
-    # which sliced an entry mid-word and dropped the rest without a trace --
-    # a release note quietly losing its last item is the same failure the
-    # docstring at the top of this file describes happening twice already,
-    # and the only clue was that the card ended in the middle of a sentence.
-    keep, total = [], 0
-    tail = "\n\n<i>…trimmed to fit one message. /help for everything.</i>"
-    for line in L:
-        if total + len(line) + 1 > 4096 - len(tail):
-            break
-        keep.append(line)
-        total += len(line) + 1
-    return "\n".join(keep) + tail
+    secs = [(title, [f"• {i}" for i in (entry.get(key) or [])])
+            for key, title in (("added", "Added"), ("changed", "Changed"),
+                               ("fixed", "Fixed"), ("removed", "Removed"),
+                               ("notes", "Worth knowing"),
+                               ("known", "What it still cannot do"))]
+    secs = [(t, items) for t, items in secs if items]
+
+    def build(sections, trimmed=False):
+        return kit.card(
+            kit.head("release", slot_html=f"<code>{kit.esc(entry['version'])}</code>"),
+            top=[entry.get("headline")],
+            sections=[kit.section(t, *items) for t, items in sections],
+            foot=[kit.meta(bits=[
+                "…trimmed to fit one message" if trimmed else None,
+                "/help for everything it does"])],
+            budget=kit.PANEL, name=f"release {entry['version']}")
+
+    def size(sections):
+        # The sent length before `fit()` sees it: fit would drop a whole
+        # section to make room, and a release note must lose a bullet, said,
+        # rather than a section, unsaid.
+        head = len(kit.head("release")) + len(kit.esc(entry["version"])) + 16
+        line = len(entry.get("headline") or "") + 1
+        foot = len("<i>…trimmed to fit one message · /help for everything "
+                   "it does</i>") + 2
+        return head + line + foot + sum(len(kit.section(t, *items)) + 2
+                                        for t, items in sections)
+
+    if size(secs) <= 4096:
+        return build(secs)
+    # Drop whole bullets from the end and SAY so. This used to be a bare
+    # [:4096], which sliced an entry mid-word and dropped the rest without a
+    # trace -- a release note quietly losing its last item is the same
+    # failure the docstring at the top of this file describes happening
+    # twice already, and the only clue was that the card ended in the middle
+    # of a sentence.
+    while secs and size(secs) > 4096:
+        t, items = secs[-1]
+        secs = secs[:-1] + ([(t, items[:-1])] if len(items) > 1 else [])
+    return build(secs, trimmed=True)
 
 
 def since(last_version: str | None) -> list[dict]:

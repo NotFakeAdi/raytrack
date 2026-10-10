@@ -22,16 +22,14 @@ nothing legacy produces any of these.
 EVERY CARD IS SELF-CONTAINED (section 75). What happened, the market state,
 the wallet's record, why it matters, and the context that changes its
 meaning. Unknowns appear only where material, and a failed lookup is never
-printed as a finding. And every card is a GLANCE (CARD STYLE v2, the owner:
-"any card we get, I dont want too long info. Be precise"): no blank lines,
-one fact a line, the token's CA and any wallet whole in <code> to copy.
+printed as a finding. And every card is CARD SYSTEM v3 (owner 2026-10-10:
+"design it like a pro"): drawn by `audit/render.py` on `audit/cardkit.py`,
+the CA whole in <code>, the copy buttons in the dispatch meta.
 
 IT NEVER RAISES. It is called from a worker that has already done the
 useful work; an exception here would cost the pass to save a message.
 """
 from __future__ import annotations
-
-import html
 
 from ops import contract as c, delivery as DEL
 
@@ -232,18 +230,18 @@ async def roster_update(text: str, *, event: str,
     return got
 
 
-def _usd(v) -> str:
-    if v is None:
-        return "unknown"
-    v = float(v)
-    for cut, suf in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
-        if abs(v) >= cut:
-            return f"${v / cut:,.1f}{suf}"
-    return f"${v:,.0f}"
-
-
-def _name(w: dict) -> str:
-    return w.get("symbol") or (w.get("token") or "")[:12]
+def _token_page(watch: dict) -> str | None:
+    """The dashboard's token page for a market-signal card, or None without
+    `PUBLIC_URL` -- a link to nowhere is worse than none."""
+    try:
+        import config
+        base = (config.PUBLIC_URL or "").rstrip("/")
+    except Exception:                                        # noqa: BLE001
+        return None
+    if not (base and watch.get("token")):
+        return None
+    return (f"{base}/admin/tokens/{watch.get('chain') or 'solana'}/"
+            f"{watch['token']}")
 
 
 def _crowd(chain, wallets: list, n: int, noun: str = "tracked wallet") -> dict:
@@ -271,61 +269,33 @@ def _crowd(chain, wallets: list, n: int, noun: str = "tracked wallet") -> dict:
 async def volume_surge(watch: dict, verdict: dict) -> dict:
     """§16E. Volume that held, with the evidence that it held.
 
-    THE CARD IS THE REFUSALS. `intel/volume_regime` spends most of itself
-    deciding this is not a spike, not wash and not one large buy, and a
-    card that printed "volume up 7x" would throw all of that away and
-    read exactly like the alert this one exists not to be. So it prints
+    THE CARD IS THE REFUSALS (`render.volume_surge_card`, CARD SYSTEM v3):
     what the baseline was, how many readings held, and whether the buyer
-    count broadened -- which is the sentence that separates more people
-    arriving from the same people trading more.
-
-    §18: every alert explains why it fired.
+    count broadened. §18: every alert explains why it fired. The CA rides
+    as a 📋 Copy CA button beside it.
     """
-    name = _name(watch)
-    head = f"📊 <b>VOLUME SURGE</b> · <b>{html.escape(name)}</b>"
-    if watch.get("latest_mc"):
-        head += f" · MC {_usd(watch.get('latest_mc'))}"
-    lines = [head]
-    base, now_ = verdict.get("baseline_usd"), verdict.get("recent_usd")
-    held = verdict.get("sustained")
-    vol = []
-    if base is not None and now_ is not None:
-        vol.append(f"24h volume {_usd(base)} → {_usd(now_)} "
-                   f"({verdict.get('ratio')}x)")
-    if held:
-        vol.append(f"held {held} readings in a row — not one spike")
-    if vol:
-        lines.append(" · ".join(vol))
-    if verdict.get("buyers_ratio"):
-        lines.append(f"Unique buyers {verdict['buyers_ratio']}x — "
-                     f"more people, not more trades")
-    elif verdict.get("why_buyers"):
-        # Stated, never implied. A surge we could not test for broadening
-        # is a weaker claim than one we could, and the card says which.
-        lines.append("<i>Buyer counts unavailable — the broadening test "
-                     "could not run</i>")
-    if watch.get("token"):
-        lines.append(f"🪙 <b>CA</b> <code>{html.escape(watch['token'])}</code>")
+    from audit import render
     return await DEL.dispatch(
         c.VOLUME_SURGE, chain=watch.get("chain"), subject=watch.get("token"),
         # The RATIO BAND is in the key, not the ratio: keying on the exact
         # number would make 7.0x and 7.1x two conversations and send the
         # same surge twice an hour as it drifted.
         event=f"volsurge:{watch.get('token')}:{int(verdict.get('ratio') or 0)}",
-        text="\n".join(lines), meta={"ratio": verdict.get("ratio"),
-                                     "sustained": held})
+        text=render.volume_surge_card(watch, verdict,
+                                      dashboard=_token_page(watch)),
+        meta={"ratio": verdict.get("ratio"), "sustained": verdict.get("sustained"),
+              "reply_markup": render.cardkit.keyboard(
+                  render.cardkit.copy_buttons(None, watch.get("token")))})
 
 
 async def coordinated_buy(watch: dict, group: dict) -> dict:
     """§16C/§18. Wallets that bought together, and how sure that is.
 
-    THE CARD'S JOB IS THE QUALIFIER. "Six wallets, $31k, within eleven
-    seconds" reads as proof of a bundle and is not one -- a tight window
-    beside a shared funder is a PATTERN, nothing here says who controls
-    a wallet, and no bundle-proof source is read. So the evidence leads,
-    the basis is printed, and the word verified never appears.
+    THE CARD'S JOB IS THE QUALIFIER (`render.coordinated_card`): the
+    evidence leads, the reason line says it is not proof and never
+    verified, and the basis is printed every time.
     """
-    name = _name(watch)
+    from audit import render
     n = int(group.get("wallets") or 0)
     # Section 26: the operator pass's stored links, counted once, from ONE
     # read over the group's members. The coordination itself is this pass's
@@ -333,31 +303,16 @@ async def coordinated_buy(watch: dict, group: dict) -> dict:
     # they are.
     crowd = _crowd(watch.get("chain"), list(group.get("members") or []), n,
                    noun="wallet")
-    head = (f"🧩 <b>{html.escape(str(group.get('kind', 'COORDINATED')))}</b>"
-            f" · <b>{html.escape(name)}</b>")
-    if watch.get("latest_mc"):
-        head += f" · MC {_usd(watch.get('latest_mc'))}"
-    lines = [head,
-             f"{crowd['words']} · {_usd(group.get('usd'))} combined · "
-             f"within <b>{group.get('span_seconds')}s</b>"]
-    if group.get("shared_funder"):
-        # Whole, in <code>: a cut address in a code tag is a paste that
-        # fails silently.
-        lines.append(f"{group.get('shared_funded')} funded by "
-                     f"<code>{html.escape(str(group['shared_funder']))}</code>")
-    # The limitation, every time, in the card itself.
-    lines.append(f"<i>{group.get('basis')}. {group.get('verified_why')}.</i>")
-    if crowd.get("note"):
-        lines.append(f"<i>Linked: {crowd['note']}</i>")
-    if watch.get("token"):
-        lines.append(f"🪙 <b>CA</b> <code>{html.escape(watch['token'])}</code>")
     return await DEL.dispatch(
         c.BUNDLE_LIKE, chain=watch.get("chain"), subject=watch.get("token"),
         # Keyed on the group's FIRST trade, so the same group found again
         # on the next pass is the same conversation rather than a second
         # alert about one event.
         event=f"coord:{watch.get('token')}:{group.get('first_ts')}",
-        text="\n".join(lines),
+        text=render.coordinated_card(watch, group, crowd,
+                                     dashboard=_token_page(watch)),
         meta={"wallets": group.get("wallets"),
               "independent": crowd["independent"], "usd": group.get("usd"),
-              "verified": 0})
+              "verified": 0,
+              "reply_markup": render.coordinated_keyboard(
+                  group, watch.get("token"))})

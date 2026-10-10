@@ -1733,6 +1733,36 @@ def test_the_public_note_needs_a_signature():
           any(c > 0 for c in row["chats"]), True)
     check("the preview carries the whole text", post[:40] in broadcast.card(bid, row), True)
 
+def test_a_v3_card_through_the_approval_gate_is_never_a_nested_quote():
+    """CARD SYSTEM v3 put the public note's news in quotes (owner
+    2026-10-10: "design it like a pro"), and the approval card quotes the
+    whole proposed message. Telegram cannot nest a blockquote: it refuses
+    the WHOLE message, so the owner would get no approval card and nothing
+    could ever be approved. The gate opens the inner quotes up instead --
+    every word kept, in order, inside the one quote."""
+    import importlib, os, re, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config; importlib.reload(config)
+    import announce, broadcast; importlib.reload(broadcast)
+    post = announce.post()
+    check("the note has quotes of its own", post.count("<blockquote>") >= 2,
+          True)
+    bid = broadcast.propose("announcement", post, [-1, -2], "note")
+    card = broadcast.card(bid, broadcast.get(bid))
+    depth, worst = 0, 0
+    for m in re.finditer(r"<(/?)blockquote", card):
+        depth += -1 if m.group(1) else 1
+        worst = max(worst, depth)
+    check("the approval card never nests a quote", worst, 1)
+    check("and is HTML Telegram accepts", _tg_html_errors(card), [])
+    from audit import cardkit
+    check("every word of the note is still in it",
+          all(w in cardkit.visible(card)
+              for w in ("Two features were removed", "not supported",
+                        "do your own research before buying anything")),
+          True)
+
+
 def test_a_chat_can_be_scheduled_out_from_outside_it():
     """Reported: "/terminatebot server name cuz if its private I cant access
     ... through /chats add a button to terminate then ask for how many days".
@@ -2611,18 +2641,38 @@ def test_every_alert_card_follows_the_one_skeleton():
               "ops.cards.wallet_alert", "alerts.buy_card",
               "alerts.sell_card", "alerts.transfer_card",
               "alerts.followup_card", "alerts.confluence_card",
+              # the follow-ups and digests
               "render.tracked_multiple", "render.followup",
               "render.tracking_update", "render.wallet_track_update",
-              "render.roster_update_card"}, True)
+              "render.roster_update_card",
+              # family 7 (ops) and the announcements
+              "render.volume_surge_card", "render.coordinated_card",
+              "ops.cards.incident_card", "ops.cards.repaired",
+              "ops.cards.repair_failed", "ops.cards.qa_card",
+              "ops.cards.card", "changelog.card", "announce.post",
+              "broadcast.card", "broadcast.recipients", "intro.GREETING",
+              "intro.page", "intro.NUDGE", "intro.addressing_card",
+              "helpmenu.panel"}, True)
     import inspect
     import re as _re
     import alerts
+    import announce
+    import broadcast
+    import changelog
+    import helpmenu
+    import intro
     from audit import render
+    from ops import cards as ops_cards
     for fn in (render.watch_alert, render.watch_dca, alerts.buy_card,
                alerts.sell_card, alerts.transfer_card, alerts.followup_card,
                alerts.confluence_card, render.tracked_multiple,
                render.followup, render.tracking_update,
-               render.wallet_track_update, render.roster_update_card):
+               render.wallet_track_update, render.roster_update_card,
+               render.volume_surge_card, render.coordinated_card,
+               ops_cards.card, ops_cards.repaired, ops_cards.repair_failed,
+               ops_cards.incident_card, ops_cards.qa_card, changelog.card,
+               announce.post, broadcast.card, broadcast.recipients,
+               intro.page, helpmenu._page):
         src = inspect.getsource(fn)
         check(f"{fn.__name__} is assembled by cardkit, not by hand",
               (bool(_re.search(r"\b(cardkit|kit)\.card\(", src)),
@@ -32331,23 +32381,33 @@ def test_an_operations_card_never_promises_and_never_pads():
                       assessment="High-interest signal",
                       why=["four early buyers returned", ""],
                       counter=[], unknown=["who is selling"])
-    check("the title is the allowed phrase", "[ALPHA CANDIDATE]" in text,
+    # CARD SYSTEM v3 (owner 2026-10-10: "all these alert cards aren't
+    # looking good, unorganised, poor texting and formatting ... design it
+    # like a pro"): the bracketed "[ALPHA CANDIDATE]" title and the WHY /
+    # COUNTER-EVIDENCE / UNKNOWN headings became line 1's CAPS tag, one panel
+    # of facts and one fold that says "Against" and "Not known" apart.
+    check("the title is the allowed phrase",
+          text.split("\n")[0].startswith("📡 <b>ALPHA CANDIDATE</b> · $TOKEN"),
           True)
     check("a metric nobody read is absent, not zero",
           "Liquidity" in text, False)
     check("an empty section is omitted",
-          "COUNTER-EVIDENCE" in text, False)
-    check("and the one with content is present", "UNKNOWN" in text, True)
-    check("a blank bullet is dropped", "• \n" in text, False)
+          "Against" in text, False)
+    check("and the one with content is present",
+          "Not known: who is selling" in text, True)
+    check("a blank fact is dropped", "<blockquote>\n" in text
+          or "\n\n</blockquote>" in text, False)
     check("tags balance",
           all(text.count(f"<{t}>") == text.count(f"</{t}>")
               for t in ("b", "i", "code")), True)
+    check("the address is whole, to copy", "<code>So111</code>" in text, True)
 
     src = _io.open("ops/cards.py", encoding="utf-8").read()
     body = src.split("FORBIDDEN_WORDS", 1)[1].split("\n\n", 1)[1]
     for word in ("GOOD COIN", "GUARANTEED", "BUY NOW"):
         check(f"the renderer never writes {word!r}", word in body, False)
-    check("the card ends through render.fit", "render.fit(" in src, True)
+    check("every card is assembled by cardkit, which ends through fit()",
+          (src.count("kit.card(") >= 5, "[:" + "4096]" in src), (True, False))
 
     # A long name and a long address must not break it. §51.
     long_text = cards.card(c.WHALE_BUY, subject="X" * 400,
@@ -32357,6 +32417,44 @@ def test_an_operations_card_never_promises_and_never_pads():
           all(long_text.count(f"<{t}>") == long_text.count(f"</{t}>")
               for t in ("b", "i", "code")), True)
     check("and is within Telegram's limit", len(long_text) <= 4096, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_an_ops_card_never_prints_a_gap_as_a_finding():
+    """CARD SYSTEM v3 on the ops cards (owner 2026-10-10: "all these alert
+    cards aren't looking good ... design it like a pro"). The v2 repair
+    card printed "Issue: None" for a repair with no issue recorded, a
+    failed repair's unread state as "unchanged", and a QA run whose browser
+    half never ran under the INCIDENT title. Unknown is not a value: an
+    unrecorded fact is absent or said as such, an unverified repair is
+    never ✅, and an audit nobody ran is UNAVAILABLE, never a pass."""
+    from ops import cards, contract as c
+    _ops_store("ops-gaps.db")
+    rep = cards.repaired({"subsystem": "backfill_worker", "verified": False,
+                          "action": "restarted the worker"})
+    check("an unverified repair is degraded, not repaired",
+          (rep.startswith("🟡 <b>REPAIR DEGRADED</b>"), "✅" in rep),
+          (True, False))
+    check("and nothing unrecorded prints as None",
+          ("None" in rep, "Issue" in rep), (False, False))
+    check("its failed check is said as such",
+          "Check <i>did not pass</i>" in rep, True)
+    failed = cards.repair_failed({"subsystem": "Helius webhook",
+                                  "action": "re-registered the webhook"})
+    check("a failed repair's unread state is not recorded, never unchanged",
+          ("Now <i>not recorded</i>" in failed, "unchanged" in failed),
+          (True, False))
+    qa = cards.qa_card({"state": c.QA_UNAVAILABLE,
+                        "why": "no browser runner claimed the job"}, [])
+    check("an audit that could not run says UNAVAILABLE and why",
+          (qa.startswith("🧪 <b>QA UNAVAILABLE</b>"),
+           "no browser runner claimed the job" in qa, "PASSED" in qa,
+           "INCIDENT" in qa), (True, True, False, False))
+    gap = cards.card(c.LARGE_SELL, subject="$X",
+                     why=["realised: unknown, the sale was not priced"])
+    check("a fact whose value is a gap is italic, never a bold figure",
+          "Realised <i>unknown, the sale was not priced</i>" in gap, True)
 
 
 @_restores_ops_env
@@ -51505,6 +51603,7 @@ def test_the_good_wallets_card_names_each_wallet_its_quality_and_why():
     its address whole, a reason whole or not at all, the count in the meta
     -- assembled by `cardkit.card`."""
     import inspect
+    import re
     from audit import render
     added = [{"chain": "solana", "wallet": "CardAdd" + "a" * 37,
               "name": "Uncle <Joe>", "after": "PROVEN",

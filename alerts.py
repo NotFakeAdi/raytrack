@@ -1397,8 +1397,9 @@ def confluence_card(conf: dict, tok: dict, names: dict | None = None,
     big = (("AT LEAST " if floor else "") + _r_money(combined)
            if combined else None)
     strong = int(conf.get("tier") or ind) >= 4
-    # `enrich.token` defaults the symbol to the mint's first six characters
-    # when nothing names the token, and line 1 printed that as a ticker
+    # `enrich.token` defaulted the symbol to the mint's first six characters
+    # when nothing named the token (it writes "" now; a cached read can still
+    # carry the old placeholder), and line 1 printed that as a ticker
     # ("$BoCCa7"). No symbol is the short CA linked to its chart (the ONE
     # `_token_slot`), never a made-up ticker and never "$?".
     sym = tok.get("symbol")

@@ -18350,8 +18350,12 @@ def test_a_confluence_card_never_prints_enrichs_placeholder_as_a_ticker():
     import alerts
     import enrich
     from tools import card_fixtures as cf
-    check("the placeholder is what enrich.token writes",
-          '"symbol": mint[:6]' in inspect.getsource(enrich.token), True)
+    # enrich.token now starts the symbol as "" (test_an_unnamed_token_is_
+    # never_printed_as_its_address); the mint[:6] case stays covered for a
+    # cached read or stored row written before that.
+    src = inspect.getsource(enrich.token)
+    check("enrich.token writes no placeholder, an empty symbol",
+          ('"symbol": mint[:6]' in src, '"symbol": ""' in src), (False, True))
     conf = cf._crowd_conf("buy")
     for sym in (cf.BOCCA[:6], None, ""):
         line1 = alerts.confluence_card(

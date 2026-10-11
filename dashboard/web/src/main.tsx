@@ -1,6 +1,6 @@
 import React, { lazy } from "react";
 import ReactDOM from "react-dom/client";
-import { Link, RouterProvider, createBrowserRouter } from "react-router-dom";
+import { Link, RouterProvider, createBrowserRouter, redirect } from "react-router-dom";
 import App from "./App";
 // §55: CODE SPLITTING. Every page shipped in one 729 KB chunk, so the first
 // paint paid for forty pages to show one. The Command Centre (the index,
@@ -11,7 +11,6 @@ import App from "./App";
 // lines below, so a renamed binding would be a page QA cannot find.
 import Overview from "./pages/Overview";
 const Live = lazy(() => import("./pages/Live"));
-const WalletAlphaWatches = lazy(() => import("./pages/WalletAlphaWatches"));
 const Activity = lazy(() => import("./pages/Activity"));
 const Users = lazy(() => import("./pages/Users"));
 const UserDetail = lazy(() => import("./pages/UserDetail"));
@@ -97,7 +96,10 @@ const router = createBrowserRouter([
     children: [
       { index: true, element: <Overview /> },
       { path: "live", element: <Live /> },
-      { path: "live-tokens", element: <WalletAlphaWatches /> },
+      // Live Tokens was retired with the radar (2026-10-11); its tokens are
+      // on the Watchboard. A loader redirect, not an element, so an old
+      // bookmark lands somewhere useful and ops/routes.py sees no page.
+      { path: "live-tokens", loader: () => redirect("/admin/live") },
       { path: "activity", element: <Activity /> },
       { path: "users", element: <Users /> },
       { path: "users/:id", element: <UserDetail /> },

@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.418",
+        "headline": "Dashboard: Live Tokens removed",
+        "removed": [
+            "<b>Live Tokens</b> is gone from the sidebar and the Tokens tabs; it "
+            "was left over from the DEX Radar. Every token it listed is on the "
+            "<b>Watchboard</b>, and old links go there.",
+        ],
+    },
+    {
         "version": "2026.09.25.417",
         "headline": "Every card checked against what the bot really sends: fuller, and no number under the wrong name",
         "fixed": [

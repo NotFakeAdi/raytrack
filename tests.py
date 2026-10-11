@@ -36739,9 +36739,8 @@ def test_tracked_alerts_is_a_tab_beside_wallet_and_every_way_in_links_to_it():
           ('const TRACKED_HREF = "/admin/tracked-alerts";' in alerts,
            "to={TRACKED_HREF}" in alerts, '["buy", "Buy", NOT_WRITTEN]' in alerts,
            '["dca", "DCA", NOT_WRITTEN]' in alerts), (True, True, False, False))
-    live_tokens = src("dashboard/web/src/pages/WalletAlphaWatches.tsx")
-    check("a wallet-triggered token names its wallet as a link",
-          "address={r.first_tracked_wallet}" in live_tokens, True)
+    # The Live Tokens row's wallet link went with that page (retired
+    # 2026-10-11; test_live_tokens_is_gone_and_its_address_redirects).
     intel = src("dashboard/web/src/components/WalletIntel.tsx")
     check("the wallet page's Alerts slot renders the tracked cards and the way to all of them",
           ("const tr = a.tracked;" in intel, "All in Tracked Alerts →" in intel), (True, True))
@@ -39478,43 +39477,15 @@ def test_a_page_size_is_never_printed_as_a_total():
     check("and is named for the set it counts",
           'label="Wallets on its alerts"' in page, True)
 
-    # 3. THE LIVE TOKENS FIGURES ARE OVER THE WHOLE FILTERED SET.
-    _fresh_store()
-    for i in range(7):
-        engine.execute(
-            "INSERT INTO token_watches(chain,token,reason,status,started_at,"
-            "tracked_wallets,tracked_capital_usd,milestone,created_at,"
-            "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            ("solana", f"T{i}", "MANUAL_WATCH", "WATCHING", now,
-             3 if i < 4 else 1, 100.0, "2x" if i < 2 else None, now, now),
-            write=True)
-    tot = U.watch_totals(status="open")
-    check("every watch is counted, not the page", tot["total"], 7)
-    check("the crowd count is over all of them", tot["crowd"], 4)
-    check("so is the capital", tot["capital"], 700.0)
-    check("and the milestones", tot["milestones"], 2)
-    # The page's own list is capped and the figures are not.
-    rows = U.watches(status="open", limit=2)
-    check("while the list is still a page", len(rows), 2)
-    check("the totals are not derived from it", tot["total"] != len(rows), True)
+    # 3. The Live Tokens figures went with that page (2026-10-11).
     # The filter is ONE clause, shared, so a KPI cannot count a different
     # set from the list under it.
     src = inspect.getsource(U)
     check("one filter, two readers", src.count("def _watch_filter"), 1)
     check("the list reads it", "where, args = _watch_filter(status, reason)"
           in inspect.getsource(U.watches), True)
-    check("and so do the totals",
-          "_watch_filter(status, reason)" in inspect.getsource(U.watch_totals),
-          True)
-    route = inspect.getsource(product_api.watchlist)
-    check("the route sends them", "U.watch_totals(" in route, True)
-    wa = open("dashboard/web/src/pages/WalletAlphaWatches.tsx",
-              encoding="utf-8").read()
-    check("and the page stopped reducing its page",
-          "rows.reduce((n, r) => n + (r.tracked_capital_usd ?? 0), 0)" in wa,
-          False)
-    check("reading the server's figure instead",
-          "live.data?.capital ?? null" in wa, True)
+    # The totals, their route and the Live Tokens page that read them were
+    # retired together (2026-10-11).
 
     # 5. "WRITTEN TODAY" SAYS WHAT IT COUNTED.
     db = inspect.getsource(query_service.database_stats
@@ -53615,6 +53586,39 @@ def test_the_discord_mirror_registers_no_retired_command():
           [d for d in descs if retired.search(d)], [])
 
 
+def test_live_tokens_is_gone_and_its_address_redirects():
+    """Owner, 2026-10-11: "The old Live Tokens item is still visible despite
+    the retirement of DEX Radar and new-deployment tracking." It was a
+    primary sidebar row and a Tokens tab over `/product/watchlist`. The
+    page, its route and its totals are gone; every token it listed is on
+    the Watchboard (`/watches` reads both watch stores); an old bookmark
+    redirects there; Tokens is the sidebar row again, so the workspace
+    still has one."""
+    import io
+    import os
+    from dashboard import product_api
+    nav = io.open("dashboard/web/src/lib/nav.ts", encoding="utf-8").read()
+    main = io.open("dashboard/web/src/main.tsx", encoding="utf-8").read()
+    check("no Live Tokens page in the registry",
+          ('path: "live-tokens"' in nav, '"live-tokens"' in nav),
+          (False, False))
+    check("Tokens is the sidebar row of its workspace",
+          'path: "tokens", title: "Tokens", icon: "coins", group: "Monitor",\n'
+          '    primary: true' in nav.replace("\r\n", "\n"), True)
+    check("the old address redirects to the Watchboard, as a loader",
+          '{ path: "live-tokens", loader: () => redirect("/admin/live") }'
+          in main, True)
+    check("and no element names the deleted page",
+          ("WalletAlphaWatches" in main,
+           os.path.exists("dashboard/web/src/pages/WalletAlphaWatches.tsx")),
+          (False, False))
+    check("the route only it read is gone",
+          hasattr(product_api, "watchlist"), False)
+    api = io.open("dashboard/api.py", encoding="utf-8").read()
+    check("the Watchboard still reads both watch stores",
+          "out = watch_service.everything(chain=chain)" in api, True)
+
+
 def test_a_retired_radar_cannot_open_a_watch_but_its_old_watches_still_read():
     """Owner §2: no write path for a retired system. RADAR_DISCOVERY was
     still in `WATCH_REASONS`, the list `open_watch` accepts, so a revived
@@ -53639,9 +53643,7 @@ def test_a_retired_radar_cannot_open_a_watch_but_its_old_watches_still_read():
     from audit import render
     check("a stored radar watch still has its words on the card",
           "RADAR_DISCOVERY" in render._WATCH_REASON_WORDS, True)
-    check("and on the dashboard",
-          "RADAR_DISCOVERY:" in _tsx_code(
-              "dashboard/web/src/pages/WalletAlphaWatches.tsx"), True)
+    # The dashboard half went with the Live Tokens page (2026-10-11).
     me = io.open(__file__, encoding="utf-8").read()
     check("the suite no longer switches the radar's source gate",
           ("_os" + "_gate.environ") in me, False)

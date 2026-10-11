@@ -82,36 +82,8 @@ def wallet(chain: str, address: str,
             "lifecycle": U.lifecycle(chain, address, limit=50)}
 
 
-@router.get("/watchlist")
-def watchlist(status: str = "open", reason: str | None = None,
-              limit: int = 100, offset: int = 0,
-              authorization: str | None = Header(default=None)):
-    """Section 13: the TOKEN watch list, with why each one is watched.
-
-    `reason` is a first-class filter because the tabs in section 13 are
-    reasons -- manual, wallet-triggered, scanned -- and a list that cannot
-    say why a token is on it is the thing section 8 forbids.
-    """
-    _auth(authorization)
-    rows = U.watches(status=status, reason=reason, limit=limit, offset=offset)
-    out = []
-    for w in rows:
-        base, latest, peak = w.get("first_mc"), w.get("latest_mc"), \
-            w.get("peak_mc")
-        out.append({
-            **w,
-            # None, never 1.0: a token with no baseline has not "not
-            # moved", it has not been measured.
-            "multiple": (latest / base) if (base and latest and base > 0)
-            else None,
-            "peak_multiple": (peak / base) if (base and peak and base > 0)
-            else None,
-        })
-    # The figures over the WHOLE filtered set, not over this page. The
-    # browser was reducing `rows` for them, so every one of them stopped
-    # at the 200 it asked for.
-    return {"ok": True, "rows": out, "limit": limit, "offset": offset,
-            **(U.watch_totals(status=status, reason=reason) or {})}
+# `/watchlist` served only the Live Tokens page, retired 2026-10-11 with
+# the radar; the Watchboard's `/watches` lists the same tokens.
 
 
 @router.get("/tokens/{chain}/{token}")

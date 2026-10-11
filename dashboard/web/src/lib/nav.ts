@@ -98,7 +98,7 @@ export interface WorkspaceDef {
 // subsystems behind them were retired.)
 export const WORKSPACES: WorkspaceDef[] = [
   { key: "tokens", home: "tokens", title: "Tokens",
-    pages: ["tokens", "live-tokens", "live", "watches"] },
+    pages: ["tokens", "live", "watches"] },
   // Four tabs -- All wallets, Good wallets, Top traders, Tracked -- and a
   // More menu of the P&L leaderboard and Candidates. The 2026-10-09 brief
   // cut the strip to three; the owner then asked (2026-10-10) "I can't even
@@ -130,32 +130,19 @@ export const PAGES: PageDef[] = [
     keywords: ["home", "overview", "dashboard", "command", "needs you"] },
 
   // ------------------------------------------------------------ Monitor --
-  // NOT primary since the wallet-first engine landed, and demoted rather
-  // than kept alongside: "Tokens" is the generic browser and "Live Tokens"
-  // is the watchlist, and two near-identical names one above the other is a
-  // sidebar that makes you read twice to pick. It stays the HOME of the
-  // workspace, so the tab strip and every `tokens/:chain/:token` detail
-  // route are untouched -- it moved one click, it did not go anywhere.
+  // Tokens is the sidebar row again. "Live Tokens" took it while it stood
+  // beside the DEX Radar; the owner asked for it gone once the radar and
+  // deployment tracking were retired (2026-10-11), and every token it
+  // listed -- typed watches and the ones a tracked wallet's buy opened --
+  // is on the Watchboard, which reads both watch stores. Its old address
+  // redirects there (main.tsx).
   { path: "tokens", title: "Tokens", icon: "coins", group: "Monitor",
-    workspace: "tokens",
+    primary: true, workspace: "tokens",
     keywords: ["token", "contract", "ca", "market cap"] },
   { path: "live", title: "Watchboard", icon: "eye", group: "Monitor",
     workspace: "tokens",
-    keywords: ["watch", "watches", "market", "watchlist"] },
-  // RayTrack 2.0. Under Monitor with the other token surfaces rather than
-  // in a workspace of their own: a token watched because a tracked wallet
-  // bought it is the same KIND of thing as one somebody typed in, and
-  // splitting them by origin would make the operator look in two places
-  // for one answer.
-  //
-  // PRIMARY. Reported: a feature nobody can find is a feature that did
-  // not ship, whatever the release notes say. The watchlist is what the
-  // objective calls the product, so it is what the sidebar says first.
-  { path: "live-tokens", title: "Live Tokens", icon: "eye",
-    group: "Monitor", primary: true, workspace: "tokens",
-    tabLabel: "Live Tokens",
-    keywords: ["watch", "watchlist", "token", "tracked wallet", "milestone",
-               "winner", "multiple", "wallet alpha", "live"] },
+    keywords: ["watch", "watches", "market", "watchlist", "live tokens",
+               "tracked wallet", "wallet alpha", "live"] },
 
   { path: "watches", title: "Watches", icon: "eye", group: "Monitor",
     workspace: "tokens",
@@ -434,12 +421,11 @@ export function isActive(p: PageDef, pathname: string, search: string): boolean 
   // only one; both were retired.)
   const parent = ws.parent ? workspaceByKey(ws.parent) : null;
   if (ws.home === p.path || parent?.home === p.path) return true;
-  // THE HOME OF A WORKSPACE NEED NOT BE IN THE SIDEBAR. Since Live Tokens
-  // took the row, the Tokens workspace is entered there and its home
-  // ("Tokens", the generic browser) is a tab like any
-  // other -- so standing on Tokens, Watchboard or Watches lit nothing at
-  // all, and a sidebar with no lit row is as useless as one with two. The
-  // first sidebar entry in the workspace stands in for a home that has none.
+  // THE HOME OF A WORKSPACE NEED NOT BE IN THE SIDEBAR. When a workspace
+  // is entered from another of its pages, standing on its home lit nothing
+  // at all, and a sidebar with no lit row is as useless as one with two.
+  // The first sidebar entry in the workspace stands in for a home that has
+  // none.
   const inSidebar = (w: WorkspaceDef) => Boolean(pageByPath(w.home)?.primary);
   if (inSidebar(ws) || (parent && inSidebar(parent))) return false;
   return ws.pages.find((q) => pageByPath(q)?.primary) === p.path;

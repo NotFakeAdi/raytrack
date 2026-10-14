@@ -21,6 +21,7 @@
 // the table down with it.
 
 import React, { useCallback, useMemo, useState } from "react";
+import { Icon } from "./icons";
 
 const PREFIX = "raytrack.columns.";
 
@@ -139,7 +140,9 @@ export function ColumnChooser<T>({ choice }: { choice: ColumnChoice<T> }) {
         className={choice.custom ? "chip on" : "chip"}
         onClick={() => setOpen((o) => !o)}
         title="Choose which columns this table shows"
+        aria-expanded={open}
       >
+        <Icon name="columns" size={13} />
         Columns
         {choice.hiddenCount > 0 && <i> · {choice.hiddenCount} hidden</i>}
       </button>

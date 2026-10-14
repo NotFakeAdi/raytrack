@@ -12,6 +12,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { Icon } from "../lib/icons";
 import { useLive } from "../lib/refresh";
 
 interface Pipeline {
@@ -164,7 +165,8 @@ export default function EventCentre() {
         title={unread.length ? `${unread.length} unread system event(s)` : "No unread system events"}
         aria-label="System events"
       >
-        ◔{unread.length > 0 && <span className="bell-count">{unread.length}</span>}
+        <Icon name="bell" size={16} />
+        {unread.length > 0 && <span className="bell-count">{unread.length}</span>}
       </button>
       {open && (
         <div className="events-drop">

@@ -23,8 +23,9 @@ import { ExportMenu, StatusControl } from "./WalletActions";
 import { PinButton } from "./Workspace";
 import { NicknameEditor } from "./NicknameEditor";
 import { useNickname } from "../lib/nicknames";
+import { Icon } from "../lib/icons";
 import {
-  Badge, Chain, Copy, DataState, Field, WalletLink, ago, explorer, num,
+  Badge, Chain, Copy, DataState, Field, Skeleton, WalletLink, ago, explorer, num,
   short, usd,
 } from "../lib/ui";
 
@@ -65,8 +66,10 @@ function Drawer({ title, onClose, children, closing }: {
              data-closing={closing || undefined} aria-hidden={closing || undefined}>
         <header className="peek-head">
           <div className="peek-title">{title}</div>
-          <button ref={closeRef} className="ghost tiny" onClick={onClose}
-                  aria-label="Close quick view">✕</button>
+          <button ref={closeRef} className="ghost icon-btn" onClick={onClose}
+                  aria-label="Close quick view" title="Close (Esc)">
+            <Icon name="close" size={16} />
+          </button>
         </header>
         <div className="peek-body">{children}</div>
       </aside>
@@ -83,8 +86,22 @@ function Explorer({ chain, kind, value }: {
   ) : null;
 }
 
-function Pending({ error }: { error: string | null }) {
-  return <p className="muted">{error ? "Could not load this quick view." : "Loading…"}</p>;
+/** While a drawer's read is out: the shaped skeleton every panel uses (the
+ *  word "Loading…" was the last of its kind), and a failure the same
+ *  load-error block as a panel's, with a retry and the raw text behind a
+ *  disclosure. */
+function Pending({ error, retry }: { error: string | null; retry?: () => void }) {
+  if (!error) return <Skeleton rows={6} />;
+  return (
+    <div className="load-error">
+      <p>Could not load this quick view.</p>
+      {retry && <button className="ghost tiny" onClick={retry}>Retry</button>}
+      <details>
+        <summary>Technical details</summary>
+        <code>{error}</code>
+      </details>
+    </div>
+  );
 }
 
 // --------------------------------------------------------------- token ----
@@ -102,7 +119,7 @@ interface TokenPeek {
 function TokenBody({ chain, token }: { chain: string; token: string }) {
   const live = useLive<TokenPeek>(`/tokens/${chain}/${token}`, { interval: REFRESH.active });
   const d = live.data;
-  if (!d) return <Pending error={live.error} />;
+  if (!d) return <Pending error={live.error} retry={live.reload} />;
   if (!d.ok) return <p className="muted">{d.reason ?? "Nothing stored for this token."}</p>;
   const now = d.market?.latest ?? null;
   const label = d.identity.symbol ? `$${d.identity.symbol}` : "Unnamed token";
@@ -129,9 +146,11 @@ function TokenBody({ chain, token }: { chain: string; token: string }) {
       <Field label="Wallet alerts" value={num(d.alert_count)} />
       <Field label="Watch" value={d.watch ? <Badge tone="ok">watching</Badge> : "not watched"} />
       <div className="peek-actions">
-        <Link to={`/admin/tokens/${chain}/${token}`}><button>Open</button></Link>
-        <Link to={`/admin/tokens/${chain}/${token}#tracking`}><button className="ghost">Watch / Track</button></Link>
-        <Link to={`/admin/alerts?q=${encodeURIComponent(token)}`}><button className="ghost">Alerts</button></Link>
+        {/* Link buttons, not a <button> inside a <Link>: an interactive
+            element inside another is two tab stops and one action. */}
+        <Link className="button-link primary" to={`/admin/tokens/${chain}/${token}`}>Open</Link>
+        <Link className="button-link ghost" to={`/admin/tokens/${chain}/${token}#tracking`}>Watch / Track</Link>
+        <Link className="button-link ghost" to={`/admin/alerts?q=${encodeURIComponent(token)}`}>Alerts</Link>
         <Copy value={token} label="Copy CA" />
         <Explorer chain={chain} kind="token" value={token} />
         <PinButton entity={{ kind: "token", href: `/admin/tokens/${chain}/${token}`,
@@ -162,7 +181,7 @@ function WalletBody({ chain, address }: { chain: string; address: string }) {
   // Before the early returns: a hook must run on every render.
   const nick = useNickname(address);
   const w = live.data;
-  if (!w) return <Pending error={live.error} />;
+  if (!w) return <Pending error={live.error} retry={live.reload} />;
   if (!w.ok) return <p className="muted">{w.reason ?? "Nothing stored for this wallet."}</p>;
   const p = w.profile;
   const f = w.financials;
@@ -258,14 +277,16 @@ function WalletBody({ chain, address }: { chain: string; address: string }) {
       <StatusControl chain={chain} address={address} current={status} compact
                      onDone={() => live.reload?.()} />
       <div className="peek-actions">
-        <Link to={href}><button>View full wallet</button></Link>
-        <Link to={`${href}${href.includes("?") ? "&" : "?"}watch=1#lifecycle`}>
-          <button className="ghost">Watch</button>
+        <Link className="button-link primary" to={href}>View full wallet</Link>
+        <Link className="button-link ghost"
+              to={`${href}${href.includes("?") ? "&" : "?"}watch=1#lifecycle`}>
+          Watch
         </Link>
-        <Link to={`${href}${href.includes("?") ? "&" : "?"}#lifecycle`}>
-          <button className="ghost">Track</button>
+        <Link className="button-link ghost"
+              to={`${href}${href.includes("?") ? "&" : "?"}#lifecycle`}>
+          Track
         </Link>
-        <Link to={`/admin/compare?w=${chain}:${address}`}><button className="ghost">Compare</button></Link>
+        <Link className="button-link ghost" to={`/admin/compare?w=${chain}:${address}`}>Compare</Link>
         <Copy value={address} label="Copy" />
         <Explorer chain={chain} kind="addr" value={address} />
         <PinButton entity={{ kind: "wallet", href: `/admin/wallets/${chain}/${address}`,
@@ -313,7 +334,7 @@ interface AlertPeek {
 function AlertBody({ id }: { id: string }) {
   const live = useLive<AlertPeek>(`/alerts/${id}`, { interval: REFRESH.steady });
   const d = live.data;
-  if (!d) return <Pending error={live.error} />;
+  if (!d) return <Pending error={live.error} retry={live.reload} />;
   if (!d.ok) return <p className="muted">{d.reason ?? "No such alert."}</p>;
   const a = d.alert;
   const lead = a.wallets?.[0];
@@ -336,9 +357,9 @@ function AlertBody({ id }: { id: string }) {
       <Field label="Wallets" value={num(a.wallets_involved)} />
       {lead && <Field label="Lead wallet" value={<WalletLink chain={a.chain} address={lead.wallet} />} />}
       <div className="peek-actions">
-        <Link to={`/admin/alerts/${a.id}`}><button>Open</button></Link>
-        <Link to={`/admin/tokens/${a.chain}/${a.token}`}><button className="ghost">Token</button></Link>
-        {lead && <Link to={`/admin/wallets/${a.chain}/${lead.wallet}`}><button className="ghost">Wallet</button></Link>}
+        <Link className="button-link primary" to={`/admin/alerts/${a.id}`}>Open</Link>
+        <Link className="button-link ghost" to={`/admin/tokens/${a.chain}/${a.token}`}>Token</Link>
+        {lead && <Link className="button-link ghost" to={`/admin/wallets/${a.chain}/${lead.wallet}`}>Wallet</Link>}
         <Copy value={a.token} label="Copy CA" />
       </div>
     </>

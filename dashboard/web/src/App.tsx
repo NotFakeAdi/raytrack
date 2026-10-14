@@ -94,9 +94,13 @@ function AdminMenu({ density, setDensity, onSignOut }: {
             <span>Row density</span>
             <select value={density}
                     onChange={(e) => setDensity(e.target.value as Density)}>
-              <option value="compact">compact</option>
-              <option value="normal">normal</option>
-              <option value="dense">dense</option>
+              {/* Loosest first. The stored values are unchanged; the old
+                  labels listed "compact, normal, dense" though normal is
+                  the loosest, and shared their words with the Wallets
+                  page's column view. */}
+              <option value="normal">Comfortable</option>
+              <option value="compact">Compact</option>
+              <option value="dense">Dense</option>
             </select>
           </label>
           <Link to="/admin/health" role="menuitem" onClick={() => setOpen(false)}>

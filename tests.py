@@ -32153,7 +32153,9 @@ def test_discovery_shows_four_groups_not_eight_combinations():
           (["whale", "dormant"], "dormant_whale"))
     page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
     check("the page has the four tiles and no combination tiles",
-          ('["dormant", "💤", "Dormants"]' in page and '"Dormant whales"' not in page
+          # The tile's middle field is its category tone now, not an emoji
+          # (the 2026-10-11 redesign: emoji render differently everywhere).
+          ('["dormant", "dormant", "Dormants"]' in page and '"Dormant whales"' not in page
            and '"Freshie rich"' not in page and "group_counts" in page), True)
 
 
@@ -32410,7 +32412,7 @@ def test_an_early_buy_is_priced_from_itself_and_an_airdrop_is_named():
           "Entry <b>airdropped</b> · not bought, from SENDER" in card, True)
     page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
     check("the page names an airdrop and a transfer, and never 'no $20K+ seen'",
-          ('"🪂 airdropped"' in page and "received, not bought" in page
+          ('airdrop: "airdropped"' in page and "received, not bought" in page
            and "no $20K+ seen" not in page and "alsoOf(w, cat)" in page), True)
 
 
@@ -33765,8 +33767,9 @@ def test_discovery_keeps_what_its_category_tabs_show():
     # .177: the three categories are tiles above the results, first thing
     # under the run -- a toggle inside the table read as "no trace of them".
     check("the page has Whales / Dormants / Freshies / All tiles",
-          all(w in page for w in ('["whale", "🐋", "Whales"]', '["dormant", "💤", "Dormants"]',
-                                  '["freshie", "🟢", "Freshies"]', '"All top wallets"]')), True)
+          all(w in page for w in ('["whale", "whale", "Whales"]',
+                                  '["dormant", "dormant", "Dormants"]',
+                                  '["freshie", "freshie", "Freshies"]', '"All top wallets"]')), True)
     check("and a tab filters the loaded rows rather than fetching",
           "rows.filter((r) => catsOf(r).includes(cat))" in page, True)
 
@@ -44135,8 +44138,8 @@ def test_the_dashboard_moves_once_and_holds_still_for_reduced_motion():
     # this exists to avoid, and a row fading in reads as a row that changed.
     table_fn = ui[ui.index("export function Table("):ui.index("export function Loading(")]
     check("the shared Table does not reveal its rows", "useReveal" in table_fn, False)
-    for f in ("components/DataTable.tsx", "components/ActivityFeed.tsx",
-              "components/TokenWallets.tsx"):
+    for f in ("components/DataTable.tsx", "components/TableFrame.tsx",
+              "components/ActivityFeed.tsx", "components/TokenWallets.tsx"):
         check(f"{f} reveals nothing row by row",
               "useReveal" in _tsx_code(f"dashboard/web/src/{f}"), False)
 
@@ -44395,6 +44398,63 @@ def test_tab_strips_scroll_instead_of_wrapping_and_focus_stays_visible():
           and "outline-offset: -2px" in css, True)
     check("and a pressed button moves by `translate`, never `transform`",
           "button:active:not(:disabled) { translate: 0 1px; }" in css, True)
+
+
+def test_the_dashboard_is_one_visual_system():
+    """The owner, 2026-10-11: "a polished, premium intelligence/admin
+    dashboard -- not the current uneven collection of pages ... one
+    coherent visual system". The audit behind the redesign, as rules:
+
+      * colour roles collided: --whale was --accent's value, --fresh was
+        --ok's and --smart was --warn's, so a FRESH tag read as profit and
+        RICH as a warning;
+      * the panels were gradients while a pinned table cell painted a solid
+        colour, so a band showed behind the wallet column and the header;
+      * the sticky top bar's backdrop blur repainted under every scroll;
+      * fourteen scoped input rules restated the theme, and an input outside
+        all of them was the browser's white box;
+      * `.filters button.active` came after `.tabs button.active` at the
+        same specificity, so one Segmented looked two ways;
+      * the shared `ui.Table` (126 call sites) had none of DataTable's
+        scroll tools -- the reported clipped columns and unreachable
+        sideways scroll -- and pinned its wallet in 6 of them;
+      * "Loading…" survived in two overlays, and emoji stood in for icons.
+    """
+    import re
+    css = _css_code()
+    root = re.search(r"^:root \{(.*?)^\}", css, re.M | re.S).group(1)
+    tokens = dict(re.findall(r"(--[\w-]+):\s*([^;]+);", root))
+    for t in ("--accent-strong", "--ok-soft", "--whale", "--r-lg", "--shadow-pop",
+              "--dur-fast", "--z-modal", "--cell-y", "--scrim", "--edge-shadow"):
+        check(f"the token {t} is declared", t in tokens, True)
+    check("a category hue is never a status or the accent",
+          (tokens.get("--whale") != tokens.get("--accent"),
+           tokens.get("--fresh") != tokens.get("--ok"),
+           tokens.get("--smart") != tokens.get("--warn")), (True, True, True))
+    panel = re.search(r"^\.panel \{([^}]*)\}", css, re.M)
+    check("a panel is a solid surface", bool(panel) and "linear-gradient" not in panel.group(1),
+          True)
+    check("nothing blurs what is behind it", "backdrop-filter" in css, False)
+    check("one form baseline at zero specificity", ":where(input" in css, True)
+    check("a filter band cannot outrank the segmented control",
+          bool(re.search(r"(?<![(\w])\.filters button\.active", css)), False)
+    check("tables show a shadow on the edge that has more",
+          (".table-scroll:has(" in css, '[data-fade="end"]' in css), (True, True))
+
+    ui = _tsx_code("dashboard/web/src/lib/ui.tsx")
+    table = ui[ui.index("export function Table("):ui.index("export function Loading(")]
+    check("the shared table renders through the one frame", "<TableFrame" in table, True)
+    check("and pins its identity column from six columns",
+          "stickyFirst ?? head.length >= 6" in table, True)
+    check("DataTable renders through the same frame",
+          "<TableFrame" in _tsx_code("dashboard/web/src/components/DataTable.tsx"), True)
+    for f in ("QuickView.tsx", "TrackWalletModal.tsx"):
+        check(f"{f} loads with the skeleton, not the word",
+              "Loading…" in _tsx_code(f"dashboard/web/src/components/{f}"), False)
+    emoji = re.compile("[\U0001F300-\U0001FAFF]")
+    for f in ("Scans.tsx", "Discovery.tsx"):
+        check(f"{f} draws category tags, not emoji",
+              bool(emoji.search(_tsx_code(f"dashboard/web/src/pages/{f}"))), False)
 
 
 def test_the_retired_engines_tables_go_and_the_wallet_cursors_stay():
@@ -56309,7 +56369,9 @@ def test_wide_wallet_tables_pin_the_wallet_and_say_there_is_more():
     import io
     import re
     src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
-    dt = src("components/DataTable.tsx")
+    # The scroll box, the jumps and the foot cue moved into TableFrame (the
+    # 2026-10-11 redesign), which DataTable and ui.Table both render through.
+    dt = src("components/DataTable.tsx") + src("components/TableFrame.tsx")
     check("DataTable pins the first sticky column",
           ("sticky?: boolean" in dt, '"sticky-col"' in dt), (True, True))
     check("and says how many columns are off screen, with a button that goes there",
@@ -56324,9 +56386,13 @@ def test_wide_wallet_tables_pin_the_wallet_and_say_there_is_more():
           (True, True, True))
     check("tableId gives a table its own column chooser",
           ("tableId?: string" in dt, "<ColumnChooser" in dt), (True, True))
-    check("the simple tables show the scroll fade too",
-          "useScrollFade" in ui.split("export function Table", 1)[1].split("\n}\n", 1)[0],
+    # THE CALL: both kinds of table render through the one frame, so the
+    # simple tables get the shadow edges, the jumps and the foot cue too --
+    # they used to get a fade and nothing else.
+    check("the simple tables render through the shared frame",
+          "<TableFrame" in ui.split("export function Table", 1)[1].split("\n}\n", 1)[0],
           True)
+    check("and so does DataTable", "<TableFrame" in src("components/DataTable.tsx"), True)
     css = src("styles.css")
     block = css.split("/* ---- walletui ---- */", 1)[1]
     check("the pinned column sticks to the left edge",
@@ -57120,7 +57186,9 @@ def test_top_traders_say_where_each_wallet_was_found_and_scroll_in_their_own_box
           ('key: "found_from", label: "Found from"' in page,
            "<FoundFrom chain={r.chain}" in page), (True, True))
 
-    dt = io.open("dashboard/web/src/components/DataTable.tsx", encoding="utf-8").read()
+    # DataTable decides `boxed`; TableFrame (shared with ui.Table) draws it.
+    dt = (io.open("dashboard/web/src/components/DataTable.tsx", encoding="utf-8").read()
+          + io.open("dashboard/web/src/components/TableFrame.tsx", encoding="utf-8").read())
     css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
     check("a long table is boxed by default",
           ("const boxed = box ?? view.length > BOX_ROWS;" in dt,

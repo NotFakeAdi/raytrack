@@ -10,7 +10,8 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError } from "../lib/api";
 import { exportWallet, setStatus, setWatcher, type Status } from "../lib/intel";
-import { Copy, explorer } from "../lib/ui";
+import { Icon } from "../lib/icons";
+import { Copy, explorer, useAnchorPopover } from "../lib/ui";
 import { TrackButton } from "./TrackWalletModal";
 
 export function ExportMenu({
@@ -215,7 +216,7 @@ export function WalletActions({
       <ExportMenu label="" run={(f) => exportWallet(chain, address, f)} />
       <Copy value={address} />
       {link && (
-        <a href={link} target="_blank" rel="noreferrer" className="ghost tiny">
+        <a href={link} target="_blank" rel="noreferrer" className="button-link tiny ghost">
           explorer
         </a>
       )}
@@ -236,7 +237,13 @@ export function WalletActions({
  * OPEN + ••• (the .165 brief). A table row carried nine inline buttons --
  * open, track, candidate, watcher, txt, csv, json, copy, explorer -- which
  * was most of the row's width. Open stays; the rest sit behind one toggle.
- * A native <details>, so there is no state to leak between rows.
+ *
+ * The menu is FIXED and portalled (`useAnchorPopover`). It was a <details>
+ * with an absolute popover, which a boxed table's scroll box clipped and
+ * grew a scrollbar for; and its `summary.tiny` matched no button rule, so
+ * "•••" was bare text beside a real "open" button. Events from the portal
+ * still bubble through React to this span, which stops them, so a press in
+ * the menu never opens the row underneath.
  */
 export function WalletRowActions({
   chain, address, status, onDone,
@@ -244,17 +251,23 @@ export function WalletRowActions({
   chain: string; address: string; status?: Status; onDone?: () => void;
 }) {
   const nav = useNavigate();
+  const menu = useAnchorPopover();
   return (
     <span className="row-actions" onClick={(e) => e.stopPropagation()}>
       <button className="tiny" onClick={() => nav(`/admin/wallets/${chain}/${address}`)}>
         open
       </button>
-      <details className="more-menu">
-        <summary className="tiny" title="More actions">•••</summary>
-        <div className="more-pop">
+      <button ref={menu.anchor} className="tiny ghost icon-only" title="More actions"
+              aria-label="More actions" aria-haspopup="menu" aria-expanded={menu.open}
+              onMouseDown={menu.mark} onClick={menu.toggle}>
+        <Icon name="more" size={14} />
+      </button>
+      {menu.portal(
+        <div className="row-menu-pop" role="menu" aria-label="Wallet actions"
+             style={menu.at ?? undefined} onMouseDown={menu.mark}>
           <WalletActions chain={chain} address={address} status={status} onDone={onDone} />
-        </div>
-      </details>
+        </div>,
+      )}
     </span>
   );
 }

@@ -83,19 +83,19 @@ export default function Scans() {
 
       <div className="filters">
         <label>Source</label>
-        <select value={source} onChange={(e) => { setOffset(0); setSource(e.target.value); }}>
+        <select value={source} onChange={(e) => setSource(e.target.value)}>
           <option value="">all</option>
           <option value="TELEGRAM">Telegram</option>
           <option value="DASHBOARD">Dashboard</option>
           <option value="TOPTRADERS">Top traders</option>
         </select>
         <label>Chain</label>
-        <select value={chain} onChange={(e) => { setOffset(0); setChain(e.target.value); }}>
+        <select value={chain} onChange={(e) => setChain(e.target.value)}>
           <option value="">all</option>
           <ChainOptions />
         </select>
         <label>Result</label>
-        <select value={okOnly} onChange={(e) => { setOffset(0); setOkOnly(e.target.value); }}>
+        <select value={okOnly} onChange={(e) => setOkOnly(e.target.value)}>
           <option value="">any</option>
           <option value="true">succeeded</option>
           <option value="false">failed</option>
@@ -117,6 +117,11 @@ export default function Scans() {
             <Table
               head={["Run", "When", "Source", "User", "Token", "CA", "Chain", "Status",
                      "Holders read", "Notable", "Categories", "Took", "What changed"]}
+              // Counts line up on the right; "What changed" wraps rather
+              // than widening a thirteen-column table.
+              align={[, , , , , , , , "right", "right", , "right"]}
+              wrap={[, , , , , , , , , , , , true]}
+              label="Scan history; scrolls to show every column"
               // A /toptraders run writes no discovery_wallets rows -- on
               // purpose, Discovery would label every top trader NOT_NOTABLE --
               // so its detail lives on the Top Traders page, not Discovery's.
@@ -155,9 +160,16 @@ export default function Scans() {
  *  Runs from before cohorts were counted say so rather than showing zeros. */
 function Cats({ c }: { c?: Record<string, number> | null }) {
   if (!c) return <span className="muted small">not recorded</span>;
-  const parts = ([["whale", "🐋"], ["dormant", "💤"], ["freshie", "🟢"]] as const)
-    .filter(([k]) => (c[k] ?? 0) > 0)
-    .map(([k, icon]) => `${icon} ${c[k]}`);
-  return parts.length ? <span className="small" title="whales · dormants · freshies">{parts.join("  ")}</span>
-    : <span className="muted small">none</span>;
+  // Category TAGS in the category colours, not emoji: an emoji renders in
+  // a different style on every platform and is the one thing on the page
+  // that does not look like the rest of it.
+  const parts = (["whale", "dormant", "freshie"] as const)
+    .filter((k) => (c[k] ?? 0) > 0);
+  return parts.length ? (
+    <span className="qchips" title="whales · dormants · freshies">
+      {parts.map((k) => (
+        <span key={k} className={`qchip q-${k}`}>{k} {c[k]}</span>
+      ))}
+    </span>
+  ) : <span className="muted small">none</span>;
 }

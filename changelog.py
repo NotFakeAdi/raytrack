@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.426",
+        "headline": "Dashboard redesign: one consistent look, tables that scroll properly",
+        "changed": [
+            "<b>One visual system</b> across the dashboard: calmer panels, one accent "
+            "colour, readable labels, one style each for buttons, tags, pop-ups and "
+            "loading or empty states.",
+            "<b>Tables</b> scroll inside their own box with a visible scrollbar, keep "
+            "the wallet column pinned, show \"N more columns\" with arrows, and wrap "
+            "long text instead of stretching the page.",
+            "Score explanations and the row ••• menu are no longer cut off inside tables.",
+        ],
+    },
+    {
         "version": "2026.09.25.425",
         "headline": "Good-wallet updates: promoted, demoted and gone quiet, told apart",
         "changed": [

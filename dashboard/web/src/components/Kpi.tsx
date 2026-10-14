@@ -55,8 +55,10 @@ export function Spark({ values }: { values: number[] | null | undefined }) {
          role="img" aria-label="trend over the window">
       <defs>
         <linearGradient id="kpi-fill" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#2fe0c8" stopOpacity="0.28" />
-          <stop offset="1" stopColor="#2fe0c8" stopOpacity="0" />
+          {/* The colour is the stylesheet's (`.kpi-spark stop`), so the
+              fill follows the accent token instead of a teal of its own. */}
+          <stop offset="0" stopOpacity="0.28" />
+          <stop offset="1" stopOpacity="0" />
         </linearGradient>
       </defs>
       <path className="area" d={area} />

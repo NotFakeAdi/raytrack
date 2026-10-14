@@ -23,13 +23,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ApiError } from "../lib/api";
 import { loadNicknames } from "../lib/nicknames";
+import { Icon } from "../lib/icons";
+import { EXIT_MS, reducedMotion } from "../lib/motion";
 import { useLive } from "../lib/refresh";
 import {
   isEvm, postTrack, trackPath,
   type TrackBody, type TrackResult, type TrackRoom, type TrackState,
   type TrackVocab,
 } from "../lib/tracked";
-import { short, usd } from "../lib/ui";
+import { Skeleton, short, usd } from "../lib/ui";
 
 const FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
@@ -105,8 +107,25 @@ export function TrackWalletModal({
   // `onClose` is usually an inline arrow, and re-running this on every
   // render would hand focus back to the opener mid-typing.
   const box = useRef<HTMLDivElement>(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
+  // IT LEAVES THE WAY IT ARRIVED. The quick view and the palette had an exit
+  // (`usePresence`); this modal vanished mid-frame. Its opener owns the
+  // mount, so the exit plays here: `data-closing` for EXIT_MS, then the
+  // opener's `onClose`. At once under reduced motion (`lib/motion.ts`).
+  const [leaving, setLeaving] = useState(false);
+  const leaveTimer = useRef<number | null>(null);
+  const finish = useRef(onClose);
+  finish.current = onClose;
+  const leave = () => {
+    if (leaveTimer.current !== null) return;
+    if (reducedMotion()) { finish.current(); return; }
+    setLeaving(true);
+    leaveTimer.current = window.setTimeout(() => finish.current(), EXIT_MS);
+  };
+  useEffect(() => () => {
+    if (leaveTimer.current !== null) window.clearTimeout(leaveTimer.current);
+  }, []);
+  const closeRef = useRef(leave);
+  closeRef.current = leave;
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const t = window.setTimeout(() => {
@@ -188,20 +207,37 @@ export function TrackWalletModal({
     // React events bubble through a portal to the component that opened it
     // -- a table row whose click opens the wallet -- so they stop here.
     <div className="tw-scrim" onClick={(e) => e.stopPropagation()}
-         onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+         data-closing={leaving || undefined}
+         onMouseDown={(e) => { if (e.target === e.currentTarget) leave(); }}>
       <div className="tw-modal" role="dialog" aria-modal="true"
            aria-labelledby="tw-title" ref={box} tabIndex={-1}
+           data-closing={leaving || undefined}
            onClick={(e) => e.stopPropagation()}>
         <header className="tw-head">
           <h2 id="tw-title">{title}</h2>
           <code className="muted small" title={address}>{short(address, 6, 6)}</code>
-          <button className="ghost tiny" aria-label="Close" onClick={onClose}>✕</button>
+          <button className="ghost icon-btn" aria-label="Close" title="Close (Esc)"
+                  onClick={leave}>
+            <Icon name="close" size={16} />
+          </button>
         </header>
 
         {failed && !loading && (
-          <p className="error">Could not load the tracking form: {String(failed).slice(0, 120)}</p>
+          // The panel error block, with a retry: a red sentence with no way
+          // forward was the only error here that said nothing to do.
+          <div className="load-error">
+            <p>Could not load the tracking form.</p>
+            <button type="button" className="ghost tiny"
+                    onClick={() => { vocab.reload(); rooms.reload(); state.reload(); }}>
+              Retry
+            </button>
+            <details>
+              <summary>Technical details</summary>
+              <code>{String(failed)}</code>
+            </details>
+          </div>
         )}
-        {loading && !failed && <p className="muted">Loading…</p>}
+        {loading && !failed && <Skeleton rows={5} />}
 
         {!loading && done && (
           <div className="tw-done" role="status">
@@ -219,7 +255,7 @@ export function TrackWalletModal({
             </p>
             {done.webhook && <p className="muted small">Webhook: {done.webhook}</p>}
             <div className="tw-actions">
-              <button className="primary" onClick={onClose}>Close</button>
+              <button className="primary" onClick={leave}>Close</button>
               <button className="ghost" onClick={() => setDone(null)}>Change</button>
             </div>
           </div>
@@ -339,7 +375,7 @@ export function TrackWalletModal({
                       disabled={busy || !!noRoom || !!noOwner || !room}>
                 {busy ? "saving…" : submitLabel ?? (evm ? "Save wallet" : "Track Wallet")}
               </button>
-              <button type="button" className="ghost" onClick={onClose}>Cancel</button>
+              <button type="button" className="ghost" onClick={leave}>Cancel</button>
               {existing?.tracking && !evm && (
                 armStop ? (
                   <button type="button" className="danger" disabled={busy}

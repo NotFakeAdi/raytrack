@@ -31,7 +31,7 @@ import {
   type TrackedRowWithHistory,
 } from "../lib/tracked";
 import {
-  Badge, Body, Chain, Panel, Stat, StaleNote, Table, TokenLink,
+  Badge, Body, Chain, Freshly, Panel, Stat, StaleNote, Table, TokenLink,
   WalletLink, ago, clock, num, pct, short, stamp, usd,
 } from "../lib/ui";
 
@@ -350,6 +350,16 @@ export default function TrackedWallets() {
 
   return (
     <>
+      {/* The one list page in the Wallets workspace that opened on a panel
+          with no title above it, so it read as part of the page before. */}
+      <div className="page-head">
+        <h1>Tracked wallets</h1>
+        <span className="sub">
+          The wallets you track: what they made, what they hold and what they did today.
+        </span>
+        <span className="spacer" />
+        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
+      </div>
       <StaleNote reads={[{ what: "the tracked wallets", ...live }]} />
       <Panel
         title="Tracked Wallet Performance"

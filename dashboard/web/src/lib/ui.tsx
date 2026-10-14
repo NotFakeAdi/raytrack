@@ -6,7 +6,8 @@
 // nothing", when the truth may be that nothing has been measured yet. `num()`
 // and `pct()` return a dash for null and undefined, and only for those.
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { ApiError, api } from "./api";
 import { Freshness, useAgeSeconds } from "./refresh";
@@ -14,6 +15,7 @@ import { useReveal, useScrollFade } from "./motion";
 import { useSecondTick } from "./ticker";
 import { useNickname } from "./nicknames";
 import { NicknameEditor } from "../components/NicknameEditor";
+import { BOX_ROWS, TableFrame } from "../components/TableFrame";
 import { toast } from "./toast";
 
 export function num(v: number | null | undefined, digits = 0): string {
@@ -392,6 +394,70 @@ function useFloatTip(width = 300) {
 }
 
 /**
+ * A menu anchored to a button, drawn FIXED and portalled to <body>.
+ *
+ * The row "•••" menu was a `<details>` with an absolute popover: opened in
+ * a boxed table it was clipped at the scroll box's edge and grew a scrollbar
+ * on the last rows. Portalled, it is positioned against the viewport (not
+ * against `main`, which is a size container), so nothing can clip it.
+ *
+ * Closes on Escape (focus back to the button) and on a press outside. A
+ * press INSIDE is told apart through React's own tree (`mark` on the button
+ * and the menu): a dialog the menu opened -- the Track modal, itself
+ * portalled -- is inside in React's tree though not in the DOM's, and a
+ * DOM `contains()` check closed the menu, and the modal with it, on the
+ * first click in the modal. Scrolling or resizing re-places it.
+ */
+export function useAnchorPopover() {
+  const [at, setAt] = useState<React.CSSProperties | null>(null);
+  const anchor = useRef<HTMLButtonElement | null>(null);
+  const inside = useRef(false);
+  const place = useCallback(() => {
+    const r = anchor.current?.getBoundingClientRect();
+    if (!r) return;
+    const up = r.bottom > window.innerHeight * 0.66;
+    setAt({
+      right: Math.max(8, window.innerWidth - r.right),
+      ...(up ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }),
+    });
+  }, []);
+  const open = at !== null;
+  const close = useCallback((refocus = false) => {
+    setAt(null);
+    if (refocus) anchor.current?.focus();
+  }, []);
+  useEffect(() => {
+    if (!open) return;
+    const away = () => {
+      if (!inside.current) close();
+      inside.current = false;
+    };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") close(true); };
+    const follow = () => place();
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    window.addEventListener("resize", follow);
+    window.addEventListener("scroll", follow, true);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", esc);
+      window.removeEventListener("resize", follow);
+      window.removeEventListener("scroll", follow, true);
+    };
+  }, [open, close, place]);
+  return {
+    open,
+    at,
+    anchor,
+    close,
+    toggle: () => (open ? close() : place()),
+    /** On the button and the menu: a press there is not "outside". */
+    mark: () => { inside.current = true; },
+    portal: (node: React.ReactNode) => (at ? createPortal(node, document.body) : null),
+  };
+}
+
+/**
  * Something with an explanation one hover -- or one keyboard focus -- away.
  * Focusable on purpose: a `title` attribute is mouse-only, and a column
  * whose meaning only a mouse can read is a column a keyboard cannot use.
@@ -577,6 +643,10 @@ export function Table({
   onRow,
   dense,
   stickyFirst,
+  box,
+  align,
+  wrap,
+  label,
 }: {
   head: React.ReactNode[];
   rows: React.ReactNode[][];
@@ -585,21 +655,44 @@ export function Table({
   onRow?: (i: number) => void;
   dense?: boolean;
   /** Section 56: keep the first column (the row's identity) in view while
-   *  the rest scrolls sideways. */
+   *  the rest scrolls sideways. Default: on for six columns or more -- only
+   *  6 of 126 tables passed it, and the reported wallet tables were not
+   *  among them. */
   stickyFirst?: boolean;
+  /** Scroll inside a fixed-height box with the header pinned. Default: a
+   *  long table (`BOX_ROWS`) that is also wide (8+ columns). A narrow table
+   *  cannot scroll sideways, so it has no scrollbar to lose under row fifty
+   *  and keeps its natural height. */
+  box?: boolean;
+  /** Per column: "right" for numbers, so a column of figures lines up. */
+  align?: ("left" | "right" | undefined)[];
+  /** Per column: true for prose, which wraps at a readable width instead of
+   *  running the table several screens wide. */
+  wrap?: (boolean | undefined)[];
+  /** What a screen reader hears when the scroll box takes focus. */
+  label?: string;
 }) {
-  // The right-edge fade says a wide table has more to the side (section
-  // 56); before the early return, because it is a hook.
-  const fade = useScrollFade<HTMLDivElement>();
   if (!rows.length) return <p className="empty">{empty}</p>;
-  const pin = (j: number) => (stickyFirst && j === 0 ? "sticky-col" : undefined);
+  const pinFirst = stickyFirst ?? head.length >= 6;
+  const boxed = box ?? (rows.length > BOX_ROWS && head.length >= 8);
+  const cls = (j: number, cell = false) => [
+    pinFirst && j === 0 ? "sticky-col" : "",
+    align?.[j] === "right" ? "right" : "",
+    cell && wrap?.[j] ? "wrap" : "",
+  ].join(" ").trim() || undefined;
   return (
-    <div className="table-wrap" ref={fade}>
-      <table className={dense ? "dense" : ""}>
+    // The same frame as DataTable: a scroll box that says it scrolls
+    // (shadow edges, a visible scrollbar, keyboard focus once it
+    // overflows), jumps above it and the "N more columns" cue below.
+    <TableFrame boxed={boxed} deps={[rows, head.length]} label={label}>
+      <table className={dense ? "dense" : undefined}>
         <thead>
           <tr>
             {head.map((h, i) => (
-              <th key={i} className={pin(i)}>{h}</th>
+              <th key={i} className={cls(i)}>
+                {/* A long header ellipsizes; its full name is the title. */}
+                {typeof h === "string" ? <span className="th-label" title={h}>{h}</span> : h}
+              </th>
             ))}
           </tr>
         </thead>
@@ -607,7 +700,7 @@ export function Table({
           {rows.map((r, i) => (
             <tr
               key={i}
-              className={onRow ? "clickable" : ""}
+              className={onRow ? "clickable" : undefined}
               // A click on a link, a Copy button or a select INSIDE a
               // clickable row belongs to that control. Without this, copying
               // an address from a row also navigated away from the list.
@@ -616,15 +709,23 @@ export function Table({
                   return;
                 onRow(i);
               } : undefined}
+              // Reachable by keyboard: Enter or Space on the row itself.
+              tabIndex={onRow ? 0 : undefined}
+              onKeyDown={onRow ? (e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key !== "Enter" && e.key !== " ") return;
+                e.preventDefault();
+                onRow(i);
+              } : undefined}
             >
               {r.map((c, j) => (
-                <td key={j} className={pin(j)}>{c}</td>
+                <td key={j} className={cls(j, true)}>{c}</td>
               ))}
             </tr>
           ))}
         </tbody>
       </table>
-    </div>
+    </TableFrame>
   );
 }
 

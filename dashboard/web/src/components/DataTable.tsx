@@ -18,12 +18,16 @@
 // its full name and meaning on a keyboard-focusable hint, the wrap says
 // which edge has more (`useScrollFade`) and the foot says how many columns
 // are off screen with a button that scrolls to them, and `tableId` gives
-// any table the column chooser without the page wiring one.
+// any table the column chooser without the page wiring one. The scroll box,
+// its shadow edges, the jump buttons and the foot cue are `TableFrame`'s,
+// shared with `ui.Table`, so the two kinds of table can no longer drift.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
-import { scrollBehavior, useScrollFade } from "../lib/motion";
 import { Tip } from "../lib/ui";
+import { BOX_ROWS, TableFrame } from "./TableFrame";
+
+export { BOX_ROWS };
 
 export interface Column<T> {
   key: string;
@@ -41,6 +45,9 @@ export interface Column<T> {
   /** Keep this column in view while the table scrolls sideways. The first
    *  sticky column is pinned to the left edge: the row's identity. */
   sticky?: boolean;
+  /** Prose ("why it surfaced"): the cell wraps at a readable width instead
+   *  of running the table several screens wide on one line. */
+  wrap?: boolean;
   width?: number;
   /**
    * The backend `order_by` key this column maps to, when the DATABASE can
@@ -76,93 +83,6 @@ export interface ServerSort {
   keys: string[];
   set: (by: string, dir: "asc" | "desc") => void;
 }
-
-/**
- * How many columns sit off either edge of a scrolling table, measured from
- * the header cells against the wrap (sticky ones excluded: they never
- * leave). Re-measured on scroll, on resize of the wrap or the table, and
- * whenever the rows or columns change -- one rAF per burst.
- */
-function useOffscreen(deps: unknown[]) {
-  const wrap = useRef<HTMLDivElement | null>(null);
-  const [off, setOff] = useState({ left: 0, right: 0, up: false, down: false });
-  const frame = useRef(0);
-  const later = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const measure = useCallback(() => {
-    cancelAnimationFrame(frame.current);
-    clearTimeout(later.current);
-    // rAF batches a burst of scroll events -- but a page that is not being
-    // drawn (a background tab, a hidden pane) gets no frames at all, and
-    // the jump buttons then never appeared. The timeout is the fallback;
-    // running twice is harmless (the state write is guarded).
-    const run = () => {
-      const el = wrap.current;
-      if (!el) return;
-      // Vertical too: a boxed table scrolls inside itself (`box`), and the
-      // up/down jump buttons need to know which way there is more.
-      const up = el.scrollTop > 1;
-      const down = el.scrollTop + el.clientHeight < el.scrollHeight - 1;
-      if (el.scrollWidth - el.clientWidth <= 1) {
-        setOff((o) => (o.left || o.right || o.up !== up || o.down !== down
-          ? { left: 0, right: 0, up, down } : o));
-        return;
-      }
-      const box = el.getBoundingClientRect();
-      const ths = Array.from(el.querySelectorAll<HTMLElement>("thead th"));
-      const pinned = ths.filter((th) => th.classList.contains("sticky-col")
-                                        || th.classList.contains("sticky-pick"));
-      const edge = pinned.reduce((m, th) => Math.max(m, th.getBoundingClientRect().right),
-                                 box.left);
-      let left = 0, right = 0;
-      for (const th of ths) {
-        if (pinned.includes(th)) continue;
-        const r = th.getBoundingClientRect();
-        if (r.right > box.right + 1) right += 1;
-        else if (r.left < edge - 1) left += 1;
-      }
-      setOff((o) => (o.left === left && o.right === right && o.up === up
-        && o.down === down ? o : { left, right, up, down }));
-    };
-    frame.current = requestAnimationFrame(run);
-    later.current = setTimeout(run, 160);
-  }, []);
-  const fade = useScrollFade<HTMLDivElement>();
-  const cleanup = useRef<(() => void) | null>(null);
-  const ref = useCallback((el: HTMLDivElement | null) => {
-    fade(el);
-    cleanup.current?.();
-    cleanup.current = null;
-    wrap.current = el;
-    if (!el) return;
-    el.addEventListener("scroll", measure, { passive: true });
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    ro?.observe(el);
-    if (el.firstElementChild) ro?.observe(el.firstElementChild);
-    measure();
-    cleanup.current = () => {
-      el.removeEventListener("scroll", measure);
-      ro?.disconnect();
-      cancelAnimationFrame(frame.current);
-      clearTimeout(later.current);
-    };
-  }, [fade, measure]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(measure, deps);
-  const scroll = (dir: 1 | -1) =>
-    // `scrollBehavior()`: a jump under reduced motion, never a hard-coded
-    // smooth scroll (the section 44 guard).
-    wrap.current?.scrollBy({ left: dir * wrap.current.clientWidth * 0.75,
-                             behavior: scrollBehavior() });
-  const edge = (to: "top" | "bottom") => {
-    const el = wrap.current;
-    if (el) el.scrollTo({ top: to === "top" ? 0 : el.scrollHeight,
-                          behavior: scrollBehavior() });
-  };
-  return { ref, off, scroll, edge };
-}
-
-/** Rows past which a table scrolls inside its own box (see `box`). */
-export const BOX_ROWS = 12;
 
 export function DataTable<T>({
   rows,
@@ -223,7 +143,6 @@ export function DataTable<T>({
   );
   const columns = tableId ? choice.visible : given;
   const stickyKey = columns.find((c) => c.sticky)?.key;
-  const over = useOffscreen([rows, columns.length]);
 
   const sorted = useMemo(() => {
     if (!sort) return rows;
@@ -253,38 +172,47 @@ export function DataTable<T>({
 
   const pinned = (c: Column<T>) => (c.key === stickyKey ? "sticky-col" : "");
   const boxed = box ?? view.length > BOX_ROWS;
-  const o = over.off;
-  const canMove = o.left > 0 || o.right > 0 || o.up || o.down;
-  return (
+  const foot = (
     <>
-      {(tableId || (boxed && canMove)) && (
-        <div className="table-tools">
-          {boxed && canMove && (
-            // JUMPS, for a mouse with no sideways wheel and a box whose
-            // scrollbars are easy to miss. Each is disabled when there is
-            // nothing that way.
-            <span className="table-nav" role="group" aria-label="Move around the table">
-              <button type="button" className="ghost tiny" disabled={!o.left}
-                      aria-label="Scroll left" title={o.left ? `${o.left} column${o.left === 1 ? "" : "s"} to the left` : "At the left edge"}
-                      onClick={() => over.scroll(-1)}>◀</button>
-              <button type="button" className="ghost tiny" disabled={!o.right}
-                      aria-label="Scroll right" title={o.right ? `${o.right} more column${o.right === 1 ? "" : "s"} to the right` : "At the right edge"}
-                      onClick={() => over.scroll(1)}>▶</button>
-              <button type="button" className="ghost tiny" disabled={!o.up}
-                      aria-label="Jump to the top" title="First row"
-                      onClick={() => over.edge("top")}>▲</button>
-              <button type="button" className="ghost tiny" disabled={!o.down}
-                      aria-label="Jump to the bottom" title="Last row"
-                      onClick={() => over.edge("bottom")}>▼</button>
-              {o.right > 0 && (
-                <span className="muted small">{o.right} more column{o.right === 1 ? "" : "s"} →</span>
-              )}
-            </span>
-          )}
-          {tableId && <ColumnChooser choice={choice} />}
-        </div>
+      {note && <span className="note">{note}</span>}
+      {/*
+        Two different claims, and printing the wrong one is the bug this
+        whole feature exists to fix. The server note may only appear when
+        the ordering really did come back from the database.
+      */}
+      {serverSort?.keys?.length ? (
+        <span className="note">
+          ordered by the database — every matching row, not just this page
+        </span>
+      ) : null}
+      {sort && (
+        <span className="note">
+          sorted on this page only — the filter bar orders the whole set
+        </span>
       )}
-      <div className={boxed ? "table-wrap box" : "table-wrap"} ref={over.ref}>
+      {pages > 1 && (
+        <span className="pager">
+          <button disabled={clamped === 0} onClick={() => setPage(clamped - 1)}>
+            ←
+          </button>
+          <span>
+            {clamped + 1} / {pages}
+          </span>
+          <button
+            disabled={clamped >= pages - 1}
+            onClick={() => setPage(clamped + 1)}
+          >
+            →
+          </button>
+        </span>
+      )}
+    </>
+  );
+  return (
+    // The scroll box, the jumps, the shadow edges and the foot cue are the
+    // frame's -- the same ones `ui.Table` draws.
+    <TableFrame boxed={boxed} deps={[rows, columns.length]} foot={foot}
+                tools={tableId ? <ColumnChooser choice={choice} /> : undefined}>
         <table className={[dense ? "dense" : "", "sortable",
                            selectable && stickyKey ? "has-pick" : ""].join(" ")}>
           <thead>
@@ -320,6 +248,10 @@ export function DataTable<T>({
                     <span className="th-hint">{c.abbr ?? c.label}</span>
                   </Tip>
                 ) : c.label;
+                // A header too long for its column ellipsizes inside
+                // `.th-label`; a plain string keeps its full name on the
+                // label's own title (an explained one has its Tip).
+                const plain = !explained && typeof c.label === "string" ? c.label : undefined;
                 return (
                   <th
                     key={c.key}
@@ -361,7 +293,7 @@ export function DataTable<T>({
                           : undefined
                     }
                   >
-                    {head}
+                    <span className="th-label" title={plain}>{head}</span>
                     {clickable && (
                       <i className="sort-mark">
                         {active ? (dir === "asc" ? "▲" : "▼") : "⇅"}
@@ -388,6 +320,16 @@ export function DataTable<T>({
                       return;
                     onRow(r, i);
                   } : undefined}
+                  // A row that opens something is reachable by keyboard:
+                  // Enter or Space on the ROW itself (a focused link or
+                  // button inside keeps its own keys).
+                  tabIndex={onRow ? 0 : undefined}
+                  onKeyDown={onRow ? (e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key !== "Enter" && e.key !== " ") return;
+                    e.preventDefault();
+                    onRow(r, i);
+                  } : undefined}
                 >
                   {selectable && (
                     <td className={stickyKey ? "pick sticky-pick" : "pick"}
@@ -401,8 +343,8 @@ export function DataTable<T>({
                   )}
                   {columns.map((c) => (
                     <td key={c.key}
-                        className={[c.align === "right" ? "right" : "", pinned(c)].join(" ").trim()
-                          || undefined}>
+                        className={[c.align === "right" ? "right" : "", c.wrap ? "wrap" : "",
+                                    pinned(c)].join(" ").trim() || undefined}>
                       {c.cell ? c.cell(r, i) : String((r as never)[c.key] ?? "—")}
                     </td>
                   ))}
@@ -411,58 +353,7 @@ export function DataTable<T>({
             })}
           </tbody>
         </table>
-      </div>
-
-      <div className="table-foot">
-        {/* THE SCROLL CUE, said in words and pressable: the fade on the
-            right edge shows there is more, this says how much and goes
-            there. Absent when the table fits. */}
-        {over.off.left > 0 && (
-          <button type="button" className="ghost tiny scroll-cue"
-                  onClick={() => over.scroll(-1)}>
-            ← {over.off.left} column{over.off.left === 1 ? "" : "s"} back
-          </button>
-        )}
-        {over.off.right > 0 && (
-          <button type="button" className="ghost tiny scroll-cue more"
-                  onClick={() => over.scroll(1)}>
-            scroll for {over.off.right} more column{over.off.right === 1 ? "" : "s"} →
-          </button>
-        )}
-        {note && <span className="note">{note}</span>}
-        {/*
-          Two different claims, and printing the wrong one is the bug this
-          whole feature exists to fix. The server note may only appear when
-          the ordering really did come back from the database.
-        */}
-        {serverSort?.keys?.length ? (
-          <span className="note">
-            ordered by the database — every matching row, not just this page
-          </span>
-        ) : null}
-        {sort && (
-          <span className="note">
-            sorted on this page only — the filter bar orders the whole set
-          </span>
-        )}
-        {pages > 1 && (
-          <span className="pager">
-            <button disabled={clamped === 0} onClick={() => setPage(clamped - 1)}>
-              ←
-            </button>
-            <span>
-              {clamped + 1} / {pages}
-            </span>
-            <button
-              disabled={clamped >= pages - 1}
-              onClick={() => setPage(clamped + 1)}
-            >
-              →
-            </button>
-          </span>
-        )}
-      </div>
-    </>
+    </TableFrame>
   );
 }
 
@@ -470,9 +361,9 @@ export function DataTable<T>({
  * A number with its reasoning one hover away.
  *
  * §28: an operator must not have to open a wallet to find out what an 84
- * means. The panel is plain CSS on :hover rather than a portal — it has to
- * survive inside a table cell, and a mounted popover per row on a 200-row page
- * is 200 listeners for a thing nobody hovered.
+ * means. The reasons are a `Tip`: a fixed card drawn only while somebody
+ * hovers or focuses the figure, so it survives a scrolling table cell and a
+ * 200-row page mounts none of them.
  */
 export function ScoreChip({
   value,
@@ -500,27 +391,37 @@ export function ScoreChip({
       </span>
     );
   const tone = value >= good ? "ok" : value <= poor ? "warn" : "";
-  return (
-    <span className="chip-hover">
+  const figure = (
+    <>
       <b className={tone}>
         {value.toFixed(0)}
         {suffix}
       </b>
       {band && <em className="band"> {band.toLowerCase()}</em>}
-      {(lines?.length || cautions?.length) && (
-        <span className="hover-card">
-          {lines?.map((l, i) => (
-            <span key={i} className="hc-line">
-              + {l}
-            </span>
-          ))}
-          {cautions?.map((l, i) => (
-            <span key={`c${i}`} className="hc-line caution">
-              ! {l}
-            </span>
-          ))}
-        </span>
-      )}
-    </span>
+    </>
+  );
+  if (!lines?.length && !cautions?.length) return <span className="chip-hover">{figure}</span>;
+  // THE REASONS FLOAT (`Tip`, a fixed card), never `position: absolute`:
+  // the absolute card opened INSIDE the boxed table's scroll box, was cut at
+  // its edge and grew a scrollbar on the last rows (the Wallets page's
+  // Discovery, Best, Smart $ and Bot columns). Nothing is mounted until
+  // somebody hovers or focuses, so a 200-row page still costs nothing.
+  return (
+    <Tip className="chip-hover"
+         label={`${value.toFixed(0)}${suffix ?? ""}: ${[...(lines ?? []), ...(cautions ?? [])].join("; ")}`}
+         tip={<>
+           {lines?.map((l, i) => (
+             <span key={i} className="hc-line">
+               + {l}
+             </span>
+           ))}
+           {cautions?.map((l, i) => (
+             <span key={`c${i}`} className="hc-line caution">
+               ! {l}
+             </span>
+           ))}
+         </>}>
+      {figure}
+    </Tip>
   );
 }

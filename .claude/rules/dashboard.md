@@ -34,6 +34,7 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/lib/ui.tsx` | Shared pieces. `num`/`usd`/`pct` return a dash for null, and only for null |
 | `src/lib/intel.ts` | Wallet-intelligence shapes, the status/window vocabulary, and the export helpers |
 | `src/components/DataTable.tsx` | Sortable/paginated table + `ScoreChip` (a number with its reasoning on hover) |
+| `src/components/TableFrame.tsx` | The ONE frame both `DataTable` and `ui.Table` render through: scroll box with shadow edges (`data-fade`), visible scrollbar, keyboard focus once it overflows, the tools row (jumps, "N more columns", Columns), the foot cue, `BOX_ROWS`. Imports only react/motion/icons (ui.tsx renders it) |
 | `src/components/WalletIntel.tsx` | Every section of the wallet terminal. Evidence first; a missing number renders as its REASON |
 | `src/lib/walletintel.ts` | The wallet document's shapes, the horizons, and `from=` — the investigation context that travels in the URL |
 | `src/components/WalletActions.tsx` | Every per-wallet control. §29: no decorative buttons |
@@ -164,6 +165,21 @@ whose `display: none` it outranked — so every hover card rendered permanently,
 floating over the layout with nobody hovering. Use `>` for layout rules that
 target a container's own children. The symptom is visual and silent: nothing
 errors, nothing logs, and it only shows up in a screenshot.
+
+**One visual system (the 2026-10-11 redesign; `test_the_dashboard_is_one_visual_system`).**
+Colours, type, space, radii, shadows, motion and layers are tokens in
+`styles.css :root`; use them, never a literal. ONE accent (`--accent`);
+green/amber/red are status and money only; category hues (`--whale`,
+`--dormant`, `--fresh`, `--smart`) are text + outline, never a fill. Surfaces
+are SOLID (a pinned cell paints `--panel` and must match). The type roles,
+the CARD/TILE surfaces and the form baseline are `:where()` groups with
+zero specificity: a member's own rule keeps only its layout, and an own
+`background`/`border`/`padding` silently beats the group. A `<button>` member
+beats them too (the `button` rule has element specificity), so a button-card
+sets its surface itself (`.quick-act`). Badge = status, tag = category,
+toggle chip = control; workspace tabs are underline NAVIGATION, `.tabs` is a
+filter. Anything that can open inside a scrolling table is FIXED (`Tip`,
+`useAnchorPopover`, portalled), never `position: absolute`.
 
 **A width rule on `input` hits checkboxes too.** `.track-col input { width:
 100% }` made every checkbox fill its column and pushed the labels to the far

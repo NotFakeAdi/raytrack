@@ -550,8 +550,11 @@ export default function Wallets() {
             Reset every filter
           </button>
           <span className="spacer" />
+          {/* Which columns show, NOT row spacing: the admin menu's Row
+              density used the same three words for something else. The
+              stored values are unchanged. */}
           <Segmented
-            label="View"
+            label="Columns"
             value={density}
             onChange={(v) => {
               const d = v as Density;
@@ -562,7 +565,7 @@ export default function Wallets() {
                 /* private mode; the choice just does not persist */
               }
             }}
-            options={[["compact", "Compact"], ["normal", "Normal"], ["dense", "Dense"]]}
+            options={[["compact", "Essential"], ["normal", "Standard"], ["dense", "All"]]}
           />
           <ColumnChooser choice={choice} />
         </div>

@@ -72,6 +72,13 @@ const PATHS: Record<string, string[]> = {
   alert: ["M12 3 2.5 20h19z", "M12 9v5", "M12 17.5h.01"],
   sliders: ["M4 7h10", "M18 7h2", "M4 17h4", "M12 17h8", "M16 4.5v5",
             "M10 14.5v5"],
+  // The table jump buttons drew the text glyphs ◀ ▶ ▲ ▼, which render at a
+  // different weight on every platform font and next to nothing else here.
+  chevronLeft: ["m15 6-6 6 6 6"],
+  chevronRight: ["m9 6 6 6-6 6"],
+  chevronUp: ["m6 15 6-6 6 6"],
+  chevronDown: ["m6 9 6 6 6-6"],
+  more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
 };
 
 export type IconName = keyof typeof PATHS;

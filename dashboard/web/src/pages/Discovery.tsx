@@ -374,18 +374,20 @@ const pnl = (v: number | null | undefined, why: string) =>
  *  combination stays on the row as a label. */
 type Cat = "all" | "whale" | "rich" | "dormant" | "freshie";
 const CAT_KEYS: Cat[] = ["all", "whale", "rich", "dormant", "freshie"];
+// The middle field is the tile's category TONE (a dot in the category
+// colour), not an emoji: emoji render differently on every platform.
 const CAT_TILE: [Cat, string, string][] = [
-  ["whale", "🐋", "Whales"], ["rich", "💰", "Rich"],
-  ["dormant", "💤", "Dormants"], ["freshie", "🟢", "Freshies"],
-  ["all", "☰", "All top wallets"]];
+  ["whale", "whale", "Whales"], ["rich", "rich", "Rich"],
+  ["dormant", "dormant", "Dormants"], ["freshie", "freshie", "Freshies"],
+  ["all", "all", "All top wallets"]];
 const catLabel = (c: string) => (CAT_TILE.find(([k]) => k === c)?.[2] ?? c.replace(/_/g, " "));
 /** The groups a wallet is listed under (the server sends them). */
 const catsOf = (w: DWallet): string[] => w.groups ?? (w.category ? w.category.split("_") : []);
 /** A wallet's own combination, as a label: "dormant whale". */
 const comboOf = (w: DWallet) => (w.category ? w.category.replace(/_/g, " ") : null);
-const GROUP_ICON: Record<string, string> = { whale: "🐋 whale", rich: "💰 rich",
-                                             dormant: "💤 dormant", freshie: "🟢 freshie" };
-const HOW_ICON: Record<string, string> = { airdrop: "🪂 airdropped", transfer: "↘ received" };
+const GROUP_ICON: Record<string, string> = { whale: "whale", rich: "rich",
+                                             dormant: "dormant", freshie: "freshie" };
+const HOW_ICON: Record<string, string> = { airdrop: "airdropped", transfer: "received" };
 /** What else a wallet is, beside the group being looked at -- only the words
  *  that distinguish it (.189: "just mention if rich or dormant or freshie"),
  *  and how it got the token when that was not a buy. Nothing when nothing. */
@@ -1330,7 +1332,7 @@ export default function Discovery() {
                 {tiles.map(([k, icon, label]) => (
                   <button key={k} className={`cat-tile${cat === k && scope === "qualified" ? " active" : ""}`}
                           onClick={() => pick(k)}>
-                    <span className="cat-icon">{icon}</span>
+                    <span className={`cat-icon tone-${icon}`} aria-hidden="true" />
                     <span className="cat-name">{label}</span>
                     <b className="cat-count">{num(count(k))}</b>
                   </button>
@@ -1759,7 +1761,7 @@ function CategoryTable({ cat, rows, run, onPeek, records }: {
     if (led?.entry_mcap != null && led.entry_from === "ledger") {
       return <span key="e" title="from its trade history">{usd(led.entry_mcap)}</span>;
     }
-    if (sc.entry_how === "airdrop") return <span key="e">🪂 airdropped</span>;
+    if (sc.entry_how === "airdrop") return <span key="e" className="chip">airdropped</span>;
     if (sc.entry_how === "transfer") {
       return <span key="e" title={sc.entry_from ? `sent by ${sc.entry_from}` : undefined}>received, not bought</span>;
     }

@@ -21,9 +21,12 @@ import { Link } from "react-router-dom";
 import { ApiError, api } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, Panel, StaleNote, Stat, Table, WalletLink, ago,
+  Badge, Body, Chain, Freshly, Panel, StaleNote, Table, WalletLink, ago,
   num, stamp,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import Pager from "../components/Pager";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 
@@ -162,15 +165,16 @@ export default function WalletCleanup() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Wallet cleanup</h1>
-        <span className="sub">
-          Put every wallet in one class with its reason, then decide which leave the rankings.
-          Scanning changes nothing; only Apply does, and only after you confirm.
-        </span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): ONE line of
+          purpose, the rest one hover away -- the "never deletes" promise
+          stays in full under it, before the scan button. */}
+      <PageHeader
+        title="Wallet cleanup"
+        purpose="Put every wallet in one class with its reason, then decide which leave the rankings."
+        note="Scanning changes nothing; only Apply does, and only after you confirm."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
       <StaleNote reads={[{ what: "the cleanup run", ...live },
                          ...(cls ? [{ what: "the class list", ...list }] : [])]} />
 
@@ -190,30 +194,35 @@ export default function WalletCleanup() {
                  {busy === "preview" ? "Starting…" : isRunning ? "Scanning…" : "Scan / filter population"}
                </button>
              }>
-        <Body live={live} rows={4}>
+        <Body live={live} rows={4} what="the cleanup run">
           {(d) => !d.run ? (
-            <p className="empty">
-              No cleanup has run yet. <b>Scan / filter population</b> classifies every wallet and
-              shows what an apply would change; it changes nothing by itself.
-            </p>
+            <EmptyBlock
+              title="No cleanup has run yet."
+              why={<>
+                <b>Scan / filter population</b> classifies every wallet and shows what an apply
+                would change; it changes nothing by itself.
+              </>}
+              at={live.updatedAt} />
           ) : (
             <>
-              <div className="stats" style={{ marginBottom: 10 }}>
-                <Stat label="Run" value={<>#{d.run.id}{" "}
+              {/* The shared tiles (the 2026-10-14 UX brief): the figure,
+                  then ONE basis line; six balance without a hole. */}
+              <SummaryRow label="The cleanup run at a glance">
+                <SummaryTile label="Run" value={<>#{d.run.id}{" "}
                   <Badge tone={STATE_TONE[d.run.state] ?? "muted"}>{d.run.state}</Badge></>}
-                      hint={`started ${d.run.created_at ? `${ago(d.run.created_at)} ago` : "—"} by ${d.run.created_by ?? "unknown"}`} />
-                <Stat label="Population" value={num(d.run.population)}
-                      hint={d.run.changes?.capped ? "capped: the population is larger than one run reads"
+                      basis={`started ${d.run.created_at ? `${ago(d.run.created_at)} ago` : "—"} by ${d.run.created_by ?? "unknown"}`} />
+                <SummaryTile label="Population" value={num(d.run.population)}
+                      basis={d.run.changes?.capped ? "capped: the population is larger than one run reads"
                         : `${num(d.run.classified)} classified`}
                       tone={d.run.changes?.capped ? "warn" : undefined} />
-                <Stat label="Would leave rankings" value={num(ch.to_exclude ?? null)} tone="warn"
-                      hint={`classes ${[...leaves].join(", ")}`} />
-                <Stat label="Would return" value={num(ch.to_activate ?? null)}
-                      hint="excluded before, proposed active now" />
-                <Stat label="Unchanged" value={num(ch.unchanged ?? null)} />
-                <Stat label="Dormant, protected" value={num(ch.dormant_protected ?? null)} tone="ok"
-                      hint="classified for the counts; never excluded or changed" />
-              </div>
+                <SummaryTile label="Would leave rankings" value={num(ch.to_exclude ?? null)} tone="warn"
+                      basis={`classes ${[...leaves].join(", ")}`} />
+                <SummaryTile label="Would return" value={num(ch.to_activate ?? null)}
+                      basis="excluded before, proposed active now" />
+                <SummaryTile label="Unchanged" value={num(ch.unchanged ?? null)} />
+                <SummaryTile label="Dormant, protected" value={num(ch.dormant_protected ?? null)} tone="ok"
+                      basis="classified for the counts; never excluded or changed" />
+              </SummaryRow>
               {d.run.state === "running" && (
                 <p className="muted">Classifying… this updates by itself every few seconds.</p>
               )}
@@ -237,16 +246,18 @@ export default function WalletCleanup() {
       {run && run.counts && (
         <Panel title="Classes"
                note="One class per wallet. Pick one to list its wallets with the reason for each.">
-          <div className="stats">
+          {/* Each class a linked tile (the shared SummaryTile): the
+              count, what the class means, the whole tile opens its list. */}
+          <SummaryRow label="Wallets by class" min={150}>
             {classes.map((c) => (
-              <Stat key={c}
-                    label={<>{c}{leaves.has(c) ? " · leaves" : ""}</>}
+              <SummaryTile key={c}
+                    label={`${c}${leaves.has(c) ? " · leaves" : ""}`}
                     value={num(run.counts?.[c] ?? 0)}
                     tone={leaves.has(c) ? "warn" : c === "notable" || c === "proven" ? "ok" : undefined}
-                    hint={CLASS_WORDS[c] ?? c}
-                    to={`?cls=${encodeURIComponent(c)}`} />
+                    basis={CLASS_WORDS[c] ?? c}
+                    href={`?cls=${encodeURIComponent(c)}`} />
             ))}
-          </div>
+          </SummaryRow>
           {cls && (
             <p className="small" style={{ marginTop: 8 }}>
               Showing <b>{cls}</b>. <Link to="?">Show examples of every class</Link>
@@ -277,7 +288,7 @@ export default function WalletCleanup() {
                actions={<Pager offset={offset} limit={PAGE} total={list.data?.total ?? null}
                                onOffset={setOffset} />}>
           {isRunning ? <p className="muted">The class lists come back when the preview finishes.</p> : (
-            <Body live={list} rows={8}>
+            <Body live={list} rows={8} what="the class list">
               {(l) => (
                 <Table
                   dense stickyFirst

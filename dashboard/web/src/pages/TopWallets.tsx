@@ -27,9 +27,11 @@ import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, DataState, Freshly, Metric, Panel, Prov, StaleNote, Stat, Tabs,
+  Badge, Body, Chain, DataState, Freshly, Metric, Panel, Prov, StaleNote, Tabs,
   WalletLink, ago, num, pct, type State, usd,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { useUrlFilters, useUrlNumber } from "../lib/urlstate";
 
 const PAGE = 50;
@@ -319,7 +321,7 @@ export default function TopWallets() {
         ? <DataState state="insufficient" />
         : <span className={r.max_drawdown_pct_of_capital >= 50 ? "bad" : ""}>{r.max_drawdown_pct_of_capital.toFixed(0)}%</span>) },
     { key: "form", label: "90-day form", abbr: "90D form", align: "right", orderKey: "form_90d_usd",
-      hint: m.form_90d_usd ?? "Realised over the last 90 days -- only a MEASURED 90 days; a refused one is unknown, never a shorter window.",
+      hint: m.form_90d_usd ?? "Realised over the last 90 days — only a MEASURED 90 days; a refused one is unknown, never a shorter window.",
       cell: (r) => (r.form_90d_usd == null
         ? <Badge tone="muted" title={r.form_90d ?? undefined}>{(r.form_90d ?? "unknown").toLowerCase()}</Badge>
         : <Money v={r.form_90d_usd} />) },
@@ -396,18 +398,18 @@ export default function TopWallets() {
 
   return (
     <>
-      <div className="page-head">
-        {/* The page's name is the registry's (nav.ts): "Top traders" now
-            means only a play's top 30 (the 2026-10-09 brief). */}
-        <h1>P&amp;L Leaderboard</h1>
-        <span className="sub">
-          What wallets made or lost, per period, from the RayTrack ledger, with the quality
-          engine's verdicts beside each. Sorted over every matching wallet — not just this page.
-          No combined score. Behaviour, category and evidence are filters here.
-        </span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief). The page's name is
+          the registry's (nav.ts): "Top traders" now means only a play's top
+          30 (the 2026-10-09 brief). ONE line of purpose, the method one
+          hover away, the ONE live pill. */}
+      <PageHeader
+        purpose="What wallets made or lost, per period, from the RayTrack ledger."
+        // The early-entries caveat floated as a line between the tiles and
+        // the table; it is method, so it is here, one hover away.
+        note="With the quality engine's verdicts beside each. Sorted over every matching wallet — not just this page. No combined score: behaviour, category and evidence are filters here. Early entries are not ranked: the ledger does not yet hold each token's launch time beside each buy."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
       <StaleNote reads={[{ what: "the top wallets", ...live }]} />
 
       <div className="filters wrap">
@@ -433,7 +435,7 @@ export default function TopWallets() {
                    onChange={(e) => set("evidence_gate", e.target.checked)} />
             Evidence gate{gate?.gate ? ` (${gate.gate.toLowerCase()}+ first)` : ""}
           </label>
-          <label className="check" title="Exchanges, routers and machinery are left out of the ranking by default -- never deleted. Tick to list them, each marked with its reason.">
+          <label className="check" title="Exchanges, routers and machinery are left out of the ranking by default — never deleted. Tick to list them, each marked with its reason.">
             <input type="checkbox" checked={!!f.include_excluded}
                    onChange={(e) => set("include_excluded", e.target.checked)} />
             Show infrastructure{uni?.excluded_infrastructure ? ` (${num(uni.excluded_infrastructure)})` : ""}
@@ -489,26 +491,25 @@ export default function TopWallets() {
         </div>
       </div>
 
+      {/* The shared tiles (the 2026-10-14 UX brief): the figure, then ONE
+          line of what it was counted from; six balance without a hole. */}
       {live.data?.summary && (
-        <div className="stats" style={{ marginBottom: 12 }}>
-          <Stat label="Wallets listed" value={num(live.data.summary.wallets)}
-                hint={`${num(live.data.summary.measured)} with a measured P&L in this period`} />
-          <Stat label="Past the gate" value={num(gate?.passed)} tone="ok"
-                hint={gate?.applied ? `evidence ${gate.gate.toLowerCase()} or better, listed first` : "gate off: raw sort"} />
-          <Stat label="In profit" value={num(live.data.summary.in_profit)} tone="ok" />
-          <Stat label="In loss" value={num(live.data.summary.in_loss)} tone="bad" />
-          <Stat label="Combined P&L"
+        <SummaryRow label="The leaderboard at a glance">
+          <SummaryTile label="Wallets listed" value={num(live.data.summary.wallets)}
+                basis={`${num(live.data.summary.measured)} with a measured P&L in this period`} />
+          <SummaryTile label="Past the gate" value={num(gate?.passed)} tone="ok"
+                basis={gate?.applied ? `evidence ${gate.gate.toLowerCase()} or better, listed first` : "gate off: raw sort"} />
+          <SummaryTile label="In profit" value={num(live.data.summary.in_profit)} tone="ok" />
+          <SummaryTile label="In loss" value={num(live.data.summary.in_loss)} tone="bad" />
+          <SummaryTile label="Combined P&L"
                 value={<Metric value={live.data.summary.total_pnl_usd}
                                missing="not_measured" format={(v) => usd(v)} />}
-                hint="realised plus unrealised, over every listed wallet with a measured P&L" />
-          <Stat label="Capital deployed"
+                basis="realised plus unrealised, over every listed wallet with a measured P&L" />
+          <SummaryTile label="Capital deployed"
                 value={live.data.summary.capital_usd != null ? usd(live.data.summary.capital_usd) : "no priced buys"}
-                hint="priced buys in the period" />
-        </div>
+                basis="priced buys in the period" />
+        </SummaryRow>
       )}
-      <p className="small muted" style={{ margin: "0 0 10px" }}>
-        Early entries are not ranked: the ledger does not yet hold each token's launch time beside each buy.
-      </p>
 
       <Panel
         title={`${num(live.data?.total)} wallets`}
@@ -537,8 +538,10 @@ export default function TopWallets() {
                  total={live.data?.total ?? null} onOffset={setOffset} />
         </>}
       >
-        <Body live={live} rows={8}
-              empty="No wallet has enough recorded trades in this period yet. The ledger fills as alerts land and backfills run.">
+        <Body live={live} rows={8} what="the leaderboard"
+              empty="No wallet has enough recorded trades in this period yet."
+              checked="every wallet's ledger over this period, with the filters above"
+              why="The ledger fills as alerts land and backfills run.">
           {(d) => (
             <DataTable
               rows={d.rows}

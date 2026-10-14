@@ -44,11 +44,36 @@ import { useSecondTick } from "./ticker";
 
 export type Freshness = "loading" | "live" | "stale" | "error" | "empty";
 
+/**
+ * WHY the last read failed, kept beside its text (the 2026-10-14 UX brief:
+ * a failed read is said in plain words, the raw exception only behind
+ * "Technical details"). The text alone could not be classified honestly:
+ * a 500 whose detail mentions a provider's 429 is OUR server failing, not
+ * the provider rate-limiting us, and only the status says which.
+ *   number     the HTTP status our server answered with
+ *   "timeout"  our own 45s backstop stopped the read
+ *   "network"  no answer reached the browser at all
+ *   "answer"   an answer arrived that was not the JSON the page reads
+ *   null       the read succeeded, or failed in a way nobody classified
+ */
+export type FailureCause = number | "timeout" | "network" | "answer" | null;
+
+function causeOf(err: unknown): FailureCause {
+  if (err instanceof ApiError) return err.status;
+  // `fetch` rejects with a TypeError when nothing answered; `res.json()`
+  // with a SyntaxError when what answered was not JSON (an HTML error page).
+  if (err instanceof SyntaxError) return "answer";
+  if (err instanceof TypeError) return "network";
+  return null;
+}
+
 // ------------------------------------------------------------------ store --
 
 interface Entry {
   data: unknown | null;
   error: string | null;
+  /** Why `error` happened; null whenever `error` is. */
+  cause: FailureCause;
   updatedAt: number | null;
   inflight: Promise<void> | null;
   /** The in-flight read's controller, so a read nobody waits for can stop. */
@@ -101,6 +126,7 @@ function entry(path: string): Entry {
     e = {
       data: null,
       error: null,
+      cause: null,
       updatedAt: null,
       inflight: null,
       failures: 0,
@@ -174,6 +200,7 @@ async function fetchPath(path: string): Promise<void> {
       const d = await api.get<unknown>(path, ctl?.signal);
       e.data = d;
       e.error = null;
+      e.cause = null;
       e.updatedAt = Date.now();
       e.failures = 0;
     } catch (err) {
@@ -185,6 +212,7 @@ async function fetchPath(path: string): Promise<void> {
         liveStats.failures += 1;
         e.failures += 1;
         e.error = `the server did not answer in ${TIMEOUT_MS / 1000}s`;
+        e.cause = "timeout";
         return;
       }
       // Cancelled because nothing on screen reads this path any more: not a
@@ -199,6 +227,7 @@ async function fetchPath(path: string): Promise<void> {
       liveStats.failures += 1;
       e.failures += 1;
       e.error = err instanceof ApiError ? err.message : String(err);
+      e.cause = causeOf(err);
     } finally {
       clearTimeout(bail);
       e.inflight = null;
@@ -406,6 +435,8 @@ export const useRefresh = () => useContext(Ctx);
 export interface Live<T> {
   data: T | null;
   error: string | null;
+  /** Why `error` happened, for the state block's plain sentence. */
+  cause: FailureCause;
   state: Freshness;
   /** Epoch ms of the last SUCCESSFUL read, not of the last attempt. */
   updatedAt: number | null;
@@ -482,6 +513,7 @@ export function useLive<T>(path: string, opts: LiveOptions = {}): Live<T> {
     return {
       data,
       error,
+      cause: error ? e?.cause ?? null : null,
       state,
       updatedAt: e?.updatedAt ?? null,
       refreshing: !!e?.inflight,

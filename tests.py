@@ -46839,9 +46839,14 @@ def test_owner_the_event_feeds_fit_every_width_and_every_row_shows_its_why_and_d
     check("the filters are one row: Pause and Mark all reviewed are the feed's actions",
           ("Mark all reviewed" in head, "Mark all reviewed" in ap.split('<Panel title="Feed"', 1)[1]),
           (False, True))
+    # Changed deliberately (the 2026-10-14 UX brief, adopt-wallets): the
+    # refusal is the shared ReadFailedBlock (the server's reason, said as the
+    # server's, and a Retry) and the class folds under the shared
+    # TechDetails -- the same "Technical details" disclosure, one shape.
     check("a refused read leads with the sentence; the class is collapsed",
-          ("<summary>Technical details</summary>" in ap, "{live.data.detail}" in ap),
-          (True, True))
+          ('<ReadFailedBlock what="the alpha feed"' in ap,
+           "<TechDetails text={live.data?.detail} />" in ap,
+           'className="load-error"' in ap), (True, True, False))
     check("the strip grows, each group by its tiles, so a wrapped row leaves no hole",
           ("flexGrow: g.tiles.length" in kit,
            bool(re.search(r"\.ev-tile \{[^}]*flex: 1 1 auto", css))), (True, True))
@@ -47181,19 +47186,23 @@ def test_owner_tracked_wallets_is_a_portfolio_workspace_of_wallet_cards():
           (code.count("<Freshly"), code.count("live={live}"),
            "<Body live={live}" in code, "<Panel" in code),
           (1, 1, True, False))
+    # Changed deliberately (the 2026-10-14 UX brief, adopt-wallets): the
+    # header is the shared PageHeader -- the purpose its one line, the note
+    # its (i) -- and the tiles are SummaryTiles, each with ONE `basis`.
     check("the method text is a tooltip beside the one-line purpose",
-          ('<p className="sub">' in code, "<NoteTip text={live.data.note} />" in code,
-           "{live.data?.note && <span" in code), (True, True, False))
+          ("<PageHeader" in code, "note={live.data?.note || undefined}" in code,
+           "{live.data?.note && <span" in code, 'className="page-head"' in code),
+          (True, True, False, False))
     # Updated 2026-10-14 (the track T review, L3): these two checks looked
     # for the five labels and for `unrealisedOf` anywhere in the file, so a
     # regression to <Money v={s.unrealised_usd}/> still passed. Each tile is
     # now read as its own element: its value expression and its basis.
     tiles = {m.group(1): m.group(0) for m in re.finditer(
-        r'<Stat label="([^"]+)"(?:(?!<Stat ).)*?/>\n', code, flags=re.S)}
+        r'<SummaryTile label="([^"]+)"(?:(?!<SummaryTile ).)*?/>\n', code, flags=re.S)}
     check("the summary tiles, each with its basis line",
           [t for t in ("Realised P&L", "Unrealised P&L", "Open value",
                        "Active 24h", "DCA adds 7d")
-           if "hint=" not in tiles.get(t, "")], [])
+           if "basis=" not in tiles.get(t, "")], [])
     check("unrealised is shown only when every open bag is priced AND costed",
           ("function unrealisedOf(" in code,
            "value={<Money v={un.v} />}" in tiles.get("Unrealised P&L", ""),
@@ -47292,12 +47301,16 @@ def test_review_tracked_wallets_a_failed_read_is_never_a_finding():
            "no recorded trade" in tiles, "s.with_trades" in tiles,
            "could not be read" in tiles, "unread > 0 && !read" in tiles),
           (False, False, True, True, True, True))
+    # Changed deliberately (the 2026-10-14 UX brief, adopt-wallets): the ONE
+    # block is the shared PartialBlock (the list read, the ledgers did not)
+    # and the tiles are SummaryTiles, each with ONE basis line.
     check("no ledger answered: ONE failure block, not five tiles repeating "
           "it; some unread: the why LEADS with the failure",
-          ('<div className="load-error tw-summary"' in tiles,
+          ("<PartialBlock" in tiles, "<SummaryRow" in tiles,
+           tiles.count("<SummaryTile label=") == 5, "<Stat " in tiles,
            "could not be read · ${rest}" in tiles,
            "no sale with a known result on record yet${unreadNote}" in tiles),
-          (True, True, False))
+          (True, True, True, False, True, False))
     check("a count over unread ledgers is a floor or a dash, never num()",
           ("value={countOf(s.active_24h, unread)}" in tiles,
            "value={countOf(dca, unread)}" in tiles,
@@ -53120,10 +53133,21 @@ def test_a_failed_refresh_says_stale_on_the_pages_that_hid_it():
     check("the note shows only stale reads",
           'reads.filter((r) => r.state === "stale")' in note
           and "if (!stale.length) return null;" in note, True)
+    # 2026-10-14 (the UX brief, the shared state blocks): StaleNote renders
+    # the Stale state block, which owns the age sentence, the Retry and the
+    # folded raw text. Asserted on the CALL here and the block below.
+    check("it renders the Stale state block from the oldest GOOD read, with one retry",
+          ("<StaleBlock " in note, "updatedAt={oldest}" in note,
+           'error={errors.join("\\n") || null}' in note,
+           "onRetry={retry.length ?" in note), (True, True, True, True))
+    sb = _tsx_code("dashboard/web/src/components/StateBlock.tsx")
+    stale = sb[sb.index("export function StaleBlock("):]
+    stale = stale[:stale.index("\n}\n")]
     check("names its age from the last GOOD read, never a zero for unknown",
-          "its age is not known" in note and "updatedAt" in note, True)
+          "age is not known" in stale and "ageWords(updatedAt)" in stale, True)
     check("and offers one retry, with the raw error behind a disclosure",
-          "Retry" in note and "<summary>Technical details</summary>" in note, True)
+          ("<Retry onRetry={onRetry} />" in stale, "details={error}" in stale,
+           "<summary>Technical details</summary>" in sb), (True, True, True))
 
     # THE CALL on each page the audit named, with the reads that page shows.
     for page, reads in (
@@ -68727,12 +68751,18 @@ def test_ux_all_wallets_is_six_columns_one_filter_row_and_blank_cells_say_why():
           ("{!r.tracked && <TrackButton" in dw, ">tracked</Badge>" in dw),
           (True, True))
     page = src("pages/Wallets.tsx")
-    head = page.split('<div className="page-head">', 1)[1].split("</div>", 1)[0]
-    sub = head.split('<p className="sub">', 1)[1].split("</p>", 1)[0]
+    # Changed deliberately (the 2026-10-14 UX brief, adopt-wallets): the
+    # hand-written `.page-head` is the shared PageHeader. Its ONE line is
+    # the registry's purpose (lib/nav.ts, held to one short line by
+    # `test_ux_every_page_shares_one_header_...`), ABOUT its (i).
+    head = page.split("<PageHeader", 1)[1].split("/>\n", 1)[0]
+    nav = src("lib/nav.ts")
+    purpose = nav.split('tabLabel: "All wallets",', 1)[1].split('purpose: "', 1)[1].split('"', 1)[0]
     check("the purpose is ONE short line, the rest in its tip",
-          (len(sub.split("{", 1)[0].strip()) < 100, "<NoteTip text={ABOUT} />" in sub,
+          (len(purpose) < 100, "note={ABOUT}" in head, "purpose=" in head,
            "Being listed is not a qualification" in head,
-           "Being listed is not a qualification" in page), (True, True, False, True))
+           "Being listed is not a qualification" in page,
+           'className="page-head"' in page), (True, True, False, False, True, False))
     # 2026-10-14 review: `open={advanced > 0 || undefined}` closed the fold
     # under the user; the state is the user's now
     # (`test_review_all_wallets_more_filters_fold_is_never_closed_by_code`).
@@ -73283,16 +73313,29 @@ def test_ux_good_wallets_leads_with_one_line_and_the_roster_figures():
           [k for k in ("good", "not_tracked", "lapsed", "baseline") if k not in got], [])
     src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
     page = src("pages/GoodWallets.tsx")
-    head = page.split('<div className="page-head">', 1)[1].split("</div>", 1)[0]
+    # Changed deliberately (the 2026-10-14 UX brief, adopt-wallets): the
+    # header is the shared PageHeader -- the title, the roster count and its
+    # ONE live pill beside it, one line of purpose, the rule as its (i), and
+    # Worth watching as its secondary action. The roster line keeps the rest
+    # and says the good count only when it could NOT be read.
+    head = page.split("<PageHeader", 1)[1].split("\n      />", 1)[0]
     check("the title, one line of purpose and the rule on hover",
-          ("<h1>Good wallets</h1>" in head, '<p className="sub">' in head,
-           "<NoteTip text={RULE} />" in head), (True, True, True))
+          ('title="Good wallets"' in head, "purpose=" in head, "note={RULE}" in head,
+           'className="page-head"' in page), (True, True, True, False))
+    # Changed again (the adopt review, 2026-10-15, L1): the header's count
+    # ("N on the roster") repeated the list panel's title ("N good
+    # wallets") right under it, and its roster pill sat over the panel's own
+    # identical pill. The header draws neither; the good count is said once,
+    # by the list, and the roster pill is on the changes panel it lists.
+    check("no count or pill in the header; Worth watching is its action",
+          ("<HeadCount" in head, "<Freshly" in head,
+           'to="/admin/worth-watching"' in head), (False, False, True))
     header = page.split("function Header(", 1)[1].split("\nfunction ", 1)[0]
     check("the roster line: figures first, unreadable said, the lapsed apart",
           ('<div className="gw-summary">' in header, "<b>{num(d.good)}</b>" in header,
            "<b>{num(d.not_tracked)}</b> not tracked yet" in header,
            "could not be read" in header, "d.lapsed ?" in header,
-           'to="/admin/worth-watching"' in header), (True,) * 6)
+           "<ReadFailedBlock" in header), (True, False, True, True, True, True))
     check("no new toggle: the one control is still the win-rate window",
           (page.count("<Segmented"), page.count("useLive<"), "box={good ? true" in
            src("components/WalletSetTable.tsx")), (1, 1, True))
@@ -74306,6 +74349,438 @@ def test_a_candle_transport_error_is_a_refusal_and_retries_are_calls():
         tc._want.clear()
         tc._STATE["cool_until"] = 0
         tc._STATE["last_sweep"] = 0
+
+
+def test_ux_every_page_shares_one_header_one_set_of_state_blocks_tiles_and_bars():
+    """The 2026-10-14 UX brief, stage 1: "Every page answers, in this order:
+    1. Page title and concise purpose (one line). 2. Primary action or
+    decision ... 5. Technical diagnostics and raw details only when
+    necessary (collapsed)." Before it, each page wrote its own header (the
+    purpose ran from a fragment, "counted from calls already made", to four
+    lines), a failed read was "Could not load this panel." over the raw
+    exception, an empty one "Nothing recorded yet." whatever had been
+    looked at, and a row of four stat tiles in three columns left a hole.
+
+    The shared pieces, and the calls that put them on every page:
+      * PageHeader: the h1, ONE purpose line from the page registry (never
+        defaulted on a detail URL), the longer note one hover away, the
+        meta and actions slots, primary last (first on a phone);
+      * the state blocks, wired into Body / Loading / StaleNote so every
+        page's failed, empty or stale read is the structured block, the raw
+        text only under Technical details, and a failure classified from
+        the read's CAUSE (status / timeout / network) -- never guessed from
+        its text, so our own server's 500 quoting a provider's 429 is never
+        blamed on the provider;
+      * SummaryTile / SummaryRow: conclusion first, rows balanced without
+        holes; the Command Centre's Kpi untouched;
+      * ProgressBar: the real fraction, a sheen only while running, none
+        under reduced motion, labelled for a screen reader.
+    """
+    import re
+    web = "dashboard/web/src"
+    css = _css_code()
+
+    # 1. THE REGISTRY: every primary page says what it is for, in one line.
+    nav = _tsx_code(f"{web}/lib/nav.ts")
+    body = nav[nav.index("export const PAGES"):nav.index("export function sidebarGroups")]
+    entries = re.findall(r"\{ path: \"([^\"]*)\".*?\}", body, re.S)
+    blocks = re.findall(r"(\{ path: \"[^\"]*\".*?keywords)", body, re.S)
+    primary = [b for b in blocks if "primary: true" in b]
+    check("the registry was parsed", (len(entries) > 30, len(primary) >= 10), (True, True))
+    missing, long = [], []
+    for b in primary:
+        path = re.match(r"\{ path: \"([^\"]*)\"", b).group(1)
+        m = re.search(r"purpose: \"([^\"]+)\"", b)
+        if not m:
+            missing.append(path)
+        elif len(m.group(1)) > 100 or m.group(1).rstrip(".").count(". ") > 0:
+            long.append(path)
+    check("every primary page has a purpose", missing, [])
+    check("and each is ONE short line, never a paragraph", long, [])
+
+    # 2. THE HEADER.
+    ph = _tsx_code(f"{web}/components/PageHeader.tsx")
+    check("one header: the .page-head with an h1 (ops/qa reads main h1)",
+          ('<header className="page-head ph">' in ph, "<h1>{title ?? def?.title}</h1>" in ph),
+          (True, True))
+    check("the purpose defaults to the registry's, never on a detail URL",
+          ("const line = purpose === undefined ? def?.purpose : purpose;" in ph,
+           "place?.detail ? undefined : place?.page" in ph), (True, True))
+    check("the longer note is one hover away, the slots are named",
+          ("<NoteTip text={note} />" in ph, '<div className="ph-meta">{meta}</div>' in ph,
+           '<span className="ph-primary">{primary}</span>' in ph,
+           ph.index("{actions}") < ph.index("ph-primary")), (True,) * 4)
+    check("a count nobody could read is not drawn as 0",
+          "if (n == null || Number.isNaN(n)) return null;" in ph, True)
+    for page in ("Tokens", "Health"):
+        code = _tsx_code(f"{web}/pages/{page}.tsx")
+        check(f"{page} draws the shared header, not its own",
+              ("<PageHeader" in code, 'className="page-head"' in code,
+               "<SummaryRow" in code, "<Stat label=\"Total tokens\"" in code),
+              (True, False, True, False))
+    tokens = _tsx_code(f"{web}/pages/Tokens.tsx")
+    # Seen in the stage's QA (a forced 503): with no list the pager said
+    # "1-100 of more" and offered Next above the failure block.
+    check("Tokens draws no pager before the first answer or after a failed one",
+          ("actions={live.data\n          ? <Pager " in tokens,
+           "total={live.data.total ?? null}" in tokens), (True, True))
+    health = _tsx_code(f"{web}/pages/Health.tsx")
+    check("Health's purpose is the registry's sentence, not a fragment",
+          ("counted from calls already made, never probed</span>" in health,
+           "counted from calls already made, never probed." in nav), (False, True))
+
+    # 3. THE STATE BLOCKS, and the calls that put them on every page.
+    sb = _tsx_code(f"{web}/components/StateBlock.tsx")
+    for name in ("LoadingBlock", "EmptyBlock", "PartialBlock", "StaleBlock",
+                 "ProviderFailureBlock", "InsufficientBlock", "ReadFailedBlock",
+                 "TechDetails", "describeFailure"):
+        check(f"StateBlock exports {name}", f"export function {name}(" in sb, True)
+    check("the raw text is only ever folded",
+          ('<details className="sb-tech">' in sb, "<summary>Technical details</summary>" in sb,
+           "<code>{text}</code>" in sb), (True, True, True))
+    rf = sb[sb.index("export function ReadFailedBlock("):]
+    check("a failed read says the cause in words, the raw error only in details",
+          ("<b>{f.headline}.</b> {f.plain}" in rf, "{f.action}" in rf,
+           "details={details || null}" in rf, "{error}" in rf), (True, True, True, False))
+    check("a 200 ok:false is the server's refusal, said as the server's",
+          '<span className="sb-key">The server said</span> {refusal}' in rf, True)
+    df = sb[sb.index("export function describeFailure("):]
+    df = df[:df.index("\n}\n")]
+    check("the cause decides the kind: auth, rate, missing, unreachable, server",
+          ('status === 401 || status === 403 ? "auth"' in df, 'status === 429 ? "rate"' in df,
+           'status === 502 || status === 504 ? "unreachable"' in df,
+           'status !== null && status >= 500 ? "server"' in df,
+           'c === "timeout" ? "timeout"' in df, 'c === "network" ? "unreachable"' in df),
+          (True,) * 6)
+    st = sb[sb.index("const STATUS_TEXT"):sb.index("export function describeFailure(")]
+    check("text is read only for OUR strings and bare HTTP status texts",
+          ('"too many requests": 429' in st, "STATUS_TEXT[t.toLowerCase()]" in st,
+           bool(re.search(r"/[^/\n]*429[^/\n]*/", st)), "rate limit" in st.lower()),
+          (True, True, False, False))
+    check("a provider is named only by a payload, never by our own read",
+          ("export function ProviderFailureBlock(" in sb,
+           "ProviderFailureBlock" in sb[sb.index("export function ReadFailedBlock("):]),
+          (True, False))
+    check("insufficient evidence draws no conclusion",
+          '"Not enough evidence to conclude"' in sb, True)
+    check("empty says what was checked, or that the read SUCCEEDED with nothing",
+          ("the read succeeded and returned nothing." in sb,
+           '<span className="sb-key">Checked</span> {checked}' in sb,
+           'className="sb-empty empty"' in sb), (True, True, True))
+    # Every block but the skeleton folds its raw text the same way.
+    for name in ("EmptyBlock", "PartialBlock", "StaleBlock", "ProviderFailureBlock",
+                 "InsufficientBlock"):
+        blk = sb[sb.index(f"export function {name}("):]
+        blk = blk[:blk.index("\n}\n")]
+        check(f"{name} folds its raw text under Technical details",
+              bool(re.search(r"details=\{(details|error)\}", blk)), True)
+
+    ui = _tsx_code(f"{web}/lib/ui.tsx")
+    bd = ui[ui.index("export function Body<T>("):]
+    bd = bd[:bd.index("\n}\n")]
+    check("Body: a failed read is the classified block, with its cause and retry",
+          ('<ReadFailedBlock what={what ?? "this panel"} error={live.error}' in bd,
+           "cause={live.cause} onRetry={live.reload} />" in bd), (True, True))
+    check("Body: a refusal and an empty read are blocks too, refusal first",
+          ("refusal={refused.reason" in bd, "<EmptyBlock title={empty" in bd,
+           bd.index("refused.ok === false") < bd.index("<EmptyBlock")), (True, True, True))
+    check("Body no longer prints the raw error in a sentence",
+          ("Could not load this panel." in bd, "<code>{live.error}</code>" in bd), (False, False))
+    ld = ui[ui.index("export function Loading("):]
+    ld = ld[:ld.index("\n}\n")]
+    check("Loading's failure is the same block, the skeleton is the block's",
+          ("<ReadFailedBlock what={what} error={error} cause={cause} onRetry={onRetry} />" in ld,
+           "return <LoadingBlock rows={rows} label={label} />;" in ui), (True, True))
+    for f in ("components/QuickView.tsx", "components/TrackWalletModal.tsx"):
+        code = _tsx_code(f"{web}/{f}")
+        check(f"{f} fails through the shared block",
+              ('className="load-error"' in code, "<Loading error=" in code), (False, True))
+
+    # THE CAUSE is recorded by the live store, beside the text.
+    rs = _tsx_code(f"{web}/lib/refresh.tsx")
+    check("the live store keeps why a read failed",
+          ("e.cause = causeOf(err);" in rs, 'e.cause = "timeout";' in rs,
+           "e.cause = null;" in rs, "cause: error ? e?.cause ?? null : null," in rs,
+           "if (err instanceof ApiError) return err.status;" in rs), (True,) * 5)
+
+    # 4. SUMMARY TILES.
+    stl = _tsx_code(f"{web}/components/SummaryTile.tsx")
+    check("an unknown change draws no chip, never 0%",
+          "if (change == null || Number.isNaN(change)) return null;" in stl, True)
+    check("the row balances its columns from its own width",
+          ("new ResizeObserver(fit)" in stl, "setCols(Math.ceil(n / rows));" in stl,
+           '"--cols": cols' in stl), (True, True, True))
+    check("a linked tile is one target, its term one hover away",
+          ('<Link className="sum-label sum-link" to={href}>' in stl,
+           '<Tip tip={term}' in stl), (True, True))
+    check("the Command Centre's instrument is untouched",
+          "SummaryTile" in _tsx_code(f"{web}/components/Kpi.tsx")
+          or "SummaryTile" in _tsx_code(f"{web}/pages/Overview.tsx"), False)
+
+    # 5. THE PROGRESS BAR.
+    pb = _tsx_code(f"{web}/components/ProgressBar.tsx")
+    check("the real value, labelled, an unknown fraction drawn as no fill",
+          ('role="progressbar"' in pb, "aria-label={label}" in pb,
+           "aria-valuenow={v ?? undefined}" in pb, "const f = v === null ? 0 : v / max;" in pb,
+           "Math.floor(f * 100)" in pb), (True,) * 5)
+    check("the sheen only while running",
+          "data-running={running || undefined}" in pb, True)
+    check("scaled, never resized; the sheen is a token; still under reduced motion",
+          ("transform: scaleX(var(--pbar, 0));" in css,
+           bool(re.search(r"\.pbar\[data-running\] \.pbar-fill::after \{[^}]*"
+                          r"background: var\(--sheen\)", css)),
+           bool(re.search(r"@media \(prefers-reduced-motion: reduce\) \{\s*"
+                          r"\.pbar\[data-running\] \.pbar-fill::after \{ animation: none; "
+                          r"display: none; \}", css))), (True, True, True))
+
+    # 6. EVERY CLASS THEY USE HAS A RULE (a class nobody defined is a page
+    #    that looks wrong), and the tiles take the shared surfaces.
+    for cls in ("page-head.ph", "ph-main", "ph-title", "ph-meta", "ph-count", "ph-purpose",
+                "ph-actions", "state-block", "sb-icon", "sb-body", "sb-title", "sb-line",
+                "sb-hint", "sb-list", "sb-actions", "sb-tech", "sb-empty", "sb-bad", "sb-warn",
+                "sb-info", "sum-row", "sum-tile", "sum-head", "sum-value", "sum-basis",
+                "sum-link", "sum-term", "pbar", "pbar-track", "pbar-fill", "pbar-value",
+                "pbar-sm"):
+        check(f".{cls} is defined", bool(re.search(r"\." + re.escape(cls) + r"(?![\w-])", css)),
+              True)
+    check("the tile is a CARD on the page and a TILE in a panel",
+          (".quick-act,\n       .sum-tile) {" in css, ".replay li, .panel .sum-tile) {" in css),
+          (True, True))
+
+
+def test_ux_the_wallet_and_alert_pages_adopt_the_shared_header_tiles_and_state_blocks():
+    """The 2026-10-14 UX brief, stage 2 (adopt-wallets): "Every page answers,
+    in this order: 1. Page title and concise purpose (one line). 2. Primary
+    action or decision ... 5. Technical diagnostics and raw details only when
+    necessary (collapsed)." Stage 1 built PageHeader, the state blocks and
+    SummaryTile and put them on Tokens and Health; the twenty wallets and
+    alerts pages still wrote their own `.page-head` -- a purpose from a
+    fragment ("who the bot knows, and how well") to four lines, the live
+    pill wherever it fell -- their own "Could not load: <error>" and their
+    own `.stats` rows that left a hole.
+
+    Asserted on the rendered source (comments removed), page by page:
+      * the shared header, ONE purpose line (under 100 characters, one
+        sentence), at most ONE live pill and it is the header's;
+      * the summary rows are SummaryTiles (a figure, ONE basis line);
+      * no hand-rolled failure / empty markup (`.load-error`,
+        `.empty-explained`, a bare `<p className="error">`);
+      * the reads that printed a failure as a finding go through the
+        shared blocks: the candidate inbox (an empty table on a failed
+        read: "No candidate is waiting"), Compare (a bare "Could not load:"
+        in place of the whole page, no retry), the wallet document's
+        refusal and a tracked card's ledger refusal (said as the server's).
+    """
+    import re
+    web = "dashboard/web/src/pages"
+    headed = ("Wallets", "GoodWallets", "TrackedWallets", "Alpha", "Alerts",
+              "TrackedAlerts", "Dormant", "Freshies", "Whales", "WorthWatching",
+              "TopWallets", "Candidates", "Watchers", "Compare", "Rankings",
+              "Intelligence", "Operators", "WalletCleanup", "DiscoveryEffectiveness")
+
+    def opening_tags(src, name):
+        """Every opening `<name ...>` JSX tag, braces balanced (a prop's
+        arrow function holds a `>`)."""
+        out = []
+        for m in re.finditer(r"<" + name + r"\b", src):
+            i, depth = m.end(), 0
+            while i < len(src) and not (src[i] == ">" and depth == 0):
+                depth += {"{": 1, "}": -1}.get(src[i], 0)
+                i += 1
+            out.append(src[m.start():i + 1])
+        return out
+
+    for page in headed:
+        code = _tsx_code(f"{web}/{page}.tsx")
+        check(f"{page}: the shared header, not a hand-written one",
+              ("<PageHeader" in code, 'className="page-head"' in code,
+               '<span className="sub">' in code, '<p className="sub">' in code),
+              (True, False, False, False))
+        head = code[code.index("<PageHeader"):]
+        head = head[:head.index("\n      />")]
+        # Changed deliberately (the adopt review, 2026-10-15, L8): this
+        # counted `<Freshly` only, so a Panel's `live=` pill and the pill
+        # WalletSetTable draws inside its own panel slipped through --
+        # Candidates and Good wallets passed with two pills each. Every pill
+        # source is counted now: ONE in the header at most, no read pilled
+        # twice (per component: two functions may both name a read `live`),
+        # and a page whose list is a WalletSetTable leaves the pill to it.
+        header_pills = head.count("<Freshly")
+        check(f"{page}: the header draws at most ONE live pill", header_pills <= 1, True)
+        for fn in re.split(r"\n(?=(?:export )?(?:default )?function )", code):
+            reads = re.findall(r"<Freshly\s+state=\{(\w+)\.state\}", fn)
+            reads += [r for t in opening_tags(fn, "Panel")
+                      for r in re.findall(r"\blive=\{\{?\s*(?:state:\s*)?(\w+)", t)]
+            check(f"{page}: no read draws two live pills",
+                  sorted({r for r in reads if reads.count(r) > 1}), [])
+        if "<WalletSetTable" in code and page != "Dormant":
+            check(f"{page}: the list's panel carries its pill, the header none",
+                  header_pills, 0)
+        for line in re.findall(r'purpose="([^"]+)"', head):
+            check(f"{page}: the purpose is ONE short line",
+                  (len(line) < 100, line.rstrip(".").count(". ")), (True, 0))
+
+    # No floating purpose text: the shared list's `blurb` was a second line
+    # of method under the header's; it is the header's note now.
+    for page in ("Freshies", "Whales", "WorthWatching", "Dormant"):
+        code = _tsx_code(f"{web}/{page}.tsx")
+        check(f"{page}: the list's method is the header's note, not a floating blurb",
+              ("blurb=" in code, "note=" in code[code.index("<PageHeader"):]), (False, True))
+    check("and the leaderboard's early-entries caveat is its note too",
+          ("Early entries are not ranked" in _tsx_code(f"{web}/TopWallets.tsx").split("<PageHeader", 1)[1]
+           .split("\n      />", 1)[0],
+           '<p className="small muted"' in _tsx_code(f"{web}/TopWallets.tsx")), (True, False))
+
+    for page in ("TrackedWallets", "TrackedAlerts", "AlertDetail", "Dormant", "TopWallets",
+                 "Watchers", "Operators", "WalletCleanup", "DiscoveryEffectiveness"):
+        code = _tsx_code(f"{web}/{page}.tsx")
+        check(f"{page}: its summary row is SummaryTiles, never a `.stats` row",
+              ("<SummaryRow" in code, "<SummaryTile " in code, "<Stat " in code,
+               'className="stats' in code), (True, True, False, False))
+
+    for page in headed + ("AlertDetail", "WalletDetail"):
+        code = _tsx_code(f"{web}/{page}.tsx")
+        check(f"{page}: no hand-rolled failure or empty markup",
+              [m for m in ('className="load-error"', 'className="empty-explained"',
+                           '<p className="error">') if m in code], [])
+
+    cand = _tsx_code(f"{web}/Candidates.tsx")
+    check("the candidate inbox reads through Body: a failed read is never 'none waiting'",
+          ('<Body live={live} rows={4} what="the candidate inbox">' in cand,
+           "rows={live.data?.rows ?? []}" in cand), (True, False))
+    cmp_ = _tsx_code(f"{web}/Compare.tsx")
+    check("Compare keeps its header and Add box through a failure, with a Retry",
+          ("if (err) return" in cmp_, '<ReadFailedBlock what="the comparison"' in cmp_,
+           "setAttempt((n) => n + 1)" in cmp_, "[raw, attempt]" in cmp_,
+           "cause={errStatus}" in cmp_), (False, True, True, True, True))
+    good = _tsx_code(f"{web}/GoodWallets.tsx")
+    # Changed deliberately (the adopt review, 2026-10-15, L1): the roster
+    # pill in the header sat right over the list panel's own identical pill,
+    # and "N on the roster" beside the title repeated the panel's "N good
+    # wallets". The header draws neither now; the roster read's ONE pill is
+    # on the changes panel it lists.
+    gh = good.split("<PageHeader", 1)[1].split("\n      />", 1)[0]
+    check("Good wallets: the roster pill on its changes panel, no count or pill in the header",
+          ('<Panel title="Good wallets — recent changes" live={live}' in good,
+           "<Freshly" in gh, "<HeadCount" in good), (True, False, False))
+
+    # M1 (the adopt review, 2026-10-15): the header's only pill was the
+    # LIFECYCLE list's -- "no rows yet" over the inbox's two rows and its own
+    # pill. Now the header has none and the lifecycle pill sits in that
+    # list's filter row, beside its Export, above the list it describes.
+    ch = cand.split("<PageHeader", 1)[1].split("\n      />", 1)[0]
+    exp, pill = cand.index("/intel/candidates/export?"), cand.index("<Freshly state={live.state}")
+    check("Candidates: no header pill; the lifecycle's pill beside its own Export",
+          ("<Freshly" in ch, exp < pill < cand.index('what="the candidate list"')),
+          (False, True))
+    # L4: the reason and the next step have their own lines, and the step
+    # names the tab by its label ("All", never "All considered").
+    ui = _tsx_code("dashboard/web/src/lib/ui.tsx")
+    body = ui[ui.index("export function Body<T>("):ui.index("export function Sample(")]
+    check("Body hands the empty block its why and its action",
+          bool(re.search(r"<EmptyBlock [^>]*checked=\{checked\}\s+why=\{why\} action=\{action\}",
+                         body)), True)
+    check("Candidates: why on its own line, the button names the tab it opens",
+          ("All considered" in cand, "why={" in cand,
+           '<button className="ghost tiny" onClick={() => setTab("all")}>Show All</button>' in cand,
+           '["all", "All",' in cand), (False, True, True, True))
+    for page in ("Wallets", "Dormant", "TopWallets", "Rankings", "Candidates"):
+        src = _tsx_code(f"{web}/{page}.tsx")
+        bodies = [t for t in opening_tags(src, "Body") if "checked=" in t]
+        check(f"{page}: the empty block's reason is its own line, not packed into checked",
+              (len(bodies) > 0, all("why=" in t for t in bodies)), (True, True))
+    # L3: the pages' copy uses the em-dash, like the rest of the UI; a
+    # literal " -- " is a comment's, never a string the reader sees.
+    for page in headed + ("AlertDetail", "WalletDetail"):
+        src = _tsx_code(f"{web}/{page}.tsx")
+        shown = [ln.strip()[:80] for ln in src.split("\n")
+                 if " -- " in re.sub(r"\s//\s.*$", "", ln)]
+        check(f"{page}: no ' -- ' in the copy it shows", shown, [])
+
+    # L2: a read that answered "no such alert" is a finding (`not_found`),
+    # drawn as the empty block with the way back -- never "Could not read
+    # the alert" with a Retry that cannot succeed. The empty block that sat
+    # inside Body on `!d.alert` could never be reached and is gone.
+    ad = _tsx_code(f"{web}/AlertDetail.tsx")
+    check("Alert detail: not found is the empty block, before Body; no dead branch",
+          ("const gone = live.data?.ok === false && live.data.not_found === true;" in ad,
+           ad.index("{gone ? (") < ad.index('<EmptyBlock title="No such alert."')
+           < ad.index('<Body live={live} what="the alert">'),
+           "if (!a)" in ad), (True, True, False))
+    # L6: inputs that could not be read when it fired are FAILED, not Missing.
+    check("Alert detail: unread inputs are the partial block's Failed",
+          ("failed={i.inputs_missing}" in ad, "missing={i.inputs_missing}" in ad,
+           "read={i.inputs_used?.length ? i.inputs_used : undefined}" in ad),
+          (True, False, True))
+    # L5: Behaviour's gaps are sentences, one per line -- never joined under
+    # "Missing" as things that do not exist.
+    intel = _tsx_code(f"{web}/Intelligence.tsx")
+    sb = _tsx_code("dashboard/web/src/components/StateBlock.tsx")
+    check("Behaviour: the gaps are the insufficient block's reasons, one per line",
+          ("reasons={d.gaps}" in intel, "missing={d.gaps}" in intel,
+           '<ul className="sb-reasons">{reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>' in sb,
+           ".sb-reasons {" in _css_code()), (True, False, True, True))
+    # L7: every branch of Compare's read clears the last failure, and an
+    # answer for a list the link no longer holds is dropped.
+    eff = cmp_[cmp_.index("useEffect(() => {"):cmp_.index("}, [raw, attempt]);")]
+    check("Compare: a failure never outlives the list it was for",
+          (eff.index("setErr(null);") < eff.index("if (picked.length < 2)"),
+           "setErrStatus(null);" in eff, eff.count("if (!current) return;"),
+           "return () => { current = false; };" in eff), (True, True, 2, True))
+    # L9: Alerts' series and signals reads pass `isEmpty`, so their own
+    # empty sentences render instead of Table's generic one.
+    al = _tsx_code(f"{web}/Alerts.tsx")
+    check("Alerts: the per-day and signal reads reach their own empty blocks",
+          ("isEmpty: (d) => !(d as { signals?: unknown[] }).signals?.length" in al,
+           "isEmpty: (d) => !(d as { series?: unknown[] }).series?.length" in al,
+           'empty="No alert has been measured at this horizon."' in al), (True, True, True))
+    tw = _tsx_code(f"{web}/TrackedWallets.tsx")
+    check("Tracked: no ledger read is ONE partial block; a card's refusal is the server's",
+          ("<PartialBlock" in tw,
+           '<ReadFailedBlock what="this wallet\'s figures" refusal={r.read_error}' in tw,
+           "primary={<TrackByAddress onChanged={live.reload} />}" in tw), (True, True, True))
+    wd = _tsx_code(f"{web}/WalletDetail.tsx")
+    check("the wallet page's refusal is the shared block, said as the server's",
+          ('<ReadFailedBlock what="the wallet document"' in wd,
+           '<p className="empty">{w.reason' in wd), (True, False))
+    alpha = _tsx_code(f"{web}/Alpha.tsx")
+    check("Alpha's refusal: the shared block, the class folded",
+          ('<ReadFailedBlock what="the alpha feed"' in alpha,
+           "<TechDetails text={live.data?.detail} />" in alpha), (True, True))
+    css = _css_code()
+    check("the tracked page's dead header and tile rules went with the markup",
+          (".tw-break {" in css, ".tw-summary {" in css,
+           ".tw-summary > .stat" in css), (False, False, False))
+
+
+@_restores_admin_env
+def test_review_adopt_wallets_an_unknown_alert_is_a_finding_not_a_failed_read():
+    """The adopt review (2026-10-15, L2): /admin/alerts/99999 read "Could not
+    read the alert · The server said no such alert · A refusal to read is not
+    a finding about the data", with a Retry that can never succeed. The read
+    SUCCEEDED; the answer is that no alert has the id. The service says so
+    in a field (`not_found`) -- the page never parses the reason's words --
+    and only for that answer: a store that is not there is still a refusal."""
+    from data import repo
+    from services import query_service as q
+    client, h = _admin_client("adopt-review-alert.db")
+    got = client.get("/admin/api/alerts/99999", headers=h).json()
+    check("an unknown id is not found, said as a field",
+          (got.get("ok"), got.get("reason"), got.get("not_found")),
+          (False, "no such alert", True))
+    a = repo.record_alert("solana", "Tnf" + "1" * 41, "whale", wallets=[
+        {"wallet": "W" + "n" * 43, "labels": ["whale"]}])
+    one = client.get(f"/admin/api/alerts/{a}", headers=h).json()
+    check("a stored alert answers ok, with no not-found flag",
+          (one.get("ok"), "not_found" in one, one["alert"]["id"]), (True, False, a))
+    real = q._ready
+    q._ready = lambda: False
+    try:
+        down = q.alert_detail(a)
+    finally:
+        q._ready = real
+    check("a store that is not there is a refusal, never 'not found'",
+          (down.get("ok"), down.get("not_found")), (False, None))
 
 
 if __name__ == "__main__":

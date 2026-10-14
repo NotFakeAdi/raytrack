@@ -25,7 +25,6 @@ import {
   Panel,
   Signal,
   StaleNote,
-  Stat,
   Table,
   WalletLink,
   clock,
@@ -37,6 +36,8 @@ import {
   stamp,
   usd,
 } from "../lib/ui";
+import { EmptyBlock, PartialBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 const HORIZONS = ["5m", "15m", "30m", "1h", "6h", "24h"];
 
@@ -254,11 +255,20 @@ function ratio(v: number | null | undefined): string {
 export default function AlertDetail() {
   const { id } = useParams();
   const live = useLive<{ ok: boolean; alert: Alert;
+                         /** The read answered: no alert has this id. */
+                         not_found?: boolean;
                          /** Which of the six are actually sampled. */
                          scheduled_horizons?: string[] }>(`/alerts/${id}`, {
     interval: REFRESH.fixed,
   });
   const out = useLive<Outcome>(`/alerts/${id}/outcome`, { interval: REFRESH.slow });
+  // A read that ANSWERED "no such alert" is a finding, not a failure: the
+  // server says so with `not_found`. `Body` draws every `ok: false` as
+  // "Could not read the alert" with a Retry that can never succeed, and the
+  // empty block that was inside it (on `!d.alert`) could never be reached
+  // -- an ok answer always has its alert (the adopt review, 2026-10-15,
+  // /admin/alerts/99999).
+  const gone = live.data?.ok === false && live.data.not_found === true;
 
   return (
     <>
@@ -269,11 +279,19 @@ export default function AlertDetail() {
       { what: "the alert", ...live },
       { what: "the wallet outcome", ...out },
     ]} />
-    <Body live={live}>
+    {gone ? (
+      // The shared empty block (the 2026-10-14 UX brief): what was looked
+      // for, why nothing is there, and the way back.
+      <EmptyBlock title="No such alert."
+                  checked={`the stored wallet alerts, for alert #${id}`}
+                  why="Nothing is stored under this id; the link may be wrong."
+                  action={<Link className="button-link tiny" to="/admin/alerts">Wallet alerts</Link>}
+                  at={live.updatedAt} />
+    ) : (
+    <Body live={live} what="the alert">
       {(d) => {
         const a = d.alert;
         const scheduled = d.scheduled_horizons;
-        if (!a) return <p className="empty">No such alert.</p>;
         const i = a.intel;
         return (
           <>
@@ -312,13 +330,21 @@ export default function AlertDetail() {
                       ))}
                     </ul>
                   ) : (
-                    <p className="empty">No stored reasoning for this alert.</p>
+                    <EmptyBlock title="No stored reasoning for this alert."
+                                checked="the scorer's snapshot, taken when it fired" />
                   )}
+                  {/* A score built on part of its inputs says which part
+                      (the shared partial block, the 2026-10-14 UX brief).
+                      `inputs_missing` are dimensions that could NOT BE READ
+                      when it fired (intel/significance.py drops them, never
+                      scores them zero): FAILED in the block's words, not
+                      Missing, which says never collected (the adopt review,
+                      2026-10-15). */}
                   {i?.inputs_missing?.length ? (
-                    <p className="empty">
-                      Scored without: {i.inputs_missing.join(", ")} — those could
-                      not be read at the time.
-                    </p>
+                    <PartialBlock title="Scored without part of its inputs"
+                                  read={i.inputs_used?.length ? i.inputs_used : undefined}
+                                  failed={i.inputs_missing}
+                                  note="Those could not be read at the time; the reasons above are over the rest." />
                   ) : null}
                 </Panel>
 
@@ -474,7 +500,8 @@ export default function AlertDetail() {
 
               <Panel title="Wallet outcome"
                      note="What the buyer did, which is not what the chart did.">
-                <Body live={out} empty="No follow-up recorded yet.">
+                <Body live={out} what="the wallet outcome" empty="No follow-up recorded yet."
+                      checked="what the buyer did after the alert">
                   {(o) =>
                     o.outcome ? (
                       <>
@@ -503,7 +530,9 @@ export default function AlertDetail() {
                         </ul>
                       </>
                     ) : (
-                      <p className="empty">No follow-up recorded yet.</p>
+                      <EmptyBlock title="No follow-up recorded yet."
+                                  checked="what the buyer did after the alert"
+                                  at={out.updatedAt} />
                     )
                   }
                 </Body>
@@ -529,23 +558,24 @@ export default function AlertDetail() {
                 needed). The scores stay apart, never one number. */}
             <details className="run-more">
               <summary>Scores and the market at the alert</summary>
-            {/* The three scores, never collapsed into one. */}
-            <div className="stats" style={{ marginBottom: 12 }}>
-              <Stat
+            {/* The three scores, never collapsed into one. The shared
+                tiles (the 2026-10-14 UX brief): the figure, then ONE basis
+                line, balanced without a hole. */}
+            <SummaryRow label="Scores at the alert">
+              <SummaryTile
                 label="Signal score"
-                big
                 value={i?.signal_score != null ? i.signal_score.toFixed(0) : "—"}
-                hint={i?.signal_band ?? "not scored — see below"}
+                basis={i?.signal_band ?? "not scored — see below"}
                 tone={
                   i?.signal_score == null ? "muted"
                     : i.signal_score >= 70 ? "ok"
                       : i.signal_score >= 55 ? undefined : "warn"
                 }
               />
-              <Stat label="Buy significance" big
+              <SummaryTile label="Buy significance"
                     value={i?.buy_significance != null
                       ? i.buy_significance.toFixed(0) : "—"}
-                    hint={i?.buy_band ?? "—"} />
+                    basis={i?.buy_band ?? undefined} />
               {/* NAMED FOR WHEN IT WAS TAKEN. The wallet page has a
                   "Wallet Quality" too and it is the LIVE score; this is
                   the snapshot the scorer held when the alert fired. Both
@@ -553,21 +583,20 @@ export default function AlertDetail() {
                   on both was a page contradicting the page it links to --
                   which `dashboard.md` records as worse than omitting the
                   number. */}
-              <Stat label="Wallet quality then" big
+              <SummaryTile label="Wallet quality then"
                     value={i?.wallet_quality != null
                       ? i.wallet_quality.toFixed(0) : "—"}
-                    hint={i?.wallet_quality == null
+                    basis={i?.wallet_quality == null
                       ? "not enough history to judge when it fired"
                       : "as the scorer had it at the moment of the alert — "
                         + "the wallet's page shows what it is now"} />
-              <Stat
+              <SummaryTile
                 label="Dormancy"
-                big
                 value={i?.dormancy_confidence != null
                   ? i.dormancy_confidence.toFixed(0) : "—"}
                 // "Not a dormant alert" only when it is not one: a dormant
                 // buy with no stored check said it was not (seen 2026-10-14).
-                hint={i?.dormancy_verdict ?? (a.dormant_count > 0
+                basis={i?.dormancy_verdict ?? (a.dormant_count > 0
                   ? "dormancy not checked at the alert" : "not a dormant alert")}
                 tone={
                   i?.dormancy_confidence == null ? "muted"
@@ -575,13 +604,14 @@ export default function AlertDetail() {
                       : i.dormancy_confidence >= 40 ? "warn" : "bad"
                 }
               />
-              <Stat label="Confidence"
+              <SummaryTile label="Confidence"
                     value={i?.signal_confidence ?? "—"} />
-              <Stat label="Buy" value={usd(i?.buy_usd ?? null)} />
-              <Stat label="D / F / W"
+              <SummaryTile label="Buy" value={usd(i?.buy_usd ?? null)} />
+              <SummaryTile label="D / F / W"
                     value={`${a.dormant_count}/${a.freshie_count}/${a.whale_count}`}
-                    hint={`${a.wallets_involved} wallets`} />
-            </div>
+                    basis={`${a.wallets_involved} wallets`}
+                    term="Dormant / fresh / whale wallets on this alert." />
+            </SummaryRow>
 
             <div className="grid two">
               <Panel title="Trigger snapshot"
@@ -602,10 +632,8 @@ export default function AlertDetail() {
                     <Meter key={k} label={k.replace(/_/g, " ")} value={v} />
                   ))
                 ) : (
-                  <p className="empty">
-                    No wallet score was stored — the wallet had no computed
-                    profile when this alert fired.
-                  </p>
+                  <EmptyBlock title="No wallet score was stored."
+                              why="The wallet had no computed profile when this alert fired — not a score of zero." />
                 )}
                 {i?.win_rate != null && (
                   <Field label="Win rate"
@@ -619,6 +647,7 @@ export default function AlertDetail() {
         );
       }}
     </Body>
+    )}
     </>
   );
 }

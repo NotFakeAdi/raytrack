@@ -41,9 +41,12 @@ import {
   type TrackedPosition, type TrackedRowWithHistory, type TrackedTrade,
 } from "../lib/tracked";
 import {
-  Badge, Body, Chain, Freshly, NoteTip, StaleNote, Stat, Table, Tip, TokenLink,
+  Badge, Body, Chain, Freshly, NoteTip, StaleNote, Table, Tip, TokenLink,
   WalletLink, ago, clock, num, pct, short, stamp, usd,
 } from "../lib/ui";
+import { HeadCount, PageHeader } from "../components/PageHeader";
+import { EmptyBlock, PartialBlock, ReadFailedBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 const WHO: [string, string][] = [["mine", "My tracked"], ["all", "Every streamed"]];
 const CHAINS: [string, string][] = [["all", "All"], ["solana", "Solana"], ["evm", "EVM"]];
@@ -201,21 +204,24 @@ function countOf(v: number | null | undefined, unread: number): string {
  *  answer (`unread`, said first) or answered with nothing ("no recorded
  *  trade in this view"); while any ledger did not answer, every figure over
  *  the rest says so -- counts are floors or a dash, unrealised has no total
- *  -- and when NONE answered the row is one sentence, not five tiles each
- *  repeating it. */
-function SummaryTiles({ s }: { s: Summary }) {
+ *  -- and when NONE answered the row is ONE block, not five tiles each
+ *  repeating it. The 2026-10-14 UX brief: the tiles are the shared
+ *  `SummaryTile`s (the figure, then ONE basis line) in a `SummaryRow` that
+ *  balances itself -- five tiles never leave a hole -- and the none-read
+ *  case is the shared `PartialBlock`: the list was read, the ledgers were
+ *  not. */
+function SummaryTiles({ s, onRetry }: { s: Summary; onRetry?: () => void }) {
   const n = s.wallets ?? 0;
   const unread = s.unread ?? 0;
   const read = Math.max(0, n - unread);
   if (unread > 0 && !read) {
     return (
-      <div className="load-error tw-summary" role="status">
-        <p>RayTrack's ledger could not be read for {n === 1 ? "this wallet" : `any of the ${num(n)} wallets`} in this view.</p>
-        <p className="muted">
-          Realised, unrealised, open value, activity and DCA adds are left out until it answers --
-          never shown as zero. This page reads it again on its own.
-        </p>
-      </div>
+      <PartialBlock
+        title={`RayTrack's ledger could not be read for ${n === 1 ? "this wallet" : `any of the ${num(n)} wallets`} in this view`}
+        read={["the tracked list"]}
+        failed={[n === 1 ? "this wallet's ledger" : `the ledgers of all ${num(n)} wallets`]}
+        note="Realised, unrealised, open value, activity and DCA adds are left out until it answers — never shown as zero. This page reads it again on its own."
+        onRetry={onRetry} />
     );
   }
   const over = s.with_realised ?? s.with_pnl;
@@ -237,9 +243,9 @@ function SummaryTiles({ s }: { s: Summary }) {
     : unrealisedOf(s.unrealised_usd, open, s.unvalued_positions, s.uncosted_positions);
   const dca = s.dca_adds_7d ?? null;
   return (
-    <div className="stats tw-summary">
-      <Stat label="Realised P&L" value={<Money v={s.realised_usd} />}
-            hint={s.realised_usd == null
+    <SummaryRow label="Your tracked wallets at a glance">
+      <SummaryTile label="Realised P&L" value={<Money v={s.realised_usd} />}
+            basis={s.realised_usd == null
               ? (nothing ? noTrade
                 : lead("no sale with a known result among the rest",
                        "no sale with a known result on record yet"))
@@ -247,27 +253,27 @@ function SummaryTiles({ s }: { s: Summary }) {
       {/* Both are sums over the PRICED open positions: an unrealised total
           is left out (with its why) unless it covers every open bag of
           every wallet; open value is a floor that says how many it covers. */}
-      <Stat label="Unrealised P&L" value={<Money v={un.v} />}
-            hint={un.why ? <BlankWhy why={un.why} partial={un.partial} />
+      <SummaryTile label="Unrealised P&L" value={<Money v={un.v} />}
+            basis={un.why ? <BlankWhy why={un.why} partial={un.partial} />
               : `on all ${num(open)} open ${plural(open ?? 0, "position")}, priced and costed`} />
-      <Stat label="Open value"
+      <SummaryTile label="Open value"
             value={atLeast(s.value_usd, (s.unvalued_positions ?? 0) > 0 || unread > 0)}
-            hint={open == null ? noTrade
+            basis={open == null ? noTrade
               : !open ? lead("no open position among the rest", "no open position on record")
               : `${pricedOf(s.valued_positions, s.unvalued_positions)
                   ?? `${num(open)} open ${plural(open, "position")}, all priced`}${unreadNote}`} />
-      <Stat label="Active 24h" value={countOf(s.active_24h, unread)}
-            hint={unread && !s.active_24h
+      <SummaryTile label="Active 24h" value={countOf(s.active_24h, unread)}
+            basis={unread && !s.active_24h
               ? lead("none of the rest traded in the last 24h", "")
               : `of ${num(n)} ${plural(n, "wallet")} traded in the last 24h${unreadNote}`} />
-      <Stat label="DCA adds 7d" value={countOf(dca, unread)}
-            hint={dca == null ? noTrade
+      <SummaryTile label="DCA adds 7d" value={countOf(dca, unread)}
+            basis={dca == null ? noTrade
               : !dca ? lead("none of the rest bought into an open position in 7 days",
                             "no buy into an open position in 7 days")
               : `${s.dca_usd_7d != null
                   ? `${atLeast(s.dca_usd_7d, s.dca_usd_floor_7d || unread > 0)} across the priced adds`
                   : "none of the adds was priced"}${unreadNote}`} />
-    </div>
+    </SummaryRow>
   );
 }
 
@@ -333,7 +339,7 @@ function CardFigures({ r }: { r: TrackedRowWithHistory }) {
         <Fig label="Open value" sub={`in ${num(open)} ${plural(open, "position")}`}
              title={`open positions valued at the newest stored price${
                pricedOf(t.valued_positions, t?.unvalued_positions)
-                 ? ` -- ${pricedOf(t.valued_positions, t?.unvalued_positions)}` : ""}`}>
+                 ? ` — ${pricedOf(t.valued_positions, t?.unvalued_positions)}` : ""}`}>
           {atLeast(t.value_usd, unFloor)}
         </Fig>
       )}
@@ -517,7 +523,7 @@ function Activity({ r }: { r: TrackedRowWithHistory }) {
           return (
             <li key={`${x.tx_hash ?? i}:${x.token}:${i}`}>
               <Link className="tw-act" to={trackedAlertsHref(r.chain, r.address, x.token)}
-                    title={`${a.why}${x.ts ? ` · ${stamp(x.ts)}` : ""} -- this wallet's cards on ${name} in Tracked Alerts`}>
+                    title={`${a.why}${x.ts ? ` · ${stamp(x.ts)}` : ""} — this wallet's cards on ${name} in Tracked Alerts`}>
                 <Badge tone={a.tone}>{a.word}</Badge>
                 <b className="tw-act-tok">{name}</b>
                 <span className="tw-act-usd" title={x.usd == null ? (x.usd_basis ?? "unpriced") : undefined}>
@@ -643,11 +649,12 @@ function WalletCard({ r, onChanged, focus, first }: {
           until the card was opened); its CONTENT still mounts only open. */}
       <div className="tw-card-body" id={body} hidden={!open}>
         {open && (<>
+          {/* The server's own reason, said as the server's, with a Retry
+              (the shared refusal block, the 2026-10-14 UX brief): a read
+              that failed is not a finding, so the figures are left out. */}
           {r.read_error && (
-            <p className="error">
-              {r.read_error.charAt(0).toUpperCase() + r.read_error.slice(1)}, so its figures are
-              left out until it answers -- never shown as zero.
-            </p>
+            <ReadFailedBlock what="this wallet's figures" refusal={r.read_error}
+                             onRetry={onChanged} />
           )}
           {noTrades && !r.read_error && (
             <p className="muted small">
@@ -733,28 +740,27 @@ export default function TrackedWallets() {
 
   return (
     <>
-      {/* ONE live pill, in the header (it was here AND on the panel below).
-          The method text is one hover away, not a paragraph under the
-          figures; the count sits beside the title. */}
-      <div className="page-head">
-        <h1>
-          Tracked wallets{" "}
+      {/* The shared header (the 2026-10-14 UX brief): the title, the count
+          and ONE live pill beside it (the pill was here AND on a panel
+          once), ONE line of purpose with the method one hover away, and
+          the page's primary action -- track a wallet by its address --
+          last, first on a phone. */}
+      <PageHeader
+        title="Tracked wallets"
+        purpose="What each wallet you track made, holds and did lately, from RayTrack's own trade ledger."
+        note={live.data?.note || undefined}
+        meta={<>
           {s?.wallets != null && (
-            <span className="sub" title={`${num(s.streamed)} streamed · ${num(s.alerting)} alerting`}>
-              {num(s.wallets)} {plural(s.wallets, "wallet")} · {num(s.alerting)} alerting
+            <span title={`${num(s.streamed)} streamed · ${num(s.alerting)} alerting`}>
+              <HeadCount n={s.wallets}
+                         label={`${plural(s.wallets, "wallet")} · ${num(s.alerting)} alerting`} />
             </span>
           )}
-        </h1>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-        {/* The purpose line goes UNDER the title row: `.sub` stops at a
-            readable measure, so a short one fitted beside the pill. */}
-        <span className="tw-break" aria-hidden="true" />
-        <p className="sub">
-          What each wallet you track made, holds and did lately, from RayTrack's own trade ledger.
-          {live.data?.note && <>{" "}<NoteTip text={live.data.note} /></>}
-        </p>
-      </div>
+          <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                   cause={live.cause} />
+        </>}
+        primary={<TrackByAddress onChanged={live.reload} />}
+      />
       <StaleNote reads={[{ what: "the tracked wallets", ...live }]} />
 
       <div className="tw-controls">
@@ -762,12 +768,11 @@ export default function TrackedWallets() {
         <Segmented label="Chain" value={chain} onChange={setChain} options={CHAINS}
                    title={evmWhy ? `EVM: ${evmWhy}` : undefined} />
         <span className="spacer" />
-        <TrackByAddress onChanged={live.reload} />
         <ExportMenu label="Export"
                     run={(f) => download(`/tracked-wallets/export?fmt=${f}&${q}`)} />
       </div>
 
-      <Body live={live} rows={6}>
+      <Body live={live} rows={6} what="the tracked wallets">
         {(d) => {
           const rows = d.rows as TrackedRowWithHistory[];
           // EVM folds case; a Solana address is case-sensitive and never does.
@@ -781,7 +786,7 @@ export default function TrackedWallets() {
               {/* The summary is the whole list's: over a one-wallet view
                   (`?wallet=`) it would sum wallets the page is not showing,
                   and the card carries that wallet's own figures. */}
-              {rows.length > 0 && !only && <SummaryTiles s={d.summary} />}
+              {rows.length > 0 && !only && <SummaryTiles s={d.summary} onRetry={live.reload} />}
               {/* When the SERVER built these figures: the browser's fetch
                   time (the pill's "updated") can be a cached build up to
                   cache_ttl_s old. Same read, no second clock. In the
@@ -806,13 +811,14 @@ export default function TrackedWallets() {
                 </div>
               )}
               {only && !shown.length ? (
-                <div className="empty-explained">
-                  <p className="empty-title">That wallet is not in this view.</p>
-                  <p className="muted">
-                    {who === "mine" ? "It may be on somebody else's streamed list: try Every streamed. " : ""}
-                    <button className="ghost tiny" onClick={() => setOnly("")}>Show every wallet</button>
-                  </p>
-                </div>
+                // The shared empty block (the 2026-10-14 UX brief): the
+                // conclusion, what was looked at, why, one way back.
+                <EmptyBlock
+                  title="That wallet is not in this view."
+                  checked={`${who === "mine" ? "your tracked wallets" : "every streamed wallet"}${chain !== "all" ? ` on ${chain === "evm" ? "EVM" : "Solana"}` : ""}`}
+                  why={who === "mine" ? "It may be on somebody else's streamed list: try Every streamed." : undefined}
+                  action={<button className="ghost tiny" onClick={() => setOnly("")}>Show every wallet</button>}
+                  at={live.updatedAt} />
               ) : rows.length ? (
                 <div className="tw-cards">
                   {shown.map((r, i) => (
@@ -821,14 +827,15 @@ export default function TrackedWallets() {
                   ))}
                 </div>
               ) : (
-                <div className="empty-explained">
-                  <p className="empty-title">No tracked wallet{who === "mine" ? " of yours" : ""} yet.</p>
-                  <p className="muted">
+                <EmptyBlock
+                  title={`No tracked wallet${who === "mine" ? " of yours" : ""} yet.`}
+                  checked={`${who === "mine" ? "your tracked wallets" : "every streamed wallet"}${chain !== "all" ? ` on ${chain === "evm" ? "EVM" : "Solana"}` : ""}`}
+                  why={<>
                     Paste one above, or press Track on a wallet page, on a row's ••• menu or on a
-                    candidate -- or /add a wallet in the Home or Godfather group. Each one appears
+                    candidate — or /add a wallet in the Home or Godfather group. Each one appears
                     here with its positions and P&L as RayTrack records its trades.
-                  </p>
-                </div>
+                  </>}
+                  at={live.updatedAt} />
               )}
             </>
           );

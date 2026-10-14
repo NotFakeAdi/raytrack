@@ -31,7 +31,7 @@ import {
   type TrackBody, type TrackResult, type TrackRoom, type TrackState,
   type TrackVocab,
 } from "../lib/tracked";
-import { Skeleton, short, usd } from "../lib/ui";
+import { Loading, Skeleton, short, usd } from "../lib/ui";
 
 const FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
@@ -223,19 +223,12 @@ export function TrackWalletModal({
         </header>
 
         {failed && !loading && (
-          // The panel error block, with a retry: a red sentence with no way
-          // forward was the only error here that said nothing to do.
-          <div className="load-error">
-            <p>Could not load the tracking form.</p>
-            <button type="button" className="ghost tiny"
-                    onClick={() => { vocab.reload(); rooms.reload(); state.reload(); }}>
-              Retry
-            </button>
-            <details>
-              <summary>Technical details</summary>
-              <code>{String(failed)}</code>
-            </details>
-          </div>
+          // The panel's failure block, with a retry: a red sentence with no
+          // way forward was the only error here that said nothing to do.
+          // The cause is the failing read's own (the 2026-10-14 UX brief).
+          <Loading error={String(failed)} what="the tracking form"
+                   cause={[vocab, rooms, state].find((r) => r.error)?.cause ?? null}
+                   onRetry={() => { vocab.reload(); rooms.reload(); state.reload(); }} />
         )}
         {loading && !failed && <Skeleton rows={5} />}
 

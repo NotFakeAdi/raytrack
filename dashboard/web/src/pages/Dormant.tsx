@@ -27,9 +27,11 @@ import { filterParams } from "../lib/intel";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, Panel, StaleNote, Stat, Tabs, TokenLink, WalletLink,
+  Badge, Body, Chain, Freshly, Panel, StaleNote, Tabs, TokenLink, WalletLink,
   ago, num, pct, stamp, usd,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { useUrlFilters, useUrlNumber, useUrlState } from "../lib/urlstate";
 
 // Part 18's presets. Each writes a filter the SERVER applies: a gap preset is
@@ -193,6 +195,8 @@ export default function Dormant() {
     isEmpty: (d) => !(d as Payload).rows?.length,
   });
   const s = live.data?.summary;
+  // The tiles wait for the FIRST answer with a skeleton (SummaryTile).
+  const waiting = live.data === null && !live.error;
 
   // ONE write each: `useUrlFilters` clears the offset itself, so a
   // `setOffset(0)` beside it was a second same-tick write from the stale URL.
@@ -377,15 +381,20 @@ export default function Dormant() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Dormant</h1>
-        <span className="sub">
-          Wallets that woke after a long silence — every gap RayTrack judged, how
-          sure it was, what they spent, and what happened next.
-        </span>
-        <span className="spacer" />
-        {view === "sightings" && <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />}
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): ONE line of
+          purpose, the method one hover away, and the live pill of the
+          sightings read while that tab is open (the other tabs' lists carry
+          their own). */}
+      <PageHeader
+        purpose="Wallets that woke after a long silence: how sure RayTrack is, what they spent, what came next."
+        // Classified's list blurb was a second floating line: it is the
+        // note's end on that tab.
+        note={`Every gap is judged against the wallet's OWN trading rhythm, never a fixed number of days. Sightings are the alert judge's, one per alert; the other tabs are the system's intelligence watch over stored verdicts — not anybody's tracked wallets.${view === "classified" ? " Classified: each row is a stored verdict marked DORMANT — quiet now against its own trading rhythm, or carrying a stored dormancy label. Classified, never deleted or retired." : ""}`}
+        meta={view === "sightings"
+          ? <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                     cause={live.cause} />
+          : undefined}
+      />
       {view === "sightings" && <StaleNote reads={[{ what: "the dormant sightings", ...live }]} />}
 
       <div className="filters wrap">
@@ -411,7 +420,6 @@ export default function Dormant() {
           label="DORMANT"
           title="Dormant wallets"
           from="dormant"
-          blurb="Each row is a stored verdict marked DORMANT: quiet now against its own trading rhythm, or carrying a stored dormancy label. Classified, never deleted or retired."
         />
       ) : split ? (
         <DormantSplit side={view as "proven" | "unproven"} chain={String(f.chain || "")} />
@@ -419,21 +427,24 @@ export default function Dormant() {
         <DormantCohorts cohort={view} chain={String(f.chain || "")} />
       ) : (
       <>
-      <div className="stats" style={{ marginBottom: 12 }}>
-        <Stat label="Sightings" value={num(s?.sightings)} big
-              hint={`${num(s?.wallets)} wallets across ${num(s?.tokens)} tokens`} />
-        <Stat label="Verified" value={num(s?.verified)} big tone="ok"
-              hint={`confidence ≥ ${s?.verified_from ?? 75} — the scorer believed the gap`} />
-        <Stat label="Longest gap"
+      {/* The shared tiles (the 2026-10-14 UX brief): each figure, then ONE
+          line of what it was counted from; a skeleton until the first
+          answer, a dash -- never 0 -- after a failed one. */}
+      <SummaryRow label="Dormant sightings at a glance">
+        <SummaryTile label="Sightings" value={num(s?.sightings)} loading={waiting}
+              basis={`${num(s?.wallets)} wallets across ${num(s?.tokens)} tokens`} />
+        <SummaryTile label="Verified" value={num(s?.verified)} tone="ok" loading={waiting}
+              basis={`confidence ≥ ${s?.verified_from ?? 75} — the scorer believed the gap`} />
+        <SummaryTile label="Longest gap" loading={waiting}
               value={s?.longest_gap_days != null ? `${s.longest_gap_days.toFixed(0)}d` : "—"} />
-        <Stat label="Most unusual"
+        <SummaryTile label="Most unusual" loading={waiting}
               value={s?.most_unusual_ratio != null ? `${s.most_unusual_ratio.toFixed(1)}×` : "—"}
-              hint="the biggest jump against a wallet's own median" />
-        <Stat label="Average confidence"
+              basis="the biggest jump against a wallet's own median" />
+        <SummaryTile label="Average confidence" loading={waiting}
               value={s?.avg_confidence != null ? s.avg_confidence.toFixed(0) : "—"} />
-        <Stat label="Re-entry capital" value={usd(s?.bought_usd ?? null)}
-              hint="what these wallets spent waking up" />
-      </div>
+        <SummaryTile label="Re-entry capital" value={usd(s?.bought_usd ?? null)} loading={waiting}
+              basis="what these wallets spent waking up" />
+      </SummaryRow>
 
       <div className="filters">
        <div className="filter-row">
@@ -539,7 +550,10 @@ export default function Dormant() {
       >
         <Body
           live={live}
-          empty="No dormant sighting matches. Dormancy evidence is written when an alert fires with a gap the scorer could assess — it fills in as alerts land."
+          what="the dormant sightings"
+          empty="No dormant sighting matches."
+          checked="every dormancy sighting the alert judge wrote, with the filters above"
+          why="A sighting is written when an alert fires with a gap the scorer could assess, so the list fills in as alerts land."
         >
           {(d) => (
             <DataTable

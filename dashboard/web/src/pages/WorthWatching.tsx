@@ -11,26 +11,25 @@
 // on the roster -- so a wallet is on Good wallets or here, never both. Never
 // announced and never counted as good.
 
+import { PageHeader } from "../components/PageHeader";
 import WalletSetTable from "../components/WalletSetTable";
 
 export default function WorthWatching() {
   return (
     <>
-      <div className="page-head">
-        <h1>Worth watching</h1>
-        <span className="sub">
-          Measured wallets with a positive realised P&amp;L that are not marked poor, do-not-follow
-          or not a trader, and are not good yet. A research list: never on Good wallets, never
-          announced, never counted as good. A wallet that passes the quality rule moves to Good
-          wallets and leaves this list.
-        </span>
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): the conclusion in one
+          line, the rule one hover away; the list's panel has the live pill. */}
+      <PageHeader
+        title="Worth watching"
+        purpose="Measured wallets in profit that are not good yet: a research list, never announced."
+        // The list's blurb (a second floating line) is the note's end now.
+        note="Measured wallets with a positive realised P&L that are not marked poor, do-not-follow or not a trader, and are not good yet. Never on Good wallets, never announced, never counted as good. A wallet that passes the quality rule moves to Good wallets and leaves this list. Best evidence first; each row says why it is worth watching (its evidence, its realised P&L and its trader verdict). Track opens the tracking form; the export is this list under the same filters."
+      />
       <WalletSetTable
         label="WATCH"
         title="Worth watching"
         from="Worth watching"
         track
-        blurb="Best evidence first. Each row says why it is worth watching: its evidence, its realised P&L and its trader verdict. Track opens the tracking form; the export is this list under the same filters."
         empty="No wallet is worth watching yet: none has a measured record with a positive realised P&L that is not already good."
         tableNote="From the worth-watching rule over each wallet's stored verdict. Not good wallets — a dash is unknown, never zero."
       />

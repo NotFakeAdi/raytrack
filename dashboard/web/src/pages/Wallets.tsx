@@ -44,9 +44,10 @@ import {
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, NoteTip, Panel, StaleNote, Tabs,
+  Badge, Body, Chain, Freshly, Panel, StaleNote, Tabs,
   WalletLink, Worth, ago, num, usd,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
 import ChainTabs from "../components/ChainTabs";
 import ClearFilters from "../components/ClearFilters";
 import Pager from "../components/Pager";
@@ -402,25 +403,28 @@ export default function Wallets() {
     if (foldSeen === 0 && advanced > 0) setFoldOpen(true);
   }
   const total = live.data?.total ?? 0;
+  const filtered = !!(advanced || f.chain || f.status || f.tracked || f.search);
 
   return (
     <>
-      {/* The 2026-10-14 UX brief: the title, ONE line of purpose, the
-          rest one hover away (it was a four-line paragraph beside the
-          title). The next pass swaps this block for the shared PageHeader. */}
-      <div className="page-head">
-        <h1>All wallets</h1>
-        <p className="sub">
-          Every wallet RayTrack has found, how it found it, and whether it is good.{" "}
-          <NoteTip text={ABOUT} />
-        </p>
-        <span className="spacer" />
-        {/* The same Run check now as Good wallets (the 2026-10-10 report).
-            No status read here -- the page keeps its clocks; a press inside
-            the cooldown is told by the server when the next is allowed. */}
-        <CheckNowButton chain={String(f.chain || "")} />
-        {view === "all" && <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />}
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): the title, ONE line
+          of purpose -- the registry's (lib/nav.ts), the same words the
+          sidebar and palette use -- the rest one hover away (it was a
+          four-line paragraph beside the title), and Run check now as the
+          page's one primary action. The live pill is All observed's read;
+          Found by scans draws its own list's state in its panel. */}
+      <PageHeader
+        title="All wallets"
+        note={ABOUT}
+        meta={view === "all"
+          ? <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                     cause={live.cause} />
+          : undefined}
+        // The same Run check now as Good wallets (the 2026-10-10 report).
+        // No status read here -- the page keeps its clocks; a press inside
+        // the cooldown is told by the server when the next is allowed.
+        primary={<CheckNowButton chain={String(f.chain || "")} />}
+      />
       {view === "all" && <StaleNote reads={[{ what: "the wallet database", ...live }]} />}
 
       <div className="filters wrap">
@@ -679,7 +683,15 @@ export default function Wallets() {
       >
         <Body
           live={live}
-          empty="No wallet has been observed yet. They arrive as alerts fire."
+          what="the wallet list"
+          // The empty block says what was looked at (the 2026-10-14 UX
+          // brief): "never observed" was printed under a filter, too.
+          // What was looked at, then why, each its own line (the adopt
+          // review, 2026-10-15: the reason was packed into "checked").
+          empty={filtered ? "No wallet matches these filters." : "No wallet has been observed yet."}
+          checked={filtered ? "every observed wallet, with the filters above"
+            : "every wallet RayTrack has observed"}
+          why={filtered ? undefined : "Wallets arrive as alerts fire."}
         >
           {(d) => (
             <DataTable

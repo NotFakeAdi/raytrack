@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.450",
+        "headline": "One page header and clear loading, empty and error states across the wallet pages",
+        "changed": [
+            "Every wallet and alert page now opens the same way: its title, one line saying what the page is for (more on hover), one live indicator, and the main action beside it.",
+            "When something cannot be shown, the page says which case it is: still loading, nothing found (and what was checked), only partly loaded, out of date (and when it last updated), a provider refusing (which one and what to do), or not enough evidence yet. Technical details are folded away instead of shown as the message.",
+            "Summary figures use one tile style: the figure, what it is, and what it covers.",
+        ],
+    },
+    {
         "version": "2026.09.25.449",
         "headline": "Discovery keeps your saved results and says plainly what went wrong",
         "changed": [

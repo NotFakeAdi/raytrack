@@ -15,7 +15,7 @@
 import { useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { usePresence } from "../lib/motion";
-import { REFRESH, useLive } from "../lib/refresh";
+import { REFRESH, useLive, type FailureCause } from "../lib/refresh";
 import { useUrlState } from "../lib/urlstate";
 import { exportToken, exportWallet, type Status } from "../lib/intel";
 import { intelPath, walletHref, type QuickIntel } from "../lib/walletintel";
@@ -25,8 +25,8 @@ import { NicknameEditor } from "./NicknameEditor";
 import { useNickname } from "../lib/nicknames";
 import { Icon } from "../lib/icons";
 import {
-  Badge, Chain, Copy, DataState, Field, Skeleton, WalletLink, ago, explorer, num,
-  short, usd,
+  Badge, Chain, Copy, DataState, Field, Loading, Skeleton, WalletLink, ago, explorer,
+  num, short, usd,
 } from "../lib/ui";
 
 export type PeekKind = "token" | "wallet" | "alert";
@@ -88,20 +88,15 @@ function Explorer({ chain, kind, value }: {
 
 /** While a drawer's read is out: the shaped skeleton every panel uses (the
  *  word "Loading…" was the last of its kind), and a failure the same
- *  load-error block as a panel's, with a retry and the raw text behind a
- *  disclosure. */
-function Pending({ error, retry }: { error: string | null; retry?: () => void }) {
-  if (!error) return <Skeleton rows={6} />;
-  return (
-    <div className="load-error">
-      <p>Could not load this quick view.</p>
-      {retry && <button className="ghost tiny" onClick={retry}>Retry</button>}
-      <details>
-        <summary>Technical details</summary>
-        <code>{error}</code>
-      </details>
-    </div>
-  );
+ *  state block as a panel's (the 2026-10-14 UX brief): why in plain words
+ *  from the read's cause, a retry, and the raw text behind a disclosure. */
+function Pending({ error, cause, retry }: {
+  error: string | null;
+  cause?: FailureCause;
+  retry?: () => void;
+}) {
+  if (!error) return <Skeleton rows={6} label="Loading this quick view" />;
+  return <Loading error={error} cause={cause} what="this quick view" onRetry={retry} />;
 }
 
 // --------------------------------------------------------------- token ----
@@ -119,7 +114,7 @@ interface TokenPeek {
 function TokenBody({ chain, token }: { chain: string; token: string }) {
   const live = useLive<TokenPeek>(`/tokens/${chain}/${token}`, { interval: REFRESH.active });
   const d = live.data;
-  if (!d) return <Pending error={live.error} retry={live.reload} />;
+  if (!d) return <Pending error={live.error} cause={live.cause} retry={live.reload} />;
   if (!d.ok) return <p className="muted">{d.reason ?? "Nothing stored for this token."}</p>;
   const now = d.market?.latest ?? null;
   const label = d.identity.symbol ? `$${d.identity.symbol}` : "Unnamed token";
@@ -181,7 +176,7 @@ function WalletBody({ chain, address }: { chain: string; address: string }) {
   // Before the early returns: a hook must run on every render.
   const nick = useNickname(address);
   const w = live.data;
-  if (!w) return <Pending error={live.error} retry={live.reload} />;
+  if (!w) return <Pending error={live.error} cause={live.cause} retry={live.reload} />;
   if (!w.ok) return <p className="muted">{w.reason ?? "Nothing stored for this wallet."}</p>;
   const p = w.profile;
   const f = w.financials;
@@ -334,7 +329,7 @@ interface AlertPeek {
 function AlertBody({ id }: { id: string }) {
   const live = useLive<AlertPeek>(`/alerts/${id}`, { interval: REFRESH.steady });
   const d = live.data;
-  if (!d) return <Pending error={live.error} retry={live.reload} />;
+  if (!d) return <Pending error={live.error} cause={live.cause} retry={live.reload} />;
   if (!d.ok) return <p className="muted">{d.reason ?? "No such alert."}</p>;
   const a = d.alert;
   const lead = a.wallets?.[0];

@@ -46,6 +46,10 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/components/Pager.tsx` | "1–100 of 3,654" with first/previous/next/last, for endpoints that return `total` |
 | `src/lib/icons.tsx` | The stroke icon set and the RayTrack mark. Nav icons are named here, not typed as glyphs |
 | `src/components/Kpi.tsx` | The Command Centre instrument: value, `TrendChip` against the previous window, `Spark`, age, link |
+| `src/components/PageHeader.tsx` | The ONE page header (the 2026-10-14 UX brief): `h1`, ONE purpose line defaulting to the page's `purpose` in `nav.ts` (every primary page has one; none on a detail URL), `note` as an (i), `meta` (`HeadCount` + ONE `Freshly`), `actions`, `primary` last (first under 640px). Pages with a hand-written `.page-head` adopt it |
+| `src/components/StateBlock.tsx` | Every state a read can be in, one shape: Loading / Empty (what was checked) / Partial / Stale / ProviderFailure (a NAMED provider from a payload only) / Insufficient / ReadFailed, raw text folded under Technical details. `Body`, `Loading`, `StaleNote` and `Skeleton` render them; `describeFailure` classifies from `useLive`'s `cause` (status / timeout / network / answer), never from a server's detail text -- our 500 quoting a provider's 429 is OUR failure. Imports no `ui.tsx` |
+| `src/components/SummaryTile.tsx` | `SummaryTile` (label, figure, ONE `basis` line, `DeltaChip` only for a known change, `term` tip, whole-tile link) in a `SummaryRow` that balances its columns from its own width: no holes. Not on the Command Centre |
+| `src/components/ProgressBar.tsx` | The real fraction (`scaleX`, never `width`), no fill when unknown, floored percent, `role="progressbar"`; the `--sheen` sweeps inside the fill only while `running`, none under reduced motion |
 | `src/components/Segmented.tsx` | A labelled segmented filter; `UrlSegmented` binds one to a URL key. Options can be disabled with a reason |
 | `src/components/WatchButton.tsx` | Start a watch from a token page, in a room from `/rooms` (never a typed chat id) |
 | `src/components/WalletQuality.tsx` | The quality engine's verdicts as separate chips, each with its WHY. Never one score |
@@ -99,7 +103,18 @@ them; home-page data goes on `/command`.
 **`isEmpty` on a live read replaces the page's own empty state.** `Body`
 renders its generic "Nothing recorded yet." for `state === "empty"` before the
 children run, so a page that explains its emptiness (Watchers: why 0, what to
-do, three buttons) must not pass `isEmpty`.
+do, three buttons) must not pass `isEmpty`. The other way round: without
+`isEmpty`, `Body`'s `empty=` / `checked=` / `why=` never render (Alerts'
+Signal performance drew Table's generic line under its own sentence).
+
+**A live pill sits beside the read it describes.** The header's `Freshly`
+is the page's only when the page is one list. Candidates printed its
+lifecycle list's "no rows yet" in the header, over the inbox's two rows and
+the inbox's own pill; Good wallets drew the roster's pill right over
+WalletSetTable's. A page of two lists, or a WalletSetTable page, draws no
+header pill (the adopt review, 2026-10-15;
+`test_ux_the_wallet_and_alert_pages_adopt_...` counts `Freshly`, Panel
+`live=` and WalletSetTable).
 
 **A chain tab is a chain that works.** The owner (2026-10-14): "add only
 chains which are valid and supported". `ChainTabs feature=` offers a chain

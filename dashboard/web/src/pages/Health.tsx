@@ -5,6 +5,8 @@ import { navSamples, navSummary } from "../lib/perf";
 import {
   Badge, Body, Chain, Dot, Freshly, Missing, Panel, Stat, Table, num,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 interface Pipeline {
   name: string;
@@ -162,12 +164,15 @@ export default function Health() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Health</h1>
-        <span className="sub">counted from calls already made, never probed</span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief). Its purpose is the
+          registry's: it used to be the fragment "counted from calls already
+          made, never probed" beside the title. */}
+      <PageHeader
+        title="Health"
+        note="Every verdict below is derived from a counter already on this response -- calls the bot made, reads this dashboard served -- so a card and the numbers under it cannot disagree, and opening the page probes nothing."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
 
       <HeliusQuotaBanner q={live.data?.providers?.helius_quota} />
 
@@ -178,7 +183,8 @@ export default function Health() {
       {pipelines && (
         <Panel
           title={`System health — ${live.data?.overall ?? "unknown"}`}
-          note="Each part of the system, and one sentence saying why. Every verdict is derived from a counter already on this response, so a card and the numbers below it cannot disagree."
+          // How a verdict is derived is the page header's note (said once).
+          note="Each part of the system, and one sentence saying why."
         >
           {/* §25: cards rather than a table. An operations page is read by
               scanning for the one thing that is wrong, and a row of identical
@@ -211,28 +217,29 @@ export default function Health() {
         </Panel>
       )}
 
-      <Body live={live}>
+      <Body live={live} what="the health report">
         {(d) => (
           <>
-            <div className="stats" style={{ marginBottom: 12 }}>
-              <Stat label="Bot" big
-                    value={<><Dot tone="ok" /> online</>}
-                    hint={`up ${Math.floor((d.uptime_seconds ?? 0) / 3600)}h`} />
-              <Stat label="Active watches" value={num(d.watches?.active)}
-                    to="/admin/live" big />
-              <Stat label="Database"
-                    value={<><Dot tone={d.store?.connected ? "ok" : "bad"} />{" "}
-                      {d.store?.backend}</>}
-                    hint={d.db_error ?? (d.db_latency_ms != null
-                      ? `${d.db_latency_ms}ms round trip` : undefined)}
-                    tone={d.db_error ? "bad" : undefined} />
-              <Stat label="Schema" value={num(d.store?.schema_version)}
-                    hint={`${num(d.store?.tables)} tables`} />
-              <Stat label="Claude"
-                    value={<><Dot tone={d.claude?.configured ? "ok" : "off"} />{" "}
-                      {d.claude?.configured ? "on" : "off"}</>}
-                    hint="enrichment only — watching never needs it" />
-            </div>
+            {/* Conclusion-first tiles (SummaryTile): the figure, then what it
+                was counted from. A row of five balances, never a hole. */}
+            <SummaryRow label="System at a glance">
+              <SummaryTile label="Bot" value={<><Dot tone="ok" /> online</>}
+                           basis={`up ${Math.floor((d.uptime_seconds ?? 0) / 3600)}h`} />
+              <SummaryTile label="Active watches" value={num(d.watches?.active)}
+                           href="/admin/live" basis="live watches now · opens the Watchboard" />
+              <SummaryTile label="Database"
+                           value={<><Dot tone={d.store?.connected ? "ok" : "bad"} />{" "}
+                             {d.store?.backend}</>}
+                           basis={d.db_error ?? (d.db_latency_ms != null
+                             ? `${d.db_latency_ms}ms round trip` : undefined)}
+                           tone={d.db_error ? "bad" : undefined} />
+              <SummaryTile label="Schema" value={num(d.store?.schema_version)}
+                           basis={`${num(d.store?.tables)} tables`} />
+              <SummaryTile label="Claude"
+                           value={<><Dot tone={d.claude?.configured ? "ok" : "off"} />{" "}
+                             {d.claude?.configured ? "on" : "off"}</>}
+                           basis="enrichment only — watching never needs it" />
+            </SummaryRow>
 
             <div className="grid two">
               <Panel title="Explorers"

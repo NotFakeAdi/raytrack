@@ -4,6 +4,7 @@
 // because they are one question asked at two sizes; the overview's Whales
 // and Rich tiles each open their own tab and count exactly its rows.
 
+import { PageHeader } from "../components/PageHeader";
 import WalletSetTable from "../components/WalletSetTable";
 import { Tabs } from "../lib/ui";
 import { useUrlState } from "../lib/urlstate";
@@ -15,13 +16,15 @@ export default function Whales() {
   const rich = tab === "rich";
   return (
     <>
-      <div className="page-head">
-        <h1>Whales</h1>
-        <span className="sub">
-          Wallets by size: whales hold $100K or more by their largest known figure, rich wallets
-          $20K–$100K. Size says what a wallet can move, not how well it trades.
-        </span>
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief); the list's panel
+          carries the one live pill. What each tab lists is the note, one
+          hover away -- it was a second floating line (the list's blurb). */}
+      <PageHeader
+        purpose="Wallets by size: whales hold $100K or more, rich wallets $20K–$100K."
+        note={`${rich
+          ? "Each row is a stored verdict marked RICH: its largest known figure is $20K–$100K."
+          : "Each row is a stored verdict marked WHALE: its largest known figure is $100K or more."} Largest first. Sized by the largest KNOWN figure, so an unknown value is never read as small. Size says what a wallet can move, not how well it trades.`}
+      />
       <div className="filters wrap">
         <Tabs value={tab} onChange={setTab} options={TABS} />
       </div>
@@ -33,9 +36,6 @@ export default function Whales() {
         title={rich ? "Rich wallets" : "Whales"}
         from={rich ? "Rich" : "Whales"}
         defaultOrder="worth"
-        blurb={rich
-          ? "Each row is a stored verdict marked RICH: its largest known figure is $20K–$100K. Largest first."
-          : "Each row is a stored verdict marked WHALE: its largest known figure is $100K or more. Largest first."}
       />
     </>
   );

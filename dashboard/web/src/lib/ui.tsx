@@ -10,12 +10,15 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { ApiError, api } from "./api";
-import { Freshness, useAgeSeconds } from "./refresh";
+import { Freshness, useAgeSeconds, type FailureCause } from "./refresh";
 import { useReveal, useScrollFade } from "./motion";
 import { useSecondTick } from "./ticker";
 import { useNickname } from "./nicknames";
 import { NicknameEditor } from "../components/NicknameEditor";
 import { BOX_ROWS, TableFrame } from "../components/TableFrame";
+import {
+  EmptyBlock, LoadingBlock, ReadFailedBlock, StaleBlock, describeFailure,
+} from "../components/StateBlock";
 import { toast } from "./toast";
 
 export function num(v: number | null | undefined, digits = 0): string {
@@ -324,7 +327,8 @@ export function Panel({
   children: React.ReactNode;
   note?: string;
   actions?: React.ReactNode;
-  live?: { state: Freshness; updatedAt: number | null; error?: string | null };
+  live?: { state: Freshness; updatedAt: number | null; error?: string | null;
+           cause?: FailureCause };
 }) {
   // Part 2: data first, methodology one hover away. A short note is context
   // and stays in the header; a long one is an explanation and becomes an info
@@ -531,17 +535,23 @@ export function Freshly({
   state,
   updatedAt,
   error,
+  cause,
 }: {
   state: Freshness;
   updatedAt: number | null;
   error?: string | null;
+  /** Why the read failed (`useLive`'s `cause`), for the plain words. */
+  cause?: FailureCause;
 }) {
   const age = useAgeSeconds(updatedAt);
   if (state === "loading") return <span className="fresh loading">loading…</span>;
+  // The pill says WHY in plain words (the 2026-10-14 UX brief); the raw
+  // exception -- "OperationalError(...)" cut at 60 characters -- is its
+  // hover, and the panel's block folds it under Technical details.
   if (state === "error")
     return (
       <span className="fresh err" title={error ?? ""}>
-        ● error — {error?.slice(0, 60)}
+        ● error — {describeFailure(error, cause).headline.toLowerCase()}
       </span>
     );
   if (state === "stale")
@@ -736,30 +746,28 @@ export function Table({
  *  `prefers-reduced-motion` -- and its error was the raw exception text in
  *  the sentence. Now: the shaped skeleton, and the error behind a disclosure
  *  like every other panel's. */
-export function Loading({ error, rows = 4 }: { error?: string | null; rows?: number }) {
+export function Loading({ error, rows = 4, what, cause, onRetry }: {
+  error?: string | null;
+  rows?: number;
+  /** The read, in the reader's words, for the failure's sentence. */
+  what?: string;
+  cause?: FailureCause;
+  onRetry?: () => void;
+}) {
+  // The 2026-10-14 UX brief: a failure is the structured block -- what
+  // failed, why in plain words, what to do -- classified from its cause
+  // (a hand-fetched read has only its text, and only our own strings are
+  // read from it), with the raw text folded under Technical details.
   if (error)
-    return (
-      <div className="load-error">
-        <p>Could not load this.</p>
-        <details>
-          <summary>Technical details</summary>
-          <code>{error}</code>
-        </details>
-      </div>
-    );
+    return <ReadFailedBlock what={what} error={error} cause={cause} onRetry={onRetry} />;
   return <Skeleton rows={rows} />;
 }
 
 /** A placeholder shaped like the rows it stands for. It reserves their
- *  height, so nothing jumps when the data lands. */
-export function Skeleton({ rows = 4 }: { rows?: number }) {
-  return (
-    <div className="skel" aria-busy="true" aria-label="Loading">
-      {Array.from({ length: Math.max(1, rows) }).map((_, i) => (
-        <span key={i} className="skel-row" style={{ width: `${92 - i * 11}%` }} />
-      ))}
-    </div>
-  );
+ *  height, so nothing jumps when the data lands. ONE skeleton: the state
+ *  block's (`components/StateBlock.tsx`). */
+export function Skeleton({ rows = 4, label }: { rows?: number; label?: string }) {
+  return <LoadingBlock rows={rows} label={label} />;
 }
 
 /** One read a page is showing, as `StaleNote` needs it. A `useLive` result
@@ -771,6 +779,8 @@ export interface ShownRead {
   /** Milliseconds, as the live store keeps it: the last GOOD read. */
   updatedAt: number | null;
   error?: string | null;
+  /** Why it failed (`useLive`'s `cause`), for the plain sentence. */
+  cause?: FailureCause;
   reload?: () => void;
 }
 
@@ -784,39 +794,29 @@ export interface ShownRead {
  * moving: a figure from twenty minutes ago looked exactly like one from now.
  *
  * Renders nothing unless at least one read is stale. Names which ones, how
- * old the oldest is, and offers one Retry for all of them.
+ * old the oldest is, and offers one Retry for all of them -- as the Stale
+ * state block (the 2026-10-14 UX brief), the raw errors folded under its
+ * Technical details.
  */
 export function StaleNote({ reads }: { reads: ShownRead[] }) {
-  useSecondTick();
   const stale = reads.filter((r) => r.state === "stale");
   if (!stale.length) return null;
   // A stale read always had a good one before it (no data at all is ERROR,
-  // which `Body` draws), so `updatedAt` is there; "an unknown age" is said
-  // as that rather than as zero if it ever is not.
+  // which `Body` draws), so `updatedAt` is there; the block says "its age
+  // is not known" rather than a zero if it ever is not.
   const ages = stale.map((r) => r.updatedAt).filter((t): t is number => !!t);
   const oldest = ages.length ? Math.min(...ages) : null;
   const errors = stale.filter((r) => r.error).map((r) => `${r.what}: ${r.error}`);
   const retry = stale.filter((r) => r.reload);
+  // One cause only when there is one read to name it for: two reads that
+  // failed differently get "failed", not the first one's reason.
+  const one = stale.length === 1 ? stale[0] : null;
   return (
-    <div className="stale-note" role="status">
-      <b className="stale-word">STALE</b>
-      <span>
-        The latest refresh of {stale.map((r) => r.what).join(" and ")} failed.
-        {oldest === null
-          ? " Showing the last good read; its age is not known."
-          : ` Showing the last good read, ${ago(Math.floor(oldest / 1000))} old.`}
-      </span>
-      {retry.length > 0 && (
-        <button className="ghost tiny" onClick={() => retry.forEach((r) => r.reload?.())}>
-          Retry
-        </button>
-      )}
-      {errors.length > 0 && (
-        <details>
-          <summary>Technical details</summary>
-          <code>{errors.join("\n")}</code>
-        </details>
-      )}
+    <div className="stale-note">
+      <StaleBlock what={stale.map((r) => r.what).join(" and ")} updatedAt={oldest}
+                  refresh="failed" error={errors.join("\n") || null}
+                  cause={one ? one.cause ?? null : null}
+                  onRetry={retry.length ? () => retry.forEach((r) => r.reload?.()) : undefined} />
     </div>
   );
 }
@@ -827,39 +827,55 @@ export function Body<T>({
   children,
   empty,
   rows = 4,
+  what,
+  checked,
+  why,
+  action,
 }: {
   live: {
     data: T | null;
     error: string | null;
     state: Freshness;
     reload?: () => void;
+    /** Why it failed (`useLive` passes it), for the plain sentence. */
+    cause?: FailureCause;
+    /** When the read answered (epoch ms), for the empty block's line. */
+    updatedAt?: number | null;
   };
   children: (data: T) => React.ReactNode;
+  /** The empty block's conclusion: "No token matches these filters." */
   empty?: string;
   /** Roughly how tall this panel will be, so the placeholder is not a lie. */
   rows?: number;
+  /** The read, in the reader's words ("the token list"): "Could not load
+   *  the token list", and what a screen reader hears while it loads. */
+  what?: string;
+  /** What an empty answer looked at, said under the empty sentence. */
+  checked?: React.ReactNode;
+  /** Why nothing is there, its own line. Without it pages packed the
+   *  reason and the next step into `checked` ("CHECKED every scored wallet
+   *  against the bar -- open All considered to see...", the adopt review,
+   *  2026-10-15), naming a tab by a label it does not have. */
+  why?: React.ReactNode;
+  /** One next step: a button or a link. */
+  action?: React.ReactNode;
 }) {
   if (live.data === null)
     return live.error ? (
       // §35: every error gets a retry, and the raw text goes BEHIND a
       // disclosure rather than into the sentence. "Could not load:
       // HTTPError 502 <html>…" is a stack trace shown to somebody who wanted
-      // to know whether to wait or to go and fix something.
-      <div className="load-error">
-        <p>Could not load this panel.</p>
-        {live.reload && (
-          <button className="ghost tiny" onClick={live.reload}>Retry</button>
-        )}
-        <details>
-          <summary>Technical details</summary>
-          <code>{live.error}</code>
-        </details>
-      </div>
+      // to know whether to wait or to go and fix something. The 2026-10-14
+      // UX brief: and the sentence says WHY in plain words, from the read's
+      // cause -- a timeout, the server down, a refusal -- never guessed from
+      // the text, so our own server's error is never blamed on a provider.
+      <ReadFailedBlock what={what ?? "this panel"} error={live.error}
+                       cause={live.cause} onRetry={live.reload} />
     ) : (
       // A shaped placeholder rather than the word "Loading". It reserves the
       // height the content will take, so a panel does not jump the page when
       // it arrives, and it reads as "this is coming" instead of as a state.
-      <Skeleton rows={rows} />
+      <Skeleton rows={rows} label={what ? `Loading ${what}` : undefined} />
     );
   // A 200 THAT SAYS `ok: false` IS A REFUSAL, not an empty result.
   //
@@ -876,16 +892,15 @@ export function Body<T>({
     { ok?: boolean; reason?: string } | null;
   if (refused && refused.ok === false)
     return (
-      <div className="load-error">
-        <p>Could not read this panel.</p>
-        <p className="muted small">{refused.reason ?? "the server refused"}</p>
-        {live.reload && (
-          <button className="ghost tiny" onClick={live.reload}>Retry</button>
-        )}
-      </div>
+      <ReadFailedBlock what={what ?? "this panel"}
+                       refusal={refused.reason ?? "the server refused"}
+                       onRetry={live.reload} />
     );
+  // The read SUCCEEDED with nothing in it: the empty block says what was
+  // checked and when, so an empty list never reads as a failure.
   if (live.state === "empty")
-    return <p className="empty">{empty ?? "Nothing recorded yet."}</p>;
+    return <EmptyBlock title={empty ?? "Nothing recorded yet."} checked={checked}
+                       why={why} action={action} at={live.updatedAt} />;
   return <>{children(live.data)}</>;
 }
 

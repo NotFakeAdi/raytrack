@@ -25,6 +25,7 @@ import {
   Badge, Body, Chain, DataState, Freshly, Panel, Tabs, WalletLink, Worth,
   ago, num, pct, usd,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
 import ClearFilters from "../components/ClearFilters";
 import { ExportMenu, WalletActions } from "../components/WalletActions";
 import { download } from "../lib/api";
@@ -418,15 +419,13 @@ export default function Rankings() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Rankings</h1>
-        <span className="sub">
-          Quality, entry, behaviour and discovery — each ranking answers one question
-          at its own sample floor. There is no overall winner.
-        </span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief). */}
+      <PageHeader
+        purpose="Quality, entry, behaviour and discovery: each ranking answers one question."
+        note="Each ranking is computed at its own sample floor, and there is no overall winner across them."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
 
       {/* §25. Eleven flat tabs asked the reader to already know which of
           them answered their question. The groups come from the backend so a
@@ -516,8 +515,11 @@ export default function Rankings() {
         )}
         <Body
           live={live}
-          empty={meta?.unavailable
-            ?? "No wallet clears this ranking's floor yet. That is a statement about how much history exists, not about the wallets."}
+          what="the ranking"
+          empty={meta?.unavailable ?? "No wallet clears this ranking's floor yet."}
+          checked={meta?.unavailable ? undefined : "every wallet against this ranking's floor"}
+          why={meta?.unavailable ? undefined
+            : "An empty ranking says how much history exists, not anything about the wallets."}
         >
           {(d) => (
             <>

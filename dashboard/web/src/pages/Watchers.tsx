@@ -15,8 +15,11 @@ import { download } from "../lib/api";
 import Lifecycle from "../components/Lifecycle";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, Panel, Stat, WalletLink, ago, num, stamp,
+  Badge, Body, Chain, Freshly, Panel, WalletLink, ago, num, stamp,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 interface Watcher {
   chain: string;
@@ -56,6 +59,8 @@ export default function Watchers() {
     { interval: 60 },
   );
   const health = useLive<Health>("/intel/tracking/health", { interval: REFRESH.slow });
+  // The tiles wait for the FIRST health answer with a skeleton.
+  const hWaiting = health.data === null && !health.error;
 
   const cfg = (w: Watcher) =>
     (typeof w.config === "string"
@@ -183,38 +188,47 @@ export default function Watchers() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Watchers</h1>
-        <span className="sub">
-          Approved monitoring — a wallet is here because a person put it here.
-        </span>
-        <span className="spacer" />
-        {/* §11: this tab had no export. Takes the status and
-            chain on screen, so the file is the list being
-            looked at. */}
-        <ExportMenu label="Export" run={(fmt) => download(
-          `/intel/watchers/export?fmt=${fmt}&status=${status}`
-          + (chain ? `&chain=${chain}` : ""))} />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): ONE line of
+          purpose, the list's ONE live pill, Export as the secondary
+          action. */}
+      <PageHeader
+        title="Watchers"
+        purpose="Approved monitoring: a wallet is here because a person put it here."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+        actions={
+          // §11: this tab had no export. Takes the status and chain on
+          // screen, so the file is the list being looked at.
+          <ExportMenu label="Export" run={(fmt) => download(
+            `/intel/watchers/export?fmt=${fmt}&status=${status}`
+            + (chain ? `&chain=${chain}` : ""))} />
+        }
+      />
 
-      <div className="stats" style={{ marginBottom: 12 }}>
-        {/* Unknown until the health read arrives: a dash, never a 0 that
-            reads as "nothing is being watched". */}
-        <Stat label="Active" value={num(health.data ? (health.data.active ?? 0) : null)} big />
-        <Stat label="Paused" value={num(health.data ? (health.data.paused ?? 0) : null)} />
-        <Stat label="Expired" value={num(health.data ? (health.data.expired ?? 0) : null)} />
-        <Stat label="Removed" value={num(health.data ? (health.data.removed ?? 0) : null)}
-              hint="rows kept — removing never deletes history" />
-        <Stat label="Overdue > 1h" value={num(health.data?.overdue_1h ?? null)}
+      {/* The shared tiles (the 2026-10-14 UX brief). Unknown until the
+          health read arrives: a skeleton, then a dash on a failed read --
+          never a 0 that reads as "nothing is being watched". */}
+      <SummaryRow label="Watchers at a glance" min={140}>
+        <SummaryTile label="Active" loading={hWaiting}
+              value={num(health.data ? (health.data.active ?? 0) : null)} />
+        <SummaryTile label="Paused" loading={hWaiting}
+              value={num(health.data ? (health.data.paused ?? 0) : null)} />
+        <SummaryTile label="Expired" loading={hWaiting}
+              value={num(health.data ? (health.data.expired ?? 0) : null)} />
+        <SummaryTile label="Removed" loading={hWaiting}
+              value={num(health.data ? (health.data.removed ?? 0) : null)}
+              basis="rows kept — removing never deletes history" />
+        <SummaryTile label="Overdue > 1h" loading={hWaiting}
+              value={num(health.data?.overdue_1h ?? null)}
               tone={(health.data?.overdue_1h ?? 0) > 0 ? "warn" : undefined}
-              hint="checks the worker has not got to" />
+              basis="checks the worker has not got to" />
         {/* From the tracking health rather than printed here. Wallet checks
             read stored rows only, so the service reports 0 by construction --
             said by the backend that knows it, not assumed by the page. */}
-        <Stat label="Provider calls" value={num(health.data?.provider_calls ?? null)}
-              hint="wallet checks read stored rows only" />
-      </div>
+        <SummaryTile label="Provider calls" loading={hWaiting}
+              value={num(health.data?.provider_calls ?? null)}
+              basis="wallet checks read stored rows only" />
+      </SummaryRow>
 
       <Lifecycle here="WATCHER" />
 
@@ -234,28 +248,34 @@ export default function Watchers() {
       </div>
 
       <Panel title={`Watchers · ${status}`}>
-        <Body live={live}>
+        <Body live={live} what="the watcher list">
           {(d) => !d.rows.length ? (
             status === "active" ? (
-              <div className="empty-explained">
-                <span className="empty-title">0 active approved watchers{chain ? ` on ${chain}` : ""}</span>
-                <p><b>Nothing is broken.</b> No wallets have been approved for active watcher monitoring.</p>
-                <p className="muted">
-                  A watcher is a wallet a person approved for recurring checks. Being
+              // The shared empty block (the 2026-10-14 UX brief): the
+              // conclusion, what was looked at, why 0, and the three ways
+              // on -- the page explains its emptiness, so no `isEmpty`.
+              <EmptyBlock
+                title={`0 active approved watchers${chain ? ` on ${chain}` : ""}. Nothing is broken.`}
+                checked="every wallet a person approved for recurring checks"
+                why={<>
+                  No wallets have been approved for active watcher monitoring. Being
                   observed by the scanner, or tracked by the bot's webhook, does not
                   make a wallet a watcher — those are separate lists.
-                </p>
-                <div className="page-actions">
+                </>}
+                action={<>
                   <Link className="button-link primary" to="/admin/candidates">View candidates</Link>
                   <Link className="button-link" to="/admin/candidates?tab=tracked">View tracked</Link>
                   <Link className="button-link" to="/admin/wallets?status=REVIEWED"
                         title="Approved wallets — Add under Monitor on a wallet makes it a watcher">
                     Add watcher
                   </Link>
-                </div>
-              </div>
+                </>}
+                at={live.updatedAt} />
             ) : (
-              <p className="empty">No watcher is {status}{chain ? ` on ${chain}` : ""}. Nothing was deleted to make this empty — stopping a watcher only changes its state.</p>
+              <EmptyBlock title={`No watcher is ${status}${chain ? ` on ${chain}` : ""}.`}
+                          checked={`every watcher in the ${status} state`}
+                          why="Nothing was deleted to make this empty — stopping a watcher only changes its state."
+                          at={live.updatedAt} />
             )
           ) : (
             <DataTable

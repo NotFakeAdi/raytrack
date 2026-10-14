@@ -16,7 +16,10 @@ import { Link } from "react-router-dom";
 import { Segmented } from "../components/Segmented";
 import { HBars } from "../lib/charts";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Body, Freshly, Panel, StaleNote, Stat, Table, Tabs, ago, num, stamp } from "../lib/ui";
+import { Body, Freshly, Panel, StaleNote, Table, Tabs, ago, num, stamp } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { InsufficientBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { useUrlState } from "../lib/urlstate";
 
 type Key = "measured" | "proven" | "positive_expectancy" | "useful_signal" | "repeat_strong";
@@ -75,15 +78,15 @@ export default function DiscoveryEffectiveness() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Discovery effectiveness</h1>
-        <span className="sub">
-          Per discovery source: how many wallets it found later reached measured, proven or
-          notable, positive expectancy, useful signal, or repeated across strong plays.
-        </span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): the question in
+          one line, the columns one hover away. */}
+      <PageHeader
+        title="Discovery effectiveness"
+        purpose="Which discovery source found the wallets that later proved out."
+        note="Per discovery source: how many wallets it found later reached measured, proven or notable, positive expectancy, useful signal, or repeated across strong plays."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
       <StaleNote reads={[{ what: "the effectiveness report", ...live }]} />
 
       <div className="filters wrap">
@@ -98,7 +101,7 @@ export default function DiscoveryEffectiveness() {
                    title="First sighting counts a wallet once. Every source counts a /scan wallet later confirmed by /toptraders for both." />
       </div>
 
-      <Body live={live} rows={8}>
+      <Body live={live} rows={8} what="the effectiveness report">
         {(d) => {
           const view = anyView && d.any_periods ? d.any_periods : d.periods;
           const rows = (view?.[period] ?? []).filter((r) => r.discovered > 0);
@@ -110,26 +113,31 @@ export default function DiscoveryEffectiveness() {
             (ofRecord ? r.pct_of_with_record : r.pct_of_discovered)?.[k] ?? null;
           return (
             <>
+              {/* No conclusion without a classification (the shared
+                  insufficient block, the 2026-10-14 UX brief): every 0
+                  below is "nothing classified", not "the sources found
+                  nothing". */}
               {!d.classification_run && (
-                <div className="gap-note warn" style={{ marginBottom: 12 }}>
-                  <b>No classification run yet.</b> Every count below is 0 because nothing has
-                  been classified, not because the sources found nothing. The population is
-                  classified once a day on its own;{" "}
-                  <Link to="/admin/wallet-cleanup">run a Cleanup preview</Link> to do it now — it
-                  changes no ranking.
-                </div>
+                <InsufficientBlock
+                  title="No classification run yet: every count below is 0 because nothing has been classified, not because the sources found nothing"
+                  missing={["a classification run"]}
+                  need={<>
+                    a classification — the population is classified once a day on its own, or{" "}
+                    <Link to="/admin/wallet-cleanup">run a Cleanup preview</Link> to do it now (it
+                    changes no ranking)
+                  </>} />
               )}
-              <div className="stats" style={{ marginBottom: 12 }}>
-                <Stat label={anyView ? "Wallet × source credits" : "Discovered"} value={num(disc)}
-                      hint={anyView
+              <SummaryRow label="Discovery at a glance">
+                <SummaryTile label={anyView ? "Wallet × source credits" : "Discovered"} value={num(disc)}
+                      basis={anyView
                         ? "a wallet counts once per source it came through, so this is more than the wallets"
                         : period === "all" ? "every classified wallet" : `first seen in the last ${period}`} />
-                <Stat label="With a trading record" value={num(rec)}
-                      hint={`${num(disc - rec)} never seen trade — unknown, not a miss`} />
-                <Stat label="Reached measured+" value={num(meas)} tone="ok" />
-                <Stat label="As of" value={d.as_of ? `${ago(d.as_of)} ago` : "never"}
-                      hint={d.classification_run ? `classification run #${d.classification_run}, ${stamp(d.as_of)}` : "no Cleanup preview has finished"} />
-              </div>
+                <SummaryTile label="With a trading record" value={num(rec)}
+                      basis={`${num(disc - rec)} never seen trade — unknown, not a miss`} />
+                <SummaryTile label="Reached measured+" value={num(meas)} tone="ok" />
+                <SummaryTile label="As of" value={d.as_of ? `${ago(d.as_of)} ago` : "never"}
+                      basis={d.classification_run ? `classification run #${d.classification_run}, ${stamp(d.as_of)}` : "no Cleanup preview has finished"} />
+              </SummaryRow>
 
               <Panel title={anyView ? "By source — every source a wallet came through" : "By source — first sighting"}
                      note={(anyView ? d.views?.any : d.views?.first) ?? d.basis}>

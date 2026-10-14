@@ -55,8 +55,10 @@ import { RosterButton } from "../components/RosterAction";
 import { Segmented } from "../components/Segmented";
 import { type CheckStatus } from "../components/WalletCheck";
 import WalletSetTable from "../components/WalletSetTable";
+import { PageHeader } from "../components/PageHeader";
+import { ReadFailedBlock } from "../components/StateBlock";
 import { REFRESH, type Live, useLive } from "../lib/refresh";
-import { Badge, Body, Chain, NoteTip, Panel, StaleNote, WalletLink, ago, num } from "../lib/ui";
+import { Badge, Body, Chain, Panel, StaleNote, WalletLink, ago, num } from "../lib/ui";
 import { useUrlState } from "../lib/urlstate";
 
 interface RosterEvent {
@@ -192,9 +194,13 @@ function RosterChanges({ live }: { live: Live<Roster> }) {
       ) },
   ];
   return (
+    // The roster read's ONE live pill is here, beside the changes it
+    // lists. In the page header it sat directly over the list panel's own
+    // identical pill (the adopt review, 2026-10-15): two "live -- updated"
+    // pills one above the other, for two different reads.
     <Panel title="Good wallets — recent changes" live={live}
            note="promoted, removed or added back by you, newest first (older rows from before membership became permanent read as they were)">
-      <Body live={live} rows={3}>
+      <Body live={live} rows={3} what="the roster changes">
         {(d) => (
           <>
             <p className="muted small">
@@ -214,20 +220,23 @@ function RosterChanges({ live }: { live: Live<Roster> }) {
 }
 
 /** The roster in one line, figures first (the 2026-10-14 UX brief: the
- *  conclusion, then the evidence): N good, M not tracked yet, K under the
- *  rule now (kept, warned), and the baseline when changes are not being
- *  announced. A count that could not be read says so -- never 0. */
-function Header({ d }: { d: Roster | null }) {
+ *  conclusion, then the evidence): M not tracked yet, K under the rule now
+ *  (kept, warned), and the baseline when changes are not being announced.
+ *  The good count is the list panel's title ("6 good wallets"), said ONCE:
+ *  a header count beside it repeated it (the adopt review, 2026-10-15). A
+ *  count that could not be read says so -- never 0. A refused roster read
+ *  is the shared block, with the server's reason and a Retry. */
+function Header({ live }: { live: Live<Roster> }) {
+  const d = live.data;
   if (!d) return null;
   if (d.ok === false) {
-    return <p className="muted small">The good-wallet roster could not be read{d.reason ? `: ${d.reason}` : "."}</p>;
+    return <ReadFailedBlock what="the good-wallet roster" refusal={d.reason ?? "the server refused"}
+                            onRetry={live.reload} />;
   }
   return (
     <div className="gw-summary">
-      {d.good == null ? <span className="muted">The good-wallet count could not be read</span>
-        : <span><b>{num(d.good)}</b> good wallet{d.good === 1 ? "" : "s"}</span>}
       {d.not_tracked == null
-        ? (d.good == null ? null : <span className="muted">not-tracked count could not be read</span>)
+        ? <span className="muted">The not-tracked count could not be read</span>
         : <span><b>{num(d.not_tracked)}</b> not tracked yet</span>}
       {/* Members under the rule today: kept, each warned on its row. Said
           only when there are some; unreadable says nothing rather than "0". */}
@@ -236,9 +245,6 @@ function Header({ d }: { d: Roster | null }) {
           <b>{num(d.lapsed)}</b> no longer meeting the rule (kept, warned)
         </span>
       ) : null}
-      <span className="spacer" />
-      <Link to="/admin/worth-watching" title="The promising wallets that are not good yet">
-        Worth watching →</Link>
       {d.baseline && d.baseline !== "LIVE" && (
         <span className="gw-summary-note muted small">
           The list is being rebuilt after a rules change
@@ -306,19 +312,25 @@ export default function GoodWallets() {
   // stays on All wallets).
   return (
     <>
-      {/* The title and ONE line of purpose, the rule one hover away (the
-          2026-10-14 UX brief). The next pass swaps this block for the
-          shared PageHeader. */}
-      <div className="page-head">
-        <h1>Good wallets</h1>
-        <p className="sub">
-          Wallets that pass RayTrack's one rule — consistent or proven traders. Only you
-          remove one.{" "}
-          <NoteTip text={RULE} />
-        </p>
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): the title, ONE line
+          of purpose with the rule one hover away, and Worth watching as the
+          secondary way out. No count and no pill, as on Freshies, Whales
+          and Worth watching (the adopt review, 2026-10-15): the list panel
+          right under it says "N good wallets" with its own pill, and the
+          roster read's pill is on the recent-changes panel it lists. */}
+      <PageHeader
+        title="Good wallets"
+        purpose="Wallets that pass RayTrack's one rule: consistent or proven traders, removed only by you."
+        note={RULE}
+        actions={
+          <Link className="button-link ghost" to="/admin/worth-watching"
+                title="The promising wallets that are not good yet">
+            Worth watching →
+          </Link>
+        }
+      />
       <StaleNote reads={[{ what: "the good-wallet roster", ...roster }]} />
-      <Header d={roster.data ?? null} />
+      <Header live={roster} />
       <WalletSetTable
         label="GOOD"
         title="Good wallets"

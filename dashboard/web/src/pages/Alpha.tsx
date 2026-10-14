@@ -20,6 +20,8 @@ import { useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { useLive } from "../lib/refresh";
 import { Body, Freshly, Panel, StaleNote, ago, stamp, usd } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock, ReadFailedBlock, TechDetails } from "../components/StateBlock";
 import ChainTabs from "../components/ChainTabs";
 import { usePeek } from "../components/QuickView";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
@@ -206,12 +208,12 @@ export default function Alpha() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Alpha</h1>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-        <p className="sub">The few events worth interrupting for. Everything quieter is on Activity.</p>
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): the purpose is the
+          registry's line (lib/nav.ts), the live pill the feed's one. */}
+      <PageHeader
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
       {/* A refresh that failed says so above what it kept (stale is not
           live, and not empty either). */}
       <StaleNote reads={[{ what: "the alpha feed", ...live }]} />
@@ -273,22 +275,17 @@ export default function Alpha() {
         {refused ? (
           // A failed read is a failure, said first; the backend's detail is
           // collapsed (the review: "the feed could not be read
-          // (RuntimeError)" led with the class).
-          <div className="load-error" role="alert">
-            <p>Could not read the alpha feed.</p>
-            <p className="muted small">
-              {live.data?.reason ?? "the server refused"}. Nothing is counted until it reads again.
-            </p>
-            <button className="ghost tiny" onClick={live.reload}>Retry</button>
-            {live.data?.detail && (
-              <details>
-                <summary>Technical details</summary>
-                <code>{live.data.detail}</code>
-              </details>
-            )}
-          </div>
+          // (RuntimeError)" led with the class). The shared refusal block
+          // (the 2026-10-14 UX brief): the server's reason as the server's,
+          // a Retry, the class folded under Technical details.
+          <>
+            <ReadFailedBlock what="the alpha feed"
+                             refusal={live.data?.reason ?? "the server refused"}
+                             onRetry={live.reload} />
+            <TechDetails text={live.data?.detail} />
+          </>
         ) : (
-        <Body live={live}>
+        <Body live={live} what="the alpha feed">
           {() => rows.length ? (
             <FeedList
               rows={rows}
@@ -297,18 +294,21 @@ export default function Alpha() {
               peek={peek}
             />
           ) : narrowed ? (
-            <div className="empty-explained">
-              <p className="empty-title">No event in this window matches these filters.</p>
-              <p className="muted">The feed was read; the tiles above count what each filter lists.</p>
-            </div>
+            // The shared empty block (the 2026-10-14 UX brief): what was
+            // looked at, and why nothing is there -- never a failure.
+            <EmptyBlock title="No event in this window matches these filters."
+                        checked="the feed over this window, with the filters above"
+                        why="The feed was read; the tiles above count what each filter lists."
+                        at={live.updatedAt} />
           ) : (
-            <div className="empty-explained">
-              <p className="empty-title">Nothing has cleared the bar in this window.</p>
-              <p className="muted">
-                That is a quiet market or a quiet watchlist, not a failure: the feed
-                was read. The Activity page shows whether anything else is moving.
-              </p>
-            </div>
+            <EmptyBlock title="Nothing has cleared the bar in this window."
+                        checked="every event in this window against the feed's bar"
+                        why={<>
+                          That is a quiet market or a quiet watchlist, not a failure: the feed
+                          was read. The <Link to="/admin/activity">Activity</Link> page shows
+                          whether anything else is moving.
+                        </>}
+                        at={live.updatedAt} />
           )}
         </Body>
         )}

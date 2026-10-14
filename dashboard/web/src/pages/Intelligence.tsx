@@ -18,6 +18,8 @@ import { ExportMenu } from "../components/WalletActions";
 import {
   Body, Chain, Freshly, Panel, Table, WalletLink, ago, num, usd,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { InsufficientBlock } from "../components/StateBlock";
 
 interface Scored {
   wallet: string; chain: string; score: number | null; computed_at: number;
@@ -85,25 +87,34 @@ export default function Intelligence() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Behaviour</h1>
-        <span className="sub">who the bot knows, and how well</span>
-        <span className="spacer" />
-        {/* §25. The page asks for 15 because fifteen fits on a screen;
-            the export asks for the ceiling, because a download limited
-            to the visible rows is a screenshot with a .xlsx extension. */}
-        <ExportMenu run={(fmt) => download(`/intel/behaviour/export?fmt=${fmt}`)} />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): the purpose said
+          as a sentence (it was the fragment "who the bot knows, and how
+          well"), the ONE live pill, Export as the secondary action. */}
+      <PageHeader
+        title="Behaviour"
+        purpose="Who the bot knows, and how well: the wallets each behaviour ranks highest."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+        actions={
+          // §25. The page asks for 15 because fifteen fits on a screen;
+          // the export asks for the ceiling, because a download limited
+          // to the visible rows is a screenshot with a .xlsx extension.
+          <ExportMenu run={(fmt) => download(`/intel/behaviour/export?fmt=${fmt}`)} />
+        }
+      />
 
-      <Body live={live}>
+      <Body live={live} what="the behaviour rankings">
         {(d) => (
           <>
+            {/* What cannot be ranked yet, and why: the shared insufficient
+                block (the 2026-10-14 UX brief) -- no conclusion drawn. The
+                gaps are SENTENCES (what cannot be ranked and why), one per
+                line as the old bulleted list had them: under "Missing",
+                joined with " · ", they were one run-on line naming things
+                that do not exist (the adopt review, 2026-10-15). */}
             {d.gaps?.length > 0 && (
-              <div className="gap-note">
-                Rankings below that cannot be produced yet, and why:
-                <ul>{d.gaps.map((g) => <li key={g}>{g}</li>)}</ul>
-              </div>
+              <InsufficientBlock title="Some rankings below cannot be produced yet"
+                                 reasons={d.gaps} />
             )}
 
             <div className="grid two">

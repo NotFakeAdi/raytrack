@@ -18,6 +18,8 @@ import {
   Body, Freshly, Panel, Sample, Signal, StaleNote, Table, Tabs,
   ago, pct, stamp, usd,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock } from "../components/StateBlock";
 import ChainTabs from "../components/ChainTabs";
 import { usePeek } from "../components/QuickView";
 import Pager from "../components/Pager";
@@ -184,12 +186,19 @@ export default function Alerts() {
   // BOTH CARRY THE CHAIN. The tab narrowed the table and the KPIs and
   // left these two panels describing every chain, on the same page, under
   // headings that say nothing about it.
+  //
+  // `isEmpty` on both: without it `Body` never reached its empty state, so
+  // the panels' own sentences ("No alert has been measured at this
+  // horizon.") could never render and Signal performance drew Table's
+  // generic "Nothing recorded yet." (the adopt review, 2026-10-15). Their
+  // controls (the horizon tabs) sit outside `Body`, so an empty answer
+  // hides nothing a reader needs to change it.
   const signals = useLive<{ signals: Sig[]; note: string }>(
     `/signals?horizon=${horizon}${chain ? `&chain=${chain}` : ""}`,
-    { interval: 120 });
+    { interval: 120, isEmpty: (d) => !(d as { signals?: unknown[] }).signals?.length });
   const series = useLive<{ series: { day: number; kind: string; n: number }[] }>(
     `/alerts/series?days=21${chain ? `&chain=${chain}` : ""}`,
-    { interval: 300 });
+    { interval: 300, isEmpty: (d) => !(d as { series?: unknown[] }).series?.length });
 
   const t = alerts.data?.tiles;
   const filtered = !!(chain || kind || outcome || tokenQ.trim());
@@ -214,16 +223,14 @@ export default function Alerts() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Wallet Alerts</h1>
-        <span className="spacer" />
-        <Freshly state={alerts.state} updatedAt={alerts.updatedAt}
-                 error={alerts.error} />
-        <p className="sub">
-          Dormant, fresh and whale buys the judges flagged on watched tokens,
-          and what the token did next.
-        </p>
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): the registry's one
+          line of purpose, what kinds of buys these are one hover away, and
+          the ONE live pill for the alerts read. */}
+      <PageHeader
+        note="Dormant, fresh and whale buys the judges flagged on watched tokens, and what the token did next. A tracked wallet's own cards are on Tracked."
+        meta={<Freshly state={alerts.state} updatedAt={alerts.updatedAt}
+                       error={alerts.error} cause={alerts.cause} />}
+      />
       {/* A refresh that failed says so above what it kept. */}
       <StaleNote reads={[{ what: "the wallet alerts", ...alerts }]} />
 
@@ -272,7 +279,7 @@ export default function Alerts() {
                <Pager offset={offset} limit={PAGE}
                       total={alerts.data?.total ?? null} onOffset={setOffset} />
              </>}>
-        <Body live={alerts}>
+        <Body live={alerts} what="the wallet alerts">
           {(d) => d.alerts.length ? (
             // The event order (Track A): when, what, who and which token,
             // why it matters, where it went, and the outcome at the horizon
@@ -313,28 +320,28 @@ export default function Alerts() {
               })}
             />
           ) : (
-            <div className="empty-explained">
-              <p className="empty-title">
-                {filtered ? "No alert matches these filters."
-                  : range === "all" ? "No wallet alert recorded yet."
-                  : `No wallet alert in the last ${range}.`}
-              </p>
-              <p className="muted">
-                {filtered ? "The alerts were read; clear a filter above to widen the list."
-                  : range === "all"
-                    ? "An alert is stored when a judge flags a dormant, fresh or whale buy on a watched token and Telegram accepts the card."
-                    : "The alerts were read: a quiet watchlist, not a failure."}
-              </p>
-              {!filtered && range !== "all" && (
-                <button className="ghost tiny" onClick={() => setRange("all")}>Show all time</button>
-              )}
-            </div>
+            // The shared empty block (the 2026-10-14 UX brief): the
+            // conclusion, what was looked at, why, one way to widen it.
+            <EmptyBlock
+              title={filtered ? "No alert matches these filters."
+                : range === "all" ? "No wallet alert recorded yet."
+                : `No wallet alert in the last ${range}.`}
+              checked={`every stored wallet alert${range === "all" ? "" : ` in the last ${range}`}${filtered ? ", with the filters above" : ""}`}
+              why={filtered ? "The alerts were read; clear a filter above to widen the list."
+                : range === "all"
+                  ? "An alert is stored when a judge flags a dormant, fresh or whale buy on a watched token and Telegram accepts the card."
+                  : "The alerts were read: a quiet watchlist, not a failure."}
+              action={!filtered && range !== "all"
+                ? <button className="ghost tiny" onClick={() => setRange("all")}>Show all time</button>
+                : undefined}
+              at={alerts.updatedAt} />
           )}
         </Body>
       </Panel>
       <div className="grid two">
         <Panel title="Alerts per day">
-        <Body live={series} empty="No alerts in this window.">
+        <Body live={series} what="the alerts per day" empty="No alerts in this window."
+              checked={`every stored wallet alert over the last 21 days${chain ? ` on ${chain}` : ""}`}>
           {(s) => {
             const byDay = new Map<number, Record<string, number>>();
             for (const r of s.series ?? []) {
@@ -357,7 +364,12 @@ export default function Alerts() {
 
         <Panel title="Signal performance" note={signals.data?.note}>
         <Tabs value={horizon} onChange={setHorizon} options={HORIZONS} />
-        <Body live={signals} empty="No alert has been measured at this horizon.">
+        <Body live={signals} what="the signal performance"
+              empty="No alert has been measured at this horizon."
+              checked={`every alert's reading at ${horizon}${chain ? ` on ${chain}` : ""}`}
+              why={unscheduled && scheduled
+                ? `Nothing is sampled at ${horizon}: only ${scheduled.join(" and ")} are scheduled.`
+                : "An alert is measured once its horizon has passed."}>
           {(s) => (
             <Table
               head={["Signal", "Sample", "Median", "Average", "Positive",

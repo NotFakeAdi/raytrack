@@ -24,6 +24,14 @@ export interface PageDef {
   /** Route under /admin; "" is the command centre. */
   path: string;
   title: string;
+  /**
+   * ONE line, under the title: what the page is for (the 2026-10-14 UX
+   * brief: "Page title and concise purpose (one line)"). `PageHeader`
+   * draws it unless the page passes its own; every primary page has one
+   * (a test holds it to a line). The longer explanation is the header's
+   * `note`, one hover away -- never a second sentence here.
+   */
+  purpose?: string;
   icon: IconName;
   group: string;
   /** In the sidebar. Everything else is reachable as a tab or by search. */
@@ -133,6 +141,7 @@ export const WORKSPACES: WorkspaceDef[] = [
 export const PAGES: PageDef[] = [
   { path: "", title: "Command Centre", icon: "home", group: "Home",
     primary: true,
+    purpose: "What happened, what to look at, and whether anything is wrong.",
     keywords: ["home", "overview", "dashboard", "command", "needs you"] },
 
   // ------------------------------------------------------------ Monitor --
@@ -144,6 +153,7 @@ export const PAGES: PageDef[] = [
   // redirects there (main.tsx).
   { path: "tokens", title: "Tokens", icon: "coins", group: "Monitor",
     primary: true, workspace: "tokens",
+    purpose: "Every token the bot has alerted on: market, holders and watch state, from stored readings.",
     keywords: ["token", "contract", "ca", "market cap"] },
   { path: "live", title: "Watchboard", icon: "eye", group: "Monitor",
     workspace: "tokens",
@@ -158,6 +168,7 @@ export const PAGES: PageDef[] = [
   // and its top 30 traders -- each with its verdict (the 2026-10-09 brief).
   { path: "wallets", title: "Wallets", icon: "wallet", group: "Monitor",
     primary: true, workspace: "wallets", tabLabel: "All wallets",
+    purpose: "Every wallet RayTrack has found, how it found it, and whether it is good.",
     keywords: ["wallet", "address", "all wallets", "discovered", "holders",
                "traders", "verdict", "not judged"] },
   // GOOD WALLETS: the good-wallet roster, the ONE meaning of good -- a
@@ -262,10 +273,12 @@ export const PAGES: PageDef[] = [
 
   { path: "scans", title: "Scan History", icon: "scan", group: "Monitor",
     primary: true, workspace: "scans", tabLabel: "History",
+    purpose: "Every holder scan, from Telegram or here: who asked, and what it found.",
     keywords: ["scan", "holders", "history", "telegram", "who scanned"] },
 
   { path: "alerts", title: "Wallet Alerts", icon: "bell", group: "Monitor",
     primary: true, workspace: "alerts", tabLabel: "Wallet",
+    purpose: "Every wallet alert that fired, newest first.",
     keywords: ["alert", "buy", "dormant", "fresh", "whale"] },
   // Reported with a tracked wallet's BUY card in a group: "I wanna see this
   // tracking alert on dashboard in the respective category and it didnt
@@ -289,14 +302,17 @@ export const PAGES: PageDef[] = [
   // ------------------------------------------------------- Intelligence --
   { path: "discovery", title: "Discovery", icon: "compass",
     group: "Intelligence", primary: true,
+    purpose: "Scan a token's holders and top traders, and see which wallets are worth keeping.",
     keywords: ["find", "analyse", "holders", "run scan"] },
   { path: "alpha", title: "Alpha", icon: "sparkles", group: "Intelligence",
     primary: true,
+    purpose: "The few events worth interrupting for; everything quieter is on Activity.",
     keywords: ["alpha feed", "events", "interesting", "high value"] },
 
   // ------------------------------------------------------------- System --
   { path: "health", title: "Health", icon: "heart", group: "System",
     primary: true, workspace: "health", tabLabel: "Pipeline",
+    purpose: "Whether each part of the system is working, counted from calls already made, never probed.",
     keywords: ["status", "pipeline", "degraded"] },
   { path: "ops", title: "Operations", icon: "cpu", group: "System",
     workspace: "health", tabLabel: "Operations",
@@ -313,6 +329,7 @@ export const PAGES: PageDef[] = [
 
   { path: "providers", title: "Providers", icon: "plug", group: "System",
     primary: true, workspace: "providers", tabLabel: "Overview",
+    purpose: "Each data provider: configured, cooling down, refused by its plan, or answering.",
     keywords: ["provider", "helius", "dexscreener", "gecko", "zerion",
                "alchemy", "cooldown", "429", "fallback"] },
   { path: "api", title: "API Usage", icon: "plug", group: "System",
@@ -335,6 +352,7 @@ export const PAGES: PageDef[] = [
 
   { path: "settings", title: "Settings", icon: "sliders", group: "System",
     primary: true, workspace: "settings", tabLabel: "Overview",
+    purpose: "This browser's display, then what is switched on for the host.",
     keywords: ["settings", "configuration", "switches", "env", "modes"] },
   { path: "settings/notifications", title: "Notifications", icon: "bell",
     group: "System", workspace: "settings", tabLabel: "Notifications",

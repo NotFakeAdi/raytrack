@@ -78,6 +78,7 @@ import {
   Action, Badge, Body, Chain, Copy, Panel, StaleNote, Stat, Table, ago, explorer,
   num, short, stamp, useAnchorPopover,
 } from "../lib/ui";
+import { EmptyBlock, ReadFailedBlock } from "../components/StateBlock";
 
 /** "first seen 3d ago · last seen 2h ago" -- section 37's identity: when
  *  RayTrack first and last saw this wallet, from the profile's
@@ -478,10 +479,14 @@ export default function WalletDetail() {
       { what: "its tracking settings", ...track },
       { what: "its recent checkup", ...ck },
     ]} />
-    <Body live={d} rows={10}>
+    <Body live={d} rows={10} what="the wallet document">
       {(w) => {
+        // A document that did not say ok is the server's refusal, said as
+        // the server's with a Retry (the shared block, the 2026-10-14 UX
+        // brief) -- never a bare sentence that reads like a finding.
         if (!w.ok) {
-          return <p className="empty">{w.reason ?? "No wallet record."}</p>;
+          return <ReadFailedBlock what="the wallet document"
+                                  refusal={w.reason ?? "no wallet record"} onRetry={d.reload} />;
         }
         const p = w.profile;
         const q = w.quality;
@@ -798,11 +803,8 @@ export default function WalletDetail() {
               {w.freshie?.applies && <FreshieEvidence chain={w.chain} f={w.freshie} />}
               {!w.dormant?.applies && !w.freshie?.applies && (
                 <Panel title="Signal evidence">
-                  <p className="empty">
-                    This wallet has not been called dormant or fresh, so there
-                    is no dormancy or first-activity evidence to show. What it
-                    WAS called is in Found because, above.
-                  </p>
+                  <EmptyBlock title="No dormancy or first-activity evidence."
+                              why="This wallet has not been called dormant or fresh, so there is none to show. What it WAS called is in Found because, above." />
                 </Panel>
               )}
             </>)}
@@ -894,9 +896,8 @@ export default function WalletDetail() {
                       </div>
                     ))}
                     {!(dos?.style?.styles ?? []).length && (
-                      <p className="empty">
-                        No style could be decided from what is recorded.
-                      </p>
+                      <EmptyBlock title="No style could be decided from what is recorded."
+                                  checked="the trades RayTrack holds for this wallet" />
                     )}
                   </Panel>
                   <Panel title="Why we know this wallet"

@@ -29,6 +29,7 @@ import { toast } from "../lib/toast";
 import {
   Badge, Body, Chain, Freshly, NoteTip, Panel, WalletLink, ago, num, short, usd,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
 
 // ------------------------------------------------- the candidate inbox --
 //
@@ -162,7 +163,8 @@ function CandidateInbox() {
   return (
     <Panel title="Qualified candidates"
            note="wallets early in winners — triaged here, never sent to Telegram"
-           live={{ state: live.state, updatedAt: live.updatedAt, error: live.error }}
+           live={{ state: live.state, updatedAt: live.updatedAt, error: live.error,
+                   cause: live.cause }}
            actions={
              // Section 57: the inbox view on screen, every row of it (not
              // the 200 the panel reads), with the verdicts beside each.
@@ -174,13 +176,21 @@ function CandidateInbox() {
                    options={INBOX_VIEWS.map(([v, l]) =>
                      [v, `${l} ${counts[v] ?? "—"}`] as [string, string])} />
       </div>
-      <DataTable rows={live.data?.rows ?? []} columns={columns} dense pageSize={25}
-                 tableId="candidate-inbox"
-                 rowKey={(r) => `${r.chain}:${r.address}`}
-                 initialSort={{ key: "hits", dir: "desc" }}
-                 empty={view === "qualified"
-                   ? "No candidate is waiting. They arrive when a wallet is early in a winner and in at least one other."
-                   : `No ${view} candidate.`} />
+      {/* Through Body (the 2026-10-14 UX brief): a failed read was an
+          empty table saying "No candidate is waiting" -- a failed lookup
+          printed as a finding. Now it is the failure block with a Retry,
+          and the skeleton until the first answer. */}
+      <Body live={live} rows={4} what="the candidate inbox">
+        {(d) => (
+          <DataTable rows={d.rows ?? []} columns={columns} dense pageSize={25}
+                     tableId="candidate-inbox"
+                     rowKey={(r) => `${r.chain}:${r.address}`}
+                     initialSort={{ key: "hits", dir: "desc" }}
+                     empty={view === "qualified"
+                       ? "No candidate is waiting. They arrive when a wallet is early in a winner and in at least one other."
+                       : `No ${view} candidate.`} />
+        )}
+      </Body>
     </Panel>
   );
 }
@@ -285,20 +295,16 @@ export default function Candidates() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Candidates</h1>
-        <span className="sub">
-          Recommended, never promoted: the system suggests and you approve.
-        </span>
-        <span className="spacer" />
-        {/* §11: this tab had no export at all. It takes the TAB and
-            CHAIN on screen, so the file is the queue being looked at
-            rather than every candidate ever surfaced. */}
-        <ExportMenu label="Export" run={(fmt) => download(
-          `/intel/candidates/export?fmt=${fmt}&tab=${tab}`
-          + (chain ? `&chain=${chain}` : ""))} />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): ONE line of
+          purpose and NO live pill, as on Freshies, Whales and Worth
+          watching: each of the page's two lists carries its own beside
+          it. The lifecycle list's pill sat here (the adopt review,
+          2026-10-15) and read as the page's -- "no rows yet" over the
+          inbox's two rows and its own "live" pill. */}
+      <PageHeader
+        title="Candidates"
+        purpose="Recommended, never promoted: the system suggests and you approve."
+      />
 
       <CandidateInbox />
 
@@ -338,18 +344,53 @@ export default function Candidates() {
             showing {live.data.rows.length} of {counts[tab]} — highest discovery value first
           </span>
         )}
+        <span className="spacer" />
+        {/* §11: this tab had no export at all. It takes the TAB and
+            CHAIN on screen, so the file is the queue being looked at
+            rather than every candidate ever surfaced. Beside the list it
+            exports (the adopt pass, 2026-10-15): in the page header it sat
+            over the inbox's own Export and read as the inbox's twice. */}
+        <ExportMenu label="Export" run={(fmt) => download(
+          `/intel/candidates/export?fmt=${fmt}&tab=${tab}`
+          + (chain ? `&chain=${chain}` : ""))} />
+        {/* This list's live pill, beside its own Export: the header has
+            none (the inbox above carries its own). */}
+        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                 cause={live.cause} />
        </div>
       </div>
 
+      {/* The empty block's conclusion, what was looked at, why, and the
+          one next step (the 2026-10-14 UX brief) -- each on its own line:
+          packed into "checked" they named a tab "All considered" that is
+          labelled All (the adopt review, 2026-10-15). */}
       <Body
         live={live}
+        what="the candidate list"
         empty={
           all
-            ? "No wallet has been scored yet. Discovery value needs three sightings and three graded outcomes, so the queue fills over days rather than minutes."
+            ? "No wallet has been scored yet."
             : tab === "suggested"
-              ? "Nothing is being suggested right now. Nothing is broken — open All considered to see what was scored and why it did not clear the bar."
-              : `No wallet is in this stage${chain ? ` on ${chain}` : ""}. A wallet only arrives here when a person moves it.`
+              ? "Nothing is being suggested right now. Nothing is broken."
+              : `No wallet is in this stage${chain ? ` on ${chain}` : ""}.`
         }
+        checked={
+          all
+            ? "every wallet's discovery value"
+            : tab === "suggested"
+              ? "every scored wallet against the bar"
+              : "this stage"
+        }
+        why={
+          all
+            ? "It needs three sightings and three graded outcomes, so the queue fills over days rather than minutes."
+            : tab === "suggested"
+              ? "No scored wallet clears the bar yet. All lists what was scored and why it did not clear it."
+              : "A wallet only arrives here when a person moves it."
+        }
+        action={tab === "suggested"
+          ? <button className="ghost tiny" onClick={() => setTab("all")}>Show All</button>
+          : undefined}
       >
         {(d) => (
           <div className="cards">

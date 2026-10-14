@@ -19,9 +19,11 @@ import { SavedViews } from "../components/Workspace";
 import { DataTable, type Column } from "../components/DataTable";
 import UrlSegmented from "../components/Segmented";
 import {
-  Badge, Body, Chain, DataState, Freshly, Metric, Panel, Stat, TokenLink,
+  Badge, Body, Chain, DataState, Freshly, Metric, Panel, TokenLink,
   ago, num, pct, usd,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
@@ -203,15 +205,21 @@ export default function Tokens() {
                                  (c) => c.key === "token");
   const server = toServer(order);
 
+  // The tiles wait for the FIRST answer with a skeleton; after a failed
+  // first read each says UNKNOWN (the block below says why), never 0.
+  const waiting = live.data === null && !live.error;
+
   return (
     <>
-      <div className="page-head">
-        <h1>Tokens</h1>
-        <span className="sub">Every contract the bot has alerted on — market, holders and watch state, from stored readings.</span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-        <SavedViews page="tokens" />
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): the purpose is the
+          registry's (lib/nav.ts), the method one hover away. */}
+      <PageHeader
+        title="Tokens"
+        note="Market figures are the newest reading the bot already holds for each token, dimmed when stale and each with its age. Opening this page asks no provider for anything."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+        actions={<SavedViews page="tokens" />}
+      />
 
       {/* EVERY LINK CARRIES THE CHAIN THE NUMBER WAS COUNTED ON. They did
           not, so clicking "Active · 24h" while SOLANA was selected opened
@@ -222,20 +230,21 @@ export default function Tokens() {
           page is built FROM `alerts`, so a token being watched that has
           never alerted cannot appear in it at all. The tile counted live
           watches and linked somewhere structurally unable to show them. */}
-      <div className="stats">
-        <Stat label="Total tokens" big value={<Metric value={sm?.total} />}
-              hint={chain ? `on ${chain}` : "every chain"} />
-        <Stat label="Active · 24h" big
-              to={`/admin/tokens?activity=active${chain ? `&chain=${chain}` : ""}`}
-              value={<Metric value={sm?.active_24h} />} hint="alerted in the last day" />
-        <Stat label="Watching" big
-              to={`/admin/live${chain ? `?chain=${chain}` : ""}`}
-              value={<Metric value={sm?.watching} />}
-              hint="live watches right now · opens the Watchboard" />
-        <Stat label="Alerts · 24h" big
-              to={`/admin/alerts?range=24h${chain ? `&chain=${chain}` : ""}`}
-              value={<Metric value={sm?.alerts_24h} />} hint="fired on these tokens" />
-      </div>
+      <SummaryRow label="Tokens at a glance">
+        <SummaryTile label="Total tokens" loading={waiting} value={<Metric value={sm?.total} />}
+                     basis={chain ? `alerted on ${chain}` : "alerted on every chain"} />
+        <SummaryTile label="Active · 24h" loading={waiting}
+                     href={`/admin/tokens?activity=active${chain ? `&chain=${chain}` : ""}`}
+                     value={<Metric value={sm?.active_24h} />} basis="alerted in the last day" />
+        <SummaryTile label="Watching" loading={waiting}
+                     href={`/admin/live${chain ? `?chain=${chain}` : ""}`}
+                     value={<Metric value={sm?.watching} />}
+                     basis="live watches now · opens the Watchboard"
+                     term="Live watches the bot is running now, whether or not the token ever alerted -- so this can count tokens the list below cannot show." />
+        <SummaryTile label="Alerts · 24h" loading={waiting}
+                     href={`/admin/alerts?range=24h${chain ? `&chain=${chain}` : ""}`}
+                     value={<Metric value={sm?.alerts_24h} />} basis="fired on these tokens" />
+      </SummaryRow>
 
       <div className="filters">
         <div className="filter-row">
@@ -268,11 +277,20 @@ export default function Tokens() {
       <Panel
         title="Alerted contracts"
         live={live}
-        actions={<Pager offset={offset} limit={PAGE}
-                        total={live.data?.total ?? null} onOffset={setOffset} />}
-        note="Market figures are the newest reading the bot holds for each token, dimmed when stale — hover one for its age. Opening this page fetches nothing from a provider. Headers with ⇅ order every matching token in the database; MC, liquidity and volume order this page only. A row opens a quick view."
+        // No pager before the first answer or after a failed one: with no
+        // list it said "1–100 of more" and offered Next over the failure
+        // block (seen forcing a 503, the 2026-10-14 UX brief's QA).
+        actions={live.data
+          ? <Pager offset={offset} limit={PAGE}
+                   total={live.data.total ?? null} onOffset={setOffset} />
+          : undefined}
+        // Where the figures come from is the page header's note (said once).
+        note="Headers with ⇅ order every matching token in the database; MC, liquidity and volume order this page only. Hover a market figure for its age. A row opens a quick view."
       >
-        <Body live={live} empty="No token matches these filters.">
+        <Body live={live} what="the token list" empty="No token matches these filters."
+              checked={chain || watch || activity || q || minAlerts !== "1"
+                ? "every alerted token, with the filters above"
+                : "every token the bot has alerted on"}>
           {(d) => (
             <DataTable
               rows={d.tokens}

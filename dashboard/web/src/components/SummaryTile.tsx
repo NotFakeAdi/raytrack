@@ -1,0 +1,123 @@
+// A summary figure, conclusion first (the 2026-10-14 UX brief and the
+// owner's references 166/170: "KPI cards (big value + a small delta
+// chip)").
+//
+// `Stat` grew a value, a label and a hint that pages filled with whatever
+// they had: a hint that was the basis on one page and a footnote on the
+// next, and a tile row that left a hole at the end (four tiles in three
+// columns). A tile here says ONE figure, what it is, what it was counted
+// from (`basis`), and how it moved (`delta`, only when the change is
+// known -- an unknown change draws no chip, never "0%"). The term's
+// meaning is one hover away (`term`). `SummaryRow` lays tiles out without
+// holes. The Command Centre keeps its own instrument (`Kpi.tsx`).
+
+import { Children, useLayoutEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { Tip } from "../lib/ui";
+
+export interface Delta {
+  /** The change against the previous window; null/undefined draws no chip. */
+  change: number | null | undefined;
+  /** How the change reads: `(n) => pct(n)`. Defaults to a signed number. */
+  format?: (n: number) => string;
+  /** Which way is good. Money up is "up"; failures up is "down". */
+  better?: "up" | "down";
+  /** What it is compared with, on hover: "vs the previous 24h". */
+  vs?: string;
+}
+
+export function DeltaChip({ change, format, better = "up", vs }: Delta) {
+  if (change == null || Number.isNaN(change)) return null;
+  if (change === 0) return <span className="trend flat" title={vs}>no change</span>;
+  const good = (change > 0) === (better === "up");
+  const shown = format ? format(Math.abs(change)) : Math.abs(change).toLocaleString();
+  return (
+    <span className={`trend ${good ? "up" : "down"}`} title={vs}>
+      {change > 0 ? "▲" : "▼"} {shown}
+    </span>
+  );
+}
+
+export interface SummaryTileProps {
+  /** What the figure is: "Realised P&L", "Active · 24h". */
+  label: string;
+  /** The figure, already formatted. null/undefined draws a dash. */
+  value: React.ReactNode;
+  /** ONE line saying what it was counted from: "42 positions across 17 tokens". */
+  basis?: React.ReactNode;
+  delta?: Delta;
+  /** What the label's term means, one hover or focus away. */
+  term?: React.ReactNode;
+  /** The whole tile opens this (a router path). */
+  href?: string;
+  /** Money and status only: the value's colour. */
+  tone?: "ok" | "warn" | "bad" | "muted";
+  /** The read has not answered yet: a skeleton where the figure goes. */
+  loading?: boolean;
+}
+
+export function SummaryTile({ label, value, basis, delta, term, href, tone, loading }: SummaryTileProps) {
+  return (
+    <div className={`sum-tile${href ? " linked" : ""}`}>
+      <div className="sum-head">
+        {href
+          ? <Link className="sum-label sum-link" to={href}>{label}</Link>
+          : <span className="sum-label">{label}</span>}
+        {term && (
+          <Tip tip={term} label={`What "${label}" means`} className="sum-term">
+            <span className="note-tip" aria-hidden="true">i</span>
+          </Tip>
+        )}
+      </div>
+      <div className="sum-value-row">
+        <span className={`sum-value${tone ? ` ${tone}` : ""}`}>
+          {loading ? <span className="skel-row" aria-label="Loading" /> : value ?? "—"}
+        </span>
+        {!loading && delta && <DeltaChip {...delta} />}
+      </div>
+      {basis && <span className="sum-basis">{basis}</span>}
+    </div>
+  );
+}
+
+/**
+ * Tiles in rows without holes. The column count is BALANCED from the row's
+ * own width -- the most that fit at `min` px, then as few rows as that
+ * allows, spread evenly (4 tiles: 4, or 2 + 2, never 3 + 1) -- and a short
+ * last row's tiles grow to fill it. Measured from the row, not the
+ * viewport: `main` changes width when the sidebar collapses.
+ */
+export function SummaryRow({ children, min = 160, label }: {
+  children: React.ReactNode;
+  /** The narrowest a tile may be, in px. */
+  min?: number;
+  /** What the row summarises, for a screen reader. */
+  label?: string;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const n = Children.toArray(children).length;
+  const [cols, setCols] = useState(Math.max(1, n));
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || n === 0) return;
+    const fit = () => {
+      const gap = parseFloat(getComputedStyle(el).columnGap) || 0;
+      const most = Math.max(1, Math.floor((el.clientWidth + gap) / (min + gap)));
+      const rows = Math.ceil(n / Math.min(n, most));
+      setCols(Math.ceil(n / rows));
+    };
+    fit();
+    // Not a clock: it fires when the row's width changes, and only then.
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [n, min]);
+  return (
+    <div className="sum-row" ref={ref} role={label ? "group" : undefined} aria-label={label}
+         style={{ "--cols": cols } as React.CSSProperties}>
+      {children}
+    </div>
+  );
+}
+
+export default SummaryTile;

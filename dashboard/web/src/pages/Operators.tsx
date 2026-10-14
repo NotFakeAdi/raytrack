@@ -21,9 +21,12 @@ import {
 } from "../lib/operators";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Action, Badge, Body, Chain, Freshly, Panel, StaleNote, Stat, Table,
+  Action, Badge, Body, Chain, Freshly, Panel, StaleNote, Table,
   WalletLink, ago, num, short, stamp,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { filterParams } from "../lib/intel";
 import { useUrlFilters, useUrlNumber, useUrlState } from "../lib/urlstate";
 
@@ -59,20 +62,20 @@ export default function Operators() {
   const one = useLive<{ ok: boolean; group: OperatorGroup }>(
     groupPath, { skip: !view, interval: REFRESH.slow });
   const lp = live.data?.last_pass ?? {};
+  // The tiles wait for the FIRST answer with a skeleton (SummaryTile).
+  const waiting = live.data === null && !live.error;
   const strengths = live.data?.strengths ?? ["POSSIBLE", "LIKELY"];
 
   return (
     <>
-      <div className="page-head">
-        <h1>Operators</h1>
-        <span className="sub">
-          Wallets that observable evidence suggests are probably run by one operator — a shared
-          funder, a recurring funding path, the same deployer, coordinated buys. A group counts
-          once in Top Traders. Not proof of common ownership.
-        </span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): ONE line of
+          purpose, the evidence families and the caveat one hover away. */}
+      <PageHeader
+        purpose="Wallets that observable evidence suggests are probably run by one operator."
+        note="The evidence: a shared funder, a recurring funding path, the same deployer, coordinated buys. A group counts once in Top Traders. Not proof of common ownership."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
       <StaleNote reads={[{ what: "the operator groups", ...live },
                          ...(view ? [{ what: "the open group", ...one }] : [])]} />
 
@@ -87,20 +90,24 @@ export default function Operators() {
                    title="POSSIBLE: one family of evidence. LIKELY: independent families agree." />
       </div>
 
-      <div className="stats" style={{ marginBottom: 12 }}>
-        <Stat label="Groups" value={num(live.data?.total ?? null)}
-              hint={f.chain || f.strength ? "matching the filters" : "stored"} />
-        <Stat label="Wallets linked (last pass)" value={num(lp.wallets ?? null)}
-              hint={lp.groups != null ? `${num(lp.groups)} group${lp.groups === 1 ? "" : "s"}` : "no pass recorded"} />
-        <Stat label="Last pass" value={lp.ran_at ? `${ago(lp.ran_at)} ago` : "never"}
-              hint={lp.refused_by_size ? `${num(lp.refused_by_size)} merges refused: past the size cap a component is a crowd, not an operator` : "bounded pass over stored rows"} />
-      </div>
+      {/* The shared tiles (the 2026-10-14 UX brief): a skeleton until the
+          first answer, then the figure and what it was counted from. */}
+      <SummaryRow label="Operator groups at a glance">
+        <SummaryTile label="Groups" value={num(live.data?.total ?? null)} loading={waiting}
+              basis={f.chain || f.strength ? "matching the filters" : "stored"} />
+        <SummaryTile label="Wallets linked (last pass)" value={num(lp.wallets ?? null)}
+              loading={waiting}
+              basis={lp.groups != null ? `${num(lp.groups)} group${lp.groups === 1 ? "" : "s"}` : "no pass recorded"} />
+        <SummaryTile label="Last pass" loading={waiting}
+              value={lp.ran_at ? `${ago(lp.ran_at)} ago` : live.data ? "never" : null}
+              basis={lp.refused_by_size ? `${num(lp.refused_by_size)} merges refused: past the size cap a component is a crowd, not an operator` : "bounded pass over stored rows"} />
+      </SummaryRow>
 
       {view && (
         <Panel title={`Group ${view}`}
                note={one.data?.group?.note || OPERATOR_NOTE}
                actions={<button className="ghost tiny" onClick={() => setView("")}>Close</button>}>
-          <Body live={one} rows={6}>
+          <Body live={one} rows={6} what="the operator group">
             {(d) => <GroupDetail g={d.group} />}
           </Body>
         </Panel>
@@ -118,7 +125,7 @@ export default function Operators() {
                <Pager offset={offset} limit={PAGE} total={live.data?.total ?? null}
                       onOffset={setOffset} />
              </>}>
-        <Body live={live} rows={8}>
+        <Body live={live} rows={8} what="the operator groups">
           {(d) => d.rows.length ? (
             <Table
               dense
@@ -134,13 +141,19 @@ export default function Operators() {
               ])}
             />
           ) : (
-            <p className="empty">
-              {f.chain || f.strength
+            // The shared empty block (the 2026-10-14 UX brief): the
+            // conclusion, then what it was a finding over.
+            <EmptyBlock
+              title={f.chain || f.strength
                 ? "No operator group matches these filters."
                 : lp.ran_at
-                  ? "The last pass found no wallets linked strongly enough to group. That is a finding over what is stored — funding edges and trades of tracked wallets — not over every wallet on chain."
-                  : "The operator pass has not run yet. Recompute runs one now over stored rows."}
-            </p>
+                  ? "The last pass found no wallets linked strongly enough to group."
+                  : "The operator pass has not run yet."}
+              checked={f.chain || f.strength ? "every stored group, with the filters above"
+                : lp.ran_at ? "what is stored — funding edges and trades of tracked wallets — not every wallet on chain"
+                : undefined}
+              why={!(f.chain || f.strength) && !lp.ran_at ? "Recompute runs one now over stored rows." : undefined}
+              at={live.updatedAt} />
           )}
         </Body>
       </Panel>

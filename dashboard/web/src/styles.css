@@ -153,6 +153,8 @@
   --pick-w: 34px;
   --scroll-thumb: rgba(130, 150, 190, 0.45);
   --chart-area-alpha: 0.28;   /* the KPI sparkline's area fill (.kpi-spark stop) */
+  /* ProgressBar's highlight, swept inside the fill only while work runs */
+  --sheen: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.16), transparent);
 
   /* RETIRED names, aliased until the last reference is migrated */
   --fg: var(--text);
@@ -247,6 +249,7 @@
   /* TABLES / CHARTS */
   --scroll-thumb: rgba(71, 85, 105, 0.35);
   --chart-area-alpha: 0.16;   /* 0.28 of blue on white is heavy */
+  --sheen: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.42), transparent);
 }
 
 /* DENSITY: variables only. The shell class comes from App.tsx (admin menu):
@@ -327,7 +330,8 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
        .holding-figures dt, .wcard-cell > span, .cand-scores > span > em,
        .lifecycle-step span, .dormancy-line b, .export-label, .rank-group > label,
        .filter-group > label, .filters label, .row-actions label, .nav-title,
-       .palette-group, .hit-group, .col-menu-head, .stale-word, .wcard-moves em) {
+       .palette-group, .hit-group, .col-menu-head, .stale-word, .wcard-moves em,
+       .sb-key, .sb-list dt, .sum-label) {
   font-size: var(--fs-xs); font-weight: var(--fw-semibold); text-transform: uppercase;
   letter-spacing: var(--ls-overline); color: var(--muted); line-height: var(--lh-tight); }
 
@@ -350,6 +354,35 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
 .page-head > .sub > .note-tip > .note-pop { left: 0; top: calc(100% + 6px); }
 .page-head .spacer { flex: 1; order: 1; }
 .page-head > :not(h1):not(.sub):not(.spacer) { order: 2; }
+/* THE SHARED PAGE HEADER (components/PageHeader.tsx, the 2026-10-14 UX
+   brief: "Page title and concise purpose (one line). Primary action or
+   decision."). Title and its meta (a count, the live pill) on one line, the
+   purpose under them at a readable measure, the actions on the right with
+   the primary one last, top-aligned with the TITLE so a wrapped purpose
+   never drags them down. On a narrow column the actions drop under the
+   purpose, primary first. A grid, so the legacy `order` rules above leave
+   its two children in source order. */
+.page-head.ph { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start; gap: var(--sp-2) var(--sp-5); }
+.ph-main { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
+.ph-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1h) var(--sp-3);
+  min-width: 0; min-height: var(--control-h); }
+.ph-title > h1 { min-width: 0; overflow-wrap: anywhere; }
+.ph-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1h) var(--sp-2); }
+.ph-count { color: var(--muted); font-size: var(--fs-md); font-variant-numeric: tabular-nums; }
+.ph-count > b { color: var(--dim); font-weight: var(--fw-semibold); }
+/* The tip opens under the LINE, from its left edge (as `.page-head > .sub`). */
+.ph-purpose { position: relative; margin: 0; max-width: 88ch; color: var(--dim);
+  font-size: var(--fs-md); line-height: var(--lh-base); }
+.ph-purpose > .note-tip { position: static; vertical-align: text-bottom; margin-left: var(--sp-1); }
+.ph-purpose > .note-tip > .note-pop { left: 0; top: calc(100% + 6px); }
+.ph-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap;
+  gap: var(--sp-2); min-height: var(--control-h); }
+@container page (max-width: 640px) {
+  .page-head.ph { grid-template-columns: minmax(0, 1fr); }
+  .ph-actions { justify-content: flex-start; min-height: 0; }
+  .ph-actions > .ph-primary { order: -1; }
+}
 .spacer { flex: 1; }
 
 /* ------------------------------------------------------------------ shell */
@@ -616,14 +649,56 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
    are :where() groups with no specificity, so each member's own rule keeps
    its layout and padding -- and the TILE group comes second, so a card
    that sits inside a panel (`.panel .stat`) is drawn as a tile. */
-:where(.stat, .kpi, .wcard, .cand, .candidate, .lifecycle-step, .tw-card, .quick-act) {
+:where(.stat, .kpi, .wcard, .cand, .candidate, .lifecycle-step, .tw-card, .quick-act,
+       .sum-tile) {
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg);
   box-shadow: var(--shadow); }
 :where(.panel .stat, .stats.tight > .field, .evidence-figures .stat, .wcard-cell,
        .cand-scores > span, .pnl-card, .holding, .fin-big, .q-fig, .q-axes > .q-axis,
-       .svc, .rule, .cat-tile, .kpi-strip .kpi, .dormancy-line, .replay li) {
+       .svc, .rule, .cat-tile, .kpi-strip .kpi, .dormancy-line, .replay li, .panel .sum-tile) {
   background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: var(--r-md);
   box-shadow: none; padding: 10px 12px; }
+
+/* SUMMARY TILES (components/SummaryTile.tsx, the 2026-10-14 UX brief and
+   the owner's references 166/170): the conclusion first -- one figure, its
+   label, ONE basis line saying what it was counted from, an optional
+   change chip -- on a calm card. `SummaryRow` balances the columns from its
+   own width (four tiles are 4 or 2+2, never 3+1) and a short last row
+   GROWS, so a row never ends in a hole. The Command Centre's `.kpi` is
+   untouched. */
+.sum-row { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin-bottom: var(--gap); }
+.sum-row > * { flex: 1 1 calc((100% - (var(--cols, 4) - 1) * var(--sp-3)) / var(--cols, 4));
+  min-width: 0; }
+.sum-tile { position: relative; display: flex; flex-direction: column; gap: var(--sp-1);
+  padding: var(--sp-4); transition: border-color var(--dur-fast) var(--ease-out); }
+.panel .sum-tile { padding: var(--sp-3); }
+/* As tall as the term's (i), with or without one: a tile with a tip set
+   its figure 4px lower than its neighbours'. */
+.sum-head { display: flex; align-items: center; gap: var(--sp-1h); min-width: 0; min-height: 18px; }
+.sum-tile.linked > .sum-head { padding-right: var(--sp-4); }
+.sum-value-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-1h) var(--sp-2); }
+/* NUMBERS NEVER ELLIPSIZE (as `.stat-value`): a figure too wide wraps. */
+.sum-value { font-size: var(--fs-num-lg); font-weight: var(--fw-semibold); color: var(--text);
+  font-variant-numeric: tabular-nums; letter-spacing: var(--ls-tight); line-height: 1.15;
+  overflow-wrap: anywhere; }
+.sum-value.ok { color: var(--ok); }
+.sum-value.warn { color: var(--warn); }
+.sum-value.bad { color: var(--bad); }
+.sum-value.muted { color: var(--muted); }
+.sum-value > .skel-row { display: block; width: 5ch; height: 0.9em; margin: 0.1em 0; }
+.sum-basis { font-size: var(--fs-sm); color: var(--muted); line-height: 1.35; }
+/* A linked tile is ONE target: the label's link stretches over the tile, and
+   the term's tip sits above the stretch so it can still be hovered. */
+.sum-link { color: inherit; }
+.sum-link:hover { text-decoration: none; }
+.sum-link::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.sum-link:focus-visible { outline: none; }
+.sum-tile:has(.sum-link:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sum-tile.linked:hover { border-color: var(--line-strong); }
+.sum-tile.linked::after { content: "→"; position: absolute; right: 14px; top: 12px;
+  color: var(--faint); font-size: var(--fs-md); transition: color var(--dur-fast) var(--ease-out); }
+.sum-tile.linked:hover::after { color: var(--accent); }
+.sum-term { position: relative; z-index: 1; line-height: 0; }
 
 .field { display: flex; justify-content: space-between; gap: 12px;
   padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: var(--fs-md); }
@@ -929,6 +1004,31 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
 .meter-value { text-align: right; color: var(--text);
   font-variant-numeric: tabular-nums; }
 .meter-none { color: var(--muted); font-size: 11.5px; grid-column: 2 / span 2; }
+
+/* PROGRESS (components/ProgressBar.tsx, the 2026-10-14 UX brief): the REAL
+   fraction, SCALED and never resized (a transition on `width` re-lays-out
+   the page every frame); an unknown fraction draws no fill rather than a
+   guess. A soft sheen sweeps INSIDE the fill only while the work runs, and
+   not at all under reduced motion -- the fill alone still says how far. */
+.pbar { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.pbar-track { position: relative; flex: 1 1 auto; min-width: 0; height: 8px;
+  border-radius: var(--r-pill); background: var(--well); overflow: hidden; }
+.pbar-sm .pbar-track { height: 4px; }
+.pbar-fill { position: absolute; inset: 0; overflow: hidden; border-radius: inherit;
+  background: var(--accent); transform-origin: left center; transform: scaleX(var(--pbar, 0));
+  transition: transform var(--dur-base) var(--ease-out); }
+.pbar[data-tone="ok"] .pbar-fill { background: var(--ok); }
+.pbar[data-tone="warn"] .pbar-fill { background: var(--warn); }
+.pbar[data-tone="bad"] .pbar-fill { background: var(--bad); }
+.pbar[data-running] .pbar-fill::after { content: ""; position: absolute; top: 0; bottom: 0;
+  left: 0; width: 45%; background: var(--sheen); transform: translateX(-100%);
+  animation: pbar-sheen 2.2s var(--ease-out) infinite; }
+@keyframes pbar-sheen { to { transform: translateX(225%); } }
+@media (prefers-reduced-motion: reduce) {
+  .pbar[data-running] .pbar-fill::after { animation: none; display: none; }
+}
+.pbar-value { flex: none; min-width: 4ch; text-align: right; font-size: var(--fs-sm);
+  color: var(--dim); font-variant-numeric: tabular-nums; }
 
 /* ------------------------------------------------------------------- feed */
 
@@ -1662,7 +1762,10 @@ table.compare th:first-child { width: 200px; color: var(--dim);
   text-transform: none; font-size: 12.5px; letter-spacing: 0;
   border-right: 1px solid var(--line-soft); padding-right: 12px; }
 table.compare thead th { vertical-align: bottom; }
-table.compare thead th > * { display: block; margin-bottom: 2px; }
+/* Stacked, each as wide as its own text: as plain blocks the chain chip
+   and the status badge stretched across the whole column (the adopt
+   pass's QA, 2026-10-15). */
+table.compare thead th > * { display: block; width: fit-content; margin-bottom: 2px; }
 table.compare td { padding: 6px 14px 6px 12px; }
 table.compare tr.group th:first-child { color: var(--text); font-weight: var(--fw-bold); padding-top: 14px; }
 table.compare tr.group td { padding-top: 14px; }
@@ -1788,6 +1891,8 @@ table.compare tr.group td { padding-top: 14px; }
   .stat { padding: 10px 12px; }
   .stat-value.big { font-size: var(--fs-num); }
   .stat-hint { font-size: var(--fs-xs); }
+  .sum-tile { padding: 10px 12px; }
+  .sum-value { font-size: var(--fs-num); }
 }
 
 kbd { font-family: var(--font-mono); font-size: var(--fs-tag);
@@ -2057,6 +2162,55 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
 .load-error code { display: block; margin-top: 4px; padding: 7px 9px; font-size: 11.5px;
   background: var(--well); border: 1px solid var(--line); border-radius: var(--r-sm);
   color: var(--dim); overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+
+/* THE STATE BLOCK (components/StateBlock.tsx, the 2026-10-14 UX brief):
+   loading aside, every state a read can be in -- empty, partial, stale, a
+   provider's refusal, insufficient evidence, our own failed read -- is ONE
+   shape: an icon in the state's tone, the conclusion as the title, a plain
+   line or two, the action, and the raw text folded under Technical
+   details. A TILE surface: it reads as part of the panel it sits in, not
+   as an alarm over it; only the icon and the edge carry the tone. (After
+   `.empty`, which the empty block also is, so this one wins.) */
+.state-block { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start;
+  gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md);
+  background: var(--panel-2); border: 1px solid var(--line-soft);
+  color: var(--dim); font-size: var(--fs-md); line-height: var(--lh-base); }
+.sb-icon { display: inline-grid; place-items: center; width: 28px; height: 28px;
+  border-radius: var(--r-pill); color: var(--muted); background: var(--well); }
+.sb-body { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); padding-top: 3px; }
+.sb-title { margin: 0; color: var(--text); font-weight: var(--fw-semibold); line-height: var(--lh-tight); }
+.sb-title > .stale-word { margin-right: var(--sp-1h); }
+.sb-line { margin: 0; overflow-wrap: anywhere; }
+.sb-line b { color: var(--text); font-weight: var(--fw-semibold); }
+.sb-hint { color: var(--muted); font-size: var(--fs-sm); }
+.sb-key { margin-right: var(--sp-1); }
+.sb-list { margin: 0; display: grid; gap: 2px; }
+.sb-list > .sb-row { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--sp-2);
+  align-items: baseline; }
+.sb-list dd { margin: 0; color: var(--text); }
+/* An insufficient block's reasons are sentences, one per line: joined with
+   " · " they were one run-on line (the adopt review, 2026-10-15). */
+.sb-reasons { margin: 0; padding-left: var(--sp-4); display: grid; gap: 2px; }
+.sb-reasons > li { overflow-wrap: anywhere; }
+.sb-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-1); }
+.sb-actions:empty { display: none; }
+.sb-tech > summary { width: fit-content; cursor: pointer; color: var(--muted); font-size: var(--fs-sm); }
+.sb-tech > summary:hover { color: var(--text); }
+.sb-tech code { display: block; margin-top: var(--sp-1); padding: 7px 9px; font-size: 11.5px;
+  max-height: 160px; overflow: auto; background: var(--well); border: 1px solid var(--line);
+  border-radius: var(--r-sm); color: var(--dim); white-space: pre-wrap; word-break: break-word; }
+.state-block.sb-bad { border-color: var(--bad-line); }
+.sb-bad > .sb-icon { color: var(--bad); background: var(--bad-soft); }
+.state-block.sb-warn { border-color: var(--warn-line); }
+.sb-warn > .sb-icon { color: var(--warn); background: var(--warn-soft); }
+.sb-info > .sb-icon { color: var(--info); background: var(--info-soft); }
+/* EMPTY is not a problem: no fill and a dashed edge, like `.empty-explained`. */
+.state-block.sb-empty { background: transparent; border: 1px dashed var(--line); }
+/* On the page itself rather than inside a panel (Behaviour's "cannot be
+   produced yet", a tracked list whose ledgers did not answer), a block keeps
+   the page's rhythm: it touched the panel under it (the adopt pass's QA,
+   2026-10-15). A page's children sit directly in `.route-view`. */
+.route-view > .state-block { margin-bottom: var(--gap); }
 
 /* ---- chain tabs, filter chips ------------------------------------------- */
 .chain-tabs button { letter-spacing: var(--ls-tag); }
@@ -2683,22 +2837,15 @@ details[open] > :not(summary) { animation: veil-in var(--dur-base) var(--ease-ou
 /* RESULT FADE: what replaces a skeleton arrives once, on mount. A live
    refresh keeps these nodes, so nothing replays on a poll. (`p.empty`, not
    `.empty`: the freshness pill shares that class.) */
-:where(.table-wrap, p.empty, .empty-explained, .load-error) {
+:where(.table-wrap, p.empty, .empty-explained, .load-error, .state-block) {
   animation: veil-in var(--dur-base) var(--ease-out); }
 
-/* §39 STALE, said above the figures a failed refresh kept. Amber, because
-   it asks the reader to weigh what they are looking at; the same tone as
-   the `.fresh.stale` strip that says it on panels that have one. */
-.stale-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
-  margin: 0 0 14px; padding: 9px 12px; font-size: 12.5px; color: var(--text);
-  border: 1px solid var(--warn-line); border-radius: var(--r-lg);
-  background: var(--warn-soft); animation: veil-in var(--dur-base) var(--ease-out); }
+/* §39 STALE, said above the figures a failed refresh kept: the Stale state
+   block (amber edge and icon, because it asks the reader to weigh what they
+   are looking at; the same tone as the `.fresh.stale` strip that says it on
+   panels that have one). `.stale-note` is only its place on the page. */
+.stale-note { margin: 0 0 14px; }
 .stale-word { color: var(--warn); }
-.stale-note details { flex-basis: 100%; }
-.stale-note summary { cursor: pointer; color: var(--dim); font-size: var(--fs-sm); }
-.stale-note code { display: block; margin-top: 4px; padding: 7px 9px; font-size: 11.5px;
-  background: var(--well); border: 1px solid var(--line); border-radius: var(--r-sm);
-  color: var(--dim); white-space: pre-wrap; word-break: break-word; }
 
 /* §40 interaction. One short ease for every interactive family; the focus
    ring is never transitioned (it appears at once). `translate` press
@@ -2904,14 +3051,11 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
    guard stills it). */
 .tw-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px;
   margin: 0 0 var(--sp-4); }
-/* Ends the page head's title row, so the purpose line sits under it. */
-.tw-break { flex-basis: 100%; height: 0; }
 .tw-add { display: inline-flex; gap: 6px; align-items: center; }
 .tw-add > input { width: min(340px, 60vw); }
 /* The modal's fields are on the form baseline; this keeps them the modal's
    height. The page's track box keeps the baseline, level with its button. */
 .tw-modal input:not([type="checkbox"]), .tw-modal select { height: 30px; }
-.tw-summary { margin-bottom: var(--sp-1); }
 /* The build time, right; in the one-wallet view "One wallet" shares the row. */
 .tw-built { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
   margin: 0 0 var(--sp-3); }
@@ -2994,11 +3138,6 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
    on the token's hover), so the five columns fit a phone. */
 @container twpane (max-width: 420px) {
   .tw-tok > em { display: none; }
-}
-/* Two tiles a row on a phone (the `.stats` rule): a fifth one takes the
-   whole last row instead of leaving half of it empty. */
-@media (max-width: 520px) {
-  .tw-summary > .stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 
 /* Tracked Alerts. `.ta-sub` is a small heading inside a panel (the entries

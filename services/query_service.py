@@ -524,7 +524,11 @@ def alert_detail(alert_id: int) -> dict:
         return {"ok": False, "reason": "no durable store"}
     row = engine.one("SELECT * FROM alerts WHERE id=?", (alert_id,))
     if not row:
-        return {"ok": False, "reason": "no such alert"}
+        # `not_found`: the read SUCCEEDED and there is no such alert -- a
+        # finding, not a failure. Without the flag the page could only
+        # print it as "Could not read the alert" with a Retry that can
+        # never succeed (the adopt review, 2026-10-15, /admin/alerts/99999).
+        return {"ok": False, "reason": "no such alert", "not_found": True}
     row["payload"] = engine.decode(row.get("payload"))
     row["wallets"] = engine.query(
         "SELECT wallet, labels, buy_usd, worth_usd, worth_kind FROM "

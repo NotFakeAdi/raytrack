@@ -30,9 +30,12 @@ import type {
 } from "../lib/tracked";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import {
-  Badge, Body, Chain, Freshly, NoteTip, Panel, Stat, StaleNote, Table, TokenLink,
+  Badge, Body, Chain, Freshly, Panel, StaleNote, Table, TokenLink,
   WalletLink, ago, explorer, num, stamp, usd,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 const PAGE = 50;
 const DAY = 86400;
@@ -118,7 +121,7 @@ function WalletHistory({ chain, wallet }: { chain: string; wallet: string }) {
   return (
     <Panel title="This wallet, over time" live={live}
            note="One stored row per day from RayTrack's ledger; a blank day is a gap, never $0.">
-      <Body live={live} rows={6}>
+      <Body live={live} rows={6} what="this wallet's history">
         {(h) => {
           const last = h.series.length ? h.series[h.series.length - 1] : null;
           const s = h.summary;
@@ -143,21 +146,23 @@ function WalletHistory({ chain, wallet }: { chain: string; wallet: string }) {
                 <Link to={h.links.tracked}>Tracked Wallets card →</Link>
               </div>
 
-              <div className="stats tight">
-                <Stat label="Realised P&L" value={usd(last?.realised_usd ?? null)}
-                      hint={last ? `on ${new Date(last.day * 1000).toLocaleDateString()}` : "no daily snapshot yet"} />
-                <Stat label="Total P&L" value={usd(last?.total_pnl_usd ?? null)}
-                      hint={last?.unvalued_positions
+              {/* The shared tiles (the 2026-10-14 UX brief): the figure,
+                  then ONE basis line; six balance as 3 + 3, never a hole. */}
+              <SummaryRow label="This wallet at a glance" min={140}>
+                <SummaryTile label="Realised P&L" value={usd(last?.realised_usd ?? null)}
+                      basis={last ? `on ${new Date(last.day * 1000).toLocaleDateString()}` : "no daily snapshot yet"} />
+                <SummaryTile label="Total P&L" value={usd(last?.total_pnl_usd ?? null)}
+                      basis={last?.unvalued_positions
                         ? `${num(last.unvalued_positions)} open position(s) unpriced`
                         : undefined} />
-                <Stat label="Open value" value={usd(last?.value_usd ?? null)} />
-                <Stat label="Win rate (closed)"
+                <SummaryTile label="Open value" value={usd(last?.value_usd ?? null)} />
+                <SummaryTile label="Win rate (closed)"
                       value={last?.win_rate_pct == null ? "—" : `${num(last.win_rate_pct, 1)}%`} />
-                <Stat label="Entries" value={num(s.total)}
-                      hint={s.total ? `${num(s.open)} open · ${num(s.hit_2x)} reached 2x` : "none recorded yet"} />
-                <Stat label="Best peak" value={times(s.best_peak)}
-                      hint={s.unmeasured ? `${num(s.unmeasured)} entr${s.unmeasured === 1 ? "y" : "ies"} never priced after the buy` : undefined} />
-              </div>
+                <SummaryTile label="Entries" value={num(s.total)}
+                      basis={s.total ? `${num(s.open)} open · ${num(s.hit_2x)} reached 2x` : "none recorded yet"} />
+                <SummaryTile label="Best peak" value={times(s.best_peak)}
+                      basis={s.unmeasured ? `${num(s.unmeasured)} entr${s.unmeasured === 1 ? "y" : "ies"} never priced after the buy` : undefined} />
+              </SummaryRow>
 
               <Lines
                 zeroLine
@@ -367,19 +372,21 @@ export default function TrackedAlerts() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Tracked Alerts</h1>
-        {live.data?.note && <NoteTip text={live.data.note} />}
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-        <p className="sub">Every card your tracked wallets raised: what happened, where it went, and why any did not.</p>
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): the title with its
+          ONE live pill, ONE line of purpose, the feed's own note one hover
+          away (it sat as a bare (i) beside the title). */}
+      <PageHeader
+        purpose="Every card your tracked wallets raised: what happened, where it went, and why any did not."
+        note={live.data?.note || undefined}
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
       <StaleNote reads={[{ what: "the tracked cards", ...live }]} />
 
       <FeedTiles groups={[
         { label: "What happened", value: kind, onPick: setKind, tiles: kindTiles },
         { label: "Delivery", value: state, onPick: setState, tiles: stateTiles,
-          note: "Delivered reached the room. Not sent: a rule held it back. Failed: Telegram refused it or did not answer -- the reason and what to do are on the row." },
+          note: "Delivered reached the room. Not sent: a rule held it back. Failed: Telegram refused it or did not answer — the reason and what to do are on the row." },
       ]} />
 
       {/* One row of labelled controls (the review: "the existing filters
@@ -414,7 +421,7 @@ export default function TrackedAlerts() {
         title="Cards"
         actions={<Pager offset={offset} limit={PAGE} total={live.data?.total ?? null} onOffset={setOffset} />}
       >
-        <Body live={live} rows={8}>
+        <Body live={live} rows={8} what="the tracked cards">
           {(raw) => {
             const d = raw as Feed;
             return d.rows.length ? (
@@ -451,17 +458,14 @@ export default function TrackedAlerts() {
               })}
             />
           ) : (
-            <div className="empty-explained">
-              <p className="empty-title">
-                {filtered ? "No card matches these filters." : "No tracked-wallet card recorded yet."}
-              </p>
-              <p className="muted">
-                Cards are recorded from this release on; earlier tracked cards were
-                never stored, so they cannot be listed. Each new card a tracked wallet
-                raises appears here in its category, in every room it reached, or
-                with the reason it was not sent.
-              </p>
-            </div>
+            // The shared empty block (the 2026-10-14 UX brief): what was
+            // looked at, and why nothing is there.
+            <EmptyBlock
+              title={filtered ? "No card matches these filters." : "No tracked-wallet card recorded yet."}
+              checked={filtered ? "every stored tracked card, with the filters above"
+                : "every stored tracked card, in every room"}
+              why="Cards are recorded from this release on; earlier tracked cards were never stored, so they cannot be listed. Each new card a tracked wallet raises appears here in its category, in every room it reached, or with the reason it was not sent."
+              at={live.updatedAt} />
           );
           }}
         </Body>

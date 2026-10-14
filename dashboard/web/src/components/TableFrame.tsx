@@ -159,8 +159,11 @@ export function TableFrame({
   const vertical = boxed && (o.up || o.down);
   // THE TOOLS ROW SHOWS WHENEVER COLUMNS ARE OFF SCREEN, not only on a
   // boxed table: a twelve-row table that scrolls sideways needs the jumps
-  // as much as a fifty-row one.
-  const showNav = sideways || vertical;
+  // as much as a fifty-row one. And ALWAYS on a boxed table or one with
+  // its own tools (Columns): the owner (2026-10-14) asked for the scroll
+  // controls to be visible even when everything fits -- each arrow is
+  // then disabled, saying it is at that edge.
+  const showNav = sideways || vertical || boxed || !!tools;
   return (
     <div className="table-frame">
       {(showNav || tools) && (

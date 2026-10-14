@@ -63196,8 +63196,11 @@ def test_top_traders_say_where_each_wallet_was_found_and_scroll_in_their_own_box
           all(f'aria-label="{w}"' in dt for w in
               ("Scroll left", "Scroll right", "Jump to the top",
                "Jump to the bottom")), True)
+    # 2026-10-14: `scroll`, not `auto` -- the owner asked for the tracks to
+    # show even when everything fits
+    # (test_owner_scrollbars_are_always_drawn_on_the_page_and_every_table).
     check("the box scrolls both ways under a height cap",
-          ".table-wrap.box { overflow: auto; max-height:" in css, True)
+          ".table-wrap.box { overflow: scroll; max-height:" in css, True)
     check("and its header row stays on top",
           ".table-wrap.box thead th { position: sticky; top: 0;" in css, True)
 
@@ -67371,6 +67374,36 @@ def test_a_wallets_discovery_source_never_decides_its_quality_label():
     check("the one rule reads no discovery field",
           [k for k in ("found_", "universe_source", "wallet_plays",
                        "wallet_candidates", "registry") if k in blind], [])
+
+
+def test_owner_scrollbars_are_always_drawn_on_the_page_and_every_table():
+    """Owner, 2026-10-14, Good wallets with 7 rows and 13 columns, all of
+    which fit the window: "stilll no sscrollbar" -- and, asked, "Always show
+    scrollbars". Nothing was broken: Chrome draws no scrollbar for a page or
+    a table that fits, and that read as one that could not scroll. The
+    page's vertical scrollbar, every table's sideways track (on a visible
+    --well) and a boxed table's both tracks are now always drawn, and the
+    jump arrows always show on a boxed table or one with its own tools,
+    each disabled at its edge."""
+    import io
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    tf = io.open("dashboard/web/src/components/TableFrame.tsx", encoding="utf-8").read()
+    check("the page's scrollbar is always drawn",
+          "\nhtml { overflow-y: scroll; }" in css, True)
+    check("every table's sideways track is always drawn, on a visible colour",
+          (".table-wrap { overflow-x: scroll;" in css,
+           "scrollbar-color: var(--scroll-thumb) var(--well); }" in css,
+           ".table-wrap::-webkit-scrollbar-track { background: var(--well); }" in css,
+           "scrollbar-color: var(--scroll-thumb) transparent" in css),
+          (True, True, True, False))
+    check("a boxed table draws both tracks",
+          ".table-wrap.box { overflow: scroll; max-height:" in css, True)
+    check("the jump arrows show on a boxed table or one with its own tools",
+          "const showNav = sideways || vertical || boxed || !!tools;" in tf, True)
+    check("and each is disabled when there is nothing that way",
+          ("disabled={!o.left}" in tf, "disabled={!o.right}" in tf,
+           "disabled={!o.up}" in tf, "disabled={!o.down}" in tf),
+          (True, True, True, True))
 
 
 def test_owner_the_columns_list_never_blocks_scrolling_the_table():

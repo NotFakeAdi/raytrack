@@ -266,6 +266,11 @@
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
+/* The page's scrollbar is ALWAYS drawn (owner, 2026-10-14: "stilll no
+   sscrollbar" -- a page that fit the window showed none, and read as a page
+   that could not scroll). Greyed out when there is nothing to scroll; it
+   follows the theme through `color-scheme`. */
+html { overflow-y: scroll; }
 /* Flat: two fixed radial gradients repainted under every scroll of a long
    table, for a glow nobody read as information. The light canvas's faint
    grid is a token (`none` in dark) and scrolls with the page, never fixed. */
@@ -2583,13 +2588,16 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 /* With a pinned column the left edge is that column's own shadow. */
 .table-scroll:has(.sticky-col)::before { display: none; }
 /* Every table scrolls with a VISIBLE thin scrollbar, and the wrap is a
-   keyboard stop once it overflows (TableFrame sets tabIndex/role). */
-.table-wrap { overflow-x: auto; min-width: 0; overscroll-behavior-x: contain;
-  scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
+   keyboard stop once it overflows (TableFrame sets tabIndex/role). The
+   sideways track is ALWAYS drawn, on a visible `--well` (the same owner
+   report: with everything fitting, no scrollbar anywhere read as a table
+   that could not scroll); its thumb appears when there is more. */
+.table-wrap { overflow-x: scroll; min-width: 0; overscroll-behavior-x: contain;
+  scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) var(--well); }
 .table-wrap::-webkit-scrollbar { width: 10px; height: 10px; }
 .table-wrap::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 6px;
   border: 2px solid transparent; background-clip: padding-box; }
-.table-wrap::-webkit-scrollbar-track { background: transparent; }
+.table-wrap::-webkit-scrollbar-track { background: var(--well); }
 .table-wrap[data-fade] { -webkit-mask-image: none; mask-image: none; }
 .table-wrap:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
@@ -2724,7 +2732,8 @@ button.danger-text:hover { color: var(--bad); background: var(--bad-soft); }
    scrollbar of a fifty-row table used to sit under row fifty, so the
    columns on the right could not be reached ("I still can't see what's in
    the right"). */
-.table-wrap.box { overflow: auto; max-height: var(--box-max-h); }
+/* A boxed table draws BOTH tracks always (the same report). */
+.table-wrap.box { overflow: scroll; max-height: var(--box-max-h); }
 .table-wrap.box thead th { position: sticky; top: 0; z-index: var(--z-sticky); }
 .table-wrap.box thead th.sticky-col, .table-wrap.box thead th.sticky-pick { z-index: var(--z-sticky-corner); }
 .found-from { display: inline-flex; flex-wrap: wrap; gap: 4px; max-width: 260px;

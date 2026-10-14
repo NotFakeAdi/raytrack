@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.442",
+        "headline": "Scrollbars are always visible",
+        "changed": [
+            "The page's scrollbar and every table's scrollbar are now always shown, "
+            "greyed out when everything already fits, so you can always see whether "
+            "there is more. Tables with a Columns button (like Good wallets) also "
+            "always show their ‹ › arrows.",
+        ],
+    },
+    {
         "version": "2026.09.25.441",
         "headline": "Discovery: Rescan all, live progress, and honest scan results",
         "added": [

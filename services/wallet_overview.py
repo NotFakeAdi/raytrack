@@ -92,6 +92,16 @@ MEMBER_ORDERS = ("evidence", "worth", "realised", "recent")
 #: refused here with the ledger's own reason (60D is never answered with
 #: 30D). `test_the_win_rate_selector_...` holds the page's fallback to it.
 WIN_HORIZONS = ("30d", "60d", "90d")
+#: Every window the WALLET PAGE prints a win rate for: the figure strip
+#: (30D / 60D / 90D), the Windows table (7D / 30D / 90D / 1Y / Lifetime)
+#: and Full analysis's every-window table. All of them read the record this
+#: module builds, so the strip and the table beside it cannot print two
+#: win rates for one window (the review: "30D 100% of 2" beside a strip
+#: that refused 30D for the same two round trips).
+PAGE_WINDOWS = ("7d", "30d", "60d", "90d", "180d", "1y", "last100", "all")
+#: The words a window's sentence uses where its key is not a duration.
+_WINDOW_WORDS = {"all": "its recorded history",
+                 "last100": "its last 100 positions"}
 #: A win rate needs a sample before it is a finding: fewer graded completed
 #: positions in the window than this is INSUFFICIENT, never a percentage --
 #: two lucky round trips are not a "100% win rate". The floor a concern
@@ -121,7 +131,7 @@ def _win_record(h: dict | None, horizon: str) -> dict:
     horizon row -- no arithmetic of its own. A WIN is a graded (fully
     priced) completed position that closed inside the window with realised
     > 0 (`position_win_rate`)."""
-    hu = horizon.upper()
+    hu = _WINDOW_WORDS.get(horizon) or horizon.upper()
     base = {"horizon": horizon, "state": "not_measured", "why": "",
             "win_rate": None, "closed": None, "graded": None,
             "ungraded": None, "winning": None, "losing": None,
@@ -224,11 +234,24 @@ def _build_records(chain: str, addrs: list) -> dict:
             hz = wl.horizons(book, wanted=(*WIN_HORIZONS, "all"),
                              observed_from=c.get("observed_from"),
                              history_complete=bool(c.get("history_complete")))
-            out[a] = {**{h: _win_record(hz.get(h), h) for h in WIN_HORIZONS},
-                      "lifetime": _life_record(hz.get("all")),
+            out[a] = {**records_from(hz),
                       "last_trade_ts": (book.get("totals") or {}).get(
                           "last_trade_ts")}
     return out
+
+
+def records_from(hz: dict | None, windows: tuple = WIN_HORIZONS) -> dict:
+    """{<window>..., "lifetime"} records from ONE horizon table -- the Good
+    list's rule (`_win_record` / `_life_record`), shared with the wallet
+    page so the page and the list it was opened from print one win rate
+    and one profit factor (dashboard.md: two sources for one number will
+    disagree). The Good list asks for `WIN_HORIZONS`; the wallet page for
+    `PAGE_WINDOWS`, so every win rate on it -- the strip's and each
+    window table's -- is refused under the same floor. Copies only; no
+    arithmetic of its own."""
+    hz = hz or {}
+    return {**{h: _win_record(hz.get(h), h) for h in windows},
+            "lifetime": _life_record(hz.get("all"))}
 
 
 def window_records(chain: str, wallets: list) -> dict | None:

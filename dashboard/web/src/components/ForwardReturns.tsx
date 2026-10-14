@@ -6,23 +6,22 @@
 // the rest of the page reads, so this adds no clock.
 //
 // The numbers are SAMPLED. Snapshots land about every thirty minutes, so a
-// +5m horizon is usually unknown, and the section says that out loud instead
-// of letting an empty cell read as a flat token. Every median carries its
-// sample; a sample of zero is UNKNOWN, never 0%.
+// +5m horizon is usually unknown. Every median carries its sample; a sample
+// of zero is UNKNOWN, never 0% -- and since the owner's 2026-10-14 review
+// ("never a wall of UNKNOWN") an unknown figure or horizon is LEFT OUT and
+// COUNTED in one line, rather than drawn as a tile or a row that says so.
 
-import { DataState, Panel, Table, ago, num, pct } from "../lib/ui";
+import { Panel, Table, ago, num, pct } from "../lib/ui";
 import type { ForwardSection, FwdStat } from "../lib/walletintel";
 import { dur } from "./WalletIntel";
 
 /** A ratio (0.62) as a share ("62%"). */
 const share = (v: number) => `${Math.round(v * 100)}%`;
 
-/** One median, or UNKNOWN with the reason. */
-function Med({ s, fmt, why }: {
-  s: FwdStat | undefined; fmt: (v: number) => string; why: string;
-}) {
+/** One median, or null when nothing was sampled -- unknown, never 0. */
+function med(s: FwdStat | undefined, fmt: (v: number) => string): React.ReactNode | null {
   const v = s?.median_pct ?? s?.median_sec ?? s?.median_share ?? s?.median ?? null;
-  if (!s || !s.n || v === null) return <DataState state="unknown" note={why} />;
+  if (!s || !s.n || v === null) return null;
   return <span className={s.median_pct != null ? (v > 0 ? "ok" : v < 0 ? "bad" : "") : ""}>{fmt(v)}</span>;
 }
 
@@ -38,133 +37,98 @@ function Fig({ label, children, hint }: {
   );
 }
 
+/** A figure only when it was sampled: an unknown one is left out. */
+function Opt({ label, v, hint }: { label: string; v: React.ReactNode | null; hint: React.ReactNode }) {
+  return v === null ? null : <Fig label={label} hint={hint}>{v}</Fig>;
+}
+
 const nOf = (n: number | undefined, of: number) =>
   `${num(n ?? 0)} of ${num(of)} buys`;
 
+/** Nothing measured forward: the page draws no block (the wallet page gates
+ *  on `stats` too). */
 export function ForwardReturns({ f }: { f: ForwardSection | undefined }) {
   const m = f?.method;
   const s = f?.stats ?? null;
+  if (!f || !s) return null;
   const every = m?.snapshot_every_sec ? Math.round(m.snapshot_every_sec / 60) : 30;
   const note = `Sampled about every ${every} minutes — short horizons are often unknown.`;
-  if (!f) {
-    return (
-      <Panel title="Forward returns & followability" note={note}>
-        <p className="empty">
-          This server did not send forward returns with the wallet document, so nothing is
-          said about what its buys did next.
-        </p>
-      </Panel>
-    );
-  }
-  if (!s) {
-    return (
-      <Panel title="Forward returns & followability" note={note}>
-        <p className="empty">
-          No buy of this wallet has been measured forward yet — UNKNOWN, not "no edge". A buy
-          is measured once a priced fill is recorded and its +24h could have been sampled.
-        </p>
-        <p className="muted small">{m?.note}</p>
-      </Panel>
-    );
-  }
   const eps = s.episodes;
-  const unknownHorizon = (label: string) => {
-    const h = m?.horizons.find((x) => x.label === label);
-    return h
-      ? `No buy had a snapshot within ±${dur(h.tolerance_sec)} of +${label}. Unknown, not 0.`
-      : "No snapshot inside this horizon's tolerance. Unknown, not 0.";
+  const hit = (h: { pct?: number | null; n?: number } | undefined) =>
+    h?.pct != null ? `${h.pct.toFixed(0)}%` : null;
+  const v = {
+    h24: hit(s.hit_rate_24h), h1: hit(s.hit_rate_1h), mfe: med(s.mfe, pct),
+    mae: med(s.mae, pct), peak: med(s.time_to_peak, (x) => dur(x)),
+    capture: med(s.peak_capture, share), persistence: med(s.persistence, share),
+    first: med(s.first_move, (x) => dur(x)),
   };
+  const figs = Object.values(v);
+  const known = figs.filter((x) => x !== null);
+  const horizons = (m?.horizons ?? []).map((h) => ({ h, v: med(s.horizons?.[h.label], pct) }));
+  const follows = (m?.follow_delays ?? []).map((d) => ({ d, v: med(s.followability?.[d.label], share) }));
+  const knownH = horizons.filter((x) => x.v !== null);
+  const knownF = follows.filter((x) => x.v !== null);
+  if (!known.length && !knownH.length && !knownF.length) return null;
+  const unknown = (figs.length - known.length) + (horizons.length - knownH.length)
+    + (follows.length - knownF.length);
   return (
     <Panel title="Forward returns & followability" note={note}>
       <div className="q-figs">
         <Fig label="Buys measured" hint={`${num(s.episodes)} decisions — buys of one token within ${dur(s.episode_sec)} count once${s.dust_buys ? `; ${num(s.dust_buys)} under $${s.meaningful_buy_usd ?? 25} are stored but never a sample` : ""}`}>
           {num(s.buys)}
         </Fig>
-        <Fig label="Hit rate +24h"
-             hint={s.hit_rate_24h?.n ? `up 24h later · ${nOf(s.hit_rate_24h.n, eps)}` : "no +24h sample"}>
-          {s.hit_rate_24h?.pct != null ? `${s.hit_rate_24h.pct.toFixed(0)}%`
-            : <DataState state="unknown" note="No buy had a +24h snapshot in tolerance." />}
-        </Fig>
-        <Fig label="Hit rate +1h"
-             hint={s.hit_rate_1h?.n ? `up 1h later · ${nOf(s.hit_rate_1h.n, eps)}` : "no +1h sample"}>
-          {s.hit_rate_1h?.pct != null ? `${s.hit_rate_1h.pct.toFixed(0)}%`
-            : <DataState state="unknown" note="No buy had a +1h snapshot in tolerance." />}
-        </Fig>
-        <Fig label="Median MFE" hint={`best sampled price in 24h · ${nOf(s.mfe?.n, eps)}`}>
-          <Med s={s.mfe} fmt={pct} why="No snapshot in the 24h after any buy." />
-        </Fig>
-        <Fig label="Median MAE" hint={`worst sampled dip in 24h · ${nOf(s.mae?.n, eps)}`}>
-          <Med s={s.mae} fmt={pct} why="No snapshot in the 24h after any buy." />
-        </Fig>
-        <Fig label="Time to peak" hint={`sampled · ${nOf(s.time_to_peak?.n, eps)}`}>
-          <Med s={s.time_to_peak} fmt={(v) => dur(v)} why="No snapshot in the 24h after any buy." />
-        </Fig>
-        <Fig label="Peak capture"
-             hint={`share of the sampled peak its exit kept · ${num(s.peak_capture?.n ?? 0)} closed${s.peak_capture?.open ? `, ${num(s.peak_capture.open)} still open` : ""}`}>
-          <Med s={s.peak_capture} fmt={share}
-               why="No round trip closed with a sampled peak above the entry yet." />
-        </Fig>
+        <Opt label="Hit rate +24h" v={v.h24} hint={`up 24h later · ${nOf(s.hit_rate_24h?.n, eps)}`} />
+        <Opt label="Hit rate +1h" v={v.h1} hint={`up 1h later · ${nOf(s.hit_rate_1h?.n, eps)}`} />
+        <Opt label="Median MFE" v={v.mfe} hint={`best sampled price in 24h · ${nOf(s.mfe?.n, eps)}`} />
+        <Opt label="Median MAE" v={v.mae} hint={`worst sampled dip in 24h · ${nOf(s.mae?.n, eps)}`} />
+        <Opt label="Time to peak" v={v.peak} hint={`sampled · ${nOf(s.time_to_peak?.n, eps)}`} />
+        <Opt label="Peak capture" v={v.capture}
+             hint={`share of the sampled peak its exit kept · ${num(s.peak_capture?.n ?? 0)} closed${s.peak_capture?.open ? `, ${num(s.peak_capture.open)} still open` : ""}`} />
         {/* PERSISTENCE (section 17): does the move HOLD? The share of the
             sampled 24h peak still there at +24h -- 100% kept it all, 0%
-            gave it all back. An aggregate stored before it existed has no
-            figure yet: unknown, never 0. */}
-        <Fig label="Persistence"
-             hint={`share of the sampled peak still held at +24h · ${nOf(s.persistence?.n, eps)}`}>
-          <Med s={s.persistence} fmt={share}
-               why="No buy had both a move above its entry and a +24h snapshot in tolerance." />
-        </Fig>
-        <Fig label={`First +${s.first_move?.threshold_pct ?? m?.meaningful_move_pct ?? 20}% move`}
-             hint={s.first_move?.n
-               ? `median time · reached on ${num(s.first_move.n)} of ${num(s.first_move.of)} buys with a 24h series`
-               : `no sampled +${s.first_move?.threshold_pct ?? 20}% move in 24h`}>
-          <Med s={s.first_move} fmt={(v) => dur(v)}
-               why="No buy showed a sampled move this large in its first 24h." />
-        </Fig>
+            gave it all back. */}
+        <Opt label="Persistence" v={v.persistence}
+             hint={`share of the sampled peak still held at +24h · ${nOf(s.persistence?.n, eps)}`} />
+        <Opt label={`First +${s.first_move?.threshold_pct ?? m?.meaningful_move_pct ?? 20}% move`} v={v.first}
+             hint={`median time · reached on ${num(s.first_move?.n ?? 0)} of ${num(s.first_move?.of ?? 0)} buys with a 24h series`} />
       </div>
-
-      <div className="grid two" style={{ marginTop: 10 }}>
-        <div>
-          <h3 className="small">Median return after the buy</h3>
-          <Table
-            dense
-            head={["Horizon", "Median", "Sample"]}
-            rows={(m?.horizons ?? []).map((h) => {
-              const st = s.horizons?.[h.label];
-              return [
-                <b>+{h.label}</b>,
-                <Med s={st} fmt={pct} why={unknownHorizon(h.label)} />,
-                <span className={st?.n ? "" : "muted"}
-                      title={`a snapshot within ±${dur(h.tolerance_sec)} of +${h.label}`}>
-                  {nOf(st?.n, eps)}
-                </span>,
-              ];
-            })}
-            empty="No horizons were sent."
-          />
+      {(!!knownH.length || !!knownF.length) && (
+        <div className="wd-grid" style={{ marginTop: 10 }}>
+          {!!knownH.length && (
+            <div>
+              <h3 className="small">Median return after the buy</h3>
+              <Table
+                dense
+                head={["Horizon", "Median", "Sample"]}
+                rows={knownH.map(({ h, v }) => [
+                  <b>+{h.label}</b>, v,
+                  <span title={`a snapshot within ±${dur(h.tolerance_sec)} of +${h.label}`}>
+                    {nOf(s.horizons?.[h.label]?.n, eps)}
+                  </span>,
+                ])}
+              />
+            </div>
+          )}
+          {!!knownF.length && (
+            <div>
+              <h3 className="small">Followability — share of the move still ahead</h3>
+              <Table
+                dense
+                head={["Bought after", "Move left", "Sample"]}
+                rows={knownF.map(({ d, v }) => [
+                  <b>+{d.label}</b>, v, nOf(s.followability?.[d.label]?.n, eps),
+                ])}
+              />
+              <p className="muted small">
+                100% means a follower buying that late still had the wallet's whole sampled move
+                ahead; 0% means it was gone.
+              </p>
+            </div>
+          )}
         </div>
-        <div>
-          <h3 className="small">Followability — share of the move still ahead</h3>
-          <Table
-            dense
-            head={["Bought after", "Move left", "Sample"]}
-            rows={(m?.follow_delays ?? []).map((d) => {
-              const st = s.followability?.[d.label];
-              return [
-                <b>+{d.label}</b>,
-                <Med s={st} fmt={share}
-                     why={`No snapshot within ±${dur(d.tolerance_sec)} of +${d.label} after a buy that went up. Unknown, not 0.`} />,
-                <span className={st?.n ? "" : "muted"}>{nOf(st?.n, eps)}</span>,
-              ];
-            })}
-            empty="No follow delays were sent."
-          />
-          <p className="muted small">
-            100% means a follower buying that late still had the wallet's whole sampled move
-            ahead; 0% means it was gone.
-          </p>
-        </div>
-      </div>
+      )}
       <p className="muted small">
+        {unknown ? `${num(unknown)} figure${unknown === 1 ? "" : "s"} had no snapshot inside the tolerance — unknown, not 0, and left out. ` : ""}
         {m?.note}
         {s.computed_at ? ` Aggregate stored ${ago(s.computed_at)} ago.` : ""}
       </p>

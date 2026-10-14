@@ -10,7 +10,11 @@ export interface OperatorEvidence {
   strength?: string;
   families?: string[];
   kinds?: Record<string, number>;
-  funders?: { funder: string; fan_out: number | null }[];
+  /** `kind` / `label`, when the derivation sends them, say what the funder
+   *  IS (an exchange, a universal airdrop sender, a real wallet) -- drawn as
+   *  a small tag on the wallet page, never inferred here. */
+  funders?: { funder: string; fan_out: number | null; kind?: string | null;
+              label?: string | null }[];
   coordinated_tokens?: number | null;
   summary?: string;
   note?: string;

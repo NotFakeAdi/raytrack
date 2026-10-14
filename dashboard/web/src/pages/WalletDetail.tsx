@@ -1,30 +1,33 @@
-// One wallet, as an investigation terminal.
+// One wallet, on one concise screen.
 //
-// The page is ordered by the questions somebody actually opens a wallet to
-// settle, in the order they ask them:
+// The owner, 2026-10-14, of the previous page (twelve header buttons, two
+// sighting cards with the same content, money cards reading "not read",
+// holding cards reading NOT MEASURED / "press refresh", a wins table whose
+// three entry columns read "fetching", eleven verdict chips, three panels
+// of tiles and two of UNKNOWN): "it's exactly what I need but it's too
+// scattered ... you really think I am gonna read this long to see a wallet?
+// hell na." So the page is, in order, for EVERY wallet:
 //
-//   1  why am I looking at this wallet          FOUND BECAUSE · MOST RECENTLY SEEN
-//   2  what is it worth                         FINANCIAL SNAPSHOT
-//   3  how has it performed, and over what       P&L (a period, or a custom range)
-//   4  what is it holding now                    TOP 5 HOLDINGS (refreshable)
-//   5  what were its best and worst results      WINS / LOSSES (custom query)
-//   6  everything else, one section at a time    DETAILS: evidence, inflows,
-//                                                behaviour & DNA, network,
-//                                                alerts, lifecycle, coverage
+//   1  ONE header card      name, chain, address, the verdict and follow
+//                           words, when it was seen; Track · Copy link ·
+//                           Explorer · ONE ••• menu; "Found because" as one
+//                           line under it
+//   2  the figure strip     equal tiles, MEASURED figures only, and one
+//                           muted line of how much of the record they read
+//   3  Why · Windows        four reasons and the four verdicts that decide;
+//                           measured windows only
+//   4  Open positions       priced bags in a table; the rest in ONE line
+//   5  Wins & losses        one table, five best and five worst
+//   6  Linked wallets       a line and the strongest direct links
+//   7  Full analysis        ONE collapsed <details>: every other block, each
+//                           LEFT OUT when it has no measured value
 //
-// .172: short on purpose. The full trade/token tables, the activity feed and
-// the trade replay were removed on request; the page is a summary to read
-// in one screen, not a ledger to scroll.
-//
-// Scores, style and the lifecycle controls are kept — they are useful — but
-// they are at the bottom, because a decorative number at the top of a page is
-// what an operator reads instead of the evidence underneath it.
+// A figure the record cannot produce is left out, never drawn as a tile or
+// a row that says so -- and never a zero: unknown is not zero.
 //
 // **One request builds all of it.** `/wallets/{chain}/{address}/intelligence`
 // returns every section from one ledger read; the paged tables call their own
-// route only once the operator sorts, filters or pages one of them. Eighteen
-// panels each polling for themselves would be eighteen clocks on a page that
-// already knows how to be one.
+// route only once the operator sorts, filters or pages one of them.
 
 import { useEffect, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
@@ -33,7 +36,10 @@ import { previousPath, useCrumbName } from "../components/Breadcrumbs";
 import { ExportMenu, StatusControl, WatcherControl } from "../components/WalletActions";
 import { WalletTrackPanel } from "../components/WalletTrackPanel";
 import { TrackWalletModal } from "../components/TrackWalletModal";
-import { QualityPanel, WalletCharts, WalletMetrics } from "../components/WalletQuality";
+import {
+  QUALITY_TONES, QualityPanel, WalletCharts, WalletMetrics, WalletRecency, WalletWhy,
+  WalletWindows, followTone, followWord,
+} from "../components/WalletQuality";
 import { ForwardReturns } from "../components/ForwardReturns";
 import { TradeQuality } from "../components/TradeQuality";
 import { LinkedWallets } from "../components/LinkedWallets";
@@ -42,23 +48,23 @@ import type { OperatorGroup } from "../lib/operators";
 import { PinButton } from "../components/Workspace";
 import { Meter } from "../lib/charts";
 import { Term } from "../lib/glossary";
+import { Icon } from "../lib/icons";
 import { Dossier, Tracking, exportWallet, type Status } from "../lib/intel";
 import {
-  AlertHistory, Behaviour, BehaviourChangePanel, Coverage, DormantEvidence,
-  FinancialSnapshot, FoundBecause, FreshieEvidence, Funding, Inflows, Outcomes,
-  PnlPanel, ReconciliationNotes,
-  TopHoldings, WalletDNAPanel, LeaderFollowerPanel, dur,
+  AlertHistory, Behaviour, BehaviourChangePanel, ConfidenceLine, Coverage,
+  DormantEvidence, DormantLine, FoundLine, FreshieEvidence, Funding, Inflows,
+  OpenPositions, OutsideLedger, Outcomes, PnlPanel, ReconciliationNotes, WalletDNAPanel,
+  WalletKpis, WinsLosses, LeaderFollowerPanel, dur,
 } from "../components/WalletIntel";
 import { api } from "../lib/api";
 import { useLive } from "../lib/refresh";
 import { useNickname } from "../lib/nicknames";
-import { scrollBehavior } from "../lib/motion";
 import { useUrlState } from "../lib/urlstate";
 import { useVisit } from "../lib/workspace";
 import { inferFrom, intelPath, type Intel } from "../lib/walletintel";
 import {
   Action, Badge, Body, Chain, Copy, Panel, StaleNote, Stat, Table, ago, explorer,
-  num, short, stamp,
+  num, short, stamp, useAnchorPopover,
 } from "../lib/ui";
 
 /** "first seen 3d ago · last seen 2h ago" -- section 37's identity: when
@@ -71,35 +77,11 @@ function seenWords(first: number | null | undefined,
     + `last seen ${last ? `${ago(last)} ago` : "not recorded"}`;
 }
 
-const SECTIONS: [string, string][] = [
-  ["found", "Found because"],
-  ["money", "Financials"],
-  ["performance", "P&L"],
-  ["holdings", "Top holdings"],
-  ["results", "Wins & losses"],
-  // Added BELOW the owner's sections, never between them: the layout above
-  // is pinned (test_the_wallet_page_keeps_the_layout_the_owner_chose).
-  ["quality", "Why it matters"],
-  ["metrics", "Performance"],
-  ["charts", "Charts"],
-  // .389, the same rule: added below, never between.
-  ["forward", "Followability"],
-  // Metrics, the same rule: below Followability, never between.
-  ["trade-quality", "Trade quality"],
-  ["linked", "Linked wallets"],
-  ["details", "Details"],
-];
-
 const SHOWN_SCORES = ["smart_money", "trader", "bot", "whale", "kol_like",
                       "sniper", "machine", "arbitrage", "investor",
                       "market_maker"];
 
-// A glide only for a viewer who has not asked for less motion. This was a
-// hard-coded "smooth", the one scroll on the dashboard that ignored
-// `prefers-reduced-motion`.
-function jump(id: string) {
-  document.getElementById(id)?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
-}
+const lower = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLowerCase();
 
 /**
  * The investigation context for this visit.
@@ -126,6 +108,76 @@ function useFrom(): string | undefined {
   return explicit ?? guess;
 }
 
+/**
+ * The header's verdict word: the GOOD-ROSTER label when the wallet is on
+ * the roster (the word the Good wallets tab prints, from the same table),
+ * else its trader quality. Never "not good": a wallet off the roster, or a
+ * roster read that failed, shows what the engine measured, nothing more.
+ */
+function VerdictWord({ q }: { q: Intel["quality"] }) {
+  if (q?.roster?.good) {
+    return (
+      <Badge tone="ok" title={q.roster.reason ?? "on the good-wallet roster"}>
+        good · {lower(q.roster.label) || "on the roster"}
+      </Badge>
+    );
+  }
+  if (!q?.trader_quality) return null;
+  return (
+    <Badge tone={QUALITY_TONES.quality[q.trader_quality] ?? "muted"}
+           title="trader quality, from the ledger's own figures">
+      {lower(q.trader_quality)}
+    </Badge>
+  );
+}
+
+/**
+ * ONE "•••" menu for everything that is not Track, Copy or Explorer: the
+ * lifecycle moves, the watcher, compare, the four export formats and pin
+ * (they were nine separate controls across the header). Fixed and
+ * portalled (`useAnchorPopover`), like the table rows' menu.
+ */
+function MoreMenu({ chain, address, status, watcher, label, onDone }: {
+  chain: string; address: string; status: Status; watcher?: string;
+  label: string; onDone: () => void;
+}) {
+  const menu = useAnchorPopover();
+  return (
+    <>
+      <button ref={menu.anchor} className="ghost icon-only" title="More actions"
+              aria-label="More actions" aria-haspopup="menu" aria-expanded={menu.open}
+              onMouseDown={menu.mark} onClick={menu.toggle}>
+        <Icon name="more" size={16} />
+      </button>
+      {menu.portal(
+        <div className="row-menu-pop wd-menu" role="menu" aria-label="Wallet actions"
+             style={menu.at ?? undefined} onMouseDown={menu.mark}>
+          <div className="wd-menu-row">
+            <span className="wd-menu-k">Lifecycle</span>
+            <StatusControl chain={chain} address={address} current={status}
+                           onDone={onDone} compact />
+          </div>
+          <div className="wd-menu-row">
+            <span className="wd-menu-k">Monitor</span>
+            <WatcherControl chain={chain} address={address} status={watcher} onDone={onDone} />
+          </div>
+          <div className="wd-menu-row">
+            <ExportMenu label="Export" run={(f) => exportWallet(chain, address, f)} />
+          </div>
+          <div className="wd-menu-row">
+            <Link className="button-link tiny" to={`/admin/compare?w=${chain}:${address}`}>
+              Compare
+            </Link>
+            <PinButton entity={{
+              kind: "wallet", href: `/admin/wallets/${chain}/${address}`, label, chain,
+            }} />
+          </div>
+        </div>,
+      )}
+    </>
+  );
+}
+
 export default function WalletDetail() {
   const { chain = "", address = "" } = useParams();
   const from = useFrom();
@@ -136,13 +188,20 @@ export default function WalletDetail() {
 
   const [horizon, setHorizon] = useUrlState<string>("h", "30d");
   // One lower section at a time (.172): signal evidence, inflows, behaviour,
-  // network, alerts, lifecycle and coverage were seven stacked panels and most
-  // of the page's length. Empty means none open.
+  // network, alerts, lifecycle and coverage. Empty means none open.
   const [detail, setDetail] = useUrlState<string>("more", "");
   const [outcomeOrder, setOutcomeOrder] = useUrlState<string>("res", "pnl");
+  // Full analysis renders only while open: a closed <details> still mounts
+  // its children, and nine panels nobody opened are nine renders per poll.
+  // A Details tab in the URL opens it, so a shared link lands where it was.
+  const [full, setFull] = useState(!!detail);
 
-  const intelUrl = intelPath(chain, address, from,
-                             { outcome_order: outcomeOrder });
+  // No outcome order on the document: Wins & losses says "best ... worst",
+  // which only the P&L order makes true, and Full analysis's By ROI / By
+  // capital asks its own outcomes route -- re-sorting one table no longer
+  // re-reads the whole wallet (the review: "the wins and losses note can
+  // be wrong" with `res=roi` set).
+  const intelUrl = intelPath(chain, address, from);
   const d = useLive<Intel>(intelUrl, { interval: 90 });
   // The lifecycle half of the page: scores, style, trust, status history and
   // the promotion recommendation. A second route because it is a different
@@ -214,8 +273,7 @@ export default function WalletDetail() {
   return (
     <>
     {/* Only when a refresh FAILED. This page has no freshness strip, so a
-        wallet document from before the failure looked current. Above the
-        page rather than inside it: the layout under it is the owner's. */}
+        wallet document from before the failure looked current. */}
     <StaleNote reads={[
       { what: "the wallet document", ...d },
       { what: "its scores and lifecycle", ...dossier },
@@ -227,6 +285,7 @@ export default function WalletDetail() {
           return <p className="empty">{w.reason ?? "No wallet record."}</p>;
         }
         const p = w.profile;
+        const q = w.quality;
         const status = (p.status?.status ?? "OBSERVED") as Status;
         const watcher = (p.watcher ?? {}) as { status?: string };
         const dos = dossier.data;
@@ -238,11 +297,14 @@ export default function WalletDetail() {
         // terminal's quality section) -- a panel with its own read would be
         // a new clock on a page pinned to its reads.
         const group: OperatorGroup | null = w.quality?.operator_group ?? null;
+        const link = explorer(w.chain, "addr", w.address);
+        const reload = () => { d.reload(); dossier.reload(); };
+        const lastTrade = w.financials?.last_trade_ts;
 
         return (
           <>
-            <div className="detail-head">
-              <div>
+            <div className="detail-head wd-head">
+              <div className="wd-id">
                 {/* The title slot names the wallet when it has a name;
                     the full address stays on the line below, so the
                     identity is never hidden behind a label. */}
@@ -254,122 +316,147 @@ export default function WalletDetail() {
                   <Chain chain={w.chain} />
                   <code>{w.address}</code>
                   <Copy value={w.address} />
-                  <Badge tone={status === "WATCHER" ? "ok" : "info"}>
-                    {status.toLowerCase()}
-                  </Badge>
+                  <VerdictWord q={q} />
+                  {/* Named as the follow verdict unless it names itself:
+                      seen in the browser, an UNPROVEN trader beside an
+                      UNPROVEN follow read as one word printed twice. */}
+                  {q?.follow?.state && (
+                    <Badge tone={followTone(q.follow)} title={(q.follow.why ?? []).join("\n") || undefined}>
+                      {/follow/.test(followWord(q.follow))
+                        ? followWord(q.follow) : `follow: ${followWord(q.follow)}`}
+                    </Badge>
+                  )}
+                  {status !== "OBSERVED" && (
+                    <Badge tone={status === "WATCHER" ? "ok" : "info"}>{status.toLowerCase()}</Badge>
+                  )}
                   {p.tracked && (
                     <Badge tone="ok" title="Every swap this wallet makes is streamed to RayTrack">
                       tracked{p.tracked.tier ? ` · ${p.tracked.tier}-tier` : ""}
                     </Badge>
                   )}
                   {watcher.status === "active" && <Badge tone="ok">watcher</Badge>}
-                  {(p.labels ?? []).slice(0, 4).map((l) => (
-                    <Badge key={`${l.label}:${l.source}`} tone="muted"
-                           title={l.source === "tracked as"
-                             ? "The name somebody saved this wallet under in their own list"
-                             : `per ${l.source}`}>
+                </div>
+                <div className="wd-meta"
+                     title={`RayTrack first saw it ${stamp(p.first_observed)}; last ${stamp(p.last_observed)}${p.age_basis ? ` · age: ${p.age_basis}` : ""}`}>
+                  {seenWords(p.first_observed, p.last_observed)}
+                  {lastTrade ? ` · last trade ${ago(lastTrade)} ago` : ""}
+                  {p.age_seconds != null ? ` · ${dur(p.age_seconds)} old` : ""}
+                  {p.tx_count != null ? ` · ${num(p.tx_count)}${p.tx_count_exact ? "" : "+"} txs` : ""}
+                  {(p.labels ?? []).slice(0, 2).map((l) => (
+                    <span key={`${l.label}:${l.source}`} className="qchip"
+                          title={l.source === "tracked as"
+                            ? "The name somebody saved this wallet under in their own list"
+                            : `per ${l.source}`}>
                       {l.source === "tracked as" ? `tracked as ${l.label}` : l.label}
-                    </Badge>
-                  ))}
-                  {p.age_seconds != null && (
-                    <span className="muted small" title={p.age_basis ?? undefined}>
-                      {dur(p.age_seconds)} old
-                      {p.tx_count != null
-                        ? ` · ${num(p.tx_count)}${p.tx_count_exact ? "" : "+"} txs`
-                        : ""}
                     </span>
-                  )}
-                  <span className="muted small"
-                        title={`RayTrack first saw it ${stamp(p.first_observed)}; last ${stamp(p.last_observed)}`}>
-                    {seenWords(p.first_observed, p.last_observed)}
-                  </span>
+                  ))}
                 </div>
               </div>
               <div className="detail-actions">
-                <StatusControl chain={w.chain} address={w.address}
-                               current={status} onDone={() => { d.reload(); dossier.reload(); }}
-                               compact />
-                <span className="status-control" title="Ongoing watcher monitoring">
-                  <span className="export-label">monitor</span>
-                  <WatcherControl chain={w.chain} address={w.address}
-                                  status={watcher.status}
-                                  onDone={() => { d.reload(); dossier.reload(); }} />
-                </span>
                 {/* Owner section 39: [Track] opens the small in-page
-                    modal and tracks through the ONE service. The scheduled
-                    digest stays in the lifecycle view below. */}
-                <button aria-haspopup="dialog" onClick={() => setTrackOpen(true)}>Track</button>
+                    modal and tracks through the ONE service. */}
+                <button className="primary" aria-haspopup="dialog" onClick={() => setTrackOpen(true)}>Track</button>
                 {trackOpen && (
                   <TrackWalletModal chain={w.chain} address={w.address}
                                     onClose={() => setTrackOpen(false)}
                                     onTracked={() => d.reload()} />
                 )}
-                <Link className="button-link"
-                      to={`/admin/compare?w=${w.chain}:${w.address}`}>Compare</Link>
-                <Copy value={w.address} label="copy" />
-                <ExportMenu label="Export"
-                            run={(f) => exportWallet(w.chain, w.address, f)} />
-                {explorer(w.chain, "addr", w.address) && (
-                  <a className="button-link" href={explorer(w.chain, "addr", w.address)!}
-                     target="_blank" rel="noreferrer">Explorer ↗</a>
+                <Copy value={`${window.location.origin}/admin/wallets/${w.chain}/${w.address}`}
+                      label="Copy link" />
+                {link && (
+                  <a className="button-link" href={link} target="_blank" rel="noreferrer">Explorer ↗</a>
                 )}
-                <PinButton entity={{
-                  kind: "wallet",
-                  href: `/admin/wallets/${w.chain}/${w.address}`,
-                  label: nick ?? short(w.address, 6, 4), chain: w.chain,
-                }} />
+                <MoreMenu chain={w.chain} address={w.address} status={status}
+                          watcher={watcher.status} label={nick ?? short(w.address, 6, 4)}
+                          onDone={reload} />
               </div>
+              <section id="found" className="wd-found-row">
+                <FoundLine chain={w.chain} d={w.discovery_context} />
+              </section>
             </div>
 
-            <nav className="section-jump" aria-label="Sections">
-              {SECTIONS.filter(([id]) => id !== "linked" || group).map(([id, label]) => (
-                <button key={id} onClick={() => jump(id)}>{label}</button>
-              ))}
-            </nav>
+            {/* What the ledger is waiting on, said above the numbers it
+                explains -- a figure left out beside a running read is a
+                different fact from one left out with none. */}
+            {bf && bfState && bfState !== "COMPLETE" && (
+              <p className="gap-note wd-line">
+                {reading ? (
+                  <>
+                    <b>Reading this wallet's history</b> ({bfState.toLowerCase()}
+                    {bf.provider ? ` · ${bf.provider}` : ""}
+                    {bf.tx_seen ? ` · ${bf.tx_seen.toLocaleString()} transactions so far` : ""}).
+                    The figures fill in as it lands; this page re-checks every 10s.
+                  </>
+                ) : bfState === "PARTIAL" ? (
+                  <>
+                    <b>History read part-way</b>
+                    {bf.tx_seen ? ` — ${bf.tx_seen.toLocaleString()} transactions, ${(bf.trades_new ?? 0).toLocaleString()} trades recorded` : ""}.
+                    {bf.stopped ? ` ${bf.stopped}.` : ""} Figures cover what was read.
+                  </>
+                ) : bfState === "FAILED" || bfState === "RATE_LIMITED" ? (
+                  <><b>History read {bfState === "RATE_LIMITED" ? "rate-limited" : "failed"}</b>
+                    {bf.error ? ` — ${bf.error}` : ""}. It retries on its own.</>
+                ) : (
+                  <><b>History not read yet.</b> Figures are what alerts recorded.</>
+                )}
+              </p>
+            )}
 
-            <section id="found">
-              <FoundBecause chain={w.chain} d={w.discovery_context} />
-            </section>
-
-            {/* A dormant wallet's evidence leads (hardening brief, Part 22):
-                when it slept, when it woke, what it bought, at what cap, and
-                what that re-entry returned. It sat behind the Details tabs,
-                so a wallet ranked on dormant returns showed no evidence. */}
+            {/* A dormant wallet's evidence leads (hardening brief, Part 22),
+                in one line; the full panel is in Full analysis. */}
             {w.dormant?.applies && (
               <section id="dormancy">
-                <DormantEvidence chain={w.chain} d={w.dormant} />
+                <DormantLine chain={w.chain} d={w.dormant} />
               </section>
             )}
 
             <section id="money">
-              {/* What the ledger is waiting on, said above the numbers it
-                  explains -- NOT MEASURED beside a running read is a
-                  different fact from NOT MEASURED with none. */}
-              {bf && bfState && bfState !== "COMPLETE" && (
-                <div className="gap-note" style={{ marginBottom: 10 }}>
-                  {reading ? (
-                    <>
-                      <b>Reading this wallet's history</b> ({bfState.toLowerCase()}
-                      {bf.provider ? ` · ${bf.provider}` : ""}
-                      {bf.tx_seen ? ` · ${bf.tx_seen.toLocaleString()} transactions so far` : ""}).
-                      The figures below fill in as it lands; this page re-checks every 10s.
-                    </>
-                  ) : bfState === "PARTIAL" ? (
-                    <>
-                      <b>History read part-way</b>
-                      {bf.tx_seen ? ` — ${bf.tx_seen.toLocaleString()} transactions, ${(bf.trades_new ?? 0).toLocaleString()} trades recorded` : ""}.
-                      {bf.stopped ? ` ${bf.stopped}.` : ""} Figures cover what was read.
-                    </>
-                  ) : bfState === "FAILED" || bfState === "RATE_LIMITED" ? (
-                    <><b>History read {bfState === "RATE_LIMITED" ? "rate-limited" : "failed"}</b>
-                      {bf.error ? ` — ${bf.error}` : ""}. It retries on its own.</>
-                  ) : (
-                    <><b>History not read yet.</b> Figures below are what alerts recorded.</>
-                  )}
-                </div>
-              )}
-              <FinancialSnapshot f={w.financials} />
-              <ReconciliationNotes r={w.reconciliation} />
+              <WalletKpis f={w.financials} p={w.performance}
+                          mode={w.profile?.coverage_mode ?? q?.coverage_mode} />
+              <ConfidenceLine f={w.financials} p={w.performance} q={q} r={w.reconciliation} />
+            </section>
+
+            <div className="wd-pair">
+              <section id="quality">
+                <WalletWhy q={q} />
+              </section>
+              <section id="windows">
+                <WalletWindows p={w.performance} />
+              </section>
+            </div>
+
+            <section id="holdings">
+              <OpenPositions chain={w.chain} rows={w.positions?.open ?? w.holdings?.rows}
+                             verified={(w.positions?.holding_verified
+                                        ?? w.financials?.holding_verified) === true} />
+            </section>
+
+            <section id="results">
+              <WinsLosses chain={w.chain} o={w.outcomes} />
+            </section>
+
+            {/* Only when the wallet is in an operator group: evidence and
+                strength (POSSIBLE / LIKELY), never more than that. */}
+            {group && (
+              <section id="linked">
+                <LinkedWallets chain={w.chain} address={w.address} group={group} />
+              </section>
+            )}
+
+            <details className="wd-full" open={full}
+                     onToggle={(e) => setFull((e.currentTarget as HTMLDetailsElement).open)}>
+              <summary>Full analysis</summary>
+              {full && (<>
+            {w.dormant?.applies && (
+              <section id="dormancy-evidence">
+                <DormantEvidence chain={w.chain} d={w.dormant} />
+              </section>
+            )}
+
+            {/* Every verdict with its reasons (.387): separate verdicts,
+                never one score. */}
+            <section id="verdicts">
+              <QualityPanel q={w.quality} generatedAt={w.generated_at} />
             </section>
 
             <section id="performance">
@@ -377,58 +464,50 @@ export default function WalletDetail() {
                         horizon={horizon} onHorizon={setHorizon} />
             </section>
 
-            {/* Top five holdings only: the full open/closed position tables,
-                token performance and the trade activity feed were removed on
-                request -- the wins and losses below carry the results. */}
-            <section id="holdings">
-              <TopHoldings chain={w.chain} h={w.holdings}
-                           address={w.address} onRefreshed={d.reload} />
-            </section>
-
-            <section id="results">
-              <Outcomes chain={w.chain} o={w.outcomes} order={outcomeOrder}
-                        onOrder={setOutcomeOrder} address={w.address} />
-            </section>
-
-            {/* The quality engine (.387), from the SAME request -- the
-                terminal's `quality` section and the horizon table the P&L
-                panel above reads, so no new clock and no second figure.
-                Separate verdicts, never one score; every one opens to its
-                evidence and to what the next rung still needs. */}
-            <section id="quality">
-              <QualityPanel q={w.quality} generatedAt={w.generated_at} />
-            </section>
-
             <section id="metrics">
               <WalletMetrics p={w.performance} q={w.quality} />
+            </section>
+
+            {/* Every window the ledger computes (60D, 180D, Last 100 too),
+                measured rows only, on the same win-rate records. */}
+            <section id="every-window">
+              <WalletRecency p={w.performance} />
             </section>
 
             <section id="charts">
               <WalletCharts p={w.performance} positions={w.positions} />
             </section>
 
-            {/* What the token did after the wallet's OWN buys, from the
-                same request (the terminal's quality section). Sampled, and
-                says so; an unknown horizon is UNKNOWN, never 0%. */}
-            <section id="forward">
-              <ForwardReturns f={w.quality?.forward_returns} />
+            <section id="outcomes">
+              <Outcomes chain={w.chain} o={w.outcomes} order={outcomeOrder}
+                        onOrder={setOutcomeOrder} address={w.address} />
             </section>
+
+            {/* What the token did after the wallet's OWN buys, from the
+                same request (the terminal's quality section). Drawn only
+                when something was measured forward. */}
+            {w.quality?.forward_returns?.stats && (
+              <section id="forward">
+                <ForwardReturns f={w.quality?.forward_returns} />
+              </section>
+            )}
 
             {/* Entry quality, capture, exit efficiency and size, from the
                 same document (no new clock); the per-buy table loads only
-                when opened. Added below Followability, never between. */}
-            <section id="trade-quality">
-              <TradeQuality chain={w.chain} address={w.address}
-                            t={w.quality?.trade_quality} />
-            </section>
-
-            {/* Only when the wallet is in an operator group: evidence and
-                strength (POSSIBLE / LIKELY), never "verified". */}
-            {group && (
-              <section id="linked">
-                <LinkedWallets chain={w.chain} address={w.address} group={group} />
+                when opened. Drawn only when a buy was measured. */}
+            {w.quality?.trade_quality?.measured && (
+              <section id="trade-quality">
+                <TradeQuality chain={w.chain} address={w.address}
+                              t={w.quality?.trade_quality} />
               </section>
             )}
+
+            {/* Each figure's source, age and coverage, and why two of them
+                disagree -- the full statements behind the one line. */}
+            <section id="sources">
+              <ReconciliationNotes r={w.reconciliation} />
+              <OutsideLedger f={w.financials} />
+            </section>
 
             <section id="details">
               <Panel title="Details"
@@ -599,6 +678,8 @@ export default function WalletDetail() {
               </details>
             </>)}
             </section>
+              </>)}
+            </details>
           </>
         );
       }}
@@ -606,5 +687,3 @@ export default function WalletDetail() {
     </>
   );
 }
-
-/** The trade ledger with its own filter bar and pager. */

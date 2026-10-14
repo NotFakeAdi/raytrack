@@ -35,7 +35,7 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/lib/intel.ts` | Wallet-intelligence shapes, the status/window vocabulary, and the export helpers |
 | `src/components/DataTable.tsx` | Sortable/paginated table + `ScoreChip` (a number with its reasoning on hover) |
 | `src/components/TableFrame.tsx` | The ONE frame both `DataTable` and `ui.Table` render through: scroll box with shadow edges (`data-fade`), visible scrollbar, keyboard focus once it overflows, the tools row (jumps, "N more columns", Columns), the foot cue, `BOX_ROWS`. Imports only react/motion/icons (ui.tsx renders it) |
-| `src/components/WalletIntel.tsx` | Every section of the wallet terminal. Evidence first; a missing number renders as its REASON |
+| `src/components/WalletIntel.tsx` | Every section of the wallet terminal. Evidence first; on the concise page a figure the record cannot produce is LEFT OUT (never "not read"), and a value that is shown says its basis |
 | `src/lib/walletintel.ts` | The wallet document's shapes, the horizons, and `from=` — the investigation context that travels in the URL |
 | `src/components/WalletActions.tsx` | Every per-wallet control. §29: no decorative buttons |
 | `src/components/WalletTrackPanel.tsx` | The wallet tracking form, built from `/intel/tracking/vocabulary` |
@@ -160,8 +160,9 @@ the complaint was never "make it smaller" or "make it cleverer" -- it was
 always the HOLES, and three of those four attempts answered it by removing
 content. The page is `551c8be`'s otherwise: ten full panels, every one
 showing what it always showed. Do not improve it. Fill a slot it already has with better data if asked;
-never move, merge, hide, restyle or compress one -- the same rule that
-already governs the wallet page.
+never move, merge, hide, restyle or compress one. (The wallet page had the
+same rule until the owner asked for its redesign on 2026-10-14 -- see "one
+concise screen" below; a redesign happens when the owner asks, not before.)
 
 **A descendant selector will reach inside a component you did not mean.**
 `.cand-scores span { display: flex }` also matched the hover card's own spans —
@@ -251,16 +252,56 @@ waiting after 900ms is revealed. When a sweep in a hidden pane reports
 To verify a UI change in a real browser, use the `verify-dashboard`
 skill (seeded store, stubbed workers, QA-only token).
 
-**The wallet page's layout is the owner's choice -- do not redesign it.**
-Three redesigns in a row (`.177` compact strips and tables, `.179` shortened
-cards) were each reverted on request; `.180` restored the `.176` page: the
-full header, Found because / Most recently seen cards, the money cards with
-their context lines, "Why these numbers differ" as a panel, eight-field
-holding cards, the wins/losses tables. Improve it only by filling slots that
-already exist with better data (`wallet_terminal.scan_entries`, named
-tokens, costed share, ages in words), never by moving, merging, hiding or
-restyling them. `test_the_wallet_page_keeps_the_layout_the_owner_chose`
-pins it.
+**The wallet page is one concise screen (owner, 2026-10-14: "too
+scattered ... if u cant fetch then simply eliminate it, we need
+cumulative, not realtime ... you really think I am gonna read this long to
+see a wallet? hell na").** This SUPERSEDES the `.180` rule ("the layout is
+the owner's choice -- do not redesign it"); the owner asked for the
+redesign. For EVERY wallet, in order (`test_the_wallet_page_is_one_concise_screen`):
+- ONE header card: name (editable), chain, address + copy, the verdict word
+  -- the GOOD-ROSTER label when on it (`quality.roster`, from
+  `wallet_roster.membership`, the table the Good tab reads), else trader
+  quality, never "not good" -- the follow word, seen/last trade; actions
+  Track, Copy link, Explorer and ONE `•••` menu (`MoreMenu`,
+  `useAnchorPopover`: lifecycle, monitor, export, compare, pin). Found
+  because is ONE line inside it (`FoundLine`); "last seen on" joins that
+  line only when the latest sighting differs.
+- ONE figure strip (`WalletKpis`), MEASURED tiles only -- a figure the
+  record cannot produce is LEFT OUT, never a "not read" tile; lifetime
+  figures only while the lifetime row is measured; win rates and PF /
+  best-trade share are the Good list's own records
+  (`performance.records` = `wallet_overview.records_from`, which
+  `_build_records` calls too). One muted `ConfidenceLine` under it; a
+  second line only for a reconciliation kind where numbers genuinely
+  differ. The flex strip GROWS its last row (an auto-fit grid leaves holes).
+- Why (`WalletWhy`: <= 4 reasons, the roster's first; concerns; the
+  follow / trader / lifetime chips, no chip for an unreached verdict) beside
+  Windows (`WalletWindows`: 7D/30D/90D/1Y/Lifetime, measured rows with a
+  close only); open positions (`OpenPositions`: priced bags with a known
+  cost in a table, every other bag -- unpriced, unknown cost, cash -- in ONE
+  line, no refresh button); ONE wins & losses table (`WinsLosses`, 5 + 5;
+  Entry timing / MFE 24h / Capture are never columns, only the token's
+  hover when measured, and nothing reads "fetching"); Linked wallets in
+  brief (direct links only, five strongest, a funder's `kind`/`label` from
+  the payload as a tag -- the component infers nothing).
+- Everything else in ONE collapsed `<details className="wd-full">` Full
+  analysis, rendered only while open, each block LEFT OUT when it has no
+  measured value (`WalletMetrics`, `WalletCharts`, `ForwardReturns`,
+  `TradeQuality` return null; unknown figures are counted in one line,
+  never a wall of UNKNOWN). The Details tabs and every export route stay.
+- The review's rules (`test_the_concise_wallet_page_claims_only_what_it_measured`):
+  an UNVERIFIED holding (`holding_verified` false: alerted buys, or a
+  backfill with no balance read) makes the total "P&L if still held" and
+  the positions column "If still held" with the caveat always said --
+  never decided from `source === "ledger"`; "0 closed" only where exits
+  are visible (`coverage_mode`); EVERY win rate / window profit factor on
+  the page is a record (`records_from(hz, windows=PAGE_WINDOWS)`), so the
+  Windows table and Full analysis's Every window (`WalletRecency`) cannot
+  print "100% of 2" beside a strip that refused it; the balance read's age
+  is IN the Portfolio tile; Wins & losses is always the P&L order (the
+  document sends no `outcome_order`; By ROI / capital asks the outcomes
+  route); an unreached, unexplained verdict row is left out (`Axis`); the
+  provider's 30 days and unbacked proceeds are `OutsideLedger`.
 
 **The Wallets workspace is four tabs.** All wallets (`wallets`) | Good
 wallets (`good-wallets`) | Top traders (`top-traders`, the GOOD wallets found

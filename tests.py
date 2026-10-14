@@ -19132,15 +19132,23 @@ def test_a_row_the_ledger_cannot_cost_says_so_rather_than_not_measured():
     check("and has a sentence for it",
           'not_applicable: "NOT APPLICABLE"' in ui, True)
 
+    # The concise page (owner, 2026-10-14) draws no holding cards: the coin
+    # and the stablecoins are CASH on the open-positions line, never a
+    # position row with NOT MEASURED cells; a token nobody quotes is counted
+    # on that line, never a row of dashes; and nothing tells the reader to
+    # press a refresh at all.
     page = io.open("dashboard/web/src/components/WalletIntel.tsx",
                    encoding="utf-8").read()
-    check("the cost cells carry the row's own state and reason",
-          page.count('state={(r.cost_state === "not_applicable"'), 2)
-    check("entry MC does not tell a not-applicable row to press refresh",
-          '"not a position the ledger costs"' in page, True)
-    check("nor does MC now", '"not tracked as a position"' in page, True)
-    check("nor does the age cell say a buy is missing",
-          '"the ledger does not age this"' in page, True)
+    op = page[page.index("export function OpenPositions"):
+              page.index("/** Where the numbers come from")]
+    check("a not-applicable row is cash, never a position the ledger costs",
+          'const cashLike = (r: Holding) => !!r.native || r.cost_state === "not_applicable";'
+          in op and "text: `cash ${usd(" in op, True)
+    check("an unquoted token is counted on the one line, not drawn as a row",
+          ("const unpriced = bags.filter((r) => r.value_usd == null);" in op,
+           "without a recent price" in op), (True, True))
+    check("and no cell tells anyone to press refresh",
+          ("press refresh" in page, "Refresh prices" in page), (False, False))
 
 
 def test_a_floor_never_becomes_a_total_on_the_wallet_page():
@@ -34581,17 +34589,184 @@ def test_no_core_module_uses_a_name_it_never_defined():
     check("no core module uses a name it never defined", bad, [])
 
 
-def test_the_wallet_page_keeps_the_layout_the_owner_chose():
-    """The owner's call, after three redesigns (.177 compact strips and
-    tables, .179 shortened cards): "from prev, this was good ... make it
-    precise". The .176 page is the layout -- Found because / Most recently
-    seen cards, the money cards with their context lines, "Why these numbers
-    differ" as a panel, eight-field holding cards, the wins/losses tables and
-    the full header -- and only data precision is added to it: the scan's
-    holding in the capital slot, the scan's category, named tokens, the
-    costed share, price ages in words. And a scanned whale's Entry MC is
-    never the cap at the scan ($910K where it bought at $250K)."""
+def test_the_windows_table_and_the_strip_print_one_win_rate():
+    """The adversarial review of the concise wallet page: the Windows table
+    printed `position_win_rate` however few positions were graded ("30D
+    100% of 2") right beside a figure strip that REFUSED 30D for the same
+    two lucky round trips (the Good list's floor, `WIN_RATE_MIN_GRADED`) --
+    two sources for one number on one screen. Every win rate the page
+    prints is now a record from `records_from(hz, windows=PAGE_WINDOWS)`,
+    and Full analysis's every-window table (the old Recency rows, 60D /
+    180D / Last 100, which the concise page had dropped) reads the same."""
     import io
+    import time
+    from services import wallet_overview as wo
+    from services import wallet_terminal as wt
+    _fresh_store()
+    now = int(time.time())
+    W = "Windows" + "w" * 37
+    # Seen for 50 days (so 7D and 30D are covered), two winning round trips
+    # inside them, a third before them.
+    _q_wallet(W, [("WinTokA" + "a" * 37, 100.0, 300.0, 50, 45),
+                  ("WinTokB" + "b" * 37, 100.0, 200.0, 8, 5),
+                  ("WinTokC" + "c" * 37, 100.0, 150.0, 6, 3)], now)
+    doc = wt.intelligence("solana", W)
+    hz, rec = doc["performance"]["horizons"], doc["performance"]["records"]
+    check("the ledger's 30D row would print 100% over two graded positions",
+          (hz["30d"]["state"], hz["30d"]["graded_positions"], hz["30d"]["position_win_rate"]),
+          ("measured", 2, 100.0))
+    check("THE CALL: the page's document refuses it, as the Good list does",
+          (rec["30d"]["state"], rec["30d"]["win_rate"],
+           f"needs {wo.WIN_RATE_MIN_GRADED}" in rec["30d"]["why"]),
+          ("insufficient", None, True))
+    check("every window the page prints has a record, lifetime included",
+          [k for k in wo.PAGE_WINDOWS if k not in rec], [])
+    check("the 7D and lifetime rows are refused under the same floor, in words",
+          (rec["7d"]["win_rate"], rec["all"]["win_rate"],
+           "in its recorded history" in rec["all"]["why"]), (None, None, True))
+    check("built by the one function, over the page's own horizon table",
+          rec, wo.records_from(hz, windows=wo.PAGE_WINDOWS))
+    check("and the Good list still asks for its three windows only",
+          sorted(wo.records_from(hz)), ["30d", "60d", "90d", "lifetime"])
+    q = io.open("dashboard/web/src/components/WalletQuality.tsx", encoding="utf-8").read()
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    ratios = q[q.index("function windowRatios"):q.index("export function WalletWindows")]
+    win = q[q.index("export function WalletWindows"):q.index("const RECENCY")]
+    rcy = q[q.index("export function WalletRecency"):q.index("function pair(")]
+    check("the ratios read the record, never the raw horizon win rate",
+          ("p?.records?.[k]" in ratios, 'rec?.state === "measured"' in ratios,
+           "p?.records?.lifetime" in ratios, "position_win_rate" in ratios),
+          (True, True, True, False))
+    check("Windows and Every window both print through it, and nothing else",
+          ("windowRatios(p, k, h)" in win, "position_win_rate" in win,
+           "windowRatios(p, k, h)" in rcy, "position_win_rate" in rcy),
+          (True, False, True, False))
+    check("Every window lists the windows the concise table leaves out",
+          ("RECENCY.map(" in rcy, '["last100", "Last 100"]' in q,
+           'x.h?.state === "measured"' in rcy), (True, True, True))
+    full = page.index('<details className="wd-full"')
+    check("and sits inside Full analysis",
+          page.index("<WalletRecency") > full, True)
+
+
+def test_the_concise_wallet_page_claims_only_what_it_measured():
+    """The adversarial review of the concise wallet page, each a claim the
+    data did not support or content dropped instead of moved:
+    1. Total P&L added "value if still held" for a wallet whose holdings
+       are NOT verified ($10K into a 5x printed +$40K for a wallet that may
+       have sold months ago), and the positions caveat followed
+       `source === "ledger"` instead of `holding_verified`;
+    2. an alerted-buys wallet drew "0 · N" closed -- its sells are never
+       seen, so 0 was not measured;
+    4. the portfolio read's age was only in a hover;
+    5. "opened by address or from a list" asserted a guess;
+    6. "best ... worst" headed a ROI-ordered table when `res=roi` was set;
+    7. a measured Trade quality panel with all eight medians unknown;
+    8. NOT MEASURED verdict rows in Full analysis;
+    9. reasons cut to one line with an ellipsis;
+    10. the provider's own 30 days and unbacked proceeds were dropped;
+    11. two docs still said the page reads "fetching"."""
+    import io
+    import time
+    from data import repo
+    from data.models import Trade
+    from services import wallet_terminal as wt
+    _fresh_store()
+    now = int(time.time())
+    W, TOK = "Unverif" + "w" * 37, "Unverif" + "t" * 37
+    repo.ingest_trade(Trade(chain="solana", tx_hash="unverif1", wallet=W, token=TOK,
+                            side="buy", qty=100, usd=1000, ts=now - 3600, source="watch"))
+    doc = wt.intelligence("solana", W)
+    check("THE CALL: an alerted-buys wallet's document says its holding is unverified",
+          (doc["profile"]["coverage_mode"], doc["financials"]["holding_verified"],
+           doc["positions"]["holding_verified"], doc["financials"]["unrealised_label"]),
+          ("alerted_buys_only", False, False, "value if still held"))
+    check("and the page's document is in P&L order (the note says best / worst)",
+          doc["outcomes"]["order_by"], "pnl")
+
+    comp = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    q = io.open("dashboard/web/src/components/WalletQuality.tsx", encoding="utf-8").read()
+    tq = io.open("dashboard/web/src/components/TradeQuality.tsx", encoding="utf-8").read()
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    kpis = comp[comp.index("export function WalletKpis"):comp.index("const DIFFER_KINDS")]
+    op = comp[comp.index("export function OpenPositions"):comp.index("/** Where the numbers come from")]
+    check("1. unverified, the total is 'P&L if still held' with the ledger's caveat",
+          ('f?.holding_verified === true' in kpis, '"P&L if still held"' in kpis,
+           "f?.holding_note" in kpis), (True, True, True))
+    check("1. positions: the caveat follows holding_verified, never the row source",
+          ('verified ? "Value" : "If still held"' in op, 'source === "ledger"' in op,
+           "w.positions?.holding_verified" in page), (True, False, True))
+    check("2. a zero closed count only where the exits are visible",
+          ('mode !== "alerted_buys_only"' in kpis, "(exitsSeen && life.tokens > 0)" in kpis,
+           "mode={w.profile?.coverage_mode" in page), (True, True, True))
+    check("4. the balance read's age is IN the tile, stale said there",
+          ('className="wd-kpi-sub"' in kpis, "port.fresh === false" in kpis,
+           ".wd-kpi-sub {" in css), (True, True, True))
+    found = comp[comp.index("export function FoundLine"):comp.index("export function DormantLine")]
+    check("5. no sighting: 'may have been', or where it was opened from",
+          ("it may have been reached by address" in found, "opened by address or from a list" in found,
+           "`opened from ${opened}`" in found), (True, False, True))
+    wl_ = comp[comp.index("const ORDER_WORDS"):comp.index("export function Outcomes")]
+    oc = comp[comp.index("export function Outcomes"):comp.index("export function TokenPerformance")]
+    check("6. the document sends no outcome order; By ROI asks its own route",
+          ("outcome_order" in page, "intelPath(chain, address, from)" in page,
+           'order !== "pnl"' in oc), (False, True, True))
+    check("6. and the note words itself from the order the server used",
+          ('o?.order_by ?? "pnl"' in wl_, "ORDER_WORDS[by]" in wl_), (True, True))
+    check("7. a Trade quality panel with every median unknown is left out",
+          "if (unknown === Object.keys(v).length) return null;" in tq, True)
+    axis = q[q.index("function Axis("):q.index("export function QualityPanel")]
+    check("8. an unreached, unexplained verdict row is left out",
+          "if (!state && children == null && !why?.length && !missing?.length) return null;" in axis,
+          True)
+    why_css = css[css.index(".wd-why li"):css.index("}", css.index(".wd-why li"))]
+    differ_css = css[css.index(".wd-differ {"):css.index("}", css.index(".wd-differ {"))]
+    check("9. a reason is never cut to one line with an ellipsis",
+          ("nowrap" in why_css, "ellipsis" in why_css, "-webkit-line-clamp: 2" in differ_css,
+           "nowrap" in differ_css), (False, False, True, False))
+    ol = comp[comp.index("export function OutsideLedger"):comp.index("export function Positions")]
+    full = page.index('<details className="wd-full"')
+    check("10. the provider's own figures and unbacked proceeds are back, in Full analysis",
+          ("Provider-reported" in ol, "never added to RayTrack's" in ol,
+           "proceeds, not counted as profit" in ol, page.index("<OutsideLedger") > full),
+          (True, True, True, True))
+    rule = io.open(".claude/rules/wallet-ledger.md", encoding="utf-8").read()
+    pmap = io.open("docs/CLAUDE_PROJECT_MAP.md", encoding="utf-8").read()
+    check("11. the docs no longer say the page reads 'fetching'",
+          ("the page prints value / `fetching`" in rule, 'queues a window and reads "fetching"' in pmap),
+          (False, False))
+
+
+def test_the_wallet_page_is_one_concise_screen():
+    """The owner, 2026-10-14, with screenshots of one wallet's page: "it's
+    tooo big, it's exactly what I need but it's too scattered ... empty
+    spaces ... if u cant fetch then simply eliminate it, we need cumulative,
+    not realtime if not valid ... precise info needed, it's raw ... it's
+    just noise ... you really think I am gonna read this long to see a
+    wallet? hell na ... linked wallets, see if it's actually a real wallet
+    or a universal airdrop wallet, or a potential exchange wallet. Apply
+    these changes globally to all existing wallets and for future."
+
+    It SUPERSEDES the .180 rule (and this test's predecessor, "the wallet
+    page keeps the layout the owner chose"). For EVERY wallet the page is:
+    ONE header card -- the verdict word from the GOOD ROSTER (else trader
+    quality, never "not good"), the follow word, Track / Copy link /
+    Explorer and ONE menu for the rest -- with Found because as one line;
+    ONE strip of MEASURED figures (the Good list's own win rates) and one
+    line of confidence; Why beside Windows; open positions with every
+    unpriced bag in one line; ONE wins/losses table without the fetch-only
+    columns; linked wallets in brief, each funder's kind as a tag; and
+    everything else in ONE collapsed Full analysis, each block left out
+    when nothing in it was measured. A scanned whale's Entry MC is still
+    never the cap at the scan ($910K where it bought at $250K)."""
+    import inspect
+    import io
+    import time
+    from data import repo
+    from data.models import Trade
+    from services import wallet_overview as wo
+    from services import wallet_roster as WR
     from services import wallet_terminal as wt
     scan = wt._observation_row({"source": "discovery", "alert_type": "wallet_discovery",
                                 "evidence": {}, "token_context": {"mcap": 910_000.0,
@@ -34603,18 +34778,112 @@ def test_the_wallet_page_keeps_the_layout_the_owner_chose():
                                  "evidence": {}, "token_context": {"mcap": 500_000.0}})
     check("an alert sighting still does -- it fired at the buy",
           alert["entry_mcap"], 500_000.0)
-    comp = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
-    check("the chosen layout: sighting cards, money cards, differ panel, holding cards",
-          ('title="Found because"' in comp and 'title="Most recently seen"' in comp
-           and 'className="fin-hero"' in comp and 'title="Why these numbers differ"' in comp
-           and 'className="holding-cards"' in comp and 'className="kpi-strip"' not in comp), True)
-    check("with precision only: the scan's holding, its category, the costed share",
-          ("Held at scan" in comp and "(f.categories ?? []).length" in comp
-           and "% costed" in comp and "`read ${dur(age)} ago`" in comp), True)
+
+    # THE CALL: the page's one document carries the roster row and the Good
+    # list's own records, over the page's own horizon table.
+    _fresh_store()
+    now = int(time.time())
+    G, N = "Concise" + "g" * 37, "Concise" + "n" * 37
+    WR.build(now=now - 10)
+    WR.observe("solana", G, _roster_put(G, _roster_q("PROVEN")), now=now)
+    repo.ingest_trade(Trade(chain="solana", tx_hash="concise1", wallet=N,
+                            token="ConciseTok" + "t" * 34, side="buy", qty=10,
+                            usd=100, ts=now - 86400, source="t"))
+    good, plain = wt.intelligence("solana", G), wt.intelligence("solana", N)
+    check("a roster wallet's document carries the roster row it is on",
+          (good["quality"]["roster"]["good"], good["quality"]["roster"]["label"]),
+          (True, "PROVEN"))
+    check("a wallet off the roster says so -- the header then shows its trader "
+          "quality, never 'not good'",
+          plain["quality"]["roster"], {"good": False, "label": None, "reason": None})
+    check("the figure strip's records are the Good list's, over the page's horizons",
+          plain["performance"]["records"],
+          wo.records_from(plain["performance"]["horizons"], windows=wo.PAGE_WINDOWS))
+    r30 = plain["performance"]["records"]["30d"]
+    check("a window it cannot answer is a state with its why, never 0%",
+          (r30["state"] in ("not_measured", "insufficient"), r30["win_rate"], bool(r30["why"])),
+          (True, None, True))
+    check("and the Good list builds its records with the same function",
+          "records_from(hz)" in inspect.getsource(wo._build_records), True)
+
     page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
-    check("and the full header of the chosen page",
-          ("<StatusControl" in page and "<ExportMenu" in page and "<PinButton" in page
-           and 'className="more-menu"' not in page), True)
+    comp = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
+    q = io.open("dashboard/web/src/components/WalletQuality.tsx", encoding="utf-8").read()
+    lw = io.open("dashboard/web/src/components/LinkedWallets.tsx", encoding="utf-8").read()
+    full = page.index('<details className="wd-full"')
+    order = [page.index(s) for s in (
+        '<section id="found"', '<section id="dormancy">', '<section id="money">',
+        '<section id="quality">', '<section id="windows">', '<section id="holdings">',
+        '<section id="results">', '<section id="linked">')]
+    check("top to bottom: header + Found because, dormancy, figures, why, windows, "
+          "positions, wins/losses, links -- then Full analysis",
+          order == sorted(order) and order[-1] < full, True)
+    check("everything else is inside the ONE collapsed Full analysis",
+          all(page.index(f'<section id="{s}">') > full for s in (
+              "verdicts", "performance", "metrics", "charts", "outcomes", "forward",
+              "trade-quality", "sources", "details")), True)
+    check("no section tabs, no second sighting card, no money cards, no holding cards",
+          ('className="section-jump"' in page, "Most recently seen" in comp,
+           'className="fin-hero"' in page, 'className="holding-cards"' in comp,
+           "<FinancialSnapshot" in page, "<TopHoldings" in page), (False,) * 6)
+    head = page[page.index('<div className="detail-actions">'):page.index('<section id="found"')]
+    menu = page[page.index("function MoreMenu"):page.index("export default function WalletDetail")]
+    check("the header's actions are Track, Copy link, Explorer and ONE menu",
+          ("setTrackOpen(true)" in head, 'label="Copy link"' in head, "Explorer ↗" in head,
+           "<MoreMenu" in head, head.count("<button")), (True, True, True, True, 1))
+    check("the menu holds the rest: lifecycle, monitor, export, compare, pin",
+          all(s in menu for s in ("useAnchorPopover()", "<StatusControl", "<WatcherControl",
+                                  "<ExportMenu", "/admin/compare", "<PinButton")), True)
+    check("and none of them sits in the header row itself",
+          any(s in head for s in ("<StatusControl", "<ExportMenu", "<PinButton")), False)
+    check("the verdict word is the roster's label when on it, else trader quality",
+          ("if (q?.roster?.good)" in page, "good · {lower(q.roster.label)" in page,
+           "{lower(q.trader_quality)}" in page), (True, True, True))
+    kpis = comp[comp.index("export function WalletKpis"):comp.index("const DIFFER_KINDS")]
+    check("the figure strip draws measured figures only -- a missing one is left "
+          "out, never 'not read'",
+          ("if (!tiles.length) return null;" in kpis, "not read" in kpis,
+           "DataState" in kpis, "p?.records?.[h]" in kpis,
+           'x.r?.state === "measured"' in kpis), (True, False, False, True, True))
+    check("one line of confidence replaces the Confidence and differ panels",
+          ("<ConfidenceLine" in page, "trades priced" in comp, "whole history read" in comp,
+           '<Panel title="Confidence"' in q, "<ReconciliationNotes" in page
+           and page.index("<ReconciliationNotes") > full), (True, True, True, False, True))
+    op = comp[comp.index("export function OpenPositions"):comp.index("/** Where the numbers come from")]
+    check("open positions: priced bags in a table, the rest in ONE line, no refresh",
+          ("without a recent price" in op, "at an unknown cost" in op,
+           "<p className=\"wd-rest\">" in op, "press refresh" in comp,
+           "holdings/refresh" in comp), (True, True, True, False, False))
+    check("ONE wins/losses table, no fetch-only columns, never 'fetching'",
+          ('"Entry timing"' in comp, '"MFE 24h"' in comp, '"Capture"' in comp,
+           ">fetching<" in comp, "[...wins, ...losses]" in comp), (False, False, False, False, True))
+    win = q[q.index("export function WalletWindows"):q.index("export function WalletMetrics")]
+    check("Windows lists measured windows only (7D / 30D / 90D / 1Y / Lifetime)",
+          ('x.h?.state === "measured"' in win,
+           '["7d", "7D"], ["30d", "30D"], ["90d", "90D"], ["1y", "1Y"], ["all", "Lifetime"]' in q),
+          (True, True))
+    why = q[q.index("export function WalletWhy"):q.index("const WINDOWS")]
+    check("Why: at most four reasons, the roster's first, and the deciding verdicts",
+          ("reasons.length < 4" in why,
+           "q.roster?.good && q.roster.reason ? q.roster.reason.split(" in why,
+           why.count("<VerdictChip"), "<CharacteristicChips" in why), (True, True, 3, True))
+    check("linked wallets: one line, the five strongest direct links, a funder's kind as a tag",
+          ("const SHOWN = 5;" in lw, "direct.slice(0, SHOWN)" in lw, "f.label || f.kind" in lw,
+           "through another member of the group" in lw), (True, True, True, False))
+    check("Full analysis leaves out a block with nothing measured",
+          ("w.quality?.forward_returns?.stats &&" in page,
+           "w.quality?.trade_quality?.measured &&" in page,
+           "if (!panels.length) return null;" in q,
+           'if (!graded || life.state !== "measured") return null;' in q), (True,) * 4)
+    check("with the precision the old cards had: the scan's holding, its category, "
+          "the costed share",
+          ("held at scan" in comp, "(f.categories ?? []).length" in comp, "% costed" in comp),
+          (True, True, True))
+    rules = io.open(".claude/rules/dashboard.md", encoding="utf-8").read()
+    check("the rule file carries the new layout, and the old 'do not redesign' rule is gone",
+          ("one concise screen" in rules,
+           "The wallet page's layout is the owner's choice -- do not redesign it" in rules),
+          (True, False))
 
 
 def test_an_open_tab_says_when_the_server_has_moved_on():
@@ -44876,8 +45145,11 @@ def test_the_dashboard_moves_once_and_holds_still_for_reduced_motion():
     check("Loading draws the shaped skeleton instead",
           "return <Skeleton rows={rows} />;" in ui, True)
     wallet = _tsx_code("dashboard/web/src/pages/WalletDetail.tsx")
-    check("the wallet page's section jump asks first (leak 3)",
-          'scrollIntoView({ behavior: scrollBehavior(), block: "start" })' in wallet, True)
+    # The concise wallet page (owner, 2026-10-14) has no section jump at
+    # all; whatever scrolls on it must still ask first (leak 3).
+    check("the wallet page never scrolls without asking first (leak 3)",
+          "scrollIntoView(" not in wallet
+          or 'scrollIntoView({ behavior: scrollBehavior(), block: "start" })' in wallet, True)
     check("and no page hard-codes a smooth scroll any more", smooth, [])
     check("scrollBehavior is a jump under reduced motion",
           'return reducedMotion() ? "auto" : "smooth";' in motion, True)
@@ -48706,16 +48978,21 @@ def test_the_wallet_page_shows_the_engine_without_moving_the_owners_layout():
     """Section 35/49: the profile gains WHY THIS WALLET MATTERS, the verdicts
     with their reasons, PERFORMANCE / CONSISTENCY / RECENCY / CONFIDENCE and
     four charts -- all BELOW the owner's pinned sections, read from the same
-    request (no new clock), and a refused window prints no figures."""
+    request (no new clock), and a refused window prints no figures.
+
+    Since the owner's 2026-10-14 concise page: the WHY block and the
+    measured Windows sit on the page, and the full verdicts, the metrics
+    panels and the charts are in Full analysis -- still one document."""
     import io
     page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
     i = {s: page.index(f'<section id="{s}">') for s in
-         ("money", "performance", "holdings", "results", "quality", "metrics",
-          "charts", "details")}
-    check("the new sections sit between the owner's last section and Details",
-          i["results"] < i["quality"] < i["metrics"] < i["charts"] < i["details"], True)
-    check("and the owner's order is unchanged",
-          i["money"] < i["performance"] < i["holdings"] < i["results"], True)
+         ("money", "quality", "windows", "holdings", "results", "verdicts",
+          "metrics", "charts", "details")}
+    full = page.index('<details className="wd-full"')
+    check("why and windows sit on the page, under the figures",
+          i["money"] < i["quality"] < i["windows"] < i["holdings"] < i["results"] < full, True)
+    check("the full verdicts, the metrics and the charts are in Full analysis",
+          full < i["verdicts"] < i["metrics"] < i["charts"] < i["details"], True)
     check("no new clock: the page still has its three reads plus the in-flight one",
           page.count("useLive<"), 4)
     q = io.open("dashboard/web/src/components/WalletQuality.tsx", encoding="utf-8").read()
@@ -48724,7 +49001,8 @@ def test_the_wallet_page_shows_the_engine_without_moving_the_owners_layout():
                                              "Characteristics", "Behaviour",
                                              "Signal quality", "Data confidence")), True)
     check("why this wallet matters reads why_notable", "q.why_notable" in q, True)
-    check("a refused window shows no figures", "const usable = measured ||" in q, True)
+    check("a refused window shows no figures -- it is left out of Windows",
+          'x.h?.state === "measured"' in q, True)
     check("the per-token charts say they are per token",
           "Outcome by token" in q and "Holding span by token" in q, True)
     check("no charting dependency was added",
@@ -49395,15 +49673,15 @@ def test_the_wallet_page_shows_forward_returns_and_unknown_stays_unknown():
     comp = io.open("dashboard/web/src/components/ForwardReturns.tsx", encoding="utf-8").read()
     check("the page renders the section from the same document",
           "<ForwardReturns f={w.quality?.forward_returns} />" in page, True)
-    order = [s for s in ("found", "money", "performance", "holdings", "results",
-                         "quality", "metrics", "charts", "forward", "linked",
-                         "details")]
-    pos = [page.index(f'["{s}", ') for s in order]
-    check("added below the owner's sections, never between them",
-          pos == sorted(pos), True)
-    check("unknown renders as UNKNOWN and the sampling limit is stated",
-          'state="unknown"' in comp and "Sampled about every" in comp
-          and "short horizons are often unknown" in comp, True)
+    # The concise page (owner, 2026-10-14): in Full analysis, and only when
+    # something was measured forward -- never a panel of UNKNOWN.
+    check("in Full analysis, drawn only when a buy was measured forward",
+          (page.index('<details className="wd-full"') < page.index('<section id="forward">'),
+           "w.quality?.forward_returns?.stats &&" in page), (True, True))
+    check("unknown is left out and COUNTED, never 0%, and the sampling limit is stated",
+          "unknown, not 0, and left out" in comp and "Sampled about every" in comp
+          and "short horizons are often unknown" in comp
+          and "if (!s || !s.n || v === null) return null;" in comp, True)
 
 
 def test_top_wallets_rows_carry_forward_aggregates_from_the_batch():
@@ -55301,9 +55579,12 @@ def test_every_position_stat_the_ledger_computes_reaches_the_wallet_page_and_top
           sorted(k for k in keys if f"life.{k}" not in q), [])
     panels = q[q.index("export function WalletMetrics"):
                q.index("function Histogram")]
+    # Recency became the page's Windows table plus Full analysis's Every
+    # window (`WalletRecency`, above this window), and Confidence its one
+    # line (the owner's concise page, 2026-10-14); the figures stay here.
     check("inside the existing panels -- no new Panel was added",
           re.findall(r'<Panel title="([^"]+)"', panels),
-          ["Performance", "Consistency", "Recency", "Confidence"])
+          ["Performance", "Consistency"])
     check("Top Wallets rows carry every stat too",
           sorted(k for k in keys if k not in tw._POSITION_FIELDS
                  and k not in ("closed_positions",)), [])
@@ -55749,12 +56030,15 @@ def test_the_wallet_page_shows_trade_quality_below_followability_with_entries_pe
           ("_fr.buy_rows(" in route and "measure" not in route.split('"""')[2]
            and "provider" not in route.split('"""')[2]), True)
     page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    # The concise page (owner, 2026-10-14) has no section tabs; the order
+    # holds inside Full analysis, and the section is drawn only when a buy
+    # was measured.
     check("the section sits below Followability, never between",
-          page.index('["forward", ') < page.index('["trade-quality", ')
-          < page.index('["linked", ')
-          and page.index('<section id="forward">')
+          page.index('<details className="wd-full"')
+          < page.index('<section id="forward">')
           < page.index('<section id="trade-quality">')
-          < page.index('<section id="details">'), True)
+          < page.index('<section id="details">')
+          and "w.quality?.trade_quality?.measured &&" in page, True)
     check("from the page's one document -- still four reads",
           ("t={w.quality?.trade_quality}" in page, page.count("useLive<")),
           (True, 4))
@@ -55768,9 +56052,11 @@ def test_the_wallet_page_shows_trade_quality_below_followability_with_entries_pe
           and "useLive" not in comp, True)
     wi = io.open("dashboard/web/src/components/WalletIntel.tsx",
                  encoding="utf-8").read()
-    check("the wins/losses table gains entry columns",
-          all(s in wi for s in ('"Entry timing"', '"MFE 24h"', '"Capture"',
-                                "r.entry?.entry_timing")), True)
+    # The owner, 2026-10-14: "if u cant fetch then simply eliminate it" --
+    # the entry quality rides the token's hover, never three columns.
+    check("the wins/losses rows carry the entry quality on the token's hover",
+          ("r.entry?.entry_timing" in wi, "<span title={outcomeHover(r)}>" in wi,
+           '"Entry timing"' in wi), (True, True, False))
 
 
 def test_a_token_sent_to_a_linked_wallet_is_not_a_sell_and_grades_nothing():
@@ -57614,8 +57900,11 @@ def test_every_wallet_figure_says_where_it_came_from():
     check("Top Traders' hints and money cells read the server's methods",
           ("m.profit_factor" in page, "<Prov" in page), (True, True))
     wq_src = src("components/WalletQuality.tsx")
+    # Since the concise page (owner, 2026-10-14) a figure is drawn by `fig`
+    # only when measured, its provenance passed as the last argument.
     check("the wallet page's figures read the same dictionary",
-          ("q?.methods?.[key]" in wq_src, 'prov={from("profit_factor")}' in wq_src),
+          ("q?.methods?.[key]" in wq_src,
+           'from("profit_factor"))' in wq_src and "prov={prov}" in wq_src),
           (True, True))
     from services import wallet_overview as _wo
     check("no tile is left on the Wallets page to need that hover, and the "
@@ -63170,9 +63459,11 @@ def test_stonk_entry_and_exit_mc_are_averages_that_agree_with_the_roi():
           round(1 + u["roi_pct"] / 100, 6))
     page = io.open("dashboard/web/src/components/WalletIntel.tsx",
                    encoding="utf-8").read()
-    check("the page heads both columns as averages",
-          ('"Avg entry MC", "Peak MC",' in page,
-           '"Avg exit MC", "Held", "Buys", "Sells", "Entry timing"' in page),
+    # One cell since the concise page (owner, 2026-10-14): entry -> exit,
+    # both averages, so their ratio sits beside the ROI it explains.
+    check("the page heads both caps as averages",
+          ('"ROI", "Avg entry → exit MC", "Held"' in page,
+           "<Cap value={r.entry_mcap}" in page and "<Cap value={r.exit_mcap}" in page),
           (True, True))
     tc._want.clear()
 
@@ -63456,12 +63747,15 @@ def test_empty_outcome_cells_fill_from_stored_candles():
 
     page = io.open("dashboard/web/src/components/WalletIntel.tsx",
                    encoding="utf-8").read()
-    check("the page prints the server's cells, fetching, and the at-least "
-          "peak",
+    # The owner, 2026-10-14: "if u cant fetch then simply eliminate it, we
+    # need cumulative, not realtime if not valid" -- the measured cells and
+    # the at-least peak ride the token's hover; nothing reads "fetching".
+    check("the page reads the server's cells and the at-least peak, never "
+          "'fetching'",
           ("r.mfe_24h?.value" in page, "r.capture?.value" in page,
-           "r.timing?.value" in page, ">fetching</span>" in page,
+           "r.timing?.value" in page, ">fetching<" in page,
            'r.peak_mcap_kind === "at_least"' in page),
-          (True, True, True, True, True))
+          (True, True, True, False, True))
     app = io.open("app.py", encoding="utf-8").read()
     check("the worker runs, is supervised, and is on /health",
           ("_candle_worker = asyncio.create_task(candle_worker())" in app,

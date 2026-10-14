@@ -16,6 +16,7 @@
 import type { State } from "./ui";
 import type { OperatorGroup } from "./operators";
 import type { TrackedAlert, TrackedChip } from "./tracked";
+import type { LifeRecord, WindowRecord } from "../components/WalletSetTable";
 
 export const HORIZONS = ["5d", "7d", "30d", "60d", "90d", "180d", "1y", "all"] as const;
 export type Horizon = (typeof HORIZONS)[number];
@@ -278,6 +279,10 @@ export interface WalletQuality {
   trade_quality?: TradeQuality;
   /** The operator group the wallet sits in, or null (.389). */
   operator_group?: OperatorGroup | null;
+  /** The GOOD-ROSTER row (`wallet_roster.membership`): the header's verdict
+   *  word when `good`. null = the read failed -- the header then shows the
+   *  trader quality, never "not good". */
+  roster?: { good: boolean; label: string | null; reason: string | null } | null;
 }
 
 /** A median with its sample. `n` 0 means unknown -- the value is null. */
@@ -690,6 +695,10 @@ export interface Intel {
     available: string[];
     series: { ts: number; realised_usd: number; invested_usd: number }[];
     note: string;
+    /** The Good list's own records over this horizon table
+     *  (`wallet_overview.records_from`): 30D / 60D / 90D win rates and the
+     *  lifetime consistency, each a state with its why. null = not built. */
+    records?: ({ lifetime?: LifeRecord } & Record<string, WindowRecord | LifeRecord | undefined>) | null;
   };
   holdings: { rows: Holding[]; valued_total_usd: number | null; note: string;
               source?: string };

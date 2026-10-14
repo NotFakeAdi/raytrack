@@ -852,6 +852,16 @@ def quality(chain: str, addr: str, book: dict, prof: dict, port: dict,
         got["operator_group"] = _ops.of_wallet(chain, addr)
     except Exception:                                        # noqa: BLE001
         got["operator_group"] = None
+    # The GOOD-ROSTER row (owner, 2026-10-14: "so you mean still these
+    # wallets are good?"): the page header's verdict word is the roster
+    # label when the wallet is on it, else the trader quality -- the word
+    # the Good wallets tab prints, read from the same table. One indexed
+    # read; None (failed) draws the trader quality, never "not good".
+    try:
+        from services import wallet_roster as _roster
+        got["roster"] = _roster.membership(chain, addr)
+    except Exception:                                        # noqa: BLE001
+        got["roster"] = None
     return got
 
 
@@ -2012,6 +2022,18 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
                      "Unrealised is today's value of positions the period "
                      "touched, against what is left of their cost."),
         }
+        # Every win rate the page prints (the strip's 30D / 60D / 90D, the
+        # Windows table, Full analysis's every-window table) and lifetime
+        # consistency, by the Good list's ONE rule over this same horizon
+        # table: a refused window or too few graded positions is a state
+        # with its why, never a 0% -- and never a different number from
+        # the list the wallet was opened from, or the table beside it.
+        try:
+            from services import wallet_overview as _wo
+            out["performance"]["records"] = _wo.records_from(
+                hz, windows=_wo.PAGE_WINDOWS)
+        except Exception:                                    # noqa: BLE001
+            out["performance"]["records"] = None
     if "holdings" in want:
         out["holdings"] = canon
     if "positions" in want:

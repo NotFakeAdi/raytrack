@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.433",
+        "headline": "The wallet page is one concise screen",
+        "changed": [
+            "<b>One header</b>: name, verdict, follow word, last seen, and Track / "
+            "Copy / Explorer with everything else in one ••• menu. \"Found because\" "
+            "is one line.",
+            "<b>One strip of measured figures</b> (realised, P&amp;L, win rate "
+            "30D/60D/90D, profit factor, expectancy, trades, best-trade share, "
+            "median hold) and one line saying how complete the history is.",
+            "<b>Open positions</b> lists only positions with a stored price; the "
+            "rest are one line. <b>Wins &amp; losses</b> is the top 5 each, without "
+            "the columns that kept saying \"fetching\".",
+            "Charts, forward returns and trade quality are in one collapsed "
+            "<b>Full analysis</b>, and blocks with nothing measured are left out.",
+        ],
+    },
+    {
         "version": "2026.09.25.432",
         "headline": "When the Helius allowance runs out, RayTrack pauses and says so",
         "fixed": [

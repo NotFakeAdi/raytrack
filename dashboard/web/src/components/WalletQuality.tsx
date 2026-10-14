@@ -16,6 +16,7 @@ import { HBars, LineChart } from "../lib/charts";
 import { Badge, DataState, Panel, Prov, Table, num, pct, stamp, usd } from "../lib/ui";
 import type { HorizonRow, Intel } from "../lib/walletintel";
 import { dur } from "./WalletIntel";
+import type { LifeRecord, WindowRecord } from "./WalletSetTable";
 
 type Tone = "ok" | "warn" | "bad" | "info" | "muted";
 
@@ -107,7 +108,7 @@ function useFloat() {
 /**
  * One verdict, with its reasons one hover (or one keyboard focus) away.
  */
-export function VerdictChip({ label, state, tone, why, missing, next, empty }: {
+export function VerdictChip({ label, state, tone, why, missing, next, empty, text }: {
   label: string;
   state: string | null | undefined;
   tone?: Tone;
@@ -116,19 +117,23 @@ export function VerdictChip({ label, state, tone, why, missing, next, empty }: {
   next?: string | null;
   /** What to say when there is no verdict at all -- the reason, not a dash. */
   empty?: string;
+  /** The words to print when they are not the state's own (the thin-data
+   *  DO NOT FOLLOW reads "not yet": `followWord`). */
+  text?: string;
 }) {
   const float = useFloat();
   if (!state) return <DataState state="not_measured" note={empty} />;
+  const shown = text || word(state);
   const has = !!(why?.length || missing?.length);
-  const chip = <Badge tone={tone ?? "muted"}>{word(state)}</Badge>;
+  const chip = <Badge tone={tone ?? "muted"}>{shown}</Badge>;
   if (!has) return chip;
   return (
-    <span className="verdict-chip" tabIndex={0} aria-label={`${label}: ${word(state)}`}
+    <span className="verdict-chip" tabIndex={0} aria-label={`${label}: ${shown}`}
           onMouseEnter={float.open} onMouseLeave={float.close}
           onFocus={float.open} onBlur={float.close}>
       {chip}
       {float.at && <span className="float-card" role="tooltip" ref={float.card} style={float.at}>
-        <span className="hc-line"><b>{label}: {word(state)}</b></span>
+        <span className="hc-line"><b>{label}: {shown}</b></span>
         {(why ?? []).map((w) => <span key={w} className="hc-line">+ {w}</span>)}
         {!!missing?.length && (
           <span className="hc-line caution">
@@ -179,12 +184,18 @@ export function ConcernChips({ codes, detail }: {
 
 // ------------------------------------------------------- the wallet page --
 
-/** One verdict as a row the reader can open: state, why, and why not. */
+/** One verdict as a row the reader can open: state, why, and why not.
+ *  A verdict never reached and never explained -- no state, no value, no
+ *  reason, nothing still needed -- is LEFT OUT: Full analysis drew a NOT
+ *  MEASURED row for each, the "wall of UNKNOWN" the concise page removed
+ *  everywhere else (the review). A row with a reason or a "still needed"
+ *  list stays, because that says something. */
 function Axis({ label, state, tone, why, missing, next, children }: {
   label: string; state: string | null | undefined; tone?: Tone;
   why?: string[]; missing?: string[]; next?: string | null;
   children?: React.ReactNode;
 }) {
+  if (!state && children == null && !why?.length && !missing?.length) return null;
   return (
     <details className="q-axis">
       <summary>
@@ -298,17 +309,25 @@ export function QualityPanel({ q, generatedAt }: {
             </span>
           ) : undefined}
         </Axis>
-        <Axis label="Concerns" state={null}
-              why={(q.concern_detail ?? []).map((c) => `${word(c.code)}: ${c.why}`)}>
-          <ConcernChips codes={q.concerns} detail={q.concern_detail} />
-        </Axis>
-        <Axis label="Characteristics" state={null}
-              why={(q.characteristic_detail ?? []).map((c) => `${word(c.label)}: ${c.why}`)
-                .concat(q.wealth?.why && !(q.characteristics ?? []).some((c) => c === "WHALE" || c === "RICH")
-                  ? [`size: ${q.wealth.why}`] : [])
-                .concat(q.activity?.note ? [q.activity.note] : [])}>
-          <CharacteristicChips labels={q.characteristics} detail={q.characteristic_detail} />
-        </Axis>
+        {/* "none" is drawn only beside a reason: with no concern, no
+            characteristic and nothing said about either, the row goes. */}
+        {(!!q.concerns?.length || !!q.concern_detail?.length) && (
+          <Axis label="Concerns" state={null}
+                why={(q.concern_detail ?? []).map((c) => `${word(c.code)}: ${c.why}`)}>
+            <ConcernChips codes={q.concerns} detail={q.concern_detail} />
+          </Axis>
+        )}
+        {(() => {
+          const why = (q.characteristic_detail ?? []).map((c) => `${word(c.label)}: ${c.why}`)
+            .concat(q.wealth?.why && !(q.characteristics ?? []).some((c) => c === "WHALE" || c === "RICH")
+              ? [`size: ${q.wealth.why}`] : [])
+            .concat(q.activity?.note ? [q.activity.note] : []);
+          return (!!q.characteristics?.length || !!why.length) && (
+            <Axis label="Characteristics" state={null} why={why}>
+              <CharacteristicChips labels={q.characteristics} detail={q.characteristic_detail} />
+            </Axis>
+          );
+        })()}
         <Axis label="Behaviour" state={q.behaviour ?? null} tone="info"
               why={q.behaviour_detail?.evidence}
               missing={q.behaviour_detail?.unavailable} />
@@ -352,6 +371,179 @@ function Provenance({ q, generatedAt }: { q: Intel["quality"]; generatedAt?: num
   );
 }
 
+// --------------------------------------------------- the page's WHY block --
+
+/**
+ * WHY, on the page: at most four reasons -- the roster's stored reason
+ * first when the wallet is on it, then the engine's checkable evidence --
+ * any concerns, and the four verdicts that decide (follow, trader quality,
+ * lifetime vs recent form, characteristics), each opening to its why on
+ * hover. The owner, 2026-10-14, of a bullet list, eleven chips and two
+ * panels of tiles: "precise info needed, it's raw". Every other verdict,
+ * with its full reasoning, is `QualityPanel` in Full analysis. A verdict
+ * that was never reached draws no chip here -- never a NOT MEASURED badge.
+ */
+export function WalletWhy({ q }: { q: Intel["quality"] }) {
+  if (!q || !q.evidence_state) {
+    return (
+      <Panel title="Why">
+        <p className="muted small">
+          The quality engine could not read this wallet's ledger on this load — a failed
+          read, not a finding.
+        </p>
+      </Panel>
+    );
+  }
+  // The roster's stored reason is often the engine's own lines joined with
+  // "; " -- seen in the browser as one long bullet repeating the three under
+  // it -- so it is split into its clauses and each is said once.
+  const reasons: string[] = [];
+  const roster = q.roster?.good && q.roster.reason ? q.roster.reason.split(/;\s*/) : [];
+  for (const r of [...roster, ...(q.why_notable ?? [])]) {
+    const line = r.trim();
+    if (line && !reasons.includes(line) && reasons.length < 4) reasons.push(line);
+  }
+  const next = q.why_not?.evidence;
+  const lq = q.lifetime_quality?.state;
+  const form = q.recent_form?.state;
+  return (
+    <Panel title="Why">
+      {reasons.length ? (
+        <ul className="q-notable wd-why">
+          {reasons.map((r) => <li key={r} title={r}>{r}</li>)}
+        </ul>
+      ) : (
+        <p className="muted small">
+          Nothing notable is proven yet
+          {next?.next ? ` — ${word(next.next)} needs: ${(next.missing ?? []).slice(0, 2).join("; ")}` : ""}.
+        </p>
+      )}
+      {!!q.concerns?.length && (
+        <p className="wd-concerns">
+          <span className="muted small">Concerns</span>{" "}
+          <ConcernChips codes={q.concerns} detail={q.concern_detail} />
+        </p>
+      )}
+      {q.excluded_from_rankings && (
+        <p className="gap-note warn">
+          <b>Left out of rankings:</b> {q.infrastructure?.why ?? "infrastructure"}. Kept in the store.
+        </p>
+      )}
+      <div className="wd-verdicts">
+        {q.follow?.state && (
+          <span><i>Follow</i>
+            <VerdictChip label="Follow" state={q.follow.state} text={followWord(q.follow)}
+                         tone={followTone(q.follow)} why={q.follow.why} /></span>
+        )}
+        {q.trader_quality && (
+          <span><i>Trader</i>
+            <VerdictChip label="Trader quality" state={q.trader_quality}
+                         tone={QUALITY_TONES.quality[q.trader_quality]}
+                         why={q.quality?.why} missing={q.quality?.why_not}
+                         next={q.quality?.next} /></span>
+        )}
+        {/* Section 29: the lifetime ladder beside the current form, so
+            "proven, weak quarter" is said rather than averaged. */}
+        {lq && (
+          <span><i>Lifetime</i>
+            <VerdictChip label="Lifetime" state={lq}
+                         tone={QUALITY_TONES.quality[lq] ?? "muted"}
+                         why={[...(q.lifetime_quality?.why ?? []), ...(q.recent_form?.why ?? [])]}
+                         missing={q.lifetime_quality?.why_not}
+                         next={q.lifetime_quality?.next} />
+            {form && (
+              <Badge tone={QUALITY_TONES.form[form] ?? "muted"}>recent {word(form)}</Badge>
+            )}
+          </span>
+        )}
+        {!!q.characteristics?.length && (
+          <CharacteristicChips labels={q.characteristics} detail={q.characteristic_detail} />
+        )}
+      </div>
+    </Panel>
+  );
+}
+
+/** The windows the page shows (the owner's target: 7D / 30D / 90D / 1Y /
+ *  Lifetime). Every window the ledger computes stays in `RECENCY`, which
+ *  Full analysis's Every window table and Recent vs lifetime chart read. */
+const WINDOWS: [string, string][] = [
+  ["7d", "7D"], ["30d", "30D"], ["90d", "90D"], ["1y", "1Y"], ["all", "Lifetime"],
+];
+
+const gapCell = (why?: string | null) => <span className="muted" title={why ?? undefined}>—</span>;
+
+/**
+ * A window's win rate and profit factor, by the Good list's ONE rule
+ * (`performance.records`, `wallet_overview.records_from` over every page
+ * window). The review: this table printed `position_win_rate` however few
+ * positions were graded ("30D 100% of 2") beside a strip that refused 30D
+ * for the same two lucky round trips -- two sources for one number on one
+ * screen. Below the floor the cell is a dash with the record's why. The
+ * win-rate floor IS the profit-factor floor (`WIN_RATE_MIN_GRADED` is
+ * `CONCERN_MIN_POSITIONS`), so a measured record admits both; the
+ * lifetime profit factor is the strip's own (`records.lifetime`).
+ */
+function windowRatios(p: Intel["performance"] | undefined, k: string, h: HorizonRow) {
+  const rec = p?.records?.[k] as WindowRecord | undefined;
+  const ok = rec?.state === "measured";
+  const winRate = ok && rec!.win_rate != null ? (
+    <span title={rec!.why}>
+      {rec!.win_rate.toFixed(0)}%{" "}
+      <span className="muted small">of {num(rec!.graded ?? 0)}</span>
+    </span>
+  ) : gapCell(rec?.why || "no win-rate record was built for this window");
+  let pf: React.ReactNode;
+  if (k === "all") {
+    const life = p?.records?.lifetime as LifeRecord | undefined;
+    pf = life?.state === "measured" && life.profit_factor != null
+      ? life.profit_factor.toFixed(2)
+      : gapCell(life?.state === "measured" ? life.profit_factor_note : life?.why);
+  } else {
+    pf = ok && h.profit_factor != null ? h.profit_factor.toFixed(2)
+      : gapCell(ok ? h.profit_factor_note
+        : `too few graded positions for a profit factor — ${rec?.why || "no record"}`);
+  }
+  return { winRate, pf };
+}
+
+/**
+ * WINDOWS: closed, win rate, realised and profit factor per window,
+ * MEASURED rows only. A window the ledger refused (it cannot see that far
+ * back, or the book is truncated) is LEFT OUT -- never answered from a
+ * shorter one and never a row of dashes -- and so is a window in which no
+ * position closed. The ratios are `windowRatios`: the strip's own records.
+ */
+export function WalletWindows({ p }: { p: Intel["performance"] | undefined }) {
+  const rows = WINDOWS.map(([k, label]) => ({ k, label, h: p?.horizons?.[k] }))
+    .filter((x): x is { k: string; label: string; h: HorizonRow } =>
+      x.h?.state === "measured" && (x.h.closed_positions ?? 0) > 0);
+  if (!rows.length) return null;
+  return (
+    <Panel title="Windows"
+           note="Measured windows only. Realised is over the completed positions closed in the window; a win rate or profit factor over too few graded positions is a dash, as on the Good list.">
+      <Table
+        dense
+        head={["Window", "Closed", "Win rate", "Realised", "Profit factor"]}
+        align={[undefined, "right", "right", "right", "right"]}
+        rows={rows.map(({ k, label, h }) => {
+          const { winRate, pf } = windowRatios(p, k, h);
+          return [
+            <b key={k}>{label}</b>,
+            <span title={`${num(h.graded_positions ?? 0)} with a fully priced result`}>
+              {num(h.closed_positions ?? 0)}</span>,
+            winRate,
+            h.realised_positions_usd != null
+              ? <span className={h.realised_positions_usd >= 0 ? "ok" : "bad"}>{usd(h.realised_positions_usd)}</span>
+              : gapCell("no completed position in this window has a fully priced result"),
+            pf,
+          ];
+        })}
+      />
+    </Panel>
+  );
+}
+
 // ------------------------------------------------- performance sections --
 
 // Every window the ledger computes (owner: 7D, 30D, 90D primary, 180D, 1Y,
@@ -361,6 +553,49 @@ const RECENCY: [string, string][] = [
   ["7d", "7D"], ["30d", "30D"], ["60d", "60D"], ["90d", "90D"],
   ["180d", "180D"], ["1y", "1Y"], ["last100", "Last 100"], ["all", "Lifetime"],
 ];
+
+/**
+ * EVERY WINDOW, in Full analysis: the concise page's Windows table shows
+ * five; this is all of them (60D, 180D and Last 100 too), with expectancy
+ * and drawdown -- the old Recency table's rows, which the concise page had
+ * dropped instead of moving (the review). MEASURED rows with a close only,
+ * like Windows; the win rate and profit factor are the same records
+ * (`windowRatios`), so no window reads two ways on one page.
+ */
+export function WalletRecency({ p }: { p: Intel["performance"] | undefined }) {
+  const rows = RECENCY.map(([k, label]) => ({ k, label, h: p?.horizons?.[k] }))
+    .filter((x): x is { k: string; label: string; h: HorizonRow } =>
+      x.h?.state === "measured" && (x.h.closed_positions ?? 0) > 0);
+  if (!rows.length) return null;
+  return (
+    <Panel title="Every window"
+           note="Measured windows with a completed position. Last 100 is counted, not dated. A window the ledger cannot cover is left out, never answered from a shorter one.">
+      <Table
+        dense
+        head={["Window", "Graded / closed", "Realised", "Win rate", "Profit factor", "Expectancy", "Drawdown"]}
+        align={[undefined, "right", "right", "right", "right", "right", "right"]}
+        rows={rows.map(({ k, label, h }) => {
+          const { winRate, pf } = windowRatios(p, k, h);
+          return [
+            <b key={k}>{label}</b>,
+            `${num(h.graded_positions ?? 0)} / ${num(h.closed_positions ?? 0)}`,
+            h.realised_positions_usd != null
+              ? <span className={h.realised_positions_usd >= 0 ? "ok" : "bad"}>{usd(h.realised_positions_usd)}</span>
+              : gapCell("no completed position in this window has a fully priced result"),
+            winRate,
+            pf,
+            h.expectancy_usd != null
+              ? <span className={h.expectancy_usd >= 0 ? "ok" : "bad"}>{usd(h.expectancy_usd)}</span>
+              : gapCell("no graded position in this window"),
+            h.max_drawdown_pct_of_capital != null
+              ? pctOf(h.max_drawdown_pct_of_capital)
+              : gapCell("no drawdown could be measured in this window"),
+          ];
+        })}
+      />
+    </Panel>
+  );
+}
 
 /** "$1.2K / $800", each half its own state: an average with no median is
  *  still half a figure, never a zero. */
@@ -400,15 +635,21 @@ function Figure({ label, value, hint, prov }: {
 }
 
 /**
- * PERFORMANCE, CONSISTENCY, RECENCY and CONFIDENCE -- the ledger's figures
- * the quality engine compares, from the SAME horizon table as the P&L panel
- * above (one computation, so the two cannot disagree).
+ * PERFORMANCE and CONSISTENCY -- the ledger's lifetime figures the quality
+ * engine compares, from the SAME horizon table as the figure strip (one
+ * computation, so the two cannot disagree). In Full analysis, and MEASURED
+ * figures only (owner, 2026-10-14: never a wall of UNKNOWN): a figure the
+ * ledger cannot produce is left out, and a wallet with no graded position
+ * -- or a truncated book, which the ledger refuses -- draws no block. The
+ * per-window table is `WalletWindows`; the confidence is the one line
+ * under the figure strip.
  */
 export function WalletMetrics({ p, q }: {
   p: Intel["performance"]; q: Intel["quality"];
 }) {
   const life: Partial<HorizonRow> = p?.horizons?.all ?? {};
   const graded = life.graded_positions ?? 0;
+  if (!graded || life.state !== "measured") return null;
   const thin = graded < 5;
   // Each figure's provenance, from the quality section's one dictionary of
   // methods (services/metric_methods) -- the sentences Top Traders' column
@@ -416,170 +657,95 @@ export function WalletMetrics({ p, q }: {
   const from = (key: string, basis = `lifetime, over ${num(graded)} graded positions`): FigProv => ({
     source: q?.source ?? "RayTrack ledger", at: q?.read_at ?? null,
     method: q?.methods?.[key] ?? null, basis });
+  // A figure is drawn only when its value exists; `v` is what decides.
+  const fig = (label: string, v: unknown, value: React.ReactNode,
+               hint?: React.ReactNode, prov?: FigProv) =>
+    v === null || v === undefined ? null
+      : <Figure key={label} label={label} value={value} hint={hint} prov={prov} />;
+  const best = life.best_position, worst = life.worst_position;
+  const perf = [
+    fig("PnL", life.total_pnl_usd, <Usd v={life.total_pnl_usd} tone />,
+        "realised + unrealised", from("total_pnl_usd", "lifetime, every recorded trade")),
+    fig("Realised (positions)", life.realised_positions_usd, <Usd v={life.realised_positions_usd} tone />,
+        `${num(graded)} graded${life.graded_cost_usd != null ? ` on ${usd(life.graded_cost_usd)}` : ""}${life.graded_roi_pct != null ? ` · ${pct(life.graded_roi_pct)}` : ""}`,
+        from("graded_positions")),
+    fig("Win rate", life.position_win_rate, `${life.position_win_rate?.toFixed(0)}%`,
+        `${num(life.winning_positions)} won / ${num(life.losing_positions)} lost${life.breakeven_positions ? ` / ${num(life.breakeven_positions)} even` : ""}`,
+        from("position_win_rate")),
+    // No losing position is a FACT about the record, said in the cell.
+    fig("Profit factor", life.profit_factor ?? life.profit_factor_note,
+        life.profit_factor != null ? life.profit_factor.toFixed(2)
+          : <span className="muted small">{life.profit_factor_note}</span>,
+        life.profit_factor != null ? "gross win / gross loss" : undefined, from("profit_factor")),
+    fig("Expectancy", life.expectancy_usd, <Usd v={life.expectancy_usd} tone />,
+        life.expectancy_pct != null ? `${pct(life.expectancy_pct)} per position` : "per position",
+        from("expectancy_usd")),
+    fig("Max drawdown", life.max_drawdown_usd,
+        <span className="bad">{usd(-Math.abs(life.max_drawdown_usd ?? 0))}</span>,
+        life.max_drawdown_pct_of_capital != null ? `${pctOf(life.max_drawdown_pct_of_capital)} of capital` : undefined,
+        from("max_drawdown_pct_of_capital")),
+    fig("Max gain", life.max_gain_pct, <span className="ok">{pct(life.max_gain_pct)}</span>,
+        "best return on one position", from("max_gain_pct")),
+    fig("Max loss", life.max_loss_pct, <span className="bad">{pct(life.max_loss_pct)}</span>,
+        life.longest_loss_streak ? `longest losing run ${life.longest_loss_streak}` : undefined,
+        from("max_loss_pct")),
+    // Every other figure the ledger computes, in this same panel (metrics):
+    // averages AND medians of the wins and the losses, in dollars and in
+    // percent, the mean return, the best and worst single positions.
+    fig("Avg / median win", pair(life.avg_win_usd, life.median_win_usd, usd),
+        <span className="ok">{pair(life.avg_win_usd, life.median_win_usd, usd)}</span>,
+        pair(life.avg_win_pct, life.median_win_pct, pct) ?? "per winning position"),
+    fig("Avg / median loss", pair(life.avg_loss_usd, life.median_loss_usd, usd),
+        <span className="bad">{pair(life.avg_loss_usd, life.median_loss_usd, usd)}</span>,
+        pair(life.avg_loss_pct, life.median_loss_pct, pct) ?? "per losing position"),
+    fig("Avg return", life.avg_return_pct, pct(life.avg_return_pct),
+        life.median_return_pct != null ? `median ${pct(life.median_return_pct)}` : "per graded position"),
+    fig("Best position", best,
+        best && <span className={best.usd >= 0 ? "ok" : "bad"}>{usd(best.usd)}</span>,
+        best ? `${best.symbol ?? "token"}${best.return_pct != null ? ` · ${pct(best.return_pct)}` : ""}` : undefined),
+    fig("Worst position", worst,
+        worst && <span className={worst.usd >= 0 ? "ok" : "bad"}>{usd(worst.usd)}</span>,
+        worst ? `${worst.symbol ?? "token"}${worst.return_pct != null ? ` · ${pct(worst.return_pct)}` : ""}` : undefined),
+    fig("Downside deviation", life.downside_deviation_pct,
+        `${life.downside_deviation_pct?.toFixed(1)}%`, "spread of returns below 0 (0 = no graded loss)"),
+    fig("Positions", life.closed_positions,
+        `${num(life.closed_positions ?? 0)} closed · ${num(life.open_positions ?? 0)} open`,
+        `${num(life.buys)} buys · ${num(life.sells)} sells${life.ungraded_positions ? ` · ${num(life.ungraded_positions)} ungraded` : ""}${life.transferred_out_positions ? ` · ${num(life.transferred_out_positions)} sent away, not graded` : ""}`),
+  ].filter(Boolean);
+  const cons = [
+    fig("Profitable tokens", life.profitable_tokens_pct, `${life.profitable_tokens_pct?.toFixed(0)}%`,
+        `${num(life.profitable_tokens)} of ${num(life.graded_tokens)} tokens`, from("profitable_tokens_pct")),
+    fig("PnL excl. best", life.pnl_excl_best_usd, <Usd v={life.pnl_excl_best_usd} tone />,
+        "without its single best position", from("pnl_excl_best_usd")),
+    fig("PnL excl. top 3", life.pnl_excl_top3_usd, <Usd v={life.pnl_excl_top3_usd} tone />,
+        "without its three best", from("pnl_excl_top3_usd")),
+    fig("Best trade share", life.outlier_share_pct, `${life.outlier_share_pct?.toFixed(0)}%`,
+        "of realised PnL", from("outlier_share_pct")),
+    fig("Median trade", life.median_return_pct, pct(life.median_return_pct),
+        life.median_trade_usd != null ? `${usd(life.median_trade_usd)} per sell` : "per position",
+        from("median_return_pct")),
+    fig("Median hold", life.median_hold_seconds, dur(life.median_hold_seconds), undefined,
+        from("median_hold_seconds")),
+    fig("Losing tokens", life.losing_tokens_pct, `${life.losing_tokens_pct?.toFixed(0)}%`,
+        `${num(life.losing_tokens ?? 0)} of ${num(life.graded_tokens)} tokens, all trades in each summed`),
+    fig("Top token share", life.best_token_share_pct, `${life.best_token_share_pct?.toFixed(0)}%`,
+        life.best_token ? `${life.best_token.symbol ?? "best token"} · ${usd(life.best_token.usd)}` : "of realised PnL"),
+    fig("Hold avg · shortest · longest", life.avg_hold_seconds,
+        `${dur(life.avg_hold_seconds)} · ${dur(life.min_hold_seconds)} · ${dur(life.max_hold_seconds)}`,
+        "completed positions"),
+  ].filter(Boolean);
   return (
-    <>
-      <div className="grid two">
-        <Panel title="Performance" note="Lifetime, over completed positions with a fully known result.">
-          {!graded ? (
-            <p className="empty">
-              No completed position with a known result yet
-              {life.closed_positions ? ` (${num(life.closed_positions)} closed, cost unknown)` : ""},
-              so there is no performance to measure. Not a zero.
-            </p>
-          ) : (
-            <div className="q-figs">
-              <Figure label="PnL" value={<Usd v={life.total_pnl_usd} tone />}
-                      hint="realised + unrealised"
-                      prov={from("total_pnl_usd", "lifetime, every recorded trade")} />
-              <Figure label="Realised (positions)" value={<Usd v={life.realised_positions_usd} tone />}
-                      hint={`${num(graded)} graded${life.graded_cost_usd != null ? ` on ${usd(life.graded_cost_usd)}` : ""}${life.graded_roi_pct != null ? ` · ${pct(life.graded_roi_pct)}` : ""}`} prov={from("graded_positions")} />
-              <Figure label="Win rate"
-                      value={life.position_win_rate != null ? `${life.position_win_rate.toFixed(0)}%` : <DataState state="insufficient" />}
-                      hint={`${num(life.winning_positions)} won / ${num(life.losing_positions)} lost${life.breakeven_positions ? ` / ${num(life.breakeven_positions)} even` : ""}`}
-                      prov={from("position_win_rate")} />
-              <Figure label="Profit factor"
-                      value={life.profit_factor != null ? life.profit_factor.toFixed(2)
-                        : <span className="muted small" title={life.profit_factor_note ?? undefined}>undefined</span>}
-                      hint={life.profit_factor == null ? life.profit_factor_note ?? undefined : "gross win / gross loss"}
-                      prov={from("profit_factor")} />
-              <Figure label="Expectancy" value={<Usd v={life.expectancy_usd} tone />}
-                      hint={life.expectancy_pct != null ? `${pct(life.expectancy_pct)} per position` : "per position"}
-                      prov={from("expectancy_usd")} />
-              <Figure label="Max drawdown"
-                      value={life.max_drawdown_usd != null ? <span className="bad">{usd(-Math.abs(life.max_drawdown_usd))}</span> : <DataState state="insufficient" />}
-                      hint={life.max_drawdown_pct_of_capital != null ? `${pctOf(life.max_drawdown_pct_of_capital)} of capital` : undefined}
-                      prov={from("max_drawdown_pct_of_capital")} />
-              <Figure label="Max gain" value={life.max_gain_pct != null ? <span className="ok">{pct(life.max_gain_pct)}</span> : <DataState state="insufficient" />}
-                      hint="best return on one position" prov={from("max_gain_pct")} />
-              <Figure label="Max loss" value={life.max_loss_pct != null ? <span className="bad">{pct(life.max_loss_pct)}</span> : <DataState state="insufficient" />}
-                      hint={life.longest_loss_streak ? `longest losing run ${life.longest_loss_streak}` : undefined}
-                      prov={from("max_loss_pct")} />
-              {/* Every other figure the ledger computes, in this same panel
-                  (metrics): averages AND medians of the wins and the losses,
-                  in dollars and in percent, the mean return, the best and
-                  worst single positions, the downside spread. */}
-              <Figure label="Avg / median win"
-                      value={pair(life.avg_win_usd, life.median_win_usd, usd) != null
-                        ? <span className="ok">{pair(life.avg_win_usd, life.median_win_usd, usd)}</span>
-                        : <DataState state="insufficient" note="No winning position yet." />}
-                      hint={pair(life.avg_win_pct, life.median_win_pct, pct) ?? "per winning position"} />
-              <Figure label="Avg / median loss"
-                      value={pair(life.avg_loss_usd, life.median_loss_usd, usd) != null
-                        ? <span className="bad">{pair(life.avg_loss_usd, life.median_loss_usd, usd)}</span>
-                        : <DataState state="insufficient" note="No losing position yet." />}
-                      hint={pair(life.avg_loss_pct, life.median_loss_pct, pct) ?? "per losing position"} />
-              <Figure label="Avg return"
-                      value={life.avg_return_pct != null ? pct(life.avg_return_pct) : <DataState state="insufficient" />}
-                      hint={life.median_return_pct != null ? `median ${pct(life.median_return_pct)}` : "per graded position"} />
-              <Figure label="Best position"
-                      value={life.best_position ? <span className={life.best_position.usd >= 0 ? "ok" : "bad"}>{usd(life.best_position.usd)}</span> : <DataState state="insufficient" />}
-                      hint={life.best_position ? `${life.best_position.symbol ?? "token"}${life.best_position.return_pct != null ? ` · ${pct(life.best_position.return_pct)}` : ""}` : undefined} />
-              <Figure label="Worst position"
-                      value={life.worst_position ? <span className={life.worst_position.usd >= 0 ? "ok" : "bad"}>{usd(life.worst_position.usd)}</span> : <DataState state="insufficient" />}
-                      hint={life.worst_position ? `${life.worst_position.symbol ?? "token"}${life.worst_position.return_pct != null ? ` · ${pct(life.worst_position.return_pct)}` : ""}` : undefined} />
-              <Figure label="Downside deviation"
-                      value={life.downside_deviation_pct != null ? `${life.downside_deviation_pct.toFixed(1)}%` : <DataState state="insufficient" />}
-                      hint="spread of returns below 0 (0 = no graded loss)" />
-              <Figure label="Positions"
-                      value={`${num(life.closed_positions ?? 0)} closed · ${num(life.open_positions ?? 0)} open`}
-                      hint={`${num(life.buys)} buys · ${num(life.sells)} sells${life.ungraded_positions ? ` · ${num(life.ungraded_positions)} ungraded` : ""}${life.transferred_out_positions ? ` · ${num(life.transferred_out_positions)} sent away, not graded` : ""}`} />
-            </div>
-          )}
-          {thin && !!graded && (
-            <p className="muted small">{graded} graded positions — too few to conclude from.</p>
-          )}
-        </Panel>
+    <div className="wd-grid">
+      <Panel title="Performance" note="Lifetime, over completed positions with a fully known result.">
+        <div className="q-figs">{perf}</div>
+        {thin && <p className="muted small">{graded} graded positions — too few to conclude from.</p>}
+      </Panel>
+      {!!cons.length && (
         <Panel title="Consistency" note="Is the record many trades, or one lucky one?">
-          {!graded ? (
-            <p className="empty">Consistency needs completed positions with a known result.</p>
-          ) : (
-            <div className="q-figs">
-              <Figure label="Profitable tokens"
-                      value={life.profitable_tokens_pct != null ? `${life.profitable_tokens_pct.toFixed(0)}%` : <DataState state="insufficient" />}
-                      hint={`${num(life.profitable_tokens)} of ${num(life.graded_tokens)} tokens`}
-                      prov={from("profitable_tokens_pct")} />
-              <Figure label="PnL excl. best"
-                      value={<Usd v={life.pnl_excl_best_usd} tone state="insufficient"
-                                  note="Needs at least two graded positions." />}
-                      hint="without its single best position" prov={from("pnl_excl_best_usd")} />
-              <Figure label="PnL excl. top 3"
-                      value={<Usd v={life.pnl_excl_top3_usd} tone state="insufficient"
-                                  note="Needs at least four graded positions." />}
-                      hint="without its three best" prov={from("pnl_excl_top3_usd")} />
-              <Figure label="Best trade share"
-                      value={life.outlier_share_pct != null ? `${life.outlier_share_pct.toFixed(0)}%` : <DataState state="insufficient" />}
-                      hint="of realised PnL" prov={from("outlier_share_pct")} />
-              <Figure label="Median trade"
-                      value={life.median_return_pct != null ? pct(life.median_return_pct) : <DataState state="insufficient" />}
-                      hint={life.median_trade_usd != null ? `${usd(life.median_trade_usd)} per sell` : "per position"}
-                      prov={from("median_return_pct")} />
-              <Figure label="Median hold" value={dur(life.median_hold_seconds)}
-                      prov={from("median_hold_seconds")} />
-              <Figure label="Losing tokens"
-                      value={life.losing_tokens_pct != null ? `${life.losing_tokens_pct.toFixed(0)}%` : <DataState state="insufficient" />}
-                      hint={`${num(life.losing_tokens ?? 0)} of ${num(life.graded_tokens)} tokens, all trades in each summed`} />
-              <Figure label="Top token share"
-                      value={life.best_token_share_pct != null ? `${life.best_token_share_pct.toFixed(0)}%` : <DataState state="insufficient" note="Only while the best token and the total are both profits." />}
-                      hint={life.best_token ? `${life.best_token.symbol ?? "best token"} · ${usd(life.best_token.usd)}` : "of realised PnL"} />
-              <Figure label="Hold avg · shortest · longest"
-                      value={`${dur(life.avg_hold_seconds)} · ${dur(life.min_hold_seconds)} · ${dur(life.max_hold_seconds)}`}
-                      hint="completed positions" />
-            </div>
-          )}
+          <div className="q-figs">{cons}</div>
         </Panel>
-      </div>
-      <Panel title="Recency" note="The same figures per window, side by side. A window the ledger cannot cover is refused, never answered from a shorter one.">
-        <Table
-          dense
-          head={["Window", "State", "Closed", "Realised", "Win rate", "Profit factor", "Expectancy", "Drawdown"]}
-          rows={RECENCY.filter(([k]) => p?.horizons?.[k]).map(([k, label]) => {
-            const h = p.horizons[k];
-            const measured = h.state === "measured";
-            // A REFUSED WINDOW SHOWS NO FIGURES. Seen in the browser: a
-            // wallet visible for 175 days printed its lifetime numbers in
-            // the 180D and 1Y rows under "insufficient" -- 60D answered
-            // with 30D, which the ledger refuses and this table must too.
-            const usable = measured || h.state === "partial";
-            // One state per row (the badge, with its reason on hover), not
-            // the same words repeated in every cell of it.
-            const gap = <span className="muted" title={h.why || undefined}>—</span>;
-            return [
-              <b>{label}</b>,
-              <Badge tone={measured ? "ok" : h.state === "partial" ? "warn" : "muted"} title={h.why || undefined}>
-                {word(h.state)}
-              </Badge>,
-              usable ? `${num(h.graded_positions ?? 0)} / ${num(h.closed_positions ?? 0)}` : gap,
-              usable ? <Usd v={h.realised_positions_usd} tone note={h.why} /> : gap,
-              !usable ? gap : h.position_win_rate != null ? `${h.position_win_rate.toFixed(0)}%` : "—",
-              !usable ? gap : h.profit_factor != null ? h.profit_factor.toFixed(2) : "—",
-              usable ? <Usd v={h.expectancy_usd} tone note={h.why} /> : gap,
-              !usable ? gap : h.max_drawdown_pct_of_capital != null ? pctOf(h.max_drawdown_pct_of_capital) : "—",
-            ];
-          })}
-          empty="The ledger returned no windows for this wallet."
-        />
-        <p className="muted small">Closed is graded / completed positions in the window. A dash is a figure the window's positions cannot produce yet.</p>
-      </Panel>
-      <Panel title="Confidence" note="How much of the record behind every figure above could be read.">
-        <div className="q-figs">
-          <Figure label="Sample" value={`${num(graded)} graded`}
-                  hint={`${num(life.closed_positions ?? 0)} completed · ${num(life.graded_tokens ?? 0)} tokens`} />
-          <Figure label="Days visible"
-                  value={life.days_covered != null ? `${Math.round(life.days_covered)}d` : <DataState state="not_measured" />}
-                  hint={q?.history_complete ? "whole history read" : "since RayTrack could see it"} />
-          <Figure label="Completeness"
-                  value={q?.data_confidence
-                    ? <Badge tone={QUALITY_TONES.confidence[q.data_confidence] ?? "muted"}>{word(q.data_confidence)}</Badge>
-                    : <DataState state="not_measured" />}
-                  hint={q?.coverage_mode ? word(q.coverage_mode) : undefined} />
-        </div>
-        {!!q?.confidence?.why?.length && (
-          <ul className="small muted q-list">
-            {q.confidence.why.map((w) => <li key={w}>{w}</li>)}
-          </ul>
-        )}
-      </Panel>
-    </>
+      )}
+    </div>
   );
 }
 
@@ -623,7 +789,9 @@ const HOLD_BUCKETS: [string, number, number][] = [
  * Four charts, each one where a picture says more than the table beside it
  * (spec 49): the realised line over time, how outcomes are distributed, how
  * long positions are held, and the recent windows against the lifetime.
- * Exact numbers stay in the tables above.
+ * Exact numbers stay in the tables. A chart with nothing to draw is LEFT
+ * OUT (owner, 2026-10-14: never a wall of UNKNOWN), and a wallet with no
+ * chart at all draws no block.
  */
 export function WalletCharts({ p, positions }: {
   p: Intel["performance"]; positions: Intel["positions"] | undefined;
@@ -640,50 +808,47 @@ export function WalletCharts({ p, positions }: {
       && c.hold_seconds < hi).length,
   })), [closed]);
   const unknownRoi = closed.filter((c) => c.roi_pct == null).length;
+  const points = (p?.series ?? []).map((s) => ({ x: s.ts, y: s.realised_usd }));
+  // A refused window is not measured -- never its lifetime figure -- so it
+  // is not a bar at all.
   const windows = RECENCY.map(([k, label]) => ({ k, label, h: p?.horizons?.[k] }))
-    .filter((x) => x.h);
-  return (
-    <div className="grid two">
-      <Panel title="Realised P&L over time" note="Cumulative, at each priced sell. A buy moves cost, not profit.">
-        <LineChart
-          points={(p?.series ?? []).map((s) => ({ x: s.ts, y: s.realised_usd }))}
-          zeroLine format={(v) => usd(v)}
-          note="Fewer than two priced sells, so there is no line to draw yet." />
+    .filter((x) => x.h?.state === "measured" && x.h.expectancy_usd != null);
+  const total = (b: { n: number }[]) => b.reduce((a, x) => a + x.n, 0);
+  const panels = [
+    points.length >= 2 && (
+      <Panel key="pnl" title="Realised P&L over time" note="Cumulative, at each priced sell. A buy moves cost, not profit.">
+        <LineChart points={points} zeroLine format={(v) => usd(v)}
+                   note="Fewer than two priced sells, so there is no line to draw yet." />
       </Panel>
-      {/* PER TOKEN, and labelled so. `positions.closed` is one book per
-          token -- every round trip in a token together -- so a wallet that
-          traded one token three times is one entry here, and its span runs
-          from the first buy to the last sell. Said on the chart rather than
-          passed off as a per-trade distribution. */}
-      <Panel title="Outcome by token" note="Each closed token's book, by return (all round trips in a token together).">
-        <Histogram buckets={roi}
-                   note="No closed token with a known cost, so no outcome to place." />
+    ),
+    // PER TOKEN, and labelled so. `positions.closed` is one book per token
+    // -- every round trip in a token together -- so a wallet that traded
+    // one token three times is one entry here.
+    total(roi) > 0 && (
+      <Panel key="roi" title="Outcome by token" note="Each closed token's book, by return (all round trips in a token together).">
+        <Histogram buckets={roi} note="No closed token with a known cost, so no outcome to place." />
         {unknownRoi > 0 && (
           <p className="muted small">{unknownRoi} closed token{unknownRoi === 1 ? "" : "s"} with an unknown cost left out — not counted as zero.</p>
         )}
       </Panel>
-      <Panel title="Holding span by token" note="First buy to last sell, per closed token.">
-        <Histogram buckets={holds}
-                   note="No closed token with a known holding span yet." />
-        {p?.horizons?.all?.median_hold_seconds != null && (
-          <p className="muted small">
-            Median hold per completed position (from the ledger): {dur(p.horizons.all.median_hold_seconds)}.
-          </p>
-        )}
+    ),
+    total(holds) > 0 && (
+      <Panel key="hold" title="Holding span by token" note="First buy to last sell, per closed token.">
+        <Histogram buckets={holds} note="No closed token with a known holding span yet." />
       </Panel>
-      <Panel title="Recent vs lifetime" note="Expectancy per completed position, so windows of different lengths compare fairly.">
+    ),
+    windows.length > 0 && (
+      <Panel key="recent" title="Recent vs lifetime" note="Expectancy per completed position, so windows of different lengths compare fairly.">
         <HBars
           rows={windows.map((w) => ({
-            label: w.label,
-            // A refused window is not measured -- never its lifetime figure.
-            value: w.h && (w.h.state === "measured" || w.h.state === "partial")
-              ? (w.h.expectancy_usd ?? null) : null,
-            hint: w.h && w.h.state !== "measured" && w.h.state !== "partial"
-              ? "refused" : w.h?.graded_positions ? `n=${w.h.graded_positions}` : undefined,
+            label: w.label, value: w.h!.expectancy_usd ?? null,
+            hint: w.h?.graded_positions ? `n=${w.h.graded_positions}` : undefined,
           }))}
           format={(v) => usd(v)}
           note="No window has a completed position with a known result yet." />
       </Panel>
-    </div>
-  );
+    ),
+  ].filter(Boolean);
+  if (!panels.length) return null;
+  return <div className="wd-grid">{panels}</div>;
 }

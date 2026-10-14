@@ -497,7 +497,7 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
    are :where() groups with no specificity, so each member's own rule keeps
    its layout and padding -- and the TILE group comes second, so a card
    that sits inside a panel (`.panel .stat`) is drawn as a tile. */
-:where(.stat, .kpi, .wcard, .cand, .candidate, .lifecycle-step, .tw-card, .quick-act) {
+:where(.stat, .kpi, .wcard, .cand, .candidate, .lifecycle-step, .tw-card, .quick-act, .wd-kpi) {
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg);
   box-shadow: var(--shadow); }
 :where(.panel .stat, .stats.tight > .field, .evidence-figures .stat, .wcard-cell,
@@ -1875,6 +1875,74 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .reported-line { font-size: var(--fs-md); }
 
 .holding-note { margin: 0; line-height: 1.35; }
+
+/* THE WALLET PAGE, on one concise screen (owner, 2026-10-14: "it's exactly
+   what I need but it's too scattered ... you really think I am gonna read
+   this long to see a wallet?"). One header card with the Found-because
+   line inside it, one strip of figure cards that wraps by GROWING the last
+   row (flex, never an auto-fit grid, which leaves empty slots), blocks in
+   pairs that share one height, and everything else in Full analysis. */
+.wd-head { align-items: flex-start; }
+.wd-id { min-width: 0; flex: 1 1 420px; }
+.wd-meta { margin-top: 6px; font-size: var(--fs-sm); color: var(--muted);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.wd-found-row { flex-basis: 100%; margin: 0; padding-top: 10px;
+  border-top: 1px solid var(--line-soft); }
+.wd-found { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+  font-size: var(--fs-md); }
+.wd-found-k { font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--muted);
+  text-transform: uppercase; letter-spacing: var(--ls-tag); }
+.wd-found-link { font-size: var(--fs-sm); }
+.wd-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+  margin: 0 0 var(--gap); }
+.panel .wd-line { margin: 0 0 10px; }
+.wd-kpis { display: flex; flex-wrap: wrap; gap: 8px; }
+.wd-kpis > .wd-kpi { flex: 1 1 auto; min-width: 96px; display: flex; flex-direction: column;
+  gap: 3px; padding: 10px 12px; }
+.wd-kpi-label { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+.wd-kpi-value { font-size: var(--fs-lg); font-weight: var(--fw-bold);
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The basis a tile's value stands on, IN the tile (the balance read's
+   age): a hover alone let an old portfolio read look current. */
+.wd-kpi-sub { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+.wd-wins { display: inline-flex; gap: 10px; }
+.wd-wins i { font-style: normal; font-size: var(--fs-xs); font-weight: var(--fw-semibold);
+  color: var(--muted); margin-right: 3px; }
+.wd-conf { margin: 6px 2px var(--gap); font-size: var(--fs-sm); color: var(--muted); }
+.wd-conf p { margin: 0; }
+/* Two lines, never one with an ellipsis: a reconciliation statement or a
+   reason cut at one line hid the very number it was there to show. */
+.wd-differ { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; color: var(--dim); }
+/* Why beside Windows, one height: the shorter panel stretches rather than
+   leaving page background under it. Alone (no measured window) Why is
+   full width. */
+.wd-pair { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: var(--gap); }
+@container page (min-width: 880px) {
+  .wd-pair:has(> #windows > .panel) { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+}
+.wd-pair > section > .panel { height: calc(100% - var(--gap)); }
+.wd-why { margin: 0 0 8px; }
+.wd-why li { overflow-wrap: anywhere; }
+.wd-concerns { margin: 0 0 8px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wd-verdicts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.wd-verdicts > span { display: inline-flex; align-items: center; gap: 5px; }
+.wd-verdicts i { font-style: normal; font-size: var(--fs-xs); color: var(--muted); }
+.wd-mc { white-space: nowrap; }
+.wd-rest { margin: 8px 2px 0; display: flex; flex-wrap: wrap; gap: 4px 16px;
+  font-size: var(--fs-sm); color: var(--muted); }
+.wd-funder { display: inline-flex; align-items: center; gap: 5px; }
+.wd-full > summary { cursor: pointer; margin-bottom: var(--gap); padding: 12px 16px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg);
+  font-weight: var(--fw-semibold); color: var(--dim); }
+.wd-full[open] > summary { color: var(--text); }
+/* Blocks in Full analysis wrap by growing, so an odd one out fills its row. */
+.wd-grid { display: flex; flex-wrap: wrap; column-gap: var(--gap); }
+.wd-grid > * { flex: 1 1 420px; min-width: 0; }
+.wd-menu { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; min-width: 280px; }
+.wd-menu-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wd-menu-k { font-size: var(--fs-xs); color: var(--muted); min-width: 64px; }
 
 /* A figure from the scan rather than RayTrack's ledger (Discovery, .186). */
 .src-tag { color: var(--muted); vertical-align: 1px; }

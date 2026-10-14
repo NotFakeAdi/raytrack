@@ -111,7 +111,7 @@ they read post-buy snapshots, and only tokens watched live have any.
   calls `token_candles.read` (store reads only); a row a snapshot left a
   gap in, whose window is not covered (`data.candles.covering`, the
   state's fetched `ranges`), is put on the in-memory want-list and its
-  cells read `fetching` -- ONLY when `want` took it; a full list is
+  cells' state is `fetching` -- ONLY when `want` took it; a full list is
   `queue_full`, said on the cell. The `candle_worker` (app.py, supervised, on
   /health `state.token_candles`) takes at most `CALLS_PER_PASS` (3)
   GeckoTerminal calls every `PASS_EVERY` (20s) -- 9/min of the ~30/min
@@ -135,7 +135,7 @@ they read post-buy snapshots, and only tokens watched live have any.
 - **A refusal is not a finding.** `_candles(full=True)` and `chart.pools`
   return None on a refusal -- a timeout or bad JSON included -- and [] on
   an answer: None is `FAILED` (retried after 30 min, the pass cools 5 min,
-  the cell still reads `fetching`); `NO_POOL` answers every window of the
+  the cell's state stays `fetching`); `NO_POOL` answers every window of the
   token for 7 days, an empty window is covered and reads "no candle". Each
   HTTP attempt (`_candles` retries 429/5xx twice) is a call against the
   pass budget with its own usage row (`attempts=`). A position older than
@@ -148,7 +148,10 @@ they read post-buy snapshots, and only tokens watched live have any.
   for the column -- fed the candle 24h MFE, the 24h candle count as its
   samples and the age from `forward_returns.launch_times` (contract, watch)
   else the earliest pool's created time. Each cell is {value, basis, source,
-  state, why}; the page prints value / `fetching` / a dash with the why.
+  state, why}. The wallet page (the concise page, 2026-10-14) prints NO
+  column for them: a cell with a value joins the token's hover in Wins &
+  losses, and one without (`fetching`, `queue_full`, no candle) is left
+  out -- never the word `fetching`, never a dash per row.
 - **Bounded:** `retention.prune_token_candles` keeps the newest-fetched
   1500 tokens; a pruned token loses its state row too, so it is re-queued.
 - `coverage_mode` is `tracked` (exits visible), `backfilled` (exits

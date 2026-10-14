@@ -1,70 +1,102 @@
 // The wallet page's "Linked wallets" panel: shown only when the wallet sits
-// in an operator group (`/intel/operators/wallet`, a stored read).
+// in an operator group (the page's one document carries it as
+// `quality.operator_group`, a stored read).
 //
 // The wording is the evidence and its strength, nothing more. "Probably one
 // operator" is what the derivation can support; "the same person", "a sybil"
-// or "verified" are claims it cannot, and a wallet page is read by people who
-// act on what it says.
+// or a proven link are claims it cannot, and a wallet page is read by people
+// who act on what it says.
+//
+// CONCISE (owner, 2026-10-14, of a 25-row table mostly reading "through
+// another member of the group"): one summary line, at most five DIRECT links
+// -- strongest first -- and the shared funders with whatever the derivation
+// says each one IS. The component draws what the payload carries and infers
+// nothing: whether a funder is an exchange or a universal airdrop sender is
+// the derivation's call (`funders[].kind` / `label`), shown as a tag.
 
 import { Link } from "react-router-dom";
 import {
   OPERATOR_NOTE, STRENGTH_TONE, kindWord, type OperatorGroup,
 } from "../lib/operators";
-import { Badge, Panel, Table, WalletLink, ago, short } from "../lib/ui";
+import { Badge, Panel, Table, WalletLink, ago, num, short } from "../lib/ui";
 
 const same = (chain: string, a: string, b: string) =>
   chain === "solana" ? a === b : a.toLowerCase() === b.toLowerCase();
+
+/** How many direct links the panel lists; the rest are one click away. */
+const SHOWN = 5;
+const RANK: Record<string, number> = { LIKELY: 2, POSSIBLE: 1 };
+
+/** A funder kind that makes a shared funder WEAK evidence of one operator
+ *  (many unrelated wallets share an exchange or an airdrop sender) is toned
+ *  as a caution; every other kind is a plain tag. */
+const WEAK_FUNDER = /exchange|cex|airdrop|distribut|universal|bridge|router/i;
 
 export function LinkedWallets({ chain, address, group }: {
   chain: string; address: string; group: OperatorGroup;
 }) {
   const others = group.wallets.filter((w) => !same(chain, w, address));
   const mineKey = Object.keys(group.links ?? {}).find((k) => same(chain, k, address));
-  const direct = new Map(((mineKey && group.links?.[mineKey]) || [])
-    .map((l) => [l.wallet.toLowerCase(), l]));
+  const mine = (mineKey && group.links?.[mineKey]) || [];
+  const direct = others
+    .map((w) => ({ w, l: mine.find((x) => same(chain, x.wallet, w)) }))
+    .filter((x): x is { w: string; l: NonNullable<typeof x.l> } => !!x.l)
+    .sort((a, b) => (RANK[b.l.strength] ?? 0) - (RANK[a.l.strength] ?? 0)
+      || b.l.kinds.length - a.l.kinds.length);
+  const through = others.length - direct.length;
   const ev = group.evidence ?? {};
+  const funders = ev.funders ?? [];
   return (
     <Panel title="Linked wallets"
            note={group.note || OPERATOR_NOTE}
            actions={<Link className="button-link" to={`/admin/operators?view=${encodeURIComponent(group.operator_id)}`}>
              Open group
            </Link>}>
-      <p>
+      <p className="wd-line">
         <Badge tone={STRENGTH_TONE[group.strength] ?? "muted"}
                title="POSSIBLE: one family of evidence. LIKELY: independent families agree.">
           {group.strength.toLowerCase()}
-        </Badge>{" "}
-        This wallet is one of <b>{group.size}</b> wallets that observable evidence suggests
-        are probably run by one operator
-        {ev.families?.length ? <> — evidence from {ev.families.join(", ")}</> : null}.
+        </Badge>
+        <span>
+          One of <b>{num(group.size)}</b> wallets probably run by one operator
+          {ev.families?.length ? <> — evidence from {ev.families.join(", ")}</> : null}
+          {direct.length ? <> · {num(direct.length)} linked to this one directly</> : null}
+          {through > 0 ? <> · {num(through)} only through other members</> : null}
+          {group.computed_at ? <span className="muted"> · derived {ago(group.computed_at)} ago</span> : null}
+        </span>
       </p>
-      {group.summary && <p className="muted small">{group.summary}</p>}
-      <Table
-        dense
-        head={["Wallet", "Linked to this one by", "Strength"]}
-        rows={others.map((w) => {
-          const l = direct.get(w.toLowerCase());
-          return [
+      {!!direct.length && (
+        <Table
+          dense
+          head={["Wallet", "Linked to this one by", "Strength"]}
+          rows={direct.slice(0, SHOWN).map(({ w, l }) => [
             <WalletLink chain={chain} address={w} from="Operators" />,
-            l ? l.kinds.map(kindWord).join(", ")
-              : <span className="muted">through another member of the group</span>,
-            l ? <Badge tone={STRENGTH_TONE[l.strength] ?? "muted"}>{l.strength.toLowerCase()}</Badge>
-              : <span className="muted">—</span>,
-          ];
-        })}
-        empty="No other member is stored for this group."
-      />
-      {!!ev.funders?.length && (
-        <p className="muted small">
-          Shared funder{ev.funders.length > 1 ? "s" : ""}:{" "}
-          {ev.funders.map((f) => `${short(f.funder, 6, 4)}${f.fan_out != null ? ` (fan-out ${f.fan_out})` : ""}`).join(" · ")}
+            l.kinds.map(kindWord).join(", "),
+            <Badge tone={STRENGTH_TONE[l.strength] ?? "muted"}>{l.strength.toLowerCase()}</Badge>,
+          ])}
+        />
+      )}
+      {direct.length > SHOWN && (
+        <p className="muted small">{num(direct.length - SHOWN)} more direct links in the group.</p>
+      )}
+      {!!funders.length && (
+        <p className="wd-line small">
+          <span className="muted">Shared funder{funders.length > 1 ? "s" : ""}:</span>
+          {funders.slice(0, 3).map((f) => (
+            <span key={f.funder} className="wd-funder" title={f.funder}>
+              <code>{short(f.funder, 6, 4)}</code>
+              {f.fan_out != null && <span className="muted"> funded {num(f.fan_out)}</span>}
+              {(f.label || f.kind) && (
+                <Badge tone={WEAK_FUNDER.test(`${f.kind ?? ""} ${f.label ?? ""}`) ? "warn" : "muted"}
+                       title="what the derivation says this funder is">
+                  {(f.label || f.kind || "").replace(/_/g, " ").toLowerCase()}
+                </Badge>
+              )}
+            </span>
+          ))}
+          {funders.length > 3 && <span className="muted">+{num(funders.length - 3)} more</span>}
         </p>
       )}
-      <p className="muted small">
-        Group {group.operator_id}
-        {group.computed_at ? ` · derived ${ago(group.computed_at)} ago` : ""}. Top Traders lists
-        the group once, through its best-placed member.
-      </p>
     </Panel>
   );
 }

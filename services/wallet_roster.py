@@ -693,6 +693,24 @@ def against_roster(changes: list[dict]) -> list[dict] | None:
 
 
 @safe(None)
+def membership(chain: str, wallet: str) -> dict | None:
+    """ONE wallet's roster row, for its page header: {"good": True, "label",
+    "reason"} on the roster, {"good": False} off it, None when the read
+    raised. Read, never judged: the TABLE is what "good" means on every
+    surface, so the page header says what the Good wallets tab says. A
+    caller shows the trader-quality word when this is not GOOD -- never
+    "not good", which a failed or empty read could not support."""
+    ch = (chain or "").strip().lower()
+    addr = norm_address(ch, wallet)
+    row = engine.one("SELECT label, reason FROM wallet_roster WHERE chain=? "
+                     "AND wallet=?", (ch, addr))
+    if not row:
+        return {"good": False, "label": None, "reason": None}
+    return {"good": True, "label": row.get("label"),
+            "reason": row.get("reason")}
+
+
+@safe(None)
 def good_count(chain: str | None = None) -> int | None:
     if chain:
         return int(engine.scalar("SELECT COUNT(*) AS n FROM wallet_roster "

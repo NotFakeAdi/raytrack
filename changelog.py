@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.429",
+        "headline": "Measuring why so few wallets qualify as good",
+        "changed": [
+            "RayTrack now measures, once a day, which Good-wallet rule each judged "
+            "wallet fails and how many would pass under possible rule changes "
+            "(counts only, on /health). The rules themselves are unchanged in "
+            "this release.",
+            "Chain tabs on wallet lists show only chains that work AND have wallets "
+            "in the list; with every good wallet on Solana there is no tab strip.",
+        ],
+    },
+    {
         "version": "2026.09.25.428",
         "headline": "Simpler wallet pages: good wallets only, everything visible, no clutter",
         "changed": [

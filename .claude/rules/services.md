@@ -586,6 +586,24 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   `horizon=`: `/wallets/roster` and a list without one replay nothing. The
   export flattens the same records (`gather_characteristic(horizon=)`).
   Sorting by win rate is page-only; a server sort would replay the roster.
+- **Why so few are good is MEASURED before any rule moves** (owner,
+  2026-10-14: "only 2 wallets out of those 2k ... doesnt seem right").
+  `services/roster_funnel.py`: one pass over every stored verdict at the
+  EARLY_EVIDENCE floor (most evidence first, `ROSTER_FUNNEL_MAX`, a time
+  budget; a cut is said), replayed through `wallet_quality.iter_wallets`,
+  every condition judged ALONE by `wallet_quality._check` over the real gate
+  tables and every verdict by `evidence_state` / `trader_quality` /
+  `follow_verdict` + `judge` -- no arithmetic of its own; `self_check`
+  counts drift from `assess`. Counterfactuals are COPIES of the gate dicts
+  (`evidence_state(gates=)` / `trader_quality(gates=)`; real callers pass
+  none); the quiet route reads `wallet_roster.silent_form`, `went_quiet`'s
+  own rule. A failed ledger read is UNREAD, never a failed gate. A daemon
+  thread (`kick`, wallet-alpha loop) once after `ROSTER_FUNNEL_BOOT_DELAY_S`,
+  then daily; `schema_meta` `roster_funnel`; /health `state.roster_funnel`
+  and GET `/wallets/roster/funnel` (registered BEFORE `/wallets/{chain}/
+  {address}`, which swallowed it) -- COUNTS ONLY, "not measured yet in this
+  process" (+ the previous process's stored pass) before the first, never
+  zeros. Measured: 3,000 wallets / 145K trades in ~5 s (+0.1 s a batch).
 - **Run check now** (`services/wallet_check.py`, POST `/wallets/check`):
   never-read observed SOLANA wallets, newest sighting first, up to
   `QUEUE_MAX` and only into the scan line's FREE room (never via

@@ -105,8 +105,12 @@ do, three buttons) must not pass `isEmpty`.
 chains which are valid and supported". `ChainTabs feature=` offers a chain
 only when its feature is OK (UNKNOWN before the map answers): UNSUPPORTED
 (no code path) and UNAVAILABLE (no key) are both hidden, with no chip, and
-a single chain draws no strip. A chain the URL carries stays lit, saying
-why. A budget (cooldowns, Zerion's day) is still not a capability, or tabs
+a single chain draws no strip. A LIST also needs rows there: `only=` (the
+payload's `chains`, per-chain counts over the whole list --
+`wallet_overview.members`, one GROUP BY) drops a working chain the list
+holds nothing on (Good wallets offered five chains for an all-Solana
+roster); no counts yet hides nothing. A chain the URL carries stays lit,
+saying why. A budget (cooldowns, Zerion's day) is still not a capability, or tabs
 would come and go. A new wallet page passes the feature it lists; a new feature gets
 a cell in `chain_features` read from the operation's own predicate, never
 a typed chain list in the page.

@@ -316,7 +316,7 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
   letter-spacing: var(--ls-overline); color: var(--text); line-height: var(--lh-tight); }
 
 /* SUBSECTION: a heading inside a panel, card or drawer. */
-:where(.sub-head, .ta-sub, .peek-body h4, .tw-card-body > h4, .split h4, .track-col h4,
+:where(.sub-head, .ta-sub, .peek-body h4, .tw-pane > h4, .split h4, .track-col h4,
        .cand-why h4, .found-latest h4, .ws-panels h3, .tw-group > legend) {
   font-size: var(--fs-xs); font-weight: var(--fw-semibold); text-transform: uppercase;
   letter-spacing: var(--ls-overline); color: var(--muted); line-height: var(--lh-tight);
@@ -2583,24 +2583,111 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 .tw-why { margin: 6px 0 0; }
 .tw-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
 .tw-done > p { margin: 0 0 6px; }
-.tw-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+/* Tracked Wallet Performance as a portfolio workspace (the 2026-10-14 UX
+   brief): the controls as one row of labelled groups, the money summary,
+   then one card per wallet -- a head that reads while collapsed (who, where
+   its alerts go, realised / unrealised, 30 days, last trade, Alerts / Open
+   wallet), and a body: its figures, then current positions beside recent
+   activity. The chevron turns with transform only (the reduced-motion
+   guard stills it). */
+.tw-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px;
+  margin: 0 0 var(--sp-4); }
+/* Ends the page head's title row, so the purpose line sits under it. */
+.tw-break { flex-basis: 100%; height: 0; }
 .tw-add { display: inline-flex; gap: 6px; align-items: center; }
 .tw-add > input { width: min(340px, 60vw); }
-/* The modal's and the track box's fields are on the form baseline; this
-   keeps them the modal's height. */
-.tw-modal input:not([type="checkbox"]), .tw-modal select, .tw-add > input { height: 30px; }
-.tw-cards { display: grid; gap: 8px; margin-top: 12px; }
+/* The modal's fields are on the form baseline; this keeps them the modal's
+   height. The page's track box keeps the baseline, level with its button. */
+.tw-modal input:not([type="checkbox"]), .tw-modal select { height: 30px; }
+.tw-summary { margin-bottom: var(--sp-1); }
+/* The build time, right; in the one-wallet view "One wallet" shares the row. */
+.tw-built { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+  margin: 0 0 var(--sp-3); }
+.tw-cards { display: grid; gap: var(--sp-3); }
 .tw-card { overflow: hidden; }
-.tw-card > summary { display: flex; flex-wrap: wrap; align-items: center;
-  justify-content: space-between; gap: 8px 16px; padding: 10px 14px; cursor: pointer; }
-.tw-card[open] > summary { border-bottom: 1px solid var(--line); }
-.tw-card-who { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.tw-card-figs { display: inline-flex; flex-wrap: wrap; gap: 6px 16px;
-  font-variant-numeric: tabular-nums; }
-.tw-card-body { padding: 10px 14px 14px; --bleed: 14px; }
-.tw-card-body > h4 { margin: 14px 0 6px; }
-/* A card's 30-day P&L line, in the summary beside "last". */
+.tw-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px;
+  padding: 12px 16px; cursor: pointer; }
+.tw-card[data-open] > .tw-card-head { border-bottom: 1px solid var(--line-soft); }
+.tw-toggle { align-self: flex-start; margin-top: 2px; }
+.tw-toggle .icon { transition: transform var(--dur-fast) var(--ease-out); }
+.tw-card[data-open] .tw-toggle .icon { transform: rotate(90deg); }
+.tw-card-who { display: grid; gap: 5px; min-width: 0; flex: 1 1 220px; }
+.tw-name { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px;
+  font-size: var(--fs-lg); min-width: 0; }
+/* The name is the card's title: it takes the head's room (the global 20ch
+   cut "Extremely Long Nickn..." with hundreds of pixels free) and still
+   ends in an ellipsis where the head runs out. */
+.tw-name .wl-name { max-width: none; }
+.tw-tags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tw-alerts-to { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm);
+  color: var(--dim); }
+.tw-head-figs { display: grid; grid-template-columns: 92px 92px 100px 84px; align-items: center;
+  gap: 8px 16px; }
+.tw-head-note { grid-column: 1 / -1; justify-self: end; }
+.tw-spark-slot { display: inline-flex; align-items: center; min-height: 26px; }
+.tw-head-links { display: inline-flex; gap: 6px; }
+.tw-fig { display: inline-grid; gap: 2px; min-width: 0; }
+.tw-fig > em, .tw-k { font-style: normal; font-size: var(--fs-xs); font-weight: var(--fw-semibold);
+  text-transform: uppercase; letter-spacing: var(--ls-overline); color: var(--muted);
+  line-height: var(--lh-tight); }
+.tw-fig > b { font-size: var(--fs-lg); font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tw-fig > small { font-size: var(--fs-sm); color: var(--muted); }
+.tw-card-body { padding: 14px 16px 16px; --bleed: 16px; display: grid; gap: var(--sp-4); }
+/* Kept in the DOM while closed (the toggle's aria-controls); `display`
+   above would beat the UA's [hidden]. */
+.tw-card-body[hidden] { display: none; }
+.tw-card-body > p { margin: 0; }
+.tw-figs { display: flex; flex-wrap: wrap; gap: 10px 32px; }
+.tw-panes { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--sp-4) var(--sp-6); align-items: start; }
+/* Each pane is its own size container: the activity line is one row when
+   its pane is wide enough, whatever the page width. */
+.tw-pane { min-width: 0; container: twpane / inline-size; }
+.tw-pane > h4 { margin: 0 0 8px; }
+.tw-rest { margin: 8px 0 0; }
+.tw-tok { display: inline-flex; align-items: baseline; gap: 6px; }
+.tw-acts { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+/* One trade: its kind beside two short lines -- token and size, then the
+   bag before and after and when -- the whole line one link to the thread.
+   One row once the pane has the room (below). */
+.tw-act { display: grid; grid-template-columns: 74px minmax(0, 1fr) auto;
+  grid-template-areas: "kind tok usd" "kind pos when"; align-items: center; gap: 1px 10px;
+  padding: 6px 8px; border-radius: var(--r-md); color: var(--text); }
+.tw-act:hover { background: var(--hover); text-decoration: none; }
+.tw-act > .badge { grid-area: kind; justify-self: start; }
+.tw-act-tok { grid-area: tok; font-weight: var(--fw-semibold); min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.tw-act-usd { grid-area: usd; text-align: right; font-variant-numeric: tabular-nums; }
+.tw-act-pos { grid-area: pos; font-variant-numeric: tabular-nums; }
+.tw-act-when { grid-area: when; text-align: right; white-space: nowrap; }
+@container twpane (min-width: 400px) {
+  .tw-act { grid-template-columns: 74px minmax(0, 1fr) auto 68px 58px;
+    grid-template-areas: "kind tok pos usd when"; padding: 5px 8px; }
+}
+.tw-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  padding-top: 12px; border-top: 1px solid var(--line-soft); }
+/* A card's 30-day P&L line, in the head beside its figures. */
 .tw-spark { display: inline-flex; align-items: center; }
+/* Positions above activity once the two panes would be cramped; on a
+   phone the head's figures wrap instead of holding their four slots. */
+@container page (max-width: 900px) {
+  .tw-panes { grid-template-columns: minmax(0, 1fr); }
+}
+@container page (max-width: 640px) {
+  .tw-head-figs { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+  .tw-head-figs > span:empty { display: none; }
+}
+/* A narrow positions pane drops the holding time beside the token (it is
+   on the token's hover), so the five columns fit a phone. */
+@container twpane (max-width: 420px) {
+  .tw-tok > em { display: none; }
+}
+/* Two tiles a row on a phone (the `.stats` rule): a fifth one takes the
+   whole last row instead of leaving half of it empty. */
+@media (max-width: 520px) {
+  .tw-summary > .stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
 
 /* Tracked Alerts. `.ta-sub` is a small heading inside a panel (the entries
    table, the wallet page's tracked cards); the rest lay out one row each. */
@@ -2627,7 +2714,6 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 .lines-key .key.tone-info { background: var(--info); }
 @media (max-width: 520px) {
   .tw-alert { flex-direction: column; align-items: flex-start; }
-  .tw-card-figs { width: 100%; }
 }
 /* ---- walletui ---- */
 /* Section 35: the Wallets strip is the owner's tabs, and the rest sit

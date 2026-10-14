@@ -611,6 +611,24 @@ def _book_view(book: dict | None, now: int) -> dict:
     graded = [b.get("realised_usd") for b in books.values()
               if not b.get("open") and b.get("realised_usd") is not None]
     won = sum(1 for x in graded if x > 0)
+    # Open bags with a stored price but no priced buy: their unrealised is
+    # unknown, and the ledger's unrealised total adds them as nothing. The
+    # page shows an unrealised total only while this and the unpriced count
+    # are both 0 (the 2026-10-14 UX brief: "only when reliable").
+    uncosted = sum(1 for b in open_books if b.get("value_usd") is not None
+                   and b.get("unrealised_usd") is None)
+    # Whether each recent SALE closed its bag, by the ledger's own rule
+    # (`Position.is_open` on the event's snapshot). The page decided "Sold
+    # all" from rounded quantities, so a 99.6% sale read "the whole bag"
+    # beside a card that still counted that bag open (the 2026-10-14 review).
+    want = {(r.get("tx_hash"), r.get("token"), r.get("ts"), r.get("qty"))
+            for r in rows if r.get("side") == "sell"}
+    closed: dict = {}
+    for e in (book.get("events") or []) if want else []:
+        k = ((e.get("trade") or {}).get("tx_hash"), e.get("token"),
+             e.get("ts"), e.get("qty"))
+        if e.get("side") == "sell" and k in want and e.get("position") is not None:
+            closed[k] = not e["position"].is_open
     return {
         "read": True,
         "totals": {**{k: t.get(k) for k in (
@@ -620,6 +638,7 @@ def _book_view(book: dict | None, now: int) -> dict:
             "positions_without_cost", "unbacked_proceeds_usd", "trades",
             "buys", "sells", "first_trade_ts", "last_trade_ts")},
             "graded_closed": len(graded), "won_closed": won,
+            "uncosted_positions": uncosted,
             "win_rate_pct": (round(100.0 * won / len(graded), 1)
                              if graded else None)},
         "positions": [_position_row(b) for b in open_books[:POSITIONS_SHOWN]],
@@ -631,6 +650,13 @@ def _book_view(book: dict | None, now: int) -> dict:
                     "position_before": r.get("position_before"),
                     "position_after": r.get("position_after"),
                     "usd_basis": r.get("usd_basis"),
+                    # What this sale realised (None: unknown -- an unpriced
+                    # sale or a bag of unknown cost, never $0), so the page
+                    # colours a sale by its money, not every exit red.
+                    "realised_usd": (r.get("realised_usd")
+                                     if r.get("side") == "sell" else None),
+                    "bag_closed": closed.get((r.get("tx_hash"), r.get("token"),
+                                              r.get("ts"), r.get("qty"))),
                     "tx_hash": r.get("tx_hash")} for r in rows],
         "buys_7d": sum(1 for x in recent if x.get("side") == "buy"),
         "sells_7d": sum(1 for x in recent if x.get("side") == "sell"),
@@ -791,6 +817,13 @@ def _build(chain: str | None, who: str, now: int) -> dict:
 
     dca = [x["dca_adds_7d"] for x in rows if x.get("dca_adds_7d") is not None]
     dca_usd = [x["dca_usd_7d"] for x in rows if x.get("dca_usd_7d") is not None]
+    unread = sum(1 for x in rows if x.get("read_error"))
+    # Active 24h counts the wallets whose ledger ANSWERED. While any did not
+    # it is a floor -- and a floor of 0 is no finding at all: Solana's ledger
+    # is one batched read, so one failure printed "0 active" over every
+    # Solana wallet (the 2026-10-14 review). Unknown, never 0.
+    active = sum(1 for x in rows if x.get("last_activity_ts")
+                 and x["last_activity_ts"] >= now - DAY)
 
     return {
         # When THESE figures were built, and how stale the cache may let
@@ -807,8 +840,7 @@ def _build(chain: str | None, who: str, now: int) -> dict:
             "unrealised_usd": total("unrealised_usd"),
             "value_usd": total("value_usd"),
             "open_positions": total("open_positions"),
-            "active_24h": sum(1 for x in rows if x.get("last_activity_ts")
-                              and x["last_activity_ts"] >= now - DAY),
+            "active_24h": active if (active or not unread) else None,
             "dca_adds_7d": sum(dca) if dca else None,
             # The dollars across those adds: priced adds only, a floor when
             # any add (or a whole wallet's adds) could not be priced.
@@ -821,6 +853,20 @@ def _build(chain: str | None, who: str, now: int) -> dict:
             "unvalued_positions": total("unvalued_positions"),
             "with_pnl": sum(1 for x in rows if (x.get("totals") or {}).get(
                 "total_pnl_usd") is not None),
+            # What the realised sum is OVER (with_pnl also counts a wallet
+            # whose only figure is unrealised), the open bags whose
+            # unrealised is unknown, and the wallets whose ledger did not
+            # answer: while any did not, every count over the rows (active
+            # 24h) is a floor -- the page says so (2026-10-14 UX brief).
+            "with_realised": sum(1 for x in rows if (x.get("totals") or {}).get(
+                "realised_usd") is not None),
+            "uncosted_positions": total("uncosted_positions"),
+            "unread": unread,
+            # Wallets with at least one recorded trade: a view where none
+            # has one says "no recorded trade", never "could not be read"
+            # (the review: an EVM view that answered empty read as a failure).
+            "with_trades": sum(1 for x in rows if (x.get("totals") or {}).get(
+                "trades")),
         },
         "rooms": [{"id": str(k), "label": v} for k, v in labels.items()],
         "note": ("Money is RayTrack's own ledger of the trades it recorded: "

@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.447",
+        "headline": "Tracked wallets is a positions and P&amp;L workspace",
+        "changed": [
+            "<b>Tracked wallets</b> opens with summary figures (realised P&amp;L, unrealised P&amp;L only when every open bag is priced, open value, active in 24h, DCA adds), each saying what it covers.",
+            "Each wallet is a card with its current positions (size, cost, value, P&amp;L %), its recent buys, sells, DCA and position changes, a 30-day sparkline, where it alerts, and links to its alerts and its page.",
+            "\"Sold all\" appears only when the ledger closed the position; a wallet whose record could not be read says so instead of showing nothing.",
+        ],
+    },
+    {
         "version": "2026.09.25.446",
         "headline": "The wallet page opens with one summary card",
         "changed": [

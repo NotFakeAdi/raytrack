@@ -165,6 +165,10 @@ export interface TrackedTrade {
   position_before: number | null;
   position_after: number | null;
   usd_basis: string | null;
+  /** A sale's realised P&L; null when unknown (never $0) and on a buy. */
+  realised_usd?: number | null;
+  /** The sale closed its bag, by the ledger's own rule; null on a buy. */
+  bag_closed?: boolean | null;
   tx_hash: string | null;
 }
 
@@ -216,6 +220,9 @@ export interface TrackedRow {
     won_closed: number;
     /** None when no closed position has a known result -- never 0%. */
     win_rate_pct: number | null;
+    /** Open bags with a price but no priced buy: unrealised unknown. With
+     *  this or `unvalued_positions` above 0 the unrealised sum is partial. */
+    uncosted_positions?: number;
   } | null;
   positions: TrackedPosition[];
   positions_more?: number;
@@ -257,7 +264,9 @@ export interface TrackedPerformance {
     unrealised_usd: number | null;
     value_usd: number | null;
     open_positions: number | null;
-    active_24h: number;
+    /** Over the wallets whose ledger answered; null when some did not and
+     *  none of the rest traded -- unknown, never 0. */
+    active_24h: number | null;
     dca_adds_7d: number | null;
     dca_usd_7d: number | null;
     dca_usd_floor_7d: boolean;
@@ -266,6 +275,14 @@ export interface TrackedPerformance {
     valued_positions: number | null;
     unvalued_positions: number | null;
     with_pnl: number;
+    /** Wallets with a realised result: what the realised sum is over. */
+    with_realised?: number;
+    /** Open bags whose unrealised is unknown (priced, no priced buy). */
+    uncosted_positions?: number | null;
+    /** Wallets whose ledger could not be read: counts are floors. */
+    unread?: number;
+    /** Wallets with at least one recorded trade (0: an empty answer). */
+    with_trades?: number;
   };
   rooms: { id: string; label: string }[];
   note: string;

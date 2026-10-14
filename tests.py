@@ -45371,9 +45371,13 @@ def test_tracked_wallet_performance_shows_accumulated_buy_size_and_dca_dollars()
     page = io.open("dashboard/web/src/pages/TrackedWallets.tsx",
                    encoding="utf-8").read()
     types = io.open("dashboard/web/src/lib/tracked.ts", encoding="utf-8").read()
-    check("the page draws a Bought column and the DCA dollars, 'at least' "
-          "when floored",
-          ('"Bought"' in page, "p.invested_usd" in page,
+    # 2026-10-14 UX brief (track T): the positions table is token / size /
+    # cost / value / P&L %; the accumulated buy size ("Bought" was its own
+    # column) is on the cost cell's hover -- evidence on demand, still said.
+    check("the page draws the accumulated buy size and the DCA dollars, "
+          "'at least' when floored",
+          ("title={`bought ${atLeast(p.invested_usd, p.invested_floor)}" in page,
+           "p.invested_usd" in page,
            "p.invested_floor" in page, "r.dca_usd_7d" in page,
            "d.usd_floor" in page, "`at least ${usd(v)}`" in page),
           (True,) * 6)
@@ -45448,6 +45452,333 @@ def test_tracked_wallet_performance_says_when_its_figures_were_built_and_how_muc
            "t?.unvalued_positions" in page), (True, True, True))
     check("still one live read at the active tier",
           (page.count("useLive<"), "REFRESH.active" in page), (1, True))
+
+
+@_restores_admin_env
+def test_owner_tracked_wallets_is_a_portfolio_workspace_of_wallet_cards():
+    """The 2026-10-14 UX brief, track T: "Today: a 5-tile strip, a paragraph
+    of method text, then one flat line per wallet. Make it a usable position
+    workspace" -- ONE live pill, the method text in a tooltip, summary tiles
+    each with a basis (unrealised only when reliable, else left out with
+    why), and per wallet a CARD: where it alerts, realised / unrealised, 30
+    days, current positions (priced bags only, the rest in one line) and
+    recent activity linking to the Tracked Alerts thread, Alerts and Open
+    wallet; collapsible, the first open. The payload says what the
+    reliability rule needs: open bags priced but with no priced buy
+    (`uncosted_positions`, whose unrealised the ledger adds as nothing),
+    what the realised sum is over (`with_realised`), and wallets whose
+    ledger did not answer (`unread`). Still one read on one clock."""
+    import io
+    import re
+    import time as _t
+    from types import SimpleNamespace as NS
+    from data import repo
+    from services import tracked_wallets as tw
+    from services import wallet_ledger
+    client, h = _admin_client("tracked-workspace.db")
+    HOME, ADMIN = -100777404, 7404
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    W, W2 = "Wksp" + "w" * 40, "Wkno" + "n" * 40
+    PRICED, UNCOSTED, UNPRICED = ("WkPr" + "p" * 40, "WkUc" + "u" * 40,
+                                  "WkUp" + "x" * 40)
+    now = int(_t.time())
+    real_ledgers = wallet_ledger.ledgers
+    try:
+        tw.forget_cache()
+        tw.track(W, scope=HOME, user_id=ADMIN)
+        tw.track(W2, scope=HOME, user_id=ADMIN)
+        for k, (tok, usd) in enumerate(((PRICED, 50.0), (UNCOSTED, None),
+                                        (UNPRICED, 40.0))):
+            repo.record_trade(NS(chain="solana", tx_hash=f"wk{k}", wallet=W,
+                                 token=tok, side="buy", qty=10.0, usd=usd,
+                                 price_usd=(usd / 10.0 if usd else None),
+                                 quote_symbol="SOL", ts=now - 3600 * (k + 1),
+                                 venue="pump", source="test"))
+        repo.snapshot_token("solana", PRICED, price_usd=8.0, source="test")
+        repo.snapshot_token("solana", UNCOSTED, price_usd=2.0, source="test")
+        got = client.get("/admin/api/tracked-wallets?who=mine", headers=h).json()
+        r = {x["address"]: x for x in got["rows"]}[W]
+        s = got["summary"]
+        check("a priced bag with no priced buy is counted apart from the "
+              "unpriced one",
+              (r["totals"]["open_positions"], r["totals"]["valued_positions"],
+               r["totals"]["unvalued_positions"], r["totals"]["uncosted_positions"]),
+              (3, 2, 1, 1))
+        check("the summary carries what its basis lines need",
+              (s["uncosted_positions"], s["with_realised"], s["unread"],
+               s["with_trades"]),
+              (1, 0, 0, 1))
+        check("the ledger's unrealised sum is still the priced share -- the "
+              "page decides it is not a total",
+              s["unrealised_usd"] is not None, True)
+        tw.forget_cache()
+        wallet_ledger.ledgers = lambda *a, **k: {}
+        got = tw.performance(who="mine", now=now)
+        # Updated 2026-10-14 (the track T review, M3): this check pinned
+        # active_24h == 0 over two unread ledgers -- a failed lookup printed
+        # as a finding. Unknown is None; the page draws a dash with its why.
+        check("a ledger that did not answer is counted, never a zero",
+              (got["summary"]["unread"], got["summary"]["realised_usd"],
+               got["summary"]["active_24h"], got["summary"]["with_trades"]),
+              (2, None, None, 0))
+    finally:
+        wallet_ledger.ledgers = real_ledgers
+        tw.forget_cache()
+        _personal_restore(saved)
+        restore_env()
+
+    page = io.open("dashboard/web/src/pages/TrackedWallets.tsx",
+                   encoding="utf-8").read()
+    code = re.sub(r"//[^\n]*|/[*].*?[*]/|[{]/[*].*?[*]/[}]", "", page, flags=re.S)
+    check("ONE live pill: the header's, no panel with its own",
+          (code.count("<Freshly"), code.count("live={live}"),
+           "<Body live={live}" in code, "<Panel" in code),
+          (1, 1, True, False))
+    check("the method text is a tooltip beside the one-line purpose",
+          ('<p className="sub">' in code, "<NoteTip text={live.data.note} />" in code,
+           "{live.data?.note && <span" in code), (True, True, False))
+    # Updated 2026-10-14 (the track T review, L3): these two checks looked
+    # for the five labels and for `unrealisedOf` anywhere in the file, so a
+    # regression to <Money v={s.unrealised_usd}/> still passed. Each tile is
+    # now read as its own element: its value expression and its basis.
+    tiles = {m.group(1): m.group(0) for m in re.finditer(
+        r'<Stat label="([^"]+)"(?:(?!<Stat ).)*?/>\n', code, flags=re.S)}
+    check("the summary tiles, each with its basis line",
+          [t for t in ("Realised P&L", "Unrealised P&L", "Open value",
+                       "Active 24h", "DCA adds 7d")
+           if "hint=" not in tiles.get(t, "")], [])
+    check("unrealised is shown only when every open bag is priced AND costed",
+          ("function unrealisedOf(" in code,
+           "value={<Money v={un.v} />}" in tiles.get("Unrealised P&L", ""),
+           "s.unrealised_usd" in tiles.get("Unrealised P&L", ""),
+           "s.uncosted_positions" in code, "t.uncosted_positions" in code,
+           "so no total" in code),
+          (True, True, False, True, True, True))
+    check("a card per wallet: collapsible, the first open, its state its own",
+          ("<article className=\"tw-card\"" in code,
+           "aria-expanded={open}" in code,
+           "useState(!!(focus || first))" in code, "first={i === 0}" in code),
+          (True, True, True, True))
+    check("current positions: priced bags in the table, the rest in one line",
+          ('head={["Token", "Size", "Cost", "Value", "P&L %"]}' in code,
+           "p.value_usd != null && p.unrealised_usd != null" in code,
+           "without a recent price" in code, "at an unknown cost" in code),
+          (True, True, True, True))
+    check("recent activity: each line to that token's Tracked Alerts thread",
+          ("trackedAlertsHref(r.chain, r.address, x.token)" in code,
+           "r.recent.slice(0, ACTIVITY_SHOWN)" in code), (True, True))
+    check("Alerts, Open wallet and Edit tracking stay on every card",
+          ("trackedAlertsHref(r.chain, r.address)}" in code, ">Open wallet<" in code,
+           'label="Edit tracking"' in code), (True, True, True))
+    check("still one read, at the active tier",
+          (code.count("useLive<"), "REFRESH.active" in code), (1, True))
+    css = _css_code()
+    names = " ".join(a or b for a, b in re.findall(
+        r'className=(?:"([^"]*)"|\{`([^`]*)`\})', code))
+    used = sorted(set(re.findall(r"\btw-[a-z-]+", names)))
+    check("every tw- class the page uses is styled (an undefined class "
+          "fails silently)",
+          (len(used) > 15, [c for c in used if f".{c}" not in css]), (True, []))
+    check("no tw- rule is left for a class nothing uses (.tw-card-figs)",
+          ".tw-card-figs" in css, False)
+
+
+@_restores_admin_env
+def test_review_tracked_wallets_a_failed_read_is_never_a_finding():
+    """The track T adversarial review (2026-10-14), M1 / M3 / L6. The tiles
+    said "its ledger could not be read" over an EVM view whose ledger
+    ANSWERED with nothing (read, no_trades, unread 0), and over two Solana
+    ledgers that did NOT answer they printed Active 24h "0" and Realised
+    "no sale with a known result on record yet". The payload says which
+    (`with_trades`, `unread`, `active_24h` None when unknown) and every
+    tile reads it: "no recorded trade in this view" for an empty answer,
+    "could not be read" only while `unread` > 0, counts a floor ("at
+    least") or a dash -- never 0 -- and no unrealised total while any
+    wallet's open bags are unknown."""
+    import io
+    import re
+    import time as _t
+    from services import tracked_wallets as tw
+    from services import wallet_ledger
+    client, h = _admin_client("tracked-review-unread.db")
+    HOME, ADMIN = -100777405, 7405
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    EVM = "0x" + "c4" * 20
+    W = "Rvun" + "u" * 40
+    now = int(_t.time())
+    real_ledgers = wallet_ledger.ledgers
+    try:
+        tw.forget_cache()
+        tw.track(EVM, scope=HOME, user_id=ADMIN)
+        got = client.get("/admin/api/tracked-wallets?who=mine&chain=evm",
+                         headers=h).json()
+        s = got["summary"]
+        check("an EVM view that answered empty is an empty answer, not a "
+              "failure",
+              (s["wallets"], s["unread"], s["with_trades"], s["active_24h"],
+               got["rows"][0].get("no_trades"), got["rows"][0].get("read_error")),
+              (1, 0, 0, 0, True, None))
+        tw.forget_cache()
+        tw.track(W, scope=HOME, user_id=ADMIN)
+        wallet_ledger.ledgers = lambda *a, **k: {}
+        got = tw.performance(who="mine", now=now)
+        s = got["summary"]
+        check("a Solana ledger that refused: counted unread beside the EVM "
+              "wallet that answered, and active 24h unknown, never 0",
+              (s["wallets"], s["unread"], s["with_trades"], s["active_24h"]),
+              (2, 1, 0, None))
+    finally:
+        wallet_ledger.ledgers = real_ledgers
+        tw.forget_cache()
+        _personal_restore(saved)
+        restore_env()
+
+    page = io.open("dashboard/web/src/pages/TrackedWallets.tsx",
+                   encoding="utf-8").read()
+    code = re.sub(r"//[^\n]*|/[*].*?[*]/|[{]/[*].*?[*]/[}]", "", page, flags=re.S)
+    tiles = code[code.index("function SummaryTiles("):code.index("const chainOf")]
+    check("the list-wide tiles never say 'its ledger' and never call an "
+          "empty answer unread",
+          ("its ledger could not be read" in tiles,
+           "no ledger could be read" in tiles,
+           "no recorded trade" in tiles, "s.with_trades" in tiles,
+           "could not be read" in tiles, "unread > 0 && !read" in tiles),
+          (False, False, True, True, True, True))
+    check("no ledger answered: ONE failure block, not five tiles repeating "
+          "it; some unread: the why LEADS with the failure",
+          ('<div className="load-error tw-summary"' in tiles,
+           "could not be read · ${rest}" in tiles,
+           "no sale with a known result on record yet${unreadNote}" in tiles),
+          (True, True, False))
+    check("a count over unread ledgers is a floor or a dash, never num()",
+          ("value={countOf(s.active_24h, unread)}" in tiles,
+           "value={countOf(dca, unread)}" in tiles,
+           "value={num(s.active_24h)}" in tiles,
+           'return v ? `at least ${num(v)}` : "—";' in code),
+          (True, True, False, True))
+    check("any unread ledger leaves the unrealised total out and makes "
+          "open value a floor (L6)",
+          ("could not be read, so no total" in tiles,
+           "(s.unvalued_positions ?? 0) > 0 || unread > 0" in tiles),
+          (True, True))
+
+
+@_restores_admin_env
+def test_review_tracked_wallets_sold_all_only_when_the_ledger_closed_the_bag():
+    """The track T review (2026-10-14), M2 / L2 / L1. A 99.6% sale (10,000
+    DUSTY bought, 9,960 sold) read "Sold all -- the whole bag" while the
+    same card counted DUSTY open: the page rounded the share. The service
+    now says per sale whether the ledger CLOSED the bag (`bag_closed`, its
+    own `Position.is_open`) and what the sale realised; "Sold all" needs
+    the first, a partial caps at 99%, and a sale's colour is its money
+    (green made, red lost, plain unknown) -- every exit was red, a +$420
+    sale included. The positions table's P&L % is the HELD bag's return
+    (unrealised over the cost held now), so Cost, Value and P&L % agree."""
+    import io
+    import re
+    import time as _t
+    from types import SimpleNamespace as NS
+    from data import repo
+    from services import tracked_wallets as tw
+    client, h = _admin_client("tracked-review-sold.db")
+    HOME, ADMIN = -100777406, 7406
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    W = "Rvsd" + "s" * 40
+    DUST, GONE = "RvDu" + "d" * 40, "RvGo" + "g" * 40
+    now = int(_t.time())
+    try:
+        tw.forget_cache()
+        tw.track(W, scope=HOME, user_id=ADMIN)
+        for k, (tok, side, qty, usd, ago) in enumerate((
+                (DUST, "buy", 10000.0, 1000.0, 7200),
+                (DUST, "sell", 9960.0, 1200.0, 3600),
+                (GONE, "buy", 100.0, 300.0, 7000),
+                (GONE, "sell", 100.0, 450.0, 3000))):
+            repo.record_trade(NS(chain="solana", tx_hash=f"rvsd{k}", wallet=W,
+                                 token=tok, side=side, qty=qty, usd=usd,
+                                 price_usd=usd / qty, quote_symbol="SOL",
+                                 ts=now - ago, venue="pump", source="test"))
+        got = client.get("/admin/api/tracked-wallets?who=mine", headers=h).json()
+        r = {x["address"]: x for x in got["rows"]}[W]
+        sells = {x["token"]: x for x in r["recent"] if x["side"] == "sell"}
+        buys = [x for x in r["recent"] if x["side"] == "buy"]
+        check("a 99.6% sale leaves the bag open, and the ledger says so",
+              (sells[DUST]["bag_closed"], r["totals"]["open_positions"]),
+              (False, 1))
+        check("a full exit closed its bag",
+              sells[GONE]["bag_closed"], True)
+        check("each sale carries what it realised; a buy carries none",
+              (round(sells[GONE]["realised_usd"], 2) > 0,
+               sells[DUST]["realised_usd"] is not None,
+               [x["realised_usd"] for x in buys], [x["bag_closed"] for x in buys]),
+              (True, True, [None, None], [None, None]))
+    finally:
+        tw.forget_cache()
+        _personal_restore(saved)
+        restore_env()
+
+    page = io.open("dashboard/web/src/pages/TrackedWallets.tsx",
+                   encoding="utf-8").read()
+    code = re.sub(r"//[^\n]*|/[*].*?[*]/|[{]/[*].*?[*]/[}]", "", page, flags=re.S)
+    act = code[code.index("function actOf("):code.index("function Activity(")]
+    check("'Sold all' only when the ledger closed the bag; a partial caps "
+          "at 99%",
+          ("if (x.bag_closed ?? (a === 0))" in act, "share >= 100" in act,
+           "Math.min(99, Math.max(1, Math.round(" in act),
+          (True, False, True))
+    check("a sale is coloured by its money, never red for every exit",
+          ('tone: "bad"' in act, "x.realised_usd" in act,
+           'r > 0 ? "ok" : "bad"' in act),
+          (False, True, True))
+    check("P&L % is the held bag's return, beside its cost and value",
+          ("{pct(heldPct(p))}" in code,
+           re.search(r"[^$]\{pct\(p\.roi_pct\)\}", code) is not None,
+           "(100 * p.unrealised_usd) / p.cost_basis_usd" in code,
+           "whole position" in code),
+          (True, False, True, True))
+
+
+@_restores_admin_env
+def test_review_tracked_wallets_card_claims_and_layout():
+    """The track T review (2026-10-14), L5 / L7 / L8 / L9. "+N smaller on
+    the wallet page" claimed a size the record lacks (the cut sorts
+    unpriced bags last): the line says "+N more" and counts the unpriced /
+    unknown-cost bags past the cut from the whole book's totals. The
+    one-wallet view put the build time on a row of its own over a blank
+    band; it now shares "One wallet"'s row. An EVM card's foot said a lone
+    "Coverage"; it names its coverage. The card name takes the head's room
+    (the global 20ch cut a long nickname). The toggle's aria-controls named
+    an element that did not exist while the card was closed."""
+    import io
+    import re
+    page = io.open("dashboard/web/src/pages/TrackedWallets.tsx",
+                   encoding="utf-8").read()
+    code = re.sub(r"//[^\n]*|/[*].*?[*]/|[{]/[*].*?[*]/[}]", "", page, flags=re.S)
+    css = _css_code()
+    check("the rest line claims no size for bags past the cut",
+          ("smaller on the wallet page" in code, "more on the wallet page" in code,
+           "(t?.unvalued_positions ?? 0) - unpriced.length" in code,
+           "(t?.uncosted_positions ?? 0) - uncosted.length" in code),
+          (False, True, True, True))
+    built = code[code.index('<div className="tw-built'):code.index('<div className="tw-cards">')]
+    check("one-wallet view: 'One wallet' shares the build time's row",
+          ("One wallet." in built, "figures built" in built,
+           code.count("One wallet."), '<p className="tw-built' in code),
+          (True, True, 1, False))
+    check("the card foot names its coverage, never a lone 'Coverage'",
+          ('"Coverage"' in code, "Trades from history reads only" in code),
+          (False, True))
+    check("the card name takes the head's room",
+          re.search(r"\.tw-name \.wl-name \{[^}]*max-width: none", css) is not None,
+          True)
+    check("aria-controls always names an element in the DOM",
+          ('id={body} hidden={!open}' in code, "aria-controls={body}" in code,
+           ".tw-card-body[hidden]" in css,
+           '{open && (\n        <div className="tw-card-body"' in page),
+          (True, True, True, False))
 
 
 @_restores_admin_env

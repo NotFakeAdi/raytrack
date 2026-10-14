@@ -41,8 +41,24 @@ os.environ["DATA_DB_PATH"] = opts.db
 os.environ["ADMIN_API_TOKEN"] = QA_TOKEN
 os.environ["PYTHONIOENCODING"] = "utf-8"
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
-for key in ("HELIUS_API_KEY", "GMGN_API_KEY", "DATABASE_URL"):
-    os.environ.pop(key, None)
+# KEYLESS FOR REAL (the 2026-10-14 perf audit): popping the keys was undone
+# by `config.py`'s load_dotenv(), which found the main checkout's .env (it
+# searches upward, from a worktree too) and put the real Helius / GMGN keys
+# back -- a QA checkup spent real Helius credits. Two locks: load_dotenv is
+# a no-op here, and every provider key is set EMPTY (load_dotenv never
+# overrides a variable that exists; '' reads as "not set" everywhere).
+import dotenv                                                   # noqa: E402
+dotenv.load_dotenv = lambda *a, **k: False
+PROVIDER_KEYS = (
+    "HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY", "HELIUS_WEBHOOK_SECRET",
+    "GMGN_API_KEY", "ZERION_API_KEY", "ALCHEMY_API_KEY", "ETHERSCAN_API_KEY",
+    "BSCSCAN_API_KEY", "BLOCKSCOUT_API_KEY", "SOLSCAN_API_KEY",
+    "SOLANAFM_API_KEY", "COINGECKO_API_KEY", "NANSEN_API_KEY",
+    "GOPLUS_APP_KEY", "GOPLUS_APP_SECRET", "ANTHROPIC_API_KEY",
+    "DISCORD_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "WEBHOOK_SECRET")
+for key in PROVIDER_KEYS:
+    os.environ[key] = ""
+os.environ.pop("DATABASE_URL", None)
 
 if not opts.keep:
     for suffix in ("", "-wal", "-shm"):
@@ -55,6 +71,11 @@ if opts.seed:
     runpy.run_path(opts.seed, run_name="__seed__")
 
 import app                                                      # noqa: E402
+
+# Refuse to serve if anything put a key back (presence only, never the value).
+_leaked = [k for k in PROVIDER_KEYS if os.environ.get(k)]
+if _leaked:
+    raise SystemExit(f"[qa] refusing to start: provider keys present {_leaked}")
 
 
 async def _idle():

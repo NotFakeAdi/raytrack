@@ -561,7 +561,9 @@ def health() -> dict:
 #: seconds of cache keeps every bit of that and takes the syscall off
 #: the hot path. `force=True` is for a caller that just wrote a lot and
 #: wants the real figure.
-_DISK_TTL = 30.0
+#: 60 s, not 30 (the perf audit): the status bar polls /health every 20 s,
+#: so a 30 s cache listed the volume's directory on every other poll.
+_DISK_TTL = 60.0
 _disk_cache: dict = {"at": 0.0, "value": None}
 
 #: A -wal above BOTH of these is runaway: 512 MB is far beyond what a busy

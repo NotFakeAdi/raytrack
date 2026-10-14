@@ -30,12 +30,30 @@ import time
 
 from . import context
 
-# Optional import. The package is in requirements, but a deploy without the
-# dependency, or without a key, has to keep working.
+# Optional, and LAZY. The package is in requirements, but a deploy without
+# the dependency, or without a key, has to keep working -- and importing it
+# cost ~465 ms on the first /health of every process (the 2026-10-14 perf
+# audit), for a model layer production runs without a key. Whether the SDK
+# is installed is answered without importing it; the import happens on the
+# first real client.
+import importlib.util
+
 try:
-    import anthropic
+    _SDK = importlib.util.find_spec("anthropic") is not None
 except Exception:                                   # pragma: no cover
-    anthropic = None
+    _SDK = False
+anthropic = None
+
+
+def _sdk():
+    global anthropic
+    if anthropic is None and _SDK:
+        try:
+            import anthropic as _anthropic
+            anthropic = _anthropic
+        except Exception:                           # pragma: no cover
+            return None
+    return anthropic
 
 try:
     from data import cache as datacache
@@ -81,13 +99,14 @@ Rules, in order of importance:
 
 
 def configured() -> bool:
-    return bool(API_KEY and anthropic is not None)
+    return bool(API_KEY and _SDK)
 
 
 def _client():
     if not configured():
         return None
-    return anthropic.Anthropic(api_key=API_KEY, timeout=TIMEOUT)
+    sdk = _sdk()
+    return sdk.Anthropic(api_key=API_KEY, timeout=TIMEOUT) if sdk else None
 
 
 def _meter(model: str, ok: bool, ms: int, usage_obj=None, cached=False,
@@ -196,7 +215,7 @@ def explain_unusual(ctx: dict, note: str) -> str | None:
 def health() -> dict:
     """What /health and the dashboard report about the model layer."""
     return {"configured": configured(),
-            "sdk": anthropic is not None,
+            "sdk": _SDK,
             "key": bool(API_KEY),
             "fast_model": MODEL_FAST, "deep_model": MODEL_DEEP,
             "note": "enrichment only; alerts do not depend on it"}

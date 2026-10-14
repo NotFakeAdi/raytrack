@@ -69729,6 +69729,39 @@ def test_a_wallets_discovery_source_never_decides_its_quality_label():
                        "wallet_candidates", "registry") if k in blind], [])
 
 
+def test_perf_audit_qa_is_keyless_responses_are_compressed_and_health_is_cheap():
+    """The 2026-10-14 perf audit. (1) serve_qa popped the provider keys and
+    config.py's load_dotenv() put them back from the main checkout's .env
+    (it searches upward, from a worktree too): a QA checkup spent real
+    Helius credits. Now load_dotenv is a no-op there, every key is set
+    EMPTY, and the server refuses to start if one came back. (2) Large
+    dashboard reads went out uncompressed (184 KB wallet document, every
+    90 s): GZipMiddleware over 2 KB. (3) The first /health of every process
+    paid ~465 ms for `import anthropic`: lazy now. (4) The disk listing's
+    cache outlives the 20 s /health poll."""
+    import io
+    import inspect
+    qa = io.open(".claude/skills/verify-dashboard/serve_qa.py", encoding="utf-8").read()
+    check("QA disables load_dotenv and blanks every key, and refuses a leak",
+          ("dotenv.load_dotenv = lambda *a, **k: False" in qa,
+           'os.environ[key] = ""' in qa, "refusing to start" in qa,
+           all(k in qa for k in ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY",
+                                 "ZERION_API_KEY", "ALCHEMY_API_KEY",
+                                 "ETHERSCAN_API_KEY", "NANSEN_API_KEY"))),
+          (True, True, True, True))
+    check("the blanking happens BEFORE the app (and config) is imported",
+          qa.index('os.environ[key] = ""') < qa.index("\nimport app"), True)
+    import app as A
+    names = [m.cls.__name__ for m in A.app.user_middleware]
+    check("large answers are gzipped", "GZipMiddleware" in names, True)
+    import ai.claude as C
+    src = inspect.getsource(C)
+    check("anthropic is imported lazily", ("\nimport anthropic" in src.split("def _sdk", 1)[0],
+                                           "find_spec(\"anthropic\")" in src), (False, True))
+    from data import engine
+    check("the disk cache outlives the 20 s /health poll", engine._DISK_TTL >= 40, True)
+
+
 def test_owner_scrollbars_are_always_drawn_on_the_page_and_every_table():
     """Owner, 2026-10-14, Good wallets with 7 rows and 13 columns, all of
     which fit the window: "stilll no sscrollbar" -- and, asked, "Always show

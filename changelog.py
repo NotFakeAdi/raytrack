@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.444",
+        "headline": "Faster dashboard pages",
+        "changed": [
+            "Large dashboard pages (a wallet's page, Good wallets, All wallets, "
+            "Tracked) now download 6 to 14 times less data, which matters most "
+            "on a phone connection.",
+        ],
+    },
+    {
         "version": "2026.09.25.443",
         "headline": "Recent Checkup on every wallet page",
         "added": [

@@ -347,6 +347,13 @@ app = FastAPI(
     redoc_url="/redoc" if _DOCS else None,
     openapi_url="/openapi.json" if _DOCS else None,
 )
+# Compressed answers (the 2026-10-14 perf audit): the wallet page's 184 KB
+# document went out raw and again on every 90 s poll; gzip is 6-14x smaller
+# on every large dashboard read. Under 2 KB is left alone (the webhook's
+# replies, /health's small answers stay as they were).
+from starlette.middleware.gzip import GZipMiddleware            # noqa: E402
+
+app.add_middleware(GZipMiddleware, minimum_size=2048)
 
 
 def _record_tx(tx: dict) -> None:

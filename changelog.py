@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.436",
+        "headline": "Tracked wallets go back on the webhook as soon as Helius works again",
+        "fixed": [
+            "After the Helius key was replaced, the tracked wallets stayed off the "
+            "webhook: the sync had been refused while the old key was used up, and "
+            "nothing tried again until the next deploy. Now a failed sync is retried "
+            "every 10 minutes, and the key coming back re-syncs at once.",
+        ],
+    },
+    {
         "version": "2026.09.25.435",
         "headline": "More wallets: winners' top traders, and deep reads for the most promising",
         "added": [

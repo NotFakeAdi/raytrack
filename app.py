@@ -1604,6 +1604,31 @@ async def _sync_webhook_on_boot() -> None:
 _holder_seen: dict = {}
 _identity_at = [0.0]
 
+#: How often a FAILED webhook sync (transfers_webhook ERROR / UNKNOWN) is
+#: tried again. Helius bills a list read, not a retry storm: one GET every
+#: ten minutes while it stays broken, and nothing while it is SYNCED.
+WEBHOOK_RETRY_S = 600
+_webhook_retry_at = [0.0]
+
+
+async def _retry_failed_webhook_sync(now: float | None = None) -> bool:
+    """Sync the webhooks again when the last sync failed and WEBHOOK_RETRY_S
+    has passed. True when a sync was attempted. Never raises."""
+    try:
+        import transfer_feed
+        t = now if now is not None else time.time()
+        st = (transfer_feed.state() or {}).get("state")
+        if st not in (transfer_feed.ERROR, transfer_feed.UNKNOWN):
+            return False
+        if t - _webhook_retry_at[0] < WEBHOOK_RETRY_S:
+            return False
+        _webhook_retry_at[0] = t
+        print("[webhook retry]", await commands.sync_webhook(client))
+        return True
+    except Exception as e:                                   # noqa: BLE001
+        print("[webhook retry]", type(e).__name__, str(e)[:100])
+        return False
+
 
 # When the follow-up worker last completed a pass. A list rather than a bare
 # float so the worker can write it without a global declaration.
@@ -2416,6 +2441,13 @@ async def followup_worker() -> None:
             # never really stopped.
             if watch.expire():
                 await commands.sync_webhook(client)
+            # A webhook sync that FAILED is retried on a clock. The sync ran
+            # only at boot and when a watch or pool changed, so a boot sync
+            # refused while the Helius quota was still marked exhausted left
+            # the tracked wallets off every webhook until the next deploy
+            # (production, 2026-10-14: quota OK, transfers_webhook ERROR,
+            # tracked_wallets_on []).
+            await _retry_failed_webhook_sync()
 
             # Scheduled departures. leaveChat needs no permission from the
             # group, which is what lets somebody who owns the bot remove it
@@ -3552,8 +3584,7 @@ def _install_producers() -> None:
         except RuntimeError:                                 # a script
             loop = None
 
-        def on_flip(flip: dict) -> None:
-            coro = _prod.on_helius_quota(flip)
+        def hand(coro) -> None:
             try:
                 here = asyncio.get_running_loop()
             except RuntimeError:
@@ -3564,6 +3595,16 @@ def _install_producers() -> None:
                 asyncio.run_coroutine_threadsafe(coro, loop)
             else:
                 coro.close()
+
+        def on_flip(flip: dict) -> None:
+            hand(_prod.on_helius_quota(flip))
+            # The alert key working again re-syncs the webhooks at once: a
+            # sync refused while it was exhausted is not retried by anything
+            # else until the clock above, and the tracked wallets stream
+            # through them.
+            if (flip.get("state") == HQ.OK and flip.get("key") == HQ.ALERT
+                    and client is not None):
+                hand(commands.sync_webhook(client))
         HQ.ON_FLIP[:] = [on_flip]
 
     for what, fn in (("wallet", _wallet), ("helius quota", _helius_quota)):

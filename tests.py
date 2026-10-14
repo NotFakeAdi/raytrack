@@ -1533,6 +1533,52 @@ def test_the_quote_never_invents_a_number():
     check("the full-scan button still spends the scan allowance",
           'quota.spend(chat_id, "scan")' in cb, True)
 
+def test_a_failed_webhook_sync_is_retried_and_a_quota_recovery_resyncs():
+    """Production, 2026-10-14, after a new Helius key: the quota read OK but
+    transfers_webhook stayed ERROR with tracked_wallets_on [] -- the boot
+    sync had been refused while the quota was still marked exhausted, and
+    the sync only ran at boot or when a watch or pool changed, so the
+    tracked wallets were off every webhook until the next deploy. A failed
+    sync is retried every WEBHOOK_RETRY_S, never while SYNCED, and the
+    alert key's recovery flip re-syncs at once."""
+    import asyncio
+    import inspect
+    import app as A
+    import commands
+    import transfer_feed as TF
+    calls = []
+
+    async def fake_sync(client):
+        calls.append(1)
+        return "synced"
+    keep_sync, keep_state = commands.sync_webhook, dict(TF._state)
+    keep_at = A._webhook_retry_at[0]
+    try:
+        commands.sync_webhook = fake_sync
+        A._webhook_retry_at[0] = 0.0
+        TF._state["state"] = TF.ERROR
+        t = 1_800_000_000.0
+        first = asyncio.run(A._retry_failed_webhook_sync(now=t))
+        again = asyncio.run(A._retry_failed_webhook_sync(now=t + 60))
+        later = asyncio.run(A._retry_failed_webhook_sync(now=t + A.WEBHOOK_RETRY_S + 1))
+        check("a failed sync is retried, then not again inside the window",
+              (first, again, later, len(calls)), (True, False, True, 2))
+        TF._state["state"] = TF.SYNCED
+        check("never while the webhook is SYNCED",
+              asyncio.run(A._retry_failed_webhook_sync(now=t + 10 * A.WEBHOOK_RETRY_S)),
+              False)
+    finally:
+        commands.sync_webhook = keep_sync
+        TF._state.clear()
+        TF._state.update(keep_state)
+        A._webhook_retry_at[0] = keep_at
+    src = inspect.getsource(A)
+    check("the loop calls the retry", "await _retry_failed_webhook_sync()" in src, True)
+    check("the alert key's recovery flip re-syncs the webhooks",
+          ('flip.get("state") == HQ.OK and flip.get("key") == HQ.ALERT' in src
+           and "hand(commands.sync_webhook(client))" in src), True)
+
+
 def test_a_used_up_helius_allowance_is_skipped_not_retried_2748_times():
     """PRODUCTION 2026-10-14: /health api.helius {calls 2748, failures 2748,
     rate_limited 2748} since the restart, and the transfers webhook's why

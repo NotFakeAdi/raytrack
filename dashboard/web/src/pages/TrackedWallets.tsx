@@ -6,7 +6,10 @@
 // after, DCA adds, realised and unrealised P&L, holding time and last
 // activity. One read (`/tracked-wallets`, the ONE ledger batched once per
 // chain, cached 45s on the server) on ONE clock at the `active` tier, so the
-// page follows a streamed wallet within half a minute of the trade.
+// page follows a streamed wallet within half a minute of the trade. The
+// toolbar prints when the server BUILT the figures (`generated_at`), never
+// only the browser's fetch time, and every sum over priced positions says
+// how much it covers ("at least", "on K of N open positions priced").
 //
 // A blank is a figure RayTrack cannot establish -- a wallet with no recorded
 // trades has no P&L, not a P&L of $0 -- and every row says how much of the
@@ -29,7 +32,7 @@ import {
 } from "../lib/tracked";
 import {
   Badge, Body, Chain, Panel, Stat, StaleNote, Table, TokenLink,
-  WalletLink, ago, num, pct, short, stamp, usd,
+  WalletLink, ago, clock, num, pct, short, stamp, usd,
 } from "../lib/ui";
 
 const WHO: [string, string][] = [["mine", "My tracked"], ["all", "Every streamed"]];
@@ -49,6 +52,23 @@ function held(seconds: number | null | undefined): string {
 function Money({ v }: { v: number | null | undefined }) {
   if (v === null || v === undefined) return <span className="muted">—</span>;
   return <span className={v > 0 ? "ok" : v < 0 ? "bad" : ""}>{usd(v)}</span>;
+}
+
+/** A dollar figure that is a floor says so -- "at least $1.2K" -- when
+ *  part of what it sums could not be priced. A dash stays a dash. */
+function atLeast(v: number | null | undefined, floor: boolean): string {
+  if (v === null || v === undefined) return "—";
+  return floor ? `at least ${usd(v)}` : usd(v);
+}
+
+/** "on 3 of 5 open positions priced" -- or nothing when every open position
+ *  has a stored price (or none is open). */
+function pricedOf(valued: number | null | undefined,
+                  unvalued: number | null | undefined): string | undefined {
+  const k = valued ?? 0;
+  const u = unvalued ?? 0;
+  if (!u) return undefined;
+  return `on ${num(k)} of ${num(k + u)} open positions priced`;
 }
 
 function qty(v: number | null | undefined): string {
@@ -152,11 +172,18 @@ function WalletCard({ r, onChanged, focus }: {
           <span title="realised P&L, from RayTrack's ledger">
             <em className="muted small">realised </em><Money v={t?.realised_usd} />
           </span>
-          <span title="unrealised P&L on the priced share of open positions">
+          <span title={`unrealised P&L on the priced share of open positions${
+            pricedOf(t?.valued_positions, t?.unvalued_positions)
+              ? `, ${pricedOf(t?.valued_positions, t?.unvalued_positions)}` : ""}`}>
             <em className="muted small">unrealised </em><Money v={t?.unrealised_usd} />
           </span>
-          <span title="open positions it holds, valued at the newest stored price">
-            <em className="muted small">holds </em>{usd(t?.value_usd ?? null)}
+          {/* A sum over the PRICED positions only: with any open position
+              unpriced it is a floor, and says so. */}
+          <span title={`open positions it holds, valued at the newest stored price${
+            pricedOf(t?.valued_positions, t?.unvalued_positions)
+              ? ` -- ${pricedOf(t?.valued_positions, t?.unvalued_positions)}` : ""}`}>
+            <em className="muted small">holds </em>
+            {atLeast(t?.value_usd, (t?.unvalued_positions ?? 0) > 0)}
             <em className="muted small"> in {num(t?.open_positions ?? null)}</em>
           </span>
           <span title={r.last_activity_ts ? stamp(r.last_activity_ts) : "no recorded trade"}>
@@ -190,9 +217,16 @@ function WalletCard({ r, onChanged, focus }: {
           <Stat label="Cost basis (open)" value={usd(t?.cost_basis_usd ?? null)} />
           <Stat label="Buys · sells 7d"
                 value={`${num(r.buys_7d)} · ${num(r.sells_7d)}`} />
-          <Stat label="DCA adds 7d" value={num(r.dca_adds_7d)}
+          {/* The accumulated DCA: how many adds and the dollars across the
+              priced ones -- "at least" when some add was not priced, and a
+              token whose adds were all unpriced says so, never $0. */}
+          <Stat label="DCA adds 7d"
+                value={r.dca_usd_7d == null
+                  ? num(r.dca_adds_7d)
+                  : `${num(r.dca_adds_7d)} · ${atLeast(r.dca_usd_7d, r.dca_usd_floor_7d)}`}
                 hint={r.dca_tokens.length
-                  ? r.dca_tokens.map((d) => `${d.symbol ?? short(d.token, 4, 4)} ×${d.adds}`).join(", ")
+                  ? r.dca_tokens.map((d) => `${d.symbol ?? short(d.token, 4, 4)} ×${d.adds} · ${
+                      d.usd == null ? "unpriced" : atLeast(d.usd, d.usd_floor)}`).join(", ")
                   : undefined} />
           <Stat label="Closed positions" value={num(t?.closed_positions ?? null)} />
           <Stat label="Win rate (closed)" value={t?.win_rate_pct == null ? "—" : `${num(t.win_rate_pct, 1)}%`}
@@ -212,12 +246,22 @@ function WalletCard({ r, onChanged, focus }: {
         <Table
           dense
           empty="No open position on record."
-          head={["Token", "Holding", "Cost", "Value", "Unrealised", "ROI", "Held for", "Buys (DCA)"]}
+          head={["Token", "Holding", "Cost", "Bought", "Value", "Unrealised", "ROI", "Held for", "Buys (DCA)"]}
           rows={r.positions.map((p) => [
             <TokenLink key="t" chain={r.chain === "evm" ? "ethereum" : r.chain}
                        token={p.token} symbol={p.symbol} />,
             qty(p.qty),
             usd(p.cost_basis_usd),
+            // Accumulated buy size: every priced buy of the token on record,
+            // lifetime (a bag sold and re-bought counts both), "at least"
+            // when some buy was not priced.
+            <span key="i" title={`every priced buy of this token on record${
+              p.avg_entry_usd != null ? ` · average entry ${usd(p.avg_entry_usd)}` : ""}${
+              p.invested_floor ? " · some buys were not priced" : ""}`}>
+              {p.invested_usd == null
+                ? <span className="muted">unpriced</span>
+                : atLeast(p.invested_usd, p.invested_floor)}
+            </span>,
             p.value_usd === null
               ? <span className="muted" title={`price ${p.price_state ?? "not measured"}`}>unpriced</span>
               : usd(p.value_usd),
@@ -325,14 +369,32 @@ export default function TrackedWallets() {
                 hint={s ? `${num(s.streamed)} streamed · ${num(s.alerting)} alerting` : undefined} />
           <Stat label="Realised P&L" value={<Money v={s?.realised_usd} />}
                 hint={s ? `over the ${num(s.with_pnl)} with a measured P&L` : undefined} />
-          <Stat label="Unrealised P&L" value={<Money v={s?.unrealised_usd} />} />
-          <Stat label="Open value" value={usd(s?.value_usd ?? null)}
-                hint={s ? `${num(s.open_positions)} open positions` : undefined} />
+          {/* Both are sums over the PRICED open positions: with any open
+              position unpriced, the hint says how many it covers and the
+              value is a floor. */}
+          <Stat label="Unrealised P&L" value={<Money v={s?.unrealised_usd} />}
+                hint={s ? pricedOf(s.valued_positions, s.unvalued_positions) : undefined} />
+          <Stat label="Open value"
+                value={atLeast(s?.value_usd, (s?.unvalued_positions ?? 0) > 0)}
+                hint={s ? `${num(s.open_positions)} open positions${
+                  s.unvalued_positions ? ` · ${num(s.unvalued_positions)} unpriced` : ""}` : undefined} />
           <Stat label="Active 24h" value={num(s?.active_24h ?? null)} />
-          <Stat label="DCA adds 7d" value={num(s?.dca_adds_7d ?? null)} />
+          <Stat label="DCA adds 7d" value={num(s?.dca_adds_7d ?? null)}
+                hint={s?.dca_usd_7d != null
+                  ? `${atLeast(s.dca_usd_7d, s.dca_usd_floor_7d)} across the priced adds`
+                  : undefined} />
         </div>
         <div className="tw-toolbar">
           <TrackByAddress onChanged={live.reload} />
+          {/* When the SERVER built these figures: the browser's fetch time
+              (the panel's "updated") can be a cached build up to
+              cache_ttl_s old. Same read, no second clock. */}
+          {live.data?.generated_at ? (
+            <span className="muted small" title={stamp(live.data.generated_at)}>
+              figures built {clock(live.data.generated_at)}
+              {live.data.cache_ttl_s ? ` · rebuilt at most every ${live.data.cache_ttl_s}s` : ""}
+            </span>
+          ) : null}
           {live.data?.note && <span className="muted small">{live.data.note}</span>}
         </div>
       </Panel>

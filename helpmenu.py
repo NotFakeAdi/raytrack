@@ -139,7 +139,9 @@ def _track() -> str:
             f"When {max(2, int(config.CLUSTER_MIN_WALLETS))}+ independent "
             f"wallets buy one token within {int(config.CONFLUENCE_WINDOW_MIN)} "
             "min you get ONE confluence card (each wallet, its size, "
-            "quality); a top-up adds nothing. "
+            "quality); a top-up adds nothing, and the same move again waits "
+            f"about {int(config.CONFLUENCE_COOLDOWN_MIN)} min unless more "
+            "wallets join. "
             f"{max(2, int(config.CONFLUENCE_MIN_SELLERS))}+ selling: one "
             "distribution warning. Linked wallets count once.",
             "<i>The home group gets these for the wallets it tracks "

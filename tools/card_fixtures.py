@@ -492,34 +492,62 @@ def _crowd_conf(side: str, many: bool = False) -> dict:
     """A `services/confluence.evaluate` result, hand-written to its shape:
     `tier` = min(independent, 5) and `trades` = the members' `n` summed --
     the five-wallet fixture once kept tier 3 and 4 trades, so the gallery's
-    card lacked the STRONG head and the "6 buys" production prints."""
+    card lacked the STRONG head and the "6 buys" production prints.
+
+    Each member carries what `window_rows` + `attach_bags` + `evaluate`
+    give it -- the net kept (`kept`), the share moved back, and the bag:
+    a seller its `share` (None = never seen buying), a buyer its `growth`
+    and `first_on_record` -- and `combined_usd` is the sum of what each
+    KEPT, as `evaluate` sums it. The five-wallet crowd has one member that
+    sold a quarter of its buy back inside the window."""
+    from services import confluence as CF
     now = int(time.time())
     sell = side == "sell"
-    ws = [{"wallet": UNCLE, "usd": 3100.0, "n": 1, "last_ts": now - 60,
-           "share": 0.6},
-          {"wallet": CALID, "usd": 2000.0, "n": 2, "last_ts": now - 200,
-           "share": 1.0},
-          {"wallet": OTHER, "usd": 1100.0, "n": 1, "last_ts": now - 400,
-           "share": None}]
-    conf = {"side": side, "chain": "solana", "token": BOCCA,
-            "independent": 3, "tier": 3, "trades": 4, "span_s": 480,
-            "min_usd": 500, "combined_usd": 6200.0, "wallets": ws,
-            "unpriced": []}
+
+    def member(wallet, usd, n, ago, *, against=0.0, share=None, growth=None,
+               first=False, linked=False, unpriced=0):
+        m = {"wallet": wallet, "n": n, "usd": usd, "unpriced": unpriced,
+             "qty": 1000.0, "against_qty": against,
+             "first_ts": now - ago - 60 * (n - 1), "last_ts": now - ago}
+        m["net_qty"], m["net_usd"] = CF.kept(m)
+        m["moved_back"] = CF.moved_back(m)
+        if sell:
+            m["share"] = share
+        else:
+            m.update(growth=growth, first_on_record=first)
+        m.update(linked=linked, group=0 if linked else None)
+        return m
+
+    ws = [member(UNCLE, 3100.0, 1, 60, share=0.6, growth=0.35),
+          member(CALID, 2000.0, 2, 200, share=1.0, first=True),
+          member(OTHER, 1100.0, 1, 400)]
     if many:
-        ws += [{"wallet": WHALE2, "usd": 900.0, "n": 1, "last_ts": now - 30,
-                "linked": True, "unpriced": 1},
-               {"wallet": FUNDER, "usd": 700.0, "n": 1, "last_ts": now - 20,
-                "linked": True}]
-        conf.update(independent=4, tier=4, trades=6, combined_usd=7800.0,
-                    linked_wallets=2,
+        ws += [member(WHALE2, 900.0, 1, 30, linked=True, unpriced=1),
+               member(FUNDER, 700.0, 1, 20, against=250.0, linked=True,
+                      growth=0.8)]
+    first = min(m["first_ts"] for m in ws)
+    last = max(m["last_ts"] for m in ws)
+    conf = {"side": side, "chain": "solana", "token": BOCCA,
+            "wallets": ws, "unpriced": [], "below": 0, "netted": 0,
+            "light": 0, "independent": 3, "need": CF.floor_wallets(side),
+            "tier": 3, "linked_groups": [], "linked_wallets": 0,
+            "note": None,
+            "combined_usd": round(sum(m["net_usd"] for m in ws), 2),
+            "trades": sum(m["n"] for m in ws),
+            "first_ts": first, "last_ts": last, "span_s": last - first,
+            "window_s": 3600, "min_usd": 500,
+            "sold_pct": (round(100.0 * CF.sold_share_bar(), 2) if sell
+                         else None)}
+    if many:
+        conf.update(independent=4, tier=4, linked_wallets=2,
                     linked_groups=[{"wallets": [WHALE2, FUNDER],
                                     "evidence": "share a funder"}],
                     note="Probably one operator, from observable evidence.",
-                    unpriced=[{"wallet": DORMANT, "n": 1,
-                               "last_ts": now - 10}])
-    if not sell:
-        for m in ws:
-            m.pop("share", None)
+                    unpriced=[{"wallet": DORMANT, "n": 1, "usd": None,
+                               "unpriced": 1, "qty": 1000.0,
+                               "against_qty": 0.0, "first_ts": now - 10,
+                               "last_ts": now - 10, "net_qty": 1000.0,
+                               "net_usd": None, "moved_back": None}])
     return conf
 
 
@@ -555,9 +583,11 @@ def crowd_home(side: str = "buy") -> tuple[str, dict]:
     import services.wallet_alpha_alerts as wa
     conf = _crowd_conf(side)
     send = wa.distribution if side == "sell" else wa.multiple_wallets
-    # No store here: nothing was said before, the home room is routed.
-    saved = wa._already_said, wa._home_routed, wa._reached
+    # No store here: nothing was said before (nor inside the cooldown), the
+    # home room is routed.
+    saved = wa._already_said, wa._cooling, wa._home_routed, wa._reached
     wa._already_said = lambda *a, **k: None
+    wa._cooling = lambda *a, **k: None
     wa._home_routed = lambda: None
     wa._reached = lambda got: []
     try:
@@ -568,7 +598,8 @@ def crowd_home(side: str = "buy") -> tuple[str, dict]:
                 send, conf, text=text,
                 markup=alerts.alert_buttons(0, BOCCA, None, track=False)))
     finally:
-        wa._already_said, wa._home_routed, wa._reached = saved
+        (wa._already_said, wa._cooling, wa._home_routed,
+         wa._reached) = saved
 
 
 # ------------------------------------------------------------- registry ---

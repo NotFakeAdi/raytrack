@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.424",
+        "headline": "Confluence counts only what wallets kept; Tracked Wallet Performance shows buy size and DCA",
+        "changed": [
+            "<b>Confluence</b> counts only what each wallet kept: a buy mostly sold "
+            "back inside the window no longer counts or pads the combined size.",
+            "The same confluence is not announced again for about 4 hours; more "
+            "independent wallets joining still escalates at once "
+            "(/set confluence_cooldown_min).",
+            "<b>Distribution</b> warnings ignore a wallet that only trimmed a small "
+            "part of its bag. Both cards add a 💡 line saying why it matters.",
+            "<b>Tracked Wallet Performance</b> shows how much was bought per "
+            "position (\"at least\" when some buys were unpriced), DCA adds with "
+            "their dollar amounts, and when the figures were last built.",
+        ],
+    },
+    {
         "version": "2026.09.25.423",
         "headline": "Track a wallet: airdrops and token mints, and nicknames everywhere at once",
         "added": [

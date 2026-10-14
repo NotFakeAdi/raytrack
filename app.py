@@ -655,6 +655,14 @@ async def _confluence(leg: dict) -> set:
         quals = CF.qualifying(rows)
         if len(quals) < CF.floor_wallets(side):
             return covered
+        # What each candidate's move did to its RECORDED bag, ONE positions
+        # read, before anything is decided: a seller trimming 3% of a known
+        # bag is not distribution, and every card for this leg shows the
+        # same share or growth.
+        CF.attach_bags(rows, chain, mint, side)
+        quals = CF.qualifying(rows)
+        if len(quals) < CF.floor_wallets(side):
+            return covered
         crowd = CF.crowd(chain, quals)
 
         # Each room's own alerting wallets, grouped by where they deliver
@@ -702,10 +710,13 @@ async def _confluence(leg: dict) -> set:
             canon = _nick.many(every) or {}
         except Exception as e:                               # noqa: BLE001
             print("[confluence who]", type(e).__name__)
-        if side == "sell":
-            CF.attach_shares([home, *confs.values()], chain, mint)
 
         reached: set = set()
+        # Home rooms an earlier home copy reached inside the cooldown: the
+        # per-room card is not sent there either. Their own per-room row
+        # from then is a skip ("the home group's copy already carries it",
+        # never sent), so `db.notified_any` alone would re-send it there.
+        cooling: set = set()
         if home:
             names = {**personal.names_in(hchats, every), **canon}
             send = WAA.distribution if side == "sell" else WAA.multiple_wallets
@@ -717,6 +728,7 @@ async def _confluence(leg: dict) -> set:
                 home, tok, names, verdicts), now=now,
                 markup=alerts.alert_buttons(0, mint, None, track=False))
             reached = set(got.get("reached") or ())
+            cooling = set(got.get("cooling") or ())
             _record_home_crowd(home, got, mint, side, tok, now)
             if CF.member(home, wallet):
                 covered |= reached
@@ -738,6 +750,13 @@ async def _confluence(leg: dict) -> set:
                 # (a DCA) changes nothing worth a message.
                 if CF.member(conf, wallet):
                     covered.add(to)
+                continue
+            if to in cooling or db.notified_any(to, CF.cooldown_keys(conf,
+                                                                     now)):
+                # Told within CONFLUENCE_COOLDOWN_MIN, before the previous
+                # window: the same wallets buying on is not news. NOT
+                # `covered` -- a card hours old does not carry THIS trade,
+                # so the member's own single-card rules still apply.
                 continue
             names = {**personal.names_in([to], every), **canon}
             ws = [m["wallet"] for m in conf["wallets"]]

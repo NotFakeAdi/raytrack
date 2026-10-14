@@ -388,7 +388,13 @@ dashboard or an admin is the canonical nickname; a member's never is.
   and keeps its old behaviour (`legacy_alerts`).
 - **Tracked Wallet Performance** (`performance()`, `GET /tracked-wallets`)
   is the ONE ledger batched per chain, cached 45s, no provider call; a
-  wallet with no trades has None, never $0.
+  wallet with no trades has None, never $0. Accumulated buy size is the
+  ledger's `invested_usd` per open position (lifetime priced buys,
+  `invested_floor` when a buy was unpriced); DCA adds carry their dollars
+  (`dca_usd_7d`, priced adds only, `*_floor` when one was not). The payload
+  carries `generated_at` (the BUILD time, kept by a cached read) and
+  `cache_ttl_s`; the page prints both, and every sum over priced positions
+  says its coverage (`valued_positions` / `unvalued_positions`, "at least").
 
 ### Tracked confluence and distribution (`.397`)
 
@@ -407,6 +413,34 @@ in `trades`); the home copy goes through ops delivery as
 MULTIPLE_WALLET_BUY / TRACKED_DISTRIBUTION and names only wallets tracked in
 a home room or in the universe -- a DM list's wallet never appears there.
 Solana only: nothing streams EVM tracked wallets.
+- **Sized on what each wallet KEPT** (`kept`): bought minus sold
+  back inside the window, the USD pro rata on quantity. The per-wallet
+  floor, `combined_usd` and the combined bar all read `net_usd`; the card
+  row shows the gross `usd` with "sold back N%" (`moved_back`). A $1,000
+  buy sold 90% back is $100 kept -- under the floor.
+- **Covering vs cooldown are two key sets, never one.** `covering_keys`
+  (this bucket and the last) CARRIES the trade: the member's single card
+  is suppressed "carried by the confluence card". `cooldown_keys` (buckets
+  b-2 .. b-ceil(cooldown/window), `CONFLUENCE_COOLDOWN_MIN`, default 240)
+  only means "not news yet": NOT `covered`, so the member's own card rules
+  still apply. The home dispatch returns `COOLDOWN` with the home rooms as
+  `cooling`, and `app._confluence` skips those rooms per room too -- their
+  earlier per-room row is a skip (sent_at NULL), so `db.notified_any` alone
+  would re-send there. In buckets: the quiet is "about" the cooldown.
+- **Materiality from the bag** (`attach_bags`, ONE `positions` read per
+  leg, before `evaluate`, only once the candidates reach the floor): a
+  seller whose KNOWN share is under `data.followup.SIGNIFICANT['sold_pct']`
+  is `light` (imported, never restated); a buyer whose KNOWN growth is under
+  `CONFLUENCE_MIN_ADD_PCT` (0 = off, the default; the owner picks a bar) is
+  `light`. Unknown share or growth always counts -- `positions` folds
+  trades only, so a bag moved out reads larger than it is. "first buy on
+  record" only when every recorded buy is in the window; never "new
+  position".
+- **The 💡 line** (`alerts._crowd_why`) only when there is no 🔗 line (one
+  WHY): "K of N consistent or better" from the stored verdicts, first buys
+  on record / bags up N%+, sells "K of N sold {sold_pct}%+ of their bag"
+  (known shares only; `sold_pct` rides in the payload). Positive counts
+  only, whole clauses while they fit.
 
 ### The good-wallet roster (`.399`)
 

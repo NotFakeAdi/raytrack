@@ -134,6 +134,12 @@ export interface TrackedPosition {
   symbol: string | null;
   qty: number | null;
   cost_basis_usd: number | null;
+  /** Accumulated buy size: every PRICED buy of the token on record (the
+   *  ledger's lifetime figure, not only this bag). Null, never $0, when no
+   *  buy was priced; `invested_floor` = some buys were not, so "at least". */
+  invested_usd: number | null;
+  invested_floor: boolean;
+  avg_entry_usd: number | null;
   value_usd: number | null;
   unrealised_usd: number | null;
   realised_usd: number | null;
@@ -217,7 +223,18 @@ export interface TrackedRow {
   buys_7d: number | null;
   sells_7d: number | null;
   dca_adds_7d: number | null;
-  dca_tokens: { token: string; symbol: string | null; adds: number }[];
+  /** Dollars across those adds: priced adds only (null when none was
+   *  priced); `dca_usd_floor_7d` = some adds were not, so "at least". */
+  dca_usd_7d: number | null;
+  dca_usd_floor_7d: boolean;
+  dca_unpriced_7d: number | null;
+  dca_tokens: {
+    token: string;
+    symbol: string | null;
+    adds: number;
+    usd: number | null;
+    usd_floor: boolean;
+  }[];
   last_activity_ts: number | null;
   truncated?: boolean;
 }
@@ -225,7 +242,10 @@ export interface TrackedRow {
 export interface TrackedPerformance {
   ok: boolean;
   reason?: string;
+  /** When the SERVER built these figures (epoch seconds) -- not when the
+   *  browser fetched them -- and how long its cache may serve them. */
   generated_at: number;
+  cache_ttl_s: number;
   who: string;
   chain: string | null;
   rows: TrackedRow[];
@@ -239,6 +259,12 @@ export interface TrackedPerformance {
     open_positions: number | null;
     active_24h: number;
     dca_adds_7d: number | null;
+    dca_usd_7d: number | null;
+    dca_usd_floor_7d: boolean;
+    /** Open positions with a stored price, and without: Unrealised and Open
+     *  value are sums over the priced ones only. */
+    valued_positions: number | null;
+    unvalued_positions: number | null;
     with_pnl: number;
   };
   rooms: { id: string; label: string }[];

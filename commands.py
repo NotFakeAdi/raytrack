@@ -3460,7 +3460,20 @@ SETTING_HELP = {
                            "USD in the window. An unpriced trade never counts as $0."),
     "confluence_min_sellers": ("Distribution size",
                                "Independent tracked wallets that must sell one token inside the "
-                               "window before the one distribution warning goes out."),
+                               "window before the one distribution warning goes out. A seller "
+                               "that only trimmed a bag RayTrack recorded (under the follow-up's "
+                               "material-sell share) does not count; one whose bag it never saw "
+                               "always does."),
+    # Counted in window buckets (`confluence.cooldown_keys`), so the quiet
+    # lasts at least this long and up to two windows more -- "about".
+    "confluence_cooldown_min": ("Confluence cooldown",
+                                "Minutes (about) before the same confluence -- same token, "
+                                "same or fewer independent wallets -- is announced again. "
+                                "More independent wallets still go out at once."),
+    "confluence_min_add_pct": ("Bag growth bar",
+                               "A buyer whose RECORDED bag grew less than this % in the window "
+                               "is a light top-up and does not count. 0 = off. A bag RayTrack "
+                               "has no record of always counts."),
     "token_cooldown_min": ("Per-token cooldown",
                            "Minutes of silence after alerting on a token, so one runner "
                            "cannot fill the channel."),
@@ -3477,7 +3490,8 @@ SETTING_GROUPS = [
                                            "min_buy_sol", "min_sell_sol", "alert_a_sells"]),
     ("When several wallets together alert",
      ["cluster_min_wallets", "cluster_min_usd", "confluence_window_min",
-      "confluence_min_usd", "confluence_min_sellers"]),
+      "confluence_min_usd", "confluence_min_sellers",
+      "confluence_cooldown_min", "confluence_min_add_pct"]),
     ("Noise control", ["token_cooldown_min", "followup_min"]),
 ]
 
@@ -3581,6 +3595,10 @@ def _setting_words(key: str, value) -> str:
         return f"{value:g} min" if isinstance(value, (int, float)) else f"{value} min"
     if key in ("cluster_min_wallets", "confluence_min_sellers"):
         return f"{value} wallets"
+    if key.endswith("_pct"):
+        # 0 is the bar switched off, not "0%" (which reads as "every buy").
+        return (f"{value:g}%" if isinstance(value, (int, float)) and value
+                else "Off")
     return str(value)
 
 

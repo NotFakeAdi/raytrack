@@ -32,12 +32,26 @@ WHAT IS NOT COUNTED, and each was a way to spam or to lie:
   never as evidence either -- its size is unknown, not small.
 * A wallet that moved it all back inside the window (bought, then sold at
   least as much): its exposure did not increase, so it is not accumulating.
+* What a wallet moved back PARTLY: it counts only what it KEPT (`kept`). A
+  wallet that bought $1,000 and sold 90% of it back inside the window grew
+  its position by about $100 -- under the floor -- and its full $1,000 in
+  the combined size was a position increase that did not happen.
+* A seller that trimmed a KNOWN bag by less than
+  `data.followup.SIGNIFICANT['sold_pct']`: the follow-up card and the daily
+  report already refuse to call that distribution, so this does too
+  (`light`). A share RayTrack cannot measure always counts -- unknown is not
+  small.
+* With `CONFLUENCE_MIN_ADD_PCT` set, a buyer whose KNOWN bag grew less than
+  that inside the window (a light top-up of a large bag). Off by default; a
+  bag with no record always counts.
 * A backfilled trade: only `source='helius_webhook'` rows count. A history
   backfill writes months-old trades into the same table, and a confluence
   built from them would announce wallets "accumulating" in a window they
   traded in last spring.
 * A DCA by a member: it changes no tier, so the event key is the same and
-  no second card is possible (`event_key`, `covering_keys`).
+  no second card is possible (`event_key`, `covering_keys`) -- and the same
+  wallets buying on after that window are quiet for `CONFLUENCE_COOLDOWN_MIN`
+  (`cooldown_keys`).
 
 LIMITATION, stated: only the Solana webhook streams tracked wallets'
 trades, so EVM tracked wallets never form a confluence today.
@@ -87,6 +101,31 @@ def floor_wallets(side: str) -> int:
     return max(2, int(getattr(config, "CLUSTER_MIN_WALLETS", 2) or 2))
 
 
+def cooldown_s() -> int:
+    """The cooldown in seconds, read at CALL time like `window_s`."""
+    return max(0, int(getattr(config, "CONFLUENCE_COOLDOWN_MIN", 240) or 0)
+               * 60)
+
+
+def min_add_pct() -> float:
+    """The bag-growth bar in percent; 0 is off."""
+    return max(0.0, float(getattr(config, "CONFLUENCE_MIN_ADD_PCT", 0) or 0.0))
+
+
+def sold_share_bar() -> float:
+    """The share of a KNOWN bag (0..1) a seller must cut to count toward a
+    distribution: `data.followup.SIGNIFICANT['sold_pct']`, the bar the
+    follow-up card and the daily report use -- imported, never restated, or
+    the three would disagree about what a material sell is. A failed import
+    is no bar at all: our own failure never excludes a seller."""
+    try:
+        from data.followup import SIGNIFICANT
+        return float(SIGNIFICANT["sold_pct"]) / 100.0
+    except Exception as e:                                   # noqa: BLE001
+        print("[confluence sold bar]", type(e).__name__)
+        return 0.0
+
+
 # ------------------------------------------------------------------ read --
 
 @safe(list)
@@ -101,7 +140,9 @@ def window_rows(chain: str, token: str, side: str, *,
     `unpriced` counts the legs that had no USD, so a partly priced wallet
     reads "at least $X". `against_qty` is what the wallet moved the OTHER
     way in the same window: a wallet that bought and sold it all back
-    inside the window did not increase its position (`counts`).
+    inside the window did not increase its position (`counts`), and one
+    that moved part of it back counts only what it kept (`net_qty`,
+    `net_usd`, `moved_back` -- the share of its move it reversed).
     """
     if side not in SIDES or not token:
         return []
@@ -120,38 +161,96 @@ def window_rows(chain: str, token: str, side: str, *,
         if r["side"] != side:
             continue
         against = other.get(r["wallet"])
-        out.append({"wallet": r["wallet"], "n": int(r["n"] or 0),
-                    "usd": (float(r["usd"]) if r.get("usd") is not None
-                            else None),
-                    "unpriced": int(r["unpriced"] or 0),
-                    "qty": (float(r["qty"]) if r.get("qty") is not None
-                            else None),
-                    "against_qty": (float(against) if against is not None
-                                    else 0.0),
-                    "first_ts": int(r["first_ts"] or 0),
-                    "last_ts": int(r["last_ts"] or 0)})
+        row = {"wallet": r["wallet"], "n": int(r["n"] or 0),
+               "usd": (float(r["usd"]) if r.get("usd") is not None
+                       else None),
+               "unpriced": int(r["unpriced"] or 0),
+               "qty": (float(r["qty"]) if r.get("qty") is not None
+                       else None),
+               "against_qty": (float(against) if against is not None
+                               else 0.0),
+               "first_ts": int(r["first_ts"] or 0),
+               "last_ts": int(r["last_ts"] or 0)}
+        row["net_qty"], row["net_usd"] = kept(row)
+        row["moved_back"] = moved_back(row)
+        out.append(row)
     return out
+
+
+def kept(r: dict) -> tuple[float | None, float | None]:
+    """(net quantity, net USD): what the wallet KEPT of its move inside the
+    window -- bought minus sold back (or sold minus bought back).
+
+    The USD is pro rata on quantity: the priced legs' dollars times the
+    share of the quantity kept. A wallet that bought 1,000 tokens for $1,000
+    and sold 900 back increased its position by about $100, not $1,000.
+    None when the move was not priced (unknown is not $0); the gross USD when
+    the quantity is unknown or nothing moved back."""
+    qty, usd = r.get("qty"), r.get("usd")
+    against = float(r.get("against_qty") or 0.0)
+    if qty is None:
+        return None, (None if usd is None else float(usd))
+    qty = float(qty)
+    net = max(0.0, qty - against)
+    if usd is None:
+        return net, None
+    if qty <= 0 or against <= 0:
+        return net, float(usd)
+    return net, float(usd) * net / qty
+
+
+def moved_back(r: dict) -> float | None:
+    """The share (0..1) of its move the wallet reversed inside the window,
+    or None when it reversed nothing (or the quantity is unknown)."""
+    qty, against = r.get("qty"), float(r.get("against_qty") or 0.0)
+    if not qty or qty <= 0 or against <= 0:
+        return None
+    return min(1.0, against / float(qty))
+
+
+def light(r: dict) -> bool:
+    """A move too small against the wallet's KNOWN bag to count:
+
+    * a SELL row whose `share` of its recorded bag is under
+      `sold_share_bar()` -- a 3% trim is not distribution;
+    * a BUY row whose bag `growth` is under `CONFLUENCE_MIN_ADD_PCT` (when
+      that is set) -- a light top-up of a large bag.
+
+    Both only when the figure is KNOWN (`attach_bags`): a bag RayTrack has
+    no record of is never "small", so an unknown share or growth counts."""
+    share = r.get("share")
+    if share is not None and float(share) < sold_share_bar():
+        return True
+    growth, bar = r.get("growth"), min_add_pct()
+    return bool(bar > 0 and growth is not None and 100.0 * float(growth) < bar)
 
 
 def counts(r: dict, floor: float | None = None) -> str:
     """Why a wallet's window does or does not count, in one word:
 
-    * ``ok``       -- priced, over the floor, and its position MOVED: the
-      owner's "position increase" (or, for a sell, decrease).
+    * ``ok``       -- priced, over the floor on what it KEPT, and its
+      position MOVED: the owner's "position increase" (or, for a sell,
+      decrease).
     * ``unpriced`` -- no USD at all: listed, never $0, never evidence.
-    * ``below``    -- under the per-wallet floor: a nibble is not conviction.
     * ``netted``   -- it moved at least as much back the other way inside
       the same window (bought and sold it all again), so its exposure did
       not change and it is not "accumulating" -- or "reducing".
+    * ``below``    -- what it kept is under the per-wallet floor: a nibble
+      is not conviction, and neither is a $1,000 buy sold 90% back.
+    * ``light``    -- over the floor, but small against its KNOWN bag
+      (`light`).
     """
     f = min_usd() if floor is None else float(floor)
     if r.get("usd") is None:
         return "unpriced"
-    if r["usd"] < f:
-        return "below"
     qty, against = r.get("qty"), r.get("against_qty") or 0.0
     if qty and against >= qty:
         return "netted"
+    net = kept(r)[1]
+    if (r["usd"] if net is None else net) < f:
+        return "below"
+    if light(r):
+        return "light"
     return "ok"
 
 
@@ -193,12 +292,7 @@ def bag_shares(chain: str, token: str, sold: dict) -> dict:
     addrs = [w for w, q in (sold or {}).items() if q]
     if not addrs:
         return {}
-    marks = ",".join("?" for _ in addrs)
-    rows = engine.query(
-        f"SELECT wallet, qty, buys FROM positions WHERE chain=? AND token=? "
-        f"AND wallet IN ({marks})",
-        ((chain or "").lower(), norm_address(chain, token), *addrs)) or []
-    have = {r["wallet"]: r for r in rows}
+    have = _positions(chain, token, addrs)
     out = {}
     for w in addrs:
         pos = have.get(w)
@@ -209,6 +303,88 @@ def bag_shares(chain: str, token: str, sold: dict) -> dict:
         left = max(0.0, float(pos.get("qty") or 0.0))
         out[w] = min(1.0, q / (left + q))
     return out
+
+
+def _positions(chain: str, token: str, addrs: list) -> dict:
+    """{wallet: its stored `positions` row (qty, buys)} for this token, in
+    ONE indexed read. Raises on a failed read: each caller is `@safe`, and
+    a failure there leaves every figure unknown -- never small."""
+    marks = ",".join("?" for _ in addrs)
+    rows = engine.query(
+        f"SELECT wallet, qty, buys FROM positions WHERE chain=? AND token=? "
+        f"AND wallet IN ({marks})",
+        ((chain or "").lower(), norm_address(chain, token), *addrs)) or []
+    return {r["wallet"]: r for r in rows}
+
+
+@safe(dict)
+def bag_growth(chain: str, token: str, moved: dict) -> dict:
+    """{wallet: {"growth": ratio | None, "first_on_record": bool}} for
+    buyers, where `moved` is {wallet: (net qty kept in the window, live buys
+    in the window)}. ONE read for every buyer.
+
+    `growth` is the net quantity over the bag BEFORE the window, both from
+    the `positions` row the ledger rebuilt after the buy was recorded (the
+    bag before = what it holds now - what it kept). "first_on_record" when
+    every buy RayTrack has of this token is inside the window -- never "a
+    new position": a bag opened before tracking has no recorded buy. Both
+    unknown with no row, a bag before that was flat after an earlier buy (a
+    re-entry), or a bag before that does not add up (it holds less than it
+    kept: tokens moved out, which `positions` does not fold).
+    """
+    addrs = [w for w, v in (moved or {}).items() if v and v[0]]
+    if not addrs:
+        return {}
+    try:
+        from trackprefs import EXIT_DUST
+    except Exception:                                        # noqa: BLE001
+        EXIT_DUST = 0.001
+    have = _positions(chain, token, addrs)
+    out = {}
+    for w in addrs:
+        net, n = float(moved[w][0]), int(moved[w][1] or 0)
+        pos = have.get(w)
+        got = {"growth": None, "first_on_record": False}
+        buys = int((pos or {}).get("buys") or 0)
+        if buys:
+            held = float(pos.get("qty") or 0.0)
+            before = held - net
+            if buys == n:
+                got["first_on_record"] = True
+            elif before > EXIT_DUST * max(held, net):
+                got["growth"] = net / before
+        out[w] = got
+    return out
+
+
+def attach_bags(rows: list[dict], chain: str, token: str, side: str,
+                floor: float | None = None) -> None:
+    """Give each window row that counts so far what its move did to its
+    RECORDED bag, with ONE `positions` read: a seller its `share` of the
+    bag cut (`bag_shares`, on what it KEPT of the sale), a buyer its
+    `growth` and `first_on_record` (`bag_growth`). Called on the leg BEFORE
+    `evaluate`, so a light trim -- or, with `CONFLUENCE_MIN_ADD_PCT` set, a
+    light top-up -- never counts (`light`), and every card built for the leg
+    carries the same figures. Never raises."""
+    try:
+        cand = [r for r in rows or [] if counts(r, floor) == "ok"]
+        if not cand:
+            return
+        if side == SELL:
+            shares = bag_shares(chain, token, {
+                r["wallet"]: (r["net_qty"] if r.get("net_qty") is not None
+                              else r.get("qty")) for r in cand}) or {}
+            for r in cand:
+                r["share"] = shares.get(r["wallet"])
+            return
+        grown = bag_growth(chain, token, {
+            r["wallet"]: (r["net_qty"] if r.get("net_qty") is not None
+                          else r.get("qty"), r.get("n")) for r in cand}) or {}
+        for r in cand:
+            r.update(grown.get(r["wallet"]) or {"growth": None,
+                                                "first_on_record": False})
+    except Exception as e:                                   # noqa: BLE001
+        print("[confluence bags]", type(e).__name__, str(e)[:100])
 
 
 # ---------------------------------------------------------------- decide --
@@ -231,11 +407,17 @@ def evaluate(rows: list[dict], *, side: str, chain: str = "solana",
     was recorded as skipped under its event key -- so when a member's
     meaningful top-up later lifted it over the bar, the same key was
     already claimed and the card could never be sent in that window.
+
+    Sized on what each wallet KEPT (`kept`): the per-wallet floor, the
+    combined size and the combined bar all read the net USD, so a partial
+    seller counts only the position it actually added. Each member keeps
+    its gross `usd` (what it bought) beside `net_usd` and `moved_back`, so
+    the card can say both.
     """
     floor = min_usd() if floor is None else float(floor)
     need = max(floor_wallets(side), int(need or 0))
     keep = None if wallets is None else set(wallets)
-    counted, unpriced, below, netted = [], [], 0, 0
+    counted, unpriced, below, netted, small = [], [], 0, 0, 0
     for r in rows or []:
         if keep is not None and r["wallet"] not in keep:
             continue
@@ -243,9 +425,14 @@ def evaluate(rows: list[dict], *, side: str, chain: str = "solana",
         if why == "unpriced":
             unpriced.append(dict(r))
         elif why == "ok":
-            counted.append(dict(r))
+            m = dict(r)
+            m["net_qty"], m["net_usd"] = kept(r)
+            m["moved_back"] = moved_back(r)
+            counted.append(m)
         elif why == "netted":
             netted += 1
+        elif why == "light":
+            small += 1
         else:
             below += 1
     if len(counted) < need:
@@ -273,16 +460,16 @@ def evaluate(rows: list[dict], *, side: str, chain: str = "solana",
         m["group"] = linked.get(m["wallet"])
     if independent < need:
         return None
-    if min_combined is not None and sum(m["usd"] for m in counted) < float(
+    if min_combined is not None and sum(m["net_usd"] for m in counted) < float(
             min_combined):
         return None
-    counted.sort(key=lambda m: (-(m["usd"] or 0), m["first_ts"]))
+    counted.sort(key=lambda m: (-(m["net_usd"] or 0), m["first_ts"]))
     first = min(m["first_ts"] for m in counted)
     last = max(m["last_ts"] for m in counted)
     return {
         "side": side, "chain": (chain or "").lower(), "token": token,
         "wallets": counted, "unpriced": unpriced, "below": below,
-        "netted": netted,
+        "netted": netted, "light": small,
         "independent": independent, "need": need,
         "tier": min(independent, MAX_TIER),
         "linked_groups": groups,
@@ -290,10 +477,14 @@ def evaluate(rows: list[dict], *, side: str, chain: str = "solana",
         # The limit of the evidence, printed with the link every time
         # (`operators.NOTE`): "probably one operator", never proof.
         "note": (cr.get("note") if groups else None),
-        "combined_usd": round(sum(m["usd"] for m in counted), 2),
+        "combined_usd": round(sum(m["net_usd"] for m in counted), 2),
         "trades": sum(m["n"] for m in counted),
         "first_ts": first, "last_ts": last, "span_s": max(0, last - first),
         "window_s": window_s(), "min_usd": floor,
+        # The material-sell bar the sellers' shares were held to, carried for
+        # the card (`alerts` never reads `data.followup` itself).
+        "sold_pct": (round(100.0 * sold_share_bar(), 2) if side == SELL
+                     else None),
     }
 
 
@@ -301,20 +492,6 @@ def member(conf: dict | None, wallet: str) -> bool:
     """Is `wallet` one of the COUNTED wallets of this confluence?"""
     return bool(conf) and any(m["wallet"] == wallet
                               for m in conf.get("wallets") or [])
-
-
-def attach_shares(confs, chain: str, token: str) -> None:
-    """Give every counted seller its `share` of the bag sold (`bag_shares`),
-    with ONE read across every card built for this leg."""
-    confs = [x for x in confs or [] if x]
-    sold: dict = {}
-    for conf in confs:
-        for m in conf.get("wallets") or []:
-            sold[m["wallet"]] = m.get("qty")
-    shares = bag_shares(chain, token, sold) if sold else {}
-    for conf in confs:
-        for m in conf.get("wallets") or []:
-            m["share"] = (shares or {}).get(m["wallet"])
 
 
 def home_wallets(chats, chain: str = "solana") -> set[str]:
@@ -346,7 +523,13 @@ def home_wallets(chats, chain: str = "solana") -> set[str]:
 #     new card -- the escalation the owner asked for, and only that;
 #   * `covering_keys` is checked before a send so a window boundary is not a
 #     reason to say the same thing again: a card at this tier OR HIGHER in
-#     this window or the one before already said it.
+#     this window or the one before already said it -- and CARRIES this
+#     trade, so a member's single card is suppressed under it;
+#   * `cooldown_keys` reach further back, to `CONFLUENCE_COOLDOWN_MIN`: two
+#     members who keep buying every 20 minutes made a fresh tier-2 card every
+#     second window, the same fact again. A card that old does NOT carry
+#     this trade (the member's single-card rules still apply); it only means
+#     the confluence itself is not news yet.
 
 def bucket(now: int | None = None) -> int:
     return int(now or time.time()) // window_s()
@@ -369,3 +552,19 @@ def covering_keys(conf: dict, now: int | None = None) -> list[str]:
     return [event_key(conf["side"], conf["chain"], conf["token"], t, bb)
             for bb in (b, b - 1) for t in range(int(conf["tier"]),
                                                 MAX_TIER + 1)]
+
+
+def cooldown_keys(conf: dict, now: int | None = None) -> list[str]:
+    """The keys of a card at this tier or higher OLDER than the previous
+    window but inside `CONFLUENCE_COOLDOWN_MIN`: buckets b-2 .. b-N, N =
+    ceil(cooldown / window), [] when the cooldown is no longer than a window
+    (`covering_keys` already reaches that far). In buckets, so the quiet
+    lasts at least the cooldown and less than two windows more; a changed
+    window moves the buckets, which costs one repeat at most."""
+    n = -(-cooldown_s() // window_s())
+    if n < 2:
+        return []
+    b = bucket(now)
+    return [event_key(conf["side"], conf["chain"], conf["token"], t, bb)
+            for bb in range(b - 2, b - n - 1, -1)
+            for t in range(int(conf["tier"]), MAX_TIER + 1)]

@@ -1477,6 +1477,73 @@ def _crowd_linked(conf: dict) -> str | None:
 LINKED_LIMIT = "links are not proof of common ownership"
 
 
+def _crowd_bag(m: dict) -> str | None:
+    """A buyer's bag tail: "first buy on record" (every buy RayTrack has of
+    the token is in this window -- never "new position", a bag opened before
+    tracking has no recorded buy) or how much its RECORDED bag grew; None
+    when neither is known."""
+    if m.get("first_on_record"):
+        return "first buy on record"
+    g = m.get("growth")
+    if g is None:
+        return None
+    return (f"bag +{kit.share(100 * g)}" if g < 10
+            else f"bag {kit.mult(1 + g)}")
+
+
+def _crowd_why(conf: dict, verdicts: dict | None) -> str | None:
+    """The 💡 line: why this crowd matters, from facts the payload holds --
+    how many members' STORED verdicts rate them consistent or better, and
+    what their moves did to their recorded bags (buys: first buys on record
+    and bags grown; sells: how many cut at least the follow-up engine's
+    material share of a known bag). Each clause only when it is a positive
+    count: an unassessed wallet is not a bad one and an unknown bag is not a
+    small one, so "0 of 3" is never printed. None when nothing is known.
+
+    Clauses go in in importance order and each only while the line still
+    fits (a top line is one phone line): a clause that does not fit is left
+    out whole, never cut -- the members' rows carry the same facts."""
+    members = list(conf.get("wallets") or [])
+    n = len(members)
+    if not n:
+        return None
+    sell = conf.get("side") == "sell"
+    good = sum(1 for m in members
+               if _render._verdict_good((verdicts or {}).get(m["wallet"])))
+    rated = f"{good} of {n} consistent or better" if good else None
+    parts: list = []
+    if sell:
+        # Every counted seller with a KNOWN share cut at least the bar
+        # (`confluence.light` left the others out), so this is a count of
+        # facts, never of guesses; an unknown share is not counted here.
+        known = sum(1 for m in members if m.get("share") is not None)
+        bar = conf.get("sold_pct")
+        if known and bar:
+            parts.append(f"{known} of {n} sold {bar:g}%+ of their bag")
+        parts.append(rated)
+    else:
+        parts.append(rated)
+        first = sum(1 for m in members if m.get("first_on_record"))
+        if first:
+            parts.append(f"{first} first buy{'' if first == 1 else 's'} "
+                         "on record")
+        grew = [m["growth"] for m in members
+                if m.get("growth") is not None and m["growth"] >= 0.1]
+        if grew:
+            parts.append(f"{len(grew)} bag{'' if len(grew) == 1 else 's'} "
+                         f"up {kit.share(100 * min(grew))}+")
+    text = ""
+    for p in parts:
+        if not p:
+            continue
+        nxt = f"{text} · {p}" if text else p
+        if kit.width(kit.esc(nxt)) <= kit.LINE_MAX - 3:
+            text = nxt
+    if not text:
+        return None
+    return kit.why("reason", kit.esc(text))
+
+
 def confluence_card(conf: dict, tok: dict, names: dict | None = None,
                     verdicts: dict | None = None) -> str:
     """🔥 CONFLUENCE (buys) or 🔻 DISTRIBUTION (sells), CARD SYSTEM v3 (a
@@ -1553,12 +1620,24 @@ def confluence_card(conf: dict, tok: dict, names: dict | None = None,
             sh = m.get("share")
             tails.append(f"{kit.share(100 * sh)} of its bag" if sh is not None
                          else "<i>share of bag unknown</i>")
+        # It reversed part of its move inside the window: the row is what it
+        # bought (or sold), the combined size only what it kept -- said
+        # first, so the two figures never look like they disagree.
+        back = m.get("moved_back")
+        if back:
+            tails.append(f"{'bought' if sell else 'sold'} back "
+                         f"{kit.share(100 * back)}")
         if m.get("linked"):
             tails.append("linked")
         q = _quality((verdicts or {}).get(a))
         tails.append(kit.esc(q) if q else "<i>not assessed</i>")
+        # The trade count first (a DCA aggregated is the owner's ask), then
+        # what the buy did to its recorded bag: a tail that does not fit is
+        # dropped, never wrapped, and the 💡 line counts it for the crowd.
         if int(m.get("n") or 0) > 1:
             tails.append(f"{m['n']} {noun}s")
+        if not sell:
+            tails.append(_crowd_bag(m))
         entries += [_render._with_tails(
             f"{i}. {_crowd_who(a, names)} <b>{val}</b>", *tails),
             f"<code>{kit.esc(a)}</code>"]
@@ -1575,8 +1654,10 @@ def confluence_card(conf: dict, tok: dict, names: dict | None = None,
     more = (kit.more(rest + rest_u) if rest
             else f"<i>and {rest_u} more unpriced, not counted</i>"
             if rest_u else None)
+    # One WHY line at most: the link (it changes what the count means) wins;
+    # without one, why the crowd matters, from the facts the payload holds.
     return kit.card(
-        head, top=[sub, _crowd_linked(conf)],
+        head, top=[sub, _crowd_linked(conf) or _crowd_why(conf, verdicts)],
         panel_html=kit.panel(*entries, more),
         foot=[kit.ca(mint),
               kit.meta(chain="solana", dashboard=dashboard_url(token=mint),

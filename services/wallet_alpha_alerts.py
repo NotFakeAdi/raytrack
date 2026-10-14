@@ -68,11 +68,30 @@ def _already_said(cat: str, conf: dict, now: int | None) -> list | None:
     window or the last -- [] when one was routed and reached none -- or None
     when nothing was routed yet. A window boundary is not a reason to say
     the same confluence twice."""
+    from services import confluence as CF
+    return _routed_under(cat, conf, CF.covering_keys(conf, now))
+
+
+def _cooling(cat: str, conf: dict, now: int | None) -> list | None:
+    """The same question further back: a card at this tier or higher OLDER
+    than the last window but inside `CONFLUENCE_COOLDOWN_MIN`
+    (`confluence.cooldown_keys`). None when there was none -- or the
+    cooldown is no longer than a window."""
+    from services import confluence as CF
+    return _routed_under(cat, conf, CF.cooldown_keys(conf, now))
+
+
+def _routed_under(cat: str, conf: dict, event_keys: list) -> list | None:
+    """The home rooms a card under any of these confluence keys reached ([]
+    when one was routed and reached none), or None when none was routed --
+    or the ledger could not be read: our own failure never silences a
+    card."""
     try:
         from data import engine
-        from services import confluence as CF
         keys = [DEL.dedup_key(cat, conf["chain"], conf["token"], k)
-                for k in CF.covering_keys(conf, now)]
+                for k in event_keys or ()]
+        if not keys:
+            return None
         marks = ",".join("?" for _ in keys)
         rows = engine.query(
             f"SELECT d.state, n.address FROM ops_deliveries d LEFT JOIN "
@@ -141,6 +160,15 @@ async def _confluence_dispatch(cat: str, conf: dict, text: str,
         return {"state": "ALREADY", "reached": prior,
                 "why": f"a card at tier {conf['tier']} or higher already went "
                        f"out for {conf['token']} in this window"}
+    # Older than the last window but inside CONFLUENCE_COOLDOWN_MIN: the same
+    # wallets buying on is not news. Not `reached` -- that card does not
+    # carry this trade -- but its rooms come back as `cooling`, so the
+    # per-room path does not post the card in a home room either.
+    cooling = _cooling(cat, conf, now)
+    if cooling is not None:
+        return {"state": "COOLDOWN", "reached": [], "cooling": cooling,
+                "why": f"a card at tier {conf['tier']} or higher went out for "
+                       f"{conf['token']} within CONFLUENCE_COOLDOWN_MIN"}
     # A tier that rises inside the same three-minute burst is COALESCED by
     # the delivery layer into the card just sent (section 12) -- recorded,
     # not posted -- and counts as said; a later rise is a new card. Rooms

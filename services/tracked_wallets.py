@@ -542,8 +542,18 @@ def _evm_chains_with_trades(addrs: list) -> dict | None:
 
 
 def _position_row(b: dict) -> dict:
+    """One open position as the page shows it. `invested_usd` is the
+    accumulated buy size -- every PRICED buy of the token on record (the
+    ledger's own figure, lifetime, not just this bag) -- and
+    `invested_floor` says some buys could not be priced, so it is "at
+    least". None, never $0, when no buy was priced."""
+    buys = int(b.get("buys") or 0)
+    priced = int(b.get("priced_buys") or 0)
     return {"token": b.get("token"), "symbol": b.get("symbol"),
             "qty": b.get("qty"), "cost_basis_usd": b.get("cost_basis_usd"),
+            "invested_usd": b.get("invested_usd"),
+            "invested_floor": bool(b.get("invested_usd")) and priced < buys,
+            "avg_entry_usd": b.get("avg_entry_usd"),
             "value_usd": b.get("value_usd"),
             "unrealised_usd": b.get("unrealised_usd"),
             "realised_usd": b.get("realised_usd"),
@@ -562,7 +572,9 @@ def _book_view(book: dict | None, now: int) -> dict:
     if not book:
         return {"read": False, "totals": None, "positions": [], "recent": [],
                 "buys_7d": None, "sells_7d": None, "dca_adds_7d": None,
-                "dca_tokens": [], "last_activity_ts": None}
+                "dca_usd_7d": None, "dca_usd_floor_7d": False,
+                "dca_unpriced_7d": None, "dca_tokens": [],
+                "last_activity_ts": None}
     from services import wallet_ledger
     t = book.get("totals") or {}
     books = book.get("books") or {}
@@ -575,11 +587,22 @@ def _book_view(book: dict | None, now: int) -> dict:
     recent = [x for x in trades if (x.get("ts") or 0) >= week]
     # A DCA ADD is a buy into a position that was already open -- the
     # replay's own `qty_before`, so a re-entry after a full exit is not one.
+    # Its dollars are summed beside the count (the owner's "accumulated buy
+    # size / DCA"): only PRICED adds, and an unpriced one makes the sum a
+    # floor -- never a $0 add.
     adds: dict = {}
+    add_usd: dict = {}
+    add_unpriced: dict = {}
     for e in book.get("events") or []:
         if (e.get("side") == "buy" and (e.get("ts") or 0) >= week
                 and (e.get("qty_before") or 0) > 0):
-            adds[e.get("token")] = adds.get(e.get("token"), 0) + 1
+            tk = e.get("token")
+            adds[tk] = adds.get(tk, 0) + 1
+            if e.get("usd") is None:
+                add_unpriced[tk] = add_unpriced.get(tk, 0) + 1
+            else:
+                add_usd[tk] = add_usd.get(tk, 0.0) + float(e["usd"])
+    dca_usd = (round(sum(add_usd.values()), 2) if add_usd else None)
     syms = book.get("symbols") or {}
     rows = wallet_ledger.trade_rows(book, limit=RECENT_SHOWN).get("rows") or []
     # Win rate over the CLOSED positions whose result is known. A position
@@ -612,7 +635,13 @@ def _book_view(book: dict | None, now: int) -> dict:
         "buys_7d": sum(1 for x in recent if x.get("side") == "buy"),
         "sells_7d": sum(1 for x in recent if x.get("side") == "sell"),
         "dca_adds_7d": sum(adds.values()),
-        "dca_tokens": [{"token": k, "symbol": syms.get(k), "adds": n}
+        "dca_usd_7d": dca_usd,
+        "dca_usd_floor_7d": bool(dca_usd is not None and add_unpriced),
+        "dca_unpriced_7d": sum(add_unpriced.values()),
+        "dca_tokens": [{"token": k, "symbol": syms.get(k), "adds": n,
+                        "usd": (round(add_usd[k], 2) if k in add_usd
+                                else None),
+                        "usd_floor": bool(k in add_usd and k in add_unpriced)}
                        for k, n in sorted(adds.items(), key=lambda kv: -kv[1])
                        if n >= 1][:5],
         "last_activity_ts": t.get("last_trade_ts"),
@@ -761,9 +790,14 @@ def _build(chain: str | None, who: str, now: int) -> dict:
         return sum(known) if known else None
 
     dca = [x["dca_adds_7d"] for x in rows if x.get("dca_adds_7d") is not None]
+    dca_usd = [x["dca_usd_7d"] for x in rows if x.get("dca_usd_7d") is not None]
 
     return {
-        "ok": True, "generated_at": now, "who": who, "chain": chain,
+        # When THESE figures were built, and how stale the cache may let
+        # them get: the page prints both, so a 40-second-old build never
+        # reads as "just updated" from the browser's own fetch time.
+        "ok": True, "generated_at": now, "cache_ttl_s": PERF_TTL,
+        "who": who, "chain": chain,
         "rows": rows,
         "summary": {
             "wallets": len(rows),
@@ -776,6 +810,15 @@ def _build(chain: str | None, who: str, now: int) -> dict:
             "active_24h": sum(1 for x in rows if x.get("last_activity_ts")
                               and x["last_activity_ts"] >= now - DAY),
             "dca_adds_7d": sum(dca) if dca else None,
+            # The dollars across those adds: priced adds only, a floor when
+            # any add (or a whole wallet's adds) could not be priced.
+            "dca_usd_7d": round(sum(dca_usd), 2) if dca_usd else None,
+            "dca_usd_floor_7d": bool(dca_usd) and any(
+                x.get("dca_unpriced_7d") for x in rows),
+            # Unrealised and open value are sums over PRICED positions: how
+            # many of the open ones that covers, so a partial sum is said.
+            "valued_positions": total("valued_positions"),
+            "unvalued_positions": total("unvalued_positions"),
             "with_pnl": sum(1 for x in rows if (x.get("totals") or {}).get(
                 "total_pnl_usd") is not None),
         },
@@ -831,6 +874,10 @@ EXPORT_COLUMNS = [
     ("total_pnl_usd", "Total P&L (USD)"),
     ("win_rate_pct", "Win rate % (closed)"), ("buys_7d", "Buys 7d"),
     ("sells_7d", "Sells 7d"), ("dca_adds_7d", "DCA adds 7d"),
+    # Priced adds only; the unpriced count beside it says when the dollars
+    # are a floor (a file has no "at least").
+    ("dca_usd_7d", "DCA bought 7d (USD, priced adds)"),
+    ("dca_unpriced_7d", "DCA adds 7d unpriced"),
     ("last_activity_ts", "Last activity"), ("coverage", "Coverage"),
 ]
 
@@ -855,6 +902,8 @@ def export_rows(data: dict) -> list[dict]:
             "win_rate_pct": t.get("win_rate_pct"),
             "buys_7d": r.get("buys_7d"), "sells_7d": r.get("sells_7d"),
             "dca_adds_7d": r.get("dca_adds_7d"),
+            "dca_usd_7d": r.get("dca_usd_7d"),
+            "dca_unpriced_7d": r.get("dca_unpriced_7d"),
             "last_activity_ts": r.get("last_activity_ts"),
             "coverage": (r.get("coverage") or {}).get("mode"),
         })

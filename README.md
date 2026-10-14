@@ -196,7 +196,11 @@ Admin only:
 `/set` keys: `min_buy_sol`, `min_sell_sol`, `alert_a_sells`,
 `token_cooldown_min`, `followup_min`, and the tracked-wallet confluence
 (`services/confluence.py`): `cluster_min_wallets`, `cluster_min_usd`,
-`confluence_window_min`, `confluence_min_usd`, `confluence_min_sellers`.
+`confluence_window_min`, `confluence_min_usd`, `confluence_min_sellers`,
+`confluence_cooldown_min` (minutes, about, before the same confluence -- same
+token, same or fewer independent wallets -- is announced again; default 240)
+and `confluence_min_add_pct` (a buyer whose recorded bag grew less than this
+% does not count; 0 = off, the default).
 Changes persist in `settings.json` and survive restarts.
 
 **Reading the numbers:** `profit` is realised SOL (buys vs sells on positions

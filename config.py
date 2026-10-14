@@ -236,6 +236,17 @@ CONFLUENCE_MIN_USD = _f("CONFLUENCE_MIN_USD", 250)
 #: Independent wallets a DISTRIBUTION warning needs. Higher than for buys:
 #: two wallets trimming is routine, three cutting together is a warning.
 CONFLUENCE_MIN_SELLERS = _i("CONFLUENCE_MIN_SELLERS", 3)
+#: Minutes before the same confluence -- same token, same side, this many
+#: independent wallets or fewer -- may be announced again. The window bucket
+#: alone let two members who keep buying every 20 minutes earn a fresh tier-2
+#: card every second window: the same wallets buying on is not a new fact.
+#: More independent wallets (a tier rise) still go at once. Kept in window
+#: buckets: the quiet lasts at least this long, less than two windows more.
+CONFLUENCE_COOLDOWN_MIN = _i("CONFLUENCE_COOLDOWN_MIN", 240)
+#: A wallet whose KNOWN bag grew less than this % inside the window is a light
+#: top-up and does not count. 0 = off (the default: the owner chooses a bar).
+#: A bag RayTrack has no record of is never "small" -- unknown always counts.
+CONFLUENCE_MIN_ADD_PCT = _f("CONFLUENCE_MIN_ADD_PCT", 0)
 
 # --- the good-wallet roster (services/wallet_roster) ---
 #: Minutes between Home-group updates naming the wallets that entered or
@@ -306,6 +317,8 @@ TUNABLE = {
     "confluence_window_min":  ("CONFLUENCE_WINDOW_MIN", int),
     "confluence_min_usd":     ("CONFLUENCE_MIN_USD", float),
     "confluence_min_sellers": ("CONFLUENCE_MIN_SELLERS", int),
+    "confluence_cooldown_min": ("CONFLUENCE_COOLDOWN_MIN", int),
+    "confluence_min_add_pct": ("CONFLUENCE_MIN_ADD_PCT", float),
     # The good-wallet roster's Home-group update cadence.
     "roster_digest_min":      ("ROSTER_DIGEST_MIN", int),
 }

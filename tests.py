@@ -4760,8 +4760,10 @@ def test_every_alert_card_follows_the_one_skeleton():
            in card("tracked sell · no open bag on record (reply)"),
            "Realised" in card("tracked sell · no open bag on record (")),
           (True, False))
+    # CHANGED with net sizing: one of the five sold a quarter of its $700
+    # back inside the window, so the combined size is what they KEPT.
     check("H2 a crowd total with an unpriced trade in it says AT LEAST",
-          "<b>CONFLUENCE AT LEAST $7.8k</b>"
+          "<b>CONFLUENCE AT LEAST $7.6k</b>"
           in line1(card("tracked confluence · 5 wallets")), True)
     check("a transfer is never proceeds",
           ("≈$1.1k now, not proceeds" in card("moved out · to a known"),
@@ -19715,6 +19717,336 @@ def test_automation_lowers_what_a_buy_tells_a_reader():
           robot["quality"]["score"] > 30, True)
 
 
+def test_a_pair_that_keeps_buying_is_not_reannounced_inside_the_cooldown():
+    """Owner (confluence dedupe/cooldown: "not one notification per DCA
+    tx"): the window bucket alone let two members who keep buying the same
+    token earn a fresh tier-2 card every second window -- the same wallets,
+    the same fact. Inside CONFLUENCE_COOLDOWN_MIN the same confluence (same
+    token, same or fewer independent wallets) is not sent again; a third
+    wallet still escalates at once; and a card hours old does NOT carry the
+    member's own trade, so its single card is never "carried" by it.
+    Driven through the webhook path (`app._on_leg`)."""
+    import config
+    import db
+    rig = _conf_rig()
+    saved = config.CONFLUENCE_COOLDOWN_MIN
+    try:
+        a, b, c = _conf_wallet(1), _conf_wallet(2), _conf_wallet(3)
+        for w in (a, b, c):
+            rig.track(w)
+        check("the cooldown is longer than two windows (the defaults)",
+              config.CONFLUENCE_COOLDOWN_MIN > 2 * config.CONFLUENCE_WINDOW_MIN,
+              True)
+        rig.trade(a, 1000.0, ago=180 * 60)
+        rig.trade(b, 1000.0, ago=179 * 60)
+        check("the pair's first confluence goes out", len(rig.cards()), 1)
+        rig.trade(a, 1000.0, ago=50 * 60)
+        before = {r["event_id"] for r in db.notifications(chat_id=_CONF_G)}
+        rig.trade(b, 1000.0, ago=49 * 60)
+        check("the same pair buying again two windows later sends nothing new",
+              len(rig.cards()), 1)
+        mine = [r for r in db.notifications(chat_id=_CONF_G)
+                if r["event_id"] not in before
+                and str(r["event_id"]).startswith("buy:")]
+        check("the member's later buy is decided by its own rules, never "
+              "'carried' by a card hours old",
+              (len(mine), [r["suppression_reason"] for r in mine
+                           if r["suppression_reason"] ==
+                           "carried by the confluence card in this room"]),
+              (1, []))
+        rig.trade(c, 1000.0, ago=48 * 60)
+        check("a third independent wallet escalates at once",
+              [x["text"].splitlines()[1].split(" tracked wallets")[0]
+               for x in rig.cards()], ["2", "3"])
+
+        # The same story with the cooldown off: the bucket alone re-sends,
+        # which is what the cooldown exists to stop.
+        config.CONFLUENCE_COOLDOWN_MIN = 0
+        other = "Coo1" + "c" * 40
+        rig.trade(a, 1000.0, ago=180 * 60, mint=other)
+        rig.trade(b, 1000.0, ago=179 * 60, mint=other)
+        rig.trade(a, 1000.0, ago=50 * 60, mint=other)
+        rig.trade(b, 1000.0, ago=49 * 60, mint=other)
+        check("with no cooldown the same pair is announced twice",
+              len([x for x in rig.cards() if other in x["text"]]), 2)
+    finally:
+        config.CONFLUENCE_COOLDOWN_MIN = saved
+        rig.restore()
+
+
+def test_a_wallet_that_sold_most_back_counts_only_what_it_kept():
+    """Owner (meaningful buys, "position increase"): a wallet that bought
+    1,000 tokens for $1,000 and sold 900 back inside the window added about
+    $100 of position, not $1,000 -- under the per-wallet floor, so it is
+    not a confluence member and not in the combined size. A partial seller
+    over the floor counts what it KEPT, and its row says what it sold back.
+    Through the webhook path, then the detector's own figures."""
+    from services import confluence as CF
+    rig = _conf_rig()
+    try:
+        a, b, c = _conf_wallet(1), _conf_wallet(2), _conf_wallet(3)
+        for w in (a, b, c):
+            rig.track(w)
+        rig.trade(a, 1000.0, qty=1000.0)
+        rig.trade(a, 900.0, side="sell", qty=900.0)
+        rig.trade(c, 1500.0, qty=1000.0)
+        rig.trade(c, 400.0, side="sell", qty=250.0)
+        check("a $1,000 buy sold 90% back beside one real buyer is no "
+              "confluence", rig.cards(), [])
+        rig.trade(b, 1000.0, qty=1000.0)
+        cards = rig.cards()
+        t = cards[0]["text"] if cards else ""
+        check("the two that kept a position are one card, sized on what "
+              "they kept",
+              (len(cards), t.startswith("🔥 <b>CONFLUENCE $2.1k</b>"),
+               t.splitlines()[1].startswith("2 tracked wallets bought")
+               if t else None), (1, True, True))
+        check("the 90% seller is not on it; the partial one says so",
+              (a in t, c in t, "<b>$1.5k</b> · sold back 25%" in t),
+              (False, True, True))
+        rows = {r["wallet"]: r for r in CF.window_rows(
+            "solana", _CONF_T, "buy", now=int(time.time()) + 1)}
+        check("the detector: kept $100 is below, not netted",
+              (CF.counts(rows[a]), round(rows[a]["net_usd"], 2),
+               CF.counts(rows[c]), round(rows[c]["net_usd"], 2)),
+              ("below", 100.0, "ok", 1125.0))
+        conf = CF.evaluate(list(rows.values()), side="buy", token=_CONF_T)
+        check("combined size and the bar read the net, the row the gross",
+              (conf["combined_usd"],
+               round(sum(m["net_usd"] for m in conf["wallets"]), 2),
+               {m["wallet"]: m["usd"] for m in conf["wallets"]}[c]),
+              (2125.0, 2125.0, 1500.0))
+        check("and a $2,000 combined bar is applied to the net",
+              (CF.evaluate(list(rows.values()), side="buy", token=_CONF_T,
+                           min_combined=2200) is None), True)
+    finally:
+        rig.restore()
+
+
+def test_a_seller_who_trimmed_a_known_bag_lightly_is_not_distribution():
+    """Product rule "do not call insignificant sells distribution"
+    (`test_a_small_sell_is_not_distribution`): the follow-up engine's
+    material-sell share (`data.followup.SIGNIFICANT['sold_pct']`) now holds
+    the distribution too. A seller that cut 5% of a bag RayTrack RECORDED
+    is a light trim and not counted; a seller whose bag RayTrack never saw
+    still counts -- unknown is not small -- and is printed as such. The
+    bar is imported, read at call time, never restated."""
+    import inspect
+    from data import followup
+    from services import confluence as CF
+    rig = _conf_rig()
+    try:
+        a, b, c, e = (_conf_wallet(k) for k in (1, 2, 3, 5))
+        for k, w in enumerate((a, b, c)):
+            rig.track(w)
+            rig.trade(w, 1000.0, ago=7 * 3600 - k * 2 * 3600, qty=1000.0)
+        rig.track(e)
+        rig.trade(a, 900.0, side="sell", qty=600.0)
+        rig.trade(b, 1500.0, side="sell", qty=1000.0)
+        rig.trade(c, 300.0, side="sell", qty=50.0)
+        check("a 5% trim of a recorded bag does not make three sellers",
+              rig.cards("DISTRIBUTION"), [])
+        rows = CF.window_rows("solana", _CONF_T, "sell",
+                              now=int(time.time()) + 1)
+        CF.attach_bags(rows, "solana", _CONF_T, "sell")
+        check("the detector calls it light, not below",
+              {r["wallet"]: CF.counts(r) for r in rows}[c], "light")
+        rig.trade(e, 800.0, side="sell", qty=500.0)
+        dist = rig.cards("DISTRIBUTION")
+        t = dist[0]["text"] if dist else ""
+        check("a seller with no recorded bag still counts, and is said",
+              (len(dist), "<i>share of bag unknown</i>" in t, c in t, e in t),
+              (1, True, False, True))
+        bar = followup.SIGNIFICANT["sold_pct"]
+        check("the why line counts the known material cuts, by the "
+              "follow-up's own bar",
+              f"💡 2 of 3 sold {bar:g}%+ of their bag" in t, True)
+        saved = followup.SIGNIFICANT["sold_pct"]
+        try:
+            followup.SIGNIFICANT["sold_pct"] = 4.0
+            r5 = {"usd": 300.0, "qty": 50.0, "against_qty": 0.0,
+                  "share": 0.05}
+            light_at_4 = CF.counts(r5)
+        finally:
+            followup.SIGNIFICANT["sold_pct"] = saved
+        check("read at call time from data.followup",
+              (light_at_4, CF.counts(r5), CF.sold_share_bar()),
+              ("ok", "light", saved / 100.0))
+        src = inspect.getsource(CF)
+        check("imported, never restated",
+              ("from data.followup import SIGNIFICANT" in src,
+               "0.2" in inspect.getsource(CF.light)), (True, False))
+    finally:
+        rig.restore()
+
+
+def test_bag_growth_is_one_read_and_an_unknown_bag_is_never_small():
+    """Owner (meaningful buy, position increase): what a buy did to the
+    wallet's RECORDED bag -- ONE `positions` read for every buyer on the
+    leg. "first buy on record" only when every buy RayTrack has of the
+    token is in the window (never "new position": a bag opened before
+    tracking has no recorded buy); a bag with no record has no growth and
+    always counts. CONFLUENCE_MIN_ADD_PCT (off by default) excludes only a
+    KNOWN light top-up."""
+    from types import SimpleNamespace as NS
+    import alerts
+    import config
+    from data import engine, repo
+    from services import confluence as CF
+    _fresh_store()
+    now = int(time.time())
+    x, y, z = _conf_wallet(1), _conf_wallet(2), _conf_wallet(3)
+    k = [0]
+
+    def trade(w, qty, usd, ts, source=CF.LIVE_SOURCE, fold=True):
+        k[0] += 1
+        t = NS(chain="solana", tx_hash=f"grow{k[0]}", wallet=w, token=_CONF_T,
+               side="buy", qty=qty, usd=usd, price_usd=usd / qty,
+               quote_symbol="SOL", ts=ts, venue="pump", source=source)
+        (repo.ingest_trade if fold else repo.record_trade)(t)
+
+    trade(x, 10000.0, 5000.0, now - 3 * 86400, source="backfill")
+    trade(x, 500.0, 500.0, now - 60)                 # +5% to a large bag
+    trade(y, 1000.0, 800.0, now - 50, fold=False)    # no positions row
+    trade(z, 1000.0, 900.0, now - 40)                # its first buy on record
+    rows = CF.window_rows("solana", _CONF_T, "buy", now=now)
+    seen = []
+    real = engine.query
+    engine.query = lambda sql, *a_, **kw: (seen.append(sql),
+                                           real(sql, *a_, **kw))[1]
+    try:
+        CF.attach_bags(rows, "solana", _CONF_T, "buy")
+    finally:
+        engine.query = real
+    check("one read for every buyer", len(seen), 1)
+    got = {r["wallet"]: r for r in rows}
+    check("growth on a known bag, unknown without a record, first on record",
+          ((round(got[x]["growth"], 3), got[x]["first_on_record"]),
+           (got[y]["growth"], got[y]["first_on_record"]),
+           (got[z]["growth"], got[z]["first_on_record"])),
+          ((0.05, False), (None, False), (None, True)))
+    saved = config.CONFLUENCE_MIN_ADD_PCT
+    try:
+        check("off by default: every one counts",
+              (saved, [CF.counts(got[w]) for w in (x, y, z)]),
+              (0, ["ok", "ok", "ok"]))
+        config.CONFLUENCE_MIN_ADD_PCT = 40
+        check("a 40% bar drops only the KNOWN light top-up",
+              [CF.counts(got[w]) for w in (x, y, z)], ["light", "ok", "ok"])
+        conf = CF.evaluate(rows, side="buy", token=_CONF_T)
+        check("and the confluence says how many were light",
+              (sorted(m["wallet"] for m in conf["wallets"]), conf["light"]),
+              (sorted([y, z]), 1))
+    finally:
+        config.CONFLUENCE_MIN_ADD_PCT = saved
+    conf = CF.evaluate(rows, side="buy", token=_CONF_T)
+    t = alerts.confluence_card(conf, {"mint": _CONF_T, "symbol": "ABC"})
+    check("the card says 'first buy on record', never 'new position'",
+          ("first buy on record" in t, "new position" in t.lower()),
+          (True, False))
+
+
+def test_a_confluence_card_says_why_it_matters_from_stored_facts_only():
+    """Owner: the Telegram card says what happened, which wallets and
+    token, the combined USD and WHY IT MATTERS. Without a funding link the
+    card has a 💡 line built only from what the payload holds -- members
+    rated consistent or better by their STORED verdicts, first buys on
+    record, bags grown -- never "0 of N", never "unproven", and no line at
+    all when nothing is known. The 🔗 line, when there is one, is the one
+    WHY (a DIGEST holds one). Inside the DIGEST budget."""
+    import os
+    import alerts
+    from audit import cardkit
+    from services import confluence as CF
+    now = int(time.time())
+    ws = [_conf_wallet(k) for k in (1, 2, 3)]
+    rows = [{"wallet": w, "n": 1, "usd": 1000.0 + i, "unpriced": 0,
+             "qty": 1000.0, "against_qty": 0.0, "first_ts": now - 300,
+             "last_ts": now - 60 * i} for i, w in enumerate(ws)]
+    tok = {"mint": _CONF_T, "symbol": "ABC"}
+    plain = CF.evaluate(rows, side="buy", token=_CONF_T)
+    bare = alerts.confluence_card(plain, tok, None, {})
+    check("nothing known: no why line, never a zero count",
+          ("💡" in bare, "0 of" in bare, "unproven" in bare.lower()),
+          (False, False, False))
+    rows[0].update(growth=0.5, first_on_record=False)
+    rows[1].update(growth=None, first_on_record=True)
+    verdicts = {ws[2]: {"trader_quality": "CONSISTENT", "concerns": []}}
+    conf = CF.evaluate(rows, side="buy", token=_CONF_T)
+    was = os.environ.get("CARDKIT_STRICT")
+    os.environ["CARDKIT_STRICT"] = "1"
+    try:
+        t = alerts.confluence_card(conf, tok, None, verdicts)
+    finally:
+        if was is None:
+            os.environ.pop("CARDKIT_STRICT", None)
+        else:
+            os.environ["CARDKIT_STRICT"] = was
+    why = [line for line in t.splitlines() if line.startswith("💡")]
+    check("a 💡 line from the stored verdicts and the bags",
+          (len(why), why[0].startswith("💡 1 of 3 consistent or better")
+           if why else None), (1, True))
+    check("inside the DIGEST budget", cardkit.violations(t, cardkit.DIGEST),
+          [])
+    groups = [{"wallets": ws[:2], "evidence": "share a funder"}]
+    linked = CF.evaluate(rows, side="buy", token=_CONF_T, crowd_read={
+        "wallets": 3, "independent": 2, "linked_groups": groups})
+    lt = alerts.confluence_card(linked, tok, None, verdicts)
+    check("with a link the 🔗 line is the one why",
+          ("🔗" in lt, "💡" in lt), (True, False))
+    sells = [dict(r, share=s) for r, s in zip(rows, (0.6, None, None))]
+    for r in sells:
+        r.pop("growth", None)
+        r.pop("first_on_record", None)
+    dist = CF.evaluate(sells, side="sell", token=_CONF_T)
+    st = alerts.confluence_card(dist, tok, None, {})
+    check("a distribution counts only the KNOWN material cuts",
+          [line for line in st.splitlines() if line.startswith("💡")],
+          [f"💡 1 of 3 sold {dist['sold_pct']:g}%+ of their bag"])
+
+
+def test_the_confluence_cooldown_and_bag_bar_are_tunable_and_named():
+    """The new knobs are settings like their siblings: in TUNABLE (so /set
+    changes them live), named and explained on the settings card, in the
+    confluence group, said in words ("Off", "240 min"), read at call time
+    by the detector, and the help says the same move waits."""
+    import commands
+    import config
+    import helpmenu
+    from services import confluence as CF
+    check("both are tunable, with their casts",
+          (config.TUNABLE.get("confluence_cooldown_min"),
+           config.TUNABLE.get("confluence_min_add_pct")),
+          (("CONFLUENCE_COOLDOWN_MIN", int), ("CONFLUENCE_MIN_ADD_PCT", float)))
+    group = dict(commands.SETTING_GROUPS)["When several wallets together alert"]
+    check("named, explained and grouped with the confluence",
+          [(k in commands.SETTING_HELP, k in group)
+           for k in ("confluence_cooldown_min", "confluence_min_add_pct")],
+          [(True, True), (True, True)])
+    check("said in words",
+          (commands._setting_words("confluence_min_add_pct", 0.0),
+           commands._setting_words("confluence_min_add_pct", 40.0),
+           commands._setting_words("confluence_cooldown_min", 240)),
+          ("Off", "40%", "240 min"))
+    saved = (config.CONFLUENCE_COOLDOWN_MIN, config.CONFLUENCE_WINDOW_MIN)
+    conf = {"side": "buy", "chain": "solana", "token": "T" * 44, "tier": 2}
+    try:
+        config.CONFLUENCE_WINDOW_MIN = 60
+        config.CONFLUENCE_COOLDOWN_MIN = 240
+        cool = CF.cooldown_keys(conf, 10 * 3600)
+        check("the cooldown reaches back to buckets b-2..b-4, tier 2 and up",
+              (len(cool), set(cool) & set(CF.covering_keys(conf, 10 * 3600))),
+              (3 * 4, set()))
+        config.CONFLUENCE_COOLDOWN_MIN = 60
+        check("no longer than a window: the covering keys already reach it",
+              CF.cooldown_keys(conf, 10 * 3600), [])
+    finally:
+        config.CONFLUENCE_COOLDOWN_MIN, config.CONFLUENCE_WINDOW_MIN = saved
+    track = helpmenu.panel("track", is_admin=False)
+    check("the help says the same move waits, with the configured minutes",
+          f"about {int(config.CONFLUENCE_COOLDOWN_MIN)} min" in track, True)
+
+
 def test_a_confluence_card_never_prints_enrichs_placeholder_as_a_ticker():
     """`enrich.token` defaults the symbol to the mint's first six characters
     when nothing names the token, and `app._confluence` hands that read
@@ -19754,16 +20086,25 @@ def test_the_five_wallet_crowd_fixture_has_the_tier_and_trades_production_comput
     from services import confluence as CF
     from tools import card_fixtures as cf
     src = inspect.getsource(CF.evaluate)
+    # CHANGED with net sizing (a $1,000 buy sold 90% back inside the window
+    # added ~$100 of position, not $1,000): the combined size is the sum of
+    # what each member KEPT, and the five-wallet fixture has such a member.
     check("evaluate's own rules", ('"tier": min(independent, MAX_TIER)' in src,
                                    '"trades": sum(m["n"] for m in counted)'
-                                   in src), (True, True))
+                                   in src,
+                                   '"combined_usd": round(sum(m["net_usd"] '
+                                   'for m in counted), 2)' in src),
+          (True, True, True))
     for many in (False, True):
         conf = cf._crowd_conf("buy", many)
-        check(f"many={many}: tier and trades are evaluate's",
+        check(f"many={many}: tier, trades and combined size are evaluate's",
               (conf["tier"], conf["trades"], conf["combined_usd"]),
               (min(conf["independent"], CF.MAX_TIER),
                sum(m["n"] for m in conf["wallets"]),
-               sum(m["usd"] for m in conf["wallets"])))
+               round(sum(m["net_usd"] for m in conf["wallets"]), 2)))
+    check("the five-wallet crowd has a member that moved part back",
+          [round(m["moved_back"], 2) for m in cf._crowd_conf("buy", True)[
+              "wallets"] if m["moved_back"]], [0.25])
 
 
 def test_every_wallet_in_a_cluster_is_counted():
@@ -38231,6 +38572,144 @@ def test_airdrops_and_mints_are_offered_only_while_every_transaction_streams_and
 
 
 @_restores_admin_env
+def test_tracked_wallet_performance_shows_accumulated_buy_size_and_dca_dollars():
+    """Owner (Tracked Wallet Performance): "accumulated buy size / DCA" per
+    tracked wallet. The positions table had the cost of the bag and a buy
+    COUNT; the DCA line had counts only. Now each open position carries
+    every priced buy of the token on record ("at least" when a buy was not
+    priced -- never a $0 buy), and the 7-day DCA adds carry their dollars,
+    per token and in the summary, from the same cached ledger build.
+    Through the dashboard route."""
+    import io
+    import time as _t
+    from types import SimpleNamespace as NS
+    from data import repo
+    from services import tracked_wallets as tw
+    client, h = _admin_client("tracked-dca-usd.db")
+    HOME, ADMIN = -100777202, 7202
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    W = "Dcau" + "d" * 40
+    M = "DcaMint" + "m" * 37
+    now = int(_t.time())
+    try:
+        tw.forget_cache()
+        tw.track(W, scope=HOME, user_id=ADMIN)
+        for k, (usd, ago) in enumerate(((50.0, 3600), (50.0, 1800),
+                                        (None, 900))):
+            repo.record_trade(NS(chain="solana", tx_hash=f"dca{k}", wallet=W,
+                                 token=M, side="buy", qty=10.0, usd=usd,
+                                 price_usd=(usd / 10.0 if usd else None),
+                                 quote_symbol="SOL", ts=now - ago,
+                                 venue="pump", source="test"))
+        got = client.get("/admin/api/tracked-wallets?who=mine",
+                         headers=h).json()
+        r = {x["address"]: x for x in got["rows"]}[W]
+        p = r["positions"][0]
+        check("the bought size is every priced buy, a floor with one unpriced",
+              (p["invested_usd"], p["invested_floor"], p["buys"]),
+              (100.0, True, 3))
+        check("the DCA adds carry their dollars, priced adds only, said a "
+              "floor",
+              (r["dca_adds_7d"], r["dca_usd_7d"], r["dca_usd_floor_7d"],
+               r["dca_unpriced_7d"]), (2, 50.0, True, 1))
+        check("per token too",
+              [(d["adds"], d["usd"], d["usd_floor"]) for d in r["dca_tokens"]],
+              [(2, 50.0, True)])
+        check("and in the summary",
+              (got["summary"]["dca_usd_7d"], got["summary"]["dca_usd_floor_7d"]),
+              (50.0, True))
+        row = tw.export_rows(got)[0]
+        check("the export carries the DCA dollars and the unpriced count",
+              (row["dca_usd_7d"], row["dca_unpriced_7d"],
+               "dca_usd_7d" in dict(tw.EXPORT_COLUMNS)), (50.0, 1, True))
+    finally:
+        tw.forget_cache()
+        _personal_restore(saved)
+        restore_env()
+    page = io.open("dashboard/web/src/pages/TrackedWallets.tsx",
+                   encoding="utf-8").read()
+    types = io.open("dashboard/web/src/lib/tracked.ts", encoding="utf-8").read()
+    check("the page draws a Bought column and the DCA dollars, 'at least' "
+          "when floored",
+          ('"Bought"' in page, "p.invested_usd" in page,
+           "p.invested_floor" in page, "r.dca_usd_7d" in page,
+           "d.usd_floor" in page, "`at least ${usd(v)}`" in page),
+          (True,) * 6)
+    check("every new key is typed",
+          all(k in types for k in ("invested_usd: number | null",
+                                   "invested_floor: boolean",
+                                   "dca_usd_7d: number | null",
+                                   "dca_usd_floor_7d: boolean",
+                                   "usd_floor: boolean")), True)
+
+
+@_restores_admin_env
+def test_tracked_wallet_performance_says_when_its_figures_were_built_and_how_much_is_priced():
+    """Owner: "incremental updates and honest timestamps -- no full-history
+    refresh per page load". The build is cached 45s on the server, and the
+    page showed only the BROWSER's fetch time, so a figure 40 seconds old
+    read as just updated. The payload says when it was built and the
+    cache's age bound, a cached read keeps its build time, and the sums
+    over priced positions (Unrealised, Open value) say how many open
+    positions they cover. Still one live read on the page."""
+    import io
+    import time as _t
+    from types import SimpleNamespace as NS
+    from data import repo
+    from services import tracked_wallets as tw
+    client, h = _admin_client("tracked-built-at.db")
+    HOME, ADMIN = -100777303, 7303
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    W = "Bu1t" + "b" * 40
+    M = "Bu1tMint" + "m" * 36
+    now = int(_t.time())
+    try:
+        tw.forget_cache()
+        tw.track(W, scope=HOME, user_id=ADMIN)
+        repo.record_trade(NS(chain="solana", tx_hash="built1", wallet=W,
+                             token=M, side="buy", qty=10.0, usd=50.0,
+                             price_usd=5.0, quote_symbol="SOL", ts=now - 600,
+                             venue="pump", source="test"))
+        first = tw.performance(now=now)
+        again = tw.performance(now=now + 10)
+        check("the build time and the cache bound ride in the payload",
+              (first["generated_at"], first["cache_ttl_s"]),
+              (now, tw.PERF_TTL))
+        check("a cached read keeps the time it was BUILT, never 'now'",
+              again["generated_at"], now)
+        check("past the bound it is rebuilt",
+              tw.performance(now=now + tw.PERF_TTL + 1)["generated_at"],
+              now + tw.PERF_TTL + 1)
+        tw.forget_cache()
+        got = client.get("/admin/api/tracked-wallets?who=mine",
+                         headers=h).json()
+        r = {x["address"]: x for x in got["rows"]}[W]
+        check("an open position with no stored price is counted as unpriced",
+              (r["totals"]["valued_positions"], r["totals"]["unvalued_positions"],
+               got["summary"]["valued_positions"],
+               got["summary"]["unvalued_positions"],
+               got["summary"]["value_usd"]), (0, 1, 0, 1, None))
+    finally:
+        tw.forget_cache()
+        _personal_restore(saved)
+        restore_env()
+    page = io.open("dashboard/web/src/pages/TrackedWallets.tsx",
+                   encoding="utf-8").read()
+    check("the page prints when the server built the figures",
+          ("live.data.generated_at" in page, "figures built" in page,
+           "rebuilt at most every" in page, "cache_ttl_s" in page),
+          (True, True, True, True))
+    check("and how much of a priced sum it covers",
+          ("open positions priced" in page,
+           "s.unvalued_positions" in page,
+           "t?.unvalued_positions" in page), (True, True, True))
+    check("still one live read at the active tier",
+          (page.count("useLive<"), "REFRESH.active" in page), (1, True))
+
+
+@_restores_admin_env
 def test_a_tracked_wallets_performance_over_time_is_on_its_card_and_its_page():
     """Asked for with a tracked buy that went ~12x unremarked: "make a
     database of its performance overtime and all other wallets which get
@@ -51960,6 +52439,61 @@ def test_three_tracked_sellers_make_one_distribution_card_and_two_do_not():
         check("a seller's next cut sends nothing new",
               rig.trade(a, 300.0, side="sell", qty=200.0), [])
     finally:
+        rig.restore()
+
+
+@_restores_ops_env
+def test_the_home_copy_respects_the_cooldown_and_its_room_gets_no_per_room_resend():
+    """The cooldown on the home group's copy (ops delivery) and the trap
+    beside it: the home room's own per-room row from the first card is a
+    SKIP ("the home group's copy already carries it", never sent), so the
+    per-room path alone would post the card in the home room during the
+    cooldown. The home dispatch says COOLDOWN with its rooms as `cooling`,
+    and the per-room card is skipped there too. A tier rise still goes."""
+    import db
+    from ops import delivery as DEL
+    _ops_store("conf-home-cool.db", OPS_ROUTING_ENABLED="0")
+    rig = _conf_rig(fresh=False, ops=True)
+    sink = _sink()
+    DEL.SENDER = sink
+    home = -100111
+    try:
+        a, b, c = _conf_wallet(1), _conf_wallet(2), _conf_wallet(3)
+        for w in (a, b, c):
+            rig.track(w, chat=home, user=5550001)
+        rig.trade(a, 2000.0, ago=180 * 60)
+        rig.trade(b, 2000.0, ago=179 * 60)
+        crowd = lambda: [s for s in sink.sent if "CONFLUENCE" in s["text"]]
+        check("the home copy went out once, and no per-room copy beside it",
+              (len(crowd()), rig.cards(chat=home)), (1, []))
+        skips = [r for r in db.notifications(chat_id=home)
+                 if str(r["event_id"]).startswith("conf:")]
+        check("the home room's own per-room row is a skip, never sent",
+              [(r["suppression_reason"], r["sent_at"]) for r in skips],
+              [("the home group's copy already carries it", None)])
+        # The delivery clock moved on past its three-minute coalescing
+        # bucket too, so a fold into the first card cannot pass for the
+        # cooldown.
+        real_now = DEL._now
+        DEL._now = lambda: int(time.time()) + 600
+        try:
+            rig.trade(a, 2000.0, ago=50 * 60)
+            rig.trade(b, 2000.0, ago=49 * 60)
+        finally:
+            DEL._now = real_now
+        check("inside the cooldown: nothing home, nothing per room",
+              (len(crowd()), rig.cards(chat=home)), (1, []))
+        DEL._now = lambda: int(time.time()) + 1200
+        try:
+            rig.trade(c, 2000.0, ago=48 * 60)
+        finally:
+            DEL._now = real_now
+        check("a third wallet escalates the home copy",
+              (len(crowd()),
+               "3 tracked wallets bought in " in crowd()[-1]["text"]),
+              (2, True))
+    finally:
+        DEL.SENDER = None
         rig.restore()
 
 

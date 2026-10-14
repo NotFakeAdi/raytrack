@@ -67,7 +67,10 @@ ALERT_COLUMNS = ("wallet", "evidence_state", "trader_quality",
                  "follow_state", "follow_basis", "follow_why",
                  "lifetime_quality", "recent_form", "activity_state",
                  "first_assessed_at", "win_rate_pct", "win_rate_90d_pct",
-                 "graded_90d")
+                 "graded_90d",
+                 # The good roster's quiet route reads it: a wallet DORMANT
+                 # inside the form's window keeps an unread 90 days silent.
+                 "dormant_last_at")
 
 #: Addresses per IN-list. An alert names one wallet (a cluster a handful),
 #: so this only bounds a caller handing over a whole pass.
@@ -211,16 +214,26 @@ def for_alert(chain: str, wallets) -> dict:
     provider. A wallet with no row is simply absent, and the card then reads
     exactly as it did before verdicts existed -- no quality word is invented
     for a wallet nobody assessed.
+
+    `roster_label` is the wallet's GOOD-ROSTER row label (None when it is
+    not on the roster), joined in the same read: the alert's good headline
+    needs membership, not a form-based trader quality -- a roster wallet
+    good by its lifetime or the quiet route woke with no good word (the
+    review). `audit/` never reads the store; the payload carries it.
     """
     ch = (chain or "").strip().lower()
     addrs = _addrs(ch, wallets)
     out: dict = {}
+    cols = ",".join(f"v.{c}" for c in ALERT_COLUMNS)
     for i in range(0, len(addrs), _CHUNK):
         part = addrs[i:i + _CHUNK]
         marks = ",".join("?" for _ in part)
         for r in engine.query(
-                f"SELECT {','.join(ALERT_COLUMNS)} FROM wallet_verdicts "
-                f"WHERE chain=? AND wallet IN ({marks})", (ch, *part)) or []:
+                f"SELECT {cols}, r.label AS roster_label FROM wallet_verdicts v "
+                f"LEFT JOIN wallet_roster r ON r.chain = v.chain "
+                f"AND r.wallet = v.wallet "
+                f"WHERE v.chain=? AND v.wallet IN ({marks})",
+                (ch, *part)) or []:
             row = dict(r)
             row["characteristics"] = _decode_list(row.get("characteristics"))
             row["concerns"] = _decode_list(row.get("concerns"))

@@ -182,9 +182,9 @@ MARKER = {"buy": "🟢", "add": "➕", "sell": "🔴", "exit": "🚪",
           "moved": "📤", "milestone": "🏁",
           # A sighting that was not a trade (a scan holder, a top trader).
           "seen": "👁️",
-          # A good wallet that went QUIET (no recent form, or dormant): out
-          # of the good roster by silence, not by its record, and kept --
-          # never worded as a removal (`wallet_roster.went_quiet`).
+          # A roster removal STORED as "went quiet" before the quiet route
+          # (`wallet_roster.legacy_quiet`): kept, never worded as a
+          # removal. Every newer removal is a demotion (🔴).
           "quiet": "💤"}
 
 #: The labels a row on an ALERT or DIGEST card may start with.

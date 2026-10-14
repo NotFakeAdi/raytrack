@@ -3400,9 +3400,17 @@ def _watch_meta(hit: dict) -> str | None:
 
 
 def _good_word(verdict: dict | None) -> str | None:
-    """The stored GOOD verdict's word ("Proven"), only when it is good."""
-    return (str(verdict["trader_quality"]).capitalize()
-            if _verdict_good(verdict) else None)
+    """The stored GOOD verdict's word ("Proven"), only when it is good: its
+    trader quality when that is CONSISTENT+, else -- for a wallet on the
+    good roster by its lifetime or the quiet route (`_roster_good`) -- its
+    LIFETIME word, the record it is good on ("Consistent dormant wallet"
+    for a lifetime CONSISTENT dormant that woke). Never the trader quality
+    of a roster wallet: "Promising" is not why it is good."""
+    if _verdict_good(verdict):
+        return str(verdict["trader_quality"]).capitalize()
+    if _roster_good(verdict):
+        return str(verdict["lifetime_quality"]).capitalize()
+    return None
 
 
 def watch_alert(hit: dict) -> str:
@@ -3594,9 +3602,11 @@ RULE = "━━━━━━━━━━━━━━"
 #     dashboard wallet page has them).
 #   * Characteristics never imply quality. DORMANT here is the alert's own
 #     dormancy badge (after the historical check), and it only says WHEN the
-#     wallet woke -- "GOOD" comes from trader_quality alone, so a dormant
-#     wallet with a poor record is never called good, and a whale is not
-#     good for being a whale.
+#     wallet woke -- "GOOD" comes from trader_quality, or from the GOOD
+#     ROSTER's membership (`roster_label`, joined into the verdict by its
+#     one read) for a wallet good by its lifetime or the quiet route, said
+#     in its LIFETIME word -- so a dormant wallet with a poor record is
+#     never called good, and a whale is not good for being a whale.
 #   * DO NOT FOLLOW (section 25) found on the record or the address earns
 #     the alert's why line and vetoes a good name; the thin-data kind is
 #     "not yet" on /wallet and never on an alert. Neither ever holds an
@@ -3628,6 +3638,21 @@ def _verdict_good(v: dict | None) -> bool:
     # on the record (inconsistent, say) vetoes it for the same reason --
     # "CONSISTENT WALLET BUY" above "DO NOT FOLLOW" is two verdicts arguing.
     return (v.get("trader_quality") in _GOOD_QUALITY
+            and "POOR" not in (v.get("concerns") or [])
+            and not _follow_finding(v))
+
+
+def _roster_good(v: dict | None) -> bool:
+    """On the GOOD ROSTER (`roster_label`, joined into the payload's verdict
+    by `data.wallet_verdicts.for_alert` -- this file reads no store) but not
+    good by its trader quality: good by its LIFETIME record (PROVEN+) or by
+    the quiet route (lifetime CONSISTENT+, silent). Such a wallet waking up
+    got no good headline, because `_verdict_good` needs a form-based
+    CONSISTENT+ (the review). The same vetoes as `_verdict_good`, and a
+    lifetime word to say -- the roster's good routes are all decided on it."""
+    v = v or {}
+    return (bool(v.get("roster_label"))
+            and v.get("lifetime_quality") in _GOOD_QUALITY
             and "POOR" not in (v.get("concerns") or [])
             and not _follow_finding(v))
 
@@ -3666,12 +3691,19 @@ def verdict_name(v: dict | None, *, dormant: bool, event: str = "BUY") -> str | 
 
     GOOD DORMANT BUY -- a dormant wallet whose record is CONSISTENT or better
     woke up and bought. PROVEN WALLET BUY (or CONSISTENT / EXCEPTIONAL) -- the
-    same quality, not dormant. Anything else: None."""
-    if not _verdict_good(v):
+    same quality, not dormant. A wallet on the good roster by its lifetime
+    or the quiet route (`_roster_good`) is good too: GOOD DORMANT BUY when it
+    wakes, else LIFETIME PROVEN WALLET BUY -- its lifetime word, never a
+    trader quality it does not have. Anything else: None."""
+    if _verdict_good(v):
+        word = v["trader_quality"]
+    elif _roster_good(v):
+        word = f"LIFETIME {v['lifetime_quality']}"
+    else:
         return None
     if dormant and event in ("BUY", "ADD"):
         return f"GOOD DORMANT {event}"
-    return f"{v['trader_quality']} WALLET {event}"
+    return f"{word} WALLET {event}"
 
 
 def verdict_pnl_line(v: dict | None) -> str | None:
@@ -3925,6 +3957,35 @@ def _roster_reason(why, word: str = "", form=None) -> str:
                    else m.group(0).replace("_", " ").lower()), first)
 
 
+#: `wallet_roster.judge`'s reason for a wallet that left SILENT and
+#: unvetoed: silence keeps a CONSISTENT+ lifetime good, so its lifetime
+#: fell -- a demotion by record, never "went quiet" (the review).
+_ROSTER_LIFETIME_FELL = _re.compile(
+    r"^lifetime ([A-Z_]+), under CONSISTENT, "
+    r"(no recent form|recent form unread)$")
+
+
+def _roster_reasons(why, word: str = "", form=None) -> tuple:
+    """A demotion's reason as `_with_tails` ALTERNATIVES, longest first,
+    escaped. The lifetime-fell reason is too long for a phone line beside
+    a name, so it shortens -- 'under consistent, no recent form' / 'no
+    recent form' beside its word "lifetime promising" (`judge` gives that
+    demotion the lifetime's word, so even a line with room for no tail says
+    what fell); with any other word the lifetime is named in the tail.
+    Any other reason is `_roster_reason`'s one."""
+    m = _ROSTER_LIFETIME_FELL.match(_roster_why(why, word))
+    if m:
+        lq = m.group(1).replace("_", " ").lower()
+        tail = m.group(2)
+        alts = (f"under consistent, {tail}", tail)
+        if str(word or "").lower() != f"lifetime {lq}":
+            alts = (f"lifetime {lq}, under consistent, {tail}",
+                    f"lifetime {lq}, {tail}", f"lifetime {lq}")
+        return tuple(esc(a) for a in alts)
+    r = _roster_reason(why, word, form)
+    return (esc(r),) if r else ()
+
+
 def _roster_record(r: dict) -> tuple:
     """The stored POSITION win rate as `_with_tails` alternatives, longest
     first: '62% of 13 won in 90d' / '62% won in 90d' from the 90-day pair,
@@ -3982,7 +4043,10 @@ def _roster_entry(r: dict, kind: str) -> list[str]:
       🟢 promoted  `{name} proven · +$12.0k realised · via /scan $BONK` (or
                    `· 61% won` when the source does not fit)
       🔴 demoted   `{name} now promising · recent form weak · was consistent`
-      💤 quiet     `{name} went quiet · was consistent · dormant`
+                   (`· lifetime promising, no recent form` when its
+                   lifetime fell while silent)
+      💤 quiet     `{name} went quiet · was consistent · dormant` -- only a
+                   removal STORED as quiet before the quiet route
       👁️ new       `{name} · +$4.1k realised · #3 trader on $WIF`
     A tail is added only while the line fits a phone (`_with_tails`); the
     rest is on the dashboard page."""
@@ -4017,7 +4081,10 @@ def _roster_entry(r: dict, kind: str) -> list[str]:
     else:
         marker = "sell"
         line = f"{who} now <b>{word or 'not good'}</b>"
-        tails = (where, why, f"was {before}")
+        tails = (where, _roster_reasons(r.get("why"), str(r.get("after") or "")
+                                        .replace("_", " "),
+                                        r.get("recent_form")),
+                 f"was {before}")
     prefix = f"{cardkit.MARKER[marker]} "
     line = _with_tails(prefix + line, *tails)[len(prefix):]
     return cardkit.entry(marker, line, r.get("wallet"))
@@ -4064,8 +4131,9 @@ def roster_update_card(added: list, removed: list, *,
                        quiet=(), discovered: dict | None = None) -> str:
     """'🧭 GOOD WALLETS +2 −1' (CARD SYSTEM v3, DIGEST): what changed in the
     good category since the last card, in four kinds -- promoted (🟢),
-    demoted (🔴), went quiet (💤: out by silence, kept, never counted in the
-    '−'), and wallets newly judged from scans and plays (a COUNT on the sub
+    demoted (🔴, every removal since the quiet route), went quiet (💤: a
+    removal stored as quiet before it, kept, never counted in the '−'),
+    and wallets newly judged from scans and plays (a COUNT on the sub
     line, naming the best worth watching 👁️). Each entry is its linked
     name, the verdict's own word and the facts that say why, then its
     address whole to copy. At most ROSTER_CARD_ROWS entries: one first to

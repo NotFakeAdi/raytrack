@@ -1182,3 +1182,25 @@ def signal_performance(horizon: str = "24h", min_alerts: int = 1) -> list[dict]:
         "WHERE p.horizon=? AND " + measured_sql("p") + " AND p.pct_change IS NOT NULL "
         "GROUP BY a.alert_type HAVING COUNT(*)>=? ORDER BY avg_pct DESC",
         (horizon, min_alerts))
+
+
+# ------------------------------------------------------ the good roster ---
+
+@safe(None)
+def record_roster_event(chain: str, wallet: str, change: str, ts: int,
+                        before, after, why, silent: bool,
+                        kind: str | None) -> None:
+    """One `wallet_roster_events` row (`services/wallet_roster.observe`):
+    ADDED / REMOVED with the word before and after, why, whether it is part
+    of a silent baseline -- and `kind`, the classification decided NOW
+    (promoted / demoted). The card and the dashboard read `kind`, never a
+    re-reading of the wallet's later verdict: a pending removal stored as
+    quiet was re-labelled "demoted" by the next rules (the review of the
+    quiet route). NULL only on rows written before the column."""
+    engine.execute(
+        "INSERT INTO wallet_roster_events(chain,wallet,change,ts,"
+        "before_label,after_label,why,silent,announced_at,kind) "
+        "VALUES(?,?,?,?,?,?,?,?,NULL,?)",
+        (chain, wallet, change, int(ts), before, after,
+         (str(why)[:300] if why else None), 1 if silent else 0, kind),
+        write=True)

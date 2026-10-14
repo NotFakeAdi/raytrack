@@ -1113,7 +1113,14 @@ ALERT_FIXTURES += [
        lambda: _roster(added=False, quiet=True), budget="digest",
        kind="roster", group="5B Digests",
        renderer="render.roster_update_card",
-       note="a dormant wallet out by silence: 💤, never counted in −N"),
+       note="a removal stored as quiet before the quiet route (pending at "
+            "the deploy): 💤, never counted in −N"),
+    _f("good wallets roster · lifetime fell while quiet",
+       lambda: _roster(added=False, fell=True), budget="digest",
+       kind="roster", group="5B Digests",
+       renderer="render.roster_update_card",
+       note="every silent removal now: its lifetime fell under consistent "
+            "-- 🔴, counted in −N, the word names the lifetime"),
     _f("good wallets roster · new wallets judged from scans",
        lambda: _roster(added=False, demoted=False, good=58,
                        new=_roster_new()),
@@ -1665,13 +1672,18 @@ _ROSTER_SINCE = 1791940020
 def _roster_row(chain, wallet, change, before, after, why, *, name=None,
                 realised=None, state="measured", graded=None, wr=None,
                 wr90=None, graded90=None, form=None, activity=None,
-                source=None, at=_ROSTER_SINCE + 1800):
+                source=None, at=_ROSTER_SINCE + 1800, kind=False):
     """One row with exactly the keys `wallet_roster._card_rows` builds: the
-    netted change (`net`: chain, wallet, change, at, before, after, why),
-    the nickname, the stored record (`_ROW_FIELDS`) and, for an ADDED one,
-    `source` -- the structured `found_from` entry (`_sources`)."""
+    netted change (`net`: chain, wallet, change, at, before, after, why,
+    kind -- the classification `observe` stored: promoted / demoted, or
+    None on an event written before the column), the nickname, the stored
+    record (`_ROW_FIELDS`) and, for an ADDED one, `source` -- the
+    structured `found_from` entry (`_sources`)."""
+    if kind is False:
+        kind = "promoted" if change == "ADDED" else "demoted"
     row = {"chain": chain, "wallet": wallet, "change": change, "at": at,
-           "before": before, "after": after, "why": why, "name": name,
+           "before": before, "after": after, "why": why, "kind": kind,
+           "name": name,
            "realised_usd": realised,
            "realised_state": state if realised is not None else "not_measured",
            "graded_positions": graded, "win_rate_pct": wr,
@@ -1721,13 +1733,16 @@ def _roster_new(total=37, *, watch=4, at_least=False, top=2):
 
 
 def _roster(added=True, good=57, many=False, quiet=False, new=None,
-            demoted=True):
+            demoted=True, fell=False):
     """M15 through `render.roster_update_card` on the rows
     `wallet_roster._card_rows` and `discovered` build. `many`: thirty
     removals, the busiest window -- three shown, the rest counted for the
-    dashboard. `quiet`: a good wallet that went quiet (dormant, no 90-day
-    form). `new`: the NEW section (`_roster_new`). `demoted` False: no
-    record turned in the window."""
+    dashboard. `quiet`: a removal STORED as "went quiet" before the quiet
+    route (`kind` None, read by `legacy_quiet`) -- what a deploy finds
+    pending. `fell`: the demotion every silent removal is now -- its
+    lifetime fell under CONSISTENT (`judge`'s word and reason). `new`: the
+    NEW section (`_roster_new`). `demoted` False: no record turned in the
+    window."""
     from audit import render
     ins = [_roster_row("solana", UNCLE, "ADDED", None, "PROVEN",
                        "44 closed positions; profit factor 2.1",
@@ -1751,10 +1766,17 @@ def _roster(added=True, good=57, many=False, quiet=False, new=None,
     if many:
         removed = [dict(removed[0], wallet=f"Gone{k:02d}" + "g" * 36
                         + f"{k:04d}") for k in range(30)]
+    if fell:
+        removed = [_roster_row("solana", CALID, "REMOVED",
+                               "CONSISTENT · DORMANT", "LIFETIME PROMISING",
+                               "lifetime PROMISING, under CONSISTENT, no "
+                               "recent form", name="calid",
+                               realised=8_800.0, graded=48, wr=58.3,
+                               form="QUIET", activity="DORMANT")]
     calm = ([_roster_row("solana", CALID, "REMOVED", "CONSISTENT",
                          "PROMISING", _UNDER_LINE, name="calid",
                          realised=8_800.0, graded=48, wr=58.3,
-                         form="QUIET", activity="DORMANT")]
+                         form="QUIET", activity="DORMANT", kind=None)]
             if quiet else [])
     # `prepare`'s link: the good-wallets page, or the worth-watching list
     # on a card that is only wallets newly judged.

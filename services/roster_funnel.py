@@ -190,9 +190,9 @@ def _cf_words() -> dict:
             f"good only by the lower line")),
         "B_without_quiet_route": (b, (
             "the quiet route off: a wallet whose 90-day form is silence "
-            "(QUIET, or DORMANT with no readable 90 days) needs trader "
-            "CONSISTENT or lifetime PROVEN again; lost = good only as "
-            "proven dormant / consistent · quiet")),
+            "(QUIET, or no readable 90 days while dormant now or lately) "
+            "needs trader CONSISTENT or lifetime PROVEN again; lost = good "
+            "only by the quiet route (consistent · dormant / quiet)")),
         "C_proven_evidence_lower": (c, (
             f"lifetime PROVEN evidence {ep.get('positions')}/{ep.get('tokens')}/"
             f"{ep.get('days')} (positions/tokens/days), confidence "
@@ -226,10 +226,14 @@ def _ev_rank(state) -> int:
     return _wq.EVIDENCE_RANK.get(state, -1)
 
 
-def inputs(got: dict) -> dict:
+def inputs(got: dict, stored: dict | None = None,
+           at: int | None = None) -> dict:
     """What every verdict below reads, from one `iter_wallets` item -- the
     values `assess` itself used (its stored output and the ledger's own
-    lifetime window), never a figure computed here."""
+    lifetime window), never a figure computed here -- plus the STORED
+    verdict's sticky dormancy mark and the replay's time `at`, which the
+    quiet route's unread-90-days half reads (`wallet_roster.
+    recently_dormant`): a replay cannot see a wallet was dormant before."""
     q = got.get("quality") or {}
     life = dict((got.get("horizons") or {}).get("all") or {})
     cov = got.get("coverage") or {}
@@ -242,6 +246,8 @@ def inputs(got: dict) -> dict:
             "infra": q.get("infrastructure") or {},
             "recent": (q.get("recent_form") or {}).get("state"),
             "activity": (q.get("activity") or {}).get("state"),
+            "dormant_last_at": (stored or {}).get("dormant_last_at"),
+            "at": at,
             "history_complete": bool(cov.get("history_complete")),
             "coverage_mode": cov.get("coverage_mode")}
 
@@ -271,7 +277,9 @@ def scenario(x: dict, tables: dict | None = None) -> dict:
     row = {"trader_quality": tq, "lifetime_quality": lq,
            "concerns": [c["code"] for c in flags],
            "follow_state": follow["state"], "follow_basis": follow["basis"],
-           "recent_form": x["recent"], "activity_state": x["activity"]}
+           "recent_form": x["recent"], "activity_state": x["activity"],
+           "dormant_last_at": x.get("dormant_last_at"),
+           "assessed_at": x.get("at")}
     j = _wr.judge(row, quiet=t.get("quiet_route", True))
     return {"evidence": ev["state"], "quality": tq, "lifetime": lq,
             "follow": follow["state"], "basis": follow["basis"],
@@ -358,9 +366,10 @@ def _form_only(fails: list) -> bool:
     return bool(fails) and all(str(k).startswith("form_") for k in fails)
 
 
-def examine(got: dict, scenarios: dict | None = None) -> dict:
+def examine(got: dict, scenarios: dict | None = None, *,
+            stored: dict | None = None, at: int | None = None) -> dict:
     """One wallet's whole funnel record (internal; never on /health)."""
-    x = inputs(got)
+    x = inputs(got, stored, at)
     real = scenario(x)
     q = x["q"]
     drift = (real["evidence"] != q.get("evidence_state")
@@ -539,7 +548,9 @@ class _Tally:
             if _form_only(r["consistent_fails"]):
                 d = self.dormancy
                 _inc(d["fail_only_form"], x["form"])
-                silent = _wr.silent_form(x["recent"], x["activity"])
+                silent = _wr.silent_form(x["recent"], x["activity"],
+                                         x.get("dormant_last_at"),
+                                         x.get("at"))
                 if silent:
                     d["silent"] += 1
                 if x["activity"] == "DORMANT":
@@ -615,7 +626,8 @@ def _stored() -> dict:
 _VCOLS = ("v.chain AS chain, v.wallet AS wallet, v.evidence_state, "
           "v.trader_quality, v.lifetime_quality, v.follow_state, "
           "v.follow_basis, v.follow_why, v.concerns, v.recent_form, "
-          "v.activity_state, v.why, v.evidence_mark")
+          "v.activity_state, v.dormant_last_at, v.assessed_at, v.why, "
+          "v.evidence_mark")
 
 
 def _trade_count(row: dict) -> int | None:
@@ -776,7 +788,7 @@ def run(now: int | None = None, *, max_n: int | None = None,
                 if read.get("contexts") is False:
                     apart["context_unread"] += 1
                     continue
-                rec = examine(got, tables)
+                rec = examine(got, tables, stored=stored_by.get(addr), at=t)
                 if rec["x"]["refused"]:
                     # `assess` refused a truncated book: INSUFFICIENT by
                     # refusal, never a wallet that "fell at" a gate.

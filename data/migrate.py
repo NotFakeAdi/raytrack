@@ -201,6 +201,11 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("wallet_verdicts", "ADD COLUMN win_rate_pct REAL_"),
     ("wallet_verdicts", "ADD COLUMN win_rate_90d_pct REAL_"),
     ("wallet_verdicts", "ADD COLUMN graded_90d INT_"),
+    # A roster change's classification, stored when written (schema
+    # comment). NO DATA_BACKFILL: NULL is "written before the column", and
+    # `wallet_roster.legacy_quiet` reads those -- a guess written into old
+    # rows would re-label an announced 💤.
+    ("wallet_roster_events", "ADD COLUMN kind TEXT_"),
 
     # ---- metrics ---- entry quality per buy (section 14), persistence
     # (17), exit efficiency, and the aggregate's version; see the schema.

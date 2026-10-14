@@ -59,8 +59,12 @@ interface RosterEvent {
   after: string | null;
   why: string | null;
   silent: boolean;
-  /** A removal by SILENCE (`wallet_roster.went_quiet`): the Home group's
-   *  card said "went quiet", so the page never says "Removed". */
+  /** promoted | demoted, stored when the change was written; null on an
+   *  older row (`wallet_roster.removed_as`). */
+  kind?: string | null;
+  /** A removal the Home group's card announced as "went quiet" -- only
+   *  rows from before the quiet route (`wallet_roster.legacy_quiet`); every
+   *  newer removal is a demotion. The page never says "Removed" for it. */
   quiet?: boolean;
   announced_at: number | null;
 }
@@ -92,7 +96,7 @@ const WIN_HORIZONS = ["30d", "60d", "90d"] as const;
 const word = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLowerCase();
 
 /** The rule, once, in the words `wallet_roster.judge` decides it by. */
-const RULE = "Good means a consistent or proven trader that is not marked poor, do-not-follow or not a trader — however it was found.";
+const RULE = "Good means a consistent or proven trader, a proven lifetime, or a consistent lifetime gone quiet or dormant — not marked poor, do-not-follow or not a trader, however it was found.";
 
 /**
  * GOOD WALLETS — RECENT CHANGES (.399). The latest wallets that entered or
@@ -117,7 +121,7 @@ function RosterChanges({ live }: { live: Live<Roster> }) {
         r.change === "ADDED" ? <Badge tone="ok">Added</Badge>
           : r.quiet ? (
             <Badge tone="muted"
-                   title="No recent form, or dormant: out of the good category by silence, not by its record. It keeps everything.">
+                   title="Announced as gone quiet under the earlier rules. A quiet wallet with a consistent lifetime stays good now. It keeps everything.">
               Went quiet
             </Badge>
           ) : <Badge tone="bad">Removed</Badge>

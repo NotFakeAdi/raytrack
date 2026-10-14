@@ -20,9 +20,10 @@ columns only -- never a ledger replay, never a provider:
              quarter is still a proven wallet -- section 29 keeps the
              lifetime ladder apart from recent form for exactly this); or
              the QUIET ROUTE (`quiet_route`, 2026-10-14): a 90-day form
-             that is silence (`silent_form`) with a lifetime CONSISTENT+
-             record -- "proven dormant" when DORMANT, else "consistent ·
-             quiet". Silence only: a weak quarter never qualifies;
+             that is silence (`is_silent`) with a lifetime CONSISTENT+
+             record -- "consistent · dormant" when DORMANT, "consistent ·
+             quiet" when its activity is QUIET, else "lifetime
+             consistent". Silence only: a weak quarter never qualifies;
   * vetoed   by DO_NOT_FOLLOW on any basis, by a POOR concern, and above
              all by infrastructure / not-a-trader (`follow_basis`
              `not_a_trader`) -- an exchange is never a good trader;
@@ -66,13 +67,17 @@ FOUR SECTIONS, ONE CARD (owner, 2026-10-14: "distinguish a wallet newly
 discovered, newly promoted, and a previously good wallet demoted"):
   * PROMOTED (🟢) an ADDED change, with where it was found (`found_from`)
     and its win rate beside the realised P&L;
-  * DEMOTED  (🔴) a REMOVED change whose record turned (`judge`'s why, in
-    words);
-  * QUIET    (💤) a REMOVED change while the wallet is quiet and unvetoed
-    (`went_quiet`): its lifetime record is under CONSISTENT, so the quiet
-    route could not hold it (one with a lifetime CONSISTENT+ record stays
-    good). It keeps everything, is never counted in the head's "−N" and is
-    never worded as a removal;
+  * DEMOTED  (🔴) a REMOVED change: its record turned (`judge`'s why, in
+    words). Since the quiet route every removal is one -- a good wallet
+    leaving while quiet and unvetoed has had its LIFETIME fall under
+    CONSISTENT (silence alone keeps a CONSISTENT+ lifetime good), and the
+    reason names it ("lifetime PROMISING, under CONSISTENT, no recent
+    form"). `observe` stores the classification on the event (`kind`);
+  * QUIET    (💤) only a REMOVED change STORED as quiet before that: the
+    `.429` card announced removals by silence as "went quiet". An event
+    with no stored `kind` is read by `legacy_quiet`, so a pending or
+    announced 💤 is never re-labelled "removed" from today's verdict. It
+    keeps everything and is never counted in the head's "−N";
   * NEW      (👁️) wallets FIRST judged since the last accepted card
     (`wallet_verdicts.first_assessed_at`) that a scan, a Discovery run, a
     top-traders walk or a winner's early buyers found (`DISCOVERY_KINDS`):
@@ -94,6 +99,13 @@ from services import wallet_quality as _wq
 
 GOOD, NOT_GOOD, UNKNOWN = "GOOD", "NOT_GOOD", "UNKNOWN"
 ADDED, REMOVED = "ADDED", "REMOVED"
+
+#: How a change is CLASSIFIED, stored on its event row (`kind`) when
+#: `observe` writes it, so the card and the dashboard read what was decided
+#: then -- never a re-reading of today's verdict. Every new removal is
+#: DEMOTED; QUIET exists only on rows the `.429` rules would have called
+#: "went quiet" (read through `legacy_quiet` when `kind` is NULL).
+KIND_PROMOTED, KIND_DEMOTED, KIND_QUIET = "promoted", "demoted", "quiet"
 
 #: The baseline's states: a re-assessment WAVE is running, the roster has not
 #: been BUILDING at this verdict version yet, or LIVE (changes are announced).
@@ -155,7 +167,7 @@ def veto(v: dict | None) -> str | None:
     -- not_a_trader (infrastructure or a non-trading wallet), do_not_follow
     (any basis), poor (a POOR concern) -- or None.
 
-    `judge`, `went_quiet` and the roster funnel (`services/roster_funnel`)
+    `judge`, `legacy_quiet` and the roster funnel (`services/roster_funnel`)
     all call this. The funnel used to re-derive it (DO_NOT_FOLLOW or POOR,
     and no `not_a_trader`), so its "vetoed" count could drift from the rule
     that decides the roster. `VETO_SQL` is its SQL twin; the tier test holds
@@ -175,31 +187,65 @@ def veto(v: dict | None) -> str | None:
 #: CONSISTENT+ record whose 90-day form is silence (`quiet_route`).
 ROUTE_QUALITY, ROUTE_LIFETIME, ROUTE_QUIET = "quality", "lifetime", "quiet"
 
-#: The quiet route's labels: a DORMANT wallet (quiet against its own
-#: rhythm) is the owner's "Good / Proven Dormant"; any other silence is a
-#: consistent record that is quiet. Card and dashboard lower-case them.
+#: The labels a DORMANT or quiet good wallet wears, each claiming only what
+#: its record holds (the review: "PROVEN DORMANT" went to a lifetime
+#: CONSISTENT wallet while a lifetime PROVEN dormant read "LIFETIME PROVEN",
+#: and "consistent · quiet" landed on ACTIVE wallets):
+#:   * PROVEN DORMANT        the LIFETIME route (lifetime PROVEN+), DORMANT;
+#:   * CONSISTENT · DORMANT  the quiet route, DORMANT;
+#:   * CONSISTENT · QUIET    the quiet route, activity QUIET (never ACTIVE);
+#:   * LIFETIME <word>       either route otherwise (judged on its lifetime).
+#: Card and dashboard lower-case them; the owner's page category names
+#: ("Good / Proven Dormants") are not these.
 LABEL_PROVEN_DORMANT = "PROVEN DORMANT"
+LABEL_CONSISTENT_DORMANT = "CONSISTENT · DORMANT"
 LABEL_CONSISTENT_QUIET = "CONSISTENT · QUIET"
+
+#: How long the sticky dormancy mark (`wallet_verdicts.dormant_last_at`)
+#: keeps an UNREAD 90 days counted as silence after the wallet woke: the
+#: form's own window. A wallet dormant inside the last 90 days has no
+#: 90-day form to have yet -- only the silence and the wake.
+RECENT_DORMANCY_S = 90 * 86400
+
+
+def recently_dormant(dormant_last_at, at) -> bool:
+    """The verdict at `at` (its own `assessed_at`) was DORMANT at some
+    assessment inside the form's window (`RECENT_DORMANCY_S`). Stored
+    columns only, so `judge` stays a function of the row. Either missing is
+    False: unknown is not claimed as silence."""
+    try:
+        return (dormant_last_at is not None and at is not None
+                and 0 <= int(at) - int(dormant_last_at) <= RECENT_DORMANCY_S)
+    except (TypeError, ValueError):
+        return False
+
+
+def is_silent(v: dict | None) -> bool:
+    """`silent_form` over one stored verdict row -- the form, the activity,
+    the sticky dormancy mark and the time it was assessed."""
+    v = v or {}
+    return silent_form(v.get("recent_form"), v.get("activity_state"),
+                       v.get("dormant_last_at"), v.get("assessed_at"))
 
 
 def quiet_route(v: dict | None) -> bool:
     """THE QUIET ROUTE (owner, 2026-10-14, decided from the roster funnel's
-    counterfactual B): a wallet whose 90-day form is SILENCE
-    (`silent_form`: QUIET, or DORMANT with no readable 90 days) is judged on
-    its LIFETIME ladder -- lifetime CONSISTENT or better qualifies, no
-    positive 90-day form needed. CONSISTENT trader quality needs a POSITIVE
-    90-day form, and a wallet with no recent closes has none, so before
-    this every good wallet that went quiet fell off the roster and a proven
-    dormant -- the wallet this product exists to catch waking up -- could
-    never be on it. Silence only: a WEAK or FLAT quarter is a record and
-    never qualifies. Vetoes are `judge`'s and apply first; a lucky one-trade
-    record is capped below CONSISTENT on both ladders, so it never gets here.
+    counterfactual B): a wallet whose 90-day form is SILENCE (`is_silent`:
+    QUIET, or no readable 90 days on a wallet DORMANT now or inside the
+    form's window) is judged on its LIFETIME ladder -- lifetime CONSISTENT
+    or better qualifies, no positive 90-day form needed. CONSISTENT trader
+    quality needs a POSITIVE 90-day form, and a wallet with no recent
+    closes has none, so before this every good wallet that went quiet fell
+    off the roster and a proven dormant -- the wallet this product exists
+    to catch waking up -- could never be on it. Silence only: a WEAK or
+    FLAT quarter is a record and never qualifies. Vetoes are `judge`'s and
+    apply first; a lucky one-trade record is capped below CONSISTENT on
+    both ladders, so it never gets here.
 
-    `judge` and `went_quiet` both read this, so a wallet good BECAUSE it is
-    quiet with a strong lifetime is never also "went quiet"."""
+    So a good wallet that LEAVES while silent and unvetoed has had its
+    lifetime fall: `judge` names the lifetime, and the card says demoted."""
     v = v or {}
-    return (silent_form(v.get("recent_form"), v.get("activity_state"))
-            and _rank(v.get("lifetime_quality"), "CONSISTENT"))
+    return is_silent(v) and _rank(v.get("lifetime_quality"), "CONSISTENT")
 
 
 def judge(v: dict | None, *, quiet: bool = True) -> dict:
@@ -240,26 +286,44 @@ def judge(v: dict | None, *, quiet: bool = True) -> dict:
         return {"state": GOOD, "label": tq, "route": ROUTE_QUALITY,
                 "why": v.get("why") or follow_why or f"trader quality {tq}"}
     form = v.get("recent_form")
+    act = v.get("activity_state")
     if _rank(lq, "PROVEN"):
         bits = [f"lifetime {lq}"
                 + (f", recent form {form}" if form else "")]
         if v.get("why"):
             bits.append(v["why"])
-        return {"state": GOOD, "label": f"LIFETIME {lq}",
-                "route": ROUTE_LIFETIME, "why": "; ".join(bits)}
+        return {"state": GOOD, "route": ROUTE_LIFETIME,
+                "label": (LABEL_PROVEN_DORMANT if act == "DORMANT"
+                          else f"LIFETIME {lq}"),
+                "why": "; ".join(bits)}
     if quiet and quiet_route(v):
-        dormant = v.get("activity_state") == "DORMANT"
         # The reason names the LIFETIME record it is judged on and the
         # silence that put it there -- never a recent form it does not have.
-        bits = [f"lifetime {lq} record, "
-                + ("dormant" if dormant else "quiet")
-                + f" (recent form {form})"]
+        how = ("dormant" if act == "DORMANT" else "quiet" if act == "QUIET"
+               else "few recent closes" if form != "UNKNOWN"
+               else "woke from dormancy" if act in ("ACTIVE", "RECENT")
+               else "lately dormant")
+        bits = [f"lifetime {lq} record, {how} (recent form {form})"]
         if v.get("why"):
             bits.append(v["why"])
         return {"state": GOOD, "route": ROUTE_QUIET,
-                "label": (LABEL_PROVEN_DORMANT if dormant
-                          else LABEL_CONSISTENT_QUIET),
+                "label": (LABEL_CONSISTENT_DORMANT if act == "DORMANT"
+                          else LABEL_CONSISTENT_QUIET if act == "QUIET"
+                          else f"LIFETIME {lq}"),
                 "why": "; ".join(bits)}
+    if lq and is_silent(v) and not _rank(lq, "CONSISTENT"):
+        # Silent and unvetoed yet not good: silence keeps a CONSISTENT+
+        # lifetime good, so the LIFETIME is what fell -- a demotion by
+        # record, said as one (the review of the quiet route: these were
+        # announced as "went quiet", a removal by silence they are not).
+        # The word is the LIFETIME's -- what fell -- so a card line too
+        # narrow for the reason still says it ("now lifetime promising");
+        # a silent wallet's trader quality is capped by the form it lacks.
+        return {"state": NOT_GOOD, "label": f"LIFETIME {lq}",
+                "route": None,
+                "why": (f"lifetime {lq}, under CONSISTENT, "
+                        + ("recent form unread" if form == "UNKNOWN"
+                           else "no recent form"))}
     return {"state": NOT_GOOD, "label": tq or f"LIFETIME {lq}", "route": None,
             "why": follow_why or (f"trader quality {tq} — CONSISTENT or "
                                   f"better is the line" if tq else
@@ -273,37 +337,45 @@ def is_good(v: dict | None) -> tuple[bool, str]:
     return j["state"] == GOOD, j["why"]
 
 
-def went_quiet(v: dict | None) -> bool:
-    """True when a wallet that is not good (any longer) left while QUIET --
-    the one rule for the card's 💤 section. Its 90-day form is silence
-    (`silent_form`) and no veto holds it, yet it is not good: since the
-    quiet route, that means its LIFETIME record is under CONSISTENT, so
-    silence could not carry it. It keeps everything (the module docstring);
-    the card says "went quiet", never "removed".
+def legacy_quiet(v: dict | None) -> bool:
+    """How a REMOVED event stored WITHOUT a classification (`kind` NULL --
+    written before the column, by the `.429` rules) is read, from the
+    wallet's current stored verdict `v`: quiet (💤) when its form is silence
+    (`is_silent`) and no veto holds it, and it is either not good or good BY
+    the quiet route. That is what `.429` announced as "went quiet" plus the
+    wallets the quiet route has since taken back -- so a pending or
+    announced 💤 is never re-labelled "now promising · was consistent" (the
+    review: the wave re-adds such a wallet silently while the card called
+    it demoted). Never for a vetoed wallet (a verdict, not silence), a WEAK
+    / FLAT quarter (a record), a wallet good by its trader quality or its
+    lifetime PROVEN record (good under `.429` too, so never removed by
+    silence), or a row without form and activity -- unknown is not quiet.
 
-    The COMPLEMENT of the quiet route, on purpose: a wallet good BECAUSE it
-    is quiet with a lifetime CONSISTENT+ record (`quiet_route`) stays on the
-    roster as "proven dormant" / "consistent · quiet" and is never called
-    gone quiet. Never for a vetoed wallet (not a trader, DO NOT FOLLOW,
-    POOR: that is a verdict, not silence), never for a WEAK / FLAT form (a
-    bad quarter is a record), and never for a row from before recent form
-    and activity were stored -- unknown is not claimed as quiet."""
+    NEW removals never come here: `observe` stores `kind`, and every one is
+    demoted (`judge` names the lifetime that fell)."""
     v = v or {}
-    if judge(v)["state"] != NOT_GOOD:
+    if veto(v) or not is_silent(v):
         return False
-    if veto(v) or quiet_route(v):
-        return False
-    return silent_form(v.get("recent_form"), v.get("activity_state"))
+    return judge(v)["route"] in (None, ROUTE_QUIET)
 
 
-def silent_form(form: str | None, activity: str | None) -> bool:
+def silent_form(form: str | None, activity: str | None,
+                dormant_last_at=None, at=None) -> bool:
     """The 90-day form is SILENCE, not a record: QUIET (fewer than
-    FORM_MIN_POSITIONS closes in 90 days), or a DORMANT wallet whose 90-day
-    form could not be read (UNKNOWN). A WEAK or FLAT quarter is a record and
-    never silence. The ONE rule for the quiet route (`quiet_route`, so
-    `judge`), `went_quiet` and the roster funnel's dormancy section, so the
-    three cannot disagree about which wallets are quiet."""
-    return form == "QUIET" or (activity == "DORMANT" and form == "UNKNOWN")
+    FORM_MIN_POSITIONS closes in 90 days), or an UNREAD 90 days (UNKNOWN)
+    on a wallet that is DORMANT now OR was at an assessment inside the
+    form's window (`recently_dormant`, the sticky `dormant_last_at` against
+    the verdict's `assessed_at`). The second half used to read the CURRENT
+    activity only, so a proven dormant whose 90 days were unread lost its
+    place the moment it woke -- one trade turned DORMANT into ACTIVE before
+    any 90-day form existed (the review). A WEAK or FLAT quarter is a
+    record and never silence; a real 90-day form decides on its own. The
+    ONE rule for the quiet route (`quiet_route`, so `judge`), the demoted
+    reason, `legacy_quiet` and the roster funnel's dormancy section."""
+    if form == "QUIET":
+        return True
+    return form == "UNKNOWN" and (activity == "DORMANT"
+                                  or recently_dormant(dormant_last_at, at))
 
 
 # ------------------------------------------------------- worth watching --
@@ -426,12 +498,14 @@ def silent_now() -> bool:
 
 def _event(chain: str, wallet: str, change: str, before, after, why,
            silent: bool, now: int) -> None:
-    engine.execute(
-        "INSERT INTO wallet_roster_events(chain,wallet,change,ts,"
-        "before_label,after_label,why,silent,announced_at) "
-        "VALUES(?,?,?,?,?,?,?,?,NULL)",
-        (chain, wallet, change, int(now), before, after,
-         (str(why)[:300] if why else None), 1 if silent else 0), write=True)
+    """The change, CLASSIFIED as it is written: an addition is promoted and
+    every removal is demoted (the quiet route keeps a silent wallet with a
+    CONSISTENT+ lifetime, so one that leaves silent had its lifetime fall
+    -- `judge` names it). Through the store's one writer."""
+    from data import repo
+    repo.record_roster_event(chain, wallet, change, now, before, after, why,
+                             silent, KIND_PROMOTED if change == ADDED
+                             else KIND_DEMOTED)
 
 
 @safe(None)
@@ -487,10 +561,12 @@ def observe(chain: str, wallet: str, row: dict | None, *,
 
 #: Every column `judge` reads. `activity_state` is the quiet route's
 #: DORMANT half: without it the build would judge a dormant wallet with an
-#: unread 90 days not good and take it off the roster the sweep put it on.
+#: unread 90 days not good and take it off the roster the sweep put it on;
+#: `dormant_last_at` + `assessed_at` keep one that just woke there
+#: (`recently_dormant`).
 _VERDICT_COLS = ("chain, wallet, trader_quality, lifetime_quality, "
-                 "recent_form, activity_state, follow_state, follow_basis, "
-                 "follow_why, concerns, why")
+                 "recent_form, activity_state, dormant_last_at, assessed_at, "
+                 "follow_state, follow_basis, follow_why, concerns, why")
 
 
 @safe({"ok": False, "why": "the store did not answer"})
@@ -557,7 +633,7 @@ def pending(limit: int = PENDING_MAX) -> list[dict]:
     """Unannounced, non-silent changes, oldest first."""
     return engine.query(
         "SELECT id, chain, wallet, change, ts, before_label, after_label, "
-        "why FROM wallet_roster_events WHERE announced_at IS NULL "
+        "why, kind FROM wallet_roster_events WHERE announced_at IS NULL "
         "AND silent=0 ORDER BY id ASC LIMIT ?", (int(limit),)) or []
 
 
@@ -581,8 +657,39 @@ def net(events: list[dict]) -> list[dict]:
                     "change": last["change"], "at": int(last["ts"]),
                     "before": evs[0].get("before_label"),
                     "after": last.get("after_label"),
-                    "why": last.get("why")})
+                    "why": last.get("why"), "kind": last.get("kind")})
     return out
+
+
+def against_roster(changes: list[dict]) -> list[dict] | None:
+    """The netted changes the roster STILL agrees with: an ADDED whose
+    wallet is on the roster now, a REMOVED whose wallet is not. A pending
+    removal whose wallet came back by a SILENT change -- a rules wave, the
+    build -- is no news any more: carded, it named a good wallet "demoted"
+    (the review: a pre-deploy 💤 read "now promising · was consistent"
+    while the wave re-added it silently). One read per chain per 500. None
+    when the roster could not be read: the caller then cards the changes
+    as they are rather than inventing a membership."""
+    by: dict = {}
+    for c in changes:
+        by.setdefault(c["chain"], []).append(c["wallet"])
+    on: set = set()
+    try:
+        for ch, ws in by.items():
+            ws = list(dict.fromkeys(ws))
+            for i in range(0, len(ws), 500):
+                part = ws[i:i + 500]
+                rows = engine.query(
+                    f"SELECT wallet FROM wallet_roster WHERE chain=? AND "
+                    f"wallet IN ({','.join('?' for _ in part)})", (ch, *part))
+                if rows is None:
+                    return None
+                on |= {(ch, r["wallet"]) for r in rows}
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet roster against]", type(e).__name__, str(e)[:100])
+        return None
+    return [c for c in changes
+            if (c["change"] == ADDED) == ((c["chain"], c["wallet"]) in on)]
 
 
 @safe(None)
@@ -607,7 +714,7 @@ def _names(addrs) -> dict:
 
 #: The stored verdict fields a card row carries: the realised P&L, the win
 #: rate (lifetime and 90 days) and its sample, and the form and activity
-#: `went_quiet` and the demotion reason read.
+#: the 💤 line and the demotion reason read.
 _ROW_FIELDS = ("realised_usd", "realised_state", "graded_positions",
                "win_rate_pct", "win_rate_90d_pct", "graded_90d",
                "recent_form", "activity_state")
@@ -659,7 +766,8 @@ def discovered(since: int, until: int) -> dict | None:
     w_sql, w_args = watch_sql()
     cols = ("chain", "wallet", "trader_quality", "lifetime_quality",
             "recent_form", "follow_state", "follow_basis", "follow_why",
-            "concerns", "why", *(f for f in _ROW_FIELDS if f != "recent_form"))
+            "concerns", "why", "dormant_last_at", "assessed_at",
+            *(f for f in _ROW_FIELDS if f != "recent_form"))
     sel = ", ".join(f"v.{c} AS {c}" for c in cols)
     # The CASE's placeholders come BEFORE the WHERE's in the text, so its
     # args go first.
@@ -704,12 +812,25 @@ def discovered(since: int, until: int) -> dict | None:
     }
 
 
+def removed_as(change: dict, v: dict | None) -> str:
+    """A REMOVED change's section: the classification STORED on its event
+    (`kind`) -- every removal written since the column is demoted -- and,
+    for an event written before it (NULL), `legacy_quiet` over the current
+    verdict, so a 💤 the `.429` card announced or left pending stays one.
+    The ONE reading for the card and the dashboard's change log."""
+    kind = change.get("kind")
+    if kind in (KIND_QUIET, KIND_DEMOTED):
+        return kind
+    return KIND_QUIET if legacy_quiet(v) else KIND_DEMOTED
+
+
 def _card_rows(changes: list[dict]) -> tuple[list, list, list]:
     """The netted changes as the card's three change sections -- added,
-    demoted, quiet (`went_quiet` on the CURRENT stored verdict) -- each row
-    with its nickname, its stored record (`_ROW_FIELDS`) and, for an added
-    wallet, where it was found. One verdict read per chain, one nickname
-    read, `found_from` once per chain for the added."""
+    demoted, quiet (`removed_as`: the stored classification, or for a
+    pre-column event `legacy_quiet`) -- each row with its nickname, its
+    stored record (`_ROW_FIELDS`) and, for an added wallet, where it was
+    found. One verdict read per chain, one nickname read, `found_from` once
+    per chain for the added."""
     from data import wallet_verdicts as V
     by_chain: dict = {}
     for c in changes:
@@ -734,7 +855,7 @@ def _card_rows(changes: list[dict]) -> tuple[list, list, list]:
         if c["change"] == ADDED:
             row["source"] = src.get(key)
             added.append(row)
-        elif went_quiet(v):
+        elif removed_as(c, v) == KIND_QUIET:
             quiet.append(row)
         else:
             removed.append(row)
@@ -787,9 +908,16 @@ def prepare(now: int | None = None) -> dict:
         return {"state": "NOTHING", "baseline": b["state"], "built": built}
     ids = [int(e["id"]) for e in events]
     changes = net(events)
+    # Netted against the roster as it is NOW: a change a later silent one
+    # undid (a rules wave re-adding a wallet a pending event removed) is
+    # no news, and carded it named a good wallet demoted.
+    still = against_roster(changes)
+    if still is not None:
+        changes = still
     if not changes and not worth:
-        # Every wallet that moved came back inside the window: there is
-        # nothing to say, and nothing left to say it about later either.
+        # Every wallet that moved came back inside the window (or since,
+        # silently): there is nothing to say, and nothing left to say it
+        # about later either.
         mark_announced(ids, t)
         return {"state": "NETTED", "netted": len(ids),
                 "baseline": b["state"], "built": built}
@@ -893,10 +1021,11 @@ def recent(chain: str | None = None, limit: int = RECENT_DEFAULT) -> dict:
     where, args = ("WHERE chain=? ", (ch,)) if ch else ("", ())
     rows = engine.query(
         f"SELECT id, chain, wallet, change, ts, before_label, after_label, "
-        f"why, silent, announced_at FROM wallet_roster_events {where}"
+        f"why, silent, announced_at, kind FROM wallet_roster_events {where}"
         f"ORDER BY ts DESC, id DESC LIMIT ?", (*args, n)) or []
     names = _names([r["wallet"] for r in rows])
-    quiet = _quiet_now([r for r in rows if r["change"] == REMOVED])
+    legacy = _legacy_verdicts([r for r in rows if r["change"] == REMOVED
+                               and not r.get("kind")])
     b = baseline()
     return {
         "ok": True,
@@ -911,27 +1040,32 @@ def recent(chain: str | None = None, limit: int = RECENT_DEFAULT) -> dict:
                     "before": r.get("before_label"),
                     "after": r.get("after_label"), "why": r.get("why"),
                     "silent": bool(r.get("silent")),
-                    # The card's 💤 rule, so the page never says "Removed"
-                    # where the Home group read "went quiet".
-                    "quiet": (r["chain"], r["wallet"]) in quiet,
+                    "kind": r.get("kind"),
+                    # The card's reading (`removed_as`: the stored
+                    # classification, or `legacy_quiet` for an older row),
+                    # so the page never says "Removed" where the Home group
+                    # read "went quiet", nor the other way round.
+                    "quiet": (r["change"] == REMOVED and removed_as(
+                        r, legacy.get((r["chain"], r["wallet"])))
+                        == KIND_QUIET),
                     "announced_at": r.get("announced_at")}
                    for r in rows],
     }
 
 
-def _quiet_now(rows: list) -> set:
-    """{(chain, wallet)} of the REMOVED rows whose CURRENT stored verdict
-    `went_quiet` -- one verdict read per chain. A failed read is an empty
-    set: the page then says "Removed", which the event is."""
+def _legacy_verdicts(rows: list) -> dict:
+    """{(chain, wallet): current stored verdict} for the REMOVED rows with
+    no stored classification (written before `kind`) -- the only rows
+    `legacy_quiet` reads; one verdict read per chain. A failed read is {}:
+    the page then says "Removed", which the event is."""
     from data import wallet_verdicts as V
     by: dict = {}
     for r in rows:
         by.setdefault(r["chain"], set()).add(r["wallet"])
-    out: set = set()
+    out: dict = {}
     for ch, ws in by.items():
         for w, v in (V.for_alert(ch, list(ws)) or {}).items():
-            if went_quiet(v):
-                out.add((ch, w))
+            out[(ch, w)] = v
     return out
 
 

@@ -2163,7 +2163,11 @@ CREATE TABLE IF NOT EXISTS wallet_roster_events (
   after_label   TEXT_,
   why           TEXT_,
   silent        BOOL_ NOT NULL DEFAULT 0,
-  announced_at  INT_
+  announced_at  INT_,
+  -- promoted | demoted (| quiet): the classification decided when the
+  -- change was written, so a card never re-labels it from a later verdict.
+  -- NULL on rows written before the column (`wallet_roster.legacy_quiet`).
+  kind          TEXT_
 )"""
 
 # The ONE human label for a wallet (section 38). Keyed by the address alone:

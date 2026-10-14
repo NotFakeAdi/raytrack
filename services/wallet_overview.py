@@ -845,10 +845,12 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
                   "worth-watching rule (wallet_roster.watch_sql) over the "
                   "stored verdicts")
         rule_good = ("Good: on the good-wallet roster -- trader quality "
-                     "CONSISTENT or better, or a PROVEN lifetime, and not "
-                     "marked poor, do not follow or not a trader. The count "
-                     "is the roster's own, only these are announced, and how "
-                     "a wallet was found never decides it.")
+                     "CONSISTENT or better, or a PROVEN lifetime, or a "
+                     "CONSISTENT lifetime gone quiet or dormant (the quiet "
+                     "route), and not marked poor, do not follow or not a "
+                     "trader. The count is the roster's own, only these are "
+                     "announced, and how a wallet was found never decides "
+                     "it.")
         rule_watch = ("Worth watching: MEASURED or better evidence and a "
                       "positive realised P&L, not marked poor, do not follow "
                       "or not a trader, and not good yet. A research list: "

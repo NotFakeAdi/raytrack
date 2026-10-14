@@ -1929,8 +1929,15 @@ _VERDICT_COLS = ("wallet", "evidence_state", "trader_quality",
                  "data_confidence", "concerns", "why", "coverage_mode",
                  "history_complete", "follow_state", "follow_basis",
                  "follow_why", "lifetime_quality", "recent_form",
-                 # `judge`'s quiet route reads it (DORMANT, 90 days unread).
-                 "activity_state")
+                 # `judge`'s quiet route reads them (DORMANT now, or inside
+                 # the form's window, with 90 days unread).
+                 "activity_state", "dormant_last_at", "assessed_at")
+
+#: A stored verdict `judge` calls GOOD with no roster row yet: the rules
+#: moved (a VERSION wave, the quiet route) and the wave or the build has not
+#: reached it. Waiting, never "not good".
+JOINING_ROSTER_WHY = ("good on the new rules, joining the roster at the "
+                      "next pass")
 
 
 def _verdict_states(pairs: list, *, history: dict | None = None,
@@ -1948,7 +1955,9 @@ def _verdict_states(pairs: list, *, history: dict | None = None,
                   function that decides the roster
       NOT_JUDGED  no verdict; the reason is `_not_judged_why` when the
                   caller hands the backfill `history` and `trades` counts,
-                  else "not assessed yet" -- never "not good"
+                  else "not assessed yet" -- never "not good". Also a
+                  verdict `judge` calls GOOD with no roster row yet
+                  (`JOINING_ROSTER_WHY`): pending, never NOT_GOOD
 
     The verdict is keyed (chain, wallet), so a wallet found as a holder and
     as a trader has exactly one, and every surface (All wallets, the run's
@@ -1988,6 +1997,15 @@ def _verdict_states(pairs: list, *, history: dict | None = None,
             if not isinstance(row.get("concerns"), list):
                 row["concerns"] = []
             j = judge(row) if judge else {}
+            if j.get("state") == "GOOD":
+                # Good by today's rule with no roster row: between a deploy
+                # and the wave or build, a quiet-route row showed NOT_GOOD
+                # labelled with a good word (the review). The roster is
+                # what "good" counts, so it is waiting -- never not good.
+                out[key] = {**base, "verdict_state": NOT_JUDGED,
+                            "verdict_label": None,
+                            "verdict_reason": JOINING_ROSTER_WHY}
+                continue
             out[key] = {**base, "verdict_state": NOT_GOOD,
                         "verdict_label": j.get("label"),
                         "verdict_reason": j.get("why")}

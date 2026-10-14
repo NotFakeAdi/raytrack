@@ -200,7 +200,10 @@ sticky `dormant_first_at`, `wallet_classes.dormant`); `known_dormant`,
 page lists is what retirement, cleanup, retention and the deep history read
 protect. `services/dormant.split` covers the whole population (wallets with
 no graded sighting join with nothing graded), names the sides
-`SPLIT_LABELS` (Good / Proven Dormants, Bad / Unproven Dormants), and puts
+`SPLIT_LABELS` (Good / Proven Dormants, Bad / Unproven Dormants) -- the
+ledger's "good" is GOOD-ROSTER MEMBERSHIP (`_roster_of`), never the
+form-based trader quality, which no dormant wallet can reach (the quiet
+route review: a roster dormant sat on Bad / Unproven) -- and puts
 `wallet_backfill.history_coverage` on every examined row plus a per-side
 `coverage` summary -- two batched reads per chain inside the 10-minute
 cache, no new clock. A population-only row has `last_sighting_ts` None
@@ -478,12 +481,19 @@ wallet check and the Good wallets tab all read it. A scan's wallet joins it
 as soon as its read lands (`wallet_backfill._verdict_after`), not when the
 10-minute sweep reaches it. Traps:
 - **The quiet route (owner, 2026-10-14, the funnel's counterfactual B:
-  "Good / Proven Dormants").** `quiet_route(v)` = `silent_form` (QUIET, or
-  DORMANT with an UNKNOWN 90 days) AND lifetime CONSISTENT+; `judge`
-  applies it AFTER the vetoes and after the trader / lifetime-PROVEN
-  routes, `route` "quiet", label "PROVEN DORMANT" (activity DORMANT) else
-  "CONSISTENT · QUIET" (card and dashboard lower-case them), reason
-  "lifetime CONSISTENT record, dormant (recent form QUIET); ...". Silence
+  "Good / Proven Dormants").** `quiet_route(v)` = `is_silent` (QUIET, or
+  an UNKNOWN 90 days on a wallet DORMANT now or at an assessment inside
+  the form's window: the sticky `dormant_last_at` against the row's
+  `assessed_at`, `recently_dormant` -- one trade turning DORMANT into
+  ACTIVE must not demote it before a 90-day form exists) AND lifetime
+  CONSISTENT+; `judge` applies it AFTER the vetoes and after the trader /
+  lifetime-PROVEN routes, `route` "quiet", reason "lifetime CONSISTENT
+  record, dormant (recent form QUIET); ...". Labels claim only the record
+  (review): "PROVEN DORMANT" = the LIFETIME route (PROVEN+) while DORMANT;
+  "CONSISTENT · DORMANT" = the quiet route while DORMANT; "CONSISTENT ·
+  QUIET" = the quiet route while activity is QUIET (never ACTIVE);
+  otherwise "LIFETIME <word>" (card and dashboard lower-case them; the
+  owner's page names "Good / Proven Dormants" stay). Silence
   only -- a WEAK / FLAT quarter never qualifies; a one-hit record is capped
   below CONSISTENT on both ladders, so it never gets here. The vetoes are
   the STORED follow verdict's (computed from trader quality): a quiet
@@ -491,12 +501,21 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   counts them, `dormancy.silent_vetoed`). The rule is expressed ONCE, in
   Python: every consumer reads the roster ROW (`ON_ROSTER_SQL`, so Worth
   watching never lists a quiet-route wallet) or calls `judge`; anything
-  that hands `judge` a row must select `activity_state` too (`build`'s
-  `_VERDICT_COLS`, `wallet_discovery._VERDICT_COLS`, the funnel's
-  `_VCOLS` / `scenario` row) or a DORMANT wallet with unread 90 days is
-  judged not good and the build removes it. `went_quiet` is its
-  COMPLEMENT (`not quiet_route(v)`): a quiet-route wallet is never "went
-  quiet". `test_owner_a_proven_dormant_...`, `..._lucky_one_hit_...`.
+  that hands `judge` a row must select `activity_state`, `dormant_last_at`
+  and `assessed_at` too (`build`'s `_VERDICT_COLS`, `V.ALERT_COLUMNS`,
+  `wallet_discovery._VERDICT_COLS`, the funnel's `_VCOLS` / `scenario`
+  row, which passes the STORED mark and the replay's time) or a DORMANT
+  wallet with unread 90 days is judged not good and the build removes it.
+  A stored row `judge` calls GOOD with no roster row yet (between a deploy
+  and the wave/build) is NOT_JUDGED "good on the new rules, joining the
+  roster at the next pass" on every found-wallet surface, never NOT_GOOD.
+  The Dormant page's Good / Proven side is roster MEMBERSHIP
+  (`dormant._roster_of`; `judge` over the replay only if the table will not
+  answer), and an alert's good WHO word / `verdict_name` reads
+  `roster_label` (joined into `V.for_alert`, same one read) -- a waking
+  lifetime / quiet-route wallet is "Consistent dormant wallet" / GOOD
+  DORMANT BUY, its LIFETIME word, never its trader quality.
+  `test_owner_a_proven_dormant_...`, `..._lucky_one_hit_...`.
 - **The silent baseline.** Changes are `silent=1` while any verdict the
   sweep can reach is on an older `wallet_verdicts.VERSION` (a rules-change
   wave) or before `build` reconciled the roster at this VERSION
@@ -522,15 +541,25 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   REMOVED event; `judge`'s bare "trader quality X — CONSISTENT or better
   is the line" is printed as "recent form weak/flat" when the 90-day form
   is the failed gate, else no reason ("now promising" says it) -- a good
-  form is never named as the reason); QUIET 💤 (`went_quiet`: a REMOVED
-  event whose current verdict is NOT_GOOD, unvetoed, with recent form
-  QUIET, or DORMANT with an UNKNOWN form -- since the quiet route that
-  means its lifetime record is under CONSISTENT (with CONSISTENT+ silence
-  keeps it good); it is never in the head's "−N", never
-  worded as a removal, and the wallet keeps everything; a WEAK/FLAT
-  quarter, a veto or a NULL-form row is never quiet; `recent()` carries
-  the same flag, so the Good wallets change log says "Went quiet", not
-  "Removed"); NEW 👁️ (below). Do NOT wire
+  form is never named as the reason). Since the quiet route EVERY new
+  removal is DEMOTED: a good wallet leaving silent and unvetoed had its
+  LIFETIME fall, and `judge`'s why says so ("lifetime PROMISING, under
+  CONSISTENT, no recent form" / "recent form unread"; the card shortens
+  it while it fits); counted in "−N". `observe` stores the classification
+  on the event (`wallet_roster_events.kind`, promoted / demoted, written by
+  `repo.record_roster_event`) and the card and `recent()` read it
+  (`removed_as`), never today's verdict. QUIET 💤 is RETIRED for new
+  events and kept for rows with NO `kind` (written by `.429`):
+  `legacy_quiet` = unvetoed, silent, and not good or good BY the quiet
+  route -- what `.429` called "went quiet" plus wallets the quiet route
+  took back -- never in the head's "−N", worded as gone quiet, and the
+  change log says "Went quiet" for it. `prepare` nets the window's changes
+  against the roster NOW (`against_roster`): a pending REMOVED whose
+  wallet a silent wave re-added is dropped (and an ADDED whose wallet is
+  gone), never carded as "now promising · was consistent"
+  (`test_a_good_wallet_whose_lifetime_fell_while_quiet_is_announced_as_demoted`,
+  `test_a_pending_quiet_removal_from_before_the_quiet_route_...`); NEW 👁️
+  (below). Do NOT wire
   WALLET_PROMOTED / WALLET_RETIRED / NEW_WALLET_CANDIDATE for these: they
   ride this one card (`producers.NOT_WIRED`, the `.396` candidate spam).
 - **NEW = first judged since the last accepted card, found by a scan or a

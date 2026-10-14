@@ -219,8 +219,8 @@ export function HowWalletsGetChecked({ check }: { check: CheckStatus | null | un
             {!r.dedicated_key && ` Setting ${r.dedicated_key_env} gives history its own key at ${num(r.dedicated_pages_per_hour)} pages an hour.`}
           </li>
           <li>
-            <b>Good</b> means trader quality CONSISTENT or better, or a PROVEN lifetime, and not marked
-            poor, do-not-follow or not a trader. <b>Worth watching</b> means {r.watch_floor} or better
+            <b>Good</b> means trader quality CONSISTENT or better, a PROVEN lifetime, or a CONSISTENT
+            lifetime gone quiet or dormant, and not marked poor, do-not-follow or not a trader. <b>Worth watching</b> means {r.watch_floor} or better
             evidence with a positive realised P&amp;L, not vetoed, and not good yet: its own research
             list (More → Worth watching), never mixed into Good wallets.
           </li>

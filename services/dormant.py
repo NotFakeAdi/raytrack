@@ -454,10 +454,15 @@ def cohorts(*, chain: str | None = None, cohort: str = "all",
 #
 #   * what its re-entries were followed by -- the cohort above, from graded
 #     re-entry alerts (a market outcome after the wake-up), and
-#   * what the ledger says it IS as a trader -- `wallet_quality`'s trader
-#     quality and concerns, read through the one batched path Top Wallets
-#     and the exports use (`iter_wallets`), so the verdict here is the one on
-#     the wallet's own page.
+#   * what the ledger says it IS as a trader -- GOOD is membership of the
+#     good-wallet ROSTER (`wallet_roster`, the Good wallets page's own
+#     count), so the two pages agree: a roster "proven dormant" (good by its
+#     lifetime, or by the quiet route) is a Good / Proven Dormant here. It
+#     used to be the form-based trader quality alone, and CONSISTENT needs a
+#     positive 90-day form -- which a dormant wallet never has -- so every
+#     roster dormant landed on Bad / Unproven (the review). BAD is the POOR
+#     concern, from `wallet_quality` through the one batched path Top
+#     Wallets and the exports use (`iter_wallets`).
 #
 # PROVEN needs one of them to say good and neither to say bad. Evidence that
 # disagrees is CONFLICTING, never averaged into a side it does not support;
@@ -465,9 +470,6 @@ def cohorts(*, chain: str | None = None, cohort: str = "all",
 
 SPLIT_SIDES = ("proven", "unproven")
 SPLIT_VERDICTS = ("PROVEN", "BAD", "CONFLICTING", "UNPROVEN")
-#: Trader-quality verdicts that count as the ledger saying "good". PROMISING
-#: is not proof -- it is the rung below it.
-SPLIT_GOOD_QUALITY = ("CONSISTENT", "PROVEN", "EXCEPTIONAL")
 SPLIT_HORIZON = "24h"
 #: Wallets examined per build, most recently sighted first. The ledger half
 #: replays every examined wallet's trades (batched); past this the payload
@@ -477,8 +479,10 @@ SPLIT_TTL = 600
 _split_cache: dict = {}
 
 
-def _split_decide(c: dict, q: dict | None) -> dict:
-    """One wallet's side, verdict and the evidence lines that decided it."""
+def _split_decide(c: dict, q: dict | None, roster=None) -> dict:
+    """One wallet's side, verdict and the evidence lines that decided it.
+    `roster` is its good-roster label (on Good wallets), "" when the roster
+    was read and it is not on it, None when unknown."""
     decided, missing = [], []
     good_re = c.get("cohort") in ("best", "good")
     bad_re = c.get("cohort") == "bad"
@@ -492,10 +496,15 @@ def _split_decide(c: dict, q: dict | None) -> dict:
         missing.append(f"{graded} of {COHORT_MIN} graded re-entries needed to "
                        f"judge its wake-ups")
     good_ledger = bad_ledger = False
+    if roster:
+        # THE ROSTER decides good, the Good wallets page's own rule and
+        # count (`wallet_roster.judge`): never a second reading of a verdict.
+        good_ledger = True
+        decided.append(f"roster: on Good wallets as "
+                       f"{str(roster).replace('_', ' ').lower()}")
     if q:
         tq, ev = q.get("trader_quality"), q.get("evidence_state")
         conc = q.get("concerns") or []
-        good_ledger = tq in SPLIT_GOOD_QUALITY
         bad_ledger = "POOR" in conc
         decided.append(f"ledger: evidence {ev}, trader quality {tq}"
                        + (f", concerns {', '.join(conc)}" if conc else ""))
@@ -605,6 +614,37 @@ def _coverage_for(rows: list) -> bool:
     return True
 
 
+def _roster_of(by_chain: dict, verdicts: dict | None) -> dict | None:
+    """{(chain, wallet): roster label} for the examined wallets on the
+    good-wallet ROSTER -- one read per chain per 500, the table the Good
+    wallets page counts. When the table will not answer, the roster's ONE
+    rule (`wallet_roster.judge`) over each replayed verdict instead, so the
+    side is still the Good wallets rule, never a second one. None when
+    neither can be read."""
+    from services import wallet_roster as _wr
+    out: dict = {}
+    try:
+        for ch, addrs in by_chain.items():
+            part_all = sorted({norm_address(ch, a) for a in addrs})
+            for i in range(0, len(part_all), 500):
+                part = part_all[i:i + 500]
+                for r in engine.query(
+                        "SELECT wallet, label FROM wallet_roster WHERE "
+                        f"chain=? AND wallet IN ({','.join('?' * len(part))})",
+                        (ch, *part)) or []:
+                    out[(ch, r["wallet"])] = r.get("label") or "GOOD"
+        return out
+    except Exception as e:                                   # noqa: BLE001
+        print("[dormant split roster]", type(e).__name__, str(e)[:100])
+    if verdicts is None:
+        return None
+    for key, q in verdicts.items():
+        j = _wr.judge(q)
+        if j["state"] == _wr.GOOD:
+            out[key] = j["label"] or "GOOD"
+    return out
+
+
 def _split_build(chain: str | None) -> dict:
     now = _now()
     base = _cohort_rows(chain, SPLIT_HORIZON)
@@ -632,6 +672,14 @@ def _split_build(chain: str | None) -> dict:
                     "data_confidence": q["data_confidence"],
                     "why_not": q["why_not"],
                     "why_notable": q["why_notable"],
+                    # What `wallet_roster.judge` reads, for `_roster_of`'s
+                    # fallback when the roster table will not answer.
+                    "lifetime_quality": (q.get("lifetime_quality")
+                                         or {}).get("state"),
+                    "recent_form": (q.get("recent_form") or {}).get("state"),
+                    "activity_state": (q.get("activity") or {}).get("state"),
+                    "follow_state": (q.get("follow") or {}).get("state"),
+                    "follow_basis": (q.get("follow") or {}).get("basis"),
                     "closed_positions": life.get("graded_positions"),
                     "realised_usd": life.get("realised_positions_usd"),
                     "profit_factor": life.get("profit_factor"),
@@ -641,11 +689,13 @@ def _split_build(chain: str | None) -> dict:
         # The ledger half failed to read: every row keeps its re-entry
         # evidence and says the ledger could not be read -- never "no trades".
         verdicts = None
+    roster = _roster_of(by_chain, verdicts)
     rows = []
     for c in examined:
-        q = None if verdicts is None else verdicts.get(
-            (c["chain"], norm_address(c["chain"], c["wallet"])))
-        d = _split_decide(c, q)
+        key = (c["chain"], norm_address(c["chain"], c["wallet"]))
+        q = None if verdicts is None else verdicts.get(key)
+        d = _split_decide(c, q, None if roster is None
+                          else roster.get(key, ""))
         if verdicts is None:
             d["missing"] = [m for m in d["missing"]
                             if not m.startswith("no recorded trades")]
@@ -749,10 +799,11 @@ def split(*, chain: str | None = None, side: str = "proven",
         "ledger_read": built["ledger_read"], "built_at": built["built_at"],
         "rule": {
             "proven": ("Its re-entries were followed by gains (cohort best or "
-                       f"good, {COHORT_MIN}+ graded at {SPLIT_HORIZON}) OR its "
-                       "ledger trader quality is "
-                       + "/".join(SPLIT_GOOD_QUALITY)
-                       + " -- and neither body of evidence says bad."),
+                       f"good, {COHORT_MIN}+ graded at {SPLIT_HORIZON}) OR it "
+                       "is on Good wallets (the good-wallet roster: a "
+                       "consistent or proven trader, a proven lifetime, or a "
+                       "consistent lifetime gone quiet) -- and neither body "
+                       "of evidence says bad."),
             "bad": ("Its re-entries mostly lost (cohort bad) or the ledger "
                     "flags it POOR, and nothing says good."),
             "conflicting": "One body of evidence says good, the other bad.",

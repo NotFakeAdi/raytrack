@@ -261,6 +261,12 @@ ROSTER_DIGEST_MIN = _i("ROSTER_DIGEST_MIN", 60)
 ROSTER_FUNNEL_MAX = _i("ROSTER_FUNNEL_MAX", 5000)
 ROSTER_FUNNEL_BUDGET_S = _i("ROSTER_FUNNEL_BUDGET_S", 900)
 ROSTER_FUNNEL_BOOT_DELAY_S = _i("ROSTER_FUNNEL_BOOT_DELAY_S", 600)
+#: Books per replay batch, and the stored trade count over which a book is
+#: never read (counted apart as too_large; also the most stored trades one
+#: batch reads). Both bound how long one batch's trade fetch holds the
+#: store's one connection lock beside the webhook's synchronous writes.
+ROSTER_FUNNEL_BATCH = _i("ROSTER_FUNNEL_BATCH", 20)
+ROSTER_FUNNEL_MAX_TRADES = _i("ROSTER_FUNNEL_MAX_TRADES", 10000)
 
 TOKEN_COOLDOWN_MIN  = _i("TOKEN_COOLDOWN_MIN", 45)
 

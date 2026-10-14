@@ -44675,9 +44675,18 @@ def test_good_wallets_chain_tabs_offer_only_chains_the_list_has_rows_on():
           "also work",
           ("only?: string[];" in tabs,
            "const offered = only ? works.filter((k) => only.includes(k)) : works;"
+           in tabs), (True, True))
+    # The adversarial review: Ethereum UNAVAILABLE (not offered) with stored
+    # verdicts still on the list, Solana offered -- `offered.length <= 1`
+    # hid the strip although ALL and SOLANA are different lists. With the
+    # list's counts, the strip hides only when its ROWS are on one chain.
+    check("the strip hides only when the list's rows are all on one chain",
+          ("const oneList = only ? only.length <= 1 : offered.length <= 1;"
            in tabs,
-           "((feature && support.loaded) || only) && offered.length <= 1 "
-           "&& !stray) return null" in tabs), (True, True, True))
+           "((feature && support.loaded) || only) && oneList && !stray) "
+           "return null" in tabs,
+           "only) && offered.length <= 1 && !stray" in tabs),
+          (True, True, False))
     check("a URL chain with no rows stays lit, saying so",
           ("nothing on this list is on" in tabs,
            "const stray = current && !offered.includes(current)" in tabs),
@@ -59992,9 +60001,21 @@ def test_the_roster_funnel_counts_why_only_two_wallets_are_good():
           {k: c["consistent"]["fails"].get(k) for k in
            ("profitable_tokens_pct", "outlier_max", "not_capped")},
           {"profitable_tokens_pct": 1, "outlier_max": 1, "not_capped": 1})
+    dm = doc["dormancy"]
     check("the dormant fails CONSISTENT only on its silent 90 days",
-          (doc["dormancy"]["fail_only_form"], doc["dormancy"]["silent"],
-           doc["dormancy"]["would_be_proven_dormant"]), ({"QUIET": 1}, 1, 1))
+          (dm["fail_only_form"], dm["silent"],
+           dm["would_be_good_if_quiet_judged_lifetime"]), ({"QUIET": 1}, 1, 1))
+    # The review: `would_be_proven_dormant` WAS `silent` -- already-good and
+    # vetoed wallets included, and misnamed (the quiet route makes
+    # CONSISTENT, not PROVEN). It counts the silent, not good, unvetoed
+    # ones, and equals counterfactual B's own "added" in that subset.
+    check("and the would-be count IS counterfactual B's added, renamed",
+          (dm["would_be_good_if_quiet_judged_lifetime"],
+           dm["quiet_route_adds"],
+           doc["counterfactuals"]["B_quiet_lifetime_consistent"]["added"],
+           doc["self_check"]["dormancy_vs_quiet_route"],
+           "would_be_proven_dormant" in dm),
+          (1, 1, 1, {"in_subset": 0, "outside_subset": 0}, False))
     hs = doc["history"]
     check("history: who fails, on what coverage, short only on the sample",
           (hs["population"], hs["complete"], hs["by_class"],
@@ -60049,7 +60070,7 @@ def test_the_roster_funnel_counts_why_only_two_wallets_are_good():
     check("a cut is said, most evidence first",
           (cut["timing"]["cut"]["by"], cut["timing"]["examined"],
            cut["timing"]["cut"]["left"], cut["good"]["replayed"]),
-          ("max", 2, 2, 1))
+          (["max"], 2, 2, 1))
     RF._STATE.update(last=None)
 
     src = io.open("app.py", encoding="utf-8").read()
@@ -60093,9 +60114,310 @@ def test_roster_funnel_runs_once_after_boot_then_daily_in_a_thread():
             _t.sleep(0.02)
         RF._STATE["running"] = True
         check("never two at once", RF.due(_t.time() + 3 * RF.EVERY_S), False)
+
+        # The adversarial review: the try was stamped BEFORE `run()`, so a
+        # pass that raised waited the whole day; and /health carried
+        # `str(e)[:120]`, which can quote a row. Retried in about an hour,
+        # and the state holds the exception's NAME only.
+        def boom(*a, **k):
+            raise ValueError("row FunnelSecretWallet could not be read")
+        RF.run = boom
+        RF._STATE.update(running=False, tried_at=None, due_at=None,
+                         error=None)
+        t0 = _t.time()
+        check("a pass that will fail is started", RF.kick(now=t0), True)
+        for _ in range(50):
+            if not RF._STATE["running"]:
+                break
+            _t.sleep(0.02)
+        check("its error is the exception's name, never its text",
+              (RF._STATE["error"], RF.health()["error"],
+               "FunnelSecret" in json.dumps(RF.health(), default=str)),
+              ("ValueError", "ValueError", False))
+        check("and it tries again in about an hour, not a day",
+              (RF.RETRY_S <= 3600, RF.due(t0 + RF.RETRY_S - 5),
+               RF.due(t0 + RF.RETRY_S + 5)), (True, False, True))
+        RF.run = lambda *a, **k: ran.append(2) or {}
+        check("the retry runs", RF.kick(now=t0 + RF.RETRY_S + 5), True)
+        for _ in range(50):
+            if not RF._STATE["running"]:
+                break
+            _t.sleep(0.02)
+        check("and a pass that succeeds waits the day again",
+              (ran[-1], RF._STATE["error"],
+               RF.due(t0 + 2 * RF.RETRY_S + 10),
+               RF.due(t0 + RF.RETRY_S + 5 + RF.EVERY_S)), (2, None, False, True))
     finally:
         RF.run, RF._BOOT = real_run, real_boot
-        RF._STATE.update(last=None, running=False, tried_at=None, error=None)
+        RF._STATE.update(last=None, running=False, tried_at=None, error=None,
+                         due_at=None)
+
+
+def test_roster_funnel_review_reads_the_whole_ladder_and_sets_failed_reads_apart():
+    """The adversarial review of the roster funnel, each defect held here:
+      1a  the measured step and population are read from CONSISTENT's own
+          `evidence` gate, never a typed "MEASURED";
+      1b  the conditions are the WHOLE ladder up to the rung (a stricter
+          PROMISING shows), lifetime PROVEN every evidence rung up to it;
+      1c  the dormancy veto is `wallet_roster.veto`, judge's one rule (the
+          funnel's own copy missed `not_a_trader`);
+      4a  same-chain batches in GLOBAL evidence order: a time cut drops the
+          thinnest of every chain, never a whole second chain;
+      4b  batches of ROSTER_FUNNEL_BATCH (20, not 100: one batch's trade
+          fetch holds the store's lock beside the webhook's writes), and a
+          book over ROSTER_FUNNEL_MAX_TRADES stored trades is never read;
+      4d  a time cut keeps the max cut beside it;
+      6a  a failed coverage read, 6b a failed context read (no context, no
+          `not_a_trader` veto), 6c a book `assess` refused as truncated --
+          each counted apart and in no tally, never a failed gate."""
+    import inspect
+    import time as _t
+    import config
+    from services import (roster_funnel as RF, wallet_evaluator as WE,
+                          wallet_ledger as WL, wallet_quality as Q,
+                          wallet_roster as R)
+    _fresh_store()
+    now = int(_t.time())
+    W = _funnel_seed(now)
+    R.build(now=now - 10)
+    WE.refresh_verdicts([("solana", w) for w in W.values()], now=now)
+    saved_last = RF._STATE.get("last")
+    try:
+        # 1a. CONSISTENT asks for CONSISTENT evidence: only the steady
+        # trader (PROVEN evidence) is measured, and the step says so.
+        real_ev = Q.QUALITY_GATES["CONSISTENT"]["evidence"]
+        Q.QUALITY_GATES["CONSISTENT"]["evidence"] = "CONSISTENT"
+        try:
+            doc = RF.run(now=now, pause_s=0)
+        finally:
+            Q.QUALITY_GATES["CONSISTENT"]["evidence"] = real_ev
+        steps = [s["step"] for s in doc["funnel"]["consistent"]]
+        check("1a: the measured step and population come from CONSISTENT's "
+              "own evidence gate",
+              ("evidence>=CONSISTENT" in steps, "evidence>=MEASURED" in steps,
+               doc["conditions"]["population"], doc["rules"]["measured_rung"],
+               doc["self_check"]["ok"]),
+              (True, False, 1, "CONSISTENT", True))
+
+        # 1b. A lower rung made stricter than the target: nobody passes
+        # PROMISING, so nobody is CONSISTENT -- the funnel must say why.
+        real_pf = Q.QUALITY_GATES["PROMISING"]["profit_factor"]
+        Q.QUALITY_GATES["PROMISING"]["profit_factor"] = 99.0
+        try:
+            doc = RF.run(now=now, pause_s=0)
+        finally:
+            Q.QUALITY_GATES["PROMISING"]["profit_factor"] = real_pf
+        c = doc["conditions"]
+        check("1b: a stricter lower rung shows -- the conditions are the "
+              "whole ladder",
+              (c["population"], c["consistent"]["passes"],
+               c["consistent"]["fails"].get("profit_factor"),
+               c["lifetime_proven"]["fails"].get("profit_factor"),
+               doc["self_check"]["conditions_disagree"],
+               doc["self_check"]["ok"]),
+              (3, 0, 3, 3, {"consistent": 0, "lifetime_proven": 0}, True))
+        ev_up = Q.EVIDENCE_RUNGS[:Q.EVIDENCE_RUNGS.index("PROVEN") + 1]
+        q_up = Q.QUALITY_RUNGS[:Q.QUALITY_RUNGS.index("PROVEN") + 1]
+        lp = RF._lifetime_proven_reqs()
+        check("lifetime PROVEN: every evidence rung up to PROVEN, then every "
+              "quality rung up to it without form or evidence keys",
+              (lp[:len(ev_up)] == [Q.EVIDENCE_GATES[r] for r in ev_up],
+               len(lp) == len(ev_up) + len(q_up),
+               any(k.startswith("form_") or k == "evidence"
+                   for r in lp for k in r),
+               len(RF._consistent_reqs()),
+               "form_not_negative" in {k for r in RF._consistent_reqs()
+                                       for k in r}),
+              (True, True, False,
+               Q.QUALITY_RUNGS.index("CONSISTENT") + 1, True))
+
+        # 1c. ONE veto rule.
+        check("1c: the veto names judge's three, in judge's order",
+              (R.veto({"follow_basis": "not_a_trader",
+                       "follow_state": "DO_NOT_FOLLOW", "concerns": ["POOR"]}),
+               R.veto({"follow_state": "DO_NOT_FOLLOW",
+                       "concerns": '["POOR"]'}),
+               R.veto({"concerns": '["POOR"]'}),
+               R.veto({"follow_state": "WATCH"}), R.veto(None)),
+              ("not_a_trader", "do_not_follow", "poor", None, None))
+        check("and judge, went_quiet and the funnel all call it",
+              ("veto(v)" in inspect.getsource(R.judge),
+               "veto(v)" in inspect.getsource(R.went_quiet),
+               "_wr.veto(" in inspect.getsource(RF.scenario),
+               'elif real["veto"]:' in inspect.getsource(RF._Tally.add)),
+              (True, True, True, True))
+        x = None
+        for _a, g in Q.iter_wallets("solana", [W["sleeper"]], now=now):
+            x = RF.inputs(g)
+        x["infra"] = {"excluded_from_rankings": True,
+                      "why": "exchange hot wallet"}
+        check("the funnel's veto for infrastructure is not_a_trader (its own "
+              "copy missed it)", RF.scenario(x)["veto"], "not_a_trader")
+
+        # 4a. Same-chain batches, ordered by the global rank of their first
+        # row: a cut after two batches drops solana4 AND base5.
+        rows = [{"chain": ch, "wallet": f"{ch}{i}", "evidence_mark": "10:1"}
+                for i, ch in enumerate(("solana", "base") * 3)]
+        check("4a: same-chain batches walked in global evidence order",
+              [(ch, [r["wallet"] for r in part])
+               for ch, part in RF._batches(rows, 2, 10_000)],
+              [("solana", ["solana0", "solana2"]), ("base", ["base1", "base3"]),
+               ("solana", ["solana4"]), ("base", ["base5"])])
+        heavy = [{"chain": "solana", "wallet": w, "evidence_mark": "60:1"}
+                 for w in ("h1", "h2")]
+        check("and one batch reads at most the trade bound (unless one book)",
+              [len(p) for _c, p in RF._batches(heavy, 20, 100)], [1, 1])
+
+        # 4b. Batches of ROSTER_FUNNEL_BATCH; a book over the bound unread.
+        check("4b: 20 books a batch by default, never wallet_quality's 100",
+              (RF.batch_size(), RF.max_trades(),
+               "BATCH = _wq.BATCH" in inspect.getsource(RF)),
+              (20, 10000, False))
+        asked = []
+        real_led = WL.ledgers
+
+        def spy(chain, wallets, **kw):
+            asked.append(list(wallets))
+            return real_led(chain, wallets, **kw)
+        saved_cfg = (config.ROSTER_FUNNEL_BATCH,
+                     config.ROSTER_FUNNEL_MAX_TRADES)
+        config.ROSTER_FUNNEL_BATCH, config.ROSTER_FUNNEL_MAX_TRADES = 1, 50
+        WL.ledgers = spy
+        try:
+            small = RF.run(now=now, pause_s=0)
+        finally:
+            WL.ledgers = real_led
+            (config.ROSTER_FUNNEL_BATCH,
+             config.ROSTER_FUNNEL_MAX_TRADES) = saved_cfg
+        tm = small["timing"]
+        check("a 90-trade book over a 50-trade bound is never read, counted "
+              "apart; each batch is one book",
+              (tm["too_large"], tm["examined"], tm["batches"], tm["batch"],
+               any(W["steady"] in a for a in asked),
+               sorted(len(a) for a in asked),
+               small["funnel"]["consistent"][0]["n"]),
+              (1, 3, 3, 1, False, [1, 1, 1], 3))
+
+        # 4d. Cut both ways: both reasons kept.
+        both = RF.run(now=now, max_n=2, budget_s=-1, pause_s=0)
+        check("4d: a time cut keeps the max cut beside it",
+              (both["timing"]["cut"]["by"], both["timing"]["examined"],
+               both["timing"]["not_reached"], both["timing"]["cut"]["left"],
+               "ROSTER_FUNNEL_MAX" in both["timing"]["cut"]["why"],
+               "ROSTER_FUNNEL_BUDGET_S" in both["timing"]["cut"]["why"]),
+              (["max", "time"], 0, 2, 4, True, True))
+
+        # 6a / 6b. A failed coverage or context read (both `@safe({})`): the
+        # verdict was reached without it, so it is in no tally.
+        for name, attr, key in (("6a", "coverage_for", "coverage_unread"),
+                                ("6b", "contexts_for", "context_unread")):
+            real_fn = getattr(Q, attr)
+            setattr(Q, attr, lambda *a, **k: {})
+            try:
+                got = RF.run(now=now, pause_s=0)
+            finally:
+                setattr(Q, attr, real_fn)
+            check(f"{name}: a failed {attr} read is {key}, in no tally",
+                  (got["timing"][key], got["timing"]["examined"],
+                   got["funnel"]["consistent"][0]["n"],
+                   got["conditions"]["population"], got["good"]["replayed"],
+                   got["vetoes"]["do_not_follow"]),
+                  (4, 0, 0, 0, 0, {}))
+        flags = {}
+        for a, g in Q.iter_wallets("solana", [W["steady"]], now=now):
+            flags = g.get("read")
+        check("iter_wallets says what it read", flags,
+              {"coverage": True, "contexts": True})
+
+        # 6c. A book `assess` refused as truncated: its own bucket.
+        def trunc(chain, wallets, **kw):
+            out = real_led(chain, wallets, **kw) or {}
+            if W["thin"] in out:
+                out[W["thin"]] = dict(out[W["thin"]], truncated=True)
+            return out
+        WL.ledgers = trunc
+        try:
+            ref = RF.run(now=now, pause_s=0)
+        finally:
+            WL.ledgers = real_led
+        fe = {s["step"]: s["n"] for s in ref["funnel"]["consistent"]}
+        check("6c: a refused book is its own bucket, never 'fell at evidence'",
+              (ref["timing"]["refused"], ref["timing"]["examined"],
+               fe["examined"], fe["evidence>=EARLY_EVIDENCE"],
+               "INSUFFICIENT" in ref["funnel"]["evidence"]),
+              (1, 3, 3, 3, False))
+    finally:
+        RF._STATE["last"] = saved_last
+
+
+def test_personal_readers_walk_a_snapshot_so_a_concurrent_add_cannot_untrack():
+    """The adversarial review: `personal.tracked_since` walked `_db.values()`
+    with no lock while /add mutated it from another thread -- "dictionary
+    changed size during iteration", swallowed by `wallet_terminal.tracked_of`
+    into None: a TRACKED wallet judged as untracked, its periods as
+    alerted-buys-only. Every reader walks `personal._lists()`, a snapshot.
+
+    Deterministic: an entry whose `.get` adds a list AND an entry mid-walk
+    (what a concurrent /add does). Walking the live dicts raises; walking
+    the snapshot cannot."""
+    import ast
+    import inspect
+    from services import wallet_terminal as WT
+    personal, saved = _personal_sandbox()
+    try:
+        A = "FunnelSnap" + "s" * 32
+        grow = {"n": 0}
+        own: dict = {}
+
+        class Concurrent(dict):
+            def get(self, k, default=None):
+                grow["n"] += 1
+                personal._db[f"{900 + grow['n']}:1"] = {}
+                own[f"Added{grow['n']}" + "a" * 30] = {"tracking": True,
+                                                       "chain": "solana"}
+                return dict.get(self, k, default)
+        own[A] = Concurrent(name="snap", chain="solana", tracking=True,
+                            alerts=True, added=100, tracked_since=200,
+                            activated=1)
+        personal._db = {"-100:1": own}
+        got = {}
+        for name, call in (
+                ("tracked_since", lambda: personal.tracked_since(A)),
+                ("tracked_of", lambda: WT.tracked_of("solana", A)),
+                ("tracked_addresses", lambda: A in personal.tracked_addresses()),
+                ("recipients", lambda: len(personal.recipients(A))),
+                ("names_of", lambda: personal.names_of(A)),
+                ("names_in", lambda: personal.names_in([-100], [A])),
+                ("tracking_in", lambda: A in personal.tracking_in([-100])),
+                ("counts", lambda: personal.counts()["tracking"] >= 1),
+                ("entries", lambda: len(personal.entries()) >= 1)):
+            try:
+                got[name] = call()
+            except RuntimeError as e:
+                got[name] = f"RuntimeError: {e}"
+        check("every reader answers through a concurrent add",
+              got, {"tracked_since": 200,
+                    "tracked_of": {"tier": None, "added": 200},
+                    "tracked_addresses": True, "recipients": 1,
+                    "names_of": ["snap"], "names_in": {A: "snap"},
+                    "tracking_in": True, "counts": True, "entries": True})
+        check("and the add really happened mid-walk", grow["n"] > 0, True)
+
+        tree = ast.parse(inspect.getsource(personal))
+        walkers = set()
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.FunctionDef):
+                continue
+            for node in ast.walk(fn):
+                if (isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr in ("items", "values", "keys")
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id == "_db"):
+                    walkers.add(fn.name)
+        check("only the snapshot walks the live store", walkers, {"_lists"})
+    finally:
+        _personal_restore(saved)
 
 
 def test_refresh_verdicts_moves_a_wallet_into_and_out_of_the_good_roster():

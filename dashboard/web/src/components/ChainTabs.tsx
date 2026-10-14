@@ -158,8 +158,13 @@ export default function ChainTabs({
     ? `nothing on this list is on ${stray.toUpperCase()}`
     : cell(strayRow)?.why
       ?? `${stray.toUpperCase()} is not one of the chains this page offers`;
-  // One chain only: ALL and that chain are the same list -- no strip.
-  if (((feature && support.loaded) || only) && offered.length <= 1 && !stray) return null;
+  // One chain only: ALL and that chain are the same list -- no strip. With
+  // the list's own counts that is a fact about its ROWS, not the tabs: one
+  // chain offered while rows sit on another (Ethereum UNAVAILABLE, its
+  // stored verdicts still listed) makes ALL and SOLANA different lists, so
+  // the strip stays.
+  const oneList = only ? only.length <= 1 : offered.length <= 1;
+  if (((feature && support.loaded) || only) && oneList && !stray) return null;
   return (
     <>
       <div className="tabs chain-tabs" ref={fade} role="tablist" aria-label="Chain">

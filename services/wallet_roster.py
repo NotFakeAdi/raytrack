@@ -139,6 +139,32 @@ def _rank(state, floor: str) -> bool:
 
 # ------------------------------------------------------------- the rule --
 
+#: The vetoes `judge` applies before any rung, in its order.
+VETO_NOT_A_TRADER = "not_a_trader"
+VETO_DO_NOT_FOLLOW = "do_not_follow"
+VETO_POOR = "poor"
+
+
+def veto(v: dict | None) -> str | None:
+    """THE veto, ONE rule: which of `judge`'s vetoes holds for a verdict row
+    -- not_a_trader (infrastructure or a non-trading wallet), do_not_follow
+    (any basis), poor (a POOR concern) -- or None.
+
+    `judge`, `went_quiet` and the roster funnel (`services/roster_funnel`)
+    all call this. The funnel used to re-derive it (DO_NOT_FOLLOW or POOR,
+    and no `not_a_trader`), so its "vetoed" count could drift from the rule
+    that decides the roster. `VETO_SQL` is its SQL twin; the tier test holds
+    the two together."""
+    v = v or {}
+    if v.get("follow_basis") == "not_a_trader":
+        return VETO_NOT_A_TRADER
+    if v.get("follow_state") == "DO_NOT_FOLLOW":
+        return VETO_DO_NOT_FOLLOW
+    if "POOR" in _list(v.get("concerns")):
+        return VETO_POOR
+    return None
+
+
 def judge(v: dict | None) -> dict:
     """{state: GOOD | NOT_GOOD | UNKNOWN, label, why} for one STORED
     verdict row. `label` is the quality word a card prints (the verdict's
@@ -149,10 +175,11 @@ def judge(v: dict | None) -> dict:
         return {"state": UNKNOWN, "label": None, "why": "not assessed yet"}
     concerns = _list(v.get("concerns"))
     follow_why = v.get("follow_why")
-    if v.get("follow_basis") == "not_a_trader":
+    vetoed = veto(v)
+    if vetoed == VETO_NOT_A_TRADER:
         return {"state": NOT_GOOD, "label": "NOT A TRADER",
                 "why": follow_why or "infrastructure or a non-trading wallet"}
-    if v.get("follow_state") == "DO_NOT_FOLLOW":
+    if vetoed == VETO_DO_NOT_FOLLOW:
         if v.get("follow_basis") == "insufficient_evidence":
             # Thin data, worded "not yet": missing history is not a bad
             # record, and the card must not say it is one.
@@ -162,7 +189,7 @@ def judge(v: dict | None) -> dict:
                           if c in concerns), "DO NOT FOLLOW")
         return {"state": NOT_GOOD, "label": label,
                 "why": follow_why or "do not follow"}
-    if "POOR" in concerns:
+    if vetoed == VETO_POOR:
         return {"state": NOT_GOOD, "label": "POOR",
                 "why": follow_why or "a poor record"}
     if _rank(tq, "CONSISTENT"):
@@ -206,9 +233,7 @@ def went_quiet(v: dict | None) -> bool:
     v = v or {}
     if judge(v)["state"] != NOT_GOOD:
         return False
-    if (v.get("follow_basis") == "not_a_trader"
-            or v.get("follow_state") == "DO_NOT_FOLLOW"
-            or "POOR" in _list(v.get("concerns"))):
+    if veto(v):
         return False
     return silent_form(v.get("recent_form"), v.get("activity_state"))
 

@@ -77,6 +77,22 @@ def reload() -> None:
         _db = _load()
 
 
+def _lists() -> list[tuple[str, dict]]:
+    """A SNAPSHOT of every list: [(owner key, {address: entry})], each list
+    copied. Every reader that walks the store walks this, never `_db`.
+
+    The writers mutate `_db` and its lists under `_lock`, but the readers
+    run from worker threads and the webhook loop without it: a concurrent
+    /add while `tracked_since` walked `_db.values()` raised "dictionary
+    changed size during iteration", which `wallet_terminal.tracked_of`
+    swallowed to None -- a tracked wallet judged as untracked, its periods
+    as `alerted_buys_only`. `list()` and `dict()` of a dict copy in one C
+    call (no Python runs between items, so no thread can interleave), and
+    the lock is not taken: `_save` writes the file while holding it, and a
+    reader on the event loop must not wait on a disk write."""
+    return [(k, dict(own or {})) for k, own in list(_db.items())]
+
+
 def key(chat_id, user_id) -> str:
     return f"{int(chat_id)}:{int(user_id)}"
 
@@ -110,7 +126,7 @@ def clean_name(raw) -> str:
 
 def listing(chat_id, user_id) -> list[tuple[str, dict]]:
     """This person's wallets in this chat, oldest first."""
-    own = _db.get(key(chat_id, user_id)) or {}
+    own = dict(_db.get(key(chat_id, user_id)) or {})
     return sorted(own.items(), key=lambda kv: (kv[1].get("added") or 0, kv[0]))
 
 
@@ -225,7 +241,7 @@ def entries() -> list[dict]:
     """Every entry, with its owner -- for the admin view only. Callers that
     show anything to a person must filter to that person's own lists."""
     out = []
-    for k, own in _db.items():
+    for k, own in _lists():
         try:
             chat_id, user_id = (int(x) for x in k.split(":"))
         except ValueError:
@@ -242,7 +258,7 @@ def tracked_since(address: str) -> int | None:
     when the wallet was saved -- the closest thing they recorded."""
     addr = norm(address)
     starts = []
-    for own in _db.values():
+    for _k, own in _lists():
         e = own.get(addr)
         if e and e.get("tracking"):
             t = e.get("tracked_since") or e.get("added")
@@ -325,7 +341,7 @@ def is_tracking_room(chat_id) -> bool:
 def tracked_addresses(chain: str | None = "solana") -> set[str]:
     """Every address somebody is actively tracking. Feeds the webhook."""
     out = set()
-    for own in _db.values():
+    for _k, own in _lists():
         for addr, e in own.items():
             if e.get("tracking") and (chain is None or e.get("chain") == chain):
                 out.add(addr)
@@ -345,7 +361,7 @@ def recipients(address: str, ts: int | None = None) -> list[dict]:
     """
     addr = norm(address)
     out: dict[int, dict] = {}
-    for k, own in _db.items():
+    for k, own in _lists():
         e = own.get(addr)
         if not e or not (e.get("tracking") and e.get("alerts")):
             continue
@@ -381,7 +397,7 @@ def names_of(address: str) -> list[str]:
     nickname rather than instead of it."""
     addr = norm(address)
     out: list[str] = []
-    for own in list(_db.values()):
+    for _k, own in _lists():
         n = ((own or {}).get(addr) or {}).get("name")
         if n and n not in out:
             out.append(n)
@@ -398,7 +414,7 @@ def still_wants(r: dict, address: str) -> bool:
 
 def _lists_in(chat_ids):
     want = {int(c) for c in chat_ids or () if str(c).lstrip("-").isdigit()}
-    for k, own in _db.items():
+    for k, own in _lists():
         try:
             chat = int(k.split(":")[0])
         except (ValueError, IndexError):
@@ -436,7 +452,7 @@ def tracking_in(chat_ids, chain: str | None = "solana") -> set[str]:
 
 def counts() -> dict:
     """Aggregate only -- for the admin view and /health. Never per person."""
-    lists = [own for own in _db.values() if own]
+    lists = [own for _k, own in _lists() if own]
     entries = [e for own in lists for e in own.values()]
     return {"owners": len(lists), "wallets": len(entries),
             "tracking": sum(1 for e in entries if e.get("tracking")),

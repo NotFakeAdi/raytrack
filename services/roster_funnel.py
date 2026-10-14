@@ -13,31 +13,44 @@ ONE PASS, STORED READS ONLY, NO PROVIDER CALL:
   * every stored verdict (`wallet_verdicts`) at or above the EARLY_EVIDENCE
     floor (graded positions >= its `positions`, or the stored rung), most
     evidence first, at most `ROSTER_FUNNEL_MAX` and inside
-    `ROSTER_FUNNEL_BUDGET_S` -- a cut is SAID, with how many were left;
+    `ROSTER_FUNNEL_BUDGET_S` -- a cut is SAID, with every reason and how
+    many were left;
   * each book replayed through THE batched path `wallet_quality.iter_wallets`
-    (one `wallet_ledger.ledgers` batch per chain, `coverage_for`,
-    `contexts_for`, `assess`) -- the very inputs the verdict sweep stores;
+    (`wallet_ledger.ledgers`, `coverage_for`, `contexts_for`, `assess`) --
+    the very inputs the verdict sweep stores -- in SAME-CHAIN batches of
+    `ROSTER_FUNNEL_BATCH` (20) walked in global evidence order, so a time
+    cut drops the thinnest wallets of EVERY chain, never a whole chain. A
+    batch's trade fetch holds the store's one connection lock, which the
+    webhook's synchronous writes wait on: 100 books in one fetchall was a
+    stall, so batches are small, paused, and a book whose stored trade count
+    is over `ROSTER_FUNNEL_MAX_TRADES` is never read (`too_large`);
   * every condition judged by the module's OWN `_check` over its OWN gate
-    tables, one key at a time, and every verdict by its own
-    `evidence_state` / `trader_quality` / `follow_verdict` and the roster's
-    `judge`. Nothing here compares a number itself, so the funnel cannot
-    drift from the rules; `self_check` counts any wallet whose replayed
-    verdict differs from `assess`, and any wallet whose conditions and
-    verdict disagree (both 0 or the funnel says so).
+    tables -- the WHOLE ladder up to the rung, as `trader_quality` and
+    `evidence_state` walk it -- one key at a time, and every verdict by its
+    own `evidence_state` / `trader_quality` / `follow_verdict` and the
+    roster's `judge` and `veto`. Nothing here compares a number itself, so
+    the funnel cannot drift from the rules; `self_check` counts any wallet
+    whose replayed verdict differs from `assess`, and any wallet whose
+    conditions and verdict disagree (both 0 or the funnel says so).
 
 COUNTERFACTUALS are COPIES of the gate dicts (`_gates`), handed to
 `evidence_state(gates=)` / `trader_quality(gates=)`. The real tables are
 never touched: a test holds them byte-equal after a pass.
 
-A failed ledger read is UNREAD -- counted apart, never a failed gate
-("a failed lookup is not a finding").
+SET APART, never a failed gate ("a failed lookup is not a finding"): a
+failed ledger read (`unread`), a failed coverage or context read
+(`coverage_unread` / `context_unread`: the verdict was reached without it --
+no context, no `not_a_trader` veto), a book `assess` refused as truncated
+(`refused`), a book too large to read (`too_large`). Each is counted in
+`timing` and left out of every tally.
 
 Runs in a daemon thread (`kick`, from the wallet-alpha loop): once
-`boot_delay_s()` after boot, then daily. Never on a request path. The
-result is kept in this process and stored in `schema_meta` (`META_KEY`,
-with `measured_at`); before this process's first pass /health says "not
-measured yet in this process" -- never zeros -- beside the previous
-process's stored result, labelled as such.
+`boot_delay_s()` after boot, then daily; a pass that raised tries again
+after `RETRY_S`. Never on a request path. The result is kept in this
+process and stored in `schema_meta` (`META_KEY`, with `measured_at`);
+before this process's first pass /health says "not measured yet in this
+process" -- never zeros -- beside the previous process's stored result,
+labelled as such.
 """
 from __future__ import annotations
 
@@ -66,13 +79,17 @@ FLOOR = "EARLY_EVIDENCE"
 #: first verdict sweep and the webhook sync go first).
 EVERY_S = 86400
 
+#: A pass that RAISED tries again this soon. `kick` stamps the try before
+#: the pass runs, so a failure used to wait the full day.
+RETRY_S = 3600
+
 #: A breath between batches, so a long pass never holds the store's one
 #: connection (or the GIL) for long stretches beside the webhook loop.
 PAUSE_S = 0.1
 
-#: Wallets per replay batch -- `wallet_quality.iter_wallets`' own size, so
-#: each batch is exactly one `wallet_ledger.ledgers` read.
-BATCH = _wq.BATCH
+#: The counterfactual that judges a quiet wallet on its lifetime ladder;
+#: the dormancy section is checked against it.
+QUIET_CF = "B_quiet_lifetime_consistent"
 
 #: The order a funnel walks the conditions in. A gate key not listed here
 #: still counts (appended after), so a rung added to a table can never be
@@ -105,6 +122,24 @@ def boot_delay_s() -> int:
     """`ROSTER_FUNNEL_BOOT_DELAY_S`: how long after boot the first pass."""
     return max(0, int(getattr(config, "ROSTER_FUNNEL_BOOT_DELAY_S", 600)
                       or 0))
+
+
+def batch_size() -> int:
+    """`ROSTER_FUNNEL_BATCH`: books per replay batch, read at call time."""
+    return max(1, int(getattr(config, "ROSTER_FUNNEL_BATCH", 20) or 20))
+
+
+def max_trades() -> int:
+    """`ROSTER_FUNNEL_MAX_TRADES`: a book with more stored trades is never
+    read, and one batch reads at most this many (unless one book alone)."""
+    return max(1, int(getattr(config, "ROSTER_FUNNEL_MAX_TRADES", 10000)
+                      or 10000))
+
+
+def _measured_rung() -> str:
+    """The evidence CONSISTENT needs -- read from the gate table, never
+    typed: the funnel's measured population and its evidence step."""
+    return _wq.QUALITY_GATES["CONSISTENT"].get("evidence") or FLOOR
 
 
 # ----------------------------------------------------- counterfactuals --
@@ -220,14 +255,16 @@ def scenario(x: dict, tables: dict | None = None) -> dict:
         graded=life.get("graded_positions") or 0,
         closed=life.get("closed_positions") or 0, non_trader=None,
         evidence_missing=ev.get("why_not"))
-    j = _wr.judge({"trader_quality": quality, "lifetime_quality": lq,
-                   "concerns": [c["code"] for c in flags],
-                   "follow_state": follow["state"],
-                   "follow_basis": follow["basis"],
-                   "recent_form": x["recent"]})
+    row = {"trader_quality": quality, "lifetime_quality": lq,
+           "concerns": [c["code"] for c in flags],
+           "follow_state": follow["state"], "follow_basis": follow["basis"],
+           "recent_form": x["recent"]}
+    j = _wr.judge(row)
     return {"evidence": ev["state"], "quality": quality, "lifetime": lq,
             "follow": follow["state"], "basis": follow["basis"],
-            "state": j["state"], "label": j["label"]}
+            "state": j["state"], "label": j["label"],
+            # The roster's ONE veto rule, never re-derived here.
+            "veto": _wr.veto(row)}
 
 
 def _ordered(keys) -> list:
@@ -253,19 +290,59 @@ def _capped(x: dict) -> bool:
     return any(c.get("code") in _wq.CAPPING_CONCERNS for c in x["flags"])
 
 
+def _quality_ladder(target: str, *, lifetime: bool = False) -> list:
+    """Every quality rung up to and including `target`, in the order
+    `trader_quality` walks them -- the WHOLE ladder, not the target rung
+    alone: a wallet reaches CONSISTENT only past PROMISING, so a lower rung
+    made stricter than the target must show in the funnel too.
+    `lifetime=True` drops the form keys, as the lifetime quality does."""
+    out = []
+    for rung in _wq.QUALITY_RUNGS:
+        req = dict(_wq.QUALITY_GATES[rung])
+        if lifetime:
+            req = {k: v for k, v in req.items() if not k.startswith("form_")}
+        out.append(req)
+        if rung == target:
+            break
+    return out
+
+
+def _evidence_ladder(target: str) -> list:
+    """Every evidence rung up to and including `target`, as
+    `evidence_state` walks them."""
+    out = []
+    for rung in _wq.EVIDENCE_RUNGS:
+        out.append(dict(_wq.EVIDENCE_GATES[rung]))
+        if rung == target:
+            break
+    return out
+
+
+def _need_evidence(reqs: list) -> str | None:
+    """The highest evidence rung a ladder requires."""
+    evs = [r["evidence"] for r in reqs if r.get("evidence")]
+    return max(evs, key=_ev_rank) if evs else None
+
+
 def _consistent_reqs() -> list:
-    return [_wq.QUALITY_GATES["CONSISTENT"]]
+    return _quality_ladder("CONSISTENT")
 
 
 def _lifetime_proven_reqs() -> list:
-    """Lifetime PROVEN: the PROVEN quality rung without its form gates, with
-    its evidence rung EXPANDED into that rung's own conditions (positions,
-    tokens, days, confidence and the ratios), so a sample too small is told
-    apart from a record too weak."""
-    q = {k: v for k, v in _wq.QUALITY_GATES["PROVEN"].items()
-         if not k.startswith("form_") and k != "evidence"}
-    ev_rung = _wq.QUALITY_GATES["PROVEN"].get("evidence")
-    return ([_wq.EVIDENCE_GATES[ev_rung]] if ev_rung else []) + [q]
+    """Lifetime PROVEN: the quality ladder up to PROVEN without its form
+    gates, with the evidence it requires EXPANDED into every evidence rung up
+    to it (positions, tokens, days, confidence and the ratios), so a sample
+    too small is told apart from a record too weak."""
+    q = _quality_ladder("PROVEN", lifetime=True)
+    need = _need_evidence(q)
+    return ((_evidence_ladder(need) if need else [])
+            + [{k: v for k, v in r.items() if k != "evidence"} for r in q])
+
+
+def _form_only(fails: list) -> bool:
+    """Fails only on the 90-day form keys (`form_positive`,
+    `form_not_negative`): the record passes, the quarter does not."""
+    return bool(fails) and all(str(k).startswith("form_") for k in fails)
 
 
 def examine(got: dict, scenarios: dict | None = None) -> dict:
@@ -281,12 +358,15 @@ def examine(got: dict, scenarios: dict | None = None) -> dict:
     capped = _capped(x)
     cons = _fails(_consistent_reqs(), x, ev) + ([NOT_CAPPED] if capped else [])
     lp = _fails(_lifetime_proven_reqs(), x, ev) + ([NOT_CAPPED] if capped else [])
-    meas = _fails([_wq.EVIDENCE_GATES["MEASURED"]], x, ev)
+    meas = _fails(_evidence_ladder(_measured_rung()), x, ev)
+    cf = {name: scenario(x, tables)
+          for name, tables in (scenarios or {}).items()}
     return {"x": x, "real": real, "drift": drift, "capped": capped,
             "consistent_fails": cons, "lifetime_fails": lp,
-            "measured_fails": meas,
-            "cf": {name: scenario(x, tables)
-                   for name, tables in (scenarios or {}).items()}}
+            "measured_fails": meas, "cf": cf,
+            # The quiet-route verdict (counterfactual B) the dormancy
+            # section is checked against -- B's own, when it was run.
+            "quiet": cf.get(QUIET_CF) or scenario(x, {"quiet_route": True})}
 
 
 # ------------------------------------------------------- aggregation --
@@ -301,6 +381,8 @@ class _Tally:
 
     def __init__(self, cf_names):
         self.examined = 0
+        # Read ONCE per pass, so the steps and the population agree.
+        self.need = _measured_rung()
         self.by_evidence: dict = {}
         self.cons_steps = self._steps(_consistent_reqs(), "CONSISTENT")
         self.lp_steps = self._steps(_lifetime_proven_reqs(),
@@ -314,7 +396,9 @@ class _Tally:
         self.verdict = {"consistent": 0, "lifetime_proven": 0}
         self.disagree = {"consistent": 0, "lifetime_proven": 0}
         self.vetoes = {"not_a_trader": 0, "do_not_follow": {}, "poor": 0,
-                       "bad_record_concerns": {}}
+                       "bad_record_concerns": {},
+                       # The veto `judge` applied (`wallet_roster.veto`).
+                       "by_veto": {}}
         self.vetoed_passing = {}
         self.good = {"replayed": 0, "on_roster": 0, "stored": 0,
                      "replayed_not_on_roster": 0, "on_roster_not_replayed": 0}
@@ -323,19 +407,29 @@ class _Tally:
                         "lifetime_proven_short_only_on_counts_or_confidence": 0,
                         "early_short_only_on_counts": 0}
         self.history_keys: list = []
+        # Among the measured, failing the CONSISTENT ladder only on its
+        # 90-day form. `would_be_good_if_quiet_judged_lifetime` counts the
+        # silent ones that are not good and that no veto would hold under
+        # the quiet route; `quiet_route_adds` is counterfactual B's own
+        # "added" in the same subset -- `self_check` holds them equal.
         self.dormancy = {"fail_only_form": {}, "silent": 0,
                          "dormant_activity": 0, "already_good": 0,
-                         "vetoed": 0}
+                         "vetoed": 0,
+                         "would_be_good_if_quiet_judged_lifetime": 0,
+                         "quiet_route_adds": 0}
+        self.quiet_added = 0
         self.cf = {n: {"consistent": 0, "lifetime_proven": 0, "good": 0,
                        "added": 0, "lost": 0} for n in cf_names}
         self.drift = 0
 
-    @staticmethod
-    def _steps(reqs: list, rung: str) -> list:
+    def _steps(self, reqs: list, rung: str) -> list:
         keys = [k for k in _ordered(k for r in reqs for k in r)
                 if k != "evidence"]
-        return (["examined", f"evidence>={FLOOR}", "evidence>=MEASURED"]
-                + keys + [NOT_CAPPED, f"verdict {rung}"])
+        # Deduped: were the measured rung ever the floor, two equal step
+        # names would share one counter.
+        return list(dict.fromkeys(
+            ["examined", f"evidence>={FLOOR}", f"evidence>={self.need}"]
+            + keys + [NOT_CAPPED, f"verdict {rung}"]))
 
     def _walk(self, cum: dict, steps: list, ev: str, fails: list,
               verdict: bool) -> None:
@@ -343,10 +437,8 @@ class _Tally:
         for s in steps:
             if s == "examined":
                 pass
-            elif s == f"evidence>={FLOOR}":
-                ok = ok and _ev_rank(ev) >= _ev_rank(FLOOR)
-            elif s == "evidence>=MEASURED":
-                ok = ok and _ev_rank(ev) >= _ev_rank("MEASURED")
+            elif s.startswith("evidence>="):
+                ok = ok and _ev_rank(ev) >= _ev_rank(s.split(">=", 1)[1])
             elif s.startswith("verdict "):
                 ok = verdict
             else:
@@ -381,6 +473,8 @@ class _Tally:
                         _inc(self.vetoes["bad_record_concerns"], c["code"])
         if any(c.get("code") == "POOR" for c in x["flags"]):
             self.vetoes["poor"] += 1
+        if real["veto"]:
+            _inc(self.vetoes["by_veto"], real["veto"])
         if (cons_ok or lp_ok) and not good:
             _inc(self.vetoed_passing, real["label"] or "unlabelled")
 
@@ -391,8 +485,8 @@ class _Tally:
         self.good["replayed_not_on_roster"] += good and not on_roster
         self.good["on_roster_not_replayed"] += on_roster and not good
 
-        # Conditions among evidence >= MEASURED.
-        measured = _ev_rank(ev) >= _ev_rank("MEASURED")
+        # Conditions among evidence >= the rung CONSISTENT requires.
+        measured = _ev_rank(ev) >= _ev_rank(self.need)
         if measured:
             self.measured += 1
             for name, fails, ok in (("consistent", r["consistent_fails"],
@@ -421,27 +515,35 @@ class _Tally:
                 if lpf and lpf <= set(COUNTS) | {"confidence"}:
                     h["lifetime_proven_short_only_on_counts_or_confidence"] += 1
 
-            # Fails CONSISTENT only on its 90-day form.
-            if r["consistent_fails"] == ["form_positive"]:
+            # Fails the CONSISTENT ladder only on its 90-day form.
+            if _form_only(r["consistent_fails"]):
                 d = self.dormancy
                 _inc(d["fail_only_form"], x["form"])
-                if _wr.silent_form(x["recent"], x["activity"]):
+                silent = _wr.silent_form(x["recent"], x["activity"])
+                if silent:
                     d["silent"] += 1
                 if x["activity"] == "DORMANT":
                     d["dormant_activity"] += 1
                 if good:
                     d["already_good"] += 1
-                elif real["state"] == _wr.NOT_GOOD and (
-                        real["follow"] == "DO_NOT_FOLLOW"
-                        or any(c.get("code") == "POOR" for c in x["flags"])):
+                elif real["veto"]:
                     d["vetoed"] += 1
-        elif ev == FLOOR:
-            # One rung short of MEASURED only on the sample, while every
+                # Good on the quiet route: silent, not good now, and no veto
+                # holding under that route's own verdict (a "not yet" on
+                # thin data lifts for a CONSISTENT record; a bad record or
+                # infrastructure does not).
+                if silent and not good and not r["quiet"]["veto"]:
+                    d["would_be_good_if_quiet_judged_lifetime"] += 1
+                if r["quiet"]["state"] == _wr.GOOD and not good:
+                    d["quiet_route_adds"] += 1
+        elif _ev_rank(ev) >= _ev_rank(FLOOR):
+            # Short of the measured rung only on the sample, while every
             # CONSISTENT ratio (form included) already passes.
             mf = set(r["measured_fails"])
             rest = [k for k in r["consistent_fails"] if k != "evidence"]
             if mf and mf <= set(COUNTS) and not rest:
                 self.history["early_short_only_on_counts"] += 1
+        self.quiet_added += r["quiet"]["state"] == _wr.GOOD and not good
 
         for name, s in r["cf"].items():
             t = self.cf[name]
@@ -486,7 +588,45 @@ def _stored() -> dict:
 
 _VCOLS = ("v.chain AS chain, v.wallet AS wallet, v.evidence_state, "
           "v.trader_quality, v.lifetime_quality, v.follow_state, "
-          "v.follow_basis, v.follow_why, v.concerns, v.recent_form, v.why")
+          "v.follow_basis, v.follow_why, v.concerns, v.recent_form, v.why, "
+          "v.evidence_mark")
+
+
+def _trade_count(row: dict) -> int | None:
+    """The stored trade count a verdict was reached over (`evidence_mark`
+    is "count:newest_ts"), or None when the row carries none -- unknown is
+    read, never assumed small or large."""
+    try:
+        return int(str(row.get("evidence_mark") or "").split(":", 1)[0])
+    except (TypeError, ValueError):
+        return None
+
+
+def _batches(rows: list, size: int, trades_cap: int) -> list:
+    """[(chain, rows)]: SAME-CHAIN batches of at most `size` books (and at
+    most `trades_cap` stored trades, unless one book alone), ordered by the
+    global rank of each batch's first row. `rows` arrive most evidence
+    first across every chain; walked chain by chain, a time cut dropped the
+    whole of the second chain however strong its wallets. Interleaved by
+    rank, a cut drops the thinnest wallets of EVERY chain."""
+    per: dict = {}
+    for i, r in enumerate(rows):
+        per.setdefault((r.get("chain") or "").lower(), []).append((i, r))
+    out = []
+    for ch, items in per.items():
+        part: list = []
+        n = 0
+        for i, r in items:
+            c = _trade_count(r) or 0
+            if part and (len(part) >= size or n + c > trades_cap):
+                out.append((part[0][0], ch, [p for _, p in part]))
+                part, n = [], 0
+            part.append((i, r))
+            n += c
+        if part:
+            out.append((part[0][0], ch, [p for _, p in part]))
+    out.sort(key=lambda b: b[0])
+    return [(ch, part) for _, ch, part in out]
 
 
 def _selected(limit: int) -> list:
@@ -541,10 +681,13 @@ def _rules() -> dict:
         version = V.VERSION
     except Exception:                                        # noqa: BLE001
         version = None
-    return {"evidence": {r: dict(_wq.EVIDENCE_GATES[r])
-                         for r in (FLOOR, "MEASURED", "PROVEN")},
+    need = _measured_rung()
+    life = _need_evidence(_quality_ladder("PROVEN", lifetime=True))
+    rungs = [r for r in dict.fromkeys((FLOOR, need, life)) if r]
+    return {"evidence": {r: dict(_wq.EVIDENCE_GATES[r]) for r in rungs},
             "quality": {r: dict(_wq.QUALITY_GATES[r])
                         for r in ("CONSISTENT", "PROVEN")},
+            "measured_rung": need,
             "capping_concerns": list(_wq.CAPPING_CONCERNS),
             "verdicts_version": version}
 
@@ -560,49 +703,71 @@ def run(now: int | None = None, *, max_n: int | None = None,
     budget = budget_seconds() if budget_s is None else float(budget_s)
     words = _cf_words()
     tables = {n: _scenario_tables(spec) for n, (spec, _) in words.items()}
+    size, big = batch_size(), max_trades()
     stored = _stored()
     rows = _selected(cap + 1)
-    cut = None
+    # EVERY reason a pass stopped short: a time cut used to overwrite the
+    # max cut, so a pass cut both ways said only "time".
+    cut_by: list = []
+    cut_why: list = []
     if len(rows) > cap:
         rows = rows[:cap]
-        cut = {"by": "max", "why": f"ROSTER_FUNNEL_MAX ({cap:,}) reached; "
-                                   f"the thinnest records were left out"}
+        cut_by.append("max")
+        cut_why.append(f"ROSTER_FUNNEL_MAX ({cap:,}) reached; the thinnest "
+                       f"records were left out")
     roster = _roster_keys()
-    by_chain: dict = {}
+    # Too large to read: decided from the STORED count, before any read.
+    keep = []
+    too_large = 0
     for r in rows:
-        ch = (r.get("chain") or "").lower()
-        by_chain.setdefault(ch, []).append(r)
+        n = _trade_count(r)
+        if n is not None and n > big:
+            too_large += 1
+        else:
+            keep.append(r)
     tally = _Tally(list(tables))
     batches = unread = failed_batches = 0
-    for ch, items in by_chain.items():
-        if cut and cut["by"] == "time":
+    apart = {"coverage_unread": 0, "context_unread": 0, "refused": 0}
+    reached = too_large
+    for ch, part in _batches(keep, size, big):
+        if time.monotonic() - started > budget:
+            cut_by.append("time")
+            cut_why.append(f"ROSTER_FUNNEL_BUDGET_S ({budget:.0f}s) ran out")
             break
-        for i in range(0, len(items), BATCH):
-            if time.monotonic() - started > budget:
-                cut = {"by": "time", "why": (
-                    f"ROSTER_FUNNEL_BUDGET_S ({budget:.0f}s) ran out")}
-                break
-            part = items[i:i + BATCH]
-            stored_by = {norm_address(ch, r["wallet"]): r for r in part}
-            seen: set = set()
-            batches += 1
-            try:
-                for addr, got in _wq.iter_wallets(ch, list(stored_by), now=t):
-                    seen.add(addr)
-                    rec = examine(got, tables)
-                    tally.add((ch, addr), rec, stored_by.get(addr),
-                              (ch, addr) in roster)
-            except Exception as e:                           # noqa: BLE001
-                # A failed batch is UNREAD -- never a failed gate.
-                failed_batches += 1
-                print("[roster funnel] batch", type(e).__name__, str(e)[:100])
-            unread += len(set(stored_by) - seen)
-            if pause_s:
-                time.sleep(pause_s)
-    read_n = tally.examined + unread
-    left = len(rows) - read_n
-    if cut:
-        cut["left"] = max(0, stored["at_floor"] - read_n)
+        stored_by = {norm_address(ch, r["wallet"]): r for r in part}
+        seen: set = set()
+        batches += 1
+        reached += len(part)
+        try:
+            for addr, got in _wq.iter_wallets(ch, list(stored_by), now=t):
+                seen.add(addr)
+                read = got.get("read") or {}
+                # A verdict reached without its coverage or its context is
+                # built on a failed read: set apart, in no tally.
+                if read.get("coverage") is False:
+                    apart["coverage_unread"] += 1
+                    continue
+                if read.get("contexts") is False:
+                    apart["context_unread"] += 1
+                    continue
+                rec = examine(got, tables)
+                if rec["x"]["refused"]:
+                    # `assess` refused a truncated book: INSUFFICIENT by
+                    # refusal, never a wallet that "fell at" a gate.
+                    apart["refused"] += 1
+                    continue
+                tally.add((ch, addr), rec, stored_by.get(addr),
+                          (ch, addr) in roster)
+        except Exception as e:                               # noqa: BLE001
+            # A failed batch is UNREAD -- never a failed gate.
+            failed_batches += 1
+            print("[roster funnel] batch", type(e).__name__, str(e)[:100])
+        unread += len(set(stored_by) - seen)
+        if pause_s:
+            time.sleep(pause_s)
+    left = len(rows) - reached
+    cut = ({"by": cut_by, "why": "; ".join(cut_why),
+            "left": max(0, stored["at_floor"] - reached)} if cut_by else None)
     hist = dict(tally.history)
     hist["by_class"] = _history_classes(tally.history_keys)
     g = dict(tally.good)
@@ -615,14 +780,25 @@ def run(now: int | None = None, *, max_n: int | None = None,
         "the replay and the roster disagree: a stored verdict older than the "
         "wallet's newest trades (or its TTL) is re-judged by the 10-minute "
         "verdict sweep, which moves the roster; a lasting gap is a bug")
+    # The dormancy count, from the conditions, against the quiet route's
+    # own verdicts: equal inside the form-only subset, and the route adds
+    # nobody outside it. Any gap is the funnel disagreeing with itself.
+    d = tally.dormancy
+    dormancy_gap = {
+        "in_subset": (d["would_be_good_if_quiet_judged_lifetime"]
+                      - d["quiet_route_adds"]),
+        "outside_subset": tally.quiet_added - d["quiet_route_adds"]}
     doc = {
         "version": DOC_VERSION,
         "measured_at": t,
         "rules": _rules(),
         "timing": {"seconds": round(time.monotonic() - started, 2),
                    "selected": len(rows), "examined": tally.examined,
-                   "unread": unread, "failed_batches": failed_batches,
+                   # Set apart, each in no tally and no funnel step.
+                   "unread": unread, **apart, "too_large": too_large,
+                   "failed_batches": failed_batches,
                    "not_reached": max(0, left), "batches": batches,
+                   "batch": size, "max_trades": big,
                    "max": cap, "budget_s": budget, "cut": cut},
         "stored": stored,
         "funnel": {
@@ -633,22 +809,24 @@ def run(now: int | None = None, *, max_n: int | None = None,
             "evidence": tally.by_evidence,
         },
         "conditions": {"population": tally.measured,
-                       "note": ("among wallets whose REPLAYED evidence is "
-                                "MEASURED or better; a wallet can fail "
-                                "several"), **tally.cond},
+                       "note": (f"among wallets whose REPLAYED evidence is "
+                                f"{tally.need} or better (what CONSISTENT "
+                                f"requires); a wallet can fail several"),
+                       **tally.cond},
         "vetoes": {**tally.vetoes, "passing_quality_but_vetoed":
                    tally.vetoed_passing},
         "good": g,
         "history": hist,
-        "dormancy": {**tally.dormancy, "would_be_proven_dormant":
-                     tally.dormancy["silent"]},
+        "dormancy": dict(tally.dormancy),
         "counterfactuals": {n: {"change": words[n][1], **tally.cf[n]}
                             for n in tally.cf},
         "self_check": {"drift": tally.drift,
                        "conditions_disagree": tally.disagree,
                        "verdicts": tally.verdict,
+                       "dormancy_vs_quiet_route": dormancy_gap,
                        "ok": not tally.drift and not any(
-                           tally.disagree.values())},
+                           tally.disagree.values()) and not any(
+                           dormancy_gap.values())},
     }
     _STATE["last"] = doc
     _store(doc, t)
@@ -683,20 +861,22 @@ def stored_doc() -> dict | None:
 
 _BOOT = time.time()
 _STATE: dict = {"running": False, "started_at": None, "tried_at": None,
-                "last": None, "error": None}
+                "due_at": None, "last": None, "error": None}
 _guard = threading.Lock()
 
 
 def due(now: float | None = None) -> bool:
     """Not running, and either this process has not tried yet and the boot
-    delay has passed, or the last try was a day ago."""
+    delay has passed, or the next pass is due: a day after a try, or
+    `RETRY_S` after a try that raised."""
     t = time.time() if now is None else float(now)
     if _STATE["running"]:
         return False
     tried = _STATE["tried_at"]
     if tried is None:
         return t - _BOOT >= boot_delay_s()
-    return t - float(tried) >= EVERY_S
+    nxt = _STATE.get("due_at")
+    return t >= (float(nxt) if nxt is not None else float(tried) + EVERY_S)
 
 
 def kick(now: float | None = None) -> bool:
@@ -705,16 +885,22 @@ def kick(now: float | None = None) -> bool:
     with _guard:
         if not due(now):
             return False
+        t = time.time() if now is None else float(now)
         _STATE.update(running=True, started_at=int(time.time()),
-                      tried_at=time.time() if now is None else float(now),
-                      error=None)
+                      tried_at=t, due_at=t + EVERY_S, error=None)
 
     def work():
         try:
             run()
         except Exception as e:                               # noqa: BLE001
-            _STATE["error"] = f"{type(e).__name__}: {str(e)[:120]}"
-            print("[roster funnel] pass failed", _STATE["error"])
+            # The try was stamped BEFORE the pass, so a failure waited the
+            # whole day; it tries again in about an hour. /health carries
+            # the exception's NAME only -- its text can quote a row or a
+            # path -- and the log has the detail.
+            _STATE["due_at"] = t + RETRY_S
+            _STATE["error"] = type(e).__name__
+            print("[roster funnel] pass failed", type(e).__name__,
+                  str(e)[:200])
         finally:
             _STATE["running"] = False
 
@@ -722,7 +908,7 @@ def kick(now: float | None = None) -> bool:
         threading.Thread(target=work, name="roster-funnel",
                          daemon=True).start()
     except Exception as e:                                   # noqa: BLE001
-        _STATE.update(running=False,
+        _STATE.update(running=False, due_at=t + RETRY_S,
                       error=f"could not start: {type(e).__name__}")
         return False
     return True

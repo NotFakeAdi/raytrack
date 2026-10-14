@@ -1378,6 +1378,14 @@ def iter_wallets(chain: str, wallets: list, *, now: int | None = None):
     wallet exports both consume it, so a wallet's evidence state in the file
     is the one on the page. A generator so a five-thousand-row export holds
     one batch of books in memory, not all of them.
+
+    `read` says whether the wallet's coverage and context were READ. Both
+    readers are `@safe({})` and answer every wallet they read, so a wallet
+    missing from one means that read failed -- and the verdict was reached
+    without it (no coverage: every period judged from the first trade; no
+    context: no infrastructure label, so no `not_a_trader` veto). A caller
+    counting verdicts (the roster funnel) leaves such a wallet out rather
+    than tally a verdict built on a failed read.
     """
     addrs = list(dict.fromkeys(norm_address(chain, w) for w in wallets if w))
     for i in range(0, len(addrs), BATCH):
@@ -1394,6 +1402,7 @@ def iter_wallets(chain: str, wallets: list, *, now: int | None = None):
             hz = wl.horizons(book, observed_from=c.get("observed_from"),
                              history_complete=bool(c.get("history_complete")))
             yield a, {"book": book, "horizons": hz, "coverage": c,
+                      "read": {"coverage": a in cov, "contexts": a in ctxs},
                       "quality": assess(book, hz, {**(ctxs.get(a) or {}), **c},
                                         now=now)}
 

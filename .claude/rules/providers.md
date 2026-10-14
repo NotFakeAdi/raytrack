@@ -36,6 +36,38 @@ this table.
   adds nothing.
 - Checkpointed: `newest_ref` stops a re-run at what it already read, and
   `cursor` continues backwards.
+- **An unread gap is recorded, never hidden** (the Recent checkup review):
+  a pass from the TOP that runs out before the mark an earlier read
+  stored (a resume's newest pages, another provider without this one's
+  mark) still moves the mark, so the stretch between is never read.
+  `run` keeps it in `detail.unread_gaps` (newest `UNREAD_GAPS_KEPT`, with
+  `cut_by` when a failure cut the pass); the checkup reads it. An unread
+  gap is NOT whole history: `full_history` is False while one is
+  recorded (the profile dicts of `wallet_quality.coverage_for` and
+  `wallet_terminal._backfill` carry `unread_gaps` for it), and
+  `history_coverage` lists each in `missing` and `gaps` (one
+  `gap_line`, shared with the checkup) and words `why` "read to its first
+  transaction, but N stretch(es) never read" (the second checkup review:
+  "its whole history" and "First bought" beside a named hole). Every other
+  `why` names the count too (`_gaps_said`: an age-bounded or short read
+  said nothing of a stretch inside it -- the third review). Only a
+  dormant RE-WALK re-reads a gap: once it reaches the start, `run` drops
+  the gaps recorded before `detail.reopened.at` (`gaps_reread`); a gap
+  recorded since stays. LIMITATION: nothing else re-reads one. A REFRESH
+  short of the mark records NO gap here (its mark stays): the fifth
+  checkup review UNDID a clip-what-each-pass-read rule (`_read_from_top`)
+  -- a resume that meets the mark turns to OLDER history from the cursor
+  in the same pass, so its oldest time says nothing of what lies between,
+  and the clip erased a gap nothing read ("read to its first transaction"
+  over 9 of 13 trades). Never clear a gap by a pass's oldest time. The
+  Recent checkup keeps that stretch on its OWN row (`services.md`).
+  Each pass also stores its own span and time (`last_run.at` /
+  `oldest_ts` / `newest_ts`) and `from_top` -- SAID BY THE READER
+  (`page["from_top"]`): an EVM pass paging older from the cursor did not
+  start at the top, and a cursor its reader cannot parse (Alchemy's legacy
+  "more", a non-integer Etherscan / Solscan cursor) did. A raise inside `run` goes
+  through `crashed` (the worker and the checkup): a refresh back to its
+  finished state, an ordinary pass FAILED and retried in 10 minutes.
 - Positions are rebuilt once per touched token at the end of a run.
 
 **Where history comes from.**

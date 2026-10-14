@@ -934,6 +934,116 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   with the CLOCK's last time carried across a press); the alpha loop sleeps
   `wallet_evaluator.SWEEP_EVERY`, the number the page prints. `status()`
   is stored reads + config only, also served on the roster read.
+- **Run recent checkup** (`services/wallet_checkup.py`, owner section 9,
+  2026-10-14; POST / GET `/wallets/{chain}/{address}/checkup`): one
+  wallet's activity since its last COMPLETE checkup. The read is the
+  backfill's own pass, `run(pages=CHECKUP_PAGES, refresh=True)` on a
+  finished read (the tracked refresh's newest-pages path: stops at the
+  stored mark, `run` breaks on `caught_up` instead of turning to older
+  history), a bounded pass otherwise -- never a second history reader or
+  Helius client. The Helius quota is asked BEFORE any call
+  (`helius_quota.blocked`): BLOCKED with `HQ.reason`, no request, the
+  probe not spent -- also while Zerion is usable if the mark is Helius's
+  (it pages from the top and never meets it). ONE checkup at a time
+  (`MAX_RUNNING`) and `CHECKUP_PAGES_PER_HOUR` (30) Helius pages an hour
+  for all of them (a read is cut to the room; past it a 429 says when):
+  refresh pages count in neither the background hour nor the tracked
+  refresh's cap. Figures are the LEDGER's (`book_for` + `records_from`,
+  the page's own reads): the realised change is two ledger totals,
+  unrealised only when no open bag is unpriced on either side; a first
+  checkup that did not read has NO change ("the chain was not read").
+  The verdict is re-judged with `refresh_verdicts(defer_roster=True)` --
+  written with NO evidence mark, so it stays due and the next ordinary
+  pass (the sweep takes it first) runs `observe`; no roster event; the
+  result says "now meets the Good rule — the roster pass decides" / "no
+  longer meets ... membership unchanged". Never run it through the
+  worker (`_verdict_after` updates the roster). The adversarial review's
+  rules, each with a `test_review_checkup_*`:
+  - **The checkpoint** (`read_ts` when it read, `through_ts` the newest
+    trade, the snapshot) moves on COMPLETE (`ok_at` too), on a FIRST
+    checkup's partial read (a `baseline`) and past an UNREAD GAP
+    (`rebased`, named once) -- never on BLOCKED / BUSY / FAILED /
+    INTERRUPTED / a plain PARTIAL. The printed period starts at the last
+    checkpoint's `read_ts`; the trade window after its `through_ts` (or
+    at `read_ts` when it held no trade).
+  - **COMPLETE** = met the mark; or, with no mark, reached the start with
+    nothing failing; after `reopen_dormant` cleared the mark, only once
+    the read reached back past the last `read_ts` (or the re-walk
+    finished). A pass from the top that ran out before an earlier read's
+    mark records the stretch in `wallet_backfills.detail.unread_gaps`
+    (`run`, with `cut_by` when a failure cut it); a gap since the last
+    checkpoint makes it PARTIAL with the gap leading `missing`.
+  - Whatever failed in the pass is the why (a quota trip part way named
+    with its retry time); BUSY (the worker reading it, or `run` refusing
+    the claim -- told apart by `last_run.at` / `refresh.at`) is its own
+    state, "not checked". A raise inside `run` goes through
+    `wallet_backfill.crashed` (the worker's handler too): a refresh back
+    to its finished state, an ordinary pass FAILED and retried. Served
+    exception text is `redact`ed. A checkup's first read is
+    `CHECKUP_REASON` and its resume says so.
+  - The panel prints every `missing` line but the banner's, the history
+    read and when it ran, and "First buy on record" unless
+    `coverage.history.full`.
+  The second review's rules, each with a `test_review2_checkup_*`:
+  - **No money change over older history.** Older trades recorded since
+    the last checkup (`recorded.older`: resume passes, a Backfill press,
+    this read's own older pages) leave the realised AND unrealised change
+    out with why; the period's own realised is `activity.realised_usd`.
+  - **Read back to the mark's time = met it** (`reached_mark`, nothing
+    failing): another provider's mark is one `run` never compares against.
+    Short of it, the why names the mismatch; a read the hourly cap cut
+    (`fetch.capped`) names the cap -- never "more happened since".
+  - **A gap is named once.** The checkpoint snapshot keeps every gap its
+    checkup weighed (`gaps_seen`, by identity: a pass's gap is stamped
+    after its checkup's `read_ts`); the next checkup skips them, and the
+    history's older gaps live in `coverage.history.why`, never in
+    "not covered".
+  - `CHECKUP_PAGES_PER_HOUR=0` only switches the reads off: the press
+    runs, BLOCKED from the store (only a spent cap is a 429).
+  The third review's rules, each with a `test_review3_checkup_*`:
+  - **Only a read from the TOP says what is new.** `run` stores
+    `last_run.from_top` / `refresh.from_top` (its first page was a "new"
+    phase, or an "old" one with no cursor to resume from). Etherscan and
+    Alchemy page OLDER from the cursor until a read reached its start, and
+    that pass's oldest time is always before the mark: "read back past
+    the mark" made an Ethereum checkup COMPLETE over two new trades it
+    never read. `reached_mark`, `reached_back` and a first read's "reached
+    the start" all need `from_top` and nothing failing; an older-history
+    pass is PARTIAL "continued this wallet's older history ... so nothing
+    after X was read".
+  - **Read back past the last checkpoint's `read_ts` = the period is
+    covered** (`reached_back`), whatever the mark: a Helius refresh never
+    moves another provider's mark, so comparing with that frozen time
+    alone kept every later checkup PARTIAL.
+  - **A next read is promised only when one is scheduled**
+    (`next_run_ts`); otherwise the why says which stretch was not read. A
+    refresh leaves a finished read finished.
+  - A wallet the owner REMOVED that meets the rule is "removed by you, so
+    it stays off until you add it back" -- never "the roster pass decides".
+  The fourth review's rules, each with a `test_review4_*`:
+  - The manual-removal table not answering (`removed_known` False) is
+    "could not tell whether you removed it", never "the roster pass
+    decides".
+  - A fresh store forgets the process-wide page budgets
+    (`data.store.ON_RESET` <- `wallet_backfill._forget_page_budgets`): the
+    full suite reached the worker test with 49 of 40 pages spent.
+  The fifth review's rules, each with a `test_review5_checkup_*`:
+  - A refresh short of the mark leaves NO backfill gap (round 4's backfill
+    clipping was undone, `providers.md`). The checkup keeps that stretch on
+    its OWN row (`wallet_checkups.stretches`, written by `checkup_finish(
+    stretches=)`; None = untouched, so a checkup that raised erases
+    nothing) when its checkpoint moves past it (baseline / rebased; a kept
+    checkpoint re-reads the period). Every later checkup carries it: it
+    rides the describer's gaps on a COPY (`_coverage`), so `full` is False
+    ("First buy on record") and the history line names it.
+  - Cleared ONLY by the checkup's own read (`fetch.read_down_to`): a pass
+    that MET the mark read down to THAT mark -- never its oldest time (a
+    resume turns older from the cursor after meeting it); a refresh that
+    did not meet it (it never turns older) down to its oldest; nothing
+    failing, inside the age bound. A worker read the checkup cannot verify
+    leaves it named (LIMITATION: a tracked refresh that met the mark and
+    moved it leaves the stretch for good -- less claimed, never more).
+    Merged past `STRETCHES_KEPT` ("some transactions"), never dropped.
 - **All wallets lists /watch wallets** (`discovered_wallets`, `found_as`
   "watch"): `_watch_wallets` groups the permanent WATCH_ALERT sightings
   (alert rows are pruned, sightings never), merged into the holder/trader

@@ -9,11 +9,13 @@
 // hell na." So the page is, in order, for EVERY wallet:
 //
 //   1  ONE header card      name, chain, address, the verdict and follow
-//                           words, when it was seen; Track · Copy link ·
-//                           Explorer · ONE ••• menu; "Found because" as one
-//                           line under it
+//                           words, when it was seen; Track · Run recent
+//                           checkup · Copy link · Explorer · ONE ••• menu;
+//                           "Found because" as one line under it
 //   2  the figure strip     equal tiles, MEASURED figures only, and one
-//                           muted line of how much of the record they read
+//                           muted line of how much of the record they read;
+//                           under it ONE Recent checkup panel, only once a
+//                           checkup ran (owner, 2026-10-14, section 9)
 //   3  Why · Windows        four reasons and the four verdicts that decide;
 //                           measured windows only
 //   4  Open positions       priced bags in a table; the rest in ONE line
@@ -29,7 +31,7 @@
 // returns every section from one ledger read; the paged tables call their own
 // route only once the operator sorts, filters or pages one of them.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { ScoreChip } from "../components/DataTable";
 import { previousPath, useCrumbName } from "../components/Breadcrumbs";
@@ -44,6 +46,9 @@ import { ForwardReturns } from "../components/ForwardReturns";
 import { TradeQuality } from "../components/TradeQuality";
 import { LinkedWallets, SharedFundersPanel } from "../components/LinkedWallets";
 import { NicknameEditor } from "../components/NicknameEditor";
+import {
+  CheckupButton, CheckupPanel, checkupPath, type CheckupStatus,
+} from "../components/RecentCheckup";
 import { RosterButton } from "../components/RosterAction";
 import type { OperatorGroup } from "../lib/operators";
 import { PinButton } from "../components/Workspace";
@@ -297,6 +302,26 @@ export default function WalletDetail() {
   }, [bfState, chain, address, asked, d]);
   const track = useLive<Tracking>(`/intel/wallets/${chain}/${address}/tracking`,
                                   { interval: 60 });
+  // RECENT CHECKUP (owner, 2026-10-14, section 9). Read once -- it changes
+  // only when somebody presses the button -- and every 2s while one runs,
+  // through the same shared store (a second reader of the same path, like
+  // the history read's poll above). When a NEW result lands, the wallet
+  // document re-reads: the checkup wrote new trades and a new verdict.
+  // Keyed on the result's finish time, never on seeing RUNNING: a checkup
+  // with nothing to read finishes before the first poll, and the strip
+  // above the panel kept the old figures beside the new result (QA).
+  const ckPath = checkupPath(chain, address);
+  const ck = useLive<CheckupStatus>(ckPath, { interval: 0 });
+  const ckRunning = ck.data?.running === true;
+  useLive<unknown>(ckPath, { interval: 2, skip: !ckRunning });
+  const ckFin = ck.data ? (ck.data.finished_at ?? 0) : undefined;
+  const ckSeen = useRef<{ path: string; fin: number } | null>(null);
+  useEffect(() => {
+    if (ckFin === undefined) return;
+    const seen = ckSeen.current;
+    ckSeen.current = { path: ckPath, fin: ckFin };
+    if (seen && seen.path === ckPath && ckFin && ckFin !== seen.fin) d.reload();
+  }, [ckFin, ckPath, d]);
 
 
   useVisit("wallet", chain && address ? `/admin/wallets/${chain}/${address}` : null,
@@ -313,6 +338,7 @@ export default function WalletDetail() {
       { what: "the wallet document", ...d },
       { what: "its scores and lifecycle", ...dossier },
       { what: "its tracking settings", ...track },
+      { what: "its recent checkup", ...ck },
     ]} />
     <Body live={d} rows={10}>
       {(w) => {
@@ -396,6 +422,10 @@ export default function WalletDetail() {
                                     onClose={() => setTrackOpen(false)}
                                     onTracked={() => d.reload()} />
                 )}
+                {/* Owner section 9: what changed since the last checkup.
+                    Its result is ONE panel under the figure strip. */}
+                <CheckupButton chain={w.chain} address={w.address} status={ck.data}
+                               onStarted={() => ck.reload()} />
                 <Copy value={`${window.location.origin}/admin/wallets/${w.chain}/${w.address}`}
                       label="Copy link" />
                 {link && (
@@ -450,6 +480,12 @@ export default function WalletDetail() {
                           mode={w.profile?.coverage_mode ?? q?.coverage_mode} />
               <ConfidenceLine f={w.financials} p={w.performance} q={q} r={w.reconciliation} />
             </section>
+
+            {(ckRunning || ck.data?.result || ck.data?.state === "INTERRUPTED") && (
+              <section id="checkup">
+                <CheckupPanel chain={w.chain} s={ck.data} />
+              </section>
+            )}
 
             <div className="wd-pair">
               <section id="quality">

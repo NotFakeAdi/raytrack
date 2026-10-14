@@ -1358,6 +1358,9 @@ def coverage_for(chain: str, addrs: list, books: dict, *,
                             {**job, "detail": detail}),
                         "reached_start": bool(job.get("reached_start")),
                         "age_bounded": bool(detail.get("age_bounded")),
+                        # An unread gap is not whole history either
+                        # (`full_history` reads it).
+                        "unread_gaps": detail.get("unread_gaps") or [],
                         "stopped": detail.get("stopped")}
         tracked = wt.tracked_of(chain, a)
         prof = {"coverage_mode": (

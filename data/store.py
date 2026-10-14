@@ -502,6 +502,16 @@ def close() -> None:
     engine.close()
 
 
+#: Process-held state a FRESH store must not inherit, registered by the
+#: module that owns it (data/ imports no service). Called only by
+#: `reset_for_tests`, so production never runs one. The hour's background
+#: page allowance (`services/wallet_backfill._bg_pages`) counted every page
+#: earlier tests read: the full suite reached the backfill worker test with
+#: 49 pages against a 40-page hour and the worker parked its job, while the
+#: test passed alone.
+ON_RESET: list = []
+
+
 def reset_for_tests(path: str | None = None) -> dict:
     """A fresh, real, migrated database. Tests only.
 
@@ -517,6 +527,8 @@ def reset_for_tests(path: str | None = None) -> dict:
     # the last one's names.
     from data import nicknames
     nicknames.reload()
+    for forget in list(ON_RESET):
+        forget()
     _setup_done = False
     _setup_result = {}
     return setup()

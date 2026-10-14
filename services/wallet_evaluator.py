@@ -298,8 +298,22 @@ VERDICT_LIMIT = 100
 
 
 def refresh_verdicts(pairs, now: int | None = None,
-                     limit: int = VERDICT_LIMIT) -> dict:
+                     limit: int = VERDICT_LIMIT, *,
+                     defer_roster: bool = False) -> dict:
     """Store `wallet_quality.assess` for each wallet whose verdict is stale.
+
+    `defer_roster=True` writes the verdict and leaves Good-wallets
+    MEMBERSHIP alone: no `wallet_roster.observe`, so nothing is added or
+    removed and no roster event is written -- the roster's own pass decides
+    when it next re-judges the wallet. The wallet page's Recent checkup
+    passes it (owner, 2026-10-14: a checkup updates evidence and metrics,
+    never membership); every other caller leaves it False. A deferred
+    verdict is stored with NO evidence mark, so it stays due (`V.stale`
+    reads a NULL mark as new evidence) and the very next ordinary pass --
+    the sweep takes it first, `_verdict_after`, Run check now -- runs
+    `observe`. The review of the checkup: stored with the fresh mark, the
+    verdict read as up to date and the roster change the sweep would have
+    made in ten minutes waited for the 24h TTL or the wallet's next trade.
 
     THIS is where a verdict is built, so the alert path never has to: an
     alert reads the stored row in one primary-key lookup
@@ -339,7 +353,7 @@ def refresh_verdicts(pairs, now: int | None = None,
         # prints the old word as "before". It never decides membership --
         # that is compared against the roster table (`wallet_roster`).
         before = V.for_alert(ch, todo) or {}
-        if silent is None:
+        if silent is None and not defer_roster:
             silent = _roster_silent()
         for addr, got in Q.iter_wallets(ch, todo, now=t):
             q = got.get("quality") or {}
@@ -353,7 +367,10 @@ def refresh_verdicts(pairs, now: int | None = None,
             wr_life = _wo._win_record(life or None, "all")
             wr_90 = _wo._win_record(hz.get("90d"), "90d")
             ok_90 = wr_90.get("state") == "measured"
-            if V.put(ch, addr, q, evidence_mark=mark,
+            # Deferred: no mark, so the roster pass still owes this wallet
+            # its `observe` (see the docstring).
+            if V.put(ch, addr, q,
+                     evidence_mark=None if defer_roster else mark,
                      realised_usd=life.get("realised_usd"),
                      realised_state=life.get("realised_state"),
                      graded_positions=life.get("graded_positions"),
@@ -366,6 +383,8 @@ def refresh_verdicts(pairs, now: int | None = None,
                      now=t):
                 out["assessed"] += 1
                 out["reasons"][reason] = out["reasons"].get(reason, 0) + 1
+                if defer_roster:
+                    continue
                 change = _roster_observe(ch, addr, before.get(addr),
                                          silent, t)
                 if change:
@@ -476,7 +495,12 @@ def sweep_verdicts(limit: int = SWEEP_VERDICTS,
             "ON v.chain=w.chain AND v.wallet=w.address "
             "WHERE EXISTS (SELECT 1 FROM trades t "
             "              WHERE t.chain=w.chain AND t.wallet=w.address) "
-            "ORDER BY CASE WHEN v.assessed_at IS NULL THEN 0 "
+            # A verdict with no evidence mark was written by a Recent
+            # checkup (`defer_roster`): its roster `observe` is owed, so it
+            # goes first with the never-assessed -- by its fresh
+            # `assessed_at` it would sort last, a day away in a big registry.
+            "ORDER BY CASE WHEN v.assessed_at IS NULL "
+            "OR v.evidence_mark IS NULL THEN 0 "
             "WHEN COALESCE(v.quality_version, 0) < ? THEN 1 ELSE 2 END, "
             "CASE WHEN v.assessed_at IS NULL AND w.chain <> 'solana' "
             "THEN 1 ELSE 0 END, "

@@ -62,6 +62,13 @@ CHAINS = ("solana", "ethereum", "base", "bnb", "robinhood")
 REFRESH_AFTER = 6 * 3600          # a finished backfill is not re-run sooner
 STALE_RUNNING = 15 * 60           # a RUNNING row this old died with its process
 MAX_ATTEMPTS = 5
+#: Unread gaps a row remembers (`detail.unread_gaps`, newest first): a pass
+#: from the top that ran out before an earlier read's mark (see `run`).
+UNREAD_GAPS_KEPT = 5
+#: The row's `reason` when the wallet page's Recent checkup gave a wallet
+#: its first read (`services/wallet_checkup`): its one bounded pass is
+#: worded for what it was, never as "a wallet nobody has opened".
+CHECKUP_REASON = "recent checkup (dashboard)"
 # A PARTIAL backfill used to be final: nothing ever picked it up again, so
 # eight wallets sat at "partial" with history the providers could still serve.
 # Now it resumes, older each time from its cursor, gently and bounded:
@@ -821,6 +828,22 @@ _promising_state: dict = {"measured_at": None, "population": None,
                           "why": None}
 
 
+def _forget_page_budgets() -> None:
+    """A fresh store starts a fresh hour. Tests only (`data.store.ON_RESET`):
+    in production the two lists are never cleared, only aged out."""
+    _bg_pages.clear()
+    _promising_pages.clear()
+
+
+def _register_budget_reset() -> None:
+    from data import store as _store
+    if _forget_page_budgets not in _store.ON_RESET:
+        _store.ON_RESET.append(_forget_page_budgets)
+
+
+_register_budget_reset()
+
+
 def promising_ceiling() -> int:
     """The page ceiling of a promising read: PROMISING_BACKFILL_MAX_PAGES,
     by default the ordinary ceiling an opened wallet resumes to
@@ -1381,23 +1404,62 @@ def coverage_start(row: dict | None) -> int | None:
     return None
 
 
+def unread_gaps(d: dict | None) -> list:
+    """The stretches a pass from the top left unread (`run` records them in
+    `detail.unread_gaps`), from a status/row or a profile backfill dict."""
+    if not d:
+        return []
+    detail = d.get("detail") or {}
+    if isinstance(detail, str):
+        detail = engine.decode(detail) or {}
+    return [g for g in (d.get("unread_gaps") or detail.get("unread_gaps")
+                        or []) if isinstance(g, dict)]
+
+
+def gap_line(g: dict) -> str:
+    """One unread gap as every surface prints it (the checkup and
+    `history_coverage` share it, so one gap is one line)."""
+    from audit.redact import redact
+
+    def utc(ts):
+        try:
+            return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(int(ts)))
+        except (TypeError, ValueError, OverflowError):
+            return "an unknown time"
+    how = (f"was cut ({redact(str(g['cut_by']))[:120]})" if g.get("cut_by")
+           else "ran out of pages")
+    return (f"transactions between {utc(g.get('after_ts'))} and "
+            f"{utc(g.get('before_ts'))} were never read: a "
+            f"{g.get('provider') or 'history'} pass {how} before the newest "
+            "transaction an earlier read stored, and no later read covers "
+            "that stretch")
+
+
 def full_history(d: dict | None) -> bool:
     """Was this wallet's WHOLE history read -- to its first transaction,
-    not to an age bound or a page ceiling?
+    not to an age bound or a page ceiling, with no stretch left unread?
 
     THE ONE PREDICATE. The raw state cannot answer it: an age-bounded read
     is COMPLETE (everything inside the bound was read) and its history is
     still not whole. `wallet_terminal.history_complete` and every coverage
     cell (`history_coverage`) read this, so no surface can call a partial
     read complete. Takes a status/row (with `detail`, decoded or not) or
-    the profile's backfill dict (`reached_start`, `age_bounded`)."""
+    the profile's backfill dict (`reached_start`, `age_bounded`,
+    `unread_gaps`). An UNREAD GAP is not whole either (the checkup review:
+    beside "transactions between ... were never read" the panel said "its
+    whole history" and announced a "First bought" whose earlier buy could
+    sit in that stretch). Only a dormant RE-WALK re-reads a gap
+    (`reopen_dormant`, from the newest transaction to the first): `run`
+    drops the gaps recorded before it once it reaches the start. Nothing
+    else does, so otherwise a gap stays not whole."""
     if not d:
         return False
     detail = d.get("detail") or {}
     if isinstance(detail, str):
         detail = engine.decode(detail) or {}
     bounded = bool(d.get("age_bounded") or detail.get("age_bounded"))
-    return bool(d.get("reached_start")) and not bounded
+    return (bool(d.get("reached_start")) and not bounded
+            and not unread_gaps({**d, "detail": detail}))
 
 
 def _day_of(ts) -> str:
@@ -1407,6 +1469,19 @@ def _day_of(ts) -> str:
         return "an unknown date"
 
 
+def _gaps_said(out: dict) -> dict:
+    """Every `history_coverage` sentence names the unread gaps, not only the
+    "read to its first transaction" one (the checkup's third review: a read
+    short of its start, or age-bounded, printed "read back to ..." with no
+    word of a stretch inside it never read, and the checkup leaves earlier
+    gaps to this line)."""
+    n = len(out.get("gaps") or [])
+    if n and "never read" not in str(out.get("why") or ""):
+        out["why"] = (f"{out['why']}; {n} stretch"
+                      f"{'es were' if n != 1 else ' was'} never read")
+    return out
+
+
 def history_coverage(row: dict | None, *, chain: str | None = None,
                      trades: int | None = None,
                      unpriced: int | None = None,
@@ -1414,7 +1489,8 @@ def history_coverage(row: dict | None, *, chain: str | None = None,
     """How much of one wallet's history is read, in words a cell can print.
 
     {state, from_ts, to_ts, full, pages, tx_seen, trades_new, more_history,
-    bound_ts, why, missing: [..], trades, unpriced_trades}. `row` is a
+    bound_ts, why, missing: [..], gaps: [..], trades, unpriced_trades}
+    (`gaps`: the unread-gap lines, also in `missing`). `row` is a
     `wallet_backfills` row or a `status()` dict; None means no read was
     ever requested -- "not read yet", never "no history". `trades` /
     `unpriced` are the wallet's recorded trades and how many carry no USD
@@ -1430,7 +1506,7 @@ def history_coverage(row: dict | None, *, chain: str | None = None,
     out = {"state": NOT_STARTED, "from_ts": None, "to_ts": None,
            "full": False, "pages": 0, "tx_seen": 0, "trades_new": 0,
            "more_history": None, "bound_ts": None, "age_bounded": False,
-           "reopened": False, "why": "not read yet",
+           "reopened": False, "why": "not read yet", "gaps": [],
            "missing": missing, "trades": trades,
            "unpriced_trades": unpriced}
     if trades and unpriced:
@@ -1456,6 +1532,12 @@ def history_coverage(row: dict | None, *, chain: str | None = None,
         detail = engine.decode(detail) or {}
     state = row.get("state") or NOT_STARTED
     full = full_history({**row, "detail": detail})
+    # Every unread gap is missing history, whatever else the read says
+    # (`gaps`: the lines, so a caller that names gaps itself can tell them
+    # apart).
+    gaps = [gap_line(g) for g in unread_gaps({**row, "detail": detail})]
+    out["gaps"] = gaps
+    missing.extend(gaps)
     reopened = detail.get("reopened") or {}
     out.update(
         state=state, from_ts=coverage_start({**row, "detail": detail}),
@@ -1469,39 +1551,44 @@ def history_coverage(row: dict | None, *, chain: str | None = None,
     frm = out["from_ts"]
     if full:
         out["why"] = "read to its first transaction"
-        return out
+        return _gaps_said(out)
+    if gaps and row.get("reached_start") and not detail.get("age_bounded"):
+        n = len(gaps)
+        out["why"] = (f"read to its first transaction, but {n} stretch"
+                      f"{'es were' if n != 1 else ' was'} never read")
+        return _gaps_said(out)
     if detail.get("age_bounded"):
         cut = _day_of(frm) if frm else "the age bound"
         out["why"] = (f"read back to {cut}, where the age bound cut it; "
                       "older history exists")
         missing.append(f"history before {cut}")
-        return out
+        return _gaps_said(out)
     if reopened and state in (QUEUED, RUNNING, PARTIAL, RATE_LIMITED):
         out["why"] = ("was cut at the old age bound; re-reading from the "
                       "newest transaction to the first"
                       + (f" (back to {_day_of(frm)} so far)" if frm else ""))
         missing.append("history before "
                        + (_day_of(frm) if frm else "the old bound"))
-        return out
+        return _gaps_said(out)
     if state == FAILED:
         out["why"] = f"read failed: {row.get('error') or 'no reason recorded'}"
         missing.append("history: the read failed")
-        return out
+        return _gaps_said(out)
     if state == RATE_LIMITED:
         nxt = row.get("next_run_ts")
         out["why"] = ("rate limited; retries"
                       + (f" at {time.strftime('%Y-%m-%d %H:%M', time.gmtime(int(nxt)))} UTC"
                          if nxt else " later"))
         missing.append("history: waiting on a rate-limited provider")
-        return out
+        return _gaps_said(out)
     if state in (QUEUED, RUNNING) and not out["pages"]:
         out["why"] = "queued" if state == QUEUED else "reading now"
         missing.append("history not read yet")
-        return out
+        return _gaps_said(out)
     if nobody and not out["pages"]:
         out["why"] = nobody
         missing.append(nobody)
-        return out
+        return _gaps_said(out)
     back = f"read back to {_day_of(frm)}" if frm else "partly read"
     resume = str(detail.get("resume") or "")
     if detail.get("more_history") == "unavailable":
@@ -1517,7 +1604,7 @@ def history_coverage(row: dict | None, *, chain: str | None = None,
                       + ("; continues automatically"
                          if row.get("next_run_ts") else ""))
         missing.append("history before " + (_day_of(frm) if frm else "it"))
-    return out
+    return _gaps_said(out)
 
 
 @safe({"state": FAILED, "why": "the store would not take the request"})
@@ -2267,6 +2354,7 @@ async def _solana_pages(row: dict, budget: int, prices_for,
     before, phase = None, "new" if newest_ref else "old"
     if not newest_ref and row.get("cursor"):
         before = row["cursor"]
+    from_top = before is None        # `run`'s `from_top`, said by the reader
     pages = 0
     buf: list = []          # signatures fetched and not yet parsed, newest first
     exhausted = False       # the last block came back short: there is no more
@@ -2325,6 +2413,7 @@ async def _solana_pages(row: dict, budget: int, prices_for,
                "newest": max(ts) if ts else None,
                "newest_sig": txs[0].get("signature") if txs else None,
                "cursor": nxt, "phase": phase, "seen": len(chunk),
+               "from_top": from_top,
                # Phase A met what an earlier read stored (or history ended):
                # nothing between this page and that mark is unread.
                "caught_up": phase == "new" and bool(seen_ref or not nxt)}
@@ -2348,6 +2437,7 @@ async def _zerion_pages(chain: str, row: dict, budget: int,
     cursor = row.get("cursor") if not row.get("newest_ref") else None
     newest_ts = int(row.get("newest_ts") or 0)
     phase = "new" if row.get("newest_ref") else "old"
+    from_top = cursor is None        # `run`'s `from_top`, said by the reader
     pages = 0
     while pages < budget:
         r = await zerion.transactions(chain, wallet, cursor=cursor,
@@ -2373,7 +2463,12 @@ async def _zerion_pages(chain: str, row: dict, budget: int,
                "newest_sig": ((items[0].get("attributes") or {}).get("hash")
                               if items else None),
                "cursor": r.data.get("next"), "phase": phase,
-               "seen": len(items)}
+               "seen": len(items), "from_top": from_top,
+               # Met the stored mark (or history ended): what `run(refresh=)`
+               # needs to move it -- the Solana reader always said so, the
+               # EVM readers never did, so an EVM refresh never caught up.
+               "caught_up": phase == "new" and bool(
+                   caught_up or not r.data.get("next"))}
         if phase == "new" and (caught_up or not r.data.get("next")):
             if row.get("reached_start") or not row.get("cursor"):
                 return
@@ -2405,6 +2500,9 @@ async def _etherscan_pages(chain: str, row: dict, budget: int,
             end = int(row["cursor"])
         except ValueError:
             end = None
+    # Said by the reader, not guessed from the stored cursor: one that does
+    # not parse starts at the newest block (`run`'s `from_top`).
+    from_top = end is None
     pages = 0
     while pages < budget:
         lists = {}
@@ -2431,7 +2529,9 @@ async def _etherscan_pages(chain: str, row: dict, budget: int,
                ["hash"] if moves else None,
                "newest_block": max(blocks) if blocks else None,
                "cursor": str(floor - 1) if full and floor > 0 else None,
-               "phase": phase, "seen": len(moves)}
+               "phase": phase, "seen": len(moves), "from_top": from_top,
+               # A "new" page that did not fill covered everything newer.
+               "caught_up": phase == "new" and not (full and floor > 0)}
         if not full or floor <= 0:
             return
         end = floor - 1
@@ -2454,6 +2554,8 @@ async def _solscan_pages(row: dict, budget: int, priority: int = 5):
             before = int(row["cursor"])
         except ValueError:
             before = None
+    # A cursor that does not parse starts at the newest (`run`'s `from_top`).
+    from_top = before is None
     pages = 0
     while pages < budget:
         a = await solscan.defi_activities(wallet, before_ts=before,
@@ -2486,7 +2588,9 @@ async def _solscan_pages(row: dict, budget: int, priority: int = 5):
                "newest": read.get("newest_ts"),
                "newest_sig": (top or {}).get("trans_id"),
                "cursor": str(floor - 1) if full and floor > 0 else None,
-               "phase": phase, "seen": len(swaps) + len(moves)}
+               "phase": phase, "seen": len(swaps) + len(moves),
+               "from_top": from_top,
+               "caught_up": phase == "new" and bool(caught_up or not full)}
         if phase == "new" and (caught_up or not full):
             if row.get("reached_start") or not row.get("cursor"):
                 return
@@ -2561,6 +2665,9 @@ async def _alchemy_pages(chain: str, row: dict, budget: int,
         start, phase = int(row["newest_block"]) + 1, "new"
     else:
         saved = _alchemy_cursor(row.get("cursor"))
+    # The legacy literal "more" (or any cursor that does not parse) starts
+    # at the newest: said by the reader (`run`'s `from_top`).
+    from_top = saved is None
     below = (saved or {}).get("below")
     dirs = {}
     for d in ("from", "to"):
@@ -2641,7 +2748,11 @@ async def _alchemy_pages(chain: str, row: dict, budget: int,
         page = {"read": read, "oldest": read.get("oldest_ts"),
                 "newest": read.get("newest_ts"),
                 "newest_sig": None, "newest_block": None,
-                "cursor": nxt, "phase": phase, "seen": len(moves)}
+                "cursor": nxt, "phase": phase, "seen": len(moves),
+                "from_top": from_top,
+                # A "new" pass with nothing left to page read all that is
+                # newer than the stored block.
+                "caught_up": phase == "new" and not nxt}
         best = max(moves, key=lambda m: m.get("block") or 0, default=None)
         if best:
             page["newest_sig"] = best.get("hash")
@@ -2777,8 +2888,22 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
     # the row's why says so and it waits for the key's next probe.
     quota_hit = None
     caught_up = False
+    # This pass's own span (the row's oldest/newest are every pass's): the
+    # wallet page's Recent checkup asks how far back THIS read reached.
+    run_oldest = run_newest = None
+    # The newest transaction an earlier read stored -- the mark a pass that
+    # starts at the top must meet, or what lies between is never read.
+    mark_ts = row.get("newest_ts")
+    # Did THIS pass start at the newest transaction? Etherscan and Alchemy
+    # read "new" only once a read reached its start; before that they page
+    # OLDER from the stored cursor, and that pass's oldest time is always
+    # before the mark -- the Recent checkup's third review: an Ethereum
+    # checkup read only older history and was COMPLETE over two new trades
+    # it never saw. Decided from the pages the reader actually handed back.
+    from_top = False
     # None for a dormant read: no age bound (`dormant_max_days`, 0 = none).
     bound = _bound_for(row, now)
+    failed = None
 
     for p in registry.plan(chain, "history"):
         if p["provider"] in skip:
@@ -2806,6 +2931,15 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
             if "error" in page:
                 failed = page["error"]
                 break
+            if not got_any:
+                # Its first page: a "new" phase starts at the newest, and so
+                # does an "old" one with no cursor to resume from -- or with
+                # one its reader could not parse (the legacy Alchemy "more",
+                # a non-integer Etherscan / Solscan cursor: the fourth
+                # review), which is why each reader says so itself.
+                from_top = (bool(page["from_top"]) if "from_top" in page
+                            else (page.get("phase") == "new"
+                                  or not job["cursor"]))
             got_any = True
             pages += 1
             seen += page.get("seen") or 0
@@ -2825,6 +2959,12 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
             for k in counts:
                 counts[k] += got[k]
             touched |= got["touched"]
+            if page.get("oldest") and (run_oldest is None
+                                       or page["oldest"] < run_oldest):
+                run_oldest = page["oldest"]
+            if page.get("newest") and (run_newest is None
+                                       or page["newest"] > run_newest):
+                run_newest = page["newest"]
             if page.get("newest") and (not newest or page["newest"] > newest):
                 newest = page["newest"]
                 newest_ref = page.get("newest_sig") or newest_ref
@@ -2839,6 +2979,13 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
                     reached_start = True
                     stopped = stopped or "history_start"
             if stopped == "age_bound":
+                break
+            if refresh and page.get("caught_up"):
+                # A newest-pages pass is done once it meets what an earlier
+                # read stored. Read on and the generator turns to OLDER
+                # history from the stored cursor -- pages a refresh then
+                # throws away (it never moves that cursor). One page (the
+                # tracked refresh) never got here; a checkup's several did.
                 break
         tried.append({"provider": prov, "state": failed.state if failed
                       else "ok", "why": failed.why if failed else None})
@@ -2876,6 +3023,25 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
             refresh_error = ((quota_hit.why if quota_hit else error)
                              or "no provider could read this wallet's history")
             error, limited = row.get("error"), False
+    elif (provider_used and mark_ts and newest and newest > mark_ts
+          and not caught_up and stopped not in ("age_bound", "history_start")
+          and (run_oldest is None or run_oldest > mark_ts)):
+        # AN UNREAD GAP, SAID (the review of Recent Checkup, item 2). A pass
+        # that started at the top -- a resume's newest pages, or another
+        # provider reading without this one's mark -- ran out before the
+        # mark an earlier read stored, and still moved the mark to the top:
+        # what lies between is never read (the next pass meets the new mark
+        # and turns to older history). Recorded, newest first and bounded,
+        # so nothing downstream claims that stretch was read.
+        gaps = [g for g in (detail.get("unread_gaps") or [])
+                if isinstance(g, dict)]
+        detail["unread_gaps"] = [{
+            "after_ts": int(mark_ts),
+            "before_ts": int(run_oldest or newest), "at": now,
+            "provider": provider_used,
+            # Cut by a failure, or out of pages: two different sentences.
+            "cut_by": failed.why if failed else None}, *gaps][
+                :UNREAD_GAPS_KEPT]
     # Only Helius pages spend the Helius allowance (.192). Charging Zerion's
     # to it would close the hour on the very fallback that exists to survive
     # the hour being closed.
@@ -2912,6 +3078,23 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
     if not refresh:
         # The bound this pass used; None = no age bound (a dormant read).
         detail["bound_ts"] = bound
+    reopened_at = int((detail.get("reopened") or {}).get("at") or 0)
+    if not refresh and state == COMPLETE and reopened_at:
+        # A RE-WALK THAT REACHED THE START RE-READ EVERY OLDER GAP (the
+        # checkup's third review). `reopen_dormant` cleared the mark and
+        # the cursor, so the walk read from the newest transaction at its
+        # reopening down to the first, page after page from its own cursor;
+        # every stretch recorded before it lies inside that (or past an age
+        # bound the row then names as missing history itself). Kept, the
+        # wallet read as "not whole history" for good -- never VERIFIED,
+        # young-wallet windows refused. A gap recorded since (a resume's
+        # top pages short of the walk's own mark) is newer and stays.
+        gaps = unread_gaps({"detail": detail})
+        kept = [g for g in gaps if int(g.get("at") or 0) > reopened_at]
+        if len(kept) < len(gaps):
+            detail["unread_gaps"] = kept
+            detail["reopened"] = {**detail["reopened"],
+                                  "gaps_reread": len(gaps) - len(kept)}
     attempts = int(row.get("attempts") or 1)
     retry = now + min(3600, 120 * (2 ** max(0, attempts - 1)))
     # Asked again no sooner than the key is: every skip before its next
@@ -2930,7 +3113,8 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
         # history (and whether it resumes) still holds.
         detail["refresh"] = {"at": now, "pages": pages, "seen": seen,
                              "caught_up": caught_up, "error": refresh_error,
-                             **counts}
+                             "oldest_ts": run_oldest, "newest_ts": run_newest,
+                             "from_top": from_top, **counts}
     elif state == PARTIAL:
         if not seen:
             detail["more_history"] = "unavailable"
@@ -2981,6 +3165,14 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
                 resume_at = now + RESUME_AFTER
                 detail["more_history"] = "exists"
                 detail["resume"] = "continues automatically"
+        elif priority > RESUME_UP_TO_PRIORITY and str(
+                row.get("reason") or "").endswith(CHECKUP_REASON):
+            # A Recent checkup's first read: a person pressed the button on
+            # the open page, so "nobody has opened" was false -- and opening
+            # it again queues nothing for a PARTIAL row (the review, item 9).
+            detail["more_history"] = "exists"
+            detail["resume"] = ("stopped: one bounded pass for a recent "
+                                "checkup; Backfill history reads further")
         elif priority > RESUME_UP_TO_PRIORITY:
             # A discovery or sweep read gets one bounded pass. Resuming every
             # one of them would spend the Helius key on wallets nobody has
@@ -3008,7 +3200,19 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
                        "holdings": holdings})
     detail.update({"tried": tried, "elapsed_s": elapsed,
                    "newest_block": newest_block,
-                   "last_run": {"pages": pages, "seen": seen, **counts}})
+                   # `caught_up`: this pass met the newest transaction an
+                   # earlier read stored, so nothing between is unread (the
+                   # wallet page's Recent checkup reads it).
+                   # `at` says WHICH pass this is (a checkup whose claim was
+                   # refused must not read the previous pass as its own);
+                   # `oldest_ts`/`newest_ts` are this pass's own span;
+                   # `from_top` whether it started at the newest transaction
+                   # (only such a pass can say what is new).
+                   "last_run": {"at": now, "pages": pages, "seen": seen,
+                                "caught_up": caught_up,
+                                "oldest_ts": run_oldest,
+                                "newest_ts": run_newest,
+                                "from_top": from_top, **counts}})
     engine.execute(
         "UPDATE wallet_backfills SET state=?, finished_ts=?, next_run_ts=?, "
         "provider=?, cursor=?, newest_ref=?, pages=pages+?, tx_seen=tx_seen+?, "
@@ -3193,9 +3397,9 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                 await asyncio.sleep(poll)
                 continue
         done = None
+        refresh = job.get("requested_by") == TRACKED_REFRESH_BY
         try:
             pages = None
-            refresh = job.get("requested_by") == TRACKED_REFRESH_BY
             if refresh:
                 # The newest page and nothing else (TRACKED_REFRESH_EVERY).
                 pages = TRACKED_REFRESH_PAGES
@@ -3216,14 +3420,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
             raise
         except Exception as e:                               # noqa: BLE001
             print("[backfill]", type(e).__name__, str(e)[:160])
-            try:
-                engine.execute(
-                    "UPDATE wallet_backfills SET state=?, error=?, "
-                    "finished_ts=?, next_run_ts=? WHERE chain=? AND wallet=?",
-                    (FAILED, f"{type(e).__name__}: {str(e)[:160]}", _now(),
-                     _now() + 600, job["chain"], job["wallet"]), write=True)
-            except Exception:                                # noqa: BLE001
-                pass
+            crashed(job["chain"], job["wallet"], e, refresh=refresh)
         # JUDGED AS SOON AS ITS HISTORY LANDS (the 2026-10-09 brief). A
         # scan's wallet used to wait for the 10-minute verdict sweep, whose
         # 600-wallet window it might not even be in, before it could be
@@ -3232,6 +3429,48 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
         if (done or {}).get("state") in (PARTIAL, COMPLETE):
             await _verdict_after(job["chain"], job["wallet"])
         await asyncio.sleep(0.5)
+
+
+def crashed(chain: str, wallet: str, e: BaseException, *,
+            refresh: bool = False) -> None:
+    """A pass that RAISED inside `run`: put the row it claimed back.
+
+    ONE handler for both callers -- the worker and the wallet page's Recent
+    checkup, which calls `run` itself. The checkup had none (the review,
+    item 11): `_claim` set RUNNING and nothing reset it, so for
+    STALE_RUNNING the worker and the tracked refresh skipped the wallet,
+    its page said the history read was running, and the next checkup waited
+    90s to say "the backfill worker is reading this wallet" -- false.
+
+    An ordinary pass is FAILED and retried in 10 minutes, as the worker
+    always did. A NEWEST-PAGES pass (`refresh`) over a finished read goes
+    back to that finished state (COMPLETE when it reached the start, else a
+    stopped PARTIAL) with the error in `detail.refresh`: FAILED made the
+    next pick a full normal pass over a complete history. Whatever state
+    the row is in: a raise BEFORE the claim left it QUEUED, and the worker
+    would pick it again at once, for ever. Never raises."""
+    from audit.redact import redact
+    why = f"{type(e).__name__}: {redact(e)[:160]}"
+    now = _now()
+    addr = norm_address(chain, wallet)
+    try:
+        if refresh:
+            row = get(chain, addr) or {}
+            detail = engine.decode(row.get("detail")) or {}
+            detail["refresh"] = {"at": now, "pages": 0, "seen": 0,
+                                 "caught_up": False, "error": why}
+            engine.execute(
+                "UPDATE wallet_backfills SET state=?, finished_ts=?, "
+                "next_run_ts=NULL, detail=? WHERE chain=? AND wallet=?",
+                (COMPLETE if row.get("reached_start") else PARTIAL, now,
+                 engine.encode(detail), chain, addr), write=True)
+            return
+        engine.execute(
+            "UPDATE wallet_backfills SET state=?, error=?, finished_ts=?, "
+            "next_run_ts=? WHERE chain=? AND wallet=?",
+            (FAILED, why, now, now + 600, chain, addr), write=True)
+    except Exception as e2:                                  # noqa: BLE001
+        print("[backfill] crashed", type(e2).__name__, str(e2)[:100])
 
 
 async def _verdict_after(chain: str, wallet: str) -> None:

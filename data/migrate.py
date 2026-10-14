@@ -276,6 +276,9 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("discovery_queue", "ADD COLUMN holders_read INT_"),
     # When Retry last resumed a job (schema comment on discovery_jobs).
     ("discovery_jobs", "ADD COLUMN resumed_at INT_"),
+    # The checkup's own unread stretches (schema comment on wallet_checkups);
+    # for a store created before the column was in the table.
+    ("wallet_checkups", "ADD COLUMN stretches JSON_"),
 ]
 
 

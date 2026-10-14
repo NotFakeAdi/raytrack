@@ -2110,6 +2110,30 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .wd-concerns { margin: 0 0 8px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .wd-verdicts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 .wd-verdicts > span { display: inline-flex; align-items: center; gap: 5px; }
+/* RECENT CHECKUP (owner, 2026-10-14, section 9): ONE compact panel under
+   the figure strip. While a checkup reads, a thin bar sweeps slowly -- the
+   only moving part on the page -- and stands still for reduced motion
+   (the global guard at the end of this file would stop it too). */
+.ck-progress { display: flex; align-items: center; gap: 10px; margin: 0 0 10px;
+  font-size: var(--fs-sm); color: var(--dim); }
+.ck-bar { position: relative; flex: 0 0 120px; height: 4px; overflow: hidden;
+  border-radius: var(--r-xs); background: var(--line-soft); }
+.ck-bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 40%;
+  border-radius: inherit; background: var(--accent);
+  animation: ck-sweep 1.6s var(--ease-out) infinite; }
+@keyframes ck-sweep { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) {
+  .ck-progress .ck-bar::after { animation: none; width: 100%; opacity: 0.5; }
+}
+.ck-figs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+.ck-figs > .ck-fig { flex: 1 1 auto; min-width: 110px; display: flex; flex-direction: column;
+  gap: 2px; padding: 8px 10px; background: var(--panel-2);
+  border: 1px solid var(--line-soft); border-radius: var(--r-md); }
+.ck-fig-value { font-size: var(--fs-md); font-weight: var(--fw-bold);
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ck-line { margin: 0 0 6px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.ck-line:last-child { margin-bottom: 0; }
+.ck-muted { color: var(--muted); }
 .wd-verdicts i { font-style: normal; font-size: var(--fs-xs); color: var(--muted); }
 .wd-mc { white-space: nowrap; }
 .wd-rest { margin: 8px 2px 0; display: flex; flex-wrap: wrap; gap: 4px 16px;

@@ -252,6 +252,8 @@ def _backfill(chain: str, addr: str) -> dict | None:
             "reached_start": st.get("reached_start"),
             "stopped": d.get("stopped"), "pages": st.get("pages"),
             "age_bounded": bool(d.get("age_bounded")),
+            # `full_history` reads it: an unread gap is not whole history.
+            "unread_gaps": d.get("unread_gaps") or [],
             "tx_seen": st.get("tx_seen"), "trades_new": st.get("trades_new"),
             "transfers_new": st.get("transfers_new"),
             "funding_new": st.get("funding_new"), "error": st.get("error"),

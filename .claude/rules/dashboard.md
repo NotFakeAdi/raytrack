@@ -282,7 +282,9 @@ redesign. For EVERY wallet, in order (`test_the_wallet_page_is_one_concise_scree
   -- the GOOD-ROSTER label when on it (`quality.roster`, from
   `wallet_roster.membership`, the table the Good tab reads), else trader
   quality, never "not good" -- the follow word, seen/last trade; actions
-  Track, Copy link, Explorer and ONE `•••` menu (`MoreMenu`,
+  Track, Run recent checkup (`CheckupButton`; its result is ONE panel
+  under the figure strip, `RecentCheckup.tsx`, see `services.md`), Copy
+  link, Explorer and ONE `•••` menu (`MoreMenu`,
   `useAnchorPopover`: lifecycle, monitor, export, compare, pin). Found
   because is ONE line inside it (`FoundLine`); "last seen on" joins that
   line only when the latest sighting differs.

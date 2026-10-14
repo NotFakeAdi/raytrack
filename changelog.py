@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.443",
+        "headline": "Recent Checkup on every wallet page",
+        "added": [
+            "A <b>Recent checkup</b> button on a wallet's page reads only what is "
+            "new since its last checkup and shows a short summary: trades, "
+            "realised P&amp;L change, positions opened / added / reduced / closed, "
+            "and how its 7D / 30D / 90D form moved.",
+            "It says exactly what it could not read (a provider refusing, the hourly "
+            "page budget, a stretch it did not reach), keeps its place for the next "
+            "checkup, and never adds or removes a wallet from Good Wallets.",
+        ],
+    },
+    {
         "version": "2026.09.25.442",
         "headline": "Scrollbars are always visible",
         "changed": [

@@ -2590,6 +2590,45 @@ CREATE TABLE IF NOT EXISTS top_traders_requests (
 # 100 above a verified $50M market cap, with its reason). A queued ask
 # carries it so the walk that answers it -- riders included -- is walked at
 # the largest pool asked. NULL on a request stored before the rule (= 30).
+
+# ---- recent checkup ----
+# The wallet page's Run recent checkup (`services/wallet_checkup.py`, owner
+# 2026-10-14 section 9): ONE row per wallet ever checked, upserted -- it
+# grows with the wallets somebody pressed the button on, never per press,
+# so it needs no bound in `retention`. `result` is the LATEST checkup
+# whatever its state (a blocked or partial one included, so the page says
+# what happened after a reload); the CHECKPOINT -- `read_ts` (when that
+# checkup read the chain: the next one's period starts there), `through_ts`
+# (newest trade the store held: the next one's trade window starts after
+# it), `through_ref` (the history read's newest signature), `max_trade_id`
+# and `snapshot` (the ledger figures the next checkup is diffed against) --
+# moves on a complete checkup (`ok_at` with it), or as a BASELINE (a first
+# checkup that read only part) / past an UNREAD GAP no later read covers,
+# each said in its result; a blocked, failed, busy or plain partial one
+# keeps it, so no checkup claims a period it did not read. `stretches`
+# (JSON list, NULL = none yet) is the checkup's OWN record of history it
+# learned nobody read -- a refresh short of the mark leaves no gap in the
+# backfill row -- carried by every later checkup until one of its own reads
+# covers it (the fifth review); written only by a checkup that finished.
+TABLES["wallet_checkups"] = """
+CREATE TABLE IF NOT EXISTS wallet_checkups (
+  chain         TEXT_ NOT NULL,
+  wallet        TEXT_ NOT NULL,
+  state         TEXT_ NOT NULL,
+  stage         TEXT_,
+  started_at    INT_ NOT NULL,
+  finished_at   INT_,
+  result        JSON_,
+  ok_at         INT_,
+  read_ts       INT_,
+  through_ts    INT_,
+  through_ref   TEXT_,
+  max_trade_id  INT_,
+  snapshot      JSON_,
+  runs          INT_ NOT NULL DEFAULT 0,
+  stretches     JSON_,
+  PRIMARY KEY (chain, wallet)
+)"""
 INDEXES = [
     # RayTrack 2.0. Each serves a query the engine makes on every pass: the
     # activity worker asks "is this wallet tracked", the watch worker asks

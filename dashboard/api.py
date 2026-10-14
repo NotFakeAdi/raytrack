@@ -1032,6 +1032,47 @@ def wallet_backfill_status(chain: str, address: str,
     return wallet_backfill.status(chain, address)
 
 
+@router.post("/wallets/{chain}/{address}/checkup")
+async def wallet_checkup_start(chain: str, address: str,
+                               authorization: str | None = Header(default=None)):
+    """Run recent checkup (owner, 2026-10-14 section 9): read what is new
+    on the chain since this wallet's last checkup and summarise it from
+    the ledger. A person pressed it, so it may cause provider calls -- at
+    most `wallet_checkup.CHECKUP_PAGES` pages -- and it answers at once:
+    the checkup runs on the loop (`wallet_checkup.spawn`), never inside
+    this request. 400 a bad chain, 409 too many running, 429 the
+    per-wallet cooldown, each with its why. It never changes Good-wallets
+    membership."""
+    _auth(authorization)
+    from services import wallet_checkup
+    got = wallet_checkup.start(chain, address)
+    if not got.get("ok"):
+        raise HTTPException(int(got.get("code") or 409),
+                            got.get("why") or "the checkup could not start")
+    return got
+
+
+@router.get("/wallets/{chain}/{address}/checkup")
+def wallet_checkup_status(chain: str, address: str,
+                          authorization: str | None = Header(default=None)):
+    """The latest checkup of this wallet (any state), where a running one
+    is, and when the last complete one was. Stored read only."""
+    _auth(authorization)
+    from services import wallet_checkup
+    got = wallet_checkup.status(chain, address)
+    fin = got.get("finished_at")
+    if (not got.get("running") and fin
+            and time.time() - float(fin) < 30):
+        # A checkup that just landed wrote new trades and a new verdict:
+        # the page re-reads the wallet document next, and a cached copy of
+        # it from before the checkup would show the old figures.
+        # From a snapshot: sync routes build the cache concurrently.
+        addr = got.get("wallet") or address
+        for k in [k for k in list(_RESPONSE_CACHE) if addr and addr in str(k)]:
+            _RESPONSE_CACHE.pop(k, None)
+    return got
+
+
 @router.get("/providers")
 def providers_status(authorization: str | None = Header(default=None)):
     """Every data provider: configured or not, quota, last error, the plan.

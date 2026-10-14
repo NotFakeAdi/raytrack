@@ -1533,6 +1533,2345 @@ def test_the_quote_never_invents_a_number():
     check("the full-scan button still spends the scan allowance",
           'quota.spend(chat_id, "scan")' in cb, True)
 
+def _checkup_run(spawned, env=None):
+    """Run the checkup coroutines `wallet_checkup.SPAWN` captured, with the
+    Solana history env the test names (no provider key leaks in)."""
+    import asyncio
+    env = env or {"HELIUS_API_KEY": "h", "HELIUS_BACKFILL_API_KEY": None,
+                  "ZERION_API_KEY": None, "SOLSCAN_API_KEY": None}
+    with _with_env(**env):
+        while spawned:
+            asyncio.run(spawned.pop(0))
+
+
+def test_owner_a_recent_checkup_reads_only_what_is_new_and_sums_it_from_the_ledger():
+    """The owner's master prompt (2026-10-14), section 9: every wallet page
+    offers Run Recent Checkup -- what the wallet did since its last
+    successful checkup (new trades, buys and sells, positions opened or
+    closed, the realised change, recent form, last activity), with a
+    RESUMABLE checkpoint so a second checkup reads only what is newer,
+    never the whole history again.
+
+    The read is the backfill's own newest-pages pass (`run(refresh=True)`,
+    the tracked refresh's path): it parses only transactions newer than the
+    mark the last read stored, stops there instead of turning to older
+    history, and moves the mark only when it met it. The figures are the
+    LEDGER's: the realised change is the difference of two ledger totals,
+    the period's trades are `wallet_ledger.window` over it."""
+    import asyncio
+    import inspect
+    import time
+    from data import engine
+    import providers.solana_history as sh
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    from services import wallet_ledger as WL
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T, T2 = "Checkup" + "w" * 37, "CkTok" + "t" * 39, "CkTwo" + "u" * 39
+    buy_a = _sol_swap("ck_a", now - 7200, W, T, "buy", 1.0, 1_000_000.0)
+    sell_a = _sol_swap("ck_a2", now - 5400, W, T, "sell", 0.75, 500_000.0)
+    sell_b = _sol_swap("ck_b", now - 1800, W, T, "sell", 1.0, 500_000.0)
+    buy_c = _sol_swap("ck_c", now - 600, W, T2, "buy", 0.5, 10_000.0)
+    env = {"HELIUS_API_KEY": "h", "HELIUS_BACKFILL_API_KEY": None,
+           "ZERION_API_KEY": None, "SOLSCAN_API_KEY": None}
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill({None: ([sell_a, buy_a], None)})
+    parsed = []
+    try:
+        # The wallet's history was read once, to its first transaction.
+        with _with_env(**env):
+            first_read = asyncio.run(WB.run("solana", W))
+        check("a finished read to start from, its mark the newest transaction",
+              (first_read["state"], first_read["newest_ref"]),
+              (WB.COMPLETE, "ck_a2"))
+        pages_before = WB.get("solana", W)["pages"]
+
+        # A sell the webhook never delivered happens after that read.
+        restore()
+        calls, restore = _patch_backfill({None: ([sell_b, sell_a, buy_a],
+                                                 None)})
+        stub = {"parse": sh.parse_page}
+
+        async def counting(sigs):
+            parsed.append(list(sigs))
+            return await stub["parse"](sigs)
+        sh.parse_page = counting
+        got = CK.start("solana", W, now=now)
+        check("a press answers at once: RUNNING, the work handed to the loop",
+              (got["ok"], got["state"], len(spawned)), (True, CK.RUNNING, 1))
+        check("the page sees it running",
+              (CK.status("solana", W)["running"],
+               CK.status("solana", W)["state"]), (True, CK.RUNNING))
+        _checkup_run(spawned, env)
+        st = CK.status("solana", W)
+        r = st["result"]
+        check("the first checkup read ONLY the new transaction, as a "
+              "newest-pages pass that met the old mark",
+              (parsed, r["fetch"]["mode"], r["fetch"]["caught_up"],
+               r["state"], r["first"], st["running"]),
+              ([["ck_b"]], "refresh", True, CK.COMPLETE, True, False))
+        book = WL.ledger("solana", W)
+        check("the realised change is the ledger's: $25 before, $75 now",
+              (r["change"]["realised"]["before"],
+               r["change"]["realised"]["after"],
+               r["change"]["realised"]["change"],
+               book["totals"]["realised_usd"]), (25.0, 75.0, 50.0, 75.0))
+        check("first checkup: the diff is what this read added",
+              r["change"]["basis"], "what this checkup's read added")
+        check("the period is since the last history read (when it read), "
+              "its trades the ledger window's after the newest it saw",
+              (r["period"]["basis"], r["period"]["since_ts"],
+               r["period"]["trades_since_ts"],
+               r["activity"]["sells"], r["activity"]["buys"],
+               r["activity"]["realised_usd"]),
+              ("since its history was last read", first_read["finished_ts"],
+               now - 5400 + 1, 1, 0, 50.0))
+        check("the bag it emptied is a closed position",
+              ([p["token"] for p in r["positions"]["closed"]],
+               r["positions"]["counts"]["opened"]), ([T], 0))
+        check("one trade newly recorded, none of it older history",
+              r["recorded"], {"new": 1, "older": 0})
+        row = WB.get("solana", W)
+        check("the history read is untouched but for its mark: still "
+              "COMPLETE, no resume, its depth ceiling not charged",
+              (row["state"], row.get("next_run_ts"), row["newest_ref"],
+               row["pages"]), (WB.COMPLETE, None, "ck_b", pages_before))
+        ck = engine.one("SELECT ok_at, read_ts, through_ts, through_ref FROM "
+                        "wallet_checkups WHERE wallet=?", (W,))
+        check("the checkpoint is stored: when it read, the newest trade and "
+              "its signature",
+              (bool(ck["ok_at"]), ck["read_ts"], ck["through_ts"],
+               ck["through_ref"], r["checkpoint"]),
+              (True, now, now - 1800, "ck_b", CK.CP_COMPLETE))
+
+        # The second checkup: one new buy. Only it is parsed.
+        restore()
+        calls, restore = _patch_backfill(
+            {None: ([buy_c, sell_b, sell_a, buy_a], None)})
+        stub["parse"] = sh.parse_page
+        sh.parse_page = counting
+        parsed.clear()
+        check("a second press inside the cooldown is refused with when",
+              (CK.start("solana", W, now=now + 5)["code"]), 429)
+        CK.start("solana", W, now=now + CK.COOLDOWN_S + 1)
+        _checkup_run(spawned, env)
+        r2 = CK.status("solana", W)["result"]
+        check("the second checkup parsed only what was newer than the first",
+              (parsed, len(calls), r2["state"], r2["first"]),
+              ([["ck_c"]], 1, CK.COMPLETE, False))
+        check("measured since the last checkup (when it ran, its trades "
+              "after the newest it held): one buy, a token first bought, "
+              "realised unchanged",
+              (r2["period"]["basis"], r2["period"]["since_ts"],
+               r2["period"]["trades_since_ts"], r2["activity"]["buys"],
+               [p["token"] for p in r2["positions"]["opened"]],
+               r2["change"]["basis"], r2["change"]["realised"]["change"]),
+              ("since the last checkup", now, now - 1800 + 1, 1, [T2],
+               "since the last checkup", 0.0))
+        check("the recent-form records are the Good list's own",
+              sorted(r2["form"]), ["30d", "7d", "90d"])
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+    src = inspect.getsource(WB.run)
+    check("a refresh stops once it met the old mark (never turns to older "
+          "history it would throw away)",
+          'if refresh and page.get("caught_up"):' in src, True)
+
+
+def test_owner_a_recent_checkup_never_adds_or_removes_a_good_wallet():
+    """Section 9 of the same prompt: "the checkup must NEVER add or remove
+    Good Wallets membership: it updates evidence and metrics only". The
+    verdict is re-assessed over the new evidence with
+    `refresh_verdicts(defer_roster=True)` -- written, but no
+    `wallet_roster.observe`, no event -- and the result says where the
+    wallet stands: "now meets the Good rule -- the roster pass decides" or
+    "no longer meets the Good rule -- membership unchanged". Here the chain
+    cannot be read at all (no provider key): the checkup says BLOCKED, read
+    nothing, and still re-judged what the store holds."""
+    import time
+    from data import engine
+    from services import (wallet_checkup as CK, wallet_evaluator as WE,
+                          wallet_quality as Q, wallet_roster as R)
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    G, N, G2 = (_roster_wallet("Ckup", k) for k in (1, 2, 3))
+    R.build(now=now - 10)
+    for w in (G, G2):
+        R.observe("solana", w, _roster_put(w, _roster_q("PROVEN")), now=now)
+    for w in (G, N, G2):
+        _verdict_wallet_trades(w, now)
+    events = engine.scalar("SELECT COUNT(*) FROM wallet_roster_events",
+                           default=0)
+    plan = {G: _roster_q("PROMISING", **_ROSTER_BAD), G2:
+            _roster_q("PROMISING", **_ROSTER_BAD), N: _roster_q("PROVEN")}
+
+    def scripted(chain, wallets, now=None):
+        for w in wallets:
+            yield w, {"quality": plan[w],
+                      "horizons": {"all": {"realised_usd": 360.0,
+                                           "realised_state": "measured",
+                                           "graded_positions": 6}},
+                      "coverage": {"coverage_mode": "backfilled",
+                                   "history_complete": True}}
+    real = Q.iter_wallets
+    Q.iter_wallets = scripted
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        # One checkup at a time (MAX_RUNNING): each runs before the next.
+        for i, w in enumerate((G, N)):
+            CK.start("solana", w, now=now + i)
+            _checkup_run(spawned, {"HELIUS_API_KEY": None,
+                                   "HELIUS_BACKFILL_API_KEY": None,
+                                   "ZERION_API_KEY": None,
+                                   "SOLSCAN_API_KEY": None})
+        rg = CK.status("solana", G)["result"]
+        rn = CK.status("solana", N)["result"]
+        check("no provider: BLOCKED, the chain NOT read, the checkpoint kept",
+              (rg["state"], rg["checked"], rg["checkpoint_kept"],
+               "no provider can read solana" in (rg["why"] or "")),
+              (CK.BLOCKED, False, True, True))
+        check("the evidence was still re-judged (the verdicts moved)",
+              (rg["verdict"]["assessed"],
+               rg["verdict"]["after"]["trader_quality"],
+               rn["verdict"]["after"]["trader_quality"]),
+              (True, "PROMISING", "PROVEN"))
+        check("a roster wallet whose record fell stays on the roster",
+              (R.membership("solana", G)["good"], rg["verdict"]["roster"]),
+              (True, {"member": True, "label": "PROVEN",
+                      "meets_rule": False, "rule_label": "INCONSISTENT",
+                      "rule_why": "inconsistent: 9 losses in a row",
+                      "note": "no longer meets the Good rule — membership "
+                              "unchanged",
+                      "membership_changed_by_checkup": False}))
+        check("a wallet that now meets the rule is NOT added -- the roster "
+              "pass decides",
+              (R.membership("solana", N)["good"],
+               rn["verdict"]["roster"]["note"]),
+              (False, "now meets the Good rule — the roster pass decides"))
+        check("and no roster event was written",
+              engine.scalar("SELECT COUNT(*) FROM wallet_roster_events",
+                            default=0), events)
+        # The same verdict through the ordinary refresh DOES reach the
+        # roster: the checkup's difference is the parameter, nothing else.
+        # Since membership is permanent (.438) the roster pass stores the
+        # member's warning (LAPSED) rather than removing it.
+        check("without the parameter the same record reaches the roster "
+              "(its warning stored)",
+              WE.refresh_verdicts([("solana", G2)], now=now)["roster"],
+              {R.LAPSED: 1})
+    finally:
+        Q.iter_wallets = real
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_owner_a_checkup_on_a_spent_helius_allowance_says_so_and_keeps_its_checkpoint():
+    """Production's Helius allowance is EXHAUSTED right now (2026-10-14), and
+    the owner: the checkup "must say so and not pretend it checked". Asked
+    BEFORE any call (`helius_quota.blocked`, which never spends the one
+    probe): no signatures call, the result is BLOCKED with "Helius quota
+    exhausted (HELIUS_API_KEY)", and the checkpoint -- when the last
+    complete checkup was, the signature and trade it reached, the ledger
+    snapshot -- is exactly as the last complete checkup left it, so the
+    next checkup still covers the whole gap."""
+    import asyncio
+    import time
+    from data import engine
+    from audit import helius_quota as HQ
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkQuota" + "q" * 37, "CkQTok" + "t" * 38
+    buy = _sol_swap("ckq_a", now - 7200, W, T, "buy", 1.0, 1_000.0)
+    env = {"HELIUS_API_KEY": "h", "HELIUS_BACKFILL_API_KEY": None,
+           "ZERION_API_KEY": None, "SOLSCAN_API_KEY": None}
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    keep_hooks = (list(HQ.ON_FLIP), list(HQ.ON_CHANGE))
+    calls, restore = _patch_backfill({None: ([buy], None)})
+    try:
+        with _with_env(**env):
+            asyncio.run(WB.run("solana", W))
+        CK.start("solana", W, now=now)
+        _checkup_run(spawned, env)
+        ok = engine.one("SELECT ok_at, through_ts, through_ref, max_trade_id, "
+                        "snapshot FROM wallet_checkups WHERE wallet=?", (W,))
+        check("a complete checkup first",
+              (CK.status("solana", W)["state"], ok["through_ref"]),
+              (CK.COMPLETE, "ckq_a"))
+        bf = WB.get("solana", W)
+        HQ.ON_FLIP[:], HQ.ON_CHANGE[:] = [], []
+        HQ.trip(HQ.ALERT, "max usage reached")
+        n = len(calls)
+        CK.start("solana", W, now=now + CK.COOLDOWN_S + 1)
+        _checkup_run(spawned, env)
+        st = CK.status("solana", W)
+        r = st["result"]
+        check("BLOCKED, named with the env var, and no call was made",
+              (st["state"], r["why"], r["fetch"]["quota"], len(calls) - n),
+              (CK.BLOCKED, "Helius quota exhausted (HELIUS_API_KEY)", True,
+               0))
+        check("it does not pretend it checked",
+              (r["checked"], r["checkpoint_kept"], r["last_ok_at"]),
+              (False, True, ok["ok_at"]))
+        check("the blocker leads what could not be read",
+              r["coverage"]["missing"][0],
+              "Helius quota exhausted (HELIUS_API_KEY)")
+        kept = engine.one("SELECT ok_at, through_ts, through_ref, "
+                          "max_trade_id, snapshot FROM wallet_checkups "
+                          "WHERE wallet=?", (W,))
+        check("the checkpoint is exactly where the complete checkup left it",
+              kept, ok)
+        after = WB.get("solana", W)
+        check("and the history read was not touched",
+              (after["state"], after["newest_ref"], after["finished_ts"]),
+              (bf["state"], bf["newest_ref"], bf["finished_ts"]))
+    finally:
+        restore()
+        HQ.reset_for_tests()
+        HQ.ON_FLIP[:], HQ.ON_CHANGE[:] = keep_hooks
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_owner_run_recent_checkup_is_a_post_and_a_get_on_the_wallet_page():
+    """The page's button POSTs `/wallets/{chain}/{address}/checkup` and
+    answers at once (the work is spawned on the loop, never run inside the
+    request); the page polls the GET while it runs and keeps the last
+    checkup after a reload (`wallet_checkups`, written by `data/repo.py`
+    only). A press while one runs starts nothing new; inside the cooldown
+    it is a 429 that says when; a chain RayTrack does not read is a 400.
+    The header carries the button, and ONE result panel sits under the
+    figure strip."""
+    import io
+    import os
+    import re
+    from services import wallet_checkup as CK
+    # `_restores_admin_env` by hand: that decorator is defined further down
+    # this file, after this test.
+    token_before = os.environ.get("ADMIN_API_TOKEN")
+    client, H = _admin_client("checkup-route.db")
+    CK.reset_for_tests()
+    W = "CkRoute" + "r" * 37
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        r = client.post(f"/admin/api/wallets/solana/{W}/checkup", headers=H)
+        check("the press answers at once with RUNNING",
+              (r.status_code, r.json()["state"], len(spawned)),
+              (200, CK.RUNNING, 1))
+        g = client.get(f"/admin/api/wallets/solana/{W}/checkup",
+                       headers=H).json()
+        check("the GET says it is running, and where",
+              (g["running"], g["state"], g["stage"]),
+              (True, CK.RUNNING, "starting"))
+        again = client.post(f"/admin/api/wallets/solana/{W}/checkup",
+                            headers=H)
+        check("a second press while it runs starts nothing new",
+              (again.status_code, again.json().get("already"), len(spawned)),
+              (200, True, 1))
+        _checkup_run(spawned, {"HELIUS_API_KEY": None,
+                               "HELIUS_BACKFILL_API_KEY": None,
+                               "ZERION_API_KEY": None,
+                               "SOLSCAN_API_KEY": None})
+        g = client.get(f"/admin/api/wallets/solana/{W}/checkup",
+                       headers=H).json()
+        check("finished: the stored result, the blocker named",
+              (g["running"], g["state"], g["result"]["checked"],
+               "no provider can read" in g["result"]["why"]),
+              (False, CK.BLOCKED, False, True))
+        cool = client.post(f"/admin/api/wallets/solana/{W}/checkup",
+                           headers=H)
+        check("inside the cooldown: a 429 that says when",
+              (cool.status_code, "allowed in" in cool.json()["detail"]),
+              (429, True))
+        bad = client.post(f"/admin/api/wallets/tron/{W}/checkup", headers=H)
+        check("a chain RayTrack does not read is a 400", bad.status_code, 400)
+        check("the GET needs the token like every admin route",
+              client.get(f"/admin/api/wallets/solana/{W}/checkup")
+              .status_code, 401)
+    finally:
+        CK.SPAWN = None
+        CK.reset_for_tests()
+        if token_before is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = token_before
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx",
+                   encoding="utf-8").read()
+    comp = io.open("dashboard/web/src/components/RecentCheckup.tsx",
+                   encoding="utf-8").read()
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    head = page[page.index('<div className="detail-actions">'):
+                page.index('<section id="found"')]
+    check("the header carries Run recent checkup",
+          "<CheckupButton" in head, True)
+    check("ONE result panel, right under the figure strip",
+          (page.count('<section id="checkup">'),
+           page.index('<section id="money">')
+           < page.index('<section id="checkup">')
+           < page.index('<section id="quality">')), (1, True))
+    check("the button POSTs the route; the panel reads its GET",
+          ("api.post" in comp, "/checkup" in comp,
+           "useLive<CheckupStatus>(" in page), (True, True, True))
+    # QA: a checkup with nothing to read finished before the first poll, so
+    # a reload keyed on seeing RUNNING never fired and the figure strip kept
+    # the old figures beside the new result.
+    check("a NEW result re-reads the wallet document, keyed on its finish",
+          ("ckFin !== seen.fin) d.reload()" in page, "ckWas" in page),
+          (True, False))
+    check("progress is a restrained animation that stops for reduced motion",
+          bool(re.search(r"prefers-reduced-motion: reduce\)\s*\{[^}]*"
+                         r"\.ck-progress", css)), True)
+    check("the page names the server's constants, never a typed page count",
+          ("rules?.pages" in comp, bool(re.search(r"\b5 pages\b", comp))),
+          (True, False))
+
+
+def test_review_checkup_a_deferred_verdict_stays_due_so_the_next_roster_pass_moves_the_wallet():
+    """The adversarial review of Recent Checkup, item 1: the roster
+    deferral ATE the wallet's "needs re-judging" flag. The checkup stored
+    its verdict with the fresh evidence mark and skipped `observe`, so
+    `V.stale` called the verdict up to date and neither the 10-minute sweep
+    nor `_verdict_after` re-ran the roster until the 24h TTL or the next
+    trade -- "the roster pass decides" was not true for up to a day. Now a
+    deferred verdict is stored with NO mark: still due, and the sweep takes
+    it FIRST (by its fresh `assessed_at` it sorted last)."""
+    import time
+    from data import repo, wallet_verdicts as V
+    from services import (wallet_checkup as CK, wallet_evaluator as WE,
+                          wallet_quality as Q, wallet_roster as R)
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    G, N, O = (_roster_wallet("CkDue", k) for k in (1, 2, 3))
+    R.build(now=now - 10)
+    R.observe("solana", G, _roster_put(G, _roster_q("PROVEN")), now=now)
+    for w in (G, N, O):
+        repo.upsert_wallet("solana", w)
+        _verdict_wallet_trades(w, now)
+    plan = {G: _roster_q("PROMISING", **_ROSTER_BAD), N: _roster_q("PROVEN"),
+            O: _roster_q("PROMISING")}
+
+    def scripted(chain, wallets, now=None):
+        for w in wallets:
+            yield w, {"quality": plan[w],
+                      "horizons": {"all": {"realised_usd": 360.0,
+                                           "realised_state": "measured",
+                                           "graded_positions": 6}},
+                      "coverage": {"coverage_mode": "backfilled",
+                                   "history_complete": True}}
+    real, real_cands = Q.iter_wallets, WE.SWEEP_CANDIDATES
+    Q.iter_wallets = scripted
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        # O was judged by an ordinary pass long ago: up to date, and by its
+        # old `assessed_at` the first wallet a sweep of one would look at.
+        WE.refresh_verdicts([("solana", O)], now=now - 3600)
+        for i, w in enumerate((G, N)):
+            CK.start("solana", w, now=now + i * (CK.COOLDOWN_S + 1))
+            _checkup_run(spawned, {"HELIUS_API_KEY": None,
+                                   "HELIUS_BACKFILL_API_KEY": None,
+                                   "ZERION_API_KEY": None,
+                                   "SOLSCAN_API_KEY": None})
+        rg = CK.status("solana", G)["result"]["verdict"]
+        check("the checkup re-judged both and moved neither",
+              (rg["assessed"], R.membership("solana", G)["good"],
+               R.membership("solana", N)["good"]), (True, True, False))
+        stored = V.stored_marks("solana", [G, N, O])
+        check("the deferred verdicts carry no evidence mark; the ordinary "
+              "one keeps its own",
+              (stored[G][0], stored[N][0], bool(stored[O][0])),
+              (None, None, True))
+        check("so both are still due for the roster pass",
+              sorted(V.stale("solana", [G, N, O], now=now + 120)),
+              sorted([G, N]))
+        WE.SWEEP_CANDIDATES = 2
+        out = WE.sweep_verdicts(now=now + 120)
+        # Membership is permanent (.438): the member under the rule is kept
+        # with its warning (LAPSED), the newcomer joins.
+        check("the very next sweep takes them first and makes the change "
+              "the checkup deferred",
+              (out["roster"], R.membership("solana", G)["good"],
+               R.membership("solana", N)["good"]),
+              ({R.ADDED: 1, R.LAPSED: 1}, True, True))
+        check("and stores their marks again",
+              all(m[0] for m in V.stored_marks("solana", [G, N]).values()),
+              True)
+    finally:
+        Q.iter_wallets, WE.SWEEP_CANDIDATES = real, real_cands
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+_CK_ENV = {"HELIUS_API_KEY": "h", "HELIUS_BACKFILL_API_KEY": None,
+           "ZERION_API_KEY": None, "SOLSCAN_API_KEY": None}
+_CK_NO_KEYS = {"HELIUS_API_KEY": None, "HELIUS_BACKFILL_API_KEY": None,
+               "ZERION_API_KEY": None, "SOLSCAN_API_KEY": None}
+
+
+def _checkup_press(spawned, wallet, t, env=None):
+    """One press of Run recent checkup through `start` and the spawned
+    coroutine, run to the end; the page's stored status after it."""
+    from services import wallet_checkup as CK
+    got = CK.start("solana", wallet, now=t)
+    if not got.get("ok"):
+        raise AssertionError(f"the checkup did not start: {got}")
+    _checkup_run(spawned, env or _CK_ENV)
+    return CK.status("solana", wallet)
+
+
+def _ck_buys(tag, wallet, token, stamps):
+    """Swaps in the webhook's shape, NEWEST FIRST as the RPC lists them."""
+    return [_sol_swap(f"{tag}{i}", ts, wallet, token, "buy", 0.1, 1000.0)
+            for i, ts in sorted(enumerate(stamps), key=lambda x: -x[1])]
+
+
+def test_review_checkup_a_pass_that_left_an_unread_gap_is_never_reported_complete():
+    """The review of Recent Checkup, item 2: a pass that starts at the top
+    -- a waiting row's resume, the worker's ordinary pass -- and runs out
+    before the mark an earlier read stored still MOVES that mark to the
+    top, leaving a stretch nothing ever reads. The next checkup's refresh
+    met the moved mark and said COMPLETE "caught up with the last read"
+    over a period with a hole in it. Now `run` records the stretch
+    (`detail.unread_gaps`), the checkup that finds it inside its period is
+    PARTIAL with it named first, and moves past it (said, never as a
+    complete checkup) so a later one over a whole period can be complete."""
+    import asyncio
+    import time
+    from data import engine
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkGap" + "g" * 39, "CkGapTok" + "t" * 36
+    old = _ck_buys("gap_a", W, T, [now - 80000, now - 79900])
+    new = _ck_buys("gap_n", W, T, [now - 40000 + i * 1000 for i in range(6)])
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill({None: (old, None)})
+    try:
+        with _with_env(**_CK_ENV):
+            check("a finished read first",
+                  asyncio.run(WB.run("solana", W))["state"], WB.COMPLETE)
+        c1 = _checkup_press(spawned, W, now - 50000)
+        check("the first checkup is complete", c1["state"], CK.COMPLETE)
+        restore()
+        calls, restore = _patch_backfill({None: (new + old, None)})
+        # The worker's own ordinary pass between checkups: three pages from
+        # the top, short of the mark.
+        with _with_env(**_CK_ENV):
+            WB.request("solana", W, priority=1, force=True)
+            st = asyncio.run(WB.run("solana", W, pages=3))
+        gap = (st["detail"].get("unread_gaps") or [{}])[0]
+        check("the pass moved the mark to the top and recorded the stretch "
+              "it never read",
+              (st["newest_ref"], gap.get("after_ts"), gap.get("before_ts"),
+               gap.get("provider"), gap.get("cut_by")),
+              ("gap_n5", now - 79900, now - 37000, "helius", None))
+        t2 = now + CK.COOLDOWN_S + 1
+        c2 = _checkup_press(spawned, W, t2)
+        r2 = c2["result"]
+        check("the next checkup met the moved mark and is NOT complete: the "
+              "unread stretch leads why",
+              (r2["fetch"]["caught_up"], c2["state"], r2["checked"],
+               r2["why"].startswith("transactions between "),
+               "ran out of pages" in r2["why"],
+               r2["coverage"]["missing"][0] == r2["why"]),
+              (True, CK.PARTIAL, True, True, True, True))
+        ck = engine.one("SELECT ok_at, read_ts FROM wallet_checkups "
+                        "WHERE wallet=?", (W,))
+        check("moved past the hole, said, and never as a complete checkup",
+              (r2["checkpoint"], r2["checkpoint_kept"], ck["ok_at"],
+               ck["read_ts"]),
+              (CK.CP_REBASED, False, c1["last_ok_at"], t2))
+        c3 = _checkup_press(spawned, W, t2 + CK.COOLDOWN_S + 1)
+        check("a later checkup over a period with no hole is complete",
+              (c3["state"], c3["result"]["period"]["since_ts"]),
+              (CK.COMPLETE, t2))
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review_checkup_after_the_mark_was_cleared_is_complete_only_once_the_read_reached_back():
+    """The review, item 2 (second half): `if first or caught_up: F_OK`
+    treated a backfill row with no mark as a wallet's first read even after
+    a complete checkup. `reopen_dormant` clears the mark to re-walk a
+    dormant wallet from the top, so a checkup reading five pages of that
+    walk said COMPLETE "since the last checkup" without reaching back that
+    far. Now it is complete only once the read reached back past where the
+    last checkup read (or the wallet's start)."""
+    import asyncio
+    import time
+    from data import engine
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkReopen" + "r" * 36, "CkReTok" + "t" * 37
+    env = {**_CK_ENV, "BACKFILL_MAX_DAYS": "1"}
+    base = _ck_buys("ro_a", W, T, [now - 5 * 86400, now - 72000])
+    new = _ck_buys("ro_n", W, T, [now - 60000 + i * 1000 for i in range(7)])
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill({None: (base, None)})
+    try:
+        with _with_env(**env):
+            first = asyncio.run(WB.run("solana", W))
+        check("a read cut at the old age bound",
+              (first["state"], first["detail"].get("age_bounded")),
+              (WB.COMPLETE, True))
+        c1 = _checkup_press(spawned, W, now - 70000, env)
+        check("a complete checkup on it", c1["state"], CK.COMPLETE)
+        check("the dormant sweep reopens it: the mark is cleared",
+              (WB.reopen_dormant("solana", W, now=now),
+               WB.get("solana", W)["newest_ref"]), (True, None))
+        restore()
+        calls, restore = _patch_backfill({None: (new + base, None)})
+        c2 = _checkup_press(spawned, W, now + CK.COOLDOWN_S + 1, env)
+        r2 = c2["result"]
+        kept = engine.one("SELECT ok_at, read_ts FROM wallet_checkups "
+                          "WHERE wallet=?", (W,))
+        check("five pages of the re-walk do not reach the last checkup: "
+              "PARTIAL, said, the checkpoint kept",
+              (r2["fetch"]["mode"], r2["fetch"]["pages"], c2["state"],
+               r2["why"].startswith("read back to "), r2["checkpoint"],
+               kept["ok_at"], kept["read_ts"]),
+              ("first_read", 5, CK.PARTIAL, True, CK.CP_KEPT,
+               c1["last_ok_at"], now - 70000))
+        c3 = _checkup_press(spawned, W, now + 2 * (CK.COOLDOWN_S + 1), env)
+        check("the next pass meets the walk's mark and reads on past the "
+              "last checkup: complete",
+              (c3["result"]["fetch"]["caught_up"], c3["state"],
+               c3["result"]["period"]["since_ts"]),
+              (True, CK.COMPLETE, now - 70000))
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review_checkup_prints_its_period_from_when_the_last_checkup_read():
+    """The review, item 4: the period printed from the newest TRADE's time
+    ("since the last checkup (Sep 1 -> Oct 14)" about a checkup run on Oct
+    10), and a checkup that held no trade made the next window the whole
+    record, still labelled "since the last checkup". The checkpoint stores
+    when it read (`read_ts`): the period starts there, and the trade window
+    after the newest trade it held -- or at that read when it held none.
+    A first checkup that reached nothing is a BASELINE, never "checked
+    its whole record" (item 5)."""
+    import time
+    from data import engine
+    from services import wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkPeriod" + "p" * 36, "CkPTok" + "t" * 38
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill({None: ([], None)})
+    try:
+        c1 = _checkup_press(spawned, W, now - 3000)
+        r1 = c1["result"]
+        cp = engine.one("SELECT ok_at, read_ts, through_ts FROM "
+                        "wallet_checkups WHERE wallet=?", (W,))
+        check("an empty first read is a baseline, said as what it is",
+              (c1["state"], r1["checkpoint"], r1["why"], cp["ok_at"],
+               cp["read_ts"], cp["through_ts"]),
+              (CK.PARTIAL, CK.CP_BASELINE,
+               "the provider returned no transactions, so the wallet's "
+               "first transaction is not confirmed", None, now - 3000, None))
+        restore()
+        calls, restore = _patch_backfill(
+            {None: (_ck_buys("pd_b", W, T, [now - 2000]), None)})
+        c2 = _checkup_press(spawned, W, now)
+        r2 = c2["result"]
+        check("the next one runs from that read: period and trade window",
+              (c2["state"], r2["period"]["basis"], r2["period"]["since_ts"],
+               r2["period"]["trades_since_ts"], r2["activity"]["buys"]),
+              (CK.COMPLETE, "since the last checkup", now - 3000, now - 3000,
+               1))
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review_checkup_a_read_cut_by_a_provider_failure_is_partial_and_named():
+    """The review, item 5: a first read returned "checked" over "its whole
+    record so far" whatever happened -- a mid-read failure or quota trip
+    included -- and a normal pass named its error only when the whole read
+    FAILED, so a read cut after page 1 was worded as a fact about the
+    wallet ("more happened since than one checkup reads"). A quota trip
+    part way was never named. Now the failure is the why, the quota is
+    named with its retry time, and a first read is complete only when it
+    reached the start with nothing failing."""
+    import time
+    from audit import helius_quota as HQ
+    from providers.core import Result
+    import providers.solana_history as sh
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, W2, T = "CkCut" + "c" * 39, "CkCutTwo" + "c" * 36, "CkCTok" + "t" * 38
+    hooks = (list(HQ.ON_FLIP), list(HQ.ON_CHANGE))
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill(
+        {None: (_ck_buys("cut_a", W, T, [now - 300, now - 200, now - 100]),
+                None)})
+    try:
+        HQ.ON_FLIP[:], HQ.ON_CHANGE[:] = [], []
+        real_parse, n = sh.parse_page, {"calls": 0}
+
+        async def quota_on_page_two(sigs):
+            n["calls"] += 1
+            if n["calls"] >= 2:
+                HQ.trip(HQ.ALERT, "max usage reached")
+                return Result("rate_limited", provider="helius",
+                              why=HQ.reason(HQ.ALERT),
+                              meta={"quota": True,
+                                    "retry_at": HQ.next_probe_at(HQ.ALERT)})
+            return await real_parse(sigs)
+        sh.parse_page = quota_on_page_two
+        c1 = _checkup_press(spawned, W, now)
+        r1 = c1["result"]
+        check("a first read cut by the quota after page 1: PARTIAL, the "
+              "quota named with when it is asked again, a baseline",
+              (c1["state"], r1["checked"], r1["why"], r1["fetch"]["pages"],
+               r1["fetch"]["quota"], bool(r1["fetch"]["retry_at"]),
+               r1["checkpoint"], c1["last_ok_at"]),
+              (CK.PARTIAL, True, "Helius quota exhausted (HELIUS_API_KEY)", 1,
+               True, True, CK.CP_BASELINE, None))
+        check("and never 'its whole record'",
+              r1["period"]["basis"].startswith("its record as read so far"),
+              True)
+
+        HQ.reset_for_tests()
+        restore()
+        a = _ck_buys("cut_o", W2, T, [now - 9000])
+        calls, restore = _patch_backfill({None: (a, None)})
+        import asyncio
+        with _with_env(**_CK_ENV):
+            asyncio.run(WB.run("solana", W2))
+            # A read waiting in the line: the checkup gives it its own pass.
+            WB.request("solana", W2, priority=1, force=True)
+        restore()
+        new = _ck_buys("cut_n", W2, T, [now - 300, now - 200, now - 100])
+        calls, restore = _patch_backfill({None: (new + a, None)})
+        real_parse, n["calls"] = sh.parse_page, 0
+
+        async def refused_on_page_two(sigs):
+            n["calls"] += 1
+            if n["calls"] >= 2:
+                return Result("failed", provider="helius",
+                              why="stubbed provider refused")
+            return await real_parse(sigs)
+        sh.parse_page = refused_on_page_two
+        c2 = _checkup_press(spawned, W2, now)
+        r2 = c2["result"]
+        check("a normal pass cut after page 1 names the failure, never a "
+              "sentence about the wallet",
+              (c2["state"], r2["fetch"]["mode"],
+               "was cut (stubbed provider refused)" in r2["why"],
+               "more happened since" in r2["why"]),
+              (CK.PARTIAL, "next_pass", True, False))
+    finally:
+        restore()
+        HQ.reset_for_tests()
+        HQ.ON_FLIP[:], HQ.ON_CHANGE[:] = hooks
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review_checkup_a_first_checkup_that_did_not_read_shows_no_money_change():
+    """The review, item 6: a first checkup that did not read compared two
+    snapshots of the same unchanged store and showed "Realised P&L change
+    $0" as "what this checkup's read added" -- unknown shown as zero."""
+    import time
+    from services import wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W = "CkNoRead" + "n" * 36
+    _verdict_wallet_trades(W, now)
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        st = _checkup_press(spawned, W, now, _CK_NO_KEYS)
+        ch = st["result"]["change"]
+        check("blocked: no realised or unrealised change, said why",
+              (st["state"], st["result"]["checked"],
+               ch["realised"]["change"], ch["realised"]["why"],
+               ch["unrealised"]["change"], ch["unrealised"]["why"],
+               ch["realised"]["after"] is not None),
+              (CK.BLOCKED, False, None, "the chain was not read", None,
+               "the chain was not read", True))
+    finally:
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review_checkup_a_busy_checkup_is_its_own_state_never_partly_checked():
+    """The review, item 7: a checkup that found the worker reading the
+    wallet was stored as PARTIAL, so its badge read "partly checked"
+    beside "Not checked." when nothing was read. BUSY is its own state,
+    worded "not checked"."""
+    import io
+    import time
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W = "CkBusy" + "b" * 38
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    real_wait = CK.RUNNING_WAIT_S
+    try:
+        WB.request("solana", W, priority=1, reason="test")
+        check("the worker holds the wallet's read",
+              WB._claim("solana", W, WB._now()), True)
+        CK.RUNNING_WAIT_S = 0
+        st = _checkup_press(spawned, W, now)
+        check("BUSY, not read, the checkpoint kept",
+              (st["state"], st["result"]["checked"],
+               st["result"]["checkpoint"],
+               "the backfill worker is reading" in st["result"]["why"]),
+              (CK.BUSY, False, CK.CP_KEPT, True))
+    finally:
+        CK.RUNNING_WAIT_S = real_wait
+        CK.SPAWN = None
+        CK.reset_for_tests()
+    comp = io.open("dashboard/web/src/components/RecentCheckup.tsx",
+                   encoding="utf-8").read()
+    check("the panel words BUSY as not checked",
+          ('BUSY: "not checked"' in comp), True)
+
+
+def test_review_checkup_the_panel_shows_every_gap_its_history_and_when_it_ran():
+    """The review, items 3 and 8. `missing` was drawn only on a COMPLETE
+    result, so a PARTIAL / BLOCKED / FAILED one showed `why` (missing[0])
+    and dropped every other gap and provider failure; the history read
+    (from / to / whole) and the checkup's start and duration were in the
+    payload and never shown. And "First bought" announced a first buy
+    that a partial or age-bounded history cannot confirm: it says "First
+    buy on record" unless the whole history was read. The server sends
+    exactly what the panel reads."""
+    import io
+    import time
+    from services import wallet_checkup as CK
+    comp = io.open("dashboard/web/src/components/RecentCheckup.tsx",
+                   encoding="utf-8").read()
+    check("every missing line but the banner's why, in every state",
+          ("(r?.coverage?.missing ?? []).filter((m) => m !== r?.why)" in comp,
+           'r.state === "COMPLETE" ? ` · not covered' in comp,
+           "` · not covered: ${missing.join(\"; \")}`" in comp),
+          (True, False, True))
+    check("one muted line: the history read and when the checkup ran",
+          ("History read ${when(hist.from_ts)} → ${when(hist.to_ts)}" in comp,
+           "Started ${stamp(r.started_at)}" in comp,
+           "took ${num(r.elapsed_s)}s" in comp), (True, True, True))
+    # The fifth review (2026-10-14): the panel never says "First bought" --
+    # see test_review6_the_checkup_panel_never_claims_a_first_buy_or_whole_history.
+    check("a first buy is only ever 'on record'",
+          ('["opened", "First buy on record"]' in comp,
+           '"First bought"' in comp.replace('NEVER "First bought"', "")),
+          (True, False))
+    _fresh_store()
+    CK.reset_for_tests()
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        r = _checkup_press(spawned, "CkPanel" + "p" * 37, int(time.time()),
+                           _CK_NO_KEYS)["result"]
+        check("the result carries what the panel reads",
+              (set(r["coverage"]["history"]) >= {"from_ts", "full", "to_ts",
+                                                 "why"},
+               "full" in r["coverage"]["history"],
+               r["started_at"] is not None, r["elapsed_s"] is not None,
+               r["coverage"]["missing"][0] == r["why"]),
+              (True, True, True, True, True))
+    finally:
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review_checkup_a_first_read_says_a_checkup_started_it():
+    """The review, item 9: a checkup's first read was queued at priority 5
+    with no word of who asked, so the backfill wrote "stopped: one bounded
+    pass for a wallet nobody has opened; opening it reads further" -- a
+    person had just pressed the button on the open page, and opening it
+    again queues nothing for a PARTIAL row. The row carries the checkup's
+    reason and its resume says what it was."""
+    import time
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkFirst" + "f" * 37, "CkFTok" + "t" * 38
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill(
+        {None: (_ck_buys("fr_", W, T, [now - i * 100 for i in range(1, 8)]),
+                None)})
+    try:
+        st = _checkup_press(spawned, W, now)
+        row = WB.status("solana", W)
+        check("a bounded first read, its row the checkup's",
+              (st["result"]["fetch"]["pages"], st["state"],
+               st["result"]["checkpoint"], row["reason"], row["priority"]),
+              (CK.CHECKUP_PAGES, CK.PARTIAL, CK.CP_BASELINE,
+               WB.CHECKUP_REASON, CK.CHECKUP_PRIORITY))
+        check("its resume says a checkup read it, never 'nobody has opened'",
+              row["detail"].get("resume"),
+              "stopped: one bounded pass for a recent checkup; Backfill "
+              "history reads further")
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review_checkup_a_refused_claim_never_reads_the_previous_pass_as_its_own():
+    """The review, item 10: when `run` did not claim the row (another read
+    holds it) it answered with the row as it was, and the checkup read the
+    PREVIOUS pass's `detail.refresh` as this read -- a COMPLETE "caught up"
+    over nothing read. The pass is told apart by its time (`at`)."""
+    import asyncio
+    import time
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkClaim" + "k" * 37, "CkKTok" + "t" * 38
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill(
+        {None: (_ck_buys("cl_", W, T, [now - 500]), None)})
+    real_claim, real_now = WB._claim, WB._now
+    try:
+        with _with_env(**_CK_ENV):
+            asyncio.run(WB.run("solana", W))
+        c1 = _checkup_press(spawned, W, now)
+        check("a complete checkup whose refresh caught up",
+              (c1["state"], c1["result"]["fetch"]["caught_up"]),
+              (CK.COMPLETE, True))
+        # Another thread's read claims the row first.
+        WB._claim = lambda chain, addr, t: False
+        WB._now = lambda: real_now() + 100
+        c2 = _checkup_press(spawned, W, now + CK.COOLDOWN_S + 1)
+        check("BUSY: the previous pass is not this one's",
+              (c2["state"], c2["result"]["checked"],
+               c2["result"]["checkpoint"], c2["last_ok_at"]),
+              (CK.BUSY, False, CK.CP_KEPT, c1["last_ok_at"]))
+    finally:
+        WB._claim, WB._now = real_claim, real_now
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review_checkup_a_crash_inside_the_read_puts_the_row_back():
+    """The review, item 11 (and the secrets note): a raise inside `bf.run`
+    left the backfill row RUNNING for 15 minutes -- the worker and the
+    tracked refresh skipped the wallet, its page said the history read was
+    running, and the next checkup waited 90s to say "the backfill worker is
+    reading" (false). One handler (`wallet_backfill.crashed`) for both
+    callers: a newest-pages pass over a finished read goes back to it with
+    the error in `detail.refresh`; an ordinary pass is FAILED and retried.
+    The exception text the page is served is redacted."""
+    import asyncio
+    import inspect
+    import time
+    import providers.solana_history as sh
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, W2, T = "CkCrash" + "x" * 37, "CkCrashTwo" + "x" * 34, "CkXTok" + "t" * 38
+    secret = "SECRETVALUE123"
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    base = _ck_buys("cr_a", W, T, [now - 900])
+    base2 = _ck_buys("cr_b", W2, T, [now - 900])
+    calls, restore = _patch_backfill({None: (base, None)})
+    real_analyse = CK.analyse
+
+    async def boom(sigs):
+        raise RuntimeError("GET https://mainnet.helius-rpc.com/?api-key="
+                           f"{secret} refused")
+    try:
+        with _with_env(**_CK_ENV):
+            asyncio.run(WB.run("solana", W))
+            restore()
+            calls, restore = _patch_backfill({None: (base2, None)})
+            asyncio.run(WB.run("solana", W2))
+        restore()
+        calls, restore = _patch_backfill(
+            {None: (_ck_buys("cr_n", W, T, [now - 100]) + base, None)})
+        sh.parse_page = boom
+        st = _checkup_press(spawned, W, now)
+        row = WB.status("solana", W)
+        check("a crashed refresh: the finished read stands, the error kept "
+              "in its refresh, nothing RUNNING",
+              (st["state"], row["state"], row.get("next_run_ts"),
+               "RuntimeError" in (row["detail"].get("refresh") or {})
+               .get("error", "")),
+              (CK.FAILED, WB.COMPLETE, None, True))
+        check("the served why is redacted",
+              (secret in st["result"]["why"],
+               secret in str(row["detail"].get("refresh"))), (False, False))
+        restore()
+        calls, restore = _patch_backfill(
+            {None: (_ck_buys("cr_m", W2, T, [now - 100]) + base2, None)})
+        sh.parse_page = boom
+        with _with_env(**_CK_ENV):
+            WB.request("solana", W2, priority=1, force=True)
+        st2 = _checkup_press(spawned, W2, now)
+        row2 = WB.get("solana", W2)
+        check("a crashed ordinary pass is FAILED and retried, never RUNNING",
+              (st2["state"], row2["state"], bool(row2["next_run_ts"]),
+               secret in (row2["error"] or "")),
+              (CK.FAILED, WB.FAILED, True, False))
+
+        def analyse_boom(*a, **k):
+            raise RuntimeError(f"https://x.example/?api-key={secret} broke")
+        CK.analyse = analyse_boom
+        restore()
+        calls, restore = _patch_backfill({None: (base, None)})
+        st3 = _checkup_press(spawned, W, now + CK.COOLDOWN_S + 1)
+        check("a checkup that stops stores a redacted why",
+              (st3["state"], secret in st3["result"]["why"]),
+              (CK.FAILED, False))
+    finally:
+        CK.analyse = real_analyse
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+    check("the worker calls the same handler",
+          'crashed(job["chain"], job["wallet"], e, refresh=refresh)'
+          in inspect.getsource(WB.worker), True)
+
+
+def test_review_checkup_a_helius_mark_waits_for_helius_even_with_zerion_set():
+    """The review, item 12: with `ZERION_API_KEY` set and the Helius
+    allowance spent, the quota check never blocked (another provider was
+    usable). Zerion cannot read on from Helius's mark, so every press
+    spent up to five of its 300 calls a day re-reading the newest pages,
+    was always PARTIAL, and showed no retry time. Now it is BLOCKED with
+    the quota reason and when the key is asked again, and nothing reads."""
+    import asyncio
+    import time
+    from audit import helius_quota as HQ
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkZerion" + "z" * 36, "CkZTok" + "t" * 38
+    hooks = (list(HQ.ON_FLIP), list(HQ.ON_CHANGE))
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill(
+        {None: (_ck_buys("zr_", W, T, [now - 500]), None)})
+    try:
+        with _with_env(**_CK_ENV):
+            asyncio.run(WB.run("solana", W))
+        before = WB.get("solana", W)
+        HQ.ON_FLIP[:], HQ.ON_CHANGE[:] = [], []
+        HQ.trip(HQ.ALERT, "max usage reached")
+        n = len(calls)
+        st = _checkup_press(spawned, W, now, {**_CK_ENV,
+                                              "ZERION_API_KEY": "z"})
+        r = st["result"]
+        after = WB.get("solana", W)
+        check("BLOCKED on the quota, the retry time shown, Zerion named",
+              (st["state"], r["checked"], r["fetch"]["quota"],
+               bool(r["fetch"]["retry_at"]),
+               r["why"].startswith("Helius quota exhausted (HELIUS_API_KEY)"),
+               "zerion" in r["why"]),
+              (CK.BLOCKED, False, True, True, True, True))
+        check("and nothing was read: no call, the row untouched",
+              (len(calls) - n, after["finished_ts"], after["state"]),
+              (0, before["finished_ts"], before["state"]))
+    finally:
+        restore()
+        HQ.reset_for_tests()
+        HQ.ON_FLIP[:], HQ.ON_CHANGE[:] = hooks
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review_checkup_reads_are_one_at_a_time_and_capped_per_hour():
+    """The review, item 13: refresh pages counted in neither the background
+    hour nor the tracked refresh's cap, and two 5-page checkups could read
+    beside the deliberately serial worker -- the 60s per-wallet cooldown
+    was the only limit. Now ONE checkup reads at a time, and every
+    checkup's Helius pages count against CHECKUP_PAGES_PER_HOUR: a read is
+    cut to what the hour has left, and a press past it is a 429 that says
+    when."""
+    import asyncio
+    import time
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    A, B = "CkOneA" + "a" * 38, "CkOneB" + "b" * 38
+    W, T = "CkHour" + "h" * 38, "CkHTok" + "t" * 38
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill(
+        {None: (_ck_buys("hr_a", W, T, [now - 900]), None)})
+    try:
+        check("one checkup reads at a time", CK.MAX_RUNNING, 1)
+        CK.start("solana", A, now=now)
+        second = CK.start("solana", B, now=now)
+        check("a second wallet's press while one reads is a 409 that says so",
+              (second["ok"], second["code"]), (False, 409))
+        _checkup_run(spawned, _CK_NO_KEYS)
+        with _with_env(**_CK_ENV, CHECKUP_PAGES_PER_HOUR="2"):
+            asyncio.run(WB.run("solana", W))
+            restore()
+            calls, restore = _patch_backfill(
+                {None: (_ck_buys("hr_n", W, T,
+                                 [now - 300, now - 200, now - 100])
+                        + _ck_buys("hr_a", W, T, [now - 900]), None)})
+            st = _checkup_press(spawned, W, now)
+            check("the read is cut to the hour's room",
+                  (st["result"]["fetch"]["pages"], st["state"]), (2, CK.PARTIAL))
+            again = CK.start("solana", W, now=now + CK.COOLDOWN_S + 1)
+            check("past the hour's pages: a 429 naming the cap and when",
+                  (again["ok"], again["code"],
+                   "CHECKUP_PAGES_PER_HOUR" in again["why"],
+                   bool(again["next_allowed_at"])),
+                  (False, 429, True, True))
+            check("and the page is told the cap", CK.rules()["pages_per_hour"],
+                  2)
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review2_checkup_older_history_read_since_the_last_checkup_is_never_a_money_change():
+    """The second review of Recent Checkup: "Realised P&L change ... since
+    the last checkup" was the change in the WHOLE ledger's realised total,
+    so it also counted older history read since the last checkpoint -- the
+    worker's resume passes, a Backfill history press, this read turning to
+    older pages. A stopped partial read, a complete checkup, Backfill
+    history pressed, then a checkup whose pass met the mark and read two
+    older trades: COMPLETE, no trade in the period, and the panel printed
+    "Realised P&L change +$400". Now the change is left out, with why,
+    whenever older trades were recorded since the last checkup; a period
+    of new trades only still shows its change."""
+    import asyncio
+    import io
+    import time
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W = "CkOlder" + "o" * 37
+    T, TO = "CkONew" + "t" * 38, "CkOOld" + "u" * 38
+    newer = [_sol_swap("ol_s", now - 3000, W, T, "sell", 1.0, 500_000.0),
+             _sol_swap("ol_b", now - 4000, W, T, "buy", 1.0, 1_000_000.0)]
+    older = [_sol_swap("ol_os", now - 85000, W, TO, "sell", 5.0, 1_000_000.0),
+             _sol_swap("ol_ob", now - 85100, W, TO, "buy", 1.0, 1_000_000.0)]
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill({None: (newer + older, None)})
+    try:
+        with _with_env(**_CK_ENV):
+            first = asyncio.run(WB.run("solana", W, pages=2))
+        check("a stopped partial read of the two newest trades",
+              (first["state"], first.get("next_run_ts"), first["newest_ref"]),
+              (WB.PARTIAL, None, "ol_s"))
+        c1 = _checkup_press(spawned, W, now - 2000)
+        check("a complete checkup on it, $50 realised so far",
+              (c1["state"], c1["result"]["change"]["realised"]["after"]),
+              (CK.COMPLETE, 50.0))
+        # Backfill history is pressed: the next pass reads OLDER history.
+        with _with_env(**_CK_ENV):
+            WB.request("solana", W, priority=1, force=True)
+        c2 = _checkup_press(spawned, W, now - 1000)
+        r2 = c2["result"]
+        ch = r2["change"]["realised"]
+        check("the pass met the mark and read two older trades: complete, "
+              "no trade in the period",
+              (r2["fetch"]["mode"], r2["fetch"]["caught_up"], c2["state"],
+               r2["activity"]["trades"], r2["recorded"]),
+              ("next_pass", True, CK.COMPLETE, 0, {"new": 2, "older": 2}))
+        check("no realised change is printed for it: left out with why, "
+              "both totals kept",
+              (ch["change"], ch["before"], ch["after"],
+               (ch["why"] or "").startswith("2 older trades were read since "
+                                            "the last checkup")),
+              (None, 50.0, 450.0, True))
+        check("nor an unrealised one", r2["change"]["unrealised"]["change"],
+              None)
+        restore()
+        calls, restore = _patch_backfill(
+            {None: ([_sol_swap("ol_s2", now - 500, W, T, "sell", 2.0,
+                               500_000.0)] + newer + older, None)})
+        c3 = _checkup_press(spawned, W, now - 400)
+        r3 = c3["result"]
+        check("a period of new trades only shows its change: +$150",
+              (c3["state"], r3["recorded"], r3["change"]["realised"]["change"]),
+              (CK.COMPLETE, {"new": 1, "older": 0}, 150.0))
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+    comp = io.open("dashboard/web/src/components/RecentCheckup.tsx",
+                   encoding="utf-8").read()
+    check("the panel says why a realised change is left out",
+          "no change shown: {rc.why}" in comp, True)
+
+
+def test_review2_checkup_another_providers_mark_is_covered_once_the_read_reaches_back_past_it():
+    """The second review: when another provider wrote the mark (the worker
+    read with Zerion while Helius's hour was spent), Helius can never meet
+    it -- `run` compares a provider only against its own -- so the refresh
+    never caught up and never moved the mark, and a checkup that read all
+    the way back past the mark's time to the wallet's start over ONE new
+    transaction was PARTIAL "more happened since than one checkup reads",
+    on every press. Reading back to the mark's time covers it; short of
+    that, the why names the provider mismatch."""
+    import asyncio
+    import time
+    from data import engine
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkMark" + "m" * 38, "CkMTok" + "t" * 38
+    base = _ck_buys("mk_a", W, T, [now - 9000, now - 8000])
+    one = _ck_buys("mk_n", W, T, [now - 2500])
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill({None: (base, None)})
+    try:
+        with _with_env(**_CK_ENV):
+            check("a complete Helius read",
+                  asyncio.run(WB.run("solana", W))["state"], WB.COMPLETE)
+        c1 = _checkup_press(spawned, W, now - 3000)
+        check("a complete checkup", c1["state"], CK.COMPLETE)
+        row = WB.get("solana", W)
+        d = engine.decode(row["detail"]) or {}
+        engine.execute("UPDATE wallet_backfills SET provider=?, detail=? "
+                       "WHERE chain=? AND wallet=?",
+                       ("zerion", engine.encode({**d, "provider": "zerion"}),
+                        "solana", W), write=True)
+        restore()
+        calls, restore = _patch_backfill({None: (one + base, None)})
+        c2 = _checkup_press(spawned, W, now - 2000)
+        r2 = c2["result"]
+        check("one new transaction, read back past the mark's time: "
+              "complete, though the pass never met another provider's mark",
+              (r2["fetch"]["caught_up"], r2["fetch"]["pages"],
+               r2["fetch"]["read_from_ts"] <= now - 8000, c2["state"],
+               r2["checkpoint"]),
+              (False, 3, True, CK.COMPLETE, CK.CP_COMPLETE))
+        restore()
+        calls, restore = _patch_backfill(
+            {None: (_ck_buys("mk_m", W, T,
+                             [now - 1500 + i * 10 for i in range(6)])
+                    + one + base, None)})
+        c3 = _checkup_press(spawned, W, now - 1000)
+        why = c3["result"]["why"] or ""
+        check("short of the mark's time: PARTIAL, worded as the mismatch, "
+              "never as how much the wallet did",
+              (c3["state"], "was read by zerion" in why,
+               "helius cannot read on from another provider's mark" in why,
+               "more happened since" in why, c3["result"]["checkpoint"]),
+              (CK.PARTIAL, True, True, False, CK.CP_KEPT))
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review2_checkup_a_gap_its_own_pass_left_is_never_named_again_by_the_next():
+    """The second review: the gap filter was `at >= read_ts`, and `read_ts`
+    is the checkup's START while a gap its own pass leaves is stamped with
+    that pass's time -- always later. So the checkup after one that named a
+    hole and moved past it (rebased) found the same hole inside its own
+    period and was PARTIAL/rebased again, though everything since was read
+    whole. The checkpoint keeps the gaps its checkup weighed, and the next
+    one never names them again. Timed as production runs: each checkup
+    starts before its pass."""
+    import asyncio
+    import time
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkOnce" + "q" * 38, "CkQTok" + "t" * 38
+    old = _ck_buys("on_o", W, T, [now - 90000 + i * 100 for i in range(12)])
+    new = _ck_buys("on_n", W, T, [now - 900 + i * 10 for i in range(7)])
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill({None: (old, None)})
+    try:
+        with _with_env(**_CK_ENV):
+            WB.request("solana", W, priority=1, force=True)
+            first = asyncio.run(WB.run("solana", W, pages=2))
+        check("a read that resumes",
+              (first["state"], bool(first.get("next_run_ts"))),
+              (WB.PARTIAL, True))
+        c1 = _checkup_press(spawned, W, now - 1000)
+        check("a complete checkup: its pass met the mark",
+              (c1["state"], c1["result"]["fetch"]["mode"]),
+              (CK.COMPLETE, "next_pass"))
+        restore()
+        calls, restore = _patch_backfill({None: (new + old, None)})
+        c2 = _checkup_press(spawned, W, now - 500)
+        r2 = c2["result"]
+        gap = (WB.status("solana", W)["detail"].get("unread_gaps")
+               or [{}])[0]
+        check("its own pass ran out before the mark: a gap stamped after the "
+              "checkup began, named, moved past",
+              (r2["fetch"]["mode"], c2["state"], r2["checkpoint"],
+               int(gap.get("at") or 0) >= now - 500,
+               (r2["why"] or "").startswith("transactions between ")),
+              ("next_pass", CK.PARTIAL, CK.CP_REBASED, True, True))
+        c3 = _checkup_press(spawned, W, now - 400)
+        r3 = c3["result"]
+        check("the next checkup over a whole period is complete and names "
+              "no gap",
+              (r3["fetch"]["caught_up"], c3["state"], r3["fetch"]["gaps"],
+               any("never read" in m for m in r3["coverage"]["missing"])),
+              (True, CK.COMPLETE, [], False))
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review2_checkup_an_unread_gap_is_never_whole_history_or_a_first_buy():
+    """The second review: `coverage.history` came from `history_coverage`
+    and `full_history`, and neither read `detail.unread_gaps` -- beside
+    "transactions between ... were never read" the panel said "its whole
+    history" and went back to "First bought", which can announce a first
+    buy whose earlier buy is in the unread stretch (item 8 again).
+    `wallet_terminal.history_complete` shared the predicate. An unread gap
+    is not whole history, on every surface that reads it."""
+    import asyncio
+    import time
+    from services import (wallet_backfill as WB, wallet_checkup as CK,
+                          wallet_ledger as WL, wallet_quality as WQ,
+                          wallet_terminal as WT)
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkWhole" + "w" * 37, "CkWTok" + "t" * 38
+    old = _ck_buys("wh_a", W, T, [now - 80000, now - 79900])
+    new = _ck_buys("wh_n", W, T, [now - 40000 + i * 1000 for i in range(6)])
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill({None: (old, None)})
+    try:
+        with _with_env(**_CK_ENV):
+            asyncio.run(WB.run("solana", W))
+        c1 = _checkup_press(spawned, W, now - 50000)
+        check("read to its first transaction: whole history, before any gap",
+              (WB.full_history(WB.status("solana", W)),
+               c1["result"]["coverage"]["history"]["full"]), (True, True))
+        restore()
+        calls, restore = _patch_backfill({None: (new + old, None)})
+        with _with_env(**_CK_ENV):
+            WB.request("solana", W, priority=1, force=True)
+            asyncio.run(WB.run("solana", W, pages=3))
+        st = WB.status("solana", W)
+        cov = WB.history_coverage(st)
+        check("the gap's row still reached the start, and is NOT whole "
+              "history: said, the gap listed",
+              (bool(st["reached_start"]), WB.full_history(st), cov["full"],
+               cov["why"], len(cov["gaps"]), cov["gaps"][0] in cov["missing"]),
+              (True, False, False,
+               "read to its first transaction, but 1 stretch was never read",
+               1, True))
+        book = WL.ledger("solana", W)
+        prof = {"backfill": WT._backfill("solana", W),
+                "coverage_mode": WT.COVERAGE_BACKFILLED}
+        check("the wallet page's history_complete reads it too, by both of "
+              "its routes",
+              (bool(prof["backfill"]["unread_gaps"]),
+               WT.history_complete(prof),
+               WQ.coverage_for("solana", [W], {W: book})[W][
+                   "history_complete"]),
+              (True, False, False))
+        c2 = _checkup_press(spawned, W, now - 100)
+        r2 = c2["result"]
+        hist = r2["coverage"]["history"]
+        check("the checkup names the gap once and never prints whole history "
+              "(the panel's First bought / its whole history read `full`)",
+              (c2["state"], hist["full"], hist["why"],
+               r2["coverage"]["missing"].count(r2["why"])),
+              (CK.PARTIAL, False,
+               "read to its first transaction, but 1 stretch was never read",
+               1))
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review2_checkup_a_read_cut_by_the_hourly_cap_says_so_and_zero_only_switches_reads_off():
+    """The second review: with the hour's cap cutting the budget under
+    CHECKUP_PAGES, a refresh that missed the mark still said "more happened
+    since than one checkup reads" -- the cap cut it, not how much the
+    wallet did. And CHECKUP_PAGES_PER_HOUR=0, which the constant says only
+    switches the Helius reads off, made every Solana press a 429: no
+    summary from the store at all. Now the cap is the why, and 0 runs the
+    checkup BLOCKED with nothing read."""
+    import asyncio
+    import time
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkCap" + "c" * 39, "CkCTok" + "t" * 38
+    base = _ck_buys("cp_a", W, T, [now - 9000])
+    env2 = {**_CK_ENV, "CHECKUP_PAGES_PER_HOUR": "2"}
+    env0 = {**_CK_ENV, "CHECKUP_PAGES_PER_HOUR": "0"}
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill({None: (base, None)})
+    try:
+        with _with_env(**_CK_ENV):
+            asyncio.run(WB.run("solana", W))
+        restore()
+        calls, restore = _patch_backfill(
+            {None: (_ck_buys("cp_n", W, T, [now - 300, now - 200, now - 100])
+                    + base, None)})
+        st = _checkup_press(spawned, W, now - 50, env2)
+        r = st["result"]
+        why = r["why"] or ""
+        check("cut to the hour's room and worded as the cap",
+              (r["fetch"]["pages"], st["state"], r["fetch"]["capped"],
+               "CHECKUP_PAGES_PER_HOUR" in why, "more happened since" in why),
+              (2, CK.PARTIAL, True, True, False))
+        n = len(calls)
+        with _with_env(**env0):
+            got = CK.start("solana", W, now=now + CK.COOLDOWN_S)
+            check("0: a press is not a 429", (got["ok"], got["state"]),
+                  (True, CK.RUNNING))
+        _checkup_run(spawned, env0)
+        st0 = CK.status("solana", W)
+        r0 = st0["result"]
+        check("BLOCKED, not read, said as switched off, nothing called, the "
+              "store still summarised, the checkpoint kept",
+              (st0["state"], r0["checked"],
+               "switched off (CHECKUP_PAGES_PER_HOUR=0)" in (r0["why"] or ""),
+               len(calls) - n, isinstance(r0["activity"]["trades"], int),
+               r0["checkpoint"]),
+              (CK.BLOCKED, False, True, 0, True, CK.CP_KEPT))
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def _ck_evm_chain(now):
+    """An Ethereum wallet's history behind a stubbed Etherscan: `add(block,
+    ts)` puts one buy on chain (0.1 ETH out, 1,000 tokens in, one hash);
+    `calls` logs every (action, startblock, endblock) the backfill asked."""
+    from providers import etherscan
+    from providers.core import Result
+    W, TK, R0 = "0x" + "a1" * 20, "0x" + "c2" * 20, "0x" + "e3" * 20
+    txl, tok, calls = [], [], []
+
+    def add(block, ts):
+        h = "0x%064x" % block
+        txl.append({"hash": h, "from": W, "to": R0, "value": str(10 ** 17),
+                    "blockNumber": str(block), "timeStamp": str(ts),
+                    "isError": "0"})
+        tok.append({"hash": h, "from": R0, "to": W, "contractAddress": TK,
+                    "tokenSymbol": "TK", "value": str(1000 * 10 ** 18),
+                    "tokenDecimal": "18", "blockNumber": str(block),
+                    "timeStamp": str(ts)})
+
+    async def account(chain, action, wallet, *, startblock=0, endblock=None,
+                      page=1, offset=None, priority=5):
+        calls.append((action, startblock, endblock))
+        src = {"txlist": txl, "tokentx": tok, "txlistinternal": []}[action]
+        hi = endblock if endblock is not None else 10 ** 12
+        rows = sorted((x for x in src
+                       if startblock <= int(x["blockNumber"]) <= hi),
+                      key=lambda x: -int(x["blockNumber"]))
+        return Result("ok", provider="etherscan", data=rows[:etherscan.PAGE])
+    return W, add, account, calls
+
+
+_CK_EVM_ENV = {"ETHERSCAN_API_KEY": "k", "BSCSCAN_API_KEY": None,
+               "ZERION_API_KEY": None, "ALCHEMY_API_KEY": None,
+               "COINGECKO_API_KEY": None, "HELIUS_API_KEY": None,
+               "HELIUS_BACKFILL_API_KEY": None, "SOLSCAN_API_KEY": None}
+
+
+def test_review3_checkup_an_evm_pass_that_read_only_older_history_is_never_complete():
+    """The third review (HIGH): Etherscan (Ethereum / Robinhood) and Alchemy
+    read "new" only once a wallet's history read reached its start; before
+    that a pass pages OLDER from the stored cursor. That pass's oldest time
+    is always before the mark, so "read back past the mark's time" made the
+    checkup COMPLETE -- checkpoint moved, 0 trades -- while two new trades
+    on chain were never read. Only a pass that STARTED at the newest
+    transaction (`last_run.from_top`, decided in `run` from the pages the
+    reader handed back) may say what is new; the older-history pass is
+    PARTIAL, named, and the checkup is complete once a read from the top
+    meets the mark."""
+    import asyncio
+    import time
+    import providers.prices as pp
+    from data import engine
+    from providers import etherscan
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, add, account, calls = _ck_evm_chain(now)
+    for i in range(1, 13):
+        add(i * 100, now - 90000 + i * 100)
+
+    async def _noop(*a, **k):
+        return None
+
+    async def prices(chain, timestamps):
+        return {int(t): 2000.0 for t in timestamps}
+    saved = (etherscan.account, etherscan.PAGE, WB._name_tokens,
+             pp.native_prices)
+    etherscan.account, etherscan.PAGE = account, 2
+    WB._name_tokens, pp.native_prices = _noop, prices
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+
+    def press(t):
+        got = CK.start("ethereum", W, now=t)
+        if not got.get("ok"):
+            raise AssertionError(f"the checkup did not start: {got}")
+        _checkup_run(spawned, _CK_EVM_ENV)
+        return CK.status("ethereum", W)
+
+    def new_trades():
+        return engine.scalar("SELECT COUNT(*) FROM trades WHERE chain=? AND "
+                             "wallet=? AND ts>=?", ("ethereum", W, now - 600),
+                             default=None)
+    try:
+        with _with_env(**_CK_EVM_ENV):
+            WB.request("ethereum", W, priority=5, force=True)
+            first = asyncio.run(WB.run("ethereum", W, pages=1))
+        check("a stopped Etherscan read that has not reached its start",
+              (first["state"], bool(first["reached_start"]),
+               first.get("next_run_ts"), first["provider"]),
+              (WB.PARTIAL, False, None, "etherscan"))
+        add(5000, now - 500)                        # a NEW trade on chain
+        n = len(calls)
+        c1 = press(now - 300)
+        r1, f1 = c1["result"], c1["result"]["fetch"]
+        check("the pass paged older from the stored cursor (the call)",
+              calls[n], ("txlist", 0, 1099))
+        check("it read only older history: PARTIAL, never complete, the "
+              "older-history read named, the new trade not read",
+              (f1["mode"], f1["from_top"], f1["caught_up"], c1["state"],
+               r1["checkpoint"] != CK.CP_COMPLETE, c1["last_ok_at"],
+               "older history" in (r1["why"] or ""),
+               "nothing after" in (r1["why"] or ""), new_trades()),
+              ("next_pass", False, False, CK.PARTIAL, True, None, True, True,
+               0))
+        add(5100, now - 100)                        # and a second one
+        c2 = press(now - 300 + CK.COOLDOWN_S + 1)
+        r2 = c2["result"]
+        check("the next checkup reads on to the start, still from the "
+              "cursor: PARTIAL, the checkpoint kept, neither trade read",
+              (r2["fetch"]["from_top"], c2["state"], r2["checkpoint"],
+               c2["last_ok_at"], new_trades(),
+               bool(WB.get("ethereum", W)["reached_start"])),
+              (False, CK.PARTIAL, CK.CP_KEPT, None, 0, True))
+        c3 = press(now - 300 + 2 * (CK.COOLDOWN_S + 1))
+        r3 = c3["result"]
+        check("once the read reached its start, a pass from the top meets "
+              "the mark: complete, and both new trades are in the period",
+              (r3["fetch"]["mode"], r3["fetch"]["from_top"],
+               r3["fetch"]["caught_up"], c3["state"], r3["checkpoint"],
+               new_trades(), r3["activity"]["trades"]),
+              ("refresh", True, True, CK.COMPLETE, CK.CP_COMPLETE, 2, 2))
+    finally:
+        (etherscan.account, etherscan.PAGE, WB._name_tokens,
+         pp.native_prices) = saved
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review3_checkup_another_providers_frozen_mark_never_keeps_every_later_checkup_partial():
+    """The third review: a Helius refresh never moves a mark another
+    provider wrote (`run` restores it when the pass did not catch up), and
+    the second round compared every checkup with that FROZEN time. Once the
+    wallet had more since the foreign mark than one checkup's pages, every
+    later checkup was PARTIAL, checkpoint kept, "the rest is left for the
+    next read" -- a read nothing would ever make. A read from the top that
+    reaches back past the LAST CHECKPOINT's read covers the period; short
+    of it the why names the unread stretch and promises nothing."""
+    import asyncio
+    import time
+    from data import engine
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkFroz" + "f" * 38, "CkFTok" + "t" * 38
+    base = _ck_buys("fz_a", W, T, [now - 9000, now - 8000])
+    mid = _ck_buys("fz_m", W, T, [now - 6000, now - 5000, now - 4000,
+                                  now - 3000])
+    new = _ck_buys("fz_n", W, T, [now - 1500, now - 1400])
+    busy = _ck_buys("fz_b", W, T, [now - 930 + i * 5 for i in range(7)])
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill({None: (base, None)})
+
+    def mark():
+        row = WB.get("solana", W)
+        return ((engine.decode(row["detail"]) or {}).get("provider"),
+                row["newest_ts"] - now)
+    try:
+        with _with_env(**_CK_ENV):
+            asyncio.run(WB.run("solana", W))
+        check("a complete checkup", _checkup_press(spawned, W, now - 7000)[
+            "state"], CK.COMPLETE)
+        row = WB.get("solana", W)
+        d = engine.decode(row["detail"]) or {}
+        engine.execute("UPDATE wallet_backfills SET provider=?, detail=? "
+                       "WHERE chain=? AND wallet=?",
+                       ("zerion", engine.encode({**d, "provider": "zerion"}),
+                        "solana", W), write=True)
+        restore()
+        calls, restore = _patch_backfill({None: (mid + base, None)})
+        c2 = _checkup_press(spawned, W, now - 2000)
+        check("read back to the foreign mark's time: complete, the mark "
+              "frozen where zerion wrote it",
+              (c2["state"], mark()), (CK.COMPLETE, ("zerion", -8000)))
+        restore()
+        calls, restore = _patch_backfill({None: (new + mid + base, None)})
+        n = len(calls)
+        t3 = now - 1000
+        c3 = _checkup_press(spawned, W, t3)
+        r3 = c3["result"]
+        check("two new trades; the read from the top passed the last "
+              "checkpoint's read (not the frozen mark): COMPLETE",
+              (calls[n], r3["fetch"]["mode"], r3["fetch"]["from_top"],
+               r3["fetch"]["caught_up"],
+               now - 8000 < r3["fetch"]["read_from_ts"] <= now - 2000,
+               c3["state"], r3["checkpoint"], r3["activity"]["trades"],
+               mark()),
+              (None, "refresh", True, False, True, CK.COMPLETE,
+               CK.CP_COMPLETE, 2, ("zerion", -8000)))
+        c4 = _checkup_press(spawned, W, t3 + CK.COOLDOWN_S + 1)
+        check("and the one after, nothing new: COMPLETE again",
+              (c4["state"], c4["result"]["activity"]["trades"]),
+              (CK.COMPLETE, 0))
+        restore()
+        calls, restore = _patch_backfill(
+            {None: (busy + new + mid + base, None)})
+        t5 = t3 + 2 * (CK.COOLDOWN_S + 1)
+        c5 = _checkup_press(spawned, W, t5)
+        r5 = c5["result"]
+        why = r5["why"] or ""
+        check("more since than five pages: PARTIAL, the unread stretch named, "
+              "no next read promised, the checkpoint kept",
+              (c5["state"], r5["checkpoint"], "was read by zerion" in why,
+               "or the last checkup's read" in why,
+               "were not read" in why, "next read" in why,
+               c5["checkpoint_at"]),
+              (CK.PARTIAL, CK.CP_KEPT, True, True, True, False,
+               t3 + CK.COOLDOWN_S + 1))
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def _ck_gap_after_age_bound(W, T, now, env, spawned):
+    """An age-bounded read (BACKFILL_MAX_DAYS=1), a complete checkup on it,
+    then the worker's ordinary 3-page pass short of the mark: one unread
+    gap. Returns (first checkup's status, restore)."""
+    import asyncio
+    from services import wallet_backfill as WB
+    base = _ck_buys(T[:4] + "a", W, T, [now - 5 * 86400, now - 72000])
+    new = _ck_buys(T[:4] + "n", W, T, [now - 60000 + i * 1000
+                                       for i in range(6)])
+    calls, restore = _patch_backfill({None: (base, None)})
+    with _with_env(**env):
+        asyncio.run(WB.run("solana", W))
+    c1 = _checkup_press(spawned, W, now - 70000, env)
+    restore()
+    calls, restore = _patch_backfill({None: (new + base, None)})
+    with _with_env(**env):
+        WB.request("solana", W, priority=1, force=True)
+        asyncio.run(WB.run("solana", W, pages=3))
+    return c1, restore
+
+
+def test_review3_a_dormant_rewalk_that_reached_the_start_clears_the_gaps_it_reread():
+    """The third review (low): once a row had an unread gap, `full_history`
+    was False for good -- nothing cleared `detail.unread_gaps` -- though
+    `reopen_dormant` re-walks the read from the NEWEST transaction to the
+    first and so re-reads every gap. After that walk completed the wallet
+    still read as not whole history (MEASURED, never VERIFIED; young-wallet
+    windows refused). Now `run` drops the gaps recorded before the reopening
+    once the walk reaches the start; a gap recorded since stays."""
+    import asyncio
+    import time
+    from data import engine
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkRewalk" + "w" * 36, "CkRwTok" + "t" * 37
+    env = {**_CK_ENV, "BACKFILL_MAX_DAYS": "1"}
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    restore = lambda: None                                   # noqa: E731
+    try:
+        c1, restore = _ck_gap_after_age_bound(W, T, now, env, spawned)
+        st = WB.status("solana", W)
+        check("an age-bounded read with one unread gap: not whole history",
+              (c1["state"], len(WB.unread_gaps(st)), WB.full_history(st)),
+              (CK.COMPLETE, 1, False))
+        t_re = int(WB.unread_gaps(st)[0]["at"]) + 5
+        check("the dormant sweep reopens it",
+              WB.reopen_dormant("solana", W, now=t_re), True)
+        # A gap recorded AFTER the reopening is not inside the walk: kept.
+        row = WB.get("solana", W)
+        d = engine.decode(row["detail"]) or {}
+        later = {"after_ts": now - 50, "before_ts": now - 10,
+                 "at": t_re + 1, "provider": "helius", "cut_by": None}
+        engine.execute("UPDATE wallet_backfills SET detail=? WHERE chain=? "
+                       "AND wallet=?", (engine.encode(
+                           {**d, "unread_gaps": [later, *d["unread_gaps"]]}),
+                           "solana", W), write=True)
+        with _with_env(**env):
+            for _ in range(6):
+                st = asyncio.run(WB.run("solana", W))
+                if st["state"] == WB.COMPLETE:
+                    break
+        check("the re-walk reached the start and dropped only the gap it "
+              "re-read",
+              (st["state"], bool(st["reached_start"]),
+               [g["at"] for g in WB.unread_gaps(st)],
+               st["detail"]["reopened"].get("gaps_reread")),
+              (WB.COMPLETE, True, [t_re + 1], 1))
+        engine.execute("UPDATE wallet_backfills SET detail=? WHERE chain=? "
+                       "AND wallet=?", (engine.encode(
+                           {**st["detail"], "unread_gaps": []}), "solana", W),
+                       write=True)
+        st = WB.status("solana", W)
+        check("with the later gap gone too: whole history again, on the "
+              "shared predicate and the describer",
+              (WB.full_history(st), WB.history_coverage(st)["why"]),
+              (True, "read to its first transaction"))
+        c2 = _checkup_press(spawned, W, now + CK.COOLDOWN_S + 10, env)
+        check("and the checkup's history line says so",
+              c2["result"]["coverage"]["history"]["full"], True)
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review3_checkup_an_earlier_gap_is_named_on_the_history_line_of_a_read_short_of_its_start():
+    """The third review (low): `_coverage` leaves a gap an earlier checkup
+    named out of "not covered" and relies on the history line, but
+    `history_coverage` worded gaps only for a read that reached its start
+    with no age bound. An age-bounded read (or one short of its start)
+    printed "History read A -> B · read back to ..." with no word of the
+    stretch inside it never read. Every history sentence names its gaps."""
+    import time
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, T = "CkHline" + "h" * 37, "CkHlTok" + "t" * 37
+    env = {**_CK_ENV, "BACKFILL_MAX_DAYS": "1"}
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    restore = lambda: None                                   # noqa: E731
+    try:
+        c1, restore = _ck_gap_after_age_bound(W, T, now, env, spawned)
+        c2 = _checkup_press(spawned, W, now + CK.COOLDOWN_S + 1, env)
+        check("the checkup that finds the gap names it and moves past it",
+              (c2["state"], c2["result"]["checkpoint"]),
+              (CK.PARTIAL, CK.CP_REBASED))
+        c3 = _checkup_press(spawned, W, now + 2 * (CK.COOLDOWN_S + 1), env)
+        r3 = c3["result"]
+        hist = r3["coverage"]["history"]
+        gap = WB.gap_line(WB.unread_gaps(WB.status("solana", W))[0])
+        check("the next one does not list it as not covered by itself, and "
+              "its history line still says a stretch was never read",
+              (c3["state"], gap in r3["coverage"]["missing"], hist["full"],
+               "where the age bound cut it" in (hist["why"] or ""),
+               (hist["why"] or "").endswith("1 stretch was never read")),
+              (CK.COMPLETE, False, False, True, True))
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review3_checkup_a_wallet_removed_by_hand_is_never_promised_to_the_roster_pass():
+    """Merging the permanent roster (.438) into the checkup: a wallet the
+    OWNER removed is never re-added by any roster pass, so the checkup's
+    "now meets the Good rule -- the roster pass decides" promised a
+    promotion that never comes. It says the wallet stays off until the
+    owner adds it back, and still changes nothing."""
+    import time
+    from services import (wallet_checkup as CK, wallet_quality as Q,
+                          wallet_roster as R)
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    G = _roster_wallet("CkRmv", 1)
+    R.build(now=now - 10)
+    R.observe("solana", G, _roster_put(G, _roster_q("PROVEN")), now=now)
+    _verdict_wallet_trades(G, now)
+    check("the owner removes it", R.remove("solana", G, now=now)["ok"], True)
+
+    def scripted(chain, wallets, now=None):
+        for w in wallets:
+            yield w, {"quality": _roster_q("PROVEN"),
+                      "horizons": {"all": {"realised_usd": 360.0,
+                                           "realised_state": "measured",
+                                           "graded_positions": 6}},
+                      "coverage": {"coverage_mode": "backfilled",
+                                   "history_complete": True}}
+    real = Q.iter_wallets
+    Q.iter_wallets = scripted
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        CK.start("solana", G, now=now + 1)
+        _checkup_run(spawned, _CK_NO_KEYS)
+        ro = CK.status("solana", G)["result"]["verdict"]["roster"]
+        m = R.membership("solana", G)
+        check("meets the rule, removed by hand: said so, nothing promised, "
+              "nothing changed",
+              (ro["meets_rule"], ro["member"], ro["note"],
+               ro["membership_changed_by_checkup"], m["good"],
+               bool(m["removed"])),
+              (True, False, "meets the Good rule — removed by you, so it "
+               "stays off until you add it back", False, False, True))
+    finally:
+        Q.iter_wallets = real
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review6_the_checkup_panel_never_claims_a_first_buy_or_whole_history():
+    """The fifth checkup review, 2026-10-14: after four rounds the panel
+    could STILL print "First bought" and "its whole history" over a stretch
+    the checkup knew was unread -- a kept PARTIAL checkup, an EVM baseline
+    built from older-history pages. A checkup reads five pages; it can never
+    vouch for a first buy or a whole history, so the panel never says either
+    (claiming less than was read is allowed). And `checkup_begin` writes the
+    row before `_checkup` runs, so a missing row is a failed READ: it now
+    stops (FAILED, checkpoint and stretches untouched) instead of running as
+    a first checkup that stored stretches=[] over every unread stretch."""
+    import asyncio
+    import io
+    from services import wallet_checkup as CK
+    comp = io.open("dashboard/web/src/components/RecentCheckup.tsx",
+                   encoding="utf-8").read()
+    check("never 'First bought' and never 'its whole history' on the panel",
+          ("First bought" in comp.replace('NEVER "First bought"', ""),
+           "· its whole history" in comp),
+          (False, False))
+    check("the history line names stretches only, never completeness",
+          '+ (!hist.full && hist.why ? ` · ${hist.why}` : "")' in comp, True)
+    keep = CK._stored
+    finished = []
+    import data.repo as repo
+    keep_finish = repo.checkup_finish
+    try:
+        CK._stored = lambda chain, wallet: None
+        repo.checkup_finish = lambda *a, **k: finished.append((a, k))
+        try:
+            asyncio.run(CK._checkup("solana", "Rv6Store" + "s" * 36, 1_800_000_000))
+            raised = None
+        except RuntimeError as e:
+            raised = str(e)
+    finally:
+        CK._stored = keep
+        repo.checkup_finish = keep_finish
+    check("an unreadable checkup row stops the checkup instead of running it as a first one",
+          (bool(raised) and "could not be read" in raised, finished), (True, []))
+
+
+def test_review5_checkup_a_refresh_short_of_the_mark_keeps_its_stretch_on_the_checkup_row_until_its_own_read_covers_it():
+    """The fourth review (medium), fixed in the fifth INSIDE THE CHECKUP: a
+    refresh that runs out short of the mark puts the mark back and records
+    nothing in the backfill row. The first checkup -- a BASELINE -- said
+    "transactions between X and Y were not read" once and moved its
+    checkpoint; the next read back past it, was COMPLETE with history
+    full=True, and the panel called a token "First bought" whose first buys
+    sat in the stretch nobody read. (Round 4 recorded it as a backfill gap
+    and clipped gaps by each pass's oldest time; that erased gaps nothing
+    read and was undone.) Now the checkup keeps the stretch on its OWN row
+    (`wallet_checkups.stretches`), every later checkup names it and is never
+    full -- a blocked one, and one that stopped on an exception, included --
+    and only a checkup whose own read MET the mark clears it."""
+    import asyncio
+    import time
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W = "CkStr5" + "s" * 38
+    T, T2 = "CkStTok" + "t" * 37, "CkStTo2" + "u" * 37
+    base = _ck_buys("s5_a", W, T, [now - 90000, now - 89000])
+    busy = _ck_buys("s5_b", W, T, [now - 4800 + i * 100 for i in range(5)])
+    first_t2 = _ck_buys("s5_f", W, T2, [now - 4900, now - 4850])
+    new_t2 = _ck_buys("s5_n", W, T2, [now - 1100, now - 1000])
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    real_fetch, real_pages = CK._fetch, CK.CHECKUP_PAGES
+    calls, restore = _patch_backfill({None: (base, None)})
+    try:
+        with _with_env(**_CK_ENV):
+            asyncio.run(WB.run("solana", W))
+        mark = WB.get("solana", W)["newest_ts"]
+        restore()
+        calls, restore = _patch_backfill({None: (busy + first_t2 + base,
+                                                 None)})
+        t1 = now - 3000
+        c1 = _checkup_press(spawned, W, t1)
+        r1 = c1["result"]
+        kept = [(s["after_ts"], s["before_ts"])
+                for s in CK._stored("solana", W)["stretches"]]
+        check("a refresh short of the mark: the baseline keeps the stretch "
+              "on the checkup's own row, and the backfill row is untouched",
+              (c1["state"], r1["checkpoint"], kept,
+               [(s["after_ts"], s["before_ts"])
+                for s in r1["unread_stretches"]],
+               WB.unread_gaps(WB.status("solana", W)),
+               WB.get("solana", W)["newest_ts"] == mark),
+              (CK.PARTIAL, CK.CP_BASELINE, [(mark, now - 4800)],
+               [(mark, now - 4800)], [], True))
+        check("and its history line names it, never whole",
+              (r1["coverage"]["history"]["full"],
+               "a checkup's read did not reach transactions between"
+               in r1["coverage"]["history"]["why"]),
+              (False, True))
+        restore()
+
+        calls, restore = _patch_backfill(
+            {None: (new_t2 + busy + first_t2 + base, None)})
+        c2 = _checkup_press(spawned, W, t1 + CK.COOLDOWN_S + 1)
+        r2 = c2["result"]
+        hist = r2["coverage"]["history"]
+        opened = [p["token"] for p in r2["positions"]["opened"]]
+        check("the next checkup covers its own period (COMPLETE) but still "
+              "names the stretch: full False, so the panel says 'First buy "
+              "on record', never 'First bought'",
+              (c2["state"], hist["full"], "never read" in hist["why"],
+               "a checkup's read did not reach" in hist["why"],
+               r2["fetch"]["full"], T2 in opened,
+               len(CK._stored("solana", W)["stretches"]),
+               r2["stretches_cleared"]),
+              (CK.COMPLETE, False, True, True, False, True, 1, []))
+
+        c3 = _checkup_press(spawned, W, t1 + 2 * (CK.COOLDOWN_S + 1),
+                            env={**_CK_ENV, "CHECKUP_PAGES_PER_HOUR": "0"})
+        check("a blocked checkup read nothing: it carries the stretch",
+              (c3["state"], c3["result"]["coverage"]["history"]["full"],
+               len(CK._stored("solana", W)["stretches"])),
+              (CK.BLOCKED, False, 1))
+
+        async def boom(*a, **k):
+            raise RuntimeError("stubbed read failure")
+        CK._fetch = boom
+        c4 = _checkup_press(spawned, W, t1 + 3 * (CK.COOLDOWN_S + 1))
+        CK._fetch = real_fetch
+        check("a checkup that stopped on an exception decided nothing: the "
+              "stretch stays",
+              (c4["state"], len(CK._stored("solana", W)["stretches"])),
+              (CK.FAILED, 1))
+
+        # A checkup whose own refresh MEETS the mark read every transaction
+        # from the newest down to it: the stretch goes, and the history is
+        # whole again.
+        CK.CHECKUP_PAGES = 20
+        c5 = _checkup_press(
+            spawned, W, t1 + 4 * (CK.COOLDOWN_S + 1),
+            env={**_CK_ENV, "BACKFILL_MAX_PAGES": "20",
+                 "CHECKUP_PAGES_PER_HOUR": "100"})
+        r5 = c5["result"]
+        check("a read that met the mark clears it",
+              (c5["state"], r5["fetch"]["caught_up"],
+               r5["fetch"]["read_down_to"] == mark,
+               [(s["after_ts"], s["before_ts"])
+                for s in r5["stretches_cleared"]],
+               CK._stored("solana", W)["stretches"],
+               r5["coverage"]["history"]["full"],
+               r5["coverage"]["history"]["why"]),
+              (CK.COMPLETE, True, True, [(mark, now - 4800)], [], True,
+               "read to its first transaction"))
+    finally:
+        restore()
+        CK._fetch, CK.CHECKUP_PAGES = real_fetch, real_pages
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+    # The bound: past STRETCHES_KEPT the two oldest merge, never dropped --
+    # the oldest is a stretch nothing read.
+    many = [{"after_ts": 1000 * k, "before_ts": 1000 * k + 500, "at": k,
+             "provider": "helius", "cut_by": None} for k in range(1, 8)]
+    b = CK._bounded(many)
+    check("seven stretches: five kept, the oldest start kept, merged ones "
+          "worded 'some transactions'",
+          (len(b), b[0]["after_ts"], b[0]["before_ts"], b[0].get("merged"),
+           CK._stretch_span(b[0]).startswith("some transactions between")),
+          (CK.STRETCHES_KEPT, 1000, 3500, True, True))
+
+
+def test_review5_checkup_a_stretch_is_cleared_by_a_read_down_to_it_never_by_an_oldest_time_after_the_mark():
+    """The fifth review (high, in the backfill): a resume that MET the mark
+    turns to OLDER history from the cursor in the same pass, so its oldest
+    time lies deep in old history while the stretch between the cursor and
+    the mark was never read -- clearing by that oldest time erased a gap
+    nothing read. The checkup's own stretches must not repeat it: a pass
+    that met the mark read down to THAT mark (`read_down_to`), whatever its
+    oldest time. Here a stretch the baseline kept sits below a mark a later
+    worker pass moved past it; the next checkup is a resume that meets the
+    new mark and reads old history to the wallet's start -- the stretch
+    stays (its oldest transaction is still not in the ledger)."""
+    import asyncio
+    import time
+    from data import engine
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W = "CkStrR" + "r" * 38
+    T = "CkStRTo" + "t" * 37
+    old = _ck_buys("s5r_o", W, T, [now - 100000 + i * 100 for i in range(6)])
+    mid = _ck_buys("s5r_m", W, T, [now - 50000 + i * 100 for i in range(6)])
+    new = _ck_buys("s5r_n", W, T, [now - 1000])
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    calls, restore = _patch_backfill({None: (old, None)})
+    try:
+        with _with_env(**_CK_ENV):
+            WB.request("solana", W, priority=5, force=True)
+            asyncio.run(WB.run("solana", W, pages=3))
+        mark0 = WB.get("solana", W)["newest_ts"]
+        restore()
+        calls, restore = _patch_backfill({None: (mid + old, None)})
+        c1 = _checkup_press(spawned, W, now - 45000)
+        check("the baseline refresh kept the stretch it did not reach",
+              (c1["state"], c1["result"]["fetch"]["mode"],
+               c1["result"]["checkpoint"],
+               [(s["after_ts"], s["before_ts"])
+                for s in CK._stored("solana", W)["stretches"]]),
+              (CK.PARTIAL, "refresh", CK.CP_BASELINE,
+               [(mark0, now - 49900)]))
+        restore()
+        # The worker's own pass (an opened wallet: it resumes): one page
+        # from the top, short of the mark -- it moves the mark past the
+        # stretch (and records its own gap in the backfill row).
+        calls, restore = _patch_backfill({None: (new + mid + old, None)})
+        with _with_env(**_CK_ENV):
+            WB.request("solana", W, priority=1, force=True)
+            asyncio.run(WB.run("solana", W, pages=1))
+        row = WB.get("solana", W)
+        check("the worker moved the mark past the stretch and the row resumes",
+              (row["newest_ts"], bool(row["next_run_ts"])),
+              (now - 1000, True))
+        c2 = _checkup_press(spawned, W, now - 500)
+        r2 = c2["result"]
+        unread_mid = engine.scalar(
+            "SELECT COUNT(*) FROM trades WHERE chain='solana' AND wallet=? "
+            "AND ts=?", (W, now - 50000), default=None)
+        check("a resume that met the new mark and read old history to the "
+              "start: its oldest time is below the stretch, but it read "
+              "down only to the mark it met -- the stretch stays",
+              (r2["fetch"]["mode"], r2["fetch"]["caught_up"],
+               r2["fetch"]["read_from_ts"] <= mark0,
+               r2["fetch"]["read_down_to"], r2["stretches_cleared"],
+               [(s["after_ts"], s["before_ts"])
+                for s in CK._stored("solana", W)["stretches"]],
+               r2["coverage"]["history"]["full"], unread_mid),
+              ("next_pass", True, True, now - 1000, [],
+               [(mark0, now - 49900)], False, 0))
+    finally:
+        restore()
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review5_checkup_a_stretch_under_another_providers_mark_clears_when_a_refresh_reads_back_past_it():
+    """The other way a checkup's own read covers a stretch: a refresh from
+    the newest transaction that never met the mark (another provider's mark
+    is never met) reads every transaction down to its oldest -- a refresh
+    never turns to older history -- so once its oldest is at or below where
+    the stretch starts, the stretch goes. Short of that, it stays."""
+    import asyncio
+    import time
+    from data import engine
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W = "CkStrZ" + "z" * 38
+    T = "CkStZTo" + "t" * 37
+    base = _ck_buys("s5z_a", W, T, [now - 90000, now - 89000])
+    busy = _ck_buys("s5z_b", W, T, [now - 4800 + i * 100 for i in range(7)])
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    real_pages = CK.CHECKUP_PAGES
+    calls, restore = _patch_backfill({None: (base, None)})
+    try:
+        with _with_env(**_CK_ENV):
+            asyncio.run(WB.run("solana", W))
+        mark = WB.get("solana", W)["newest_ts"]
+        # The mark as a Zerion read leaves it: `run` writes the provider
+        # that read into `detail.provider`, and Helius never meets a mark
+        # that is not its own.
+        d = engine.decode(WB.get("solana", W)["detail"]) or {}
+        engine.execute("UPDATE wallet_backfills SET detail=? WHERE chain=? "
+                       "AND wallet=?", (engine.encode({**d, "provider":
+                                                       "zerion"}),
+                                        "solana", W), write=True)
+        restore()
+        calls, restore = _patch_backfill({None: (busy + base, None)})
+        t1 = now - 3000
+        c1 = _checkup_press(spawned, W, t1)
+        check("a refresh short of a foreign mark: the baseline keeps the "
+              "stretch",
+              (c1["result"]["checkpoint"],
+               [(s["after_ts"], s["before_ts"])
+                for s in CK._stored("solana", W)["stretches"]]),
+              (CK.CP_BASELINE, [(mark, now - 4600)]))
+        c2 = _checkup_press(spawned, W, t1 + CK.COOLDOWN_S + 1)
+        check("the same five pages again: not back to the stretch, it stays",
+              (c2["state"], c2["result"]["fetch"]["read_down_to"],
+               len(CK._stored("solana", W)["stretches"]),
+               c2["result"]["coverage"]["history"]["full"]),
+              (CK.COMPLETE, now - 4600, 1, False))
+        CK.CHECKUP_PAGES = 20
+        c3 = _checkup_press(
+            spawned, W, t1 + 2 * (CK.COOLDOWN_S + 1),
+            env={**_CK_ENV, "BACKFILL_MAX_PAGES": "20",
+                 "CHECKUP_PAGES_PER_HOUR": "100"})
+        r3 = c3["result"]
+        check("a refresh from the newest down past where it starts: cleared",
+              (c3["state"], r3["fetch"]["caught_up"],
+               r3["fetch"]["read_down_to"] <= mark,
+               len(r3["stretches_cleared"]),
+               CK._stored("solana", W)["stretches"],
+               r3["coverage"]["history"]["full"]),
+              (CK.COMPLETE, False, True, 1, [], True))
+    finally:
+        restore()
+        CK.CHECKUP_PAGES = real_pages
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review4_checkup_an_unanswered_removal_table_never_promises_the_roster_pass():
+    """The fourth review (low): `membership()` says removed=None with
+    removed_known=False when the manual-removal table did not answer, and
+    the checkup then printed "now meets the Good rule — the roster pass
+    decides" -- for a wallet the owner may have removed, a promotion that
+    never comes. It says it could not tell, and still changes nothing."""
+    import time
+    from data import engine
+    from services import (wallet_checkup as CK, wallet_quality as Q,
+                          wallet_roster as R)
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    G = _roster_wallet("CkUnk", 1)
+    R.build(now=now - 10)
+    R.observe("solana", G, _roster_put(G, _roster_q("PROVEN")), now=now)
+    _verdict_wallet_trades(G, now)
+    check("the owner removes it", R.remove("solana", G, now=now)["ok"], True)
+
+    def scripted(chain, wallets, now=None):
+        for w in wallets:
+            yield w, {"quality": _roster_q("PROVEN"),
+                      "horizons": {"all": {"realised_usd": 360.0,
+                                           "realised_state": "measured",
+                                           "graded_positions": 6}},
+                      "coverage": {"coverage_mode": "backfilled",
+                                   "history_complete": True}}
+    real_q, real_one = Q.iter_wallets, engine.one
+
+    def one(sql, *a, **k):
+        # The manual-removal table does not answer; everything else does.
+        if "FROM wallet_roster_manual" in sql:
+            raise RuntimeError("database is locked")
+        return real_one(sql, *a, **k)
+    Q.iter_wallets = scripted
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        CK.start("solana", G, now=now + 1)
+        engine.one = one
+        try:
+            _checkup_run(spawned, _CK_NO_KEYS)
+        finally:
+            engine.one = real_one
+        ro = CK.status("solana", G)["result"]["verdict"]["roster"]
+        check("meets the rule, the removal unreadable: said as not known, "
+              "nothing promised, nothing changed",
+              (ro["meets_rule"], ro["member"], "roster pass decides" in
+               str(ro["note"]), "could not tell whether you removed it"
+               in str(ro["note"]), ro["membership_changed_by_checkup"],
+               bool(R.membership("solana", G)["removed"])),
+              (True, False, False, True, False, True))
+    finally:
+        Q.iter_wallets = real_q
+        engine.one = real_one
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+
+def test_review4_checkup_a_cursor_its_reader_cannot_parse_is_a_read_from_the_top():
+    """The fourth review (low): `from_top = phase == 'new' or not cursor`
+    took a stored cursor to mean the reader resumed from it. Etherscan and
+    Solscan with a non-integer cursor, and Alchemy with the legacy literal
+    "more", start at the NEWEST transaction instead -- and the checkup said
+    PARTIAL "etherscan continued this wallet's older history ... so nothing
+    after X was read" over a read that had read the new trade. Each reader
+    now says whether it started at the top (`page["from_top"]`)."""
+    import asyncio
+    import time
+    import providers.prices as pp
+    from data import engine
+    from providers import alchemy, etherscan, solscan
+    from providers.core import Result
+    from services import wallet_backfill as WB, wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W, add, account, calls = _ck_evm_chain(now)
+    for i in range(1, 7):
+        add(i * 100, now - 90000 + i * 100)
+
+    async def _noop(*a, **k):
+        return None
+
+    async def prices(chain, timestamps):
+        return {int(t): 2000.0 for t in timestamps}
+    saved = (etherscan.account, etherscan.PAGE, WB._name_tokens,
+             pp.native_prices)
+    etherscan.account, etherscan.PAGE = account, 2
+    WB._name_tokens, pp.native_prices = _noop, prices
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        with _with_env(**_CK_EVM_ENV):
+            WB.request("ethereum", W, priority=5, force=True)
+            first = asyncio.run(WB.run("ethereum", W, pages=1))
+        check("a stopped Etherscan read short of its start",
+              (first["state"], bool(first["reached_start"])),
+              (WB.PARTIAL, False))
+        # A legacy row: the stored cursor names no block.
+        engine.execute("UPDATE wallet_backfills SET cursor='more' WHERE "
+                       "chain=? AND wallet=?", ("ethereum", W), write=True)
+        add(5000, now - 500)                        # a NEW trade on chain
+        n = len(calls)
+        got = CK.start("ethereum", W, now=now - 300)
+        check("started", got.get("ok"), True)
+        _checkup_run(spawned, _CK_EVM_ENV)
+        c1 = CK.status("ethereum", W)
+        r1, f1 = c1["result"], c1["result"]["fetch"]
+        new = engine.scalar("SELECT COUNT(*) FROM trades WHERE chain=? AND "
+                            "wallet=? AND ts>=?", ("ethereum", W, now - 600),
+                            default=None)
+        check("the reader started at the newest block (the call) and said "
+              "so: never 'continued older history', the new trade read",
+              (calls[n], f1["from_top"],
+               "continued this wallet's older history" in (r1["why"] or ""),
+               c1["state"], new),
+              (("txlist", 0, None), True, False, CK.COMPLETE, 1))
+    finally:
+        (etherscan.account, etherscan.PAGE, WB._name_tokens,
+         pp.native_prices) = saved
+        CK.SPAWN = None
+        CK.reset_for_tests()
+
+    # The other two readers, each with a cursor it cannot parse.
+    async def first_page(gen):
+        async for p in gen:
+            return p
+
+    async def nothing(*a, **k):
+        return Result("ok", provider="x", data=[])
+
+    async def no_transfers(*a, **k):
+        return Result("ok", provider="alchemy", data={"items": [],
+                                                      "next": None})
+    keep = (solscan.defi_activities, solscan.transfers, alchemy.transfers)
+    solscan.defi_activities = solscan.transfers = nothing
+    alchemy.transfers = no_transfers
+    try:
+        row = {"wallet": "S" * 44, "cursor": "not-a-time"}
+        sol = asyncio.run(first_page(WB._solscan_pages(row, 1)))
+        alc = asyncio.run(first_page(WB._alchemy_pages(
+            "ethereum", {"wallet": "0x" + "b" * 40, "cursor": "more"}, 1)))
+        resumed = asyncio.run(first_page(WB._solscan_pages(
+            {"wallet": "S" * 44, "cursor": "1790000000"}, 1)))
+        check("Solscan and Alchemy say a cursor they cannot parse starts at "
+              "the top; a parsed one resumes",
+              (sol["from_top"], alc["from_top"], resumed["from_top"]),
+              (True, True, False))
+    finally:
+        solscan.defi_activities, solscan.transfers, alchemy.transfers = keep
+
+
+def test_review4_a_fresh_store_starts_a_fresh_background_page_hour():
+    """The fourth review: the FULL `python tests.py` failed, every run, in
+    the backfill worker test (order [b], wallet a still QUEUED) while it
+    passed alone. Earlier tests had left 49 pages in the process-wide
+    `wallet_backfill._bg_pages` against the 40-page Solana hour, so the
+    worker parked the test's priority-5 job. A fresh store forgets both
+    page budgets (`data.store.ON_RESET`), whichever helper made it."""
+    import os
+    import tempfile
+    import time
+    from data import store as ds
+    from services import wallet_backfill as wb
+    full = wb.solana_background_pages_per_hour()
+    wb._bg_pages[:] = [(time.time(), 49)]
+    wb._promising_pages[:] = [(time.time(), 49)]
+    _fresh_store()
+    check("_fresh_store: the whole hour and the whole promising share",
+          (wb.background_room(), wb.promising_room()),
+          (full, wb.promising_pages_per_hour()))
+    wb._bg_pages[:] = [(time.time(), 49)]
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "review4-hour.db"))
+    check("a direct store reset forgets them too",
+          (wb._bg_pages, wb._promising_pages), ([], []))
+    check("registered once however often the module is imported",
+          ds.ON_RESET.count(wb._forget_page_budgets), 1)
+    # The reported failure, driven: the worker test after a spent hour.
+    wb._bg_pages[:] = [(time.time(), 49)]
+    before = len(FAILED)
+    test_the_backfill_worker_runs_the_urgent_job_first_and_survives_a_crash()
+    check("the worker test passes after earlier tests spent the hour",
+          FAILED[before:], [])
+
+
 def test_a_failed_webhook_sync_is_retried_and_a_quota_recovery_resyncs():
     """Production, 2026-10-14, after a new Helius key: the quota read OK but
     transfers_webhook stayed ERROR with tracked_wallets_on [] -- the boot
@@ -37796,12 +40135,15 @@ def test_the_wallet_page_is_one_concise_screen():
     q = io.open("dashboard/web/src/components/WalletQuality.tsx", encoding="utf-8").read()
     lw = io.open("dashboard/web/src/components/LinkedWallets.tsx", encoding="utf-8").read()
     full = page.index('<details className="wd-full"')
+    # The owner's master prompt (2026-10-14, section 9) added ONE Recent
+    # checkup panel right under the figure strip, drawn once a checkup ran.
     order = [page.index(s) for s in (
         '<section id="found"', '<section id="dormancy">', '<section id="money">',
+        '<section id="checkup">',
         '<section id="quality">', '<section id="windows">', '<section id="holdings">',
         '<section id="results">', '<section id="linked">')]
-    check("top to bottom: header + Found because, dormancy, figures, why, windows, "
-          "positions, wins/losses, links -- then Full analysis",
+    check("top to bottom: header + Found because, dormancy, figures, the recent "
+          "checkup, why, windows, positions, wins/losses, links -- then Full analysis",
           order == sorted(order) and order[-1] < full, True)
     check("everything else is inside the ONE collapsed Full analysis",
           all(page.index(f'<section id="{s}">') > full for s in (
@@ -37813,9 +40155,11 @@ def test_the_wallet_page_is_one_concise_screen():
            "<FinancialSnapshot" in page, "<TopHoldings" in page), (False,) * 6)
     head = page[page.index('<div className="detail-actions">'):page.index('<section id="found"')]
     menu = page[page.index("function MoreMenu"):page.index("export default function WalletDetail")]
-    check("the header's actions are Track, Copy link, Explorer and ONE menu",
-          ("setTrackOpen(true)" in head, 'label="Copy link"' in head, "Explorer ↗" in head,
-           "<MoreMenu" in head, head.count("<button")), (True, True, True, True, 1))
+    check("the header's actions are Track, Run recent checkup (section 9), Copy "
+          "link, Explorer and ONE menu",
+          ("setTrackOpen(true)" in head, "<CheckupButton" in head,
+           'label="Copy link"' in head, "Explorer ↗" in head,
+           "<MoreMenu" in head, head.count("<button")), (True, True, True, True, True, 1))
     check("the menu holds the rest: lifecycle, monitor, export, compare, pin",
           all(s in menu for s in ("useAnchorPopover()", "<StatusControl", "<WatcherControl",
                                   "<ExportMenu", "/admin/compare", "<PinButton")), True)
@@ -53631,8 +55975,15 @@ def test_the_wallet_page_shows_the_engine_without_moving_the_owners_layout():
           i["money"] < i["quality"] < i["windows"] < i["holdings"] < i["results"] < full, True)
     check("the full verdicts, the metrics and the charts are in Full analysis",
           full < i["verdicts"] < i["metrics"] < i["charts"] < i["details"], True)
-    check("no new clock: the page still has its three reads plus the in-flight one",
-          page.count("useLive<"), 4)
+    # Owner section 9 (2026-10-14) added Run recent checkup: ONE one-shot
+    # read of its stored result (interval 0, no clock) and a poll that
+    # exists only while a checkup runs -- the in-flight pattern again.
+    check("no new clock: three reads, the in-flight one, the checkup's "
+          "one-shot read and its while-running poll",
+          (page.count("useLive<"),
+           "useLive<CheckupStatus>(ckPath, { interval: 0 })" in page,
+           "useLive<unknown>(ckPath, { interval: 2, skip: !ckRunning })"
+           in page), (6, True, True))
     q = io.open("dashboard/web/src/components/WalletQuality.tsx", encoding="utf-8").read()
     check("every verdict is its own row with its why and why-not",
           all(f'label="{a}"' in q for a in ("Evidence", "Trader quality", "Concerns",
@@ -60677,9 +63028,11 @@ def test_the_wallet_page_shows_trade_quality_below_followability_with_entries_pe
           < page.index('<section id="trade-quality">')
           < page.index('<section id="details">')
           and "w.quality?.trade_quality?.measured &&" in page, True)
-    check("from the page's one document -- still four reads",
+    # Four reads plus Run recent checkup's two (owner section 9): its
+    # one-shot result and its while-running poll; none is this section's.
+    check("from the page's one document -- no read of its own",
           ("t={w.quality?.trade_quality}" in page, page.count("useLive<")),
-          (True, 4))
+          (True, 6))
     comp = io.open("dashboard/web/src/components/TradeQuality.tsx",
                    encoding="utf-8").read()
     check("the section prints each figure with its n, the table on demand",

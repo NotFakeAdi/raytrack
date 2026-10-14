@@ -1439,3 +1439,74 @@ def roster_restore_manually(chain: str, wallet: str, ts: int, by: str | None,
             chain, wallet, "ADDED", ts, None, word, note, False, "manual", by))
     return {"restored": True, "label": word, "lapsed_at": at,
             "lapsed_basis": basis}
+
+
+# ---------------------------------------------------- the recent checkup ---
+#
+# `wallet_checkups` (`services/wallet_checkup.py`): one row per wallet. The
+# CHECKPOINT columns move only through `checkup_finish(checkpoint=...)` and
+# only forward: a complete checkup, a first checkup's baseline, or a move
+# past an unread gap (each said in its result). A blocked, busy, failed,
+# interrupted or plain partial checkup records what happened in `result`
+# and leaves where the next one starts exactly where it was.
+
+@safe(False)
+def checkup_begin(chain: str, wallet: str, started_at: int) -> bool:
+    """Mark one wallet's checkup RUNNING (insert or claim the row). The
+    checkpoint and the previous `result` are untouched until it finishes."""
+    return bool(engine.execute(
+        "INSERT INTO wallet_checkups(chain,wallet,state,stage,started_at,"
+        "finished_at,runs) VALUES(?,?,'RUNNING','starting',?,NULL,1) "
+        "ON CONFLICT (chain, wallet) DO UPDATE SET state='RUNNING', "
+        "stage='starting', started_at=excluded.started_at, finished_at=NULL, "
+        "runs=wallet_checkups.runs+1",
+        (chain, norm_address(chain, wallet), int(started_at)), write=True))
+
+
+@safe(False)
+def checkup_stage(chain: str, wallet: str, stage: str) -> bool:
+    """Where a RUNNING checkup is (reading / analysing), for the page's
+    progress line."""
+    return bool(engine.execute(
+        "UPDATE wallet_checkups SET stage=? WHERE chain=? AND wallet=? AND "
+        "state='RUNNING'", (str(stage)[:40], chain, norm_address(chain, wallet)),
+        write=True))
+
+
+@safe(False)
+def checkup_finish(chain: str, wallet: str, state: str, finished_at: int,
+                   result: dict, *, checkpoint: dict | None = None,
+                   stretches: list | None = None) -> bool:
+    """Store a finished checkup's `result`. With `checkpoint` the
+    checkpoint moves too: the snapshot is replaced whole, `read_ts` /
+    `through_ts` / `max_trade_id` only ever move forward (GREATEST) and a
+    missing `through_ref` keeps the last one. `ok_at` -- when the last
+    COMPLETE checkup was -- moves only when `checkpoint["complete"]`: a
+    baseline or a move past an unread gap is a checkpoint, never a
+    complete checkup. `stretches` (a list, [] included) replaces the
+    checkup's own unread stretches; None leaves them as they were -- a
+    checkup that stopped on an exception decided nothing about them, and
+    writing [] there would erase a stretch nobody read."""
+    addr = norm_address(chain, wallet)
+    keep = stretches is None
+    extra = "" if keep else ", stretches=?"
+    tail = () if keep else (engine.encode(list(stretches)),)
+    if checkpoint is None:
+        return bool(engine.execute(
+            "UPDATE wallet_checkups SET state=?, stage=NULL, finished_at=?, "
+            f"result=?{extra} WHERE chain=? AND wallet=?",
+            (state, int(finished_at), engine.encode(result), *tail, chain,
+             addr), write=True))
+    ok_at = int(finished_at) if checkpoint.get("complete") else None
+    return bool(engine.execute(
+        "UPDATE wallet_checkups SET state=?, stage=NULL, finished_at=?, "
+        "result=?, ok_at=COALESCE(?, ok_at), read_ts=GREATEST(read_ts, ?), "
+        "through_ts=GREATEST(through_ts, ?), "
+        "through_ref=COALESCE(?, through_ref), "
+        f"max_trade_id=GREATEST(max_trade_id, ?), snapshot=?{extra} "
+        "WHERE chain=? AND wallet=?",
+        (state, int(finished_at), engine.encode(result), ok_at,
+         checkpoint.get("read_ts"), checkpoint.get("through_ts"),
+         checkpoint.get("through_ref"), checkpoint.get("max_trade_id"),
+         engine.encode(checkpoint.get("snapshot") or {}), *tail, chain,
+         addr), write=True))

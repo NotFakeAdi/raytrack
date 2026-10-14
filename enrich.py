@@ -31,10 +31,30 @@ def venue(source: str | None) -> str:
 
 
 async def _rpc(client: httpx.AsyncClient, method: str, params):
+    """One Helius RPC on the alert key, behind its quota state
+    (`audit/helius_quota`): while the allowance is used up the call is
+    skipped -- no request -- and raises, which every caller here already
+    reads as "could not read" (None, never 0)."""
+    from audit import helius_quota as HQ
+    gate = HQ.admit(HQ.ALERT)
+    if gate == HQ.SKIP:
+        raise HQ.QuotaExhausted(HQ.ALERT)
+    if gate == HQ.PROBE:
+        from audit.helius import quota_probe
+        await quota_probe(client, HELIUS_KEY, HQ.ALERT)
     r = await client.post(RPC.format(HELIUS_KEY), headers=UA, timeout=20,
                           json={"jsonrpc": "2.0", "id": "1",
                                 "method": method, "params": params})
-    return r.json()
+    code = getattr(r, "status_code", None)
+    if isinstance(code, int) and code >= 400 and HQ.observe(
+            HQ.ALERT, getattr(r, "text", "") or "", status=code):
+        raise HQ.QuotaExhausted(HQ.ALERT)
+    j = r.json()
+    err = j.get("error") if isinstance(j, dict) else None
+    if err and HQ.observe(HQ.ALERT, str((err.get("message")
+                                         if isinstance(err, dict) else err))):
+        raise HQ.QuotaExhausted(HQ.ALERT)
+    return j
 
 
 async def sol_price(client: httpx.AsyncClient) -> float:

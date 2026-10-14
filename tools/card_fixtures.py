@@ -1967,6 +1967,21 @@ def _ops(which: str):
                          "change24h": 18.0, "pairCreatedAt": None}}
         with public_url():
             return P.generic_text(P.wallet_alert(hit, 1)), None
+    if which in ("helius_quota_out", "helius_quota_back"):
+        # The Home-group notice for a Helius key's allowance flipping
+        # (2026-10-14, "max usage reached"): the event is built by
+        # `helius_quota._event` itself, from the state a flip leaves.
+        from audit import helius_quota as HQ
+        from ops import producers as P
+        if which == "helius_quota_out":
+            s = {**HQ._blank(), "state": HQ.EXHAUSTED, "since": now - 60,
+                 "next_probe_at": now + 3540, "why": "max usage reached"}
+            ev = HQ._event(HQ.ALERT, s, now - 60)
+        else:
+            s = {**HQ._blank(), "state": HQ.OK, "since": now - 3900,
+                 "calls_skipped": 2748, "why": "max usage reached"}
+            ev = HQ._event(HQ.ALERT, s, now)
+        return P.generic_text(P.helius_quota(ev)), None
     raise KeyError(which)
 
 
@@ -2574,6 +2589,12 @@ OPS_AND_NOTES: list[Fixture] = [
     _f("wallet alert · the generic card's fallback",
        lambda: _ops("generic_fallback"), budget="ops", kind="buy",
        group="5C Ops", renderer="ops.cards.card"),
+    _f("Helius credits used up", lambda: _ops("helius_quota_out"),
+       budget="ops", kind="degraded", group="5C Ops",
+       renderer="ops.cards.card"),
+    _f("Helius key serving again", lambda: _ops("helius_quota_back"),
+       budget="ops", kind="degraded", group="5C Ops",
+       renderer="ops.cards.card"),
     _f("digest of held signals", lambda: _backlog("backlog"),
        budget="digest", kind="digest", group="5C Ops",
        renderer="ops.digest.backlog_card"),

@@ -360,6 +360,45 @@ ADMIN_DEFAULTS = {
     c.QA: c.DIGEST,
 }
 
+#: Single CATEGORIES the home room gets although their family is off there.
+#: One: a provider allowance used up (Helius "max usage reached", 2026-10-14
+#: -- wallets stopped being judged and nobody was told). Only the owner can
+#: fix it, by setting a key, and the owner reads the home group. An exact
+#: category rule, so the rest of SYSTEM -- every cooldown the supervisor
+#: observes -- stays off the trading room. Seeded ONCE per category by its
+#: own marker (the family marker predates it on every live deploy), and
+#: never over a rule an operator set: switching it off keeps it off.
+HOME_CATEGORY_DEFAULTS = {
+    c.PROVIDER_QUOTA: c.IMMEDIATE,
+}
+
+
+def _seed_home_categories() -> int:
+    """`HOME_CATEGORY_DEFAULTS` into each env-named home room, once."""
+    seeded = 0
+    homes = [d for d in D.all_rows(include_unauthorized=False)
+             if d.get("provenance") == c.FROM_ENV]
+    if not homes:
+        return 0
+    for cat, mode in HOME_CATEGORY_DEFAULTS.items():
+        marker = f"{_SEEDED_KEY}:{cat}"
+        if engine.scalar("SELECT value FROM schema_meta WHERE key=?",
+                         (marker,), default=None):
+            continue
+        for d in homes:
+            if any((r.get("category") or "") == cat
+                   for r in routes_for(int(d["id"]))):
+                continue
+            if set_route(int(d["id"]), c.FAMILY_OF[cat], mode,
+                         "first-run default", category=cat):
+                seeded += 1
+        engine.execute(
+            "INSERT INTO schema_meta(key, value, updated_at) VALUES(?,?,?) "
+            "ON CONFLICT (key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (marker, str(_now()), _now()), write=True)
+    return seeded
+
 
 def _marked() -> bool:
     return bool(engine.scalar(
@@ -376,6 +415,12 @@ def ensure_home_defaults(force: bool = False) -> dict:
     to be able to say which.
     """
     out = {"seeded": 0, "destinations": 0, "skipped": "already seeded"}
+    # Before the family marker's early return: a category default added
+    # after a room was first seeded must still reach it, once.
+    try:
+        out["categories_seeded"] = _seed_home_categories()
+    except Exception as e:                                   # noqa: BLE001
+        out["categories_error"] = type(e).__name__
     # THE MARKER IS NOT THE GUARD, and treating it as one is why nothing
     # had ever been delivered.
     #

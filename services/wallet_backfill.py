@@ -2332,6 +2332,10 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
     seen = 0
     error = None
     limited = False
+    # Helius answered "max usage reached" (or was skipped for it): the
+    # account's allowance, kept apart from any later provider's failure so
+    # the row's why says so and it waits for the key's next probe.
+    quota_hit = None
     caught_up = False
     # None for a dormant read: no age bound (`dormant_max_days`, 0 = none).
     bound = _bound_for(row, now)
@@ -2398,6 +2402,8 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
                 break
         tried.append({"provider": prov, "state": failed.state if failed
                       else "ok", "why": failed.why if failed else None})
+        if failed and (failed.meta or {}).get("quota"):
+            quota_hit = failed
         if failed and not got_any:
             limited = limited or failed.state == "rate_limited"
             error = failed.why
@@ -2427,7 +2433,8 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
             # A refresh that could not read leaves the finished read as it
             # was -- never FAILED over a complete history, never a retry
             # loop: the next refresh is TRACKED_REFRESH_EVERY away.
-            refresh_error = error or "no provider could read this wallet's history"
+            refresh_error = ((quota_hit.why if quota_hit else error)
+                             or "no provider could read this wallet's history")
             error, limited = row.get("error"), False
     # Only Helius pages spend the Helius allowance (.192). Charging Zerion's
     # to it would close the hour on the very fallback that exists to survive
@@ -2439,8 +2446,12 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
     await _name_tokens(chain, touched)
     elapsed = round(time.time() - t0, 2)
     if provider_used is None and not refresh:
-        state = RATE_LIMITED if limited else FAILED
-        error = error or "no provider could read this wallet's history"
+        # A used-up Helius allowance is RATE_LIMITED with its own reason
+        # whatever the fallbacks answered after it -- never FAILED as a
+        # finding about the wallet.
+        state = RATE_LIMITED if (limited or quota_hit) else FAILED
+        error = ((quota_hit.why if quota_hit else error)
+                 or "no provider could read this wallet's history")
     elif stopped in ("age_bound", "history_start") or reached_start:
         state = COMPLETE
     else:
@@ -2460,6 +2471,12 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
         detail["bound_ts"] = bound
     attempts = int(row.get("attempts") or 1)
     retry = now + min(3600, 120 * (2 ** max(0, attempts - 1)))
+    # Asked again no sooner than the key is: every skip before its next
+    # probe would be another pass that reads nothing.
+    quota_at = int((quota_hit.meta or {}).get("retry_at") or 0) \
+        if quota_hit else 0
+    if quota_at:
+        retry = max(retry, quota_at)
     # Whether there is more, said explicitly. A PARTIAL resumes until the
     # history starts, the pass reads nothing new (the provider has no more),
     # or the total page ceiling -- and each of those is a different sentence.
@@ -2525,6 +2542,8 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
         detail["more_history"] = ("beyond the age bound" if
                                   detail.get("age_bounded") else "none")
         detail.pop("resume", None)
+    if quota_at and resume_at:
+        resume_at = max(resume_at, quota_at)
     if not refresh:
         detail.update({"stopped": stopped or ("page_budget"
                                               if state == PARTIAL else None),

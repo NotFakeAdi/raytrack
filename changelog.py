@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.432",
+        "headline": "When the Helius allowance runs out, RayTrack pauses and says so",
+        "fixed": [
+            "Helius answering \"max usage reached\" is now treated as a used-up "
+            "allowance: calls pause for an hour and one test call checks again, "
+            "instead of thousands of refused retries.",
+            "The Health page shows a banner while it lasts, and the Home group gets "
+            "one notice when it runs out and one when it recovers, naming the "
+            "Railway setting to change (HELIUS_API_KEY / HELIUS_BACKFILL_API_KEY).",
+            "Wallets waiting for a history read stay queued with the reason; they "
+            "are never marked as failed or as having no trades.",
+        ],
+    },
+    {
         "version": "2026.09.25.431",
         "headline": "A rules change now applies to every wallet within minutes",
         "fixed": [

@@ -1220,6 +1220,10 @@ def health(authorization: str | None = Header(default=None)):
         "claude": claude.health(),
         "watches": counts,
         "providers_1h": providers,
+        # The Helius allowance (`audit/helius_quota`), the same block as
+        # /health providers.helius_quota: the Health page's banner. Names,
+        # never a key value. In memory -- no call, no query.
+        "providers": {"helius_quota": _helius_quota()},
         "chains": [
             {"key": c.key, "name": c.name, "family": c.family,
              "capabilities": sorted(c.capabilities),
@@ -1229,6 +1233,14 @@ def health(authorization: str | None = Header(default=None)):
         "uptime_seconds": int(time.time() - _BOOTED),
         "server_time": int(time.time()),
     }
+
+
+def _helius_quota() -> dict:
+    try:
+        from audit import helius_quota as HQ
+        return HQ.status()
+    except Exception as e:                                   # noqa: BLE001
+        return {"state": "UNKNOWN", "error": type(e).__name__}
 
 
 def _operator_events(providers: dict | None) -> list[dict]:

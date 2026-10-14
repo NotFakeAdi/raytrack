@@ -15,6 +15,7 @@ import time
 import httpx
 
 import usage
+from audit import helius_quota as HQ
 
 RPC_HOST = "https://mainnet.helius-rpc.com"
 API_HOST = "https://api.helius.xyz"
@@ -22,6 +23,52 @@ API_HOST = "https://api.helius.xyz"
 
 class HeliusError(RuntimeError):
     pass
+
+
+class HeliusQuotaExhausted(HeliusError, HQ.QuotaExhausted):
+    """The key's allowance is used up ("max usage reached"): skipped
+    without a request, or refused and NOT retried. A HeliusError, so every
+    caller that already handles one handles this; its text starts with
+    `helius_quota.REASON`, so the why it records says so."""
+
+
+def _body(res) -> str:
+    try:
+        return res.text or ""
+    except Exception:                                        # noqa: BLE001
+        return ""
+
+
+async def quota_probe(client, api_key: str, key: str | None = None) -> None:
+    """ONE cheap call -- `getSlot`, a credit -- for a key whose quota
+    cooldown has run out (`helius_quota.admit` answered PROBE). Returns when
+    the key answered (and clears it, which sends the recovery notice);
+    raises HeliusQuotaExhausted when it is still used up (a new cooldown) or
+    the probe proved nothing (asked again in PROBE_RETRY_S). Every raw
+    caller -- this client, the webhook sync, `enrich` -- probes the same
+    way, so the probe is never a 100-credit parse."""
+    key = key or HQ.label_for(api_key)
+    try:
+        res = await client.post(f"{RPC_HOST}/?api-key={api_key}", json={
+            "jsonrpc": "2.0", "id": "quota-probe", "method": "getSlot",
+            "params": []}, timeout=20)
+    except Exception as e:                                   # noqa: BLE001
+        HQ.release_probe(key, type(e).__name__)
+        raise HeliusQuotaExhausted(key, "the probe did not answer") from None
+    try:
+        data = res.json()
+    except Exception:                                        # noqa: BLE001
+        data = None
+    err = data.get("error") if isinstance(data, dict) else None
+    text = _body(res)
+    if (res.status_code >= 400 or err) and HQ.is_quota_body(text):
+        HQ.trip(key, text)
+        raise HeliusQuotaExhausted(key, HQ.state(key).get("why"))
+    if res.status_code < 400 and not err:
+        HQ.clear(key)
+        return
+    HQ.release_probe(key, str(res.status_code))
+    raise HeliusQuotaExhausted(key, f"the probe was refused ({res.status_code})")
 
 
 class Helius:
@@ -35,6 +82,9 @@ class Helius:
         # into the main key's month made its "remaining" figure wrong for the
         # one key whose budget keeps alerts arriving.
         self.meter = meter
+        # WHICH KEY'S QUOTA STATE gates this client (`helius_quota`): the
+        # backfill key is judged apart from the alert key when it is set.
+        self.quota_key = HQ.label_for(api_key)
         self.rpc_url = f"{RPC_HOST}/?api-key={api_key}"
         self.min_interval = 1.0 / rps
         self.timeout = timeout
@@ -82,7 +132,43 @@ class Helius:
         except Exception:
             pass
 
+    async def _quota_gate(self) -> None:
+        """Before a call's FIRST try: skip it outright while this key's
+        allowance is used up (no request, no retry -- 2,748 refused calls in
+        forty minutes was the loop this stops), or, when the cooldown has run
+        out, spend the ONE cheap probe first."""
+        gate = HQ.admit(self.quota_key)
+        if gate == HQ.SKIP:
+            raise HeliusQuotaExhausted(self.quota_key)
+        if gate != HQ.PROBE:
+            return
+        if self._client is None:
+            HQ.release_probe(self.quota_key, "no client")
+            raise HeliusError("Helius used outside its context manager")
+        await self._throttle()
+        self.calls += 1
+        t0 = time.time()
+        try:
+            await quota_probe(self._client, self.api_key, self.quota_key)
+        except HeliusQuotaExhausted:
+            self._meter(False, int((time.time() - t0) * 1000),
+                        status="quota", method="getSlot")
+            raise
+        self._meter(True, int((time.time() - t0) * 1000), method="getSlot")
+        if self.meter == "helius":
+            try:
+                usage.record("getSlot")
+            except Exception:
+                pass
+
+    def _quota_refused(self, res) -> bool:
+        """A refusal whose body says the allowance is used up: trips the
+        key's state (one notice per flip) so every later caller skips."""
+        return HQ.observe(self.quota_key, _body(res), status=res.status_code)
+
     async def _post(self, url: str, body: dict, attempt: int = 0) -> dict:
+        if not attempt:
+            await self._quota_gate()
         await self._throttle()
         self.calls += 1
         if not attempt and self.meter == "helius":
@@ -115,6 +201,13 @@ class Helius:
             return await self._post(url, body, attempt + 1)
 
         if res.status_code == 429 or res.status_code >= 500:
+            # "max usage reached" is the ACCOUNT, not a burst: retrying it
+            # five times with backoff is the waste, so it is not retried.
+            if res.status_code == 429 and self._quota_refused(res):
+                self._meter(False, int((time.time() - _t0) * 1000),
+                            status="429", method=_m, retries=attempt)
+                raise HeliusQuotaExhausted(
+                    self.quota_key, HQ.state(self.quota_key).get("why"))
             if attempt >= 5:
                 self._meter(False, int((time.time() - _t0) * 1000),
                             status=str(res.status_code), method=_m,
@@ -125,6 +218,9 @@ class Helius:
         if res.status_code >= 400:
             self._meter(False, int((time.time() - _t0) * 1000),
                         status=str(res.status_code), method=_m, retries=attempt)
+            if self._quota_refused(res):
+                raise HeliusQuotaExhausted(
+                    self.quota_key, HQ.state(self.quota_key).get("why"))
             raise HeliusError(f"Helius {res.status_code}: {res.text[:200]}")
         self._meter(True, int((time.time() - _t0) * 1000), method=_m,
                     retries=attempt)
@@ -136,7 +232,12 @@ class Helius:
         })
         if data.get("error"):
             err = data["error"]
-            raise HeliusError(f"{method}: {err.get('message') or err}")
+            msg = (err.get("message") if isinstance(err, dict) else None) or err
+            # The same words can come back as a JSON-RPC error on a 200.
+            if HQ.observe(self.quota_key, str(msg)):
+                raise HeliusQuotaExhausted(
+                    self.quota_key, HQ.state(self.quota_key).get("why"))
+            raise HeliusError(f"{method}: {msg}")
         return data.get("result")
 
     async def get_account_info(self, address: str):

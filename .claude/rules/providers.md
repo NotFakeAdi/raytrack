@@ -257,6 +257,32 @@ it and falls back to `HELIUS_API_KEY`. Alerts and the webhook use
 **Never swap it in as `HELIUS_API_KEY`.** The webhook is registered on the
 main key's Helius account. Both names are in `audit/redact.SECRET_ENV`.
 
+**A used-up allowance is QUOTA_EXHAUSTED, not a 429** (2026-10-14: 2,748
+refused calls in ~40 min, each retried five times, nobody told).
+`audit/helius_quota` is ONE process-wide state per key -- "alert", and
+"backfill" only while `HELIUS_BACKFILL_API_KEY` is set (`label_for`). A
+refusal whose body matches `is_quota_body` ("max usage reached", "usage
+limit", credits + an exhaustion word; a burst's "rate limited" never
+matches) trips it: no retry, and for `HELIUS_QUOTA_COOLDOWN_S` (3600, read
+at call time) every caller skips WITHOUT a request (`admit` -> SKIP,
+counted) and records `reason(key)` = "Helius quota exhausted (ENV_NAME)".
+Then ONE caller spends ONE `getSlot` (`audit.helius.quota_probe`) while the
+rest keep skipping. Gated at every raw path: `Helius._post` (so every
+`solana_history` read, walk, holdings and the watcher), `enrich._rpc`, and
+`commands._helius_hooks` (every webhook edit follows that list read).
+`solana_history._fail` maps it to RATE_LIMITED with `meta.quota` /
+`retry_at`; the backfill keeps that why over later providers' and waits
+until `retry_at`, never FAILED; the excavation returns "QUOTA" and records
+no outcome (a refused walk would wait 6h). /health and the admin Health
+route carry `providers.helius_quota` (names only); the Health page shows a
+banner while a key is EXHAUSTED. Each FLIP (never a call) fires `ON_FLIP`
+-> `producers.on_helius_quota` -> PROVIDER_QUOTA, which the home room gets
+by a category rule (`routing.HOME_CATEGORY_DEFAULTS`, seeded once by its
+own marker) while the rest of SYSTEM stays off there. `ON_CHANGE` persists
+the EXHAUSTED keys in `schema_meta` (`helius_quota`): a restart restores
+the episode silently and probes at the first call, which is how a NEW key
+set in Railway is recognised.
+
 **Every known Solana wallet is read once** (`registry_sweep`): never-read
 registry wallets, most valuable first, priority 4 (below Discovery's 3),
 `REGISTRY_PASS_PAGES` (3) in one pass, and only while the background queue

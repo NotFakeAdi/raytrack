@@ -37,6 +37,61 @@ interface H {
                   queries_max?: number | null; db_ms_avg?: number | null;
                   kb_avg?: number | null }[];
   uptime_seconds: number;
+  providers?: { helius_quota?: HeliusQuota };
+}
+
+/** /health providers.helius_quota: a Helius key's allowance, apart from an
+ *  ordinary 429 burst. `env` is the variable's NAME, never its value. */
+interface HeliusQuota {
+  state: "OK" | "EXHAUSTED" | "UNKNOWN";
+  since?: number | null;
+  next_probe_at?: number | null;
+  key?: "alert" | "backfill";
+  env?: string;
+  calls_skipped?: number;
+  why?: string | null;
+  probing?: boolean;
+  keys?: Record<string, HeliusQuota>;
+}
+
+function clockOf(ts?: number | null): string | null {
+  return ts ? new Date(ts * 1000).toLocaleTimeString([], {
+    hour: "2-digit", minute: "2-digit" }) : null;
+}
+
+/**
+ * The Helius allowance banner. Production, 2026-10-14: the account answered
+ * "max usage reached" to 2,748 calls in forty minutes and nothing on this
+ * page said why wallets had stopped being judged. Shown only while a key is
+ * EXHAUSTED; it names the env var to set in Railway, never a value.
+ */
+function HeliusQuotaBanner({ q }: { q?: HeliusQuota }) {
+  const out = Object.values(q?.keys ?? {}).filter(
+    (k) => k.state === "EXHAUSTED");
+  if (!out.length) return null;
+  return (
+    <Panel title="Helius credits used up"
+           note="Calls on this key are skipped, not retried, until one cheap probe call answers. Set a new key in Railway.">
+      <div className="svc-grid">
+        {out.map((k) => (
+          <ServiceCard
+            key={k.key}
+            name={`Helius ${k.key === "backfill" ? "history" : "alert"} key`}
+            status="BLOCKED"
+            why={[
+              `${k.env ?? "HELIUS_API_KEY"}: credit allowance used up`
+                + (clockOf(k.since) ? ` since ${clockOf(k.since)}` : ""),
+              k.probing ? "probing now"
+                : clockOf(k.next_probe_at)
+                  ? `next check ${clockOf(k.next_probe_at)}` : null,
+              `${num(k.calls_skipped ?? 0)} calls skipped`,
+              k.why ? `Helius said: ${k.why}` : null,
+            ].filter(Boolean).join(" · ")}
+          />
+        ))}
+      </div>
+    </Panel>
+  );
 }
 
 /** The dashboard's own row: what this browser tab asked the server for.
@@ -113,6 +168,8 @@ export default function Health() {
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
+
+      <HeliusQuotaBanner q={live.data?.providers?.helius_quota} />
 
       {/* §19. The counters below answer "what are the numbers". This
           answers "is anything wrong", which is why the page gets opened.

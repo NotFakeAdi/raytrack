@@ -1533,6 +1533,245 @@ def test_the_quote_never_invents_a_number():
     check("the full-scan button still spends the scan allowance",
           'quota.spend(chat_id, "scan")' in cb, True)
 
+def test_a_used_up_helius_allowance_is_skipped_not_retried_2748_times():
+    """PRODUCTION 2026-10-14: /health api.helius {calls 2748, failures 2748,
+    rate_limited 2748} since the restart, and the transfers webhook's why
+    "429: max usage reached". The account's credit allowance was used up and
+    every history read, walk, holdings read and webhook sync kept retrying --
+    each refused call five times -- with nothing saying why wallets stopped
+    being judged. "max usage reached" is QUOTA_EXHAUSTED now, not a 429
+    burst: the key flips once, every caller after it skips WITHOUT a request
+    and records "Helius quota exhausted", ONE cheap probe call re-asks when
+    the cooldown runs out, and /health says so without the key."""
+    import asyncio
+    import json as _json
+    import os
+    import time
+    import httpx
+    import commands
+    import enrich
+    from audit import helius as H, helius_quota as HQ
+    from providers import solana_history as SH
+    from services import wallet_backfill as wb, wallet_import as WI
+    KEY, BK = "main-quota-key-000000001", "history-quota-key-0000002"
+    seen, flips, raw = [], [], []
+    mode = {"m": "quota"}
+
+    def handler(req):
+        body = _json.loads(req.content or b"{}")
+        seen.append(body.get("method") or "parse")
+        if mode["m"] == "quota":
+            return httpx.Response(429, json={
+                "jsonrpc": "2.0", "id": "1",
+                "error": {"code": -32429, "message": "max usage reached"}})
+        if mode["m"] == "burst":
+            return httpx.Response(429, json={"error": "Too many requests"})
+        return httpx.Response(200, json={
+            "jsonrpc": "2.0", "id": "1",
+            "result": 7 if body.get("method") == "getSlot" else []})
+
+    async def call(fn="sigs"):
+        h = H.Helius(KEY, rps=10_000)
+        h._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            if fn == "parse":
+                return await h.parse_transactions(["s" * 64])
+            return await h.get_signatures("W" * 44)
+        except Exception as e:                               # noqa: BLE001
+            return e
+        finally:
+            await h._client.aclose()
+
+    async def nap(*a, **k):
+        return None
+
+    class Raw:
+        """The webhook sync's and enrich's own httpx client."""
+        async def get(self, url, **kw):
+            raw.append("GET")
+
+        async def post(self, url, **kw):
+            raw.append("POST")
+
+    names = ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY",
+             "HELIUS_QUOTA_COOLDOWN_S")
+    keep_env = {k: os.environ.get(k) for k in names}
+    keep_hooks = (list(HQ.ON_FLIP), list(HQ.ON_CHANGE))
+    keep_sleep = asyncio.sleep
+    try:
+        os.environ["HELIUS_API_KEY"] = KEY
+        os.environ.pop("HELIUS_BACKFILL_API_KEY", None)
+        os.environ.pop("HELIUS_QUOTA_COOLDOWN_S", None)
+        HQ.reset_for_tests()
+        HQ.ON_FLIP[:] = [flips.append]
+        HQ.ON_CHANGE[:] = []
+        asyncio.sleep = nap          # the burst's backoff, not this test's time
+
+        check("only the allowance wordings match, conservatively",
+              [HQ.is_quota_body(b) for b in (
+                  '{"error":"max usage reached"}', "Too many requests",
+                  "rate limited", "Your credits are used up",
+                  "credit card required", "usage limit exceeded")],
+              [True, False, False, True, False, True])
+
+        # A plain 429 burst is NOT the allowance: retried as before, no flip.
+        mode["m"] = "burst"
+        got = asyncio.run(call())
+        check("a burst is retried as before (six tries)", len(seen), 6)
+        check("and is an ordinary Helius error, not quota",
+              (isinstance(got, H.HeliusError),
+               isinstance(got, HQ.QuotaExhausted)), (True, False))
+        check("the key stays OK", (HQ.state()["state"], flips), (HQ.OK, []))
+
+        # "max usage reached": ONE request, no retry, ONE flip.
+        seen.clear()
+        mode["m"] = "quota"
+        got = asyncio.run(call())
+        check("max usage reached is refused once and never retried",
+              seen, ["getSignaturesForAddress"])
+        check("raised as quota exhausted",
+              isinstance(got, H.HeliusQuotaExhausted), True)
+        check("the key flips to EXHAUSTED", HQ.state()["state"], HQ.EXHAUSTED)
+        check("once", [f["state"] for f in flips], [HQ.EXHAUSTED])
+        check("naming the env var, never the key",
+              (flips[0]["env"], KEY in _json.dumps(flips)),
+              ("HELIUS_API_KEY", False))
+
+        # Every caller after it skips WITHOUT a request.
+        seen.clear()
+        got = [asyncio.run(call()), asyncio.run(call("parse"))]
+        check("the next callers send nothing", seen, [])
+        check("and say why", [str(g) for g in got],
+              [HQ.reason(HQ.ALERT)] * 2)
+        check("counted as skipped", HQ.state()["calls_skipped"], 2)
+        r = asyncio.run(SH.signature_block("W" * 44))
+        check("a history read is RATE_LIMITED with the reason, never FAILED",
+              (r.state, r.why.startswith(HQ.reason(HQ.ALERT)),
+               bool(r.meta.get("quota"))), (SH.RATE_LIMITED, True, True))
+        check("and knows when the key is next asked",
+              r.meta.get("retry_at"), HQ.next_probe_at(HQ.ALERT))
+        check("a parse is skipped too",
+              asyncio.run(SH.parse_page(["s" * 64])).state, SH.RATE_LIMITED)
+        got = asyncio.run(commands._helius_hooks(
+            Raw(), "https://api.helius.xyz/v0/webhooks?api-key=x"))
+        check("the webhook sync asks Helius nothing and says why",
+              (got, raw), ((None, HQ.reason(HQ.ALERT)), []))
+        check("a holdings read is unread (None), never zero, and not sent",
+              (asyncio.run(enrich.holdings(Raw(), "W" * 44, "M" * 44)), raw),
+              (None, []))
+        ex = asyncio.run(WI.excavate_winner("solana", "Mint" + "x" * 40))
+        check("a winner is not dug, and nothing is recorded as its outcome",
+              (ex["state"], ex["why"], seen),
+              ("QUOTA", HQ.reason(HQ.ALERT), []))
+        _fresh_store()
+        W = "Quo" + "w" * 41
+        with _with_env(ZERION_API_KEY=None, SOLSCAN_API_KEY=None,
+                       ALCHEMY_API_KEY=None):
+            wb.request("solana", W, priority=1, reason="test")
+            st = asyncio.run(wb.run("solana", W))
+        check("a backfill row waits RATE_LIMITED with the reason -- never "
+              "FAILED, never 'no trades'",
+              (st["state"], (st.get("error") or "").startswith(
+                  HQ.reason(HQ.ALERT))), ("RATE_LIMITED", True))
+        check("until the key's next probe, not its own backoff",
+              int(st.get("next_run_ts") or 0)
+              >= int(HQ.next_probe_at(HQ.ALERT)), True)
+        check("and still nothing was sent", seen, [])
+
+        import app
+        from dashboard import api as DA
+        h = app._helius_quota_health()
+        check("/health providers.helius_quota names the state, the key and "
+              "its env var",
+              (h["state"], h["key"], h["env"], h["calls_skipped"] >= 2,
+               bool(h["since"]), bool(h["next_probe_at"]), bool(h["why"])),
+              (HQ.EXHAUSTED, HQ.ALERT, "HELIUS_API_KEY", True, True, True,
+               True))
+        check("and never the key", KEY in _json.dumps(h), False)
+        check("app.py puts it under providers",
+              '"helius_quota": _helius_quota_health()' in
+              open("app.py", encoding="utf-8").read(), True)
+        check("the dashboard's Health reads the same block",
+              DA._helius_quota()["state"], HQ.EXHAUSTED)
+        tsx = open("dashboard/web/src/pages/Health.tsx",
+                   encoding="utf-8").read()
+        check("and draws it as a banner",
+              ("<HeliusQuotaBanner q={live.data?.providers?.helius_quota}"
+               in tsx), True)
+
+        # The cooldown runs out: ONE cheap probe, and the call does not
+        # follow a probe Helius refused.
+        HQ.trip(HQ.ALERT, "max usage reached", now=int(time.time()) - 7200)
+        check("re-tripping is not a second flip", len(flips), 1)
+        seen.clear()
+        asyncio.run(call("parse"))
+        check("one cheap probe asks -- never the 100-credit parse",
+              seen, ["getSlot"])
+        check("still used up: a new cooldown and no second notice",
+              (HQ.state()["state"], len(flips),
+               HQ.next_probe_at() > time.time()), (HQ.EXHAUSTED, 1, True))
+        seen.clear()
+        asyncio.run(call())
+        check("and the next caller skips again", seen, [])
+
+        HQ.trip(HQ.ALERT, "max usage reached", now=int(time.time()) - 7200)
+        mode["m"] = "ok"
+        seen.clear()
+        got = asyncio.run(call())
+        check("the probe answers: the key recovers and the call goes out",
+              (seen, got), (["getSlot", "getSignaturesForAddress"], []))
+        check("one recovery flip", [f["state"] for f in flips],
+              [HQ.EXHAUSTED, HQ.OK])
+        check("carrying what was skipped", flips[-1]["calls_skipped"] >= 2,
+              True)
+        seen.clear()
+        asyncio.run(call())
+        check("and calls flow again with no probe", seen,
+              ["getSignaturesForAddress"])
+
+        # A restart neither forgets the episode nor announces it again, and
+        # probes at the first call -- which is how a NEW key comes back.
+        HQ.trip(HQ.ALERT, "max usage reached")
+        snap = HQ.snapshot()
+        check("what survives a restart holds no key",
+              KEY in _json.dumps(snap), False)
+        HQ.reset_for_tests()
+        n, t = len(flips), int(time.time())
+        check("a restart restores the episode silently",
+              (HQ.restore(snap, now=t), len(flips), HQ.state()["state"]),
+              ([HQ.ALERT], n, HQ.EXHAUSTED))
+        check("and its first call is the probe", HQ.admit(HQ.ALERT, now=t),
+              HQ.PROBE)
+
+        # History reads on their own key are judged apart.
+        HQ.reset_for_tests()
+        os.environ["HELIUS_BACKFILL_API_KEY"] = BK
+        check("each key has its own state",
+              (HQ.label_for(BK), HQ.label_for(KEY)), (HQ.BACKFILL, HQ.ALERT))
+        HQ.trip(HQ.BACKFILL, "max usage reached")
+        check("running the history key dry never pauses alerts",
+              (HQ.admit(HQ.ALERT), HQ.admit(HQ.BACKFILL)), (HQ.GO, HQ.SKIP))
+        st = HQ.status()
+        check("/health shows the used-up key on top and lists both",
+              (st["key"], st["env"], sorted(st["keys"])),
+              (HQ.BACKFILL, "HELIUS_BACKFILL_API_KEY",
+               [HQ.ALERT, HQ.BACKFILL]))
+        check("never a value",
+              (KEY in _json.dumps(st), BK in _json.dumps(st)), (False, False))
+        r = asyncio.run(SH.signature_block("W" * 44))
+        check("a history read on that key names the env var to set",
+              r.why.startswith(HQ.reason(HQ.BACKFILL)), True)
+    finally:
+        asyncio.sleep = keep_sleep
+        HQ.ON_FLIP[:], HQ.ON_CHANGE[:] = keep_hooks
+        HQ.reset_for_tests()
+        for k, v in keep_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def test_helius_usage_is_counted_not_guessed():
     """Reported: "fetch how many helius credits have been consumed". Helius
     gives an API key no way to read its own usage -- every documented path 404s
@@ -11061,6 +11300,99 @@ def test_a_wallet_is_measured_over_what_can_be_measured():
     importlib.reload(WEV)
     check("and the measured sample is what probation reads",
           U.metrics("solana", W, "all")["sample"] >= 3, True)
+
+
+def test_one_home_group_notice_per_helius_quota_flip():
+    """PRODUCTION 2026-10-14: the Helius allowance ran out ("max usage
+    reached") and nobody was told -- wallets simply stopped being judged. A
+    flip of a key's quota state now sends ONE notice to the home group
+    through the ops routing when it is used up and ONE when it recovers:
+    category PROVIDER_QUOTA, seeded IMMEDIATE for the home room although the
+    rest of SYSTEM stays off there. Never one per call, never the key -- it
+    names the env var the owner sets in Railway."""
+    def body():
+        import asyncio
+        import os
+        import app
+        from audit import cardkit as kit, helius_quota as HQ
+        from data import record as _rec
+        from ops import contract as c, delivery as DEL, destinations as D
+        from ops import producers as P, routing as R
+        ids = _ops_store("helius-quota-notice.db")
+        home = ids["TELEGRAM_GROUP:-100111"]
+        send = _sink()
+        keep = (DEL.SENDER, os.environ.get("HELIUS_API_KEY"),
+                list(HQ.ON_FLIP), list(HQ.ON_CHANGE), _rec.ON_ALERT)
+        KEY = "main-quota-key-notice-000001"
+        events = []
+        try:
+            DEL.SENDER = send
+            os.environ["HELIUS_API_KEY"] = KEY
+            os.environ.pop("HELIUS_BACKFILL_API_KEY", None)
+            HQ.reset_for_tests()
+            HQ.ON_CHANGE[:] = []
+            check("the category has a producer",
+                  P.registry()[c.PROVIDER_QUOTA]["state"], c.LIVE)
+            R.ensure_home_defaults()
+            room = D.by_id(home)
+            check("the home room takes this one SYSTEM category",
+                  R.decide(c.PROVIDER_QUOTA, c.P1, room,
+                           R.routes_for(home))["deliver"], True)
+            check("and the rest of SYSTEM stays off the trading room",
+                  R.decide(c.PROVIDER_FAILURE, c.P2, room,
+                           R.routes_for(home))["deliver"], False)
+
+            async def go():
+                # The real hook app.py installs, on this loop.
+                app._install_producers()
+                HQ.ON_FLIP.append(events.append)
+                HQ.trip(HQ.ALERT, '{"error": "max usage reached"}')
+                # Every later refusal and skipped call: no flip, no notice.
+                HQ.trip(HQ.ALERT, "max usage reached")
+                for _ in range(3):
+                    HQ.admit(HQ.ALERT)
+                await asyncio.gather(*list(app._PRODUCER_TASKS))
+                first = [s for s in send.sent if s["address"] == "-100111"]
+                HQ.clear(HQ.ALERT)
+                await asyncio.gather(*list(app._PRODUCER_TASKS))
+                # A redelivery of the same flip folds into the one sent.
+                await P.on_helius_quota(events[0])
+                return first
+            first = asyncio.run(go())
+            homes = [s for s in send.sent if s["address"] == "-100111"]
+            check("ONE home notice when the key is used up",
+                  len(first), 1)
+            text = first[0]["text"] if first else ""
+            check("it names the env var to set, never the key",
+                  ("HELIUS_API_KEY" in text, "used up" in text, KEY in text),
+                  (True, True, False))
+            check("and says what Helius said", "max usage reached" in text,
+                  True)
+            check("the card fits the ops budget",
+                  kit.violations(text, kit.OPS), [])
+            check("ONE more when it recovers, and no repeat of the first",
+                  [("serving again" in s["text"]) for s in homes],
+                  [False, True])
+            check("two flips, two events", [e["state"] for e in events],
+                  [HQ.EXHAUSTED, HQ.OK])
+
+            # Switching it off keeps it off: the default is seeded once.
+            R.set_route(home, c.SYSTEM, c.OFF, "operator",
+                        category=c.PROVIDER_QUOTA)
+            R.ensure_home_defaults(force=True)
+            check("an operator's OFF is never re-seeded",
+                  R.decide(c.PROVIDER_QUOTA, c.P1, D.by_id(home),
+                           R.routes_for(home))["deliver"], False)
+        finally:
+            DEL.SENDER = keep[0]
+            if keep[1] is None:
+                os.environ.pop("HELIUS_API_KEY", None)
+            else:
+                os.environ["HELIUS_API_KEY"] = keep[1]
+            HQ.ON_FLIP[:], HQ.ON_CHANGE[:] = keep[2], keep[3]
+            _rec.ON_ALERT = keep[4]
+            HQ.reset_for_tests()
+    _restores_ops_env(_restores_admin_env(body))()
 
 
 def test_no_alert_category_has_two_delivery_owners():

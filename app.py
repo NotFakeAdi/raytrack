@@ -99,6 +99,8 @@ async def lifespan(_: FastAPI):
               + ")")
     except Exception as e:
         print("[boot] data store unavailable:", type(e).__name__, str(e)[:120])
+    # Before any worker or the boot webhook sync can spend a Helius call.
+    _install_helius_quota()
     # Connection-level retries, and a keep-alive short enough that the pool does
     # not hand out a connection the far end has already closed. A bare
     # AsyncClient() retries nothing: the first call after an idle spell fails,
@@ -3534,8 +3536,72 @@ def _install_producers() -> None:
         datarecord.ON_ALERT = lambda hit, alert_id=None: _spawn(
             _prod.on_wallet_alert(_carded(hit), alert_id))
 
-    for what, fn in (("wallet", _wallet),):
+    def _helius_quota():
+        # A Helius key's allowance flipping to used up and back
+        # (`audit/helius_quota`, one event per flip, never per call). The
+        # flip can happen on a worker THREAD's own loop (a backfill pass run
+        # with asyncio.run), whose leftover tasks die with it -- so the
+        # notice is handed to the loop this was installed on.
+        from audit import helius_quota as HQ
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:                                 # a script
+            loop = None
+
+        def on_flip(flip: dict) -> None:
+            coro = _prod.on_helius_quota(flip)
+            try:
+                here = asyncio.get_running_loop()
+            except RuntimeError:
+                here = None
+            if loop is None or here is loop:
+                _spawn(coro)
+            elif loop.is_running():
+                asyncio.run_coroutine_threadsafe(coro, loop)
+            else:
+                coro.close()
+        HQ.ON_FLIP[:] = [on_flip]
+
+    for what, fn in (("wallet", _wallet), ("helius quota", _helius_quota)):
         _try(what, fn)
+
+
+def _install_helius_quota() -> None:
+    """The Helius quota state across restarts (`audit/helius_quota`).
+
+    Restored from `schema_meta` so a deploy during an exhaustion neither
+    announces it again nor forgets it; the restored key is probed at its
+    first use (one cheap call), which is also how a NEW key the owner set
+    in Railway is recognised and the recovery announced. The writer is
+    installed as ON_CHANGE. Never a key value -- the snapshot holds states.
+    Additive: with `data/` unavailable the gate still works in memory."""
+    try:
+        from audit import helius_quota as HQ
+        from data import engine as _eng
+    except Exception as e:                                   # noqa: BLE001
+        print("[boot] helius quota store unavailable:", type(e).__name__)
+        return
+    try:
+        raw = _eng.scalar("SELECT value FROM schema_meta WHERE key=?",
+                          (HQ.STORE_KEY,), default=None)
+        got = HQ.restore(json.loads(raw) if raw else {})
+        if got:
+            print(f"[boot] Helius quota still exhausted on the "
+                  f"{', '.join(got)} key(s); probing at the first call")
+    except Exception as e:                                   # noqa: BLE001
+        print("[boot] helius quota not restored:", type(e).__name__)
+
+    def _save(snap: dict) -> None:
+        try:
+            _eng.execute(
+                "INSERT INTO schema_meta(key, value, updated_at) "
+                "VALUES(?,?,?) ON CONFLICT (key) DO UPDATE SET "
+                "value=excluded.value, updated_at=excluded.updated_at",
+                (HQ.STORE_KEY, json.dumps(snap), int(time.time())),
+                write=True)
+        except Exception:                                    # noqa: BLE001
+            pass
+    HQ.ON_CHANGE[:] = [_save]
 
 
 async def _ops_recover_scans() -> int:
@@ -3623,9 +3689,23 @@ def _provider_health() -> dict:
         # The tracked wallets' newest-page refresh: its clock and its page
         # cost beside the hourly background allowance it is not counted in.
         back["tracked_refresh"] = wallet_backfill.tracked_refresh_health()
-        return {"sources": rows, "backfill": back}
+        return {"sources": rows, "backfill": back,
+                "helius_quota": _helius_quota_health()}
     except Exception as e:                                   # noqa: BLE001
-        return {"error": type(e).__name__}
+        return {"error": type(e).__name__,
+                "helius_quota": _helius_quota_health()}
+
+
+def _helius_quota_health() -> dict:
+    """/health providers.helius_quota: {state OK|EXHAUSTED, since,
+    next_probe_at, key "alert"|"backfill", env (a NAME), calls_skipped,
+    why}. The account's allowance, apart from a 429 burst -- 2,748 refused
+    calls in forty minutes once looked like ordinary rate limiting."""
+    try:
+        from audit import helius_quota as HQ
+        return HQ.status()
+    except Exception as e:                                   # noqa: BLE001
+        return {"state": "UNKNOWN", "error": type(e).__name__}
 
 
 @app.get("/chart/{key}.png")

@@ -61,6 +61,15 @@ def _fail(e: Exception) -> Result:
               (os.environ.get("HELIUS_API_KEY") or "").strip()}:
         if k:
             msg = msg.replace(k, "***")
+    from audit import helius_quota as HQ
+    if isinstance(e, HQ.QuotaExhausted):
+        # The account's allowance, not this wallet: RATE_LIMITED with the
+        # reason, never FAILED as a finding and never "no trades". `meta`
+        # tells the backfill when the key is next asked, so the row waits
+        # for that rather than its own backoff.
+        return Result(RATE_LIMITED, provider="helius", why=msg[:200],
+                      meta={"quota": True, "key": e.key,
+                            "retry_at": HQ.next_probe_at(e.key)})
     state = RATE_LIMITED if "429" in msg else FAILED
     return Result(state, provider="helius", why=msg[:200])
 

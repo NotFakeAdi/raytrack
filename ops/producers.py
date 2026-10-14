@@ -289,6 +289,74 @@ def wallet_alert(hit: dict, alert_id: int | None = None) -> dict | None:
     )
 
 
+# ----------------------------------------------- the Helius allowance ----
+
+#: A key's label as the card says it.
+_KEY_WORD = {"alert": "alert", "backfill": "history"}
+
+
+def helius_quota(flip: dict) -> dict | None:
+    """One flip of a Helius key's allowance (`audit/helius_quota`): used up,
+    or serving again. PURE: builds, never sends.
+
+    PRODUCTION, 2026-10-14: the account answered "max usage reached" to
+    2,748 calls in forty minutes and nothing told anybody why wallets had
+    stopped being judged. The flip is the fact `helius_quota` already
+    decided -- once from OK to EXHAUSTED, once back -- and `event` is that
+    flip's own identity, so a redelivery folds into the card already sent
+    and nothing is ever repeated per call. The card names the env var the
+    owner sets a new key in (HELIUS_API_KEY, HELIUS_BACKFILL_API_KEY), never
+    a value.
+    """
+    from audit import cardkit as kit
+    from audit import helius_quota as HQ
+    if not flip or flip.get("key") not in HQ.ENV:
+        return None
+    key = flip["key"]
+    env = HQ.ENV[key]
+    word = _KEY_WORD.get(key, key)
+    used_up = flip.get("state") == HQ.EXHAUSTED
+    since, at = flip.get("since"), flip.get("at")
+
+    def clock(ts):
+        return kit.clock(int(ts)) if ts else None
+
+    if used_up:
+        if key == HQ.BACKFILL:
+            paused = "Paused: history reads and top-trader walks"
+            also = f"alerts and the webhook run on {HQ.ENV[HQ.ALERT]}"
+        elif flip.get("dedicated"):
+            paused = "Paused: webhook sync, scans, balance reads"
+            also = f"history reads run on {HQ.ENV[HQ.BACKFILL]}"
+        else:
+            paused = "Paused: history reads, walks, webhook sync"
+            also = (f"history reads can move to {HQ.ENV[HQ.BACKFILL]}, "
+                    f"a key of their own")
+        return signal(
+            c.PROVIDER_QUOTA, subject=f"Helius {word} key used up",
+            event=flip.get("event"), source="audit/helius_quota.py flip",
+            reference_ts=at,
+            assessment=(f"Helius said: {flip['why']}" if flip.get("why")
+                        else "its credit allowance is used up"),
+            metrics={"since": clock(since),
+                     "next check": clock(flip.get("next_probe_at"))},
+            why=[paused, f"Fix: set a new {env} in Railway"],
+            context={"also": also,
+                     "until then": "each call is skipped, not retried; one "
+                                   "cheap probe call per cooldown"})
+    skipped = flip.get("calls_skipped")
+    return signal(
+        c.PROVIDER_QUOTA, subject=f"Helius {word} key serving again",
+        event=flip.get("event"), source="audit/helius_quota.py flip",
+        reference_ts=at, assessment="a probe call answered",
+        metrics={"used up for": (kit.dur(int(at) - int(since))
+                                 if at and since else None),
+                 "calls skipped": (f"{int(skipped):,}"
+                                   if skipped is not None else None)},
+        why=["Resumed: reads and syncs on this key"],
+        context={"key": env})
+
+
 # ------------------------------------------------------- the entry points --
 #
 # Each is the ASYNC half a hook calls. They exist separately from the
@@ -303,6 +371,10 @@ def _guard() -> bool:
 
 async def on_wallet_alert(hit: dict, alert_id: int | None = None):
     return await _fire(wallet_alert(hit, alert_id)) if _guard() else None
+
+
+async def on_helius_quota(flip: dict):
+    return await _fire(helius_quota(flip)) if _guard() else None
 
 
 # ------------------------------------------------------- the truth table --
@@ -370,6 +442,12 @@ WIRED: dict = {
     # The supervisor's own, unchanged by this pass.
     c.INCIDENT: ("supervisor", "ops/supervisor.py escalation"),
     c.PROVIDER_FAILURE: ("supervisor", "a provider cooldown observation"),
+    c.PROVIDER_QUOTA: (
+        "helius_quota",
+        "a Helius key's allowance flipping to used up (\"max usage "
+        "reached\") and back, decided once per flip by audit/helius_quota "
+        "and handed over by its ON_FLIP hook -- one card each way, naming "
+        "the env var to set, never once per call"),
     c.DATABASE_DEGRADED: ("supervisor", "the store did not answer"),
     c.QUEUE_BACKLOG: ("supervisor", "a worker's queue past its ceiling"),
     c.WATCHER_STALLED: ("supervisor", "a worker running without advancing"),

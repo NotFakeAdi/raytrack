@@ -149,6 +149,16 @@ async def excavate_winner(chain: str, token: str) -> dict:
             # the next pass asks again.
             out["state"], out["why"] = "BUSY", "another history walk is running"
             return out
+        from audit import helius_quota as HQ
+        from providers import solana_history as SH
+        qk = HQ.label_for(SH._key())
+        if HQ.blocked(qk):
+            # The Helius allowance is used up. Not an outcome either: a
+            # refused walk would be recorded and wait EXCAVATE_RETRY_S (6h)
+            # past the key's recovery, so nothing is tried or recorded and
+            # the pass after the probe digs it.
+            out["state"], out["why"] = "QUOTA", HQ.reason(qk)
+            return out
         key = (ch, tok)
         TT._ACTIVE.add(key)
         try:
@@ -242,7 +252,9 @@ async def excavation_pass(limit: int = EXCAVATE_PER_PASS,
         out["recorded"] += int(got.get("from_history") or 0) + int(
             got.get("from_trades") or 0)
         out["candidates"] += int(got.get("candidates") or 0)
-        if st == "BUSY":
+        if st in ("BUSY", "QUOTA"):
+            if st == "QUOTA":
+                out["last_why"] = str(got.get("why") or "")[:160]
             continue
         out["dug"] += 1
         engine.execute(

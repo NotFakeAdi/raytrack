@@ -367,10 +367,16 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
         ok = r.status_code < 300
         out = (f"webhook synced ({len(addrs)} addresses"
                + ("" if with_tracked else ", tracked wallets on their own feed")
-               + ")" if ok else f"webhook sync failed: {r.status_code}")
+               + ")" if ok else
+               f"webhook sync failed: {r.status_code}"
+               + (" (Helius quota exhausted)" if _quota_refused(r) else ""))
     except Exception as e:
         ok = False
-        out = f"webhook sync error: {type(e).__name__}"
+        # A list unread because the allowance is used up says so, not
+        # "RuntimeError" -- the owner has to act on it.
+        out = (f"webhook not synced: {why}" if cur is None and why
+               and str(why).startswith(_quota_reason_prefix())
+               else f"webhook sync error: {type(e).__name__}")
     try:
         import transfer_feed as TF
         TF.note_main(len(addrs), with_tracked=with_tracked, ok=ok)
@@ -415,12 +421,55 @@ def _transfers_lock() -> asyncio.Lock:
     return _transfers_mutex[1]
 
 
+def _quota_reason_prefix() -> str:
+    from audit import helius_quota as HQ
+    return HQ.REASON
+
+
+def _raw_body(r) -> str:
+    """A response's body as text, for the quota check (`helius_quota`)."""
+    t = getattr(r, "text", "") or ""
+    if t:
+        return str(t)
+    try:
+        import json as _json
+        return _json.dumps(r.json())
+    except Exception:                                        # noqa: BLE001
+        return ""
+
+
+def _quota_refused(r) -> bool:
+    """Did Helius refuse this because the alert key's allowance is used up
+    ("max usage reached")? Trips the process-wide state, so every later
+    webhook sync, history read and walk skips its call instead of being
+    refused again (PRODUCTION 2026-10-14: 2,748 refused calls in ~40 min)."""
+    from audit import helius_quota as HQ
+    return HQ.observe(HQ.ALERT, _raw_body(r),
+                      status=getattr(r, "status_code", None))
+
+
 async def _helius_hooks(client, base: str) -> tuple:
     """(Helius' webhook list, None), or (None, why) when it could not be
     read. Reported (release review): `cur if isinstance(cur, list) else []`
     read a 429 / JSON 5xx error body as "there are no webhooks" -- the
     removal then recorded REMOVED while the webhook kept delivering, and the
-    sync POSTed a duplicate. A list Helius did not return is not empty."""
+    sync POSTed a duplicate. A list Helius did not return is not empty.
+
+    While the alert key's allowance is used up the list is not asked for at
+    all (no request): the why is "Helius quota exhausted (HELIUS_API_KEY)",
+    which /health's `transfers_webhook.why` then shows. Every EDIT here
+    follows a list read, so this one gate stops the PUT/POST/DELETE too."""
+    from audit import helius_quota as HQ
+    gate = HQ.admit(HQ.ALERT)
+    if gate == HQ.SKIP:
+        return None, HQ.reason(HQ.ALERT)
+    if gate == HQ.PROBE:
+        from audit.helius import quota_probe
+        try:
+            await quota_probe(client, config.HELIUS_KEY, HQ.ALERT)
+        except Exception as e:                               # noqa: BLE001
+            return None, (redact(str(e)) if isinstance(e, HQ.QuotaExhausted)
+                          else type(e).__name__)
     try:
         r = await client.get(base, timeout=40)
     except Exception as e:                                   # noqa: BLE001
@@ -430,6 +479,8 @@ async def _helius_hooks(client, base: str) -> tuple:
     except Exception:                                        # noqa: BLE001
         cur = None
     if r.status_code != 200 or not isinstance(cur, list):
+        if _quota_refused(r):
+            return None, f"{HQ.reason(HQ.ALERT)}: {_helius_words(r)}"
         return None, _helius_words(r)
     return cur, None
 
@@ -442,6 +493,7 @@ async def _drop_hooks(client, hooks: list) -> str | None:
             f"https://api.helius.xyz/v0/webhooks/{h['webhookID']}"
             f"?api-key={config.HELIUS_KEY}", timeout=40)
         if r.status_code >= 300:
+            _quota_refused(r)
             return _helius_words(r)
     return None
 
@@ -555,6 +607,12 @@ async def sync_transfers_webhook(client: httpx.AsyncClient,
                 TF.note(TF.SYNCED, addresses=len(addrs), fingerprint=fp,
                         synced=True, why=dup or None)
                 return f"synced ({len(addrs)} addresses)"
+            if _quota_refused(r):
+                # The allowance, not the plan: ERROR (it comes back with a
+                # new key), never UNSUPPORTED.
+                TF.note(TF.ERROR, addresses=len(addrs),
+                        why=f"{_quota_reason_prefix()}: {_helius_words(r)}")
+                return f"error ({r.status_code}, Helius quota exhausted)"
             state = TF.UNSUPPORTED if r.status_code in _REFUSALS else TF.ERROR
             TF.note(state, addresses=len(addrs), why=_helius_words(r))
             return f"{state.lower()} ({r.status_code})"
